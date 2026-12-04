@@ -14,11 +14,18 @@
 #   `mutant` runs one mutant a runner against it. A mutant's job fails
 #   unless it is CAUGHT AS MEANT.
 #
+# Started by hand (on the default branch only: that is where a workflow
+# can be started by hand), or by pushing a run copy of the head under
+# review as a branch named `sim-run-<commit>`; a push has no inputs, so
+# the three settings then take the same defaults, written once below.
+#
 # The compiler is the one rust-toolchain.toml pins (rustup reads it); core
 # dumps are off in every step that runs the engine.
 name: sim-final
 
 on:
+  push:
+    branches: ["sim-run-*"]
   workflow_dispatch:
     inputs:
       fresh_first:
@@ -34,6 +41,11 @@ on:
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
+  # The run's three settings: the inputs when started by hand, else (a
+  # push carries none) the defaults the inputs have.
+  FRESH_FIRST: ${{ inputs.fresh_first || '20800' }}
+  FRESH_COUNT: ${{ inputs.fresh_count || '400' }}
+  MUTANT_SEEDS: ${{ inputs.mutant_seeds || '100' }}
 
 jobs:
   set:
@@ -69,7 +81,7 @@ jobs:
             named --model --expect crates/sim/scenarios/known-failures.txt --write-expected out/named-expected.txt \
             then quick --model --shrink 0 --expect crates/sim/quick-expected.txt --write-expected out/quick-expected.txt \
             then quick --model --first 20400 --count 400 --shrink 0 --expect crates/sim/quick-expected-20400.txt --write-expected out/quick-expected-20400.txt \
-            then quick --model --first "${{ inputs.fresh_first }}" --count "${{ inputs.fresh_count }}" --shrink 300 --print-shrunk --archive out/fresh-seeds --commit "${{ github.sha }}" --write-expected out/fresh-expected.txt \
+            then quick --model --first "$FRESH_FIRST" --count "$FRESH_COUNT" --shrink 300 --print-shrunk --archive out/fresh-seeds --commit "${{ github.sha }}" --write-expected out/fresh-expected.txt \
             then determinism --count 50 --model \
             then archive --model \
             2>&1 | tee out/series.log
@@ -93,7 +105,6 @@ jobs:
       - name: The unmutated engine, twice
         env:
           MUTANT_CARGO: cargo
-          MUTANT_SEEDS: ${{ inputs.mutant_seeds }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/build
         run: |
           ulimit -c 0
@@ -119,7 +130,6 @@ jobs:
       - name: ${{ matrix.name }}
         env:
           MUTANT_CARGO: cargo
-          MUTANT_SEEDS: ${{ inputs.mutant_seeds }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/build
         run: |
           ulimit -c 0

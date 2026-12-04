@@ -889,7 +889,8 @@ is the copy's `ci/cargo.sh`; `cargo` is plain cargo). The check can be
 shared out: `tools/mutants.py --baseline-to FILE` runs the unmutated
 tree twice and keeps the baseline, `--baseline-from FILE NAME...` runs
 mutants against it, `--list` names them. The workflow
-`.github/workflows/sim-final.yml` (run by hand) does so, one mutant a
+`.github/workflows/sim-final.yml` (started by hand, or by pushing a
+run copy as a branch `sim-run-<commit>`) does so, one mutant a
 runner, beside a job that runs the rest of the final set and keeps its
 output.
 
