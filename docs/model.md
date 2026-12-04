@@ -1473,8 +1473,8 @@ The checker: `check::check_held_edits` (I10), at every settled point.
 For every file of a device behind a hold of a mount (in a folder listed
 `mount_place_taken`, or standing for a place inside a mount listed so on
 Hearth's side) whose item has a synced row with another content
-(`listing::held_edits`: the rows are found by entry, through the person's
-moves and the pointer's place, never by content): a synced row is the
+(`listing::held_edits`: the rows the item stood for are found by entry,
+through the person's moves and the pointer's place, never by content): a synced row is the
 edit's (second round, below: by entry, no longer "Hearth holds the
 file's content"), or the file is listed `read_only_edit` itself, or it
 is kept back for a reason of its own that is no hold of a mount.
@@ -1601,11 +1601,16 @@ each):
 
 The checker (`check::check_held_edits`, `listing::held_edits`):
 
-- By entry, never by content. An edit is sent when a row of an entry the
-  file stood for holds the file's content (the edit of the entry), or a
-  synced row holds it that no file of the device has at its own place,
-  in the folder of such an entry on Hearth or of an earlier place of the
-  file (the conflict copy, the new file). The content at the time of
+- The file's item is found by entry, never by content; whether its edit
+  was sent is then read from a row's content. An edit is sent when a row
+  of an entry the file stood for holds the file's content (the edit of
+  the entry), or a synced row holds it that no file of the device has at
+  its own place, in the folder of such an entry on Hearth or of an
+  earlier place of the file (the conflict copy, the new file), and that
+  row's entry is one this device made by a create of its own after the
+  person last wrote the file (`History::went_up_as`; the seventh
+  review's finding 3 and note 8: the bytes alone do not make a row the
+  edit's). The content at the time of
   each move by the person is kept (`History::rows_and_places_when_moved`),
   so the rule also sees an edit whose old row is gone. A second file of
   the same bytes at its own place is no such row
@@ -1741,15 +1746,10 @@ Regression `sim_20869_*`; the companion shows an unsynced content in
 that file, and another entry's content taken away at the same step,
 still reported.
 
-Quick seeds 20801 and 20577, question M22 (I1). The lead, provisional
-until the owner confirms: "R52's accepted risk is about the content, not
-the step that removes it. A synced content that an operator's backend
-act replaced on a mount with versions is at that risk from the act on:
-it may leave the device by the download of what the act wrote or of a
-later content of the same entry, or by Hearth's delete or trash of that
-same entry. In any other mount, and for any content the device had not
-synced, nothing changes: the removal is judged as usual." Built in the
-same rule (the entry is gone from Hearth's current files after the
+Quick seeds 20801 and 20577, question M22 (I1), decided by the owner on
+2026-12-04 and written into the plan as R54 (sync.md, before 3.18):
+"Hearth's present state is the truth and supersedes a device's unedited copy. The accepted risk is about the content, not the step: a synced content that a backend act replaced on a mount with versions may leave the device by the download of what the act wrote or of a later content of the same entry, or by Hearth's delete or trash of that same entry. A delete that comes from Hearth on a mount with versions removes the device's copy as 3.7 says. A content the device had not synced, any other entry's content, and a mount without versions are judged as before." Built in the
+same rule, which the code and the property run's count name R52 (R54) (the entry is gone from Hearth's current files after the
 step). Regression `sim_20801_*`; companions: without versions the
 removal is reported, and with a web edit in place of the backend edit
 the content is a version and no accepted risk is recorded.
@@ -1805,6 +1805,32 @@ The seventh review:
 - Note (a): row A's copy kept local is `read_only_create`;
   `read_only_edit` on a conflict copy where the person may update is
   untrue. `review7_note_a_*`.
+- Finding 3, the rest ("every by-content match"): the same test stood
+  in I8's allowance (`check::moved_into_held_folder`), and a second file
+  the person deleted, its row kept, passed both. Both now ask the run:
+  `History::went_up_as`. `review7_finding_3_a_deleted_files_row_*`.
+- Note 7: `check::check_rights` judges a replace, a delete and a move's
+  source at the mount of the entry the write names, where Hearth has
+  it, and asks the right to delete of a move that lands on an item
+  ("replaced by a move", sync-api 5.2). `review7_note_7_*`.
+
+Quick seed 20819 (I10, `no_trash`). The lead (2026-12-04; it restates
+the ruling on E69): "A removal Hearth reports as `deleted` goes to the
+computer's trash with no exception, because the marker does not say what
+Hearth kept; where the computer has no trash the file stays and is
+listed no_trash. That listing is true of every such removal, whether or
+not Hearth's versions happen to hold the content: the device cannot
+know, and the checker does not ask." The history records the entries
+that left Hearth by a backend act or from a mount without a trash
+(`deleted`); `no_trash` is true of their device files whatever Hearth
+kept. A `trashed` entry keeps its rule. `sim_20819_*`; the companions:
+`no_trash` on a computer with a trash, and for an entry the web deleted
+with the content kept, is untrue. Three older companions
+(`seed_16900_companion_*`, `seed_20574_companion_*`,
+`seed_53875_a_no_trash_rows_place_*`) built their untrue listing from a
+content Hearth kept after a backend delete, which this ruling makes
+true; their scenarios are unchanged and the untrue listing is now built
+from Hearth still having the entry with the content.
 
 Rulings of the lead that are not built yet (docs/progress.md has the
 state of each):
@@ -2517,9 +2543,9 @@ the gap for strength:
   judged as if the pause named both.
 - Note 23's last point is ended by R50; note 32's limits are listed
   above.
-- The readings M20 (a conflict name that cannot fit), M21 (a move into
-  a folder Hearth refuses) and M22 (R52's accepted risk with a later
-  content) wait for the plan's owner (docs/contract-questions.md).
+- The readings M20 (a conflict name that cannot fit) and M21 (a move
+  into a folder Hearth refuses) wait for the plan's owner
+  (docs/contract-questions.md). M22 is decided: R54.
 - I1's "the computer's trash" is a record of what entered it; how long
   it keeps a file is outside the model (sync.md 2, the limits).
 - R46's "only for a cursor that moved since the last ack" and the

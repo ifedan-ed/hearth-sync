@@ -344,6 +344,11 @@ pub struct History {
     /// The devices whose computer has no trash for the root's volume
     /// (`fault <device> no-trash`; it lasts to the end of the run).
     no_trash: BTreeSet<String>,
+    /// The entries that left Hearth's current files with nothing added
+    /// to what Hearth's writes kept of them: a removal Hearth reports as
+    /// `deleted` (R37, R52: a backend act, a delete on a mount without a
+    /// trash), not `trashed`.
+    reported_deleted: BTreeSet<EntryId>,
     /// (device, from, to) of every rename or move a person carried out on
     /// a device, and of every move an engine made of a synced item there
     /// ([`History::note_engine_moves`]), in the run's order, paths in
@@ -358,6 +363,13 @@ pub struct History {
     /// path in NFC, the step's number). The item at that path afterwards
     /// is another than the one before, whatever earlier renames led there.
     remade: Vec<(String, String, usize)>,
+    /// Where a person's act gave a device file its content (a create, an
+    /// edit, a change of kind, a copy's target): (device, path in NFC,
+    /// the step's number).
+    written: Vec<(String, String, usize)>,
+    /// The entries a device made on Hearth by a create of its own:
+    /// (device, entry, the step's number).
+    uploads: Vec<(String, EntryId, usize)>,
 }
 
 /// One rename or move a person carried out on a device, with the synced
@@ -388,6 +400,27 @@ impl History {
     /// to a day before the share was given).
     pub fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
         self.seen += 1;
+        if !std::sync::Arc::ptr_eq(&before.server.tree, &after.server.tree) {
+            // (An entry that is back, by a restore, is no longer gone; a
+            // mount that left took its entries with it, which is no
+            // removal Hearth reports.)
+            let live: BTreeSet<EntryId> = after.server.tree.ids.values().copied().collect();
+            self.reported_deleted.retain(|id| !live.contains(id));
+            // (`deleted`: by a backend act, behind Hearth's back, or on
+            // a mount without a trash. What Hearth kept cannot tell: a
+            // trashed content may have been a version already.)
+            let backend =
+                matches!(event, Event::Admin(op) if crate::check::backend_act(op).is_some());
+            for (path, id) in &before.server.tree.ids {
+                let mount = before
+                    .server
+                    .mount_of(path)
+                    .filter(|(at, _)| after.server.mounts.contains_key(*at));
+                if mount.is_some_and(|(_, m)| backend || !m.trash) && !live.contains(id) {
+                    self.reported_deleted.insert(*id);
+                }
+            }
+        }
         self.note_mounts(before, after);
         // (The start before the first step is judged: seed 1375.)
         if self.seen == 1 {
@@ -459,15 +492,42 @@ impl History {
             Event::Person {
                 side: Side::Device(device),
                 act:
-                    Act::Create { path, .. }
+                    act @ (Act::Create { path, .. }
                     | Act::Mkdir { path }
                     | Act::Delete { path }
                     | Act::Retype { path, .. }
-                    | Act::Copy { to: path, .. },
+                    | Act::Copy { to: path, .. }),
                 applied: true,
             } => {
                 self.remade
                     .push((device.clone(), nfc_path(path), self.seen));
+                if !matches!(act, Act::Mkdir { .. } | Act::Delete { .. }) {
+                    self.written
+                        .push((device.clone(), nfc_path(path), self.seen));
+                }
+            }
+            Event::Person {
+                side: Side::Device(device),
+                act: Act::Edit { path, .. },
+                applied: true,
+            } => {
+                self.written
+                    .push((device.clone(), nfc_path(path), self.seen));
+            }
+            Event::Engine {
+                device,
+                action:
+                    crate::trace::EngineAction::Request(crate::trace::Request {
+                        kind: crate::trace::RequestKind::Write(w),
+                        ..
+                    }),
+            } if matches!(w.op, crate::trace::WriteOp::CreateFile) => {
+                let path = nfc_path(&w.path);
+                if let Some(id) = after.server.tree.id_at(&path)
+                    && before.server.tree.id_at(&path) != Some(id)
+                {
+                    self.uploads.push((device.clone(), id, self.seen));
+                }
             }
             Event::Person {
                 side: Side::Device(device),
@@ -808,6 +868,54 @@ impl History {
             }
         }
         out
+    }
+
+    /// Whether `entry` is one the device made on Hearth, by a create of
+    /// its own, out of the file now at `path`: the create came after the
+    /// person's last act that gave that file its content, and the person
+    /// did not since delete a file at `place`, where the device would
+    /// hold the new entry (that would be the entry of a file the person
+    /// made and deleted, not this file's upload). The one link, by the
+    /// run and never by content, between a held file and the new entry
+    /// its unsent edit went up as (the seventh review's finding 3).
+    #[must_use]
+    pub fn went_up_as(&self, device: &str, path: &str, entry: EntryId, place: &str) -> bool {
+        // The file's content dates from the newest act at a place the
+        // file had while it had it.
+        let mut at = nfc_path(path);
+        let mut until = usize::MAX;
+        let mut since = 0;
+        let wrote = |at: &str, from: usize, until: usize| {
+            self.written
+                .iter()
+                .filter(|(d, p, t)| d == device && p == at && *t > from && *t < until)
+                .map(|(_, _, t)| *t)
+                .max()
+        };
+        for r in self.renames.iter().rev() {
+            if r.device != device || !is_within(&at, &r.to) {
+                continue;
+            }
+            if let Some(t) = wrote(&at, r.at, until) {
+                since = t;
+                break;
+            }
+            at = format!("{}{}", r.from, &at[r.to.len()..]);
+            until = r.at;
+        }
+        if since == 0 {
+            since = wrote(&at, 0, until).unwrap_or(0);
+        }
+        let place = nfc_path(place);
+        self.uploads.iter().any(|(d, id, t)| {
+            d == device
+                && *id == entry
+                && *t > since
+                && !self
+                    .remade
+                    .iter()
+                    .any(|(d, p, gone)| d == device && *p == place && gone > t)
+        })
     }
 
     /// The synced rows the device item now at `path` stood for at each of
@@ -1885,26 +1993,23 @@ pub fn held_edits(path: &str, facts: &Facts<'_>) -> Vec<HeldEdit> {
     });
     // A conflict copy beside one of them, or a new file at a place the
     // item had.
-    // (Never the row of an entry another file of the disk stood for when
-    // its person moved it: that row is that file's, whatever bytes it
-    // holds and wherever the file is now. The seventh review's finding 3:
-    // a second synced file of the edit's bytes, moved into the held
-    // folder too, left its row behind in the very folder, and the row
-    // read as the new upload.)
-    let others: BTreeSet<EntryId> = facts
-        .device
-        .tree
-        .entries
-        .keys()
-        .flat_map(|q| facts.history.rows_when_moved(facts.device_name, q))
-        .map(|(entry, _)| entry)
-        .collect();
     let places = facts.history.earlier_places(facts.device_name, path);
+    // (Only the row of an entry this device made out of this file: by
+    // its own create, after the file got its content. A row that merely
+    // has the bytes, its file moved into the held folder too or deleted,
+    // is no upload: the seventh review's finding 3.)
     let sent_as_new = synced.entries.iter().any(|(row, kind)| {
         kind.hash() == Some(content)
-            && synced.id_at(row).is_none_or(|entry| !others.contains(&entry))
             && (*row == nfc_path(path)
-                || facts.device.tree.hash_at(&all.to_device(row)) != Some(content))
+                || (facts.device.tree.hash_at(&all.to_device(row)) != Some(content)
+                    && synced.id_at(row).is_some_and(|entry| {
+                        facts.history.went_up_as(
+                            facts.device_name,
+                            path,
+                            entry,
+                            &all.to_device(row),
+                        )
+                    })))
             && (stood_for
                 .iter()
                 .filter_map(|(_, entry, _)| facts.server.tree.path_of(*entry))
@@ -2011,7 +2116,13 @@ fn hearth_lets_it_go(id: crate::tree::EntryId, hash: &str, facts: &Facts<'_>) ->
         .path_of(id)
         .is_some_and(|p| facts.server.tree.hash_at(p).is_some_and(|h| h == hash));
     let kept = facts.server.kept.get(&id).is_some_and(|k| k.contains(hash));
-    !still && !kept
+    // The lead's ruling of 2026-12-04 (the simulator's quick seed 20819;
+    // it restates E69): "A removal Hearth reports as `deleted` goes to
+    // the computer's trash with no exception, because the marker does not
+    // say what Hearth kept ... whether or not Hearth's versions happen to
+    // hold the content: the device cannot know, and the checker does not
+    // ask."
+    !still && (!kept || facts.history.reported_deleted.contains(&id))
 }
 
 /// The lead's ruling of 2026-11-29 (`mount_place_taken`), with its

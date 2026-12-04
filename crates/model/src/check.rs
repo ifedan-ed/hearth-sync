@@ -463,16 +463,28 @@ pub fn check_rights(trace: &Trace) -> Vec<Violation> {
         let server = &trace.before(i).server;
         let lacks =
             |at: &str, bit: u8| server.mount_of(at).is_some_and(|(_, m)| m.perms & bit == 0);
+        // The mount is that of the entry the write names, where Hearth
+        // has it, not of the path the request recorded: the two differ
+        // when someone moved the entry meanwhile (the seventh review's
+        // note 7). A create has no entry yet, and is judged at its path.
+        let at = w
+            .entry
+            .and_then(|id| server.tree.path_of(id))
+            .map_or(w.path.as_str(), String::as_str);
         let missing = match &w.op {
-            WriteOp::Replace => lacks(&w.path, perms::UPDATE).then_some("update"),
+            WriteOp::Replace => lacks(at, perms::UPDATE).then_some("update"),
             WriteOp::CreateFile | WriteOp::Mkdir => {
                 lacks(&w.path, perms::CREATE).then_some("create")
             }
             WriteOp::DeleteFile | WriteOp::DeleteFolder => {
-                lacks(&w.path, perms::DELETE).then_some("delete")
+                lacks(at, perms::DELETE).then_some("delete")
             }
+            // (And a move onto a file replaces it: "replaced by a move"
+            // needs the right to delete there, sync-api 5.2.)
             WriteOp::Move(to) => {
-                if lacks(&w.path, perms::DELETE) {
+                if lacks(at, perms::DELETE)
+                    || (server.tree.get(&nfc_path(to)).is_some() && lacks(to, perms::DELETE))
+                {
                     Some("delete")
                 } else {
                     lacks(to, perms::CREATE).then_some("create")
@@ -2049,7 +2061,7 @@ impl Removal<'_> {
                 .is_some_and(|(_, m)| m.trash && !m.versions)
     }
 
-    /// The entry whose backend act R52 accepts this removal for: on a
+    /// The entry whose backend act R52 (R54) accepts this removal for: on a
     /// mount with `versions`, a backend act replaced content `h` in that
     /// entry, and the device now holds another content where the entry's
     /// file is ("taken away ... by the download of the content that act
@@ -2091,13 +2103,14 @@ impl Removal<'_> {
                     || place.is_some_and(|p| *p == q)
                     || moved()
             };
-            // Or the entry left Hearth's current files (the lead's
-            // ruling on M22, 2026-12-04, provisional until the owner
-            // confirms: "R52's accepted risk is about the content, not
-            // the step that removes it ... it may leave the device by
-            // the download of what the act wrote or of a later content
-            // of the same entry, or by Hearth's delete or trash of that
-            // same entry"; the simulator's quick seeds 20801, 20577).
+            // Or the entry left Hearth's current files (sync.md R54,
+            // the owner's decision on M22 of 2026-12-04: "The accepted
+            // risk is about the content, not the step: a synced content
+            // that a backend act replaced on a mount with versions may
+            // leave the device by the download of what the act wrote or
+            // of a later content of the same entry, or by Hearth's
+            // delete or trash of that same entry"; the simulator's
+            // quick seeds 20801, 20577).
             let entry_gone = place.is_none();
             let written = self.backend.get(id)?.iter().any(|(old, _)| {
                 old == h
@@ -4713,6 +4726,11 @@ fn moved_into_held_folder(
             && kind.hash() == content
             && !stood_for.is_empty()
             && d.tree.hash_at(&listings.to_device(row)) != content
+            // (By the run, never by the bytes alone: the entry is one
+            // this device made out of that file. The seventh review's
+            // finding 3.)
+            && entry
+                .is_some_and(|id| history.went_up_as(device, q, id, &listings.to_device(row)))
             && (stood_for
                 .iter()
                 .filter_map(|(id, _)| server.path_of(*id))
@@ -5938,6 +5956,24 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                                 && waits_for_an_entry_hearth_deleted(
                                     dev, was, history, server, touched,
                                 ))
+                        })
+                        // The lead's ruling of 2026-12-04 (the seventh
+                        // review's finding 2), of a folder Hearth deleted
+                        // that row B keeps at a mount's place: "The
+                        // unedited rest of the folder leaves by the
+                        // ordinary rows." An item still at its synced
+                        // row, with the row's content, whose entry
+                        // Hearth no longer has, may be taken away.
+                        .filter(|(touched, kind)| {
+                            let row = nfc_path(touched);
+                            !(reason == Reason::MountPlaceTaken
+                                && *touched != path
+                                && now.tree.get(touched).is_none()
+                                && was.synced.get(&row).is_some_and(|r| r.same_content(kind))
+                                && was
+                                    .synced
+                                    .id_at(&row)
+                                    .is_some_and(|id| server.path_of(id).is_none()))
                         })
                 {
                     out.push(violation(
