@@ -6170,9 +6170,10 @@ mod tests {
     /// place on the device. The folder held as the mount's own, standing
     /// there, is no finding, and what is in it is compared with Hearth's
     /// mount by identity; the person's folder at the place stays left
-    /// out. With no such folder on the device the mount's content is
-    /// owed, and a folder the device never held as the mount's is its
-    /// own item.
+    /// out. With no such folder on the device Hearth's whole mount is
+    /// left out with the place, as before the ruling (the review of
+    /// 2026-12-04, N4: no test here asks that its content be owed), and
+    /// a folder the device never held as the mount's is its own item.
     #[test]
     fn a_mount_whose_place_is_taken_is_compared_at_its_old_place() {
         let mut h = with_share(31);
