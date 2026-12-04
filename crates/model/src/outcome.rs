@@ -44,6 +44,14 @@
 //!   brought down to what is visible only at a settled point. A file is
 //!   retired once however many people replace it: by Hearth's entry
 //!   where the trace names it (R50).
+//! - A device rename from a name inside sync to one outside it is the
+//!   person's delete for sync (R21 part 2), and retires what it takes
+//!   out as a delete would, with the rights a delete needs; renamed back
+//!   out, the file is a new version (a creation), except where its
+//!   engine never saw the first rename: that is a move, and what the
+//!   first rename retired is live again, unless another person deleted
+//!   or replaced the same file meanwhile. What is replaced or deleted
+//!   out there afterwards retires nothing more.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,16 +64,22 @@ use crate::scenario::{Act, AdminOp, FaultOp, Side};
 use crate::trace::{Event, ListedAt, RootState, Shared, Snapshot, Trace};
 use crate::tree::{Hash, IdTree, Kind, NodeId, PathTree, is_within, nfc_path};
 
-/// The folders device `d` keeps local and lists so, in NFC: refused
-/// `e2ee_required` (contract (p)) or shut out at a mount's place (the
-/// lead's `mount_place_taken`). What its person changed inside one is not
-/// sent while it is listed.
-fn local_folders_held(d: &crate::trace::DeviceView) -> Vec<String> {
+/// The folders device `d` keeps local and lists so, in NFC, with whether
+/// the hold keeps content too: refused `e2ee_required` (contract (p): the
+/// move into it waits, and an edit after the move with it) holds all that
+/// its person changed inside it; one shut out at a mount's place (the
+/// lead's `mount_place_taken`) holds names and moves, never unsent
+/// content (the lead's ruling on seed 14152, "Holds keep names and moves,
+/// never unsent content"): there only a delete waits, and an edit is sent.
+/// The mount's own folder waiting at its old place while the mount waits
+/// for the person's folder (probe B) holds nothing of the content either,
+/// by the same ruling (seed 14152's acceptance is withdrawn).
+fn local_folders_held(d: &crate::trace::DeviceView) -> Vec<(String, bool)> {
     d.listed
         .iter()
-        .filter(|(_, why)| *why == "e2ee_required" || *why == "mount_place_taken")
-        .filter_map(|(at, _)| match at {
-            ListedAt::Device(p) => Some(nfc_path(p)),
+        .filter_map(|(at, why)| match at {
+            ListedAt::Device(p) if why == "e2ee_required" => Some((nfc_path(p), true)),
+            ListedAt::Device(p) if why == "mount_place_taken" => Some((nfc_path(p), false)),
             _ => None,
         })
         .collect()
@@ -147,6 +161,27 @@ fn initial_live(s: &Snapshot) -> Live {
         }
     }
     live
+}
+
+/// Whether `act` of `side` is a device rename from a name inside sync to
+/// one outside it (sync.md 3.14, R14, R21 part 2), and if so the path
+/// (NFC) it took the item to. `before` and `after` are the snapshots
+/// around the act.
+fn taken_out_of_sync(
+    devices: &[crate::scenario::DeviceSpec],
+    side: &Side,
+    act: &Act,
+    before: &Snapshot,
+    after: &Snapshot,
+) -> Option<String> {
+    let (Side::Device(d), Act::Rename { from, to }) = (side, act) else {
+        return None;
+    };
+    let volume = devices.iter().find(|spec| spec.name == *d)?.volume;
+    let (was, now) = (before.device(d)?, after.device(d)?);
+    (!crate::check::outside_sync(&was.tree, from, volume)
+        && crate::check::outside_sync(&now.tree, to, volume))
+    .then(|| nfc_path(to))
 }
 
 /// The right a person's act on a device needs on Hearth to replace or
@@ -645,10 +680,11 @@ fn excuse_all(may: &mut MayStay, counts: BTreeMap<Hash, usize>) {
 
 /// After a lost database: every file on `disk` whose content is not
 /// Hearth's at its path is kept (as a conflict copy, or uploaded again:
-/// I12, R13), so its content is live at least once, and that file may
-/// stay on Hearth whatever a person does to another file with the same
-/// content (seed 8451: the file that came back was a copy of one a
-/// person had renamed out of sync and then edited). "At its path" is as
+/// I12, R13), so its content is live at least once, and each file of it
+/// may stay on Hearth: the first by that life where the content had no
+/// other, each other one beside it (seed 8451: the file that came back
+/// was a copy of one a person had renamed out of sync, which retired it,
+/// and then edited, which retires nothing more). "At its path" is as
 /// the device compares names ([`name_key`]): a folder Hearth renamed in
 /// case only is the same folder to a device whose volume folds case, and
 /// what is in it is found there (seed 7797).
@@ -778,13 +814,30 @@ impl LostDisk {
                 .entries
                 .retain(|p, k| now.get(p).is_some_and(|here| here.same_content(k)));
         }
+        // What the disk holds outside sync the engine neither keeps nor
+        // sends again: it is the person's file there, seen as such, and
+        // gives no content life again (seed 17279: Lap renamed `d1` to
+        // `Thumbs.db`, a delete for sync, lost its database, and then
+        // deleted `Thumbs.db/n2`).
+        if let Some(volume) = self.volume {
+            let disk = self.disk.as_ref();
+            still
+                .entries
+                .retain(|p, _| !crate::check::outside_sync(disk, p, volume));
+        }
         for (h, n) in differing(&still, hearth, self.volume) {
             let c = self.counted.entry(h.clone()).or_insert(0);
             if n > *c {
+                // A content no person had any more is live again in the
+                // disk's file, and that is its first file's allowance;
+                // each other file may stay beside it (seed 8451: Desk
+                // took `c4` out of sync and Lap lost its database; Lap's
+                // `c4` comes back once, not twice).
                 let e = live.entry(h.clone()).or_insert(0);
+                let raised = usize::from(*e == 0);
                 *e = (*e).max(1);
                 let allowed = may.get(&h).copied().unwrap_or(0);
-                excuse(may, &h, allowed + (n - *c));
+                excuse(may, &h, allowed + (n - *c) - raised);
                 *c = n;
             }
         }
@@ -1112,6 +1165,23 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // (content, file) pairs retired since the last settled point or
     // restore (one device's lost database clears nothing: seed 21008).
     let mut retired: BTreeSet<(Hash, Place)> = BTreeSet::new();
+    // Per device, since the last settled point: what each rename of its
+    // person into a name outside sync retired, as the delete for sync it
+    // is (R21 part 2), with the path (NFC) the files went to: (that path,
+    // the content, the retired file). A rename back out that its engine
+    // never saw the first half of is a move (seed 4783), and gives back
+    // what the first half retired.
+    let mut taken_out: BTreeMap<String, Vec<(String, Hash, Place)>> = BTreeMap::new();
+    // Per device, across settled points: the files its person's renames
+    // took out of sync, by the path (NFC) they went to and their content,
+    // retired then once and for all. A later replace or delete of such a
+    // file out there retires nothing more; renamed back into sync it is
+    // a creation, and the record goes.
+    let mut retired_out: BTreeMap<String, Vec<(String, Hash)>> = BTreeMap::new();
+    // The files each device's person moved out of a departed share's
+    // folder, by (device, the path it had there, NFC; content): each goes
+    // up once as a file of its own (R6, seeds 12827 and 51322).
+    let mut returned: BTreeSet<(String, String, Hash)> = BTreeSet::new();
     // What may stay on Hearth in this window beyond what is live.
     let mut may: MayStay = MayStay::new();
     // Of those, the contents a person's change replaced that only waits
@@ -1169,10 +1239,48 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     && !a.listed.contains_key(at)
                     && !step.after.server.mounts.contains_key(&place)
                 {
+                    // (Not a content the person made in that folder: it
+                    // was live from its making, and the folder let go is
+                    // the same file; seed 42228: made there, the share
+                    // left, the folder went up and the person deleted it,
+                    // and counted twice it was looked for after the
+                    // delete. Seed 30987's rule, for the folder let go.)
+                    let made_in_the_folder = |h: &Hash| {
+                        made_at.get(name).is_some_and(|m| {
+                            m.iter().any(|(p, made)| made == h && is_within(p, &place))
+                        })
+                    };
+                    // (Nor a synced file the person moved into the folder:
+                    // its row still names the content at a place the disk
+                    // holds it at no more, and it is the same file, which
+                    // its engine moves on Hearth; seed 40177: `n1/n2`
+                    // moved into `Club`, made where the share's folder had
+                    // been, and the share left. One such row stands for
+                    // one file.)
+                    let mut moved_in: BTreeMap<&Hash, usize> = BTreeMap::new();
+                    for (row, k) in &b.synced.entries {
+                        if let Some(h) = k.hash()
+                            && !is_within(row, &place)
+                            && !b
+                                .tree
+                                .entries
+                                .iter()
+                                .any(|(q, kk)| nfc_path(q) == *row && kk.hash() == Some(h))
+                        {
+                            *moved_in.entry(h).or_insert(0) += 1;
+                        }
+                    }
                     for (q, k) in &a.tree.entries {
                         if let Some(h) = k.hash()
                             && is_within(&nfc_path(q), &place)
+                            && !made_in_the_folder(h)
                         {
+                            if let Some(n) = moved_in.get_mut(h)
+                                && *n > 0
+                            {
+                                *n -= 1;
+                                continue;
+                            }
                             *live.entry(h.clone()).or_insert(0) += 1;
                         }
                     }
@@ -1251,12 +1359,28 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 ),
                 Side::Web => (None, None),
             };
+            // A device rename from a name inside sync to one outside it
+            // is, for sync, the person's delete of what it takes out (R21
+            // part 2: "an item renamed to such a name on one side is
+            // deleted there for sync"), with the rights a delete needs
+            // (seed 50642: Phone-1 renamed the synced `n1` to `.DS_Store`
+            // and the delete went; the file renamed back out to `n3` was
+            // one new version, not a second beside a live `n1`).
+            let taken_out_to =
+                taken_out_of_sync(&trace.scenario.devices, &side, &act, before, &step.after);
+            let removal = taken_out_to.as_ref().map_or_else(
+                || act.clone(),
+                |_| match &act {
+                    Act::Rename { from, .. } => Act::Delete { path: from.clone() },
+                    other => other.clone(),
+                },
+            );
             // The places the folder this act deletes stands for, for R8:
             // its own path and, of each folder in it, the place Hearth
             // has its entry at (seed 32975: the person moved `d2` into
             // `d1` and made `d1` a file, while the web moved `d2/n3` into
             // a share; on Hearth the folder deleted with it is `d2`).
-            let deleted_folders = folder_places(&side, &act, before, made_here, volume);
+            let deleted_folders = folder_places(&side, &removal, before, made_here, volume);
             // The folders of present mounts this act removes on the
             // device: the removal is never sent and nothing of the mount
             // leaves Hearth (the lead, 2026-12-02, `mount_root_missing`),
@@ -1285,10 +1409,21 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 }
                 _ => Vec::new(),
             };
-            for file in superseded(&trace.scenario.devices, &act, &side, before) {
-                if removed_mounts
-                    .iter()
-                    .any(|m| is_within(&nfc_path(&file.path), m))
+            for file in superseded(&trace.scenario.devices, &removal, &side, before) {
+                // (Only what the mount holds on Hearth, a file the device
+                // synced there with that content: a file of the person's
+                // own made in the folder and never sent leaves with the
+                // person's delete like any other; seeds 899, 1375.)
+                let synced_there = match &side {
+                    Side::Device(d) => before.device(d).is_some_and(|dv| {
+                        dv.synced.hash_at(&nfc_path(&file.path)) == Some(&file.hash)
+                    }),
+                    Side::Web => false,
+                };
+                if synced_there
+                    && removed_mounts
+                        .iter()
+                        .any(|m| is_within(&nfc_path(&file.path), m))
                 {
                     continue;
                 }
@@ -1310,6 +1445,22 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 {
                     continue;
                 }
+                // A file the person took out of sync was retired by that
+                // rename (R21 part 2): replacing or deleting it out there
+                // retires nothing more (seed 7352: the synced `n4` renamed
+                // to `Thumbs.db` and then edited; the edit read as a
+                // second delete of `c3`, while a copy of `c3` the person
+                // had made was live at `n2`; seed 13874: also after a
+                // settled point between the two).
+                if let Side::Device(d) = &side
+                    && retired_out.get(d).is_some_and(|out| {
+                        out.iter().any(|(went, h)| {
+                            *h == file.hash && is_within(&nfc_path(&file.path), went)
+                        })
+                    })
+                {
+                    continue;
+                }
                 let place = replaced_file(&side, &file, before, made_here, volume);
                 let item = item_places(&side, &file.path, before, made_here, volume);
                 let h = file.hash;
@@ -1317,7 +1468,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     unsent.entry(d.clone()).or_default().files.push((
                         h.clone(),
                         nfc_path(&file.path),
-                        right_needed(&act),
+                        right_needed(&removal),
                     ));
                 }
                 match file.with_folder {
@@ -1351,15 +1502,36 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 }
                 // Two people replacing the same file (one of them stale)
                 // retire it once: the file is known by its entry.
-                if retired.insert((h.clone(), place)) {
+                if retired.insert((h.clone(), place.clone())) {
                     retire(&mut live, &h);
+                    if let (Side::Device(d), Some(to)) = (&side, &taken_out_to) {
+                        retired_out
+                            .entry(d.clone())
+                            .or_default()
+                            .push((to.clone(), h.clone()));
+                        taken_out.entry(d.clone()).or_default().push((
+                            to.clone(),
+                            h.clone(),
+                            place,
+                        ));
+                    }
+                } else {
+                    // Another person deleted or replaced the file a device
+                    // took out of sync: that act stands whatever the
+                    // device's rename turns out to be, so a rename back out
+                    // unseen gives the file no life again (seed 17864: Lap,
+                    // offline, renamed `d1` to `.DS_Store` and back to `n4`
+                    // while the web deleted `d1/n2`, moved to `n2` by Desk).
+                    for out in taken_out.values_mut() {
+                        out.retain(|(_, th, tp)| !(*th == h && *tp == place));
+                    }
                 }
             }
             // A folder deleted (or made a file) on the device takes along,
             // for R8, the files deleted in it before that the engine never
             // saw gone while the folder was there.
             if let (Side::Device(d), Act::Delete { path } | Act::Retype { path, .. }) =
-                (&side, &act)
+                (&side, &removal)
                 && let Some(files) = unseen_alone.get(d)
             {
                 let folder = nfc_path(path);
@@ -1400,18 +1572,33 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // A file the person moves out of a departed share's folder
                 // is theirs again and goes up from where it is (R6: "until
                 // ... the person acts in it"; seed 12827): live again.
+                // Each device's file so moved out goes up as a file of its
+                // own: a content the share took away when it left (retired
+                // then, kept for its return) is one more version per such
+                // file, once per file however often it moves (seed 51322:
+                // Lap and Phone-1 each moved their own copy of the departed
+                // folder out, and two files went up). One the person made
+                // there since was live from its making.
                 if let Act::Rename { from, to } = &act
                     && in_departed(&departed, before, from)
                     && !in_departed(&departed, before, to)
                     && let Some(dv) = step.after.device(d)
                 {
-                    let to = nfc_path(to);
+                    let (from_n, to_n) = (nfc_path(from), nfc_path(to));
                     for (q, k) in &dv.tree.entries {
+                        let q = nfc_path(q);
                         if let Some(h) = k.hash()
-                            && is_within(&nfc_path(q), &to)
+                            && is_within(&q, &to_n)
                         {
+                            let was_at = format!("{from_n}{}", &q[to_n.len()..]);
+                            let kept = kept_for_return(&departed, &away, before, &was_at, h)
+                                && !made_while_away.get(d).is_some_and(|made| made.contains(h));
                             let e = live.entry(h.clone()).or_insert(0);
-                            *e = (*e).max(1);
+                            if kept && returned.insert((d.clone(), was_at, h.clone())) {
+                                *e += 1;
+                            } else {
+                                *e = (*e).max(1);
+                            }
                         }
                     }
                 }
@@ -1470,9 +1657,53 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     && !crate::check::outside_sync(&dv.tree, to, vol)
                 {
                     let to_n = nfc_path(to);
+                    let from_n = nfc_path(from);
+                    // (Not a content the person made under that name: it
+                    // was live from its making, and the rename is the same
+                    // file; seed 2482: made as `.~lock.report.odt#`,
+                    // renamed to `n3` and deleted, it was looked for after.)
+                    let made_under_it = |h: &Hash| {
+                        made_at.get(d).is_some_and(|m| {
+                            m.iter().any(|(p, made)| made == h && is_within(p, &from_n))
+                        })
+                    };
+                    // (Nor the synced file itself, renamed through the
+                    // name outside sync while its engine saw neither step:
+                    // its row still names the content, and the disk holds
+                    // it at the row's place no more. The engine finds a
+                    // move, as it is; seed 4783: Desk, offline, renamed
+                    // `n1` to `.~lock.report.odt#` and on to `n3`.)
+                    let a_move_unseen = |h: &Hash| {
+                        was.synced.entries.iter().any(|(row, k)| {
+                            k.hash() == Some(h)
+                                && !was
+                                    .tree
+                                    .entries
+                                    .iter()
+                                    .any(|(q, kk)| nfc_path(q) == *row && kk.hash() == Some(h))
+                        })
+                    };
+                    // What comes back into sync is no longer out there.
+                    if let Some(out) = retired_out.get_mut(d) {
+                        out.retain(|(went, _)| !is_within(went, &from_n));
+                    }
+                    // (Such a move unseen was no delete for sync either: what
+                    // the rename in retired is live again.)
+                    if let Some(out) = taken_out.get_mut(d) {
+                        out.retain(|(went, h, place)| {
+                            if !(is_within(went, &from_n) && a_move_unseen(h)) {
+                                return true;
+                            }
+                            retired.remove(&(h.clone(), place.clone()));
+                            *live.entry(h.clone()).or_insert(0) += 1;
+                            false
+                        });
+                    }
                     for (q, k) in &dv.tree.entries {
                         if let Some(h) = k.hash()
                             && is_within(&nfc_path(q), &to_n)
+                            && !made_under_it(h)
+                            && !a_move_unseen(h)
                         {
                             *live.entry(h.clone()).or_insert(0) += 1;
                         }
@@ -1483,6 +1714,31 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         .entry(d.clone())
                         .or_default()
                         .renamed(volume, from, to);
+                    // What the person made goes where the rename takes
+                    // it: a later file under the old name is another one
+                    // (seed 42299: a copy made as `cache.tmp` was renamed
+                    // to `n1`, and the synced file renamed to `cache.tmp`
+                    // and back out to `n4` was taken for the copy, made
+                    // there, and so for no new version).
+                    // A rename that takes them out of sync retired them
+                    // (R21 part 2): they are no longer made there, and a
+                    // rename back into sync is a creation (seed 26185: an
+                    // edit renamed to `cache.tmp` and on to `n4`).
+                    if let Some(m) = made_at.get_mut(d) {
+                        let (from_n, to_n) = (nfc_path(from), nfc_path(to));
+                        let out = taken_out_to.is_some();
+                        *m = std::mem::take(m)
+                            .into_iter()
+                            .filter(|(p, _)| !(out && is_within(p, &from_n)))
+                            .map(|(p, h)| {
+                                if is_within(&p, &from_n) {
+                                    (format!("{to_n}{}", &p[from_n.len()..]), h)
+                                } else {
+                                    (p, h)
+                                }
+                            })
+                            .collect();
+                    }
                 }
                 made.entry(d.clone()).or_default().note(&act);
             }
@@ -1897,7 +2153,17 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     .devices
                     .values()
                     .flat_map(|d| {
-                        let held = local_folders_held(d);
+                        // (And the mount's own folder waiting at its old
+                        // place, probe B: what is new in it waits with it.)
+                        let held: Vec<String> = local_folders_held(d)
+                            .into_iter()
+                            .map(|(p, _)| p)
+                            .chain(
+                                crate::check::folders_waiting_with_a_mount(d)
+                                    .into_iter()
+                                    .map(nfc_path),
+                            )
+                            .collect();
                         d.tree
                             .entries
                             .iter()
@@ -2042,6 +2308,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             .map(|(place, _)| place.clone())
             .collect();
         for (device, changes) in &unsent {
+            // The folders this device keeps local: those that hold all
+            // their person changed, and those that hold only a delete.
+            let (held_all, held_deletes): (Vec<String>, Vec<String>) = {
+                let (all, deletes): (Vec<_>, Vec<_>) = step
+                    .after
+                    .device(device)
+                    .map_or_else(Vec::new, local_folders_held)
+                    .into_iter()
+                    .partition(|(_, content)| *content);
+                (
+                    all.into_iter().map(|(p, _)| p).collect(),
+                    deletes.into_iter().map(|(p, _)| p).collect(),
+                )
+            };
             let mut pending: BTreeMap<usize, &Hash> = changes.under(&refused).collect();
             pending.extend(changes.under(&departed_folders));
             pending.extend(changes.held_under(&refused, &step.after.server.tree));
@@ -2061,11 +2341,16 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             // mount's place) waits with the folder while it is listed so
             // (contract (p): the person's move into it waits, and an edit
             // after the move with it; seeds 8010, 6480, 3272).
-            let held: Vec<String> = step
-                .after
-                .device(device)
-                .map_or_else(Vec::new, local_folders_held);
-            pending.extend(changes.under(&held));
+            // (A folder at a mount's place holds only a delete: the
+            // edit, its file still on the disk, is sent.)
+            if let Some(d) = step.after.device(device) {
+                pending.extend(changes.under(&held_all));
+                pending.extend(
+                    changes
+                        .under(&held_deletes)
+                        .filter(|(i, _)| !crate::listing::has_file(&d.tree, &changes.files[*i].1)),
+                );
+            }
             // And a change of a file Hearth has inside a mount that waits
             // for such a folder at its place: that mount is not synced on
             // this device while it waits, and nothing is written into it
@@ -2087,13 +2372,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             // the device writes nothing into it (I10; R21 part 3), so the
             // person's delete there waits (seed 37817: Desk made `d1` a
             // file while Lap moved it into `F5.TXT`, which waits on Desk).
+            // So does a mount whose folder the person removed (the lead's
+            // ruling on seeds 9157, 9276, 14315: "its content stays on
+            // Hearth in the share"; the fifth review's probe 5: an edit of
+            // a file Hearth moved into it went up as new in home, and the
+            // old content rightly stayed in the share).
             let waiting_on_hearth: Vec<String> =
                 step.after.device(device).map_or_else(Vec::new, |d| {
                     d.listed
                         .iter()
                         .filter_map(|(at, why)| match at {
                             ListedAt::Hearth(p)
-                                if why == "name_clash" || why.starts_with("device_refused:") =>
+                                if why == "name_clash"
+                                    || why == "mount_root_missing"
+                                    || why.starts_with("device_refused:") =>
                             {
                                 Some(nfc_path(p))
                             }
@@ -2155,6 +2447,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             }
             unsent.retain(|_, changes| !changes.files.is_empty());
             made.clear();
+            taken_out.clear();
             with_folder.clear();
             moved.clear();
             unseen_alone.clear();

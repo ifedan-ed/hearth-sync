@@ -240,6 +240,13 @@ pub struct DeviceView {
     /// The engine is paused waiting for the person, and why
     /// (`mass_change`, `root`, `instance`).
     pub paused: Option<String>,
+    /// For a `mass_change` pause, the crossings it names (the lead's
+    /// rulings R1W and MR2): each a mount and a side with the items the
+    /// pause counted there. A confirmation of that pause restarts exactly
+    /// those counts, and every other count of the device runs on. `None`
+    /// where the runner does not report them; the model then reads them
+    /// from its own counts. Empty while no `mass_change` pause stands.
+    pub pause_crossings: Option<Vec<Crossing>>,
     /// How long the device's machine has been on, in microseconds from
     /// any fixed start: its monotonic clock, sleep included, added up over
     /// its boots, so that time it was off never counts and no wall-clock
@@ -248,6 +255,21 @@ pub struct DeviceView {
     /// report it; the model then measures on Hearth's clock
     /// ([`Snapshot::time`]), as for a device that never reboots.
     pub on_time: Option<i64>,
+}
+
+/// One crossing of the mass-change guard that a pause names (sync.md
+/// 3.11, R1, the lead's R1W and MR2): the mount, the side and the items
+/// counted there, which together passed both thresholds.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Crossing {
+    /// `device` (the disk) or `hearth`.
+    pub side: String,
+    /// The mount by its path on Hearth (`""` is home).
+    pub mount: String,
+    /// The items counted, each once: on the device's side by the path on
+    /// the disk where it lost its content, on Hearth's by the entry's
+    /// path then.
+    pub items: BTreeSet<String>,
 }
 
 /// Which item a listing is about. An item a device cannot sync is on its

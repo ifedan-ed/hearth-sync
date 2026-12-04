@@ -1194,6 +1194,123 @@ another name"), trashed, and reported without the trash; the companion
 is E61's exception (seed 7122's shape with a current file of the
 device's content: no trash, nothing reported).
 
+### A removed mount's folder and what Hearth moves into it (2026-12-03; seeds 9157, 9276, 14315)
+
+The lead accepted the model's reading as a ruling:
+
+- "A share whose folder the person removed (MountRootMissing) is not
+  synced on that device.
+- What Hearth moves into it from home leaves that device by the ordinary
+  rows (R21 part 2's pattern); its content stays on Hearth in the share.
+- An edit the device holds goes up as new in home."
+
+Built in the stand-in (the merge is shown such a mount under an ignored
+name, and `hold_back` keeps it on Hearth as it is). Regressions
+`seeds_9157_9276_14315_a_folder_moved_into_a_removed_mount_has_left_sync`
+and `seeds_4127_5061_a_file_moved_into_a_removed_mount_leaves_the_device`.
+
+### A mount waiting for a name, and what Hearth moves into it (2026-12-03; seed 46119)
+
+The lead, on the model's proposal, read as the ruling on seeds 9157,
+9276 and 14315:
+
+- "A mount waiting as name_clash is not synced on that device."
+- "What Hearth moves into it leaves the device by the ordinary rows; its
+  content stays on Hearth in the mount."
+- "An unsent device edit is never dropped: it goes up as a new file in
+  home at its place on the device, and Hearth's moved file is left
+  alone."
+- The principle for any similar case: "the person's unsent edit must
+  always end up on Hearth (or in a kept copy), never only on a device
+  waiting on something it may never resolve."
+
+A mount waits for a name where the device's volume holds its name as
+one with an item of the disk's own that is not at exactly its place
+(Q2 of the third review's answers: R42, not `mount_place_taken`).
+Built in the stand-in (`mounts_waiting_for_a_name`: the merge is shown
+such a mount under an ignored name, and `hold_back` keeps it on Hearth
+as it is, listed `name_clash` once as its root, as for
+`roots_missing`). The checkers needed no change: I1 and I2 found the
+lost edit. Regression
+`seed_46119_an_unsent_edit_of_a_file_moved_into_a_waiting_mount_goes_up_as_new`
+and its companion (without the edit the file leaves the device and
+nothing goes up).
+
+### The web and a mount's top (2026-12-03; seed 7119)
+
+The lead: "A web delete or retype of a mount's top is refused and
+changes nothing, as contract 5.2 says (403 mount_root: a mount's root
+entry cannot be moved, renamed, deleted or replaced). The only exception
+is a web rename of the top, which contract (o) reads as the mount's
+move. A share leaving is its own act (admin share-leave), never a
+delete." Built in the stand-in's simulated web (`web_act`: such an act
+is not carried out, `applied: false`). Regression
+`seed_7119_a_web_retype_of_a_mounts_top_is_refused` (Hearth's root
+stays; Lap's delete of its folder is listed `mount_root_missing` and
+nothing is sent).
+
+### A pause's crossings decide only what restarts (2026-12-03; MR2)
+
+The lead: "Whether a pause was due is judged only by the model's own
+counts. The pause's named crossings decide only which (side, mount)
+windows its confirmation restarts. That keeps the model independent of
+the engine and keeps MassCountIgnoresQuietDay reported. One addition: if
+a pause names a (side, mount) window where the model's own count shows
+nothing counted, report it. A confirmation must not restart a window the
+engine had no reason to name."
+
+Built: the first part (`end_approval`: `due` from `Approval::named`, the
+restart from `Approval::given`), and the addition (2026-12-03): where the
+trace gives the crossings, each named (side, mount) whose count the model
+shows empty (`Approval::total`: the count before the confirmation with
+the plan it let through) is a finding at the confirmation, judged where
+the pause is owed its due (no outside event between). Unit test
+`check::tests::mr2_a_pause_that_names_an_empty_window_is_reported`.
+
+Why only there (the fifth review's note 6): an outside event between
+the pause and its confirmation (a web act, another device's round) can
+empty a window the pause rightly named when it was shown; the model's
+count at the confirmation then shows nothing, and the engine named it
+for a reason the model no longer sees. Judged always, the addition
+would report a correct engine. Restarting a window the count shows
+empty changes nothing in the model's count, so nothing is lost by the
+narrower judgement but the report itself.
+
+### R1's window and an idle confirm (2026-12-02)
+
+The lead: "A confirm act with no pause standing is a no-op and restarts
+no count window. Only a confirmation that answers a standing pause, or
+R1's quiet day, ends a window."
+
+The model already judged so: `check_mass_change` passes over a confirm
+where the device shows no pause, and the stand-in opens an approval only
+on a `mass_change` pause. Unit test
+`check::tests::ruling_r1_an_idle_confirm_restarts_no_window` (three idle
+confirms among sixty deletes: reported once).
+
+### MR2, the pause's crossings (2026-12-03; the simulator's quick seed 20619)
+
+The lead: the engine "did pause on a mass change and was confirmed three
+times. But the model's trace lacks the pause's crossings, so the model
+infers them from its own count, and where its count hadn't crossed, it
+treats the confirmation as answering nothing. Add the field: a pause
+event carries its crossings, meaning for each mount and side the items
+it named. A confirmation restarts exactly those windows, as the world
+does."
+
+Built: `DeviceView::pause_crossings` (`trace::Crossing`: side, mount,
+items; docs/model-needs.md has the format), read at the confirmation in
+`check/guard.rs` (`given_crossings`; whether the pause was due stays the
+model's own counts' to say: an engine that counted across a quiet day
+would name more than it may, the mutant of R1 (b)), and filled by the stand-in at
+each pause from its own counts (`mass_change` returns the crossings, each
+item by the path it lost its content at, `Items::path_of`); the
+stand-in's approval restarts those. Where a trace gives none, the
+crossings are read from the counts as before. Unit test
+`check::tests::mr2_a_confirmation_restarts_the_crossings_its_pause_named`
+(Hearth's side named: nothing reported; only the device's side named:
+Hearth's count runs on and is reported).
+
 ### A move into a folder held out of sync (2026-12-02; seeds 29999, 5539)
 
 The lead: "Both follow one principle: a move into a folder held out of
@@ -1233,6 +1350,152 @@ the delete go; a `holds_listed` on Hearth's `d1` reported) and
 `seed_5539_*` (with the companion: the mount moved off its place, the
 move goes within home).
 
+### Holds keep names and moves, never unsent content (14152, 46119) (2026-12-04; the fifth review's finding 2)
+
+The lead, on the fifth review's finding 2 (seed 14152 read on
+2026-12-02 by the held-folder principle, before the principle of seed
+46119): "A hold may hold names and moves, never content."
+
+- "Desk's edit c8 goes up as an edit of the Hearth entry it was synced
+  from: d2/n2, where Hearth still holds the base c4. It is sent with the
+  contract's condition on that version. Only the move of d2 into Team
+  stays held, and listed as now. Nothing new appears on Hearth: no home
+  folder Team, and no new name."
+- "If that entry changed or went away on Hearth meanwhile, the edit
+  takes the ordinary row instead. A change gives a conflict copy beside
+  the entry. A delete or move gives an upload as new in home at the
+  entry's last synced place, the way 46119 went new because Hearth had
+  moved its base." So 46119 and 14152 are one rule: the content goes to
+  its Hearth entry if that entry is unchanged, otherwise it is kept as
+  new or as a conflict copy; it never waits on the device.
+- "No exception for the folder listed mount_place_taken. An unsent edit
+  of a file inside it follows the same rule: an edit of its Hearth entry
+  wherever Hearth holds it now, or new or a conflict copy if that entry
+  changed or went away. The folder itself stays listed and waiting."
+
+The held-folder principle (seeds 29999, 5539) still decides what stays
+listed and waiting; it never holds back unsent content.
+
+Built in the checker (`outcome::local_folders_held`: a folder at a
+mount's place holds only a person's delete, and the mount's own folder
+waiting at its old place, probe B, holds no change at all; the record of
+seed 14152's acceptance, `folders_waiting_with_a_mount` there, is
+withdrawn) and in the stand-in (`send_held_edits`, at the end of
+`hold_back`). A move of the entry within what this device syncs is
+"wherever Hearth holds it now"; a move into a mount not synced here is
+46119's, which `hold_back` already sends as new.
+
+Open, for the lead: where the row needs a right the mount does not give
+(an edit of a mount's entry without `UPDATE`, a copy or a new file
+without `CREATE`), or the entry's last synced folder is gone from Hearth
+too, the contract gives the edit no way up; the stand-in keeps it
+waiting with the hold there. Also open: a file the device holds outside
+the held folder while Hearth moved its entry's folder into the waiting
+mount (seed 28211: the web moved `n2` into `Club`, which waits for
+Desk's folder, and Desk edited `n2/n3`). Its entry is now inside a mount
+not synced here, so by the ruling the edit should go up as new in home
+at its last synced place, `n2/n3`. But `n2` itself went into the mount
+with the entry, so no home folder is left there, and Desk's own `n2`
+still stands for the moved entry. The stand-in keeps the edit waiting
+there, as before (nothing is written into the mount, I3). Contract (p)'s `e2ee_required` folder is
+not under this ruling: the contract has an edit after the move into it
+wait with it.
+
+The ruling is enforced through I1, I7 and I8 rather than a rule of its
+own (the fifth review's note 7, said of 46119): an engine that keeps
+the edit on the device only leaves the old content on Hearth with no
+allowance (I7), and the content nowhere else (I1). A later listing code
+that could be true of such a file must be checked against this ruling.
+Regressions `seed_14152_a_held_move_sends_its_edit_to_the_entry` and
+its companion (`c8` kept on the device only, Hearth's entry at `c4`:
+reported).
+
+### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
+
+Each with its seed and regression in tests/regressions.rs; each that
+narrowed a rule has its companion.
+
+- A file the person took out of sync (renamed into a name outside it)
+  was retired by that rename, once. Replacing, retyping or deleting it
+  out there afterwards retires nothing more (seed 7352, and 13874 and
+  47002 the same: a checker fault in `outcome::check_outcome`; the copy
+  the person had made of it and brought into sync is a live version).
+  That holds across settled points, until the file comes back into
+  sync (seed 13874).
+  A lost database's disk file that gives such a content life again is
+  that life's one file on Hearth, not one more beside it (seed 8451's
+  companion: Lap's `c4` comes back once). What a lost database's disk
+  holds outside sync gives no content life again: the engine neither
+  keeps nor sends it, and it is the person's file there (seed 17279).
+  What the person made follows their renames: a later file under the
+  old name is another one (seed 42299: the synced file renamed out of
+  sync to where a copy had been made, and back out, is a new version).
+  A rename out of sync ends that record, as the delete for sync it is:
+  renamed back in, the person's file is a new version (seed 26185).
+- A folder of the person's at a mount's place, let go when the mount
+  leaves, holds versions of the person's own, except a synced file the
+  person moved into it: that is the same file, which the engine moves
+  on Hearth (seed 40177, generated whole).
+- Where another person deletes or replaces the same file while a device
+  holds it out of sync, that act stands. The device's rename back out,
+  unseen by its engine, gives the file no life again (seed 17864: a
+  checker fault; Desk moved `d1/n2` out of `d1`, the web deleted it, and
+  Lap, offline, had renamed `d1` to `.DS_Store` and back to `n4`).
+- A pause shown while an approval runs names the running approval's
+  windows again only while the plan left still has items in them (seed
+  16189, and 9910, 12755, 13922, 15775, 39679, 45953 and 53108 the same: a
+  stand-in fault in `mass_change`). Between a pause and its confirmation
+  someone moved, deleted or retyped the folder of the counted files, and
+  the next pause named the emptied window again, which MR2's addition
+  reports: a confirmation must not restart a window the engine had no
+  reason to name.
+
+### Readings of the model's own, from the open seeds of the proof on 054f9a9 (2026-12-03, night)
+
+Each with its seed and regression in tests/regressions.rs; each that
+narrowed a rule has its companion.
+
+- An item the person moved into a folder held whole keeps its place in
+  that folder across a settled point while it waits. Its row stays at
+  Hearth's old place, so the person's later delete of it there is
+  theirs (seed 46152: a checker fault in `EntryPlaces::restart`; the
+  companion, the delete sent without the person's act, is reported).
+- R18's "back to where Hearth has it" is Hearth's present place of the
+  entry: a synced item moved into the person's local folder in a
+  read-only mount, which Hearth moved meanwhile, goes there (seed 47329:
+  a checker fault in `moved_back`; the companion, taken out elsewhere,
+  is reported).
+- R1's count is judged at the step that adds to it (seed 47204: a
+  checker fault in `Guard::judge`; the companion, one more removal
+  against the smaller tree, is reported).
+- What Hearth adds below an item that waits in a departed share's
+  folder stays on Hearth (seed 46812: a stand-in fault in `hold_back`).
+- R52's accepted risk is a replace on a mount with versions: one on a
+  mount without them trashes, whatever happened behind Hearth's back
+  before the move (seed 48046: a stand-in fault in
+  `hearth_keeps_nothing`; the companion, the same replace in home,
+  passes as the accepted risk).
+- A device rename into a name outside sync is the person's delete for
+  sync (R21 part 2) in the count of versions too: it retires what it
+  takes out, with a delete's rights; renamed back out the file is a new
+  version, unless its engine never saw the first rename (a move, seed
+  4783) (seed 50642: a checker fault in `outcome::check_versions`; the
+  companion, the file renamed back out lost, is reported).
+- Each device's file moved out of a departed share's folder goes up as
+  a file of its own, one version per file (seed 51322: a checker fault
+  in `outcome::check_versions`; the companion, a third copy, is
+  reported).
+- A mount that leaves takes no folder with it: the folder left behind
+  is a departed folder, and the person's delete of it, once the mount
+  is back at another place, removes no mount's folder (seed 52513: a
+  checker fault in `History`; the companion, the returned mount's own
+  folder deleted, must be listed `mount_root_missing`). And a mount
+  whose new folder the person removed after it came back still left its
+  old folder behind: that folder stays `no_longer_shared` (Q3); only a
+  removal before the mount left leaves none behind (seed 7525), judged
+  by when each happened (`History::departed_folder`, found by the same
+  companion).
+
 ### Readings of the model's own, from the open seeds of the proof on e31cc8b (2026-12-02, evening)
 
 Each with its seed and regression in tests/regressions.rs; each that
@@ -1267,6 +1530,88 @@ narrowed a rule has its companion.
 - A move into a mount's folder waiting at a place the person's folder
   holds (probe B) waits with it, by the lead's principle (seed 44307: a
   checker fault).
+
+From the proof on 308eabe (stopped at its first two spans, nine seeds),
+each with its regression:
+
+- "The same device under another name" answers for I1 only at the moment
+  the content leaves: a content a download brings back later is not
+  staying, and the stand-in trashes the file (seeds 3498, 1846, 3989,
+  679: brought out by the R52 ruling, Hearth's copy no longer answering).
+- A file the person made under a name outside sync and renamed out is one
+  version (seed 2482: seed 41927's rule counted it twice).
+- Deleting a mount's folder retires nothing the mount holds on Hearth,
+  but a file of the person's own in it, never sent, leaves with the
+  delete (seeds 899, 1375); and the run's start is taken in before its
+  first step is judged (`History::note`; seeds 1375, 3350).
+- A home folder another device makes at the old name of a mount waiting
+  under probe B is another item that wants the place: `name_clash` on
+  Hearth (seeds 395, 3350: a stand-in fault).
+- A retype takes the person's spelling, as the disk reads it (the
+  simulator's MR-retype-spelling; `apply_act`), with its companion.
+
+From the proof on 4901640 (stopped after spans 0 to 6000), each with its
+regression:
+
+- A mount whose folder the person removed leaves no departed folder (R6)
+  on that device: the folder they made at its place is theirs and, with
+  the mount gone, an ordinary home item (seed 7525; `History::departed_folder`
+  and the stand-in's `share_left_on`).
+- A file the web moves into a mount whose folder the person removed
+  leaves the device, as a file moved out of what it syncs (seeds 4127,
+  5061: a stand-in fault).
+- A rename out of a name outside sync is a creation only where the synced
+  file itself was not renamed through it unseen (seed 4783: seed 41927's
+  rule counted a version too many).
+- No `name_clash` in the old place of a folder moved into a folder held
+  whole (the shrunk seed 5539 again; `keep_places_of_holders`).
+- A pause shown while an approval runs names the running approval's
+  counts too, and the generator confirms for each side of each mount as
+  well: with MR2 a confirmed plan may pause again on another side (seed
+  6630; the generator's invariant says so).
+
+From the proof on 2380c20 (stopped after spans 0 to 14000 when the build
+server was overloaded; 0 to 6000, 10000 and 12000 clean):
+
+- A mount whose folder the person removed is not synced on that device
+  (the lead's ruling above, "A removed mount's folder and what Hearth
+  moves into it"; seeds 9157, 9276, 14315).
+- A move into a probe B waiting mount folder waits with it in the
+  settled outcome too (seed 14152). The reading that an edit made there
+  stays unsent is withdrawn by the lead's ruling of 2026-12-04 ("Holds
+  keep names and moves, never unsent content", above).
+
+From the proof on 054f9a9 (spans 22000, 26000, 40000 and 42000), each with its regression:
+
+- A row of an item the stand-in makes keep its name on the device after
+  the merge (`keep_places_of_holders`) is synced at its own place on
+  Hearth where the name it keeps here is another entry's once the round
+  is done, as the merge's rule of seed 39393 has it (seed 23582: a
+  rotation of three names on APFS, one of them refused; `hold_back`
+  put back the entry the device's name points at, the two rows met, the
+  one-row-per-path rule of seed 36407 dropped the item's, and the file
+  went up again as new). The companion: under a name free on Hearth the
+  row stays under the device's name.
+- A synced folder Hearth deleted, held on the device for an item in it
+  that waits with an item of Hearth's listed once for all it holds (the
+  device end of a pair pointing into a mount waiting for the person's
+  folder at its place), waits with it, covered by that one listing and
+  listed nothing of its own: the lead's principle on seed 29999, mirrored
+  for a move by another hand (seed 27120: a checker fault in `check_i8`,
+  `Listings::holds_a_move_into_a_held_item`). The companion: with the
+  waiting item out of the folder, the folder is reported.
+- A folder the person makes again at the place of a mount whose folder
+  they removed, after deleting unseen the folder of theirs shut out
+  there, is theirs as well: listed `mount_place_taken` and shut out in
+  its turn (seed 40177: a stand-in fault in `take_mount_places`, which
+  passed it over for the listing standing at the place). The companion:
+  the place left empty lists nothing but the mount's missing folder.
+- A file the person made in their folder at a mount's place is one
+  version when the place lets the folder go (the mount left or moved
+  away): seed 30987's rule for a move out, now for the folder let go too
+  (seed 42228: a checker fault in `outcome`; the companion, the file
+  lost without a delete, is reported; seed 22805's copy of the share's
+  file kept there still counts).
 
 ### Readings of the model's own, from the proof on e31cc8b (2026-12-02)
 
@@ -1647,6 +1992,13 @@ on the branch review-model-2) that blocked or had to be fixed soon are
 fixed at the root, each with its test; the proof on one head is recorded
 there. What the model does not cover is said here, so that nobody takes
 the gap for strength.
+
+From the fifth review (2026-12-04), note 5: two excuses decide that a
+file is the synced file itself by its content alone (`a_move_unseen`,
+seed 4783's rule; `moved_in`, seed 40177's). Where a second file holds
+the very bytes, a version the person made can go uncounted. No content
+can end nowhere through them. They should follow the synced row's entry
+where the trace names one (R50).
 
 Of that review's notes these remain:
 

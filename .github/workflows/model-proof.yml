@@ -1,0 +1,85 @@
+# The reference model's whole proof, sharded (docs/model.md, "the proof"):
+# seeds FIRST to LAST in spans of 2,000, one span per runner, with the
+# coverage gate on, and the determinism pairs (500 seeds at 0, 17,000 and
+# 52,000, each run twice on runners of its own, their digests compared).
+# Run by hand on the head under review; a span that fails prints its seed.
+# One span takes about half an hour, so the whole proof takes about as long
+# as its slowest runner instead of the thirteen hours of one machine.
+name: model-proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      first:
+        description: first seed (a multiple of 2000)
+        default: "0"
+      last:
+        description: last span's first seed
+        default: "52000"
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  spans:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - id: list
+        run: echo "list=$(seq -s, ${{ inputs.first }} 2000 ${{ inputs.last }} | sed 's/^/[/;s/$/]/')" >> "$GITHUB_OUTPUT"
+  span:
+    needs: spans
+    strategy:
+      fail-fast: false
+      matrix:
+        first: ${{ fromJSON(needs.spans.outputs.list) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Seeds ${{ matrix.first }} to ${{ matrix.first }} + 1999
+        env:
+          MODEL_SEEDS: "2000"
+          MODEL_FIRST_SEED: ${{ matrix.first }}
+          MODEL_REPORT_EVERY: "1"
+          MODEL_REQUIRE_CELLS: "1"
+        run: |
+          ulimit -c 0
+          cargo test -p hearth-sync-model --release --locked --test properties -- naive_sync_satisfies_every_checker --nocapture
+  digests:
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [0, 17000, 52000]
+        run: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # The digests go to a file of their own, so test output on stderr
+      # never splits a line.
+      - name: Digests of seeds ${{ matrix.first }} to ${{ matrix.first }} + 499
+        env:
+          MODEL_SEEDS: "500"
+          MODEL_FIRST_SEED: ${{ matrix.first }}
+          MODEL_DIGESTS: ${{ github.workspace }}/digests.txt
+        run: |
+          ulimit -c 0
+          cargo test -p hearth-sync-model --release --locked --test properties -- naive_sync_satisfies_every_checker --nocapture
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.first }}-${{ matrix.run }}
+          path: digests.txt
+  same:
+    needs: digests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Each pair of runs gave the same digests
+        run: |
+          for s in 0 17000 52000; do
+            cmp digests-$s-1/digests.txt digests-$s-2/digests.txt
+            echo "$s: $(wc -l < digests-$s-1/digests.txt) lines, sha256 $(sha256sum < digests-$s-1/digests.txt)"
+          done

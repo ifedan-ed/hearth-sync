@@ -155,7 +155,7 @@ world per step.
 | `devices[name].online` | Whether the device has network. |
 | `devices[name].paused` | `None`, or why the engine waits for the person (`mass_change`, `root`, `instance`). |
 | `devices[name].on_time` | How long the device's machine has been on, in microseconds from any fixed start: its monotonic clock, sleep included, added up over its boots (time it was off never counts; no wall-clock skew or jump changes it). R1's quiet day is measured on it (Maintainer's option (b): a count of a mount and side ends after at least 86,400 s of it with no counted removal or overwrite there). `None` until the runner has it: the model then measures on `time`, as for a device that never reboots. A runner that reboots a device gives it in every snapshot. |
-| (wanted) the pause's crossings | For a `mass_change` pause, the crossings it names: each a mount, a side and a count (the lead's ruling R1W: a confirmation answers only the mounts and sides its pause named, restarts those counts, and every other count of the device runs on). Not in a trace yet; the simulator is to supply it from the engine's observation. Until it is there, the model reads the crossings from its own counts: the mounts and sides that the count before the confirmation and the plan it approved together take past both thresholds. |
+| `devices[name].pause_crossings` | For a `mass_change` pause, while it stands, the crossings it names (the lead's MR2, from the engine's `PauseReason::MassChange` items): a list of `Crossing { side, mount, items }`, `side` being `device` or `hearth`, `mount` the mount's path on Hearth (`""` for home), `items` each item counted there once, by the path on the disk where it lost its content on the device's side and by the entry's path then on Hearth's. An empty list while no `mass_change` pause stands; `None` where a runner does not report it, and then the model reads the crossings from its own counts. A confirmation of the pause restarts exactly the counts it names; every other count of the device runs on (R1W). Whether the pause was due the model judges by its own counts (a runner's items are not taken on trust), and a crossing that names a (side, mount) where the model's own count holds nothing, before the confirmation or in the plan it let through, is reported (the lead's addition to MR2: a confirmation must not restart a window the engine had no reason to name; judged where no outside event came between the pause and the end of its approval). A confirmation where no pause stands is a no-op and restarts nothing (the lead's ruling on R1's window). |
 
 ## Requests
 
@@ -393,6 +393,12 @@ other does not is a bug in one of the two checkers.
   waits there is covered the same way (seed 29999: Hearth's `d1` is
   listed nothing). Once the folder is made or freed, the move goes
   first by the ordinary rows, then such a delete.
+- The same the other way (seed 27120, 2026-12-03): where another hand
+  moved a synced item into a mount waiting for the person's folder at
+  its place, the item waits where the device has it, pointing into the
+  mount (seeds 21272, 23873), and a synced folder around it that Hearth
+  deleted stays on the device, listed nothing of its own: the mount's
+  one `mount_place_taken` listing covers it.
 - R52 with no exception but E61: a replace on a mount without versions,
   a delete on a mount without trash and every `deleted` removal put the
   device's content in the computer's trash (or list it `no_trash`), even
@@ -410,6 +416,62 @@ other does not is a bug in one of the two checkers.
   allows (seed 38177).
 - A device's delete never reaches into an item of Hearth's it lists as
   waiting (`name_clash`, `device_refused`): the delete waits.
+- A retype on a disk that folds names takes the act's spelling: the
+  folder (or file) is deleted and the new item made under the name the
+  act gave, as the disk reads it (MR-retype-spelling).
+
+## What the seeds of the sharded proof on a3cfe0b ask of a runner
+
+No trace format changes. What an engine must do:
+
+- A mass-change pause shown while an earlier confirmation's plan runs
+  names, in its crossings, the windows the earlier pause named only
+  while the plan left still removes or overwrites something there. If
+  the files moved away (into another mount, by Hearth or by the person),
+  or were deleted or retyped, between the pause and its confirmation,
+  the window that emptied is not named again (seed 16189 and the others
+  of its family).
+- A file the person renamed into a name outside sync, and then edited
+  or deleted there, was sent as a delete once: nothing more goes for it
+  (seed 7352).
+
+## What the open seeds of the proof on 054f9a9 (spans 46000 to 50000) ask of a runner
+
+No trace format changes. What an engine must do:
+
+- A mount waiting on Hearth for a name the device's volume holds as one
+  with an item of the disk's own (`name_clash`, the lead's Q2) is not
+  synced on that device (the lead's ruling on seed 46119). What Hearth
+  moves into it from home leaves the device by the ordinary rows. An
+  unsent edit of such a file goes up as a new file in home at its place
+  on the device, and Hearth's moved file stays as it is. An unsent edit
+  always ends up on Hearth or in a kept copy.
+- What Hearth adds below a synced item that waits in a departed share's
+  folder (R6) is not downloaded. It is not written into the departed
+  folder, and the device records no row for it: the folder's one
+  `no_longer_shared` listing covers it (seed 46812).
+- A replace on a mount without versions puts the device's old content
+  in the computer's trash. This holds also when the content was changed
+  behind Hearth's back while the file was on a mount with versions,
+  before it moved: R52's accepted risk is a replace on a mount with
+  versions only (seed 48046).
+- The mass-change guard counts at the step that removes or overwrites a
+  file. A run that removes nothing in a mount and side owes no pause
+  there, even when a smaller synced tree makes an old count larger
+  than a quarter (seed 47204).
+- A synced item the person moved into a folder of their own that the
+  rights keep local, which Hearth meanwhile moved too, goes to Hearth's
+  place (row C, R18) (seed 47329).
+- A synced item the person moved into a folder held whole, and then
+  deleted there, is the person's delete by the ordinary rows: the
+  delete of Hearth's entry at its old place is sent (seed 46152).
+- Each device's own copy that its person moves out of a departed
+  share's folder goes up from where it lands as a file of its own, also
+  when another device already sent up its copy of the same content (seed
+  51322).
+- A synced file renamed to a name outside sync and then back out, with
+  the engine seeing both renames, is a delete for sync followed by a
+  creation (R21 part 2); seen as one move, it is a move (seed 50642).
 
 ## A restore from the trash (contract (r), Hearth main 48b8c555)
 
@@ -423,3 +485,19 @@ extension split for files only, from the last dot when it is not the
 first character; the minute in the server's local time), and a second
 clash refused 409 `exists` with nothing changed. Today such a name is
 reported by the I10 rule on invented names (R15).
+
+## The lead's ruling of 2026-12-04: holds keep names and moves, never unsent content
+
+No trace format change. A runner must follow it (docs/model.md, "Holds
+keep names and moves, never unsent content (14152, 46119)"):
+
+- An unsent edit of a file held at a mount's place (in the person's
+  folder listed `mount_place_taken`, or in the mount's own folder
+  waiting where the device knew it) goes up as an edit of the Hearth
+  entry it was synced from, wherever Hearth holds it now, with the
+  contract's condition on the synced version. The move stays held and
+  listed as before.
+- If that entry changed on Hearth meanwhile, a conflict copy beside it;
+  if it was deleted, or moved into a mount this device does not sync,
+  an upload as new in home at its last synced place.
+- A delete inside such a folder still waits with it.
