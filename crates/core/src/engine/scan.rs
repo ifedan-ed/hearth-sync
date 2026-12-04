@@ -92,7 +92,7 @@ use std::collections::BTreeSet;
 
 use super::{Engine, EngineResult, PauseReason, secs};
 use crate::env::Env;
-use crate::fs::{EntryKind, FsError, Meta};
+use crate::fs::{DirEntry, EntryKind, FsError, Meta};
 use crate::ids::{Kind, NodeId};
 use crate::names::{LocalName, LocalPath, is_engine_name, name_key};
 use crate::store::{Store, Write};
@@ -242,10 +242,17 @@ impl<S: Store> Engine<S> {
     /// - a folder that is not a synced mount's folder is the known one by
     ///   its number: whichever way it is read, rule 2 keeps its node by
     ///   the name, so the answer changes nothing and no read is spent;
-    /// - a synced mount's folder is the known one only while one of its
-    ///   known children is still inside it, as rule 3 asks of a moved
-    ///   folder (E36), or when it had none (nothing then tells the two
-    ///   apart, and nothing of the mount can read as deleted).
+    /// - a synced mount's folder is the known one unless it holds
+    ///   something and nothing in it is known: neither by number and
+    ///   content (`is_known_child`) nor by the name and kind of a known
+    ///   child (`has_known_name`). An ordinary save replaces a file under
+    ///   its name with a new number, an edit in place changes its size
+    ///   and time, and the person may empty the folder: none of these is
+    ///   the folder made again. Asked for a known child by number and
+    ///   content alone, the share's folder read as made again after any
+    ///   edit of its only file, and the share stopped for good, listed
+    ///   (the simulator's regression e61 on a volume without birth
+    ///   times). The limits of this are in docs/core-design.md.
     ///
     /// A folder the disk will not list is taken as the known one: nothing
     /// inside it is read, so nothing of it reads as deleted or new, and the
@@ -270,10 +277,26 @@ impl<S: Store> Engine<S> {
         if known.is_empty() {
             return Ok(true);
         }
-        match self.outside(env)?.fs.list_dir(path) {
-            Ok(inside) => Ok(inside.iter().any(|x| is_known_child(&known, &x.meta))),
-            Err(_) => Ok(true),
+        let Ok(inside) = self.outside(env)?.fs.list_dir(path) else {
+            return Ok(true);
+        };
+        // What sync leaves alone (ignored names, the engine's own) says
+        // nothing either way: a folder holding only that is empty here.
+        let mut holds_something = false;
+        for x in &inside {
+            let child = path.join(&x.name);
+            let is_folder = x.meta.kind == EntryKind::Folder;
+            if view::path_strs(&child)
+                .is_some_and(|parts| self.ignore.is_ignored(&parts, is_folder))
+            {
+                continue;
+            }
+            if is_known_child(&known, &x.meta) || has_known_name(&known, x) {
+                return Ok(true);
+            }
+            holds_something = true;
         }
+        Ok(!holds_something)
     }
 
     /// The local pictures of the items the tree has in folder `n`: what a
@@ -1630,6 +1653,22 @@ fn is_known_child(known: &[LocalRow], found: &Meta) -> bool {
                 (Kind::Folder, EntryKind::Folder) => true,
                 _ => false,
             }
+    })
+}
+
+/// Whether an entry read inside a folder bears the name of one of the
+/// items the tree knows in it, and is of its kind: the other evidence
+/// that a folder without a birth time is the known folder
+/// (`Engine::folder_known_here`). A save by replacement keeps the name and
+/// changes the number; an edit in place keeps both and changes the size
+/// and the time.
+fn has_known_name(known: &[LocalRow], found: &DirEntry) -> bool {
+    known.iter().any(|k| {
+        k.name == found.name
+            && matches!(
+                (k.kind, &found.meta.kind),
+                (Kind::File, EntryKind::File) | (Kind::Folder, EntryKind::Folder)
+            )
     })
 }
 

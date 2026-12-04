@@ -512,6 +512,10 @@ impl<S: Store> Engine<S> {
         // counted by are forgotten in its result, and lose their items
         // with their nodes (`Write::DelNode`: review 2026-12-04, finding
         // 2; the folder's node alone left the files' items approved).
+        // (No operation of a circle is of a kind counted for a mass
+        // change today, so the members add nothing yet and a test cannot
+        // tell their removal from the node's alone; the one call gives
+        // both, and holds when a counted kind joins a circle.)
         let covered = self.nodes_in_flight(std::slice::from_ref(op))?;
         let mut b = vec![Write::DelOp(op.id)];
         b.extend(covered.into_iter().map(Write::DelApprovedMassCounted));

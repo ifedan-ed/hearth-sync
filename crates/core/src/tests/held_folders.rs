@@ -753,9 +753,10 @@ fn rv6_a_move_out_of_a_share_read_before_its_folder_is_removed_stays_in_home() {
         w.fs.read_file(&["mine.txt"]).as_deref(),
         Some(&b"theirs"[..])
     );
-    assert!(
-        w.remote.files().values().any(|v| v == b"theirs"),
-        "the file is on Hearth"
+    assert_eq!(
+        w.remote.read_path(&["mine.txt"]).as_deref(),
+        Some(&b"theirs"[..]),
+        "the file is on Hearth, in home"
     );
     assert_empty(&w.fs.trash);
     assert_nothing_lost(&w, &[b"theirs", b"keep"]);
@@ -2102,4 +2103,290 @@ fn seed_21031_a_home_folder_at_the_waiting_shares_old_name_is_the_clash_and_wait
         Some(&b"c79"[..])
     );
     assert_converged(&w, &e);
+}
+
+/// review-core7, finding 4 (mutant G5): a mount's folder stands at its
+/// place only in the folder Hearth has the mount in, not at the same
+/// name elsewhere. The share `Team` is moved to `d/Team`, where the
+/// person's own folder `Team` stands with a file: that folder is at a
+/// mount's place, listed, and nothing of it is sent.
+#[test]
+fn rv7_g5_a_share_moved_to_its_own_name_in_another_folder() {
+    let (mut w, mut e) = setup(47_085, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_mkdir(&["d"]);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let from = w.remote.log.len();
+    w.fs.write(&["d", "Team", "mine.txt"], b"mine");
+    w.remote.mount_mut("team:1").path = "d/Team".into();
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    assert_eq!(
+        listed(&e),
+        vec![
+            (ProblemKind::Refused, "Team".to_owned()),
+            (ProblemKind::MountPlaceTaken, "d/Team".to_owned())
+        ]
+    );
+    assert_eq!(
+        w.fs.read_file(&["d", "Team", "mine.txt"]).as_deref(),
+        Some(&b"mine"[..])
+    );
+}
+
+/// review-core7, finding 4 (mutant A7b): the folder Hearth deleted is
+/// not judged while the file the person moved out of it into a held
+/// folder is not hashed yet. The edit, the move and the web's delete of
+/// `b/c` are seen in one look: the folder waits for the file's content,
+/// then is made again on Hearth for the edit (B.2), and stays on the
+/// device.
+#[test]
+fn rv7_a7b_the_last_folder_of_a_held_edit_waits_for_its_content() {
+    let held = Held::PlaceTaken;
+    let (mut w, mut e, _) = scene(47_086, held, &[(&["b", "c", "g.txt"], b"g")]);
+    w.fs.rename(&["b", "c", "g.txt"], &[held.folder(), "g.txt"]);
+    w.fs.write(&[held.folder(), "g.txt"], b"g edited here");
+    w.remote.client_delete(&["b", "c"]);
+    see_the_move_and_hearth(&mut w, &mut e, held);
+    assert_eq!(
+        w.remote.read_path(&["b", "c", "g.txt"]).as_deref(),
+        Some(&b"g edited here"[..]),
+        "{:?}",
+        listed(&e)
+    );
+    assert!(w.fs.exists(&["b", "c"]));
+    assert_eq!(listed(&e), vec![(held.kind(), held.folder().to_owned())]);
+    held.assert_nothing_in_the_mount(&w);
+}
+
+/// review-core7, finding 4 (mutant P1): an item with an entry that the
+/// person moved onto a mount's name holds the place for good; the mount
+/// is not synced here, and ruling B.1 applies. The person renames their
+/// synced folder `mine` to `Club`, where a share then arrives; the web
+/// moves home's `n2` into the share while the device holds an unsent
+/// edit of `n2/n3`: the edit goes up as new in home, and nothing is
+/// written into the share.
+#[test]
+fn rv7_p1_a_synced_folder_moved_onto_a_shares_name_holds_the_place_for_good() {
+    let (mut w, mut e) = synced(
+        47_091,
+        VolumeRules::LINUX,
+        &[
+            (&["n2", "n3"], b"n3 synced"),
+            (&["mine", "mine.txt"], b"mine"),
+        ],
+    );
+    w.fs.rename(&["mine"], &["Club"]);
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.client_write(&["Club", "theirs.txt"], b"theirs");
+    look_at_both(&mut w, &mut e);
+    w.fs.write(&["n2", "n3"], b"n3 edited here");
+    w.remote.client_move(&["n2"], &["Club", "n2"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["n2", "n3"]).as_deref(),
+        Some(&b"n3 edited here"[..]),
+        "{:?}",
+        listed(&e)
+    );
+    assert_eq!(
+        w.remote.read_path(&["Club", "n2", "n3"]).as_deref(),
+        Some(&b"n3 synced"[..]),
+        "nothing is written into the share"
+    );
+    assert_eq!(
+        w.fs.read_file(&["Club", "mine.txt"]).as_deref(),
+        Some(&b"mine"[..])
+    );
+    // The person's folder is listed at the share's place, and the
+    // share's own folder, which has no place on this device, beside it.
+    assert_eq!(
+        listed(&e),
+        vec![
+            (ProblemKind::MountPlaceTaken, "Club".to_owned()),
+            (ProblemKind::NameClash, "Club".to_owned())
+        ]
+    );
+}
+
+/// A device that synced `a/f.txt`; the person makes `New/Sub`, edits the
+/// file and moves it to `New/Sub/f.txt`; Hearth refuses the folder `New`
+/// for a full quota (a listing the slow timer tries again).
+fn an_edit_moved_below_a_folder_refused_for_quota(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, e) = synced(seed, VolumeRules::LINUX, &[(&["a", "f.txt"], b"f")]);
+    w.fs.mkdir_all(&["New", "Sub"]);
+    w.fs.write(&["a", "f.txt"], b"f edited here");
+    w.fs.rename(&["a", "f.txt"], &["New", "Sub", "f.txt"]);
+    w.remote
+        .faults
+        .push_back(crate::testkit::Fault::RefuseRequest(
+            "make_folder".into(),
+            507,
+            "quota".into(),
+        ));
+    (w, e)
+}
+
+/// review-core7, finding 4 (mutant A10): a folder listed for a reason
+/// the slow timer tries again is not a hold. The edit moved into it
+/// waits with its move for the folder, and nothing goes onto its entry
+/// meanwhile; when Hearth takes the folder, the file moves and the edit
+/// goes up at its new place.
+#[test]
+fn rv7_a10_a_folder_the_slow_timer_tries_again_is_not_a_hold() {
+    let (mut w, mut e) = an_edit_moved_below_a_folder_refused_for_quota(47_092);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(listed(&e), vec![(ProblemKind::Quota, "New".to_owned())]);
+    assert_eq!(
+        w.remote.read_path(&["a", "f.txt"]).as_deref(),
+        Some(&b"f"[..]),
+        "nothing goes onto the entry while the folder is only waiting"
+    );
+    let period = i64::try_from(e.config().problem_retry_s).expect("small");
+    w.clock.advance(period * 1_000_000_000 + 1);
+    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["New", "Sub", "f.txt"]).as_deref(),
+        Some(&b"f edited here"[..])
+    );
+    assert!(w.remote.read_path(&["a", "f.txt"]).is_none());
+    assert_converged(&w, &e);
+}
+
+/// review-core7, finding 4 (mutant A11): an edit whose entry Hearth
+/// deleted, below folders not yet on Hearth, waits at the topmost of
+/// them, so that folder's listing wakes it. The folder is first refused
+/// for a full quota (not a hold: the edit waits), then for its name (a
+/// hold): the edit is woken and goes up as new in its last synced
+/// folder (ruling A). Waiting at the folder between, it slept on.
+#[test]
+fn rv7_a11_an_edit_below_new_folders_is_woken_when_the_topmost_becomes_a_hold() {
+    let (mut w, mut e) = an_edit_moved_below_a_folder_refused_for_quota(47_093);
+    w.remote.client_delete(&["a", "f.txt"]);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(listed(&e), vec![(ProblemKind::Quota, "New".to_owned())]);
+    assert!(w.remote.read_path(&["a", "f.txt"]).is_none());
+    w.remote
+        .faults
+        .push_back(crate::testkit::Fault::RefuseRequest(
+            "make_folder".into(),
+            400,
+            "name_refused".into(),
+        ));
+    let period = i64::try_from(e.config().problem_retry_s).expect("small");
+    w.clock.advance(period * 1_000_000_000 + 1);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::NameRefused, "New".to_owned())]
+    );
+    assert_eq!(
+        w.remote.read_path(&["a", "f.txt"]).as_deref(),
+        Some(&b"f edited here"[..]),
+        "the edit goes up at its last synced folder"
+    );
+    assert_eq!(
+        w.fs.read_file(&["New", "Sub", "f.txt"]).as_deref(),
+        Some(&b"f edited here"[..])
+    );
+}
+
+/// review-core7, finding 4 (mutant A9): the content step before a held
+/// move is taken only for a move the mount's rights allow. In a share
+/// that gives UPDATE but neither CREATE nor DELETE, the person makes a
+/// folder (listed `read_only_create`), edits `g.txt` and moves it in.
+/// The move is refused by the rights as anywhere (R18): the file goes
+/// back to its place, and the edit goes up onto its entry from there.
+#[test]
+fn rv7_a9_an_edit_moved_into_a_held_folder_by_a_move_the_rights_refuse() {
+    let (mut w, mut e) = setup(47_094, VolumeRules::LINUX);
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.client_write(&["Club", "g.txt"], b"g");
+    w.remote.mount_mut("club:1").perms = 3;
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.mkdir_all(&["Club", "New"]);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::ReadOnly, "Club/New".to_owned())]
+    );
+    w.fs.write(&["Club", "g.txt"], b"g edited here");
+    w.fs.rename(&["Club", "g.txt"], &["Club", "New", "g.txt"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["Club", "g.txt"]).as_deref(),
+        Some(&b"g edited here"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Club", "g.txt"]).as_deref(),
+        Some(&b"g edited here"[..]),
+        "the move is undone: {:?} {:?}",
+        w.fs.user_files().keys().collect::<Vec<_>>(),
+        listed(&e)
+    );
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::ReadOnly, "Club/New".to_owned())]
+    );
+}
+
+/// The simulator's seed 20556 (the lead's rule: a listing whose only
+/// reason is another item's listing ends when that item's own reason
+/// ends; no pair may hold each other up). The web edits `n1.pdf/n3.pdf`
+/// while the person deletes the folder `n1.pdf` and makes a file of that
+/// name, which a program holds at the first look. The folder Hearth kept
+/// is listed `name_clash` against the file while the file cannot move.
+/// When the file is free, E38's ruling takes its course: the folder
+/// stays a folder on both sides with the file Hearth kept, the person's
+/// file is the conflict copy beside it, and nothing is listed. Before,
+/// the file was then listed `name_clash` against the listed folder, each
+/// for the other for good, with `n1.pdf/n3.pdf` `Stuck` behind them.
+#[test]
+fn seed_20556_two_items_are_never_listed_each_for_the_others_listing() {
+    for (seed, read_refused) in [(20_556, true), (20_557, false)] {
+        let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &[(&["n1.pdf", "n3.pdf"], b"c1")]);
+        w.remote.client_write(&["n1.pdf", "n3.pdf"], b"c0");
+        w.fs.remove(&["n1.pdf"]);
+        w.fs.write(&["n1.pdf"], b"c5");
+        let held = crate::names::LocalPath::from_strs(&["n1.pdf"]);
+        if read_refused {
+            w.fs.locked.push(held);
+        } else {
+            w.fs.in_use.push(held);
+        }
+        look_at_both(&mut w, &mut e);
+        assert!(
+            !listed(&e).iter().any(|(k, _)| *k == ProblemKind::Stuck),
+            "{:?}",
+            listed(&e)
+        );
+        w.fs.locked.clear();
+        w.fs.in_use.clear();
+        let period = i64::try_from(e.config().problem_retry_s).expect("small");
+        w.clock.advance(period * 1_000_000_000 + 1);
+        look_at_both(&mut w, &mut e);
+        look_at_both(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_eq!(
+            w.remote.read_path(&["n1.pdf", "n3.pdf"]).as_deref(),
+            Some(&b"c0"[..]),
+            "read refused {read_refused}"
+        );
+        let copies = conflict_copies(&w);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(copies.values().next().map(Vec::as_slice), Some(&b"c5"[..]));
+        assert_converged(&w, &e);
+    }
 }

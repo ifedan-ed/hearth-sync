@@ -249,7 +249,8 @@ fn e59_a_folder_delete_approved_and_done_leaves_no_approved_item() {
 /// the approval carries nothing for the file found again: it is the
 /// person's new file where it is.
 #[test]
-fn e59_a_file_found_again_after_its_folders_approved_delete_carries_no_approval() {
+fn e59_a_file_found_again_after_its_folders_approved_delete_goes_up_new_and_leaves_no_approved_item()
+ {
     let (mut w, mut e, _) = many_in_d(5904, 60);
     for i in 0..20 {
         w.remote

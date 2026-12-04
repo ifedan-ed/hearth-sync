@@ -868,6 +868,17 @@ pub enum Subject {
     Path(LocalPath),
 }
 
+impl Subject {
+    /// The node, for a linked item.
+    #[must_use]
+    pub fn node(&self) -> Option<NodeId> {
+        match self {
+            Subject::Node(n) => Some(*n),
+            Subject::Path(_) => None,
+        }
+    }
+}
+
 /// One row of "needs attention" (`problem` table).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProblemRow {
