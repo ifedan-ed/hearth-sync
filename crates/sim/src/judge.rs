@@ -1364,7 +1364,20 @@ fn folder_deletes_follow_a_person(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<
         // it has on the device (seed 3 of the quick set on sim-fix
         // 5545c8f: the web renamed `d1` to `d8`, the person deleted `d1`).
         let device_path = entry_device_path(f.before_obs, l).map(|p| key(kind, &p));
-        let by_a_person = [Some(&k), device_path.as_ref()]
+        // And by the world's own record, not the engine's rows alone:
+        // where the device held the entry as synced at the last settled
+        // point (`settled_ids`). The engine's base may follow Hearth's
+        // rename before the delete goes out, and then its rows no longer
+        // say where the person took the folder away (the archived seed
+        // e59 on 0a9c495: the web renamed `d12` to `d13`, the person
+        // deleted `d12`, and the delete of `d13/d2` was reported).
+        let settled_path = l
+            .entry
+            .as_deref()
+            .and_then(|e| e.parse::<u64>().ok())
+            .and_then(|e| w.settled_ids.iter().find(|(_, id)| **id == e))
+            .map(|(path, _)| path.clone());
+        let by_a_person = [Some(&k), device_path.as_ref(), settled_path.as_ref()]
             .into_iter()
             .flatten()
             .any(|k| {
@@ -4115,6 +4128,38 @@ mod tests {
             ["I8"],
             "the account ends at the settled point"
         );
+    }
+
+    /// The archived seed e59 on 0a9c495: the folder the person took away
+    /// is told by its entry too, where the device held it as synced at the
+    /// last settled point; Hearth's rename since, which the engine's rows
+    /// may have followed, changes nothing of whose delete it is. Another
+    /// entry at that Hearth path is nobody's delete.
+    #[test]
+    fn a_folder_delete_follows_the_person_through_hearths_rename() {
+        let d = disk();
+        let before = d.files();
+        let mut delete = request("delete-folder", WriteFacts::DeleteFolder, "new/sub", b"");
+        delete.removed.clear();
+        delete.before = None;
+        let judge = |entry: &str| {
+            let mut w = Witness::default();
+            w.settled_ids.insert("old/sub".into(), 7);
+            w.person_took_away("old");
+            let mut l = delete.clone();
+            l.entry = Some(entry.to_owned());
+            kinds(&judged(
+                &mut w,
+                &d,
+                &before,
+                &obs(&[]),
+                &[l],
+                RootState::Present,
+                &[],
+            ))
+        };
+        assert_eq!(judge("7"), Vec::<&str>::new());
+        assert_eq!(judge("8"), ["I8"]);
     }
 
     /// The lead's ruling on E36: a folder the person moved is no folder the
