@@ -13,7 +13,7 @@
 //! mounted inside the root. The simulator's disk (hearth-sync-sim) is the
 //! full one, with every kind of power loss and per-OS behaviour.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::fs::{DirEntry, EntryKind, Fs, FsError, FsResult, Meta, TrashPlace};
 use crate::guarantees::DiskFile;
@@ -190,6 +190,11 @@ pub struct FakeFs {
     /// as on the usual systems; false for one that keeps none, where the
     /// engine falls back to the known-child test (3.4 rule 3).
     pub birth_times: bool,
+    /// The numbers a volume that reuses them has free, lowest first; none
+    /// for a volume that never gives a number twice (NTFS and APFS in
+    /// practice), which is what `new` makes. `reuse_freed_ids` turns the
+    /// volume into one that hands a freed number out again, as ext4 does.
+    freed: Option<BTreeSet<u128>>,
     /// The engine's renames and removals whose committing folder is not
     /// flushed yet, oldest first.
     unflushed: Vec<Pending>,
@@ -252,6 +257,7 @@ impl FakeFs {
             locked: Vec::new(),
             open_files_pin_folders: rules.windows_names,
             birth_times: true,
+            freed: None,
             unflushed: Vec::new(),
             trash: Vec::new(),
             no_trash: None,
@@ -688,8 +694,14 @@ impl FakeFs {
         if self.lookup(p, &name).is_some() {
             return Err(FsError::Exists);
         }
-        let i = self.next;
-        self.next += 1;
+        // A volume that reuses numbers gives the lowest free one, as ext4's
+        // allocator does within a group; any other a number never used.
+        let i = if let Some(i) = self.freed.as_mut().and_then(BTreeSet::pop_first) {
+            i
+        } else {
+            self.next += 1;
+            self.next - 1
+        };
         let t = self.now();
         self.inodes.insert(
             i,
@@ -770,8 +782,41 @@ impl FakeFs {
         if let Ok((p, name)) = self.parent_of(&path)
             && let Some((real, _)) = self.lookup(p, &name)
         {
-            self.unlink_name(p, &real);
+            let item = self.unlink_name(p, &real);
             self.touch_dir(p);
+            if let Some(item) = item {
+                self.free_ids(item);
+            }
+        }
+    }
+
+    /// Makes the volume one that hands a freed number out again, as ext4
+    /// does: from now on what the person removes (`remove`) frees its
+    /// number and those below it, and the next new item, whoever makes it,
+    /// takes the lowest free one, with a new birth time. Only the person's
+    /// removals free numbers: an engine's removal keeps its inode until its
+    /// folder is flushed, so that a power cut can put it back.
+    pub fn reuse_freed_ids(&mut self) {
+        self.freed.get_or_insert_with(BTreeSet::new);
+    }
+
+    /// Frees the number of a removed item and of everything below it, on
+    /// a volume that reuses numbers (`reuse_freed_ids`); nothing on any
+    /// other.
+    fn free_ids(&mut self, item: u128) {
+        if self.freed.is_none() {
+            return;
+        }
+        let mut below = vec![item];
+        let mut all = Vec::new();
+        while let Some(i) = below.pop() {
+            if let Some(Content::Dir(m)) = self.inodes.get(&i).map(|n| &n.content) {
+                below.extend(m.values().copied());
+            }
+            all.push(i);
+        }
+        if let Some(freed) = self.freed.as_mut() {
+            freed.extend(all);
         }
     }
 
