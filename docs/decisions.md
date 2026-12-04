@@ -2,6 +2,63 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): one look before every step that renames, steps aside or removes on the disk; a hash only for what it was read from (review, second round, findings 1 and 2: data loss)
+
+Not of today's changes: both go back to the first commit of the engine
+(ac3884f, 2026-11-24, `op_move_local`, `op_aside_local` and
+`fresh_local` as they were written then), and were the open point of
+"the executor's looks" in docs/core-design.md, "A folder's identity",
+which said those looks were not this question. They are.
+
+1. An edit lost (I1, I2), with no reused number: the look before the
+   engine's own rename of a file compared the file number alone, and the
+   picture written after the rename took the size and time from the
+   disk and the hash from before. A file saved in place between the
+   device's last look and that rename was recorded as synced at its new
+   name; nothing went up, and Hearth's next version replaced it as an
+   unedited file: no conflict copy, nothing in the trash. The same for
+   a file removed and made again under its freed number.
+2. I3 and deletions through the same look for a folder: a share's
+   folder the person removed and made again (the number handed out
+   again) just before the engine followed Hearth's move of the share
+   was renamed as the share's, and its number and birth time stored as
+   the share folder's identity. The person's file went into the share
+   and the share's files were deleted on Hearth.
+
+The rule, one for every such step (`Engine::is_the_pictured_item`,
+engine/exec.rs): the item on the disk must be the one the plan was made
+for, by the test the scanner uses. A file: the metadata the scanner
+compares (3.3: number, size, modification and change time, the
+executable bit). A folder: number and birth time, and without birth
+times the one rule of `folder_known_here`. Another kind is never it.
+If it is not, the step does not run; the folder is read and the node
+planned again. The steps: `op_move_local` (the look before the rename),
+`op_aside_local`, `op_remove_local_folder`; a file's removal already
+compared the scanner's metadata (`delete_take`), and a download's and
+an upload's looks are theirs (3.7). The looks that find an item after a
+crash (the rename made, its record not) stay by the number: they do not
+decide whether to act, and what they record is bound by the second
+half.
+
+The second half (`hash_only_for_what_it_was_read_from`): a picture
+written after the engine's rename carries a hash only where its size
+and modification time are those of the picture the step was planned
+on; otherwise it is written without one, so the file is read and its
+content synced.
+
+Regressions, tests/rv8_looks.rs (the reviewer's scenes, each also with
+a restart between the person's act and the engine's next step, every
+count of engine steps before the act): the edit in place (also of
+equal size with the old time put back), the file made again under its
+number, the share's folder made again (fail before); a folder made
+under a file's number, a home folder made again before its removal,
+and a save just before a step aside (guards: the last two pass before).
+Mutants: X1, X6, X7, X8 killed. X2 and X4 (the second half alone), X3
+(the look before a step aside) and X5 (before a folder's removal)
+survive, each with its reason at the code: the look covers the second
+half wherever the kit can act; an upload reads the copy after a step
+aside; an empty folder made again is the same node by rule 2.
+
 ## 2026-12-04 (night): a folder that stays wakes the file that waits for it to go (seed 20556 as it ran; E48's twin)
 
 The simulator's run, rebuilt in the kit from its acts: the person edits

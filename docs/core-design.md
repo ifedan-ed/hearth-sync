@@ -215,12 +215,17 @@ because the numbers of what the deleted folder held are freed with it
 and go to the next items made, which are often the first files put into
 the folder made again (`is_known_child`).
 
-The executor's looks before it moves or removes an item (the item at
-the place still has the picture's number) are not this question: they
-ask whether the place holds another item than the one planned for, and a
-folder made again at a home name is that name's node by rule 2. A
-mount's folder moved in that window arrives under the same number and a
-new birth time, and the read at its new place decides as above.
+The executor's looks before it renames, steps aside or removes an item
+on the disk ask the same question, by the same test
+(`Engine::is_the_pictured_item`): the item there must be the one the
+plan was made for. A file is that by the metadata the scanner compares
+(3.3), a folder by this section's identity; if it is not, the step does
+not run and the folder is read. A picture written after the engine's
+own rename carries a hash only for the size and time it was read from.
+By the number alone, a file saved just before the engine's rename was
+recorded as synced with its old hash, and a share's folder made again
+was moved as the share's (review of 2026-12-04, second round;
+tests/rv8_looks.rs).
 
 Tests: `tests/mount_folder_remade.rs` (the simulator's seeds 20943 and
 20837), on the test kit's volume that reuses numbers

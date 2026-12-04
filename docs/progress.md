@@ -32,6 +32,10 @@ Done, one commit each with its regression (all in crates/core):
   (`Planner::cannot_sync`; the record of who is listed for whom is one
   holder per listed node, kept until that node is planned again; a
   listing's end wakes the nodes listed against it).
+- Review, second round, findings 1 and 2 (data loss, from the first
+  commit of the engine): one look before every step that renames, steps
+  aside or removes on the disk, by the scanner's test; a hash only for
+  what it was read from (tests/rv8_looks.rs).
 - Seed 20556 as it ran: a folder that stays wakes the file parked on
   it (E48's twin). This, not the pair's record, was the run's cause.
 - A folder made where a left share's folder was removed is the
@@ -54,6 +58,9 @@ the list but those below. Survivors, each with its reason at the code:
 | A8 | the same-mount check in `place_onto_hearth` | needs an item passed to the mount around it that then stands below a hold |
 | AB3, AB5 | either half of `is_a_held_copy_beside_an_entry` | the two together are killed |
 | BK2 | forgetting a listed node's holder as it is planned | needs a later `name_clash` by another route |
+| X2, X4 | the hash rule after a rename alone | the look before the rename covers it wherever the kit can act |
+| X3 | the look before a step aside | an upload reads the copy next and stops on other content |
+| X5 | the look before a folder's removal | an empty folder made again is the same node by rule 2 |
 | L2 | waking the nodes listed against an item when its own listing ends | the scenes end the same since the record is kept; reason at the code |
 
 Not covered by a scene: seed 43 (by reading only); the last synced
