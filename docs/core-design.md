@@ -321,6 +321,17 @@ A hold keeps names and moves, never unsent content.
   synced path, its folder made new there under the same name. Nothing
   is written into the mount.
 
+- A mount's place counts for every mount whose root is not at that
+  place on the device (`pending_mount_places`): one that has no folder
+  yet, and one Hearth moved while its folder stands at the old place.
+  The person's item at the place is never sent. A folder with anything
+  in it, or a file, is listed `mount_place_taken`, and the mount's
+  folder waits for it unlisted (`check_local_target`). An empty folder,
+  where the mount has its folder elsewhere, is removed by
+  `RemoveLocalFolder` (which fails on a folder that is not empty, so
+  what is made in it meanwhile survives) and the mount's folder moves
+  there (seeds 21031 and 21045).
+
 ### The guards around a pass (3.11)
 
 - The root guard. The root marker and the volume are checked at every

@@ -2,6 +2,54 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: a mount moved onto the person's folder (the simulator's seeds 21031 and 21045; the ruling on a mount at a deleted folder's name; E49, E62, I3)
+
+The fault. Hearth moves a share the device already syncs (its folder
+stands at `Team`) to the place `p2`, where the person has made a folder
+offline. The planner knew "a mount's place" only for a mount with no
+folder on the device at all (`Planner::pending_mount_places`), so the
+person's `p2` was sent as a new folder of home (409 `exists`, twice,
+then listed `refused`) and the share's folder, unable to move onto the
+name, was listed `name_clash`. Nothing was lost and nothing went into
+the mount, but two requests were refused and both listings were wrong.
+
+The rule, which is the ruling of 2026-11-29 (E49, E62) for a mount that
+moved instead of arriving: a mount's place counts for every mount whose
+root is not at that place on the device.
+
+- The person's folder there with anything in it stays as it is, listed
+  `mount_place_taken`; nothing is sent. The mount's folder stays at its
+  old place and waits for it, unlisted, under that one listing; when
+  the person moves theirs away, the mount's folder moves to its place
+  and the person's goes up in home.
+- An empty folder there is taken as the mount's: it is removed, only by
+  the operation that fails on a folder that is not empty
+  (`OpKind::RemoveLocalFolder`; never a check followed by a recursive
+  removal), and the mount's own folder then moves to the place, with
+  whatever unsent edits it holds. A file made in the empty folder
+  between the look and the removal survives, and the folder then counts
+  as one with content.
+- A file of the person's at the place is listed `mount_place_taken`
+  likewise.
+
+The lead's ruling for the same root: "Where Hearth deleted the edited
+file's folder and a mount then holds that folder's name, row B makes
+the file and its folder new items of the person's; the folder at the
+mount's place is then the case of the ruling of 2026-11-29: it stays on
+the device with what is in it, listed mount_place_taken, and nothing is
+sent, least of all into the mount (I3). The unedited rest of the folder
+leaves by the ordinary rows. Point B.2 ('made new in home') does not
+reach a name a mount holds."
+
+Where: `Planner::pending_mount_places` (the place counts unless the
+root stands at it), `Planner::check_remote_target` (the empty folder's
+removal, the file's listing), `Planner::check_local_target` (the root
+waits for the person's item). Regressions, all failing on the planner
+before: the four `seed_21031_*` scenes (empty, with a file, a file
+arriving before the removal, the mount's folder moving with an unsent
+edit), `seed_21031_a_file_of_the_persons_where_a_share_is_moved_to_is_listed`
+and `ruling_a_mount_on_the_name_of_a_deleted_folder_with_an_edit_sends_nothing`.
+
 ## 2026-12-04: no copy of a copy (the lead's ruling on the simulator's seeds 21101 and 43; I9, MQ10)
 
 The ruling, from the plan's 3.5 in order. The device's change is "both"

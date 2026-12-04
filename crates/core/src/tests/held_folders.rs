@@ -1546,3 +1546,215 @@ fn rv7_q3_a_held_edit_whose_entry_was_deleted_and_replaced_by_a_new_file() {
         assert_nothing_lost(&w, &[b"g", b"g edited here", theirs]);
     }
 }
+
+/// A device that synced the share `Team` (one file of the share's, the
+/// share giving `perms`); the person then makes a folder `p2`, and Hearth
+/// moves the share to the place `p2` (an admin's mount move). Returns
+/// where the requests since then begin; nothing is told to the engine yet.
+fn a_share_moved_onto_the_persons_folder(
+    seed: u64,
+    perms: u32,
+) -> (World, Engine<MemStore>, usize) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.mount_mut("team:1").perms = perms;
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let from = w.remote.log.len();
+    w.fs.mkdir_all(&["p2"]);
+    w.remote.mount_mut("team:1").path = "p2".into();
+    (w, e, from)
+}
+
+/// The simulator's seeds 21031 and 21045 (the rulings on E49 and E62,
+/// for a mount that moved to the place instead of arriving there): the
+/// person's empty folder at the place is taken as the mount's. It is
+/// removed, the mount's own folder moves to the place, and nothing is
+/// sent or listed. Before, the folder was sent as a new folder of home,
+/// refused twice (409 `exists`), and listed `refused`, the share's folder
+/// `name_clash`.
+#[test]
+fn seed_21031_an_empty_folder_where_a_share_is_moved_to_becomes_the_shares_place() {
+    let (mut w, mut e, from) = a_share_moved_onto_the_persons_folder(21_031, 1);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.fs.read_file(&["p2", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert!(!w.fs.exists(&["Team"]));
+    assert_converged(&w, &e);
+}
+
+/// The same with a file of the person's in the folder: it stays as it
+/// is, listed `mount_place_taken`, alone; nothing is sent, and the share's
+/// folder stays where it was until the person moves theirs away, when it
+/// moves to its place and the person's folder goes up in home.
+#[test]
+fn seed_21031_a_folder_with_a_file_where_a_share_is_moved_to_is_listed_and_sends_nothing() {
+    let (mut w, mut e, from) = a_share_moved_onto_the_persons_folder(21_032, 1);
+    w.fs.write(&["p2", "mine.txt"], b"mine");
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountPlaceTaken, "p2".to_owned())]
+    );
+    assert_eq!(
+        w.fs.read_file(&["p2", "mine.txt"]).as_deref(),
+        Some(&b"mine"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    w.fs.rename(&["p2"], &["Mine"]);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["Mine", "mine.txt"]).as_deref(),
+        Some(&b"mine"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["p2", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_converged(&w, &e);
+}
+
+/// The same where a file arrives in the empty folder between the look and
+/// the removal: the removal fails on a folder that is not empty, the file
+/// survives, and the folder then counts as one with content.
+#[test]
+fn seed_21031_a_file_arriving_in_the_empty_folder_before_its_removal_survives() {
+    let (mut w, mut e, from) = a_share_moved_onto_the_persons_folder(21_033, 1);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    let under_way = |e: &Engine<MemStore>| {
+        e.observe()
+            .expect("observable")
+            .ops
+            .iter()
+            .any(|o| o.kind == crate::tree::OpKind::RemoveLocalFolder)
+    };
+    let mut steps = 0;
+    while !under_way(&e) {
+        step_or_wake(&mut w, &mut e);
+        steps += 1;
+        assert!(steps < BOUND, "the removal is never planned");
+    }
+    w.fs.write(&["p2", "late.txt"], b"late");
+    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    assert_eq!(
+        w.fs.read_file(&["p2", "late.txt"]).as_deref(),
+        Some(&b"late"[..])
+    );
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountPlaceTaken, "p2".to_owned())]
+    );
+    assert_eq!(
+        w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+}
+
+/// The same where the share's folder at its old place holds an unsent
+/// edit when it is moved: the folder moves to the place with the edit,
+/// which goes up into the share at its entry.
+#[test]
+fn seed_21031_the_shares_folder_moves_to_its_place_with_an_unsent_edit() {
+    let (mut w, mut e, _) = a_share_moved_onto_the_persons_folder(21_034, 31);
+    w.fs.write(&["Team", "theirs.txt"], b"edited here");
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.fs.read_file(&["p2", "theirs.txt"]).as_deref(),
+        Some(&b"edited here"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["p2", "theirs.txt"]).as_deref(),
+        Some(&b"edited here"[..])
+    );
+    assert!(!w.fs.exists(&["Team"]));
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"theirs", b"edited here"]);
+}
+
+/// The lead's ruling of 2026-12-04: Hearth deleted the edited file's
+/// folder and a mount then holds that folder's name. Row B makes the file
+/// and its folder new items of the person's; the folder at the mount's
+/// place stays on the device with what is in it, listed
+/// `mount_place_taken`, and nothing is sent, least of all into the mount
+/// (I3). The unedited rest of the folder leaves by the ordinary rows.
+/// B.2 ("made new in home") does not reach a name a mount holds.
+#[test]
+fn ruling_a_mount_on_the_name_of_a_deleted_folder_with_an_edit_sends_nothing() {
+    let (mut w, mut e) = setup(31_001, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_write(&["n5", "f"], b"f");
+    w.remote.client_write(&["n5", "g"], b"g");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let from = w.remote.log.len();
+    w.fs.write(&["n5", "f"], b"f edited here");
+    w.remote.client_delete(&["n5"]);
+    w.remote.mount_mut("team:1").path = "n5".into();
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountPlaceTaken, "n5".to_owned())]
+    );
+    assert_eq!(
+        w.fs.read_file(&["n5", "f"]).as_deref(),
+        Some(&b"f edited here"[..])
+    );
+    assert!(!w.fs.exists(&["n5", "g"]), "the unedited rest leaves");
+    assert_eq!(
+        w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    let hearth: Vec<String> = w.remote.files().into_keys().collect();
+    assert_eq!(hearth, vec!["n5/theirs.txt"]);
+    assert_nothing_lost(&w, &[b"f", b"g", b"f edited here", b"theirs"]);
+}
+
+/// The same with a file of the person's at the place: it stays, listed
+/// `mount_place_taken`, alone; nothing is sent, and the share's folder
+/// stays where it was.
+#[test]
+fn seed_21031_a_file_of_the_persons_where_a_share_is_moved_to_is_listed() {
+    let (mut w, mut e) = setup(21_035, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let from = w.remote.log.len();
+    w.fs.write(&["p2"], b"mine");
+    w.remote.mount_mut("team:1").path = "p2".into();
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountPlaceTaken, "p2".to_owned())]
+    );
+    assert_eq!(w.fs.read_file(&["p2"]).as_deref(), Some(&b"mine"[..]));
+    assert_eq!(
+        w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+}

@@ -2707,6 +2707,19 @@ impl<'a> Planner<'a> {
         let o_local_only = orec.remote.is_none() && orec.synced.is_none();
         let me_remote_only = rec.local.is_none() && rec.synced.is_none();
         let o_name = self.local_place(&orec).map(|p| p.name);
+        // A mount's folder, to be moved to the place Hearth moved the
+        // mount to, where an item of the person's own stands: that item
+        // decides (`check_remote_target`: an empty folder is removed for
+        // the mount's, anything else is listed `mount_place_taken`), and
+        // the mount's folder waits for it, unlisted, under that one
+        // listing (the held-folder rule). Taken for a plain clash of
+        // names, the two were listed `name_clash` and `refused`.
+        if orec.remote.is_none()
+            && rec.local.is_some()
+            && self.mounts.values().any(|m| m.root_node == rec.node)
+        {
+            return Ok(Target::Wait(Some(o)));
+        }
         // Before any pairing: a folder shut out of sync is never made one
         // with something on Hearth, whatever is in it.
         if self.unselected.contains(&o) {
@@ -3555,6 +3568,25 @@ impl<'a> Planner<'a> {
                 Taken::Listed(why) => {
                     Target::Instead(Decision::Problem(ProblemKind::MountPlaceTaken, why))
                 }
+                // The mount has its folder elsewhere on the device (Hearth
+                // moved the mount here). An empty folder of the person's
+                // at the place is taken as the mount's: it is removed, by
+                // the operation that fails on a folder that is not empty
+                // (what is made in it meanwhile survives, and the folder
+                // then counts as one with content), and the mount's own
+                // folder, which waits for this one, moves to the place.
+                // A file there is the person's, listed like a folder with
+                // content.
+                Taken::Free if self.mount_folder_stands_elsewhere(root)? => {
+                    if rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder) {
+                        Target::Instead(Decision::Op(PlannedOp::new(OpKind::RemoveLocalFolder)))
+                    } else {
+                        Target::Instead(Decision::Problem(
+                            ProblemKind::MountPlaceTaken,
+                            "a file of yours stands where a shared folder would go".into(),
+                        ))
+                    }
+                }
                 Taken::Free | Taken::Adopt(_) | Taken::NotYet(_) => Target::Wait(Some(root)),
             });
         }
@@ -3814,8 +3846,20 @@ impl<'a> Planner<'a> {
         })
     }
 
-    /// The places on disk of the mounts whose root has no local picture
-    /// yet (`mount_places`).
+    /// Whether the mount of this root has its folder on the device (at
+    /// another place than the mount's, when asked of a root that
+    /// `pending_mount_places` names).
+    fn mount_folder_stands_elsewhere(&self, root: NodeId) -> StoreResult<bool> {
+        Ok(self.store.node(root)?.is_some_and(|r| r.local.is_some()))
+    }
+
+    /// The places on disk of the mounts whose root is not at its place on
+    /// the device (`mount_places`): it has no local picture yet, or
+    /// Hearth moved the mount and its folder still stands at the old
+    /// place (the simulator's seeds 21031 and 21045: a place counted only
+    /// for a mount with no folder at all, so the person's folder at a
+    /// moved mount's place was sent as a new folder of home, refused
+    /// twice, and listed `refused`).
     fn pending_mount_places(&self) -> StoreResult<Vec<(NodeId, String, NodeId)>> {
         if let Some(p) = self.mount_places.borrow().as_ref() {
             return Ok(p.clone());
@@ -3827,15 +3871,18 @@ impl<'a> Planner<'a> {
             let Some((last, above)) = m.local_path.split_last() else {
                 continue;
             };
-            if self
+            let stands = self
                 .store
                 .node(m.root_node)?
-                .is_some_and(|r| r.local.is_some())
-            {
-                continue;
-            }
+                .and_then(|r| r.local)
+                .map(|l| (l.parent, l.name));
             if let Some(dir) = view::local_node_at(self.store, self.root, above, &self.cfg.volume)?
             {
+                if stands.as_ref().is_some_and(|(parent, name)| {
+                    *parent == Some(dir) && name.as_str().is_some_and(|n| to_nfc(n) == to_nfc(last))
+                }) {
+                    continue;
+                }
                 // The mount's exact name (NFC): on Hearth `team` beside a
                 // mount `Team` is another name (contract (o)), so a case
                 // twin here is R42's clash, not the mount's place (Q2).
