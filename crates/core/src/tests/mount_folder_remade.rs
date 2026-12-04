@@ -1115,3 +1115,42 @@ fn without_birth_times_a_known_name_is_compared_as_the_volume_compares() {
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files.values().next().map(Vec::as_slice), Some(&b"c2"[..]));
 }
+
+/// The simulator's seed 20645, the hold's length (the ruling of
+/// 2026-12-02, point 1: durable until the person asks to sync the share
+/// again, the database is lost or a replaced root is confirmed): the
+/// person removed a present share's folder and made one there. Later
+/// Hearth moves ANOTHER mount, and the device reads the mounts again.
+/// Both listings stand. Before, every mounts answer took away what was
+/// listed of each mount's folder and nothing decided it again: the
+/// share was no longer listed `mount_root_missing`.
+#[test]
+fn seed_20645_a_removed_mounts_folder_stays_listed_when_another_mount_moves() {
+    let (mut w, mut e) = synced_share(20_660);
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.client_write(&["Club", "c.txt"], b"club");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.fs.remove(&["Team"]);
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.write(&["Team", "mine.txt"], b"c7");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    let both = vec![
+        (ProblemKind::MountRootMissing, "Team".to_owned()),
+        (ProblemKind::MountPlaceTaken, "Team".to_owned()),
+    ];
+    let mut l = listed(&e);
+    l.sort();
+    assert_eq!(l, both);
+    w.remote.mount_mut("club:1").path = "Club d14".into();
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let mut l = listed(&e);
+    l.sort();
+    assert_eq!(l, both);
+    assert!(w.fs.exists(&["Club d14", "c.txt"]));
+    assert!(w.remote.read_path(&["Team", "mine.txt"]).is_none());
+}
