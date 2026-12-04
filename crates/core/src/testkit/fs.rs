@@ -816,6 +816,34 @@ impl FakeFs {
         self.touch_dir(p);
     }
 
+    /// Makes a file at `parts` under the inode number `id` of a file that
+    /// was deleted (ext4 hands numbers out again), with a new birth time:
+    /// the test of the reuse half of 3.4 rule 3 for files (E67).
+    ///
+    /// # Panics
+    ///
+    /// When the number is still linked, its folder is missing or the name is
+    /// taken: the test that asks is wrong.
+    pub fn write_reusing_id(&mut self, parts: &[&str], id: u128, bytes: &[u8]) {
+        assert!(!self.linked(id), "inode {id} is still in use");
+        let path = LocalPath::from_strs(parts);
+        let (p, name) = self.parent_of(&path).expect("its folder exists");
+        assert!(self.lookup(p, &name).is_none(), "the name is free");
+        let t = self.now();
+        self.inodes.insert(
+            id,
+            Inode {
+                content: Content::File(bytes.to_vec()),
+                mtime_ns: t,
+                ctime_ns: t,
+                exec: false,
+                birth_ns: t,
+            },
+        );
+        self.link(p, name, id);
+        self.touch_dir(p);
+    }
+
     /// The inode number of what is at a path.
     #[must_use]
     pub fn file_id_at(&self, parts: &[&str]) -> Option<u128> {

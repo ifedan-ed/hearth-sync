@@ -1221,7 +1221,7 @@ fn r25_a_failed_wait_is_not_sent_again_before_its_retry_time() {
 // ----- R26 and contract (g): upload sessions -----
 
 /// Settings and a Hearth that send even small files through sessions.
-fn sessions(seed: u64) -> (World, Engine<MemStore>) {
+pub(super) fn sessions(seed: u64) -> (World, Engine<MemStore>) {
     let mut w = World::new(seed, VolumeRules::LINUX);
     w.remote.limits.chunk_min = 1;
     let mut c = World::config(VolumeRules::LINUX);
@@ -1233,7 +1233,7 @@ fn sessions(seed: u64) -> (World, Engine<MemStore>) {
 }
 
 /// Steps until the first finish was sent.
-fn step_to_finish(w: &mut World, e: &mut Engine<MemStore>) {
+pub(super) fn step_to_finish(w: &mut World, e: &mut Engine<MemStore>) {
     for _ in 0..BOUND {
         if w.remote.log.iter().any(|r| r == "upload_finish") {
             return;

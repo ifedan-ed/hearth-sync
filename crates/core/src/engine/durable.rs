@@ -690,6 +690,22 @@ mod tests {
         ));
     }
 
+    /// A finished operation's end removes its node's approved mass-change
+    /// items; that is about the node alone, so another item's transfer
+    /// goes ahead of it, and the item's own waits.
+    #[test]
+    fn an_operations_end_holds_back_only_its_own_items_calls() {
+        let op = download(5, "new.txt");
+        assert!(goes_ahead(
+            &op,
+            vec![Write::DelApprovedMassCounted(NodeId(3))]
+        ));
+        assert!(!goes_ahead(
+            &op,
+            vec![Write::DelApprovedMassCounted(NodeId(5))]
+        ));
+    }
+
     #[test]
     fn a_transfer_waits_for_its_own_rows() {
         let op = download(5, "new.txt");

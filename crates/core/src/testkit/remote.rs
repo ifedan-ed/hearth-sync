@@ -201,6 +201,10 @@ pub struct FakeRemote {
     /// How many of the next finishes answer 202 before the join is done
     /// (10.5: a slow join, or a finish whose predecessor died).
     pub slow_finishes: u32,
+    /// The next abort of a session whose finish was answered 202 meets the
+    /// join already making the file visible, and waits for it (10.6): the
+    /// file lands before the abort answers.
+    pub join_lands_on_abort: bool,
     /// Hello offers `epoch-writes` (8.1). On by default, as the server
     /// offers it.
     pub epoch_writes: bool,
@@ -276,6 +280,7 @@ impl FakeRemote {
             quota_full: BTreeSet::new(),
             force_next_id: None,
             slow_finishes: 0,
+            join_lands_on_abort: false,
             epoch_writes: true,
             epochs_sent: false,
             write_epochs: Vec::new(),
@@ -1316,6 +1321,84 @@ impl FakeRemote {
         }
     }
 
+    /// The finish of upload session `id` (10.5) after its epochs are
+    /// judged: 202 while a slow join lasts (`slow`), else the file is made
+    /// and the session marked finished.
+    fn finish_session(&mut self, id: &str, slow: bool) -> RemoteResult<FinishAnswer> {
+        let s = self;
+        let sess = s
+            .uploads
+            .get(id)
+            .cloned()
+            .ok_or_else(|| api(404, "upload_gone", Details::default()))?;
+        // The start's epochs are the session's, judged again with the
+        // finish's (10.5): both must name the present epoch.
+        if !sess.epochs.is_empty() && !sess.epochs.contains(&s.epoch) {
+            s.write_epochs
+                .push(("upload_finish 412".to_owned(), sess.epochs.clone()));
+            return Err(api(412, "epoch", Details::default()));
+        }
+        if let Some(e) = sess.finished {
+            return Ok(FinishAnswer::Done(e));
+        }
+        if slow && s.slow_finishes > 0 {
+            // A slow join, or one whose predecessor died (10.5): 202,
+            // ask again.
+            s.slow_finishes -= 1;
+            return Ok(FinishAnswer::Finishing(1));
+        }
+        let count = sess.start.size.div_ceil(sess.start.chunk_size);
+        let missing: Vec<u64> = (1..=count)
+            .filter(|n| !sess.chunks.contains_key(n))
+            .collect();
+        if !missing.is_empty() {
+            return Err(api(
+                409,
+                "upload_incomplete",
+                Details {
+                    missing,
+                    ..Details::default()
+                },
+            ));
+        }
+        let body: Vec<u8> = sess.chunks.values().flatten().copied().collect();
+        if Hash::of(&body) != sess.start.hash {
+            return Err(api(422, "hash_mismatch", Details::default()));
+        }
+        // A refused finish leaves the session open (10.5's table, R26):
+        // nothing below removes it.
+        let entry = match &sess.start.target {
+            UploadTarget::Create { parent, name } => {
+                let p = Self::parse_id(parent).ok_or_else(not_found)?;
+                s.check_folder(p)?;
+                if s.perms_of(p) & 4 == 0 {
+                    return Err(api(403, "no_permission", Details::default()));
+                }
+                s.check_up(p)?;
+                s.check_quota(p)?;
+                s.create(
+                    p,
+                    name,
+                    Kind::File,
+                    &body,
+                    sess.start.mtime_us,
+                    sess.start.exec,
+                )?
+            }
+            UploadTarget::Replace { file, condition } => {
+                let i = Self::parse_id(file).ok_or_else(not_found)?;
+                s.check_file_condition(i, condition)?;
+                s.check_up(i)?;
+                s.check_quota(i)?;
+                s.set_content(i, &body, sess.start.mtime_us)
+            }
+        };
+        if let Some(x) = s.uploads.get_mut(id) {
+            x.finished = Some(entry.clone());
+        }
+        Ok(FinishAnswer::Done(entry))
+    }
+
     /// Removes a file on the backend behind Hearth's back: it is not in
     /// the trash, and its marker says `deleted` whatever the mount's
     /// `trash` flag says (6.10, R37).
@@ -2156,83 +2239,20 @@ impl Remote for FakeRemote {
         self.check_session_call("upload_finish", id);
         self.guarded("upload_finish", |s| {
             s.judge_epochs("upload_finish", epochs)?;
-            let sess = s
-                .uploads
-                .get(id)
-                .cloned()
-                .ok_or_else(|| api(404, "upload_gone", Details::default()))?;
-            // The start's epochs are the session's, judged again with the
-            // finish's (10.5): both must name the present epoch.
-            if !sess.epochs.is_empty() && !sess.epochs.contains(&s.epoch) {
-                s.write_epochs
-                    .push(("upload_finish 412".to_owned(), sess.epochs.clone()));
-                return Err(api(412, "epoch", Details::default()));
-            }
-            if let Some(e) = sess.finished {
-                return Ok(FinishAnswer::Done(e));
-            }
-            if s.slow_finishes > 0 {
-                // A slow join, or one whose predecessor died (10.5): 202,
-                // ask again.
-                s.slow_finishes -= 1;
-                return Ok(FinishAnswer::Finishing(1));
-            }
-            let count = sess.start.size.div_ceil(sess.start.chunk_size);
-            let missing: Vec<u64> = (1..=count)
-                .filter(|n| !sess.chunks.contains_key(n))
-                .collect();
-            if !missing.is_empty() {
-                return Err(api(
-                    409,
-                    "upload_incomplete",
-                    Details {
-                        missing,
-                        ..Details::default()
-                    },
-                ));
-            }
-            let body: Vec<u8> = sess.chunks.values().flatten().copied().collect();
-            if Hash::of(&body) != sess.start.hash {
-                return Err(api(422, "hash_mismatch", Details::default()));
-            }
-            // A refused finish leaves the session open (10.5's table, R26):
-            // nothing below removes it.
-            let entry = match &sess.start.target {
-                UploadTarget::Create { parent, name } => {
-                    let p = Self::parse_id(parent).ok_or_else(not_found)?;
-                    s.check_folder(p)?;
-                    if s.perms_of(p) & 4 == 0 {
-                        return Err(api(403, "no_permission", Details::default()));
-                    }
-                    s.check_up(p)?;
-                    s.check_quota(p)?;
-                    s.create(
-                        p,
-                        name,
-                        Kind::File,
-                        &body,
-                        sess.start.mtime_us,
-                        sess.start.exec,
-                    )?
-                }
-                UploadTarget::Replace { file, condition } => {
-                    let i = Self::parse_id(file).ok_or_else(not_found)?;
-                    s.check_file_condition(i, condition)?;
-                    s.check_up(i)?;
-                    s.check_quota(i)?;
-                    s.set_content(i, &body, sess.start.mtime_us)
-                }
-            };
-            if let Some(x) = s.uploads.get_mut(id) {
-                x.finished = Some(entry.clone());
-            }
-            Ok(FinishAnswer::Done(entry))
+            s.finish_session(id, true)
         })
     }
 
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()> {
         self.check_session_call("upload_abort", id);
         self.guarded("upload_abort", |s| {
+            // A finish already making the file visible when the abort
+            // arrives is waited for (10.6): the file lands, then the
+            // session is forgotten.
+            if s.join_lands_on_abort && s.uploads.get(id).is_some_and(|x| x.finished.is_none()) {
+                s.join_lands_on_abort = false;
+                let _ = s.finish_session(id, false);
+            }
             // 204 also when there is none; a finished session is only
             // forgotten, the file it made stays (10.6).
             s.uploads.remove(id);

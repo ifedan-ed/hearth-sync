@@ -98,7 +98,7 @@ impl<S: Store> Engine<S> {
             self.refresh_mounts(env)?;
             return Ok(true);
         }
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let mounts: Vec<MountRow> = self
             .store
             .mounts()?
@@ -178,7 +178,7 @@ impl<S: Store> Engine<S> {
         self.mount_holds.insert(
             mount.clone(),
             super::MountHold {
-                until_ns: env.clock.now_ns().saturating_add(ms * 1_000_000),
+                until_ns: self.timeline.now(env.clock).saturating_add(ms * 1_000_000),
                 attempt,
                 by_feed,
             },
@@ -214,8 +214,8 @@ impl<S: Store> Engine<S> {
         }
     }
 
-    /// Sets the time before which Hearth is not asked again, and returns
-    /// it.
+    /// Sets the time before which Hearth is not asked again (on the
+    /// timeline), and returns it as the wall moment a host sleeps to.
     fn back_off(&mut self, env: &mut Env<'_>, after_s: Option<u64>) -> i64 {
         self.remote_attempt = self.remote_attempt.saturating_add(1);
         let ms = backoff_ms(
@@ -226,9 +226,9 @@ impl<S: Store> Engine<S> {
             after_s,
         );
         let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
-        let at = env.clock.now_ns().saturating_add(ms * 1_000_000);
+        let at = self.timeline.now(env.clock).saturating_add(ms * 1_000_000);
         self.remote_retry_at = Some(at);
-        at
+        self.timeline.to_wall(at)
     }
 
     fn remote_ok(&mut self) {
@@ -318,7 +318,7 @@ impl<S: Store> Engine<S> {
             }
         };
         self.remote_ok();
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let held: Vec<MountRow> = self.store.mounts()?;
         let mut batch = vec![Write::PutMeta(MetaKey::MountsTag, ans.tag.clone())];
         // E49: the mounts of the instance the person replaced by confirming
@@ -412,6 +412,7 @@ impl<S: Store> Engine<S> {
             }
             let rights_changed = row.perms.0 != info.perms;
             let path_changed = row.local_path != path;
+            let old_path = row.local_path.clone();
             row.kind = kind;
             row.epoch.clone_from(&info.epoch);
             row.local_path = path;
@@ -428,6 +429,20 @@ impl<S: Store> Engine<S> {
                 for n in self.store.mount_nodes(&row.id)? {
                     batch.push(Write::MarkDirty(n));
                 }
+            }
+            // What the person keeps at the mount's old place (listed
+            // `mount_place_taken`, a node of the mount around it) is planned
+            // again too: the place is free now, and it goes up there (the
+            // lead's ruling of 2026-12-02, a mount Hearth moves after its
+            // folder was deleted on the device).
+            if path_changed
+                && !old_path.is_empty()
+                && let Some(root) = self.root
+                && let Some(n) =
+                    view::local_node_at(&self.store, root, &old_path, &self.cfg.volume)?
+                && n != row.root_node
+            {
+                batch.push(Write::MarkDirty(n));
             }
             if is_home {
                 self.root = Some(row.root_node);
@@ -639,6 +654,14 @@ impl<S: Store> Engine<S> {
         // neither on Hearth for this device any more nor anywhere to be
         // shown. What is on the disk keeps its listing, and R6's planning
         // lists the folder `MountGone` once it is read.
+        // The planner comes to the same at its next pass (every node of the
+        // mount is marked dirty by `drop_held_of_mount` above, and a node
+        // of a mount that left is `Clean` but its folder, which is not
+        // listed while missing), so this changes no settled point and no
+        // test can tell it (mutant N-E55 is equivalent there): it takes the
+        // listing away at once, while a pass may wait for other mounts'
+        // listings to be read (contract 6.6 rule 7), so no status screen
+        // shows a listing of a mount already gone.
         for n in self.store.mount_nodes(&m.id)? {
             let gone_from_disk = (n == m.root_node && self.absent_roots.contains(&n))
                 || self.store.node(n)?.is_some_and(|r| r.local.is_none());
@@ -769,6 +792,7 @@ impl<S: Store> Engine<S> {
             self.after_abort.remove(&op.id);
             self.swap_refusal.remove(&op.id);
             self.awaiting_echo.remove(&op.id);
+            self.aborts_answered.remove(&op.id);
             if super::startup::begun_on_disk(&op) || op.state == OpState::Aborting {
                 continue;
             }
@@ -1765,9 +1789,11 @@ impl<S: Store> Engine<S> {
         {
             return Ok(WaitOutcome::NotAsked);
         }
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         if let Some(until_ns) = self.remote_retry_at.filter(|t| *t > now) {
-            return Ok(WaitOutcome::BackingOff { until_ns });
+            return Ok(WaitOutcome::BackingOff {
+                until_ns: self.timeline.to_wall(until_ns),
+            });
         }
         let cursors: Vec<(MountId, Cursor)> = self
             .store
@@ -1846,11 +1872,10 @@ impl<S: Store> Engine<S> {
         let due: Vec<(MountId, Cursor)> = cursors
             .iter()
             .filter(|(m, c)| {
-                self.acked.get(m).is_none_or(|a| {
-                    // A clock moved back counts as the minute passed, as
-                    // every timer is brought forward then.
-                    &a.cursor != c && (now < a.at_ns || now - a.at_ns >= ACK_PERIOD_NS)
-                })
+                // On the timeline (`timeline`), which never goes back.
+                self.acked
+                    .get(m)
+                    .is_none_or(|a| &a.cursor != c && now - a.at_ns >= ACK_PERIOD_NS)
             })
             .cloned()
             .collect();

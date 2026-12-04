@@ -565,7 +565,7 @@ fn review5_h5_a_circle_dropped_by_a_hold_is_planned_again_whole() {
 /// H2 (mutant R-G9b): G9's start rule with the clock set back. A replace
 /// refused 423 is listed with the time of its refusal; the clock is then
 /// set back a day and the engine started. A listing written later than now
-/// is due (`slow_retries_due`, as `mind_the_clock` says): the item is
+/// is due (`slow_retries_due`): the item is
 /// tried once within the first slow period after the start, not a day and
 /// a period later, counted from a time the clock has not reached.
 #[test]

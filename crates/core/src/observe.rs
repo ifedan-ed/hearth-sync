@@ -172,7 +172,8 @@ pub struct OpView {
     pub state: String,
     /// Tries so far.
     pub attempt: u32,
-    /// Not before (ns).
+    /// Not before (ns, a wall moment on the `Clock` as of the engine's
+    /// latest reading; the engine keeps it on its timeline).
     pub next_try: Option<i64>,
     /// Its remote write's condition.
     pub condition: Option<ConditionView>,

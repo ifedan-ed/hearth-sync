@@ -284,6 +284,17 @@ impl Refused {
     }
 }
 
+/// Whether a read of a file to upload failed because the file is not
+/// where the tree has it (moved or removed unseen), so its folder is read
+/// before it is planned again (E57). A refusal of the disk (`denied`, in
+/// use) is not: the item is listed and read again when it may be, and a
+/// read of its folder would only plan the same upload again, refused
+/// again, for ever (found with E72's scene: an edit denied after it was
+/// read, its folder deleted on Hearth).
+fn not_there(e: &FsError) -> bool {
+    matches!(e, FsError::NotFound | FsError::NotAFolder)
+}
+
 // The answer every step gives, so a step ends with `return fail(...)`.
 #[allow(clippy::unnecessary_wraps)]
 fn fail(f: Fail) -> EngineResult<Outcome> {
@@ -484,6 +495,45 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// The end of an operation that is complete: it leaves the journal in
+    /// the batch that records what it changed (`w`), and its node is
+    /// planned again. A transfer that verified ends the count of failed
+    /// ones; a request that went through ends a refusal's hold.
+    fn op_done(&mut self, op: &OpRow, w: Batch) -> EngineResult<()> {
+        // A transfer that verified ends the count of failed ones;
+        // a request that went through ends a refusal's hold.
+        self.mismatches.remove(&op.node);
+        self.refused.remove(&op.node);
+        self.in_use.remove(&op.node);
+        // The change a mass-change approval carried for the node
+        // is carried out: its next change counts afresh (E59).
+        let mut b = vec![Write::DelOp(op.id), Write::DelApprovedMassCounted(op.node)];
+        let gone = w
+            .iter()
+            .any(|x| matches!(x, Write::DelNode(n) if *n == op.node));
+        b.extend(w);
+        self.served(op)?;
+        if gone {
+            self.with_problem.remove(&op.node);
+        } else {
+            b.push(Write::MarkDirty(op.node));
+            // A folder made again because Hearth keeps in it what
+            // this device does not sync stays listed (R21): the
+            // planner takes the listing away when its cause goes.
+            let stays_listed = op.kind == OpKind::MkdirLocal
+                && self.problem_kind(op.node)? == Some(ProblemKind::KeptForIgnored);
+            if !stays_listed {
+                self.clear_problem(op.node, &mut b);
+            }
+        }
+        self.runtime.remove(&op.id);
+        if op.kind == OpKind::MoveLocal {
+            self.refused_moves.remove(&op.node);
+        }
+        self.commit(b)?;
+        Ok(())
+    }
+
     /// `run_op`'s step itself.
     fn run_op_step(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
         if op.state == OpState::Aborting {
@@ -525,39 +575,7 @@ impl<S: Store> Engine<S> {
         };
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
-            Outcome::Done(w) => {
-                // A transfer that verified ends the count of failed ones;
-                // a request that went through ends a refusal's hold.
-                self.mismatches.remove(&op.node);
-                self.refused.remove(&op.node);
-                self.in_use.remove(&op.node);
-                // The change a mass-change approval carried for the node
-                // is carried out: its next change counts afresh (E59).
-                let mut b = vec![Write::DelOp(op.id), Write::DelApprovedMassCounted(op.node)];
-                let gone = w
-                    .iter()
-                    .any(|x| matches!(x, Write::DelNode(n) if *n == op.node));
-                b.extend(w);
-                self.served(&op)?;
-                if gone {
-                    self.with_problem.remove(&op.node);
-                } else {
-                    b.push(Write::MarkDirty(op.node));
-                    // A folder made again because Hearth keeps in it what
-                    // this device does not sync stays listed (R21): the
-                    // planner takes the listing away when its cause goes.
-                    let stays_listed = op.kind == OpKind::MkdirLocal
-                        && self.problem_kind(op.node)? == Some(ProblemKind::KeptForIgnored);
-                    if !stays_listed {
-                        self.clear_problem(op.node, &mut b);
-                    }
-                }
-                self.runtime.remove(&op.id);
-                if op.kind == OpKind::MoveLocal {
-                    self.refused_moves.remove(&op.node);
-                }
-                self.commit(b)?;
-            }
+            Outcome::Done(w) => self.op_done(&op, w)?,
             Outcome::Listed(w, kind, why) => {
                 self.runtime.remove(&op.id);
                 let mut b = vec![Write::DelOp(op.id)];
@@ -566,7 +584,7 @@ impl<S: Store> Engine<S> {
                     Subject::Node(op.node),
                     kind,
                     why,
-                    env.clock.now_ns(),
+                    self.timeline.now(env.clock),
                 )?);
                 b.push(Write::ClearDirty(op.node));
                 self.commit(b)?;
@@ -667,7 +685,7 @@ impl<S: Store> Engine<S> {
     // beside it, read in one place.
     #[allow(clippy::too_many_lines)]
     fn fail_op(&mut self, env: &mut Env<'_>, mut op: OpRow, f: Fail) -> EngineResult<()> {
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let mut f = f;
         if f.epochs_owed {
             // 8.1: the write went without the epochs because this store had
@@ -760,8 +778,10 @@ impl<S: Store> Engine<S> {
                 if kind == ProblemKind::Locked
                     && let Some(until_us) = f.lock_until_us
                 {
-                    self.lock_ends
-                        .insert(op.node, until_us.saturating_mul(1_000));
+                    // Hearth names the end as a wall time; it is kept as
+                    // the moment of the timeline it falls on now.
+                    let until = self.timeline.at_wall(until_us.saturating_mul(1_000));
+                    self.lock_ends.insert(op.node, until);
                 }
                 if kind == ProblemKind::NoSpace && self.next_space_check_ns.is_none() {
                     self.next_space_check_ns =
@@ -1021,7 +1041,7 @@ impl<S: Store> Engine<S> {
         what: Transferred,
         why: &str,
     ) -> EngineResult<Outcome> {
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let m = self.mismatches.entry(op.node).or_insert(Mismatch {
             what: what.clone(),
             count: 0,
@@ -1082,7 +1102,9 @@ impl<S: Store> Engine<S> {
     /// through the feed like anyone's write.
     fn step_abort(&mut self, env: &mut Env<'_>, mut op: OpRow) -> EngineResult<()> {
         let session = self.session_id(&op)?;
-        if let Err(e) = self.outside(env)?.remote.upload_abort(&session) {
+        if self.aborts_answered.contains(&op.id) {
+            // Answered already: only the feed round is awaited (below).
+        } else if let Err(e) = self.outside(env)?.remote.upload_abort(&session) {
             match classify_remote(&e) {
                 Failure::Retry { after_s } => {
                     op.attempt = op.attempt.saturating_add(1);
@@ -1094,7 +1116,8 @@ impl<S: Store> Engine<S> {
                         after_s,
                     );
                     let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
-                    op.next_try_ns = Some(env.clock.now_ns().saturating_add(ms * 1_000_000));
+                    op.next_try_ns =
+                        Some(self.timeline.now(env.clock).saturating_add(ms * 1_000_000));
                     return self.commit(vec![Write::PutOp(op)]);
                 }
                 Failure::Stop(r) => {
@@ -1106,6 +1129,28 @@ impl<S: Store> Engine<S> {
                 // which ends by its own time limit (10.1). (An abort
                 // carries no epochs: `Resync` is never its answer.)
                 Failure::Replan | Failure::WaitForChange(..) | Failure::Resync => {}
+            }
+        }
+        // Answered: no file of this session can still appear (10.6). But
+        // a finish answered 202 may have made it before the abort came,
+        // and the file is then this device's own content: it is settled as
+        // a write whose answer was lost (8.5), after a feed round, before
+        // the node is planned again. Taken for somebody else's change, it
+        // made the person's newer edit a conflict copy of the device's own
+        // earlier content (E74). A session given up for a refusal made
+        // nothing of its own and leaves as before.
+        if matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
+            && !self.after_abort.contains_key(&op.id)
+            && let Some(rec) = self.rec(op.node)?
+        {
+            if !self.feed_read_since_asked(&op, &rec)? {
+                self.aborts_answered.insert(op.id);
+                op.next_try_ns = Some(self.timeline.now(env.clock));
+                return self.commit(vec![Write::PutOp(op)]);
+            }
+            self.aborts_answered.remove(&op.id);
+            if let Outcome::Done(w) = self.own_write_settled(&op, &rec, rec.local.as_ref())? {
+                return self.op_done(&op, w);
             }
         }
         self.leave_after_giving_up(env, &op)
@@ -1154,7 +1199,7 @@ impl<S: Store> Engine<S> {
                 self.stop(r);
                 return Ok(());
             }
-            let now = env.clock.now_ns();
+            let now = self.timeline.now(env.clock);
             let op = self.clearing_temp(env, op, now);
             return self.commit(vec![Write::PutOp(op)]);
         }
@@ -1168,6 +1213,7 @@ impl<S: Store> Engine<S> {
     /// restart, or a refusal that plans again).
     fn leave_after_giving_up(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<()> {
         self.runtime.remove(&op.id);
+        self.aborts_answered.remove(&op.id);
         let mut b = vec![Write::DelOp(op.id)];
         match self.after_abort.remove(&op.id) {
             Some((kind, why)) => {
@@ -1175,7 +1221,7 @@ impl<S: Store> Engine<S> {
                     Subject::Node(op.node),
                     kind,
                     why,
-                    env.clock.now_ns(),
+                    self.timeline.now(env.clock),
                 )?);
                 b.push(Write::ClearDirty(op.node));
             }
@@ -1240,7 +1286,20 @@ impl<S: Store> Engine<S> {
     /// across mounts is listed in the same batch, as the feed's upsert
     /// would have it (rule 4; review note 39): the feed's own upsert of it
     /// is then no newer, and would never list it.
+    ///
+    /// An entry with no parent that is no known mount's root is the root of
+    /// a mount the device has not been told of yet: only the mounts answer
+    /// brings a mount (5.2), so it is not taken in here (E62). No test
+    /// tells this rule apart (mutant N-E62b survives
+    /// `n_e62b_a_refusal_naming_the_root_of_a_mount_not_yet_known_is_not_taken_in`,
+    /// which meets the case): taken in, the entry is a parentless row
+    /// that no planned step reaches, and the mounts answer that follows
+    /// makes that same id the share's root. The rule stays because it is
+    /// 5.2 stated plainly, not a repair after the fact.
     fn take_in_entry(&mut self, env: &mut Env<'_>, n: NodeId, e: &Entry) -> EngineResult<()> {
+        if e.parent.is_none() && !self.store.mounts()?.iter().any(|m| m.root_remote == e.id) {
+            return Ok(());
+        }
         let mount_id = match self.store.node(n)? {
             Some(rec) => self.mount_of_answer(&rec, e)?,
             None => return Ok(()),
@@ -1563,7 +1622,20 @@ impl<S: Store> Engine<S> {
     /// finding 5). Where the parent is not held (it left the picture
     /// between the plan and the answer), the mount the node's entry was
     /// held in: rule 4 moves the row when the feed brings it elsewhere.
+    /// An entry with no parent is a mount's root, and it is that mount's
+    /// (a 409 `exists` names the root of a mount at the place a creation
+    /// went to, contract (o)); taken for the node's own mount, a share's
+    /// root became a home entry with no place, planned for ever (E62).
     fn mount_of_answer(&self, rec: &NodeRecord, e: &Entry) -> EngineResult<MountId> {
+        if e.parent.is_none()
+            && let Some(m) = self
+                .store
+                .mounts()?
+                .into_iter()
+                .find(|m| m.root_remote == e.id)
+        {
+            return Ok(m.id);
+        }
         if let Some(p) = &e.parent
             && let Some(pn) = self.store.node_by_remote(p)?
             && let Some(pr) = self.store.node(pn)?.and_then(|x| x.remote)
@@ -2140,7 +2212,7 @@ impl<S: Store> Engine<S> {
                     Subject::Path(path),
                     ProblemKind::ReadOnly,
                     crate::plan::READ_ONLY_CREATE.into(),
-                    env.clock.now_ns(),
+                    self.timeline.now(env.clock),
                 )?);
             }
             done.push(Write::DelNode(holder));
@@ -2766,8 +2838,10 @@ impl<S: Store> Engine<S> {
                         Ok(b) => b,
                         // Not where the tree says (moved or removed with
                         // no word from the watcher): its folder is read
-                        // before the node is planned again (E57).
-                        Err(e) => return fail(Fail::fs(&e).rescan(l.parent)),
+                        // before the node is planned again (E57). A read
+                        // the disk refuses is listed and waits (`not_there`).
+                        Err(e) if not_there(&e) => return fail(Fail::fs(&e).rescan(l.parent)),
+                        Err(e) => return fail(Fail::fs(&e)),
                     };
                     if bytes.len() as u64 != len {
                         // The file shrank under the upload (10.4): the
@@ -2849,6 +2923,20 @@ impl<S: Store> Engine<S> {
         if !self.feed_read_since_asked(op, rec)? {
             return fail(Fail::new(Failure::Retry { after_s: None }));
         }
+        self.own_write_settled(op, rec, l)
+    }
+
+    /// Contract 8.5's decision, once the feed has been read past the write
+    /// (`feed_read_since_asked`): Hearth's entry holds exactly what this
+    /// operation sent, so it is this device's own write and becomes the
+    /// base (`Outcome::Done`); anything else, nothing was made (a failure
+    /// that plans the node again).
+    fn own_write_settled(
+        &mut self,
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: Option<&LocalRow>,
+    ) -> EngineResult<Outcome> {
         match op.kind {
             OpKind::Upload => {
                 let (Some(expect), Some(r), Some(s)) = (op.expect_hash, &rec.remote, &rec.synced)
@@ -2982,8 +3070,10 @@ impl<S: Store> Engine<S> {
                     // word from the watcher): its folder is read before
                     // the node is planned again, or the same upload was
                     // planned and dropped for ever with nothing changing
-                    // (E57, I7).
-                    Err(e) => return fail(Fail::fs(&e).rescan(l.parent)),
+                    // (E57, I7). A read the disk refuses is listed and
+                    // waits (`not_there`).
+                    Err(e) if not_there(&e) => return fail(Fail::fs(&e).rescan(l.parent)),
+                    Err(e) => return fail(Fail::fs(&e)),
                 };
             if piece.is_empty() {
                 break;
@@ -3088,7 +3178,11 @@ impl<S: Store> Engine<S> {
             Ok(FinishAnswer::Finishing(after)) => {
                 op.state = OpState::Finishing;
                 let wait = i64::try_from(after.max(1)).unwrap_or(60);
-                op.next_try_ns = Some(env.clock.now_ns().saturating_add(wait * 1_000_000_000));
+                op.next_try_ns = Some(
+                    self.timeline
+                        .now(env.clock)
+                        .saturating_add(wait * 1_000_000_000),
+                );
                 Ok(Outcome::Continue(vec![Write::PutOp(op)]))
             }
             Err(e) if e.code() == Some(&ErrorCode::UploadIncomplete) => {
@@ -3846,6 +3940,8 @@ impl<S: Store> Engine<S> {
         let versions = self.mount_of(rec)?.is_some_and(|m| m.versions);
         let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec, versions) {
             true
+        } else if !self.a_current_file_may_keep_it(rec, versions) {
+            false
         } else {
             match Self::a_current_file_holds(self.outside(env)?, rec, content) {
                 Ok(k) => k,
@@ -3899,6 +3995,27 @@ impl<S: Store> Engine<S> {
     /// unless the person chose Remove for it (`removal_approval`).
     fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord, versions: bool) -> bool {
         versions && rec.synced.as_ref().is_some_and(|s| s.trashed.is_some())
+    }
+
+    /// Whether a current file on Hearth holding the very content may stand
+    /// for Hearth keeping what a removal takes (`a_current_file_holds`).
+    /// Of the removals Hearth reports, only a `trashed` one on a mount
+    /// without versions (E61). R52 sends every other removal Hearth keeps
+    /// nothing of to the computer's trash with no exception: a delete on a
+    /// mount without a trash, and every removal Hearth reports `deleted`
+    /// (the lead's ruling on E69: a file renamed on an outside storage's
+    /// far side, reported `deleted`, was removed for good because the web
+    /// had copied its content to a name this device ignores, on a storage
+    /// that keeps no versions).
+    ///
+    /// Outside R52's cases, where Hearth reported no removal and the
+    /// node's own entry is still current, the check stands: a folder the
+    /// person stopped syncing (the node still holds its entry; finding 9)
+    /// and a file the web renamed into a name this device leaves out (its
+    /// entry split off to a node of its own, `split_off`; R21 part 2, E34).
+    fn a_current_file_may_keep_it(&self, rec: &NodeRecord, versions: bool) -> bool {
+        let trashed = rec.synced.as_ref().is_some_and(|s| s.trashed.is_some());
+        (!versions && trashed) || rec.remote.is_some() || self.split_off.contains(&rec.node)
     }
 
     /// Whether one of Hearth's current files in the node's mount holds this

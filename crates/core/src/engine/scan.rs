@@ -93,8 +93,8 @@ use crate::view;
 /// An item a read found gone from its folder, not yet confirmed gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Missing {
-    /// When a read first found it gone (on the engine's clock; brought
-    /// back to now if the clock moves back).
+    /// When a read first found it gone (on the engine's timeline, which
+    /// no setting of the clock moves: `timeline`).
     pub(super) since_ns: i64,
     /// `Engine::full_scans_begun` at that moment: a full scan with a
     /// higher number began after it went missing.
@@ -207,6 +207,15 @@ impl<S: Store> Engine<S> {
         Ok(self.store.mounts()?.iter().any(|m| m.root_node == n))
     }
 
+    /// Whether `n` is the folder of a mount (not the sync root) that this
+    /// device holds as synced: it has a base. Such a folder is known by
+    /// its file id alone (E70).
+    fn is_synced_mount_folder(&self, n: NodeId) -> EngineResult<bool> {
+        Ok(Some(n) != self.root
+            && self.is_mount_root(n)?
+            && self.store.node(n)?.is_some_and(|r| r.synced.is_some()))
+    }
+
     /// Reads one folder and brings the local picture in line with it.
     // One folder's read: 3.4's matching rules in their order, each settled
     // before the next.
@@ -231,7 +240,7 @@ impl<S: Store> Engine<S> {
         {
             return Ok(());
         }
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let mut batch = Vec::new();
         let path = if dir == root {
             // The root's own picture: the scan is what makes it.
@@ -567,10 +576,21 @@ impl<S: Store> Engine<S> {
                 self.leave_missing(c, &mut batch)?;
             }
         }
+        // Rule 2 is path continuity for what an editor saves by a new file,
+        // never for a mount's folder this device synced: one at its place
+        // under another file id is a folder the person made there, theirs
+        // (`mount_place_taken`, nothing in it sent into the share), and the
+        // mount's own folder, not found, is missing (`MountRootMissing`, its
+        // deletion never sent). Taken for the mount's folder, the person's
+        // new file in it went up into the share (E70, I3). A mount's folder
+        // with no base yet (taken after a lost database, Q1) keeps rule 2:
+        // what is in the folder found there meets the share's as creations,
+        // as in the first sync after a loss (review 2026-12-01, R-G11a).
         for (i, (_, key, _)) in cands.iter().enumerate() {
             if claimed[i].is_none()
                 && let Some(n) = by_key.get(key).copied()
                 && !seen.contains(&n)
+                && !self.is_synced_mount_folder(n)?
             {
                 claimed[i] = Some(n);
                 seen.insert(n);
@@ -594,12 +614,36 @@ impl<S: Store> Engine<S> {
         // the plan's fallback, which costs a transfer, never data).
         let mut freed = BTreeSet::new();
         for (i, (_, key, _)) in cands.iter().enumerate() {
-            if let Some(x) = by_key.get(key).copied()
-                && claimed[i] != Some(x)
-                && !seen.contains(&x)
-                && !self.is_mount_root(x)?
-                && self.remove_local_subtree(x, &mut batch, &mut freed)?
-            {
+            let Some(x) = by_key.get(key).copied() else {
+                continue;
+            };
+            if claimed[i] == Some(x) || seen.contains(&x) {
+                continue;
+            }
+            if self.is_mount_root(x)? {
+                // A mount's folder whose place another item took (rule 2
+                // never makes that item the mount's folder, E70): the
+                // folder is gone from the disk, and its pictures let go of
+                // the name. Nothing of the mount reads as deleted: the
+                // mount's folder keeps its base, so the mount is missing on
+                // disk (`MountRootMissing`) and every node of it waits for
+                // its folder, also after a start (the planner's
+                // `root_absent`).
+                if Some(x) != self.root {
+                    let mut all = true;
+                    for c in self.store.local_children(x)? {
+                        all &= self.remove_local_subtree(c, &mut batch, &mut freed)?;
+                    }
+                    if all {
+                        batch.push(Write::DelLocal(x));
+                    }
+                    batch.push(Write::MarkDirty(x));
+                    self.absent_roots.insert(x);
+                    seen.insert(x);
+                }
+                continue;
+            }
+            if self.remove_local_subtree(x, &mut batch, &mut freed)? {
                 seen.insert(x);
                 self.leave_missing(x, &mut batch)?;
             }
@@ -850,9 +894,11 @@ impl<S: Store> Engine<S> {
     }
 
     /// Rule 3: a node known by this file id elsewhere, whose old place is
-    /// now empty, with the same size and mtime (a file); a folder with the
-    /// birth time it was known by, or, where either reading has no birth
-    /// time, a known child still inside (`same_folder`).
+    /// now empty: a file with the birth time it was known by, or, where
+    /// either reading has no birth time, the same size and mtime
+    /// (`same_file`); a folder with the birth time it was known by, or,
+    /// where either reading has no birth time, a known child still inside
+    /// (`same_folder`).
     fn find_moved(
         &mut self,
         env: &mut Env<'_>,
@@ -904,7 +950,7 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             let same = match kind {
-                Kind::File => l.size == meta.size && l.mtime_ns == meta.mtime_ns,
+                Kind::File => same_file(&l, (meta.birth_ns, meta.size, meta.mtime_ns)),
                 Kind::Folder => self.same_folder(env, &l, dir, meta)?,
             };
             if same {
@@ -994,7 +1040,7 @@ impl<S: Store> Engine<S> {
     /// is kept (and its mount left alone), and so are the folders above.
     /// True when something was settled or a full scan was queued.
     fn settle_missing(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let quiet = secs(self.cfg.missing_confirm_s);
         let mut gone = Vec::new();
         let mut undecided = false;
@@ -1053,9 +1099,10 @@ impl<S: Store> Engine<S> {
     }
 
     /// Whether another node's local picture holds a missing node's file
-    /// id as rule 3 would pair them: of its kind, and for a file with its
-    /// size and mtime, for a folder with its birth time where both have
-    /// one (`same_folder`), else holding one of its known children.
+    /// id as rule 3 would pair them: of its kind, for a file or a folder
+    /// with its birth time where both have one (`same_file`,
+    /// `same_folder`), else, a file, with its size and mtime, or, a folder,
+    /// holding one of its known children.
     /// The reads pair such a node when they find it; this asks the
     /// store's (volume, file id) index, without the disk, whether one was
     /// missed. A number merely reused (ext4) does not count.
@@ -1071,7 +1118,7 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             let pairs = match (l.kind, cl.kind) {
-                (Kind::File, Kind::File) => cl.size == l.size && cl.mtime_ns == l.mtime_ns,
+                (Kind::File, Kind::File) => same_file(&l, (cl.birth_ns, cl.size, cl.mtime_ns)),
                 (Kind::Folder, Kind::Folder) if l.birth_ns.is_some() && cl.birth_ns.is_some() => {
                     cl.birth_ns == l.birth_ns
                 }
@@ -1143,7 +1190,7 @@ impl<S: Store> Engine<S> {
         let Some(path) = view::local_path(&self.store, n)? else {
             return Ok(());
         };
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let before = match self.outside(env)?.fs.stat(&path) {
             Ok(Some(m)) if m.kind == EntryKind::File => m,
             Ok(_) | Err(FsError::NotFound) => {
@@ -1445,6 +1492,29 @@ impl<S: Store> Engine<S> {
 }
 
 /// The local picture from a directory entry, keeping the known hash when
+/// Whether a file found at a new place under the file id of the known file
+/// `l` is that file (3.4 rule 3). With a birth time on both readings, the
+/// birth time decides alone, as for a folder (E36): the same one is the same
+/// file, edited or not, and a reused inode has a new one. So a file edited
+/// and moved while nothing watched stays one node (both / move is cell C,
+/// then upload); read as a delete and a creation, it was uploaded new and
+/// the entry the web had renamed was deleted on Hearth (E67). With no birth
+/// time on either reading, the size and the mtime must be the known ones,
+/// so that a reused inode never makes a delete and an unrelated new file a
+/// move.
+///
+/// `found` is the reading as (birth time, size, mtime): from the disk when
+/// a read finds it (`find_moved`), or another node's local picture when the
+/// store is asked whether a missing file is held elsewhere
+/// (`held_elsewhere`); both pair by this one rule.
+fn same_file(l: &LocalRow, found: (Option<i64>, u64, i64)) -> bool {
+    let (birth_ns, size, mtime_ns) = found;
+    match (l.birth_ns, birth_ns) {
+        (Some(known), Some(now)) => known == now,
+        _ => l.size == size && l.mtime_ns == mtime_ns,
+    }
+}
+
 /// the metadata the scanner compares has not changed.
 fn local_row(
     n: NodeId,

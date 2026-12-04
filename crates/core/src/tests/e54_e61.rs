@@ -101,7 +101,7 @@ fn e61_a_replaced_then_trashed_file_on_a_mount_with_versions_is_removed() {
 // ----- E59: removals after a confirmed mass replace -----
 
 /// `n` files `d/fNNN.txt` synced on the home mount.
-fn many_in_d(seed: u64, n: usize) -> (World, Engine<MemStore>, Vec<String>) {
+pub(super) fn many_in_d(seed: u64, n: usize) -> (World, Engine<MemStore>, Vec<String>) {
     let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
     let names: Vec<String> = (0..n).map(|i| format!("f{i:03}.txt")).collect();
     for nm in &names {
@@ -113,7 +113,7 @@ fn many_in_d(seed: u64, n: usize) -> (World, Engine<MemStore>, Vec<String>) {
 }
 
 /// Runs until idle or paused for a mass change; the pause's view, if any.
-fn run_to_question(
+pub(super) fn run_to_question(
     w: &mut World,
     e: &mut Engine<MemStore>,
 ) -> Option<crate::observe::MassChangeView> {

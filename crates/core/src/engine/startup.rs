@@ -41,7 +41,10 @@ impl<S: Store> Engine<S> {
     pub(super) fn start_hello(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         // Offline at start: the hello waits for its backoff like any other
         // request, instead of being sent again at every step.
-        if self.remote_retry_at.is_some_and(|t| t > env.clock.now_ns()) {
+        if self
+            .remote_retry_at
+            .is_some_and(|t| t > self.timeline.now(env.clock))
+        {
             return Ok(false);
         }
         let hello = match self.outside(env)?.remote.hello() {
@@ -150,7 +153,10 @@ impl<S: Store> Engine<S> {
         let Ok(found) = files_below(self.outside(env)?, &layout::recovered_dir()) else {
             return Ok(());
         };
-        let now = env.clock.now_ns();
+        // The recovered file's date is a wall date; its listing's time is
+        // the timeline's (`timeline`).
+        let date = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         for (path, meta) in found {
             if known.contains(&path) {
                 continue;
@@ -166,7 +172,7 @@ impl<S: Store> Engine<S> {
                     place: path.clone(),
                     hash,
                     size: meta.size,
-                    at_ns: now,
+                    at_ns: date,
                 }),
                 self.problem_write(
                     crate::tree::Subject::Path(path),
@@ -387,7 +393,7 @@ impl<S: Store> Engine<S> {
         self.stage = Stage::Window;
         self.mounts_stale = true;
         self.queue_full_scan();
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         self.next_rescan_ns = Some(now + super::secs(self.cfg.rescan_interval_s));
         self.next_problem_retry_ns = Some(now + super::secs(self.cfg.problem_retry_s));
         // R46 across a start: an item listed for a lock, a full quota or a
@@ -406,7 +412,7 @@ impl<S: Store> Engine<S> {
     /// while there was one to step; when one waits for its backoff (the
     /// disk refused a step), the engine is idle until then.
     pub(super) fn start_window(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         match self.window(now)? {
             Window::Due(op) => {
                 self.run_op(env, op)?;
@@ -480,7 +486,9 @@ impl<S: Store> Engine<S> {
         // undoes the rename puts it back where it was, which the next start
         // takes in again. Either way it is kept and listed, never removed.
         let _ = super::exec::flush_rename(self.outside(env)?, place, &kept);
-        let now = env.clock.now_ns();
+        // A wall date for the recovered file, the timeline for its listing.
+        let date = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let hash =
             super::scan::read_hash(self.outside(env)?, &kept, meta.size, self.cfg.range_size).ok();
         let mut b = Vec::new();
@@ -494,7 +502,7 @@ impl<S: Store> Engine<S> {
             place: kept.clone(),
             hash,
             size: meta.size,
-            at_ns: now,
+            at_ns: date,
         }));
         b.push(self.problem_write(
             crate::tree::Subject::Path(kept),
@@ -521,7 +529,7 @@ impl<S: Store> Engine<S> {
     /// earlier life that may be the person's replaced, unexamined file
     /// (R17, R24 (e)). A failed attempt is tried again after a backoff.
     pub(super) fn adopt_orphan_temps(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         // Only an operation that has begun owns a temp file of this life.
         // One still `Planned` has made none (no download starts while this
         // is pending), so a file under its number is an earlier life's,
