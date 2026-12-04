@@ -1277,3 +1277,74 @@ fn without_birth_times_a_share_that_arrived_later_is_known_as_a_mounts_folder() 
         listed(&e)
     );
 }
+
+/// A share leaves, and before the device reads the disk again the
+/// person renames the folder it left and makes a folder of their own at
+/// its place; then the share returns. The share's old folder is not at
+/// its place, so that folder is forgotten as the share's: under its new
+/// name it is an ordinary folder of home and goes up with what it
+/// holds, the person's folder at the place is theirs, and the share
+/// waits for the place. The nodes of the forgotten folder pass to home
+/// for that (mutant S12: left in a mount that no longer exists, nothing
+/// of them was sent).
+#[test]
+fn a_left_shares_folder_renamed_unseen_goes_up_into_home_with_what_it_holds() {
+    let (mut w, mut e) = synced_share(61_070);
+    set_listed(&mut w, &mut e, false);
+    settle(&mut w, &mut e);
+    w.fs.rename(&["Team"], &["Old team"]);
+    w.fs.write(&["Old team", "note.txt"], b"note");
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.write(&["Team", "diary.txt"], b"diary");
+    set_listed(&mut w, &mut e, true);
+    for _ in 0..2 {
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+    }
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountPlaceTaken, "Team".to_owned())]
+    );
+    assert_eq!(
+        w.remote.read_path(&["Old team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["Old team", "note.txt"]).as_deref(),
+        Some(&b"note"[..])
+    );
+    assert!(!w.remote.files().values().any(|v| v == b"diary"));
+    assert_eq!(
+        w.remote.read_path(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..]),
+        "the share is whole"
+    );
+}
+
+/// A share leaves; the person takes a file out of the folder it left
+/// and removes the folder, and the device then reads the disk. The
+/// share is forgotten with its folder, and the file the person kept is
+/// an ordinary file of home: it goes up. Its node passes to home with
+/// the forgetting (mutant S12).
+#[test]
+fn a_file_taken_out_of_a_left_shares_folder_before_it_is_removed_goes_up_into_home() {
+    let (mut w, mut e) = synced_share(61_071);
+    set_listed(&mut w, &mut e, false);
+    settle(&mut w, &mut e);
+    w.fs.rename(&["Team", "theirs.txt"], &["kept.txt"]);
+    w.fs.remove(&["Team"]);
+    for _ in 0..2 {
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+    }
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["kept.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_converged(&w, &e);
+    let c = check_consistency(e.store()).expect("readable");
+    assert!(c.is_empty(), "{c:#?}");
+}

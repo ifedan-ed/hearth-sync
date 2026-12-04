@@ -2,6 +2,22 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: a node is of a mount the store has (review, second round, finding 6)
+
+`check_consistency` (I11) now says so. A share that left and whose
+folder is then gone is forgotten (`note_root_absent`), and a node that
+outlives it (a file the person took out of the folder first) passes to
+home in the same batch. No test looked: left in the forgotten mount the
+node was moved on by the planner a pass later, so the end was the same
+and only the rows were wrong for a while (the reviewer's mutant S12).
+Scenes `a_file_taken_out_of_a_left_shares_folder_before_it_is_removed_goes_up_into_home`
+(kills S12 by the new check) and
+`a_left_shares_folder_renamed_unseen_goes_up_into_home_with_what_it_holds`.
+Of the same finding: S4 and S16 have scenes (the entry on the limits),
+A8's check is gone (the entry on finding 5), M7 has its reason at the
+code. AB3, AB5 (the two halves of `is_a_held_copy_beside_an_entry`
+alone) and BK2 remain without a scene of their own.
+
 ## 2026-12-05: three costs taken out by reading (review, second round, finding 7; no timings)
 
 - The planner asked of every item that is only on the device whether

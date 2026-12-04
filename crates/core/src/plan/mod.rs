@@ -4239,7 +4239,10 @@ impl<'a> Planner<'a> {
             // `name_clash` against it and `root_held_off` gives the same
             // answer from then on, so no test tells "for good" from a
             // wait here; said here it spares the mount's items a pass of
-            // waiting for an item that will not go.)
+            // waiting for an item that will not go. The same holds for
+            // the half "it stands where the base has it": without it an
+            // item the person moved onto the name is waited for one pass
+            // and then held off as well; the reviewer's mutant M7.)
             let stays = !leaving;
             return Ok(Some(if stays {
                 PlaceHeld::ForGood
