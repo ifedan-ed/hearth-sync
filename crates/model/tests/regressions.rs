@@ -19332,3 +19332,104 @@ fn sim_20843_companion_a_content_of_the_real_root_missing_after_root_back_is_rep
     assert!(reported(&t, Guarantee::I1, "content c1"), "{}", all_found(&t));
 }
 
+/// The run of `SIM_20988` as the simulator's engine ran it: the root goes
+/// away after the device, starting again without its database, has read
+/// its disk, and the commit that records `n1.md` is written while the
+/// root is away; then the root is back. `seen` is what the device's file
+/// held when the root was last there. Returns the trace and that commit.
+fn committed_while_the_root_is_away(seen: &str) -> (Trace, usize) {
+    use hearth_sync_model::scenario::FaultOp;
+    use hearth_sync_model::trace::RootState;
+    let sc = Scenario::parse(SIM_20988).expect("the scenario");
+    let mut t = run(&sc, Mutant::None);
+    let lost = t
+        .steps
+        .iter()
+        .position(|s| matches!(&s.event, Event::Fault { fault: FaultOp::DbDeleted, .. }))
+        .expect("the lost database");
+    let commit = (lost + 1..t.steps.len())
+        .find(|i| t.steps[*i].after.devices["Lap"].synced.hash_at("n1.md").is_some())
+        .expect("the row taken up again");
+    let disk = t.steps[commit - 1].after.devices["Lap"].tree.clone();
+    let with = |hash: &str| {
+        edited(&disk, |tree| {
+            if let Some(Kind::File { hash: h, .. }) = tree.entries.get_mut("n1.md") {
+                *h = hash.into();
+            }
+        })
+    };
+    for step in &mut t.steps[lost..commit] {
+        step.after.devices.get_mut("Lap").expect("the device").tree = with(seen);
+    }
+    let fault = |t: &Trace, at: usize, op: FaultOp, root: RootState, tree: Shared| {
+        let mut step = t.steps[at].clone();
+        step.event = Event::Fault {
+            device: "Lap".to_string(),
+            fault: op,
+        };
+        let d = step.after.devices.get_mut("Lap").expect("the device");
+        d.root = root;
+        d.tree = tree;
+        step
+    };
+    let nothing = edited(&disk, |tree| tree.entries.clear());
+    let vanish = fault(&t, commit - 1, FaultOp::RootVanish, RootState::Missing, nothing.clone());
+    let back = fault(&t, commit, FaultOp::RootBack, RootState::Present, with(seen));
+    {
+        let d = t.steps[commit].after.devices.get_mut("Lap").expect("the device");
+        d.root = RootState::Missing;
+        d.tree = nothing;
+    }
+    t.steps.insert(commit + 1, back);
+    t.steps.insert(commit, vanish);
+    (t, commit + 1)
+}
+
+/// The simulator's quick seed 20988 and the lead's ruling (2026-12-04):
+/// "A synced row records what the engine observed: that the device's file
+/// and Hearth's entry both held the content when it read them. A root
+/// that goes away after the read does not make the observation untrue;
+/// the row may be written down while the root is away. For R27's 'both
+/// had it', the checker reads the device's disk as it was last seen while
+/// the root was present". Before, the commit written while the root was
+/// away was I3: the disk showed nothing.
+const SIM_20988: &str = r#"hearth-sync-scenario 2
+seed 20988
+device "Lap" ntfs +0
+---
+web create "n1.md" c0
+settle
+fault "Lap" db-deleted
+settle
+"#;
+
+const TAKEN_UP: &str = "the synced tree to take up content c0 only when";
+
+#[test]
+fn sim_20988_a_row_written_while_the_root_is_away_records_what_was_read() {
+    use hearth_sync_model::check::check_i3;
+    let (t, commit) = committed_while_the_root_is_away("c0");
+    assert_eq!(
+        t.steps[commit].after.devices["Lap"].root,
+        hearth_sync_model::trace::RootState::Missing
+    );
+    let found = check_i3(&t);
+    assert!(!found.iter().any(|v| v.expected.contains(TAKEN_UP)), "{found:?}");
+}
+
+/// Its companion: a row taken up, while the root is away, for a content
+/// the device's file did not hold when it was last seen (the person had
+/// made it `c9`) is still reported.
+#[test]
+fn sim_20988_companion_a_row_for_a_content_the_file_did_not_hold_is_reported() {
+    use hearth_sync_model::check::check_i3;
+    let (t, commit) = committed_while_the_root_is_away("c9");
+    let found = check_i3(&t);
+    assert!(
+        found
+            .iter()
+            .any(|v| v.step == Some(commit) && v.expected.contains(TAKEN_UP)),
+        "{found:?}"
+    );
+}
+

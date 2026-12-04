@@ -2445,8 +2445,15 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     for name in trace.start.devices.keys() {
         windows.insert(name.as_str(), ItemWindow::default());
     }
+    // Per device, its disk as last seen with the root there.
+    let mut last_seen: BTreeMap<&str, Shared> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         held.note(&step.after);
+        for (name, d) in &trace.before(i).devices {
+            if d.root == RootState::Present {
+                last_seen.insert(name.as_str(), d.tree.clone());
+            }
+        }
         match &step.event {
             Event::Settled => {
                 for w in windows.values_mut() {
@@ -2495,6 +2502,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             &step.after,
             &held,
             windows.get(dev),
+            last_seen.get(dev),
         ));
         let (hearth_before, hearth_after) = (&before.server.tree, &step.after.server.tree);
         // (What Hearth's writes kept of each entry changes with them
@@ -3359,6 +3367,7 @@ fn synced_without_both(
     after: &Snapshot,
     held: &EverHeld<'_>,
     window: Option<&ItemWindow>,
+    last_seen: Option<&Shared>,
 ) -> Vec<Violation> {
     let (Some(b), Some(a)) = (before.device(dev), after.device(dev)) else {
         return Vec::new();
@@ -3417,8 +3426,17 @@ fn synced_without_both(
         // delete is the person's new change, judged at the next settled
         // point; an older content of the file is no such read.
         let in_window = window.is_some_and(|w| w.last_read(&places, id) == Some(hash));
+        // Or, while the root is away, the disk as it was last seen with
+        // the root there (the lead's ruling of 2026-12-04, the
+        // simulator's quick seed 20988: "A synced row records what the
+        // engine observed ... A root that goes away after the read does
+        // not make the observation untrue; the row may be written down
+        // while the root is away").
+        let seen_before_the_root_left =
+            b.root == RootState::Missing && last_seen.is_some_and(|disk| holds(disk));
         let file_has = holds(&a.tree)
             || holds(&b.tree)
+            || seen_before_the_root_left
             || in_window
             || uploaded.is_some_and(|(entry, h, p)| h == hash && (entry == Some(id) || p == path));
         if !(hearth_had && file_has) {
