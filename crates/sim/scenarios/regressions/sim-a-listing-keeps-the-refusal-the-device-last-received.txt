@@ -1,4 +1,5 @@
-# Quick seed 21545 on sim-final 58460fd, shrunk; the lead's ruling
+# Quick seed 21545 on sim-final 58460fd, shrunk and written out with its
+# settled points; the lead's ruling
 # (2026-12-04): a listing's reason is the refusal the device last received
 # for the item, true until its retry is due (R46). Lap is refused for a
 # lock; Hearth's own reason then changes to the scanner being down, and Lap
@@ -11,7 +12,11 @@ device "Lap" ext4 -18000
 web mkdir "d1"
 admin refuse "d1/f8.txt" locked
 "Lap" create "d1/f8.txt" c7
-"Lap" create "d2/f13.txt" c12
+settle
+expect listed "Lap" "d1/f8.txt" Locked
 admin refuse "d1/f8.txt" scan_unavailable
 settle
-"Lap" create "d1/f7.txt/readme" c19
+expect listed "Lap" "d1/f8.txt" Locked
+web create "other.txt" c2
+settle
+expect listed "Lap" "d1/f8.txt" Locked
