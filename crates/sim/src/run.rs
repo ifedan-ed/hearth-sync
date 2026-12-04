@@ -2541,11 +2541,19 @@ impl<'r> World<'r> {
         // The folders the person made or moved into place, by the disk's
         // item: what the world's rule on a mount's place takes for the
         // person's own (`judge::mount_places_kept`).
-        if let Act::Mkdir { path: put } | Act::Rename { to: put, .. } = act
+        if let Act::Rename { to: put, .. } = act
             && dev.disk.is_folder(&lp(put))
             && let Some(id) = dev.disk.item_id(&lp(put))
         {
             dev.witness.person_made_folder(id);
+        }
+        // A folder newly made is a new item, whatever number the volume
+        // gave it (`Witness::person_new_folder`).
+        if let Act::Mkdir { path: put } | Act::Retype { path: put, .. } = act
+            && dev.disk.is_folder(&lp(put))
+            && let Some(id) = dev.disk.item_id(&lp(put))
+        {
+            dev.witness.person_new_folder(id);
         }
         match act {
             Act::Rename { from, to } => {
