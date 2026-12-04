@@ -2,6 +2,44 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: a creation listed read-only, then Hearth's entry of exactly its name (the simulator's seed 21177; the lead's ruling; E66 in two rounds)
+
+The ruling. The person makes `Café.txt` in a share without the right
+to create (listed `read_only_create`); the web then makes a file of
+that name. Sent decomposed, Hearth keeps it in NFC: exactly the
+device's name, so neither E40 (another spelling) nor R4 (two items on
+the device). It is E66's own sentence arriving in two rounds instead
+of one: 3.5's creation row (Hearth keeps the name, the device's file
+becomes a conflict copy), then the permission row for the copy.
+Hearth's file comes down at the name; the device's file steps aside as
+a conflict copy, listed `read_only_create`; nothing is sent. Equal
+content is one item, no copy, the listing gone. A device's file in
+another spelling stays E40's: never renamed.
+
+The fault. E66's pairing (`pairs_in_read_only`) runs when the device's
+creation is planned. Listed before the entry arrived, it was not
+planned again: nothing in its own rows changes when Hearth gains an
+entry of its name. The entry waited for it to step aside by its own
+decision, covered by its listing, for good: never downloaded, never
+listed.
+
+The fix. The entry that finds such a holder has it planned again
+before it waits (`Planner::stale_read_only_holder`, in
+`check_local_target`; the way E48's folder wakes the file parked on
+it): only when the pairing answers "wait for the holder", the holder is
+listed `read_only_create`, is neither in flight nor already to be
+planned (`is_dirty`), and its own decision would now be a step or a
+record. So it cannot repeat without a new change: once planned the
+holder steps aside, and a holder whose decision would be its listing
+again is left alone.
+
+Regressions (`tests/unconverged.rs`):
+`seed_21177_hearths_file_takes_the_name_a_listed_read_only_creation_held`
+(ext4, APFS and NTFS rules),
+`seed_21177_a_listed_read_only_creation_met_by_an_equal_file_or_a_folder`,
+and the limit, which passes before and after,
+`seed_21177_a_listed_creation_in_another_spelling_stays_e40s`.
+
 ## 2026-12-04: Hearth's entry at the name of a file the disk will not let the engine read (the simulator's seed 20925; I7, I8, I10)
 
 The fault. After a lost database the device holds `f5.txt` with an

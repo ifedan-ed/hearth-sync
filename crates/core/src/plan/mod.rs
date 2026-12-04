@@ -32,7 +32,10 @@
 //! node's change brings without naming that node: `Decision::NotReady`
 //! is for the node's own hash alone. An entry of Hearth's whose name a
 //! file holds that the disk will not let the engine read is the listed
-//! clash, planned again when that file is read (seed 20925).
+//! clash, planned again when that file is read (seed 20925); and a
+//! listed node whose listing an arriving entry made stale is planned
+//! again by the entry that finds it (`stale_read_only_holder`, seed
+//! 21177).
 //!
 //! What the planner's input is (R21): the three pictures, with Hearth's
 //! side left out for an entry whose name the root's rules ignore or that
@@ -2552,6 +2555,44 @@ impl<'a> Planner<'a> {
         })
     }
 
+    /// Whether `holder`, a creation of the device's listed
+    /// `read_only_create`, holds a listing that no longer says what its
+    /// own decision would be: Hearth has since made an entry of exactly
+    /// its name, with which it is paired before it is listed
+    /// (`pairs_in_read_only`). Its listing was right when it was decided,
+    /// and nothing in its own rows changes when the entry arrives, so the
+    /// entry, finding it, has it planned again (as E48's folder wakes the
+    /// file parked on it).
+    ///
+    /// This cannot repeat without a new change: it holds only while the
+    /// holder is neither in flight nor already to be planned, and only
+    /// when the holder's decision would now be a step or a record, after
+    /// which it is no longer the listed holder of the name. A holder whose
+    /// decision would be its listing again is left as it is.
+    fn stale_read_only_holder(&self, holder: &NodeRecord) -> StoreResult<bool> {
+        if self.problems.get(&holder.node) != Some(&ProblemKind::ReadOnly)
+            || self.busy(holder.node)
+            || self.is_dirty(holder.node)?
+        {
+            return Ok(false);
+        }
+        let Some((place, _)) = self.place_onto_hearth(holder)? else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.pairs_in_read_only(holder, &place)?,
+            Some(Decision::Op(_) | Decision::Record(_))
+        ))
+    }
+
+    /// Whether `n` is marked dirty: a pass will plan it without anything
+    /// more happening. Asked of the store's dirty set from just below
+    /// `n`, the one indexed read the store offers for it.
+    fn is_dirty(&self, n: NodeId) -> StoreResult<bool> {
+        let below = n.0.checked_sub(1).map(NodeId);
+        Ok(self.store.dirty(below, 1)?.first() == Some(&n))
+    }
+
     fn mkdir_remote(&self, rec: &NodeRecord, mount: &MountRow) -> StoreResult<Decision> {
         let Some((place, top)) = self.place_onto_hearth(rec)? else {
             return Ok(Decision::Clean);
@@ -2797,7 +2838,18 @@ impl<'a> Planner<'a> {
                     ),
                 ));
             }
-            return Ok(Target::Instead(self.pair(&orec, rec, rec.node)?));
+            let paired = self.pair(&orec, rec, rec.node)?;
+            // The holder is to step aside by its own decision, but it
+            // decided before this entry arrived: a creation in a folder
+            // the device may not add to, listed `read_only_create`, which
+            // nothing of its own plans again. It decides again first, now
+            // paired with this entry (`pairs_in_read_only`, E66; seed
+            // 21177: it held the name for good, and this entry was never
+            // downloaded nor listed).
+            if paired == Decision::Wait(Some(o)) && self.stale_read_only_holder(&orec)? {
+                return Ok(Target::Instead(Decision::Record(vec![Write::MarkDirty(o)])));
+            }
+            return Ok(Target::Instead(paired));
         }
         // A folder that stayed on the device only because Hearth deleted it
         // while it held what sync does not take: ignored files (3.14,

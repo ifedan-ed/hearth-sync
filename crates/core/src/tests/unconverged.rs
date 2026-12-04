@@ -1,4 +1,4 @@
-//! Seeds of the simulator (found on core-fix 50b5342) in which
+//! Three seeds of the simulator (found on core-fix 50b5342) in which
 //! nothing is lost but the device never converges and lists nothing (I7,
 //! I8, I10). Each scene is the seed's, cut to what matters, and fails
 //! before its fix.
@@ -9,6 +9,11 @@
 //!   stepped aside. The entry had decided "not ready" for a hash that was
 //!   the other item's to bring, so nothing woke it
 //!   (`Planner::check_local_target`).
+//! - Seed 21177: the device's creation in a share without the right to
+//!   create, listed `read_only_create`, held its name for good when Hearth
+//!   then made a file of exactly that name (E66's other order): its
+//!   listing was decided before the entry arrived, and nothing planned it
+//!   again (`Planner::stale_read_only_holder`).
 
 use super::*;
 use crate::engine::Event;
@@ -181,4 +186,197 @@ fn seed_20925_an_unread_file_equal_to_hearths_is_adopted_once_read() {
     assert_empty(&listed(&e));
     assert_empty(&conflict_copies(&w));
     assert_empty(&w.remote.busy_requests_since(from));
+}
+
+// ----- seed 21177 -----
+
+/// The seed's name, composed (NFC), as the device's person typed it. The
+/// web sent it decomposed (`Cafe\u{301}.txt`); Hearth keeps names in NFC
+/// (3.8), so its entry bears exactly this name, and the test kit's Hearth,
+/// which keeps a name as given, is given it so.
+const CAFE: &str = "Caf\u{e9}.txt";
+
+/// A share `Team` with every right but the right to create, synced.
+fn team_without_create(seed: u64, rules: VolumeRules) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, rules);
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.mount_mut("share:1").perms = 31 & !4;
+    w.remote.client_write(&["Team", "kept.txt"], b"kept");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// Seed 21177. The person makes `Café.txt` in a share where they may not
+/// create: it stays, listed `read_only_create` (3.5, permissions). The web
+/// then makes a file of that name (sent decomposed; Hearth keeps NFC, so
+/// it is exactly the device's name: not E40's other spelling). Two creations of one name with
+/// different content (3.5, creations): Hearth keeps the name; the device's
+/// file steps aside as a conflict copy, which the share cannot take, so
+/// the copy is what is listed `read_only_create`; Hearth's file comes down
+/// at the name. E66 ruled this for the two met in one round; here the
+/// device's file was listed first. Before, Hearth's entry waited for the
+/// listed file, which nothing planned again: it was never downloaded and
+/// never listed.
+#[test]
+fn seed_21177_hearths_file_takes_the_name_a_listed_read_only_creation_held() {
+    for rules in [VolumeRules::LINUX, VolumeRules::MACOS, VolumeRules::WINDOWS] {
+        let tag = format!("{rules:?}");
+        let (mut w, mut e) = team_without_create(21177, rules);
+        w.fs.write(&["Team", CAFE], b"c11");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        settle(&mut w, &mut e);
+        assert_eq!(
+            listed(&e),
+            vec![(
+                ProblemKind::ReadOnly,
+                format!("Team/{CAFE}"),
+                "read_only_create".to_owned()
+            )],
+            "{tag}"
+        );
+        w.remote.client_write(&["Team", CAFE], b"c12");
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(
+            w.fs.read_file(&["Team", CAFE]).as_deref(),
+            Some(&b"c12"[..]),
+            "{tag}: Hearth's file at the name\n{}",
+            shown(&w, &e)
+        );
+        let copies = conflict_copies(&w);
+        assert_eq!(copies.len(), 1, "{tag}: one conflict copy: {copies:?}");
+        let (copy, bytes) = copies.iter().next().expect("one");
+        assert_eq!(bytes, b"c11", "{tag}: the device's content, untouched");
+        assert_eq!(
+            listed(&e),
+            vec![(
+                ProblemKind::ReadOnly,
+                copy.clone(),
+                "read_only_create".to_owned()
+            )],
+            "{tag}: the copy is the listing"
+        );
+        assert_eq!(
+            w.remote.files().keys().cloned().collect::<Vec<_>>(),
+            vec![format!("Team/{CAFE}"), "Team/kept.txt".to_owned()],
+            "{tag}: nothing was sent into the share"
+        );
+        let obs = e.observe().expect("ok");
+        assert_empty(&guarantees::i8_converged(&obs));
+        assert_empty(&check_consistency(e.store()).expect("readable"));
+        assert_nothing_lost(&w, &[b"c11", b"c12", b"kept"]);
+        assert_quiet(&mut w, &mut e, &tag);
+        // The person removes the copy: the listing goes, the sides agree.
+        let parts: Vec<&str> = copy.split('/').collect();
+        w.fs.remove(&parts);
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_converged(&w, &e);
+    }
+}
+
+/// The neighbours of seed 21177, each the device's listed creation met
+/// later by an entry of exactly its name.
+///
+/// - Equal content: the two are one item (3.5, creations), adopted with no
+///   transfer and no copy; the listing goes.
+/// - Hearth makes a folder of the name: the folder keeps it, the device's
+///   file steps aside as a conflict copy, listed; the folder is made here.
+#[test]
+fn seed_21177_a_listed_read_only_creation_met_by_an_equal_file_or_a_folder() {
+    // Equal content.
+    let (mut w, mut e) = team_without_create(21178, VolumeRules::LINUX);
+    w.fs.write(&["Team", CAFE], b"same");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e).len(), 1);
+    w.remote.client_write(&["Team", CAFE], b"same");
+    e.notify(Event::RemoteHint);
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_empty(&conflict_copies(&w));
+    assert_converged(&w, &e);
+    let mut asked = w.remote.busy_requests_since(from);
+    asked.retain(|r| r != "changes");
+    assert_empty(&asked);
+
+    // A folder of the name.
+    let (mut w, mut e) = team_without_create(21179, VolumeRules::LINUX);
+    w.fs.write(&["Team", "n"], b"c11");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e).len(), 1);
+    w.remote.client_write(&["Team", "n", "in.txt"], b"inside");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "n", "in.txt"]).as_deref(),
+        Some(&b"inside"[..]),
+        "Hearth's folder at the name\n{}",
+        shown(&w, &e)
+    );
+    let copies = conflict_copies(&w);
+    assert_eq!(
+        copies.values().collect::<Vec<_>>(),
+        vec![&b"c11".to_vec()],
+        "the file stepped aside"
+    );
+    let l = listed(&e);
+    assert!(
+        l.len() == 1 && l[0].0 == ProblemKind::ReadOnly && copies.contains_key(&l[0].1),
+        "{l:?}"
+    );
+    assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
+    assert_quiet(&mut w, &mut e, "a folder of the name");
+}
+
+/// The limit of seed 21177's fix: the device's listed creation bears
+/// another spelling of the name Hearth's entry then takes (decomposed
+/// here, NFC there). That stays E40: the person's file is never renamed
+/// or planned to step aside. On a volume holding both spellings Hearth's
+/// file comes down beside it; on one holding one, Hearth's entry is
+/// listed `name_clash` and nothing comes down.
+#[test]
+fn seed_21177_a_listed_creation_in_another_spelling_stays_e40s() {
+    const DECOMPOSED: &str = "Cafe\u{301}.txt";
+    for rules in [VolumeRules::LINUX, VolumeRules::MACOS] {
+        let tag = format!("{rules:?}");
+        let (mut w, mut e) = team_without_create(21180, rules);
+        w.fs.write(&["Team", DECOMPOSED], b"c11");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        settle(&mut w, &mut e);
+        assert_eq!(listed(&e).len(), 1, "{tag}: {:?}", listed(&e));
+        w.remote.client_write(&["Team", CAFE], b"c12");
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(
+            w.fs.read_file(&["Team", DECOMPOSED]).as_deref(),
+            Some(&b"c11"[..]),
+            "{tag}: the person's file is untouched\n{}",
+            shown(&w, &e)
+        );
+        assert_empty(&conflict_copies(&w));
+        let kinds: Vec<ProblemKind> = listed(&e).into_iter().map(|(k, _, _)| k).collect();
+        if rules.forms_distinct {
+            assert_eq!(
+                w.fs.read_file(&["Team", CAFE]).as_deref(),
+                Some(&b"c12"[..]),
+                "{tag}: Hearth's file beside it"
+            );
+            assert_eq!(kinds, vec![ProblemKind::ReadOnly], "{tag}");
+        } else {
+            assert_eq!(w.fs.user_files().len(), 2, "{tag}: nothing came down");
+            assert_eq!(
+                kinds,
+                vec![ProblemKind::NameClash, ProblemKind::ReadOnly],
+                "{tag}"
+            );
+        }
+        assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
+        assert_quiet(&mut w, &mut e, &tag);
+    }
 }
