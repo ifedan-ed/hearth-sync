@@ -38,6 +38,24 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: a refusal's listing by what the device was told; a lost approval (sync-model, branch model-fix, not merged)
+
+On top of 98fdb16; docs/model.md, "A refusal's listing by what the
+device was told; an approval lost with the engine". At 98fdb16 the
+property test with its default seeds, decision_table and replay passed
+(2, 92, 1; debug, the test machine).
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| `refused:quota` true by a 507 the device received in the mount | the quota disjunct of `told_refused` | `sim_21301_a_quota_listing_on_another_upload_of_the_same_owner_is_true` |
+| a change of a file listed refused waits | `listed_refused` in the outcome | the same test |
+| an approval is lost where the device asks again after its engine died | the call of `lose_approval` | `race_an_approval_lost_with_the_engine_is_asked_for_again` |
+
+On the engine's traces (the simulator's replay with this tree, its
+branch at 518aac0): crash-approved-01 and -02, place-mount-file,
+crash-replace-file-edit-24 and -remake-25, seeds 21301, 21545, 20995
+and its scene of a confirmed pause pass.
+
 ## 2026-12-05: a file at a mount's place, the crash-replace scenes, seed 20995 (sync-model, branch model-fix, not merged)
 
 On top of 5f8edf2; docs/model.md, "A file at a mount's place; a

@@ -2575,6 +2575,21 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 )
             };
             let mut pending: BTreeMap<usize, &Hash> = changes.under(&refused).collect();
+            // And a change of a file the device lists as refused by
+            // Hearth (that the listing is true is I10's business: the
+            // last refusal it received, or its owner's used-up quota;
+            // the simulator's seed 21301).
+            let listed_refused: Vec<String> =
+                step.after.device(device).map_or_else(Vec::new, |d| {
+                    d.listed
+                        .iter()
+                        .filter_map(|(at, why)| match at {
+                            ListedAt::Device(p) if why.starts_with("refused:") => Some(nfc_path(p)),
+                            _ => None,
+                        })
+                        .collect()
+                });
+            pending.extend(changes.under(&listed_refused));
             pending.extend(changes.under(&departed_folders));
             pending.extend(changes.held_under(&refused, &step.after.server.tree));
             pending.extend(changes.under_refused_names());

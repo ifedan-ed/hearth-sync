@@ -673,11 +673,22 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     }
                 }
                 let g = guards.entry(device.clone()).or_default();
+                // The engine's process died: an approval it was using may
+                // be lost with it. It is, where the device, back, asks
+                // again (the lead on the simulator's scenes
+                // `races/crash-approved-*`: "Asking again for the same
+                // crossing after a lost approval is right ... A count
+                // restarts only by a confirmation the device took and
+                // used").
+                g.note_death(&step.event);
                 let was_paused = before.device(device).is_some_and(|d| d.paused.is_some());
                 if !was_paused
                     && step.after.device(device).and_then(|d| d.paused.as_deref())
                         == Some("mass_change")
                 {
+                    if std::mem::take(&mut g.died_approved) {
+                        g.lose_approval(trace, device, cfg, &mut out);
+                    }
                     g.paused_at = Some(i);
                     g.plan_shown = plan_shown(&step.after, device);
                     // The plan it asks about was made now: the counts it
@@ -719,18 +730,7 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     continue;
                 }
                 g.end_approval(trace, device, cfg, &mut out);
-                let owed = g.paused_at.take().is_some();
-                g.approval = Some(Approval {
-                    given: given_crossings(trace.before(i), device),
-                    at: i,
-                    owed,
-                    counted_before: std::mem::take(&mut g.counted),
-                    approved: Counted::new(),
-                    plan_shown: std::mem::take(&mut g.plan_shown),
-                    taken: BTreeSet::new(),
-                    watch: ApprovalWatch::new(device, i),
-                    steps: Vec::new(),
-                });
+                g.begin_approval(trace, device, i);
                 g.run_start = None;
             }
             // A settled point ends the approved plan (the engines are at
@@ -739,6 +739,7 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                 for (device, g) in &mut guards {
                     g.end_approval(trace, device, cfg, &mut out);
                     g.paused_at = None;
+                    g.died_approved = false;
                 }
             }
             Event::Fault { device, .. }
@@ -794,6 +795,9 @@ struct Guard {
     /// The step at which the device paused for a mass change, while no
     /// outside event has changed what it was asked about since.
     paused_at: Option<usize>,
+    /// Whether the engine's process died while the approval now held was
+    /// running: a new pause then finds it lost.
+    died_approved: bool,
     /// What the plan of the pause now shown was to delete or overwrite,
     /// per side and mount ([`plan_shown`]); kept through outside events
     /// until the pause's confirmation.
@@ -1079,6 +1083,71 @@ impl Guard {
         self.paused_at = None;
         if let Some(a) = &mut self.approval {
             a.owed = false;
+        }
+    }
+
+    /// Notes the death of the engine's process, if `event` is one, while
+    /// an approval runs.
+    fn note_death(&mut self, event: &Event) {
+        if matches!(
+            event,
+            Event::Engine {
+                action: crate::trace::EngineAction::Died,
+                ..
+            }
+        ) {
+            self.died_approved = self.approval.is_some();
+        }
+    }
+
+    /// Begins the approval of the pause confirmed at step `i`.
+    fn begin_approval(&mut self, trace: &Trace, device: &str, i: usize) {
+        let owed = self.paused_at.take().is_some();
+        self.approval = Some(Approval {
+            given: given_crossings(trace.before(i), device),
+            at: i,
+            owed,
+            counted_before: std::mem::take(&mut self.counted),
+            approved: Counted::new(),
+            plan_shown: {
+                // (As shown when the pause appeared, or as it
+                // stands now where the device asks again after a
+                // lost approval and was paused all alonself.)
+                let mut plan = std::mem::take(&mut self.plan_shown);
+                for (key, n) in plan_shown(trace.before(i), device) {
+                    let had = plan.entry(key).or_insert(0);
+                    *had = (*had).max(n);
+                }
+                plan
+            },
+            taken: BTreeSet::new(),
+            watch: ApprovalWatch::new(device, i),
+            steps: Vec::new(),
+        });
+    }
+
+    /// Ends the approval the engine's death lost, if one runs: no count
+    /// restarts. What the approval had let go so far was asked about and
+    /// answered, and stays in the counts unjudged; what its steps
+    /// counted afresh is judged as outside an approval.
+    fn lose_approval(
+        &mut self,
+        trace: &Trace,
+        device: &str,
+        cfg: &CheckConfig,
+        out: &mut Vec<Violation>,
+    ) {
+        let Some(approval) = self.approval.take() else {
+            return;
+        };
+        self.counted = approval.counted_before;
+        for step in &approval.steps {
+            add_counts(&mut self.counted, &step.afresh);
+            let changed = step.afresh.keys().cloned().collect();
+            self.judge(trace, step.at, step.run_start, device, &changed, cfg, out);
+        }
+        for step in &approval.steps {
+            add_counts(&mut self.counted, &step.approved);
         }
     }
 

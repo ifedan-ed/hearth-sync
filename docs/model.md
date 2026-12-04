@@ -2288,6 +2288,37 @@ write of the device's reaches it), and the outcome retired it. Not any
 more where Hearth has the entry outside sync for that device.
 `sim_20995_a_file_hearth_renamed_out_of_sync_keeps_its_content`.
 
+### A refusal's listing by what the device was told; an approval lost with the engine (2026-12-05)
+
+The lead, on the simulator's seeds 21301 and 21545: "a 507 names the
+owner, and the owner's other uploads wait: a quota listing on another
+upload of the SAME owner is true from the moment the device received a
+507 for that owner until its retry is due; not for another owner, not
+without a 507 received. And generally: a listing for a refusal of
+Hearth's is true when it is the last such refusal the device received
+for that item, until its retry; Hearth changing its reason meanwhile
+does not make it untrue." The model judged `refused:<code>` by Hearth's
+refusals alone. Now also by the last refusal the device received for
+the path, and for `quota` by a 507 it received in the same mount
+(`History::told_refused`; a trace names no owner, and the mount stands
+for it, which is never more than the owner's: a runner that can name
+the owner could let the model take every mount of one owner). A change
+of a file so listed waits, and what it replaced may stay on Hearth.
+`sim_21301_a_quota_listing_on_another_upload_of_the_same_owner_is_true`,
+with its companions (another owner's share; no 507 received).
+
+On the scenes `races/crash-approved-*`: "a mass-change pause is
+confirmed, the engine's process dies before or while using the approval
+(the approval is lost with the process), and after the restart it asks
+again. Asking again for the same crossing after a lost approval is
+right ... A count restarts only by a confirmation the device took and
+used." Where a device shows a new pause after its engine died under an
+approval, that approval is ended without restarting any count
+(`Guard::lose_approval`): what it had let go stays counted, so the
+pause that asks again is due by what is left with what went. A device
+that goes on without asking is judged as before.
+`race_an_approval_lost_with_the_engine_is_asked_for_again`, both ways.
+
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
 Each with its seed and regression in tests/regressions.rs; each that

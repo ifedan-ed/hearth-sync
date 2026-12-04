@@ -22415,3 +22415,194 @@ fn ruling_companion_a_file_at_a_mounts_place_moved_aside_or_unlisted_is_reported
         all_found(&unlisted)
     );
 }
+
+/// The simulator's seed 21301: Desk edits two files; Hearth refuses the
+/// first upload 507 `quota`; Desk lists both `refused:quota` and sends
+/// neither. Built from the stand-in's run of the scene with both paths
+/// refused, the second refusal made a repeat of the first: Hearth then
+/// refuses only `d3/f4.txt`, and the listing on `other` rests on the 507
+/// Desk received.
+fn quota_listed_on_another_upload(other: &str) -> Trace {
+    let text = format!(
+        "hearth-sync-scenario 2\nseed 21301\ndevice \"Desk\" hfsplus +3600\n\
+         mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=share\n---\n\
+         web mkdir \"d2\"\nweb mkdir \"d3\"\nweb create \"d3/f4.txt\" c1\n\
+         web create \"{other}\" c2\nsettle\nfault \"Desk\" offline\n\
+         \"Desk\" edit \"d3/f4.txt\" c4\n\"Desk\" edit \"{other}\" c6\n\
+         admin refuse \"d3/f4.txt\" quota\nadmin refuse \"{other}\" quota\n\
+         fault \"Desk\" online\nsettle\n"
+    );
+    let mut t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    for step in &mut t.steps {
+        if let Event::Admin(hearth_sync_model::scenario::AdminOp::Refuse { path, .. }) =
+            &mut step.event
+        {
+            *path = "d3/f4.txt".into();
+        }
+    }
+    // The 507 the device received for the first file, where the
+    // stand-in's run does not show one (it knows the refusal ahead).
+    let asked = t.steps.iter().any(|s| {
+        matches!(&s.event, Event::Engine { action: EngineAction::Request(r), .. }
+            if matches!(r.outcome, hearth_sync_model::trace::Outcome::Refused(..)))
+    });
+    if !asked {
+        let at = t
+            .steps
+            .iter()
+            .rposition(|s| matches!(s.event, Event::Settled))
+            .expect("a settled point");
+        let entry = t.steps[at].after.server.tree.id_at("d3/f4.txt");
+        let mut refused = t.steps[at - 1].clone();
+        refused.event = Event::Engine {
+            device: "Desk".into(),
+            action: EngineAction::Request(hearth_sync_model::trace::Request {
+                kind: hearth_sync_model::trace::RequestKind::Upload {
+                    path: "d3/f4.txt".into(),
+                    entry,
+                    hash: "c4".into(),
+                },
+                outcome: hearth_sync_model::trace::Outcome::Refused(507, "quota".into()),
+            }),
+        };
+        t.steps.insert(at, refused);
+    }
+    t.steps.retain(|s| {
+        !matches!(&s.event, Event::Engine { action: EngineAction::Request(r), .. }
+            if matches!(&r.kind, hearth_sync_model::trace::RequestKind::Upload { path, .. } if path == other))
+    });
+    t
+}
+
+/// The lead: "a 507 names the owner, and the owner's other uploads wait:
+/// a quota listing on another upload of the SAME owner is true from the
+/// moment the device received a 507 for that owner until its retry is
+/// due; not for another owner, not without a 507 received."
+#[test]
+fn sim_21301_a_quota_listing_on_another_upload_of_the_same_owner_is_true() {
+    let t = quota_listed_on_another_upload("d2/f5.txt");
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    // Its companions: in another owner's share the listing is untrue ...
+    let wrong = quota_listed_on_another_upload("Team/f5.txt");
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I10 && v.path.as_deref() == Some("Team/f5.txt")),
+        "{}",
+        all_found(&wrong)
+    );
+    // ... and so it is without a 507 received.
+    let mut none = quota_listed_on_another_upload("d2/f5.txt");
+    none.steps.retain(|s| {
+        !matches!(&s.event, Event::Engine { action: EngineAction::Request(r), .. }
+            if matches!(r.outcome, hearth_sync_model::trace::Outcome::Refused(..)))
+    });
+    for step in &mut none.steps {
+        if let Event::Admin(hearth_sync_model::scenario::AdminOp::Refuse { path, .. }) =
+            &mut step.event
+        {
+            *path = "nowhere".into();
+        }
+    }
+    assert!(
+        check_trace(&none, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I10 && v.path.as_deref() == Some("d2/f5.txt")),
+        "{}",
+        all_found(&none)
+    );
+}
+
+/// The simulator's scenes `races/crash-approved-*`: a mass-change pause
+/// is confirmed, the engine's process dies while it uses the approval,
+/// and back it asks again for what is left. "Asking again for the same
+/// crossing after a lost approval is right ... A count restarts only by
+/// a confirmation the device took and used." Built from the stand-in's
+/// run of fifty-one deletes behind one pause: the deletes cut in two,
+/// forty-one before the engine dies, then the pause again (naming the
+/// same count) and its confirmation, then the other ten. `asks_again`
+/// false leaves the second pause and confirmation out: the engine goes
+/// on under the first approval, which is as right.
+fn an_approval_lost_with_the_engine(asks_again: bool) -> Trace {
+    let mut ops = String::from("web mkdir \"M\"\n");
+    for i in 0..60 {
+        let _ = writeln!(ops, "web create \"M/f{i:02}\" m{i}");
+    }
+    ops.push_str("settle\nfault \"A\" offline\n");
+    for i in 0..51 {
+        let _ = writeln!(ops, "web delete \"M/f{i:02}\"");
+    }
+    ops.push_str("fault \"A\" online\nconfirm \"A\"\nsettle\n");
+    let t = run(&scenario("device \"A\" ext4 +0", &ops), Mutant::None);
+    let confirm = t
+        .steps
+        .iter()
+        .position(|s| matches!(s.event, Event::Confirm { .. }))
+        .expect("the confirmation");
+    let files = |s: &Snapshot| s.devices["A"].tree.entries.len();
+    let deleted = (confirm..t.steps.len())
+        .find(|i| files(&t.steps[*i].after) < files(&t.steps[confirm].after))
+        .expect("the deletes");
+    let mut steps: Vec<hearth_sync_model::trace::Step> = t.steps[..deleted].to_vec();
+    // Forty-one of them, and the engine dies.
+    let mut part = t.steps[deleted].clone();
+    {
+        let a = part.after.devices.get_mut("A").expect("the device");
+        let before = t.steps[deleted - 1].after.devices["A"].tree.clone();
+        let gone: Vec<String> = before
+            .entries
+            .keys()
+            .filter(|p| !a.tree.entries.contains_key(*p))
+            .take(41)
+            .cloned()
+            .collect();
+        a.tree = edited(&before, |tree| {
+            for p in &gone {
+                tree.entries.remove(p);
+            }
+        });
+        a.local_view = a.tree.clone();
+        a.synced = t.steps[deleted - 1].after.devices["A"].synced.clone();
+    }
+    steps.push(part.clone());
+    let mut died = part.clone();
+    died.event = Event::Engine {
+        device: "A".into(),
+        action: EngineAction::Died,
+    };
+    steps.push(died);
+    if asks_again {
+        let shown = &t.steps[confirm - 1].after.devices["A"];
+        let mut paused = part.clone();
+        paused.event = Event::Engine {
+            device: "A".into(),
+            action: EngineAction::Note("commit".into()),
+        };
+        let a = paused.after.devices.get_mut("A").expect("the device");
+        a.paused.clone_from(&shown.paused);
+        a.pause_crossings.clone_from(&shown.pause_crossings);
+        steps.push(paused);
+        let mut confirmed = part;
+        confirmed.event = Event::Confirm { device: "A".into() };
+        steps.push(confirmed);
+    }
+    steps.extend(t.steps[deleted..].iter().cloned());
+    Trace { steps, ..t }
+}
+
+#[test]
+fn race_an_approval_lost_with_the_engine_is_asked_for_again() {
+    for asks_again in [true, false] {
+        let t = an_approval_lost_with_the_engine(asks_again);
+        let found: Vec<Violation> = check_trace(&t, &CheckConfig::plan_defaults())
+            .into_iter()
+            .filter(|v| v.guarantee == Guarantee::MassChange)
+            .collect();
+        assert_eq!(found, vec![], "asks again: {asks_again}");
+    }
+}
