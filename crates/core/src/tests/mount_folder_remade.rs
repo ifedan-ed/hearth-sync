@@ -862,3 +862,177 @@ fn without_birth_times_every_file_replaced_by_new_names_reads_as_made_again() {
         Some(&b"c2"[..])
     );
 }
+
+/// The simulator's seed 20837 whole (the lead's ruling of 2026-12-04):
+/// the share leaves and returns while the device is offline, and in
+/// between the person deletes its folder and makes one there with a
+/// file. The device was never told the share was away: by what it knows
+/// a present mount's folder was removed and a folder made there, so the
+/// ruling of 2026-12-02, point 2, holds: the mount is listed
+/// `mount_root_missing`, the person's folder `mount_place_taken`, and
+/// nothing is sent into the share or deleted from it.
+#[test]
+fn seed_20837_a_share_away_and_back_unseen_is_a_present_mounts_folder_made_again() {
+    let (mut w, mut e) = synced_mount(20_838, "share", 5, Volume::Reuses);
+    let at = w
+        .remote
+        .mounts
+        .iter()
+        .position(|m| m.path == "Team")
+        .expect("the share");
+    let away = w.remote.mounts.remove(at);
+    delete_and_make_again(&mut w);
+    w.fs.write(&["Team", "mine.txt"], b"c7");
+    w.remote.mounts.push(away);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    e.notify(Event::RemoteHint);
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_the_mount_is_untouched(&w, &e, before);
+    assert!(w.remote.read_path(&["Team", "mine.txt"]).is_none());
+}
+
+// ----- A left share's folder removed, and a folder made at its place -----
+
+/// What a share that returned must leave alone: the person's folder with
+/// its file, listed `mount_place_taken`; nothing of it in the share,
+/// nothing of the share in it.
+fn assert_the_returned_share_waits_whole(w: &World, e: &Engine<MemStore>) {
+    assert_eq!(
+        listed(e),
+        vec![(ProblemKind::MountPlaceTaken, "Team".to_owned())]
+    );
+    assert!(w.remote.read_path(&["Team", "f8.txt"]).is_none());
+    assert_eq!(
+        w.remote.read_path(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Team", "f8.txt"]).as_deref(),
+        Some(&b"c7"[..])
+    );
+    assert!(!w.fs.exists(&["Team", "theirs.txt"]));
+}
+
+/// The simulator's scene on 6a9b89f (I3; the ruling on E49): a share
+/// leaves, and the device is told; the person deletes the folder it left
+/// and makes a folder there with a file; the share arrives again. The
+/// folder made after the leftover was removed is not the leftover: it
+/// is the person's own with content at an arriving mount's place, listed
+/// `mount_place_taken`, and the share waits whole. Before, it was taken
+/// as the share's folder: the person's file went up into the share and
+/// the share's file came down into it. Whether the device looked at the
+/// disk between the removal and the new folder or not, and on a volume
+/// that hands the number out again or not.
+#[test]
+fn a_folder_made_where_a_left_shares_folder_was_removed_is_the_persons_when_it_returns() {
+    for (seed, reuse, looks) in [
+        (20_650, false, 0),
+        (20_651, true, 0),
+        (20_652, false, 1),
+        (20_653, true, 1),
+    ] {
+        let (mut w, mut e) = synced_share(seed);
+        if reuse {
+            w.fs.reuse_freed_ids();
+        }
+        set_listed(&mut w, &mut e, false);
+        settle(&mut w, &mut e);
+        w.fs.remove(&["Team"]);
+        if looks == 1 {
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            settle(&mut w, &mut e);
+        }
+        w.fs.mkdir_all(&["Team"]);
+        w.fs.write(&["Team", "f8.txt"], b"c7");
+        set_listed(&mut w, &mut e, true);
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        settle(&mut w, &mut e);
+        assert_the_returned_share_waits_whole(&w, &e);
+    }
+}
+
+/// The same when the device reads the new folder while the share is
+/// still away, with nothing seen between: it is not the folder the share
+/// left (another folder under the name, by its identity), so it is the
+/// person's.
+#[test]
+fn a_folder_replacing_a_left_shares_folder_unseen_is_the_persons_when_it_returns() {
+    for (seed, reuse) in [(20_654, false), (20_655, true)] {
+        let (mut w, mut e) = synced_share(seed);
+        if reuse {
+            w.fs.reuse_freed_ids();
+        }
+        set_listed(&mut w, &mut e, false);
+        settle(&mut w, &mut e);
+        w.fs.remove(&["Team"]);
+        w.fs.mkdir_all(&["Team"]);
+        w.fs.write(&["Team", "f8.txt"], b"c7");
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        for _ in 0..3 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        set_listed(&mut w, &mut e, true);
+        settle(&mut w, &mut e);
+        assert_the_returned_share_waits_whole(&w, &e);
+    }
+}
+
+/// Made again empty, the folder at the returning share's place is E49's
+/// empty folder: taken as the share's (removed by the removal that fails
+/// on a folder holding anything, and the share made), nothing listed.
+#[test]
+fn an_empty_folder_made_where_a_left_shares_folder_was_removed_becomes_the_shares() {
+    for (seed, looks) in [(20_656, 0), (20_657, 1)] {
+        let (mut w, mut e) = synced_share(seed);
+        set_listed(&mut w, &mut e, false);
+        settle(&mut w, &mut e);
+        w.fs.remove(&["Team"]);
+        if looks == 1 {
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            settle(&mut w, &mut e);
+        }
+        w.fs.mkdir_all(&["Team"]);
+        set_listed(&mut w, &mut e, true);
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        settle(&mut w, &mut e);
+        assert_the_share_is_made_again(&w, &e);
+    }
+}
+
+/// Why a left share whose folder is gone is forgotten for good, not
+/// noted: the person replaces the folder it left by a file, which the
+/// device reads, and later by a folder with a file, read while the share
+/// is still away. The second folder is no more the left share's than the
+/// file was: it is an ordinary folder of home, nothing is listed, and it
+/// goes up into home. With only a note, the left share's root, by then
+/// without a picture, took the folder found at its place: it was shut
+/// out, listed `no_longer_shared`, and its file went up into the share
+/// when the share returned.
+#[test]
+fn a_left_shares_place_taken_by_a_file_and_then_a_folder_is_an_ordinary_folder_of_home() {
+    let (mut w, mut e) = synced_share(20_658);
+    set_listed(&mut w, &mut e, false);
+    settle(&mut w, &mut e);
+    w.fs.remove(&["Team"]);
+    w.fs.write(&["Team"], b"a file");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    w.fs.remove(&["Team"]);
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.write(&["Team", "f8.txt"], b"c7");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    let mounts = e.observe().expect("observable").mounts;
+    assert!(mounts.iter().all(|m| m.id.0 != "team:1"), "{mounts:?}");
+    assert_eq!(
+        w.remote.read_path(&["Team", "f8.txt"]).as_deref(),
+        Some(&b"c7"[..]),
+        "in home: the share is away"
+    );
+}

@@ -2390,3 +2390,169 @@ fn seed_20556_two_items_are_never_listed_each_for_the_others_listing() {
         assert_converged(&w, &e);
     }
 }
+
+/// What stands at the end of the scenes below: the share's folder kept
+/// at `Team`, listed with Hearth's place for it, and the person's folder
+/// at that place listed `mount_place_taken`; nothing else.
+fn assert_the_share_waits_at_its_old_place(e: &Engine<MemStore>, place: &str) {
+    let problems = e.observe().expect("observable").problems;
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    let team = problems
+        .iter()
+        .find(|p| p.path == "Team")
+        .unwrap_or_else(|| panic!("the share's folder is not listed: {problems:?}"));
+    assert_eq!(team.kind, ProblemKind::Refused);
+    assert!(
+        team.reason.contains(&format!("other_name:{place:?}")),
+        "{}",
+        team.reason
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.path == place && p.kind == ProblemKind::MountPlaceTaken),
+        "{problems:?}"
+    );
+}
+
+/// The lead's decision of 2026-12-04 (R42 with R10): a share already
+/// synced here that Hearth moves to a place the person's folder holds is
+/// no hold for its own content. Its folder kept at the old place still
+/// syncs with the share: the simulator's seed 14152's own scene, a home
+/// folder with an edited file moved into it, is one move into the share
+/// with the edit, whether the device saw the move before Hearth moved
+/// the share or not.
+#[test]
+fn a_synced_share_kept_at_its_old_place_takes_a_folder_moved_into_it_with_its_edit() {
+    for (seed, seen_first) in [(14_152, false), (14_153, true)] {
+        let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+        w.remote
+            .add_mount("team:1", "share", "team:1", "Team", "ada");
+        w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+        w.remote.mount_mut("team:1").perms = 31;
+        w.remote.client_write(&["d2", "n2"], b"c1");
+        settle(&mut w, &mut e);
+        w.fs.write(&["d2", "n2"], b"c9");
+        w.fs.rename(&["d2"], &["Team", "d11"]);
+        if seen_first {
+            e.notify(Event::WatcherOverflow);
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        w.fs.write(&["n5", "mine"], b"m");
+        w.remote.mount_mut("team:1").path = "n5".into();
+        for _ in 0..4 {
+            look_at_both(&mut w, &mut e);
+        }
+        assert_the_share_waits_at_its_old_place(&e, "n5");
+        assert_eq!(
+            w.remote.read_path(&["n5", "d11", "n2"]).as_deref(),
+            Some(&b"c9"[..]),
+            "seen first {seen_first}"
+        );
+        assert!(w.remote.read_path(&["d2", "n2"]).is_none());
+        assert_nothing_lost(&w, &[b"c9", b"theirs", b"m"]);
+    }
+}
+
+/// The same decision for the share's own files: an edit in the kept
+/// folder, made before Hearth moved the share or after the folder is
+/// listed, goes to its entry in the share; a change of the share's comes
+/// down into the kept folder; and a home file edited and moved into it
+/// is a move into the share with its edit.
+#[test]
+fn a_synced_share_kept_at_its_old_place_still_syncs_its_own_content() {
+    for (seed, edit_first) in [(14_154, true), (14_155, false)] {
+        let (mut w, mut e, _) = a_share_moved_onto_the_persons_folder(seed, 31);
+        w.fs.write(&["p2", "mine"], b"m");
+        if edit_first {
+            w.fs.write(&["Team", "theirs.txt"], b"c9");
+        } else {
+            for _ in 0..3 {
+                look_at_both(&mut w, &mut e);
+            }
+            assert_the_share_waits_at_its_old_place(&e, "p2");
+            w.fs.write(&["Team", "theirs.txt"], b"c9");
+        }
+        for _ in 0..4 {
+            look_at_both(&mut w, &mut e);
+        }
+        assert_eq!(
+            w.remote.read_path(&["p2", "theirs.txt"]).as_deref(),
+            Some(&b"c9"[..]),
+            "edit first {edit_first}"
+        );
+        assert!(w.remote.read_path(&["Team", "theirs.txt"]).is_none());
+        w.remote.client_write(&["p2", "web.txt"], b"web");
+        w.fs.write(&["h.txt"], b"h1");
+        for _ in 0..4 {
+            look_at_both(&mut w, &mut e);
+        }
+        assert_eq!(
+            w.fs.read_file(&["Team", "web.txt"]).as_deref(),
+            Some(&b"web"[..])
+        );
+        let h = w.remote.id_at(&["h.txt"]).expect("synced in home");
+        w.fs.write(&["h.txt"], b"h2");
+        w.fs.rename(&["h.txt"], &["Team", "h.txt"]);
+        for _ in 0..4 {
+            look_at_both(&mut w, &mut e);
+        }
+        assert_eq!(
+            w.remote.id_at(&["p2", "h.txt"]),
+            Some(h),
+            "moved, not made new"
+        );
+        assert_eq!(
+            w.remote.read_path(&["p2", "h.txt"]).as_deref(),
+            Some(&b"h2"[..])
+        );
+        assert_the_share_waits_at_its_old_place(&e, "p2");
+    }
+}
+
+/// The same decision where the share gives no right to write: the kept
+/// folder is the share's, so the ordinary permission rows apply, not a
+/// hold. A home file edited and moved into it is put back in home (R18)
+/// and its edit goes up there; an edit of the share's file is kept as a
+/// conflict copy, listed `read_only_create`, and the share's file is
+/// brought back. Nothing is lost and nothing reaches the share.
+#[test]
+fn a_synced_read_only_share_kept_at_its_old_place_refuses_by_the_permission_rows() {
+    let (mut w, mut e, _) = a_share_moved_onto_the_persons_folder(14_156, 1);
+    w.fs.write(&["p2", "mine"], b"m");
+    w.fs.write(&["h.txt"], b"h1");
+    for _ in 0..3 {
+        look_at_both(&mut w, &mut e);
+    }
+    let h = w.remote.id_at(&["h.txt"]).expect("synced in home");
+    w.fs.write(&["h.txt"], b"h2");
+    w.fs.rename(&["h.txt"], &["Team", "h.txt"]);
+    w.fs.write(&["Team", "theirs.txt"], b"c9");
+    for _ in 0..5 {
+        look_at_both(&mut w, &mut e);
+    }
+    assert_eq!(w.remote.id_at(&["h.txt"]), Some(h));
+    assert_eq!(w.remote.read_path(&["h.txt"]).as_deref(), Some(&b"h2"[..]));
+    assert_eq!(w.fs.read_file(&["h.txt"]).as_deref(), Some(&b"h2"[..]));
+    assert!(!w.fs.exists(&["Team", "h.txt"]));
+    assert_eq!(
+        w.remote.read_path(&["p2", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    let copies = conflict_copies(&w);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(copies.values().next().map(Vec::as_slice), Some(&b"c9"[..]));
+    let problems = e.observe().expect("observable").problems;
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert!(
+        problems.iter().any(|p| p.kind == ProblemKind::ReadOnly
+            && p.path.starts_with("Team/theirs (conflict")
+            && p.reason.starts_with("read_only_create")),
+        "{problems:?}"
+    );
+    assert_eq!(w.remote.files().len(), 2, "nothing reached the share");
+}
