@@ -1138,11 +1138,11 @@ fn ruling_b3_an_unsent_edit_that_may_not_go_up_new_in_home_is_listed_itself() {
 /// held folder and edits it, in a home whose files the device may not
 /// change. That is 3.5's permission row, as anywhere: Hearth's version
 /// comes back at the file's name and the edit is kept as a conflict copy
-/// beside it, the file listed itself; the edit never waits unlisted
-/// behind the folder's listing. Hearth's entry is as it was, and the copy,
-/// a new file the home may take, goes up beside the entry.
+/// beside it; the edit never waits unlisted behind the folder's listing.
+/// Hearth's entry is as it was, and the copy, a new file the home may
+/// take, goes up beside the entry, so nothing of it is left to list.
 #[test]
-fn ruling_b3_an_edit_inside_a_held_folder_that_may_not_be_sent_is_listed_itself() {
+fn ruling_b3_an_edit_inside_a_held_folder_that_may_not_be_sent_is_kept_as_a_conflict_copy() {
     let (seed, held) = (28_217, Held::PlaceTaken);
     let (mut w, mut e, id) = scene(seed, held, &[]);
     w.remote.home_mut().perms = 31 & !2;
@@ -1151,11 +1151,6 @@ fn ruling_b3_an_edit_inside_a_held_folder_that_may_not_be_sent_is_listed_itself(
     move_in(&mut w, &mut e, held);
     w.fs.write(&[held.folder(), "f.txt"], b"f edited here");
     settle(&mut w, &mut e);
-    let after_the_row = listed(&e);
-    assert!(
-        after_the_row.contains(&(ProblemKind::ReadOnly, format!("{}/f.txt", held.folder()))),
-        "{held:?}: listed itself: {after_the_row:?}"
-    );
     look_at_both(&mut w, &mut e);
     assert_eq!(
         w.remote.id_at(&["a", "f.txt"]).as_ref(),
@@ -1409,4 +1404,83 @@ fn ruling_a_an_edit_moved_below_a_held_folder_goes_onto_its_entry() {
         held.assert_nothing_in_the_mount(&w);
         assert_nothing_lost(&w, &[b"f", b"f edited here", b"mine", b"theirs"]);
     }
+}
+
+/// A share `Team` whose synced file `n2` the person replaces on the device
+/// by a folder `n2` holding `in.txt`, the share giving the rights `perms`
+/// (never DELETE). Settled after the change and after another look at
+/// both sides; returns where the requests since the change begin.
+fn a_folder_replaces_a_file_in_a_share(seed: u64, perms: u32) -> (World, Engine<MemStore>, usize) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "n2"], b"n2 file");
+    settle(&mut w, &mut e);
+    w.remote.mount_mut("team:1").perms = perms;
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let from = w.remote.log.len();
+    w.fs.remove(&["Team", "n2"]);
+    w.fs.mkdir_all(&["Team", "n2"]);
+    w.fs.write(&["Team", "n2", "in.txt"], b"inside");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    (w, e, from)
+}
+
+/// The lead's ruling on seed 21452: a retype is a delete of the base node
+/// plus a create at the same name (plan 3.5), and the rows for each apply.
+/// The share refuses the delete of Hearth's file, so the read-only delete
+/// row brings the file down again under its name; the person's new folder
+/// then meets the name-clash rule: it is renamed on the device to a
+/// conflict copy's name and made on Hearth under that name with what is
+/// in it (the share gives CREATE). Nothing the rights refuse is sent, and
+/// Hearth's file is never moved.
+#[test]
+fn ruling_21452_a_folder_put_in_place_of_a_file_it_may_not_delete_steps_aside() {
+    let (w, e, from) = a_folder_replaces_a_file_in_a_share(21_452, 1 | 4);
+    assert_eq!(
+        writes_since(&w, from),
+        vec!["read", "make_folder", "create_file"]
+    );
+    let hearth: Vec<(String, Vec<u8>)> = w.remote.files().into_iter().collect();
+    assert_eq!(hearth.len(), 2, "{hearth:?}");
+    assert_eq!(hearth[0], ("Team/n2".to_owned(), b"n2 file".to_vec()));
+    assert!(
+        hearth[1].0.starts_with("Team/n2 (conflict ")
+            && hearth[1].0.ends_with("/in.txt")
+            && hearth[1].1 == b"inside",
+        "{hearth:?}"
+    );
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"n2 file", b"inside"]);
+}
+
+/// The same where the share gives no CREATE either: nothing is sent or
+/// brought down. The person's folder stays on the device untouched, at
+/// its name, with what is in it, each listed read-only
+/// (`read_only_create`); Hearth's file is untouched and waits for its
+/// name, listed `name_clash`, while the folder holds it.
+#[test]
+fn ruling_21452_without_the_right_to_create_the_folder_stays_on_the_device_listed() {
+    let (w, e, from) = a_folder_replaces_a_file_in_a_share(21_453, 1);
+    assert_empty(&writes_since(&w, from));
+    let hearth: Vec<(String, Vec<u8>)> = w.remote.files().into_iter().collect();
+    assert_eq!(hearth, vec![("Team/n2".to_owned(), b"n2 file".to_vec())]);
+    let disk: Vec<(String, Vec<u8>)> = w.fs.user_files().into_iter().collect();
+    assert_eq!(
+        disk,
+        vec![("Team/n2/in.txt".to_owned(), b"inside".to_vec())]
+    );
+    assert_eq!(
+        listed(&e),
+        vec![
+            (ProblemKind::NameClash, "Team/n2".to_owned()),
+            (ProblemKind::ReadOnly, "Team/n2".to_owned()),
+            (ProblemKind::ReadOnly, "Team/n2/in.txt".to_owned()),
+        ]
+    );
+    assert_nothing_lost(&w, &[b"n2 file", b"inside"]);
 }

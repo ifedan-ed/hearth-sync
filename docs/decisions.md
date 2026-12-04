@@ -2,6 +2,25 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: a folder put in place of a file the mount will not delete (the lead's ruling on seed 21452)
+
+A retype is a delete of the base node plus a create at the same name
+(plan 3.5), and the rows for each apply. Where the mount's rights refuse
+the delete of Hearth's file, the read-only delete row applies: the file
+is downloaded again and keeps its name. The person's new folder then
+meets the name-clash rule: the folder is renamed on the device to a
+conflict copy's name and made on Hearth under that name with what is in
+it. Where the mount gives no CREATE either, the folder stays on the
+device, listed `read_only_create`. Nothing the rights refuse is sent;
+Hearth's file is never moved.
+
+The engine did this already; nothing changed. Pinned by two scenes
+(`tests/held_folders.rs`, `ruling_21452_*`). What the second shows,
+exactly: with no CREATE nothing is sent and nothing is brought down; the
+folder stays at its own name, untouched, listed read-only with the file
+in it, and Hearth's file is not downloaded while the folder holds its
+name: it waits, listed `name_clash`.
+
 ## 2026-12-04: holds keep names and moves, never unsent content (the lead's rulings A and B, seeds 14152, 46119 and 28211)
 
 Ruling A. An unsent edit goes up as an edit of the Hearth entry it was
@@ -100,9 +119,11 @@ What was wrong, and what the planner does now (`plan/mod.rs`):
   waits for that item.
 - B.3: with the entry as the base has it and no right to update in its
   mount, a file inside a held folder takes 3.5's permission row as
-  anywhere (`read_only_edit`): Hearth's version comes back at the name,
-  the edit is kept as a conflict copy beside it, listed. The right to
-  create is `upload_new`'s ordinary listing, unchanged.
+  anywhere (`read_only_edit`): Hearth's version comes back at the name
+  and the edit is kept as a conflict copy beside it. The copy is a new
+  file: with the right to create it goes up beside the entry and nothing
+  is left to list; without it, it is listed `read_only_create` itself.
+  The right to create is `upload_new`'s ordinary listing, unchanged.
 - B.4 to B.6 needed no code of their own: a file the person made in the
   moved folder is a new file of the folder that stays in home, and goes
   up when the folder is made again; a file at the folder's name on
