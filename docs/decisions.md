@@ -2,6 +2,125 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: holds keep names and moves, never unsent content (the lead's rulings A and B, seeds 14152, 46119 and 28211)
+
+Ruling A. An unsent edit goes up as an edit of the Hearth entry it was
+synced from, wherever Hearth holds that entry now, with the contract's
+version condition (I3). If that entry changed, it becomes the ordinary
+conflict copy beside it. If it was deleted or moved away, it goes up as
+new in home at its last synced place. A folder listed
+`mount_place_taken` is no exception: the folder stays listed and
+waiting, only the move is held. Seed 14152's scene: offline, the device
+edits `d2/n2` and moves `d2` into `Team`, while an admin's mount-move
+puts the share `Team` onto the device's own folder: the edit goes onto
+Hearth's `d2/n2`, only the move of `d2` stays held, and nothing new
+appears on Hearth.
+
+Ruling B (seed 28211).
+
+1. Where the unsent edit's Hearth entry is now inside a mount this
+   device does not sync (waiting for a place, held off, or its folder
+   removed) because Hearth moved the entry, or a folder above it, there:
+   the edit goes up as new in home at the file's last synced path. A
+   folder of that path that home no longer has on Hearth is made new in
+   home for it, under the same name. Nothing is written into the mount
+   (I3). Unchanged items below a moved folder follow the rows they
+   followed before.
+2. The same where the entry's last synced folder is gone from Hearth
+   altogether.
+3. Where the row that would carry the edit needs a right its mount does
+   not give, the plan's permission rows of 3.5 apply exactly as written:
+   an edit of a read-only file has Hearth's version restored at the name
+   and the edit kept as a conflict copy beside it, listed; an edit of a
+   file Hearth deleted where there is no right to create stays on the
+   device untouched, listed `read_only_edit` (R9). In both the file or
+   its copy is listed itself; it is never an unlisted wait behind a
+   hold's listing.
+4. A file the person made (no Hearth entry yet) inside a folder Hearth
+   moved into a mount this device does not sync goes up as new in home
+   at its path, the folder made new in home as in point 1. It does not
+   wait for the mount.
+5. Where a folder of the last synced path must be made new in home and
+   Hearth has a file at that name, the plan's ordinary row for a new
+   local folder against a Hearth file of that name applies, whatever it
+   gives; no special rule.
+6. A file in use behind a hold is the ordinary in-use row: listed
+   `in_use` itself by the usual rule.
+
+This replaces one point of the held-folder principle of 2026-12-03: a
+move into a held folder still waits with it, but an edit of the moved
+file no longer waits with the move.
+
+What was wrong, and what the planner does now (`plan/mod.rs`):
+
+- A file moved into a held folder and edited (the cells "move and
+  upload" and "A at the local place") takes the place step first, the
+  move, which waited for the folder: the edit waited with it, unlisted,
+  for as long as the hold lasted. `Planner::hold_above` now names the
+  topmost folder above a node that Hearth does not have, and whether it
+  is held: listed, for a reason the slow timer does not try again. Then
+  the content step goes first (`content_at_the_entry`): an upload to the
+  entry's id under its version condition, wherever Hearth has it; the
+  base keeps its place, so the move stays as it was, held. Where the
+  entry changed too, Hearth's version comes down at the file's place on
+  the device and the device's becomes the conflict copy of 3.5.1, which
+  goes up beside the entry, in the entry's folder
+  (`place_onto_hearth`, `folder_of_the_original`), not into the held
+  folder's wait. Where the entry was deleted, the file goes up as new at
+  its last synced place and name (row B, sent to the base's place); the
+  base then records that place and the file's place on the device reads
+  as the person's move, which waits. Where the last synced folder was
+  deleted too and still stands on the device, it is made again on Hearth
+  for the file (`last_place_of_a_held_edit`; row F) instead of being
+  removed as empty.
+- A file with unsent content below folders that are not held but not yet
+  on Hearth waited for the folder it is in. A listing of the topmost one
+  woke only that folder's own waiters, so the file slept through it. It
+  now waits for the topmost one (`wait_at`), and decides again when that
+  is made or listed.
+- B.1: a mount that waits for a place (its folder never came to the
+  device, the person's own item stands at its place, listed
+  `mount_place_taken`) is not synced on this device, like the removed
+  share (2026-12-03) and the mount held off by a name clash (46119).
+  `Planner::place_holder` finds the item at the place and whether it
+  holds it for good; the split of the `away` branch then gives Hearth's
+  moved entry a node of its own that waits with the mount, and the
+  device's picture stays in home: edited it goes up as new at its last
+  synced path (row B), its folder is made new in home under the same
+  name (row F), and unchanged items leave the device by the ordinary
+  rows (Hearth holds them in the share). Before, the edit followed its
+  entry and was written into the share. While it cannot be told yet
+  whether the item at the place is the person's own, the moved item
+  waits for that item.
+- B.3: with the entry as the base has it and no right to update in its
+  mount, a file inside a held folder takes 3.5's permission row as
+  anywhere (`read_only_edit`): Hearth's version comes back at the name,
+  the edit is kept as a conflict copy beside it, listed. The right to
+  create is `upload_new`'s ordinary listing, unchanged.
+- B.4 to B.6 needed no code of their own: a file the person made in the
+  moved folder is a new file of the folder that stays in home, and goes
+  up when the folder is made again; a file at the folder's name on
+  Hearth meets the row for a new local folder (the folder keeps the
+  name, Hearth's file becomes the conflict copy); a file that cannot be
+  read is listed `in_use` by the scanner before any row is asked.
+
+Scenes (`tests/held_folders.rs`): `ruling_14152_*` (two),
+`ruling_a_an_edit_inside_a_held_folder_of_an_entry_hearth_changed_is_a_conflict_copy_beside_it`,
+`ruling_a_an_edit_inside_a_held_folder_of_an_entry_hearth_deleted_goes_up_at_its_last_place`,
+`ruling_b2_*` (two), `ruling_28211_*`, `ruling_b3_*` (two),
+`ruling_b4_*`, `ruling_b5_*`, `ruling_b6_*`; and
+`held_a_an_edit_inside_a_mount_place_taken_folder_never_goes_into_the_mount`
+now expects the edit on Hearth's old place.
+
+Not covered: a last synced folder gone from both sides (the person
+removed it on the device too). The file's base goes with the folder's
+node, so it reads as a new file in the held folder and waits with it,
+covered by the folder's listing. A place in another mount than the
+node's own is not sent to by these steps either (E58's copy across
+mounts decides there).
+
+Ruling C: finding 3 of the delta review, below.
+
 ## 2026-12-04: the delta review of 967222a (review-core6: findings 1 to 3, notes 4 to 6)
 
 - Finding 1 (blocking): the split for Hearth's move of an item into a
