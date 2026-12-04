@@ -263,6 +263,17 @@ enum Blocked {
     Inside,
 }
 
+/// How the person's own item holds the place of a mount that waits for
+/// one (`Planner::place_holder`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlaceHeld {
+    /// For as long as the item stays: the mount is not synced on this
+    /// device.
+    ForGood,
+    /// Not to be told yet, and what decides it (`Taken::NotYet`).
+    NotYet(Option<NodeId>),
+}
+
 /// Whether a folder at a mount's place is that mount's (the ruling on E49
 /// and Q1, `Planner::mount_place_taken`).
 enum Taken {
@@ -582,7 +593,7 @@ impl<'a> Planner<'a> {
         } else {
             self.place_holder(mount)?
         };
-        let away = absent || self.root_held_off(mount)? || matches!(holder, Some((_, true)));
+        let away = absent || self.root_held_off(mount)? || holder == Some(PlaceHeld::ForGood);
         if (away || holder.is_some()) && !mount.has_left() {
             // Hearth moved an item of the person's into this mount, whose
             // folder the person removed here (the lead's ruling of
@@ -608,11 +619,11 @@ impl<'a> Planner<'a> {
             {
                 // Whether the item at the mount's place is the person's
                 // own cannot be told yet (a file in it is not hashed, the
-                // mount's listing is not whole): decided when that item
-                // changes, which wakes this one. Waiting for the mount's
-                // root instead, it slept through the folder's listing.
-                if !away && let Some((h, _)) = holder {
-                    return Ok(Decision::Wait(Some(h)));
+                // mount's listing is not whole): decided when what it
+                // waits for changes, as the item at the place itself
+                // waits (`pair`).
+                if !away && let Some(PlaceHeld::NotYet(on)) = holder {
+                    return Ok(Decision::Wait(on));
                 }
                 // Only Hearth's move in: the base's place is outside this
                 // mount. A base inside it means the person moved the item
@@ -3709,16 +3720,17 @@ impl<'a> Planner<'a> {
             .is_some_and(|r| r.local.is_none() && r.synced.is_none()))
     }
 
-    /// The item of the device's that stands exactly at the place of a
-    /// mount whose folder is not on the disk and was never synced here,
-    /// and whether it holds the place for good: it is the person's own,
-    /// listed `mount_place_taken` (a folder with content of theirs, or an
-    /// item Hearth already holds elsewhere, moved onto the name). Then the
+    /// Whether an item of the device's that stands exactly at the place
+    /// of a mount, whose folder is not on the disk and was never synced
+    /// here, holds that place for good: it is the person's own, listed
+    /// `mount_place_taken` (a folder with content of theirs, or an item
+    /// Hearth already holds elsewhere, moved onto the name). Then the
     /// mount waits for a place and is not synced on this device (the
-    /// lead's ruling on seed 28211, B.1). False while that cannot be told
-    /// yet (`Taken::NotYet`). None when nothing stands there, or what
-    /// stands there is, or becomes, the mount's own folder.
-    fn place_holder(&self, mount: &MountRow) -> StoreResult<Option<(NodeId, bool)>> {
+    /// lead's ruling on seed 28211, B.1). `NotYet` while that cannot be
+    /// told (`Taken::NotYet`), with what decides it. None when nothing
+    /// stands there, or what stands there is, or becomes, the mount's own
+    /// folder.
+    fn place_holder(&self, mount: &MountRow) -> StoreResult<Option<PlaceHeld>> {
         // Home has no place to wait for (and is every first sync's mount:
         // nothing is read for it).
         if mount.local_path.is_empty() {
@@ -3753,11 +3765,11 @@ impl<'a> Planner<'a> {
             return Ok(None);
         }
         if hrec.remote.is_some() || hrec.synced.is_some() {
-            return Ok(Some((h, true)));
+            return Ok(Some(PlaceHeld::ForGood));
         }
         Ok(match self.mount_place_taken(&hrec, root)? {
-            Taken::Listed(_) => Some((h, true)),
-            Taken::NotYet(_) => Some((h, false)),
+            Taken::Listed(_) => Some(PlaceHeld::ForGood),
+            Taken::NotYet(on) => Some(PlaceHeld::NotYet(on)),
             Taken::Free | Taken::Adopt(_) => None,
         })
     }
