@@ -37,6 +37,29 @@ merged here. docs/decisions.md has each point in full.
   listing while the folder is there, a listing when the folder is made
   again).
 
+Proof at f98671f's code (the test machine): core, the whole package:
+611 tests pass; the properties at PROPTEST_CASES=20000 (release): 33
+pass; store: the 21 contract tests at STORE_SEEDS=2000 and the crash
+test pass; clippy workspace-wide, all targets, -D warnings: clean; fmt
+--check: clean. No timings were taken (the scanner spends one more read
+only for a synced mount's folder without a birth time).
+
+Mutants, by hand, each against the whole core library suite: 17, of
+which 15 fail a scene of `tests/mount_folder_remade.rs` (the birth
+comparison; rule 1's call; the call before a folder is read as itself;
+the mount-only child test; a file child by number alone; a folder child
+never known; no known child read as "not the folder"; an unlistable
+folder read as made again; the return's call, its look at the disk, its
+note kept, its picture kept, its work done for a folder still on the
+disk; the listing not ended; the listed items not decided again). Three
+of them survived a first round and have scenes now. Two survive: in the
+planning pass, dropping either "it waits for its mount's folder" or
+"that folder is removed" changes no scene, because in every scene the
+suite has each implies the other. Both stay as written: the first keeps
+an item that waits for something else (an item of the person's at a
+mount's place) out of it, the second an item that waits for a folder
+not made yet.
+
 Public types: none changed. For the owner of `crates/sim`: nothing to
 change; `FakeFs::reuse_freed_ids` is the test kit's only new door.
 `Planner::root_absent` is `pub(crate)` now (no other line of
