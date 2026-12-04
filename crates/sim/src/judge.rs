@@ -3230,10 +3230,26 @@ fn listing_untrue(
     };
     let untrue = |ok: bool, why: &str| (!ok).then(|| why.to_owned());
     match p.kind {
-        ProblemKind::NameNotHoldable => untrue(
-            !kind.holds(remote_name.as_bytes()) || engine_name(kind, remote_name),
-            "this volume can hold the name, and it is not one of the engine's own",
-        ),
+        ProblemKind::NameNotHoldable => {
+            // The lead's ruling on quick 20983 (2026-12-04): a file Hearth
+            // moved into a folder this volume cannot hold stays at its
+            // synced place on the device, listed with its other name. So
+            // of an item held at another place than Hearth's, a folder
+            // above it on Hearth with a name the volume cannot hold is
+            // the reason too.
+            let folder_above = match (&l, &r) {
+                (Some(l), Some(r)) if l != r => r
+                    .rsplit_once('/')
+                    .is_some_and(|(above, _)| above.split('/').any(|x| !kind.holds(x.as_bytes()))),
+                _ => false,
+            };
+            untrue(
+                !kind.holds(remote_name.as_bytes())
+                    || engine_name(kind, remote_name)
+                    || folder_above,
+                "this volume can hold the name and every folder above it on Hearth, and it is not one of the engine's own",
+            )
+        }
         ProblemKind::NameRefused => {
             let nfc: String = local_name.nfc().collect();
             untrue(name_refusal(&nfc).is_some(), "Hearth takes this name")
@@ -5851,6 +5867,49 @@ mod tests {
             world_mass_count(&confirmed, &o, &d, &h, "share:1", "device").0,
             40
         );
+    }
+
+    /// The lead's ruling on quick 20983 (2026-12-04): a file Hearth moved
+    /// into a folder the volume cannot hold stays at its synced place,
+    /// listed `name_not_holdable` with its other name: the listing is so,
+    /// and the file is compared through the pair. With every folder
+    /// above it holdable the listing is not so.
+    #[test]
+    fn a_file_moved_on_hearth_into_a_folder_the_volume_cannot_hold_stays_listed() {
+        let clock = Rc::new(SimClock::new(WorldTime::new(), 0));
+        let mut d = SimDisk::new(VolumeKind::Fat, 9, clock, Rc::new(Cell::new(false)));
+        d.person_write(&p("f8.txt"), b"x", 0).expect("written");
+        let judged = |folder: &str| {
+            let mut h = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
+            let there = format!("{folder}/f8.txt");
+            assert!(h.web_mkdir(folder));
+            assert!(h.web_write(&there, b"x".to_vec(), true));
+            let mut o = obs(&[(&there, b"x")]);
+            o.nodes[0].local_path = Some(p("f8.txt"));
+            o.problems.push(ProblemView {
+                node: Some(NodeId(1)),
+                path: "f8.txt".to_owned(),
+                kind: ProblemKind::NameNotHoldable,
+                reason: format!("other_name: Hearth has it at \"{there}\""),
+                count: 1,
+            });
+            let cfg = Config::recommended("Lap", VolumeKind::Fat.rules());
+            let names = BTreeSet::new();
+            let facts = SettledFacts {
+                device: "Lap",
+                disk: &d,
+                obs: &o,
+                cfg: &cfg,
+                hearth: &h,
+                person_names: &names,
+            };
+            let (found, ex) = listings(&Witness::default(), &facts, &h.person_tree());
+            (found.len(), tree_differences(&d, &h, &o, &ex))
+        };
+        let (untrue, differ) = judged("what?");
+        assert_eq!(untrue, 0, "a folder above it cannot be held");
+        assert_eq!(differ, ["what?"], "the file is compared through the pair");
+        assert_eq!(judged("what").0, 1, "every folder above it can be held");
     }
 
     /// The lead on quick 20837 (2026-12-04): which mounts are present is
