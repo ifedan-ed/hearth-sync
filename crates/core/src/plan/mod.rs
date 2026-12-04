@@ -1384,7 +1384,10 @@ impl<'a> Planner<'a> {
                     Some((top, false)) => {
                         Ok(Self::wait_at(rec, top, self.move_remote(rec, mount)?))
                     }
-                    None => self.move_remote(rec, mount),
+                    None => {
+                        let d = self.move_remote(rec, mount)?;
+                        Ok(self.content_before_stepping_aside(rec, cell, d))
+                    }
                 }
             }
             FileStep::DeleteLocal => Ok(Decision::Op(
@@ -1415,6 +1418,31 @@ impl<'a> Planner<'a> {
                 ))
             }
             FileStep::Drop => self.drop_node(rec),
+        }
+    }
+
+    /// "A, at the local's new place", where the entry's new name is held
+    /// on Hearth by another entry that keeps it: row A comes first, then
+    /// the clash (the lead's ruling on the simulator's seed 21101).
+    /// Hearth's version comes down at the file's place on the device and
+    /// the device's losing content becomes the one conflict copy beside
+    /// it, which takes the first conflict name; only then does the entry
+    /// step aside for the name's holder, under the next free one, and its
+    /// move go up. Stepping aside first gave the entry the name the
+    /// losing copy needed, and the copy became a copy of a copy (I9).
+    fn content_before_stepping_aside(
+        &self,
+        rec: &NodeRecord,
+        cell: FileCell,
+        d: Decision,
+    ) -> Decision {
+        match d {
+            Decision::Op(op)
+                if op.kind == OpKind::ConflictAsideLocal && cell == FileCell::AAtLocalPlace =>
+            {
+                self.download(rec, None)
+            }
+            other => other,
         }
     }
 
@@ -1475,9 +1503,12 @@ impl<'a> Planner<'a> {
     /// folders above the node, on the disk, that Hearth does not have
     /// (folders are made on Hearth from the top, so that one is made, or
     /// refused, first). Held: it is listed, and not for a reason the slow
-    /// timer tries again (refused `e2ee_required`, the person's folder at
-    /// a mount's place, a name Hearth refuses). None when the folder the
-    /// node is in is on Hearth.
+    /// timer tries again (the person's folder at a mount's place, a name
+    /// Hearth refuses). A folder Hearth refused `e2ee_required` is not
+    /// held in this sense: contract (p) keeps an edit made inside it on
+    /// the device with the move, so it never goes up unencrypted to the
+    /// place it left (R-E2EE-MOVE); it is waited for like a folder not
+    /// yet made. None when the folder the node is in is on Hearth.
     fn hold_above(&self, rec: &NodeRecord) -> StoreResult<Option<(NodeId, bool)>> {
         let mut top = None;
         let mut cur = rec.local.as_ref().and_then(|l| l.parent);
@@ -1500,7 +1531,7 @@ impl<'a> Planner<'a> {
             let held = self
                 .problems
                 .get(&t)
-                .is_some_and(|k| !k.retried_by_slow_timer());
+                .is_some_and(|k| *k != ProblemKind::E2eeRequired && !k.retried_by_slow_timer());
             (t, held)
         }))
     }
@@ -1525,11 +1556,12 @@ impl<'a> Planner<'a> {
     /// (the lead's rulings of 2026-12-04, A and B.2: an unsent edit never
     /// waits behind a hold).
     /// For an item with a base whose entry Hearth deleted or moved away
-    /// that is its last synced place, under its last synced name; and for
+    /// that is the folder of its last synced place; and for
     /// a conflict copy the engine made of a file waiting in the held
     /// folder (A at the entry, `content_at_the_entry`), the folder of
-    /// that file's entry under the copy's own name, so the copy stands
-    /// beside it; in both cases only inside the node's own mount. The base then
+    /// that file's entry, so the copy stands beside it; in both cases
+    /// under the name the item has on the device, and only inside the
+    /// node's own mount. The base then
     /// records the place sent (`exec`), and the item's place on the device
     /// reads as the person's move, which waits with the held folder. With
     /// it the folder to wait at when the step must wait for one not on
@@ -1546,18 +1578,20 @@ impl<'a> Planner<'a> {
             // ever; one with a base carries what Hearth has not got.
             return Ok(Some((here, rec.synced.is_some().then_some(top))));
         }
-        // The last synced place, name and all: a new name the person gave
-        // in the held folder is part of the move that waits.
-        let there = match &rec.synced {
-            Some(s) => s.parent.map(|parent| Place {
-                parent: Some(parent),
-                name: s.name.clone(),
-            }),
-            None => self.folder_of_the_original(rec)?.map(|parent| Place {
-                parent: Some(parent),
-                name: here.name.clone(),
-            }),
+        // The folder of the last synced place, under the name the item
+        // has on the device now, never the base's: when Hearth holds
+        // another entry at that name the item steps aside by a new name
+        // on the device, and the name sent must follow it. Aimed at the
+        // base's name, the next pass met the same clash and renamed the
+        // person's file again, for ever (review 2026-12-04, review-core7).
+        let folder = match &rec.synced {
+            Some(s) => s.parent,
+            None => self.folder_of_the_original(rec)?,
         };
+        let there = folder.map(|parent| Place {
+            parent: Some(parent),
+            name: here.name.clone(),
+        });
         // Only within the node's own mount: a place in another one is
         // E58's copy across mounts, not this step's to make.
         if let Some(there) = there

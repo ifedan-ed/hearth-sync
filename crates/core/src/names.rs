@@ -642,11 +642,7 @@ fn marked_name(
     number: u32,
     max_bytes: usize,
 ) -> Option<String> {
-    let (mut stem, mut ext) = if keep_extension {
-        split_extension(original)
-    } else {
-        (original, "")
-    };
+    let (mut stem, mut ext) = split_marked(original, word, keep_extension);
     let n = if number > 1 {
         format!(" {number}")
     } else {
@@ -673,6 +669,43 @@ fn marked_name(
     // A cut stem may end in a space or a dot; the marker follows it, so the
     // whole name never does, and Windows' trailing rule is kept.
     Some(to_nfc(&format!("{stem_out}{marker}{ext}")))
+}
+
+/// The stem and the extension a marked name is built from. A name that
+/// already carries a marker of this word (a conflict copy that loses a
+/// name again) gives the stem before that marker: the new name takes the
+/// place of the old marker, with the next free number where the caller
+/// finds it taken, and never stands as a marker inside a marker (I9: no
+/// copy of a copy; the simulator's seeds 21101 and 43). A marker that
+/// ends the name holds no extension either: the `.28)` of
+/// `p6 (conflict Lap, 2026-11-25 14.03.28)` is the end of its time.
+fn split_marked<'a>(original: &'a str, word: &str, keep_extension: bool) -> (&'a str, &'a str) {
+    if let Some(stem) = strip_marker(original, word) {
+        return (stem, "");
+    }
+    let (stem, ext) = if keep_extension {
+        split_extension(original)
+    } else {
+        (original, "")
+    };
+    match strip_marker(stem, word) {
+        Some(inner) => (inner, ext),
+        None => (stem, ext),
+    }
+}
+
+/// `name` without the marker of `word` it ends with, ` (<word> ...)`, if
+/// it ends with one: the last such opening, closed by the name's last
+/// character, with no bracket between the two.
+fn strip_marker<'a>(name: &'a str, word: &str) -> Option<&'a str> {
+    let inside = name.strip_suffix(')')?;
+    let open = format!(" ({word} ");
+    let at = inside.rfind(&open)?;
+    let marker = &inside[at + open.len()..];
+    if marker.contains(['(', ')']) {
+        return None;
+    }
+    Some(&name[..at])
 }
 
 /// Whether a name looks like one `conflict_name` makes. Used to tell the

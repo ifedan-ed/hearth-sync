@@ -245,9 +245,9 @@ fn e59_a_folder_delete_approved_and_done_leaves_no_approved_item() {
 /// The same for a file whose node outlives the folder's delete: the
 /// person moved it out of the folder before deleting the folder, and the
 /// device learns of the folder it went to only after the approval. The
-/// delete takes its entry with the folder (Hearth's trash keeps it), its
-/// node stays for the file found again, and the approval carries nothing
-/// for it any more: the file is the person's new file where it is.
+/// delete takes its entry with the folder (Hearth's trash keeps it), and
+/// the approval carries nothing for the file found again: it is the
+/// person's new file where it is.
 #[test]
 fn e59_a_file_found_again_after_its_folders_approved_delete_carries_no_approval() {
     let (mut w, mut e, _) = many_in_d(5904, 60);

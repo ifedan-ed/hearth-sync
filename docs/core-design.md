@@ -290,9 +290,10 @@ every completed download.
 A hold keeps names and moves, never unsent content.
 
 - A folder is held out of sync when it is on the device, not on Hearth,
-  and listed for a reason the slow timer does not try again (refused
-  `e2ee_required`, the person's own folder at a mount's place, a name
-  Hearth refuses). `Planner::hold_above` gives, for a node, the topmost
+  and listed for a reason the slow timer does not try again (the
+  person's own folder at a mount's place, a name Hearth refuses). A
+  folder refused `e2ee_required` is not: contract (p) keeps an edit
+  made inside it with the move (R-E2EE-MOVE). `Planner::hold_above` gives, for a node, the topmost
   folder above it that Hearth does not have, and whether it is held.
 - A file the person moved into such a folder and edited takes its
   content step first, at the entry it was synced from, wherever Hearth
@@ -300,7 +301,7 @@ A hold keeps names and moves, never unsent content.
   under its version condition; where Hearth changed the entry too, the
   ordinary download with a conflict copy, and the copy goes up beside
   the entry; where Hearth deleted the entry, a new upload at the last
-  synced place and name, the folder of that place made again on Hearth
+  synced folder, the folder of that place made again on Hearth
   when Hearth deleted it too (`place_onto_hearth`,
   `last_place_of_a_held_edit`). The base stays at, or is recorded at,
   the place on Hearth, so what remains is the person's move, which
@@ -352,13 +353,13 @@ A hold keeps names and moves, never unsent content.
   not counted again; any other change of the item counts afresh, and so
   does any change once the operation that covers its node is done
   (`Write::DelApprovedMassCounted`, in the batch of every operation done,
-  for every node it covers: its own, each member of a circle, and for a
-  folder's delete on Hearth every entry it took, by whose files it was
-  counted; E59 and MQ12: sixty files replaced and approved, then
+  for every node it covers: its own and each member of a circle; E59
+  and MQ12: sixty files replaced and approved, then
   fifty-one of them removed, went with no question). A node that is
   forgotten takes the items an approval carried for it along
-  (`Write::DelNode`), so no approved item outlives its change or its
-  node; an item of a running count stays, for the denominator. Within one count a file is counted
+  (`Write::DelNode`: so do the files a folder's delete on Hearth was
+  counted by, which its result forgets), so no approved item outlives
+  its change or its node; an item of a running count stays, for the denominator. Within one count a file is counted
   once, whatever its changes (R1 counts files). So between two confirmations no more than the
   thresholds is removed or replaced. The pause comes before the plan's first
   removal (R1, R52): the first pass of a counting period that is cut at
