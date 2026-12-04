@@ -2,6 +2,52 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: review-core7's notes: known and not changed; ruled and not built
+
+Known, not changed (the lead's confirmations; no code):
+
+- Hearth's later edit of an entry does not come down while its file
+  waits in a held folder (note 2). After a held edit went up onto its
+  entry, a further edit on Hearth stays there; the device keeps its
+  content in the held folder under the folder's one listing and takes
+  Hearth's when the hold ends (one file, the entry's id kept). One
+  direction of content passes a hold, the other does not.
+- The person's unsent rename of a file is dropped when Hearth moves that
+  file into a share this device does not sync (note 3): by ruling B the
+  unchanged file leaves the device; the renamed file goes through the
+  computer's trash, Hearth keeps the content in the share, and nothing
+  is said of the rename.
+- A case twin of a mount's place is not the place (note 10, by Q2): on
+  a case-insensitive volume the person's `P2` where a share is moved to
+  `p2` is made in home on Hearth, and the share is listed `name_clash`
+  at its old place, a name the person will not connect with `P2`.
+- Three of the ruling scenes pin behaviour 967222a already had, not the
+  new branches (note 9):
+  `ruling_14152_an_unsent_edit_in_a_folder_a_mount_arrives_on_goes_up_in_home`,
+  `ruling_b2_an_unsent_edit_in_a_folder_hearth_deleted_goes_up_in_a_new_folder_of_its_name`
+  and the two `ruling_21452_*`.
+- The test of the delta review's finding 1 (`base_mount`: the base's
+  folder inside the mount means the person's move out) reads that
+  folder's mount as it is now, so for a child the person moved
+  elsewhere in home, of a folder Hearth moved into a share not synced
+  here, the answer depends on which of the two is planned first (note
+  4). Both answers are safe (the child goes up as new in home, or
+  leaves as note 3's file does); the order is not relied on, and the
+  code says so.
+
+Ruled, not built:
+
+- A conflict copy the engine makes in a held folder of home for a file
+  of a share this device syncs belongs beside its entry in the share,
+  sent as an item of the share's mount under the share's rights; without
+  CREATE there it stays where it is, listed `read_only_create` (the
+  lead, 2026-12-04: "holds never keep unsent content" and B.3 make no
+  exception for an entry in another mount). Today the copy waits in the
+  held folder under the hold's listing and goes up with the folder when
+  the hold ends; `rv7_a8_a_held_conflict_copy_is_not_sent_into_another_mount`
+  pins the guard (home's node is never sent into the share under home's
+  rights), not the intended end.
+
 ## 2026-12-04: a conflict marker is only what the engine wrote in full (review-core7, finding 3)
 
 The marker rule of the 21101 ruling took any ending ` (conflict ...)`
@@ -321,7 +367,10 @@ Ruling A. An unsent edit goes up as an edit of the Hearth entry it was
 synced from, wherever Hearth holds that entry now, with the contract's
 version condition (I3). If that entry changed, it becomes the ordinary
 conflict copy beside it. If it was deleted or moved away, it goes up as
-new in home at its last synced place. A folder listed
+new in home in its last synced folder, under the name the person gave
+it on the device (the lead's confirmation on review-core7's note 1: a
+rename the person made inside the held folder goes up with the
+content). A folder listed
 `mount_place_taken` is no exception: the folder stays listed and
 waiting, only the move is held. Seed 14152's scene: offline, the device
 edits `d2/n2` and moves `d2` into `Team`, while an admin's mount-move
@@ -334,7 +383,8 @@ Ruling B (seed 28211).
 1. Where the unsent edit's Hearth entry is now inside a mount this
    device does not sync (waiting for a place, held off, or its folder
    removed) because Hearth moved the entry, or a folder above it, there:
-   the edit goes up as new in home at the file's last synced path. A
+   the edit goes up as new in home in the file's last synced folder,
+   under the name the person gave it on the device. A
    folder of that path that home no longer has on Hearth is made new in
    home for it, under the same name. Nothing is written into the mount
    (I3). Unchanged items below a moved folder follow the rows they
@@ -474,7 +524,7 @@ Ruling C: finding 3 of the delta review, below.
   invariant of `engine/plan_pass.rs` says so. No schema change: no
   column is new. Regressions:
   `e59_a_folder_delete_approved_and_done_leaves_no_approved_item`,
-  `e59_a_file_found_again_after_its_folders_approved_delete_carries_no_approval`,
+  `e59_a_file_found_again_after_its_folders_approved_delete_goes_up_new_and_leaves_no_approved_item`,
   and the store contract's `removing_a_node_cascades`. A further
   removal in `op_done`, for the entries a folder's delete took, was
   drafted and taken out again: no test reached it (its mutant survived),

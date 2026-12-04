@@ -635,6 +635,14 @@ impl<'a> Planner<'a> {
                 // absent root, so nothing is deleted at the old place
                 // (review 2026-12-04, finding 1: the split read the
                 // person's move as Hearth's, and the file left home).
+                // The base's folder's mount is read as it is now: where
+                // Hearth moved that folder into this mount and the person
+                // moved a child of it elsewhere, the answer depends on
+                // which of the two is planned first. Both are safe (a
+                // new file in home, or the file leaving with Hearth's
+                // move), and no order of planning is relied on. A base
+                // whose folder is no longer known reads as the person's
+                // move: the safe side, a second copy, never a removal.
                 if let Some(s) = &rec.synced
                     && self.base_mount(s)?.is_none_or(|bm| bm == rec.mount)
                 {
@@ -1396,6 +1404,12 @@ impl<'a> Planner<'a> {
                 let unsent = l_hash.is_some()
                     && !same_content
                     && matches!(cell, FileCell::MoveAndUpload | FileCell::AAtLocalPlace);
+                // A move the rights refuse, or Hearth refused before, is
+                // not a held move: it takes its own rows (undone on the
+                // device, R18; `refused_moves`), and the edit then goes up
+                // from where the file stands. (The content step first
+                // would end the same, `rv7_a9_*`: the test keeps the two
+                // paths apart in the code, no scene tells them apart.)
                 let sendable = mount.perms.allows(Perms::DELETE | Perms::CREATE)
                     && !self.refused_moves.contains(&rec.node);
                 let hold = if unsent && sendable {
@@ -1943,7 +1957,11 @@ impl<'a> Planner<'a> {
     /// sync (`hold_above`), which Hearth has no entry of any more and
     /// which stays (`local_child_survives`: an edited file, a folder
     /// holding one). `Err`: not known yet for that item (a file not
-    /// hashed), whose change decides. None: no such item.
+    /// hashed), whose change decides. None: no such item. (No scene
+    /// reaches the `Err`: where the edit, the move and Hearth's delete
+    /// are seen in one look, `rv7_a7b_*`, the file is hashed before the
+    /// folder is planned. It is the same wait every other use of
+    /// `local_child_survives` takes for a content not yet known.)
     fn last_place_of_a_held_edit(&self, folder: NodeId) -> StoreResult<Option<Result<(), NodeId>>> {
         for c in self.store.synced_children(folder)? {
             let Some(crec) = self.store.node(c)? else {
@@ -3876,7 +3894,11 @@ impl<'a> Planner<'a> {
             return Ok(None);
         };
         // The mount's exact name: a case twin is R42's clash (Q2), the
-        // held-off root of `root_held_off`.
+        // held-off root of `root_held_off`. (Once the root is listed
+        // `name_clash`, `root_held_off` gives the same answer for the
+        // twin as this function would, so a test cannot tell the two
+        // apart at the end; the name is compared so that the twin is
+        // never listed, even for a pass, as holding a mount's place.)
         let exact = hrec
             .local
             .as_ref()
@@ -3887,16 +3909,29 @@ impl<'a> Planner<'a> {
         }
         if hrec.remote.is_some() || hrec.synced.is_some() {
             // An item with an entry or a base holds the place for good
-            // only if it stays there: Hearth has it at this very place.
-            // One that Hearth moved or renamed away, or deleted, is on
-            // its way off the name (as R42 says of names: an item that
-            // is itself waiting to go does not hold one), and the mount
-            // syncs here a moment later: the mount's items wait for it.
-            // Read as "for good", an edit Hearth had moved into a share
-            // arriving at a renamed folder's old name went up as a
+            // if it stays there: Hearth has it at this very place, or
+            // the person moved it onto the name (it is theirs, listed
+            // `mount_place_taken`). One that stands where the base has
+            // it while Hearth moved or renamed it away, or deleted it, is
+            // on its way off the name (as R42 says of names: an item
+            // that is itself waiting to go does not hold one), and the
+            // mount syncs here a moment later: the mount's items wait
+            // for it. Read as "for good", an edit Hearth had moved into a
+            // share arriving at a renamed folder's old name went up as a
             // second file in home (review-core7, finding 2).
-            let stays =
-                hrec.remote.is_some() && self.remote_place(&hrec)? == self.local_place(&hrec);
+            let here = self.local_place(&hrec);
+            let hearths = match &hrec.remote {
+                Some(_) => self.remote_place(&hrec)?,
+                None => None,
+            };
+            let leaving =
+                hrec.synced.is_some() && view::base_place(&hrec) == here && hearths != here;
+            // (For an item that stays, the mount's root is listed
+            // `name_clash` against it and `root_held_off` gives the same
+            // answer from then on, so no test tells "for good" from a
+            // wait here; said here it spares the mount's items a pass of
+            // waiting for an item that will not go.)
+            let stays = !leaving;
             return Ok(Some(if stays {
                 PlaceHeld::ForGood
             } else {
