@@ -2,6 +2,49 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (night's end): eight more families, the mutation check on 90aed17; not the final set (sim-final, the simulator's author)
+
+Branch sim-final at bb5063b: core-fix 25b7cf4 and model-fix 5f8edf2
+merged. Readings on the sync machine; the two quick lists are still not
+made again (they wait for the heads of record).
+
+Done since the entry below:
+
+- Families asked by the lead, each run on the newest engine head as it
+  was built; the named corpus is 2,739 scenes:
+  `races/recrash-*` (a second crash inside the recovery, 354),
+  `races/two-*` (two devices on one item, one cut by a crash, 276),
+  `<scene>-nfs|-ntfs|-apfs|-fat` (the local race, place and seven crash
+  families on the other volumes, 618), `races/rights-*` (a share's
+  rights taken away under an operation, 108), `races/restore-*` (63),
+  `races/late-answer-*` (9), `races/full-*` (the disk full at each
+  write, 27), `races/clock-*` (14).
+- What they found on core-fix 25b7cf4, by the world: five scenes on nfs
+  (a folder deleted and made again before a local rename's step: the
+  two sides stay apart with nothing listed; the engine's by the lead's
+  word). Three `races/rights-edit-*-back` scenes are with the lead as a
+  question on the world's `read_only` test. Every other scene of the
+  eight families passes the engine's judge and the world.
+- The mutation check on 90aed17: baseline 1,156 scenarios, the
+  unmutated engine not caught, 26 of 26 mutants caught as meant, each in
+  its required scene.
+- The fresh range 21200 to 21599 on 5459b4e (core-fix 22971fd): five
+  failing seeds: 21253 by the world (a second mass-change pause that is
+  not due after a taken approval; the engine's by the lead's word), and
+  21285, 21301, 21407, 21481 by the model's checker alone.
+- The named set on bb5063b fails in 30 scenes: the five on nfs, the
+  three of the question, and 22 by the model's checker alone (four
+  causes). None is on an expected list.
+
+Half done, or not done:
+
+- No mutation check on a commit after 90aed17 (scenes only were added
+  since, no judge changed); the whole check comes on the final commit.
+- No quick ranges on bb5063b: the last were on 90aed17 (0 to 199,
+  20400 to 21199) and 5459b4e (the fresh range).
+- docs/sim.md does not name the eight new families yet.
+- The lists of expected failures: with the final set.
+
 ## 2026-12-05 (early): crash and pair families, a reading on 90aed17; not the final set (sim-final, the simulator's author)
 
 Branch sim-final at 90aed17: core-fix 22971fd and model-fix 6238383
