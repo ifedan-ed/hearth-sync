@@ -354,6 +354,146 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
     out.extend(pair_scenarios());
     out.extend(two_device_scenarios());
     out.extend(on_other_volumes(&out));
+    out.extend(rights_scenarios());
+    out.extend(restore_scenarios());
+    out.extend(late_answer_scenarios());
+    out
+}
+
+/// A share's rights taken away while an operation into it is in flight
+/// (the lead, 2026-12-05): `races/rights-<operation>-<k>[-back]`. The
+/// person's new file going up, their edit, rename, delete or new folder
+/// in the share, or Hearth's new content coming down; after `k` engine
+/// steps (none to eight) the share becomes read-only, and in the `-back`
+/// scenes writable again twenty steps later.
+fn rights_scenarios() -> Vec<(String, Scenario)> {
+    let acts = [
+        ("upload", "\"Lap\" create \"Team/up.bin\" c28\n"),
+        ("edit", "\"Lap\" edit \"Team/f.txt\" c2\n"),
+        ("rename", "\"Lap\" rename \"Team/f.txt\" \"Team/g.txt\"\n"),
+        ("delete", "\"Lap\" delete \"Team/f.txt\"\n"),
+        ("mkdir", "\"Lap\" mkdir \"Team/new\"\n"),
+        ("download", "web edit \"Team/big.bin\" c11\n"),
+    ];
+    let mut out = Vec::new();
+    for (word, act) in acts {
+        for k in 0..=8 {
+            for back in [false, true] {
+                let between = if k == 0 {
+                    String::new()
+                } else {
+                    format!("run {k}\n")
+                };
+                let after = if back {
+                    "run 20\nadmin share-perms \"Team\" 31\n"
+                } else {
+                    ""
+                };
+                let text = format!(
+                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\nmount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=share\n---\nweb create \"Team/f.txt\" c1\nweb create \"Team/big.bin\" c28\nsettle\n{act}{between}admin share-perms \"Team\" 1\n{after}settle\n",
+                    crate::scenario::HEADER
+                );
+                out.push((
+                    format!("races/rights-{word}-{k}{}", if back { "-back" } else { "" }),
+                    Scenario::parse(&text).expect("the rights scenarios parse"),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Hearth restored from its backup while an operation is in flight (the
+/// lead, 2026-12-05; R22: the device resyncs without history, with a
+/// journal that may name entries that are no longer there):
+/// `races/restore-<operation>-<k>`, the restore after `k` engine steps
+/// (none to eight) of the person's new file going up, their edit,
+/// rename or delete, or Hearth's new content coming down.
+fn restore_scenarios() -> Vec<(String, Scenario)> {
+    let acts = [
+        ("upload", "\"Lap\" create \"D/up.bin\" c28\n"),
+        ("edit", "\"Lap\" edit \"D/f.txt\" c2\n"),
+        ("rename", "\"Lap\" rename \"D/f.txt\" \"D/g.txt\"\n"),
+        ("delete", "\"Lap\" delete \"D/f.txt\"\n"),
+        ("folder-rename", "\"Lap\" rename \"D\" \"E\"\n"),
+        ("download", "web edit \"D/big.bin\" c11\n"),
+        ("hearths-rename", "web rename \"D/f.txt\" \"D/g.txt\"\n"),
+    ];
+    let mut out = Vec::new();
+    for (word, act) in acts {
+        for k in 0..=8 {
+            let between = if k == 0 {
+                String::new()
+            } else {
+                format!("run {k}\n")
+            };
+            let text = format!(
+                "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\nweb mkdir \"D\"\nweb create \"D/f.txt\" c1\nweb create \"D/big.bin\" c28\nsettle\n{act}{between}admin restore\nsettle\n",
+                crate::scenario::HEADER
+            );
+            out.push((
+                format!("races/restore-{word}-{k}"),
+                Scenario::parse(&text).expect("the restore scenarios parse"),
+            ));
+        }
+    }
+    out
+}
+
+/// A mass-change pause left standing while the person and Hearth go on
+/// changing things, and answered late (the lead, 2026-12-05):
+/// `races/late-answer-<what>-<k>`. Sixty files are deleted on the web
+/// and the device pauses; then, before the person's "go on", more files
+/// are deleted on the web, or the person edits files of the plan, or
+/// Hearth brings some of them back; the answer comes after `k` further
+/// steps. What the approval then covers is the plan it answered.
+fn late_answer_scenarios() -> Vec<(String, Scenario)> {
+    use std::fmt::Write as _;
+    let (mut many, mut gone, mut more, mut edits, mut back) = (
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+    );
+    for k in 0..90 {
+        let _ = writeln!(many, "web create \"D/m{k}.txt\" c{}", k + 100);
+    }
+    for k in 0..60 {
+        let _ = writeln!(gone, "web delete \"D/m{k}.txt\"");
+    }
+    for k in 60..90 {
+        let _ = writeln!(more, "web delete \"D/m{k}.txt\"");
+    }
+    // The last files of the plan: the engine lets the first ones go
+    // before it asks.
+    for k in 55..60 {
+        let _ = writeln!(edits, "\"Lap\" edit \"D/m{k}.txt\" c{}", k + 300);
+        let _ = writeln!(back, "web restore \"D/m{k}.txt\"");
+    }
+    let whats = [
+        ("more-deleted", more.as_str()),
+        ("plan-edited-here", edits.as_str()),
+        ("some-restored", back.as_str()),
+    ];
+    let mut out = Vec::new();
+    for (word, what) in whats {
+        for k in [0, 5, 50] {
+            let between = if k == 0 {
+                String::new()
+            } else {
+                format!("run {k}\n")
+            };
+            let text = format!(
+                "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\nweb mkdir \"D\"\n{many}settle\n{gone}run 400\n{what}{between}confirm \"Lap\"\nsettle\nconfirm \"Lap\"\nsettle\n",
+                crate::scenario::HEADER
+            );
+            out.push((
+                format!("races/late-answer-{word}-{k}"),
+                Scenario::parse(&text).expect("the late-answer scenarios parse"),
+            ));
+        }
+    }
     out
 }
 
