@@ -575,3 +575,96 @@ fn rv8_place_a_file_at_an_arriving_shares_place_is_the_persons_and_the_share_wai
         assert!(tried > 0, "the window was met");
     }
 }
+
+/// Finding 8 of the second review: a program rewrites a file again and
+/// again while the engine has Hearth's rename of it to follow, with
+/// `every` steps of the engine between two writes. Where the engine
+/// never gets to send anything (each write is read and planned, and the
+/// next one comes before the step), the file is listed
+/// `still_changing` while the program writes: before, 400 writes ended
+/// with nothing sent and nothing listed. When the program stops, the
+/// rename is followed, the last content goes up and the listing ends,
+/// at every rate.
+#[test]
+fn rv8_fix_a_file_rewritten_continuously_while_its_rename_is_to_follow() {
+    for every in [1usize, 2, 3, 5, 8, 13, 40] {
+        let (mut w, mut e) = synced(
+            48_900 + every as u64,
+            VolumeRules::LINUX,
+            &[(&["f.txt"], b"synced")],
+        );
+        w.remote.client_move(&["f.txt"], &["g.txt"]);
+        e.notify(Event::RemoteHint);
+        let from = w.remote.log.len();
+        let rounds = 400;
+        for i in 0..rounds {
+            let at: &[&str] = if w.fs.exists(&["g.txt"]) {
+                &["g.txt"]
+            } else {
+                &["f.txt"]
+            };
+            w.fs.write(at, format!("version {i} of the file").as_bytes());
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            for _ in 0..every {
+                let _ = step_or_wake(&mut w, &mut e);
+            }
+        }
+        let sent = w.remote.log[from..]
+            .iter()
+            .filter(|r| ["create_file", "replace_content", "upload_start"].contains(&r.as_str()))
+            .count();
+        if sent == 0 {
+            assert!(
+                listed(&e)
+                    .iter()
+                    .any(|(k, _)| *k == ProblemKind::StillChanging),
+                "every {every}: nothing was sent in {rounds} writes and nothing says why: {:?}",
+                listed(&e)
+            );
+        }
+        // The program stops.
+        settle(&mut w, &mut e);
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        settle(&mut w, &mut e);
+        let last = format!("version {} of the file", rounds - 1);
+        assert_eq!(
+            w.remote.read_path(&["g.txt"]).as_deref(),
+            Some(last.as_bytes()),
+            "every {every}"
+        );
+        assert!(listed(&e).is_empty(), "every {every}: {:?}", listed(&e));
+        assert_converged(&w, &e);
+    }
+}
+
+/// The other side of the count: a file saved again and again, each save
+/// synced (or found to change nothing) before the next, is never listed
+/// `still_changing`, however many saves there are. The count is of
+/// changes in a row with nothing synced between.
+#[test]
+fn rv8_fix_a_file_saved_many_times_with_each_save_synced_is_never_listed_still_changing() {
+    for same_content in [false, true] {
+        let (mut w, mut e) = synced(48_950, VolumeRules::LINUX, &[(&["f.txt"], b"synced")]);
+        for i in 0..12 {
+            let body = if same_content {
+                b"synced".to_vec()
+            } else {
+                format!("save {i}").into_bytes()
+            };
+            w.fs.write(&["f.txt"], &body);
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            for _ in 0..BOUND {
+                assert!(
+                    listed(&e).is_empty(),
+                    "same_content {same_content}, save {i}: {:?}",
+                    listed(&e)
+                );
+                if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+                    break;
+                }
+            }
+            settle(&mut w, &mut e);
+            assert_converged(&w, &e);
+        }
+    }
+}

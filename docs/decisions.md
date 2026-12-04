@@ -2,6 +2,32 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: a file rewritten without end is listed `still_changing` (review, second round, finding 8)
+
+A program that rewrites a file again and again, each write between two
+steps of the engine, was never listed: every write was read whole and
+planned, and the look before the step turned it back when the next
+write had come. In 400 writes nothing was sent and nothing said why
+(I10). The engine now counts, per file, the reads of its folder that
+find it changed again before it is in sync
+(`Engine::changed_again`; a step turned back by the look is followed
+by such a read, so a refusal counts through it), and lists the file
+`still_changing` at `Config::hash_attempts` in a row, the bound the
+plan gives for a file that changes while it is read. The count ends
+with a plan that finds the file clean; the listing with the file's
+next step that is done. Nothing waits on the listing: when the program
+stops, the file syncs.
+
+On a real disk a write during the read of the file takes the older
+way to the same listing (`retry_hash`); the test kit writes only
+between steps, so its scenes show the count alone.
+
+Regressions, tests/rv8_looks.rs:
+`rv8_fix_a_file_rewritten_continuously_while_its_rename_is_to_follow`
+(1, 2, 3, 5, 8, 13 and 40 steps between writes; fails before at 1) and
+`rv8_fix_a_file_saved_many_times_with_each_save_synced_is_never_listed_still_changing`.
+Mutants SC1, SC2, SC4 killed.
+
 ## 2026-12-05: a share's edited file moved below a hold, whose entry Hearth deleted, goes up in the share (review, second round, finding 5; the lead's ruling)
 
 Holds keep names and moves, never unsent content. The file was passed
