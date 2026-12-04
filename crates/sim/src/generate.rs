@@ -353,6 +353,60 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
     out.extend(crash_scenarios());
     out.extend(pair_scenarios());
     out.extend(two_device_scenarios());
+    out.extend(on_other_volumes(&out));
+    out
+}
+
+/// The race scenes once more on the other volumes (the lead,
+/// 2026-12-05): the families ran on ext4, and the engine's rules of
+/// identity differ most elsewhere (no birth times and reused numbers on
+/// nfs, case folding on ntfs and apfs, short names on fat). Taken: the
+/// local races, the place scenes, and of the crash scenes the families
+/// that failed at some head (a download cut, a removal to the computer's
+/// trash, a share's folder made, the three renames) with their first
+/// kind. Named `<scene>-<volume>`; the scene is the same text with Lap's
+/// volume changed.
+fn on_other_volumes(scenes: &[(String, Scenario)]) -> Vec<(String, Scenario)> {
+    const CRASHES: [&str; 7] = [
+        "races/crash-replace-file-edit-",
+        "races/crash-new-file-edit-",
+        "races/crash-to-computer-trash-edit-",
+        "races/crash-mount-made-remake-full-",
+        "races/crash-move-file-edit-",
+        "races/crash-move-folder-remake-full-",
+        "races/crash-move-mount-remake-full-",
+    ];
+    let taken = |name: &str| {
+        name.starts_with("races/local-")
+            || name.starts_with("races/place-")
+            || CRASHES.iter().any(|c| name.starts_with(c))
+    };
+    let mut out = Vec::new();
+    for (name, sc) in scenes.iter().filter(|(n, _)| taken(n)) {
+        for volume in [
+            VolumeKind::Nfs,
+            VolumeKind::Ntfs,
+            VolumeKind::Apfs,
+            VolumeKind::Fat,
+        ] {
+            let named = format!("{name}-{}", volume.code());
+            // Two `then-scan` orders cannot be seen on nfs (the engine's
+            // read takes the operation away before its step).
+            if [
+                "races/local-remove-folder-move-then-scan-nfs",
+                "races/local-remove-folder-rename-then-scan-nfs",
+            ]
+            .contains(&named.as_str())
+            {
+                continue;
+            }
+            let mut other = sc.clone();
+            for d in &mut other.devices {
+                d.volume = volume;
+            }
+            out.push((named, other));
+        }
+    }
     out
 }
 
