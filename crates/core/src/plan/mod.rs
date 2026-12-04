@@ -1475,9 +1475,12 @@ impl<'a> Planner<'a> {
     /// folders above the node, on the disk, that Hearth does not have
     /// (folders are made on Hearth from the top, so that one is made, or
     /// refused, first). Held: it is listed, and not for a reason the slow
-    /// timer tries again (refused `e2ee_required`, the person's folder at
-    /// a mount's place, a name Hearth refuses). None when the folder the
-    /// node is in is on Hearth.
+    /// timer tries again (the person's folder at a mount's place, a name
+    /// Hearth refuses). A folder Hearth refused `e2ee_required` is not
+    /// held in this sense: contract (p) keeps an edit made inside it on
+    /// the device with the move, so it never goes up unencrypted to the
+    /// place it left (R-E2EE-MOVE); it is waited for like a folder not
+    /// yet made. None when the folder the node is in is on Hearth.
     fn hold_above(&self, rec: &NodeRecord) -> StoreResult<Option<(NodeId, bool)>> {
         let mut top = None;
         let mut cur = rec.local.as_ref().and_then(|l| l.parent);
@@ -1500,7 +1503,7 @@ impl<'a> Planner<'a> {
             let held = self
                 .problems
                 .get(&t)
-                .is_some_and(|k| !k.retried_by_slow_timer());
+                .is_some_and(|k| *k != ProblemKind::E2eeRequired && !k.retried_by_slow_timer());
             (t, held)
         }))
     }

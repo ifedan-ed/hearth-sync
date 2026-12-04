@@ -290,9 +290,10 @@ every completed download.
 A hold keeps names and moves, never unsent content.
 
 - A folder is held out of sync when it is on the device, not on Hearth,
-  and listed for a reason the slow timer does not try again (refused
-  `e2ee_required`, the person's own folder at a mount's place, a name
-  Hearth refuses). `Planner::hold_above` gives, for a node, the topmost
+  and listed for a reason the slow timer does not try again (the
+  person's own folder at a mount's place, a name Hearth refuses). A
+  folder refused `e2ee_required` is not: contract (p) keeps an edit
+  made inside it with the move (R-E2EE-MOVE). `Planner::hold_above` gives, for a node, the topmost
   folder above it that Hearth does not have, and whether it is held.
 - A file the person moved into such a folder and edited takes its
   content step first, at the entry it was synced from, wherever Hearth

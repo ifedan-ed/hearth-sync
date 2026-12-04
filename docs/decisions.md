@@ -49,7 +49,9 @@ Ruling B (seed 28211).
 
 This replaces one point of the held-folder principle of 2026-12-03: a
 move into a held folder still waits with it, but an edit of the moved
-file no longer waits with the move.
+file no longer waits with the move. Contract (p)'s folder, refused
+`e2ee_required`, is not under these rulings: an edit made inside it
+waits with the move, as before.
 
 What was wrong, and what the planner does now (`plan/mod.rs`):
 
@@ -58,7 +60,11 @@ What was wrong, and what the planner does now (`plan/mod.rs`):
   move, which waited for the folder: the edit waited with it, unlisted,
   for as long as the hold lasted. `Planner::hold_above` now names the
   topmost folder above a node that Hearth does not have, and whether it
-  is held: listed, for a reason the slow timer does not try again. Then
+  is held: listed, for a reason the slow timer does not try again, and
+  not `e2ee_required` (contract (p): an edit made inside a folder
+  Hearth refuses for the encryption policy waits with the move, so it
+  never goes up unencrypted to the place it left; R-E2EE-MOVE,
+  2026-11-30, stands). Then
   the content step goes first (`content_at_the_entry`): an upload to the
   entry's id under its version condition, wherever Hearth has it; the
   base keeps its place, so the move stays as it was, held. Where the
