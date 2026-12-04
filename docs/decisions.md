@@ -2,6 +2,37 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): what is listed of a mount's folder is decided again after a mounts answer (seed 20645)
+
+The ruling of 2026-12-02, point 1: a mount whose folder the person
+removed stays listed `mount_root_missing` until the person asks to sync
+the share again, the database is lost, or a replaced root is confirmed.
+Every mounts answer took away what was listed of each mount's folder
+(to end a listing the answer made untrue) and marked the folder for
+deciding again only when its rights or place changed. So when Hearth
+moved another mount, the removed folder's `mount_root_missing` went and
+never came back; `mount_place_taken` on the person's folder stood
+alone. Now the listing is taken away only where there is one, and the
+folder is decided again in the same batch: the planner lists it again
+where its reason stands (`Engine::apply_mounts`, engine/remote_sync.rs).
+Regression: `mount_folder_remade::seed_20645_a_removed_mounts_folder_stays_listed_when_another_mount_moves`.
+
+## 2026-12-04 (night): a known name counts whatever its kind, as the volume compares names (seeds 20506, 20794)
+
+The folder rule without birth times knew a mount's folder by a known
+child's name and kind. A retype of the share's only file (the file
+removed, a folder made at its name) keeps the name and changes the kind
+and the number: the share's folder read as made again and the share
+stopped, though nobody touched the folder. The lead's decision: an entry
+under a known child's name counts whatever its kind; a retype is an
+ordinary act of the person's. The name is compared by the volume's key
+(case and composition as the volume folds them), not by its bytes
+(`has_known_name`). Limits 2 and 4 widen with it: "an entry of any kind
+under a name the folder had". Regressions:
+`without_birth_times_a_retype_of_a_shares_only_file_is_not_the_folder_made_again`
+(both seeds' forms, one name not ASCII) and
+`without_birth_times_a_known_name_is_compared_as_the_volume_compares`.
+
 ## 2026-12-04 (night): a held conflict copy goes up beside its entry in the share (the lead's ruling on review-core7's A8)
 
 The person moves a file of a share into a folder held out of sync (their
@@ -14,14 +45,21 @@ entry in another mount; the copy belongs beside its entry, sent as an
 item of the share under the share's rights, and without the right to
 create there it stays where it is, listed `read_only_create`.
 
-Built by passing the copy's node to the entry's mount, nothing more:
-`Planner::mount_of_a_held_copys_entry` (a conflict copy the engine made,
-below a held folder, whose original's entry is in a mount this device
-syncs), read in `plan` before the step that gives a new item the mount
-of the folder it is in. The ordinary creation then sends it to the
-entry's folder (`place_onto_hearth`, within the node's own mount as
-ever) or lists it. Its place on the device reads as the person's move
-into the held folder, which waits with the folder, as the file's does.
+Built with less than passing a node: the engine makes the copy's node
+in the entry's mount already, and it was the planner's step "a new item
+belongs to the mount of the folder it is in" that gave it to home. That
+step now leaves such a copy alone
+(`Planner::is_a_held_copy_in_its_entrys_mount`: a conflict copy the
+engine made, below a held folder, a node of the mount its original's
+entry is in). The ordinary creation then sends it to the entry's folder
+(`place_onto_hearth`, within the node's own mount as ever) or lists it.
+Its place on the device reads as the person's move into the held
+folder, which waits with the folder, as the file's does. A copy made in
+a folder that is on Hearth is unchanged: an item of that folder's
+mount, sent beside the file the person moved
+(`rv7_a8_a_conflict_copy_in_a_folder_on_hearth_goes_up_there`). The
+same-mount check in `place_onto_hearth` (mutant A8) is reached by no
+scene since: the reason is at the code.
 
 Regressions: `held_folders::rv7_a8_a_held_conflict_copy_of_a_shares_file_goes_up_beside_its_entry_in_the_share`
 and `..._of_a_file_of_a_share_without_create_stays_listed` (the right
@@ -163,7 +201,11 @@ again.
 The rule (the lead's yes of 2026-12-04): without a birth time on either
 reading, a synced mount's folder found under its number is the known
 folder unless it holds something and nothing in it is known by number
-and content or by a known child's name and kind. An ordinary save, an
+and content or by a known child's name and kind (since widened: the
+name as the volume compares it, of any kind, so that a retype of the
+share's only file is no more the folder made again; seeds 20506 and
+20794; limits 2 and 4 read "an entry of any kind under a name"). An
+ordinary save, an
 edit in place or the person emptying the folder must never stop a
 share.
 

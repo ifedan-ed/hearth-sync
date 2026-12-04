@@ -1055,3 +1055,63 @@ fn a_folder_made_where_a_left_shares_folder_was_removed_is_the_persons_after_a_r
     settle(&mut w, &mut e);
     assert_the_returned_share_waits_whole(&w, &e);
 }
+
+/// The simulator's seeds 20794 and 20506: on a volume without birth
+/// times the person retypes the share's only file (removes it and makes
+/// a folder at its name), 20506 after an edit and under a name that is
+/// not ASCII. Nobody touched the share's folder: the name is still
+/// inside, so it is the known folder, the retype is sent (3.5: a delete
+/// and a create) and nothing is listed. Before, a known name counted
+/// only with its kind, the folder read as made again, and the share
+/// stopped, listed `mount_root_missing` and `mount_place_taken`.
+#[test]
+fn without_birth_times_a_retype_of_a_shares_only_file_is_not_the_folder_made_again() {
+    for (seed, name, edit_first) in [(20_794, "n1.txt", false), (20_506, "Σσς", true)] {
+        let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+        w.fs.birth_times = false;
+        w.remote
+            .add_mount("team:1", "share", "team:1", "Team", "ada");
+        w.remote.client_write(&["Team", name], b"c1");
+        settle(&mut w, &mut e);
+        if edit_first {
+            w.fs.write(&["Team", name], b"c2");
+            e.notify(Event::WatcherOverflow);
+            settle(&mut w, &mut e);
+        }
+        w.fs.remove(&["Team", name]);
+        w.fs.mkdir_all(&["Team", name]);
+        w.fs.write(&["Team", name, "in.txt"], b"c3");
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_eq!(
+            w.remote.read_path(&["Team", name, "in.txt"]).as_deref(),
+            Some(&b"c3"[..]),
+            "{name}"
+        );
+        assert_converged(&w, &e);
+    }
+}
+
+/// The known name is compared as the volume compares names: on a volume
+/// that folds case and composition, the person saves the share's only
+/// file by a new file whose name differs only in its composition (as a
+/// program on such a volume may write it). It is the known name, and
+/// the folder the known one.
+#[test]
+fn without_birth_times_a_known_name_is_compared_as_the_volume_compares() {
+    let (mut w, mut e) = setup(20_507, VolumeRules::MACOS);
+    w.fs.birth_times = false;
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "\u{c9}t\u{e9}.txt"], b"c1");
+    settle(&mut w, &mut e);
+    w.fs.remove(&["Team", "\u{c9}t\u{e9}.txt"]);
+    w.fs.write(&["Team", "E\u{301}te\u{301}.txt"], b"c2");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    let files = w.remote.files();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files.values().next().map(Vec::as_slice), Some(&b"c2"[..]));
+}

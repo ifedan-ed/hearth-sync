@@ -153,7 +153,7 @@ were kept: either reading without one). One rule, no guess:
   on it.
 - At its own place, a synced mount's folder is the known one unless it
   holds something and nothing in it is known: neither by number and
-  content (a known child, below) nor by the name and kind of a known
+  content (a known child, below) nor by the name, of any kind, of a known
   child (`has_known_name`). What sync leaves alone (ignored names) does
   not count as something it holds. So an ordinary save (a new file
   renamed over the old: the name stays, the number changes), an edit in
@@ -175,9 +175,10 @@ between two looks:
    person's deletions and are deleted on Hearth, behind R1's question
    where the count crosses it, and into Hearth's trash where the mount
    has one.
-2. Made again with a file under a name the mount had, it reads as the
-   known folder: that file goes up as an edit of the mount's file, and
-   the rest read as deleted, as in 1.
+2. Made again with an entry of any kind under a name the mount had (as
+   the volume compares names), it reads as the known folder: a file
+   there goes up as an edit of the mount's file (a folder as a retype),
+   and the rest read as deleted, as in 1.
 
 3. The other way round, with no delete of the folder at all: every
    known file of the mount's folder gone and other names there between
@@ -194,7 +195,8 @@ between two looks:
 
 4. For the folder a mount that left kept on the disk (below, "A
    mount's folder gone from the disk"): made again under its number
-   with a file under a name the leftover had, it reads as the leftover
+   with an entry of any kind under a name the leftover had, it reads as
+   the leftover
    and is taken up by content when the mount returns. Where that file
    differs from the share's, the person's content goes into the share
    as a conflict copy: the one limit where content of the person's can
@@ -501,7 +503,7 @@ A hold keeps names and moves, never unsent content.
 
 - A conflict copy the engine makes below a held folder for a file whose
   entry is in another mount this device syncs is an item of that mount
-  (`Planner::mount_of_a_held_copys_entry`): it goes up beside the entry
+  (`Planner::is_a_held_copy_in_its_entrys_mount`): it goes up beside the entry
   under that mount's rights, or is listed `read_only_create` where it
   is. Held content never waits behind a hold (A8).
 
