@@ -350,8 +350,102 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
     }
     out.extend(local_race_scenarios());
     out.extend(place_scenarios());
+    out.extend(crash_scenarios());
     out
 }
+
+/// A local operation cut by a crash at each of its disk calls, with a
+/// person's act before the restart (the lead, 2026-12-04: the window
+/// between the two renames of a local operation was found by reading
+/// the engine and had only scenes of the engine's own kit):
+/// `races/crash-<operation>-<kind>-<n>`, the process killed at the n-th
+/// disk call after the fault is armed, and then `fault after-crash`. The
+/// operations: Hearth's rename of a file, of a folder and of a share,
+/// Hearth's delete of a file, and Hearth's new content for a file (the
+/// swap). The ranges end where the operation's disk calls do (a crash
+/// that never comes is a finding in a named scenario).
+fn crash_scenarios() -> Vec<(String, Scenario)> {
+    use RaceKind::{Edit, Remake, RemakeFull};
+    const FILE: [RaceKind; 2] = [Edit, Remake];
+    const FOLDER: [RaceKind; 1] = [RemakeFull];
+    // The word, the mount line, what is synced, the act, the item's old
+    // and new place, the kinds, the disk calls cut.
+    #[allow(clippy::type_complexity)] // one table of scenes, read row by row
+    let families: [(&str, &str, &str, &str, &str, &str, &[RaceKind], u32); 5] = [
+        (
+            "move-file",
+            "",
+            "web create \"D/f.txt\" c1\n",
+            "web rename \"D/f.txt\" \"D/g.txt\"\n",
+            "D/f.txt",
+            "D/g.txt",
+            &FILE,
+            CRASH_CALLS[0],
+        ),
+        (
+            "move-folder",
+            "",
+            "web mkdir \"D/sub\"\nweb create \"D/sub/f.txt\" c1\n",
+            "web rename \"D/sub\" \"D/sub2\"\n",
+            "D/sub",
+            "D/sub2",
+            &FOLDER,
+            CRASH_CALLS[1],
+        ),
+        (
+            "move-mount",
+            "mount \"Team\" trash=yes versions=no perms=31 at-start=yes kind=share\n",
+            "web create \"Team/plan.txt\" c1\nweb create \"Team/theirs.txt\" c2\n",
+            "admin mount-move \"Team\" \"Crew\"\n",
+            "Team",
+            "Crew",
+            &FOLDER,
+            CRASH_CALLS[2],
+        ),
+        (
+            "delete-file",
+            "",
+            "web create \"D/f.txt\" c1\n",
+            "web delete \"D/f.txt\"\n",
+            "D/f.txt",
+            "D/f.txt",
+            &FILE,
+            CRASH_CALLS[3],
+        ),
+        (
+            "replace-file",
+            "",
+            "web create \"D/f.txt\" c1\n",
+            "web edit \"D/f.txt\" c3\n",
+            "D/f.txt",
+            "D/f.txt",
+            &FILE,
+            CRASH_CALLS[4],
+        ),
+    ];
+    let mut out = Vec::new();
+    for (word, mount, synced, act, old, new, kinds, calls) in families {
+        for kind in kinds {
+            for n in 1..=calls {
+                let text = format!(
+                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{mount}---\nweb mkdir \"D\"\n{synced}settle\nfault \"Lap\" crash {n}\nfault \"Lap\" after-crash {} \"{old}\" \"{new}\"\n{act}settle\n",
+                    crate::scenario::HEADER,
+                    kind.word()
+                );
+                out.push((
+                    format!("races/crash-{word}-{}-{n:02}", kind.word()),
+                    Scenario::parse(&text).expect("the crash scenarios parse"),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The disk calls each family of `crash_scenarios` is cut at: as many as
+/// the operation makes before the device is quiet again, found by
+/// running each with more.
+const CRASH_CALLS: [u32; 5] = [4, 4, 4, 11, 25];
 
 /// The races on an operation that MAKES an item (the lead, 2026-12-04):
 /// the person puts a file or a folder at the planned name just before
