@@ -75,11 +75,15 @@ CARGO = os.environ.get("MUTANT_CARGO", "{copy}/ci/cargo.sh")
 # The baseline's name in a copy, as a run there reads it: a run's working
 # folder is its copy.
 BASELINE = "baseline.txt"
+# The first line of a kept baseline (`--baseline-to`): the commit it was
+# made on follows.
+KEPT_HEAD = "# hearth-sim baseline of commit "
 EXEC = "crates/core/src/engine/exec.rs"
 SCAN = "crates/core/src/engine/scan.rs"
 STARTUP = "crates/core/src/engine/startup.rs"
 OVERLAY = "crates/core/src/engine/overlay.rs"
 SWAP = "crates/core/src/engine/exec/swap.rs"
+PLAN_PASS = "crates/core/src/engine/plan_pass.rs"
 NOT_DURABLE = (
     "crates/core/src/engine/durable.rs",
     "        if self.durability.unsynced && !self.step_goes_ahead()? {\n            self.make_durable()?;\n        }\n        Ok(env)",
@@ -270,6 +274,30 @@ MUTANTS = {
         [(SWAP, "        if m.step == SwapStep::Make {\n            // A folder made is the person's",
                 "        if m.step == SwapStep::Make || m.step == SwapStep::Move {\n            // A folder made is the person's")],
     ),
+    "pause-names-every-count": (
+        "a mass-change pause names every count the device holds, also one under the thresholds, and its approval restarts it (R1W, MR2; the delta review of 2026-12-04, B3)",
+        ["pause"],
+        [(PLAN_PASS, "                asked: Vec::new(),\n            });\n        }\n        let asked = items",
+                     "                asked: Vec::new(),\n            });\n        }\n"
+                     "        for (key, r) in &stored {\n"
+                     "            if !ended.contains(key)\n"
+                     "                && r.count > 0\n"
+                     "                && !items.iter().any(|i| i.mount == r.mount && i.side == r.side)\n"
+                     "            {\n"
+                     "                items.push(MassChangeItem {\n"
+                     "                    mount: r.mount.clone(),\n"
+                     "                    side: r.side,\n"
+                     "                    count: r.count,\n"
+                     "                    total: r.total.unwrap_or(r.count * 4),\n"
+                     "                    examples: r.examples.clone(),\n"
+                     "                });\n"
+                     "                if !rows.iter().any(|x| x.mount == r.mount && x.side == r.side) {\n"
+                     "                    rows.push(r.clone());\n"
+                     "                }\n"
+                     "            }\n"
+                     "        }\n"
+                     "        let asked = items")],
+    ),
 }
 
 # Scenarios that must be among a mutant's catches as meant (by one of its
@@ -285,6 +313,9 @@ REQUIRED = {
     # `races/<upload|download>-<kind>-<n>-then-scan`, any one of them).
     # R53: the scenario of the plan's swap-two-folders test.
     "transient-base": ["rulings/r53-swap-two-folders"],
+    # The delta review of 2026-12-04, B3: its scene, where a count under
+    # the thresholds stands in another mount when a pause is due.
+    "pause-names-every-count": ["rulings/r1-a-pause-names-only-what-crossed"],
     "base-at-current-place": [
         "races/rename-before-finish-answer-lost",
         re.compile(r"races/(upload|download)-[a-z]+-\d+-then-scan"),

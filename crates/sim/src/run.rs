@@ -59,7 +59,7 @@ use hearth_sync_core::ids::{Hash, MountId, NodeId, OpId};
 use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath};
 use hearth_sync_core::observe::{LocalView, Observation, Phase};
 use hearth_sync_core::store::{Store, StoreError};
-use hearth_sync_core::tree::{OpKind, OpState, ProblemKind, Side as TreeSide};
+use hearth_sync_core::tree::{OpKind, OpState, ProblemKind};
 use hearth_sync_core::{Clock, Config, Engine, Env, MemStore};
 
 use crate::clock::{SimClock, WorldTime};
@@ -1826,7 +1826,7 @@ impl<'r> World<'r> {
     /// already gave is applied.
     fn paused(&mut self, d: usize, p: &PauseReason) {
         let name = self.devices[d].spec.name.clone();
-        let due = judge::pause_is_due(p, &self.devices[d].cfg);
+        let (due, _) = self.pause_judged(d, p);
         self.find_all(Judge::World, Some(&name), due);
         for _ in 0..2 {
             if self.stop() || self.devices[d].paused.is_none() {
@@ -3219,27 +3219,40 @@ impl<'r> World<'r> {
         allowed
     }
 
+    /// The world's judgement of the pause device `d` is in: its findings,
+    /// and the crossings a confirmation restarts (`judge::pause_is_due`).
+    fn pause_judged(
+        &self,
+        d: usize,
+        p: &PauseReason,
+    ) -> (Vec<judge::Found>, Vec<(String, &'static str, u64)>) {
+        let dev = &self.devices[d];
+        judge::pause_is_due(
+            &dev.witness,
+            p,
+            &dev.cfg,
+            dev.obs.as_ref(),
+            &dev.disk,
+            &self.hearth.borrow(),
+        )
+    }
+
     /// The person says "go on" to the pause device `d` is in.
     fn answer_pause(&mut self, d: usize) {
         self.devices[d].answered += 1;
+        let agreed = match self.devices[d].paused.clone() {
+            Some(p) => self.pause_judged(d, &p).1,
+            None => Vec::new(),
+        };
         let dev = &mut self.devices[d];
         let Some(e) = dev.engine.as_mut() else { return };
         let mut failed = None;
         match dev.paused.take() {
             Some(PauseReason::MassChange(v)) => {
                 e.approve_mass_change(v.token);
-                let approved: Vec<(String, &'static str, u64)> = v
-                    .items
-                    .iter()
-                    .map(|i| {
-                        let side = match i.side {
-                            TreeSide::Local => "device",
-                            TreeSide::Remote => "hearth",
-                        };
-                        (i.mount.0.clone(), side, i.count)
-                    })
-                    .collect();
-                dev.witness.mass_confirmed(&approved);
+                // Only the crossings the world's own count agrees with
+                // start again (`judge::pause_is_due`).
+                dev.witness.mass_confirmed(&agreed);
             }
             Some(PauseReason::InstanceChanged { .. }) => {
                 failed = e.confirm_new_instance().err();
