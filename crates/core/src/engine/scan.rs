@@ -3,22 +3,85 @@
 //!
 //! A watcher's event is a hint that a folder needs looking at, never a
 //! fact: the folder is listed again and compared. A full scan starts at
-//! the sync root and walks everything. An item missing from its folder is
-//! not taken as deleted at once: it is held as "missing" until every
-//! queued folder has been read, so an item moved to a folder read later
-//! is found there by its file id (3.4 rule 3) instead of being deleted on
-//! Hearth and uploaded again. The planner does not run while a scan is
-//! half done.
+//! the sync root and walks everything.
+//!
+//! Missing, not yet confirmed. An item missing from its folder is not
+//! taken as deleted at once: it is held as "missing" (`Engine::missing`),
+//! keeps its local picture, and neither it nor anything below it is
+//! planned, on either side, until it is confirmed gone. A watcher tells
+//! the two folders of a move through a debounce, one news item per
+//! folder, so the folder entered may be told after the folder left was
+//! read; an item moved to a folder read later is then found there by its
+//! file id (3.4 rule 3) instead of being deleted on Hearth and uploaded
+//! again. An item is confirmed gone, and only then loses its picture
+//! (which is what the planner turns into a delete), when either holds:
+//!
+//! - quiet: `Config::missing_confirm_s` have passed since it went
+//!   missing, every folder hinted until now has been read (the queue is
+//!   empty), and no other node's local picture holds its file id as rule
+//!   3 would pair it (the store's (volume, file id) index); or
+//! - a full scan, begun after it went missing, has read every folder.
+//!
+//! When the index shows such a node (a pairing that the reads missed),
+//! the quiet rule does not decide: a full scan is queued and decides.
+//! Whichever way an item stops being missing (found, moved, confirmed
+//! gone), it is marked dirty, which wakes what the planner left waiting
+//! for it, the item itself included (E38).
+//! "Missing" lasts only until a read finds the node again: a node that
+//! any later read matches, by whichever rule below, is no longer missing
+//! (and is marked dirty, which wakes what waited for it), so a folder
+//! deleted and made again before the settle keeps its node and what was
+//! read inside it.
+//!
+//! What a hint's sender may rely on: the folder it names is read, also
+//! when the tree does not yet know that path (the folder was just made,
+//! renamed or moved: the deepest known folder on the path is read and
+//! what is new or moved there is read with everything below it, see
+//! `hint_folder`). A folder below it that was there before and is not
+//! told is not read: a sender tells every folder in which something
+//! changed, within `Config::missing_confirm_s` of the change.
+//!
+//! No read loses its work (E21). A read or a hash that meets a missing
+//! root pauses the engine (I6) and stays queued, not counted as a try; the
+//! start after `resume` scans everything, so nothing hinted while the root
+//! was away waits for a watcher event. A folder the disk refuses to list
+//! for another reason is listed and kept (`Engine::unread`), and read
+//! again on the slow timer or a hint, its own or its parent folder's
+//! (E60: a right given back is a change the disk reports in the parent),
+//! until a read succeeds, which takes the listing away. A file the system refuses the engine reading is
+//! listed at once and read again the same way (E22); its picture keeps no
+//! hash meanwhile, and a picture with no hash is never planned as clean:
+//! a pass that meets one makes sure its read is queued or listed.
 //!
 //! Matching, in the plan's order: same folder and name key is the same
 //! node, whatever its file id (rule 1 and 2: editors save by rename); a
 //! known file id elsewhere whose old place is empty, with equal size and
-//! mtime for a file or a known child still inside for a folder, is a move
-//! (rule 3); anything else is new, and a node not found is deleted (4).
+//! mtime for a file, and for a folder the birth time it was known by (or,
+//! where either reading has none, a known child still inside: E36), is a
+//! move (rule 3); anything else is new, and a node not found is deleted
+//! (4).
+//!
+//! The engine's moving names (`names::is_moving_name`: R15's parking name,
+//! a two-step rename's middle name) hold a person's item on its way. A
+//! read never leaves such an entry to the ignore list while a node's
+//! local picture or a journalled move on the disk names it: it is matched
+//! like any entry. A folder under one is not read inside until it arrives.
+//! One that nothing names is queued for `.hearthsync/recovered/`
+//! (`Engine::stray_moving`).
+//!
+//! What is listed by its path inside a folder (an item with no node: a
+//! name that is not UTF-8, a link, a second spelling) follows the folder
+//! when a read finds the folder moved by the person, in the batch that
+//! records the move, as it follows a folder the engine moves (E53; review
+//! 2026-11-30 delta, G12). Where one read finds several folders moved that
+//! cover one listing, it follows the deepest of them. And whatever left a
+//! listing behind, a folder read drops every listing below a name the
+//! folder no longer holds as a folder. So nothing stays listed where
+//! nothing is (I10; review 2026-12-01 delta, H1).
 
 use std::collections::BTreeSet;
 
-use super::{Engine, EngineResult, PauseReason};
+use super::{Engine, EngineResult, PauseReason, secs};
 use crate::env::Env;
 use crate::fs::{EntryKind, FsError, Meta};
 use crate::ids::{Kind, NodeId};
@@ -26,6 +89,17 @@ use crate::names::{LocalName, LocalPath, is_engine_name, name_key};
 use crate::store::{Store, Write};
 use crate::tree::{LocalRow, ProblemKind, Subject};
 use crate::view;
+
+/// An item a read found gone from its folder, not yet confirmed gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Missing {
+    /// When a read first found it gone (on the engine's timeline, which
+    /// no setting of the clock moves: `timeline`).
+    pub(super) since_ns: i64,
+    /// `Engine::full_scans_begun` at that moment: a full scan with a
+    /// higher number began after it went missing.
+    pub(super) scans_begun: u64,
+}
 
 impl<S: Store> Engine<S> {
     /// Queues a scan of everything.
@@ -39,6 +113,13 @@ impl<S: Store> Engine<S> {
     }
 
     /// Queues the folder a watcher named (or its nearest known ancestor).
+    ///
+    /// A hint is never lost because the tree is behind the disk. Where the
+    /// path cannot be followed to its end, the deepest folder the tree
+    /// does know on it is read, and that read finds the first unknown
+    /// name either as a new item or as a known folder at a new place; both
+    /// are then read with everything below them (`scan_folder`), which
+    /// covers the place the hint was about.
     pub(super) fn hint_folder(&mut self, path: &LocalPath) {
         let Some(root) = self.root else {
             self.full_scan_wanted = true;
@@ -81,19 +162,44 @@ impl<S: Store> Engine<S> {
         }
         if let Some((&n, &recursive)) = self.scan_queue.iter().next() {
             self.scan_queue.remove(&n);
+            if recursive && Some(n) == self.root {
+                // A read of the root with everything below it: a full
+                // scan begins. Every folder it reaches is queued by it, so
+                // it has read every folder when the queue is next empty.
+                self.full_scans_begun += 1;
+                self.full_scan_running = Some(self.full_scans_begun);
+            }
             self.scan_folder(env, n, recursive)?;
             return Ok(true);
+        }
+        if let Some(k) = self.full_scan_running.take() {
+            self.full_scans_done = k;
         }
         if let Some(&n) = self.hash_queue.iter().next() {
             self.hash_queue.remove(&n);
             self.hash_file(env, n)?;
             return Ok(true);
         }
-        if !self.missing.is_empty() {
-            self.settle_missing()?;
-            return Ok(true);
-        }
-        Ok(false)
+        self.settle_missing(env)
+    }
+
+    /// When the first missing item's quiet period ends, for the host's
+    /// timer (`Idle { wake_at }`).
+    pub(super) fn next_missing_confirm_ns(&self) -> Option<i64> {
+        self.missing
+            .values()
+            .map(|m| m.since_ns.saturating_add(secs(self.cfg.missing_confirm_s)))
+            .min()
+    }
+
+    /// Holds a node as missing from now, unless it already is (its quiet
+    /// period runs from the first read that missed it).
+    fn note_missing(&mut self, n: NodeId, now: i64) {
+        let scans_begun = self.full_scans_begun;
+        self.missing.entry(n).or_insert(Missing {
+            since_ns: now,
+            scans_begun,
+        });
     }
 
     /// Whether a node is some mount's root.
@@ -101,17 +207,44 @@ impl<S: Store> Engine<S> {
         Ok(self.store.mounts()?.iter().any(|m| m.root_node == n))
     }
 
+    /// Whether `n` is the folder of a mount (not the sync root) that this
+    /// device holds as synced: it has a base. Such a folder is known by
+    /// its file id alone (E70).
+    fn is_synced_mount_folder(&self, n: NodeId) -> EngineResult<bool> {
+        Ok(Some(n) != self.root
+            && self.is_mount_root(n)?
+            && self.store.node(n)?.is_some_and(|r| r.synced.is_some()))
+    }
+
     /// Reads one folder and brings the local picture in line with it.
+    // One folder's read: 3.4's matching rules in their order, each settled
+    // before the next.
+    #[allow(clippy::too_many_lines)]
     fn scan_folder(&mut self, env: &mut Env<'_>, dir: NodeId, recursive: bool) -> EngineResult<()> {
         let root = self.root.unwrap_or(dir);
         let Some(dir_rec) = self.store.node(dir)? else {
             return Ok(());
         };
-        let now = env.clock.now_ns();
+        // A folder under one of the engine's moving names is on its way
+        // between two places (R15's parking name): what is in it keeps its
+        // pictures and is read when the folder arrives (`op_move_local`
+        // queues that read). Read here, every item in it would sit below
+        // a name the ignore rules match (`*.hearthtmp`), go missing and be
+        // taken for deleted.
+        if dir != root
+            && dir_rec
+                .local
+                .as_ref()
+                .and_then(|l| l.name.as_str())
+                .is_some_and(crate::names::is_moving_name)
+        {
+            return Ok(());
+        }
+        let now = self.timeline.now(env.clock);
         let mut batch = Vec::new();
         let path = if dir == root {
             // The root's own picture: the scan is what makes it.
-            match env.fs.stat(&LocalPath::root()) {
+            match self.outside(env)?.fs.stat(&LocalPath::root()) {
                 Ok(Some(m)) if m.kind == EntryKind::Folder => {
                     let row = LocalRow {
                         node: dir,
@@ -125,6 +258,7 @@ impl<S: Store> Engine<S> {
                         ctime_ns: m.ctime_ns,
                         exec: false,
                         hash: None,
+                        birth_ns: m.birth_ns,
                     };
                     if dir_rec.local.as_ref() != Some(&row) {
                         batch.push(Write::PutLocal(row));
@@ -132,35 +266,76 @@ impl<S: Store> Engine<S> {
                     }
                 }
                 _ => {
-                    self.pause = Some(PauseReason::RootUnavailable);
+                    self.root_away_keeping(dir, recursive);
                     return Ok(());
                 }
             }
             LocalPath::root()
         } else {
-            match view::local_path(&self.store, dir)? {
-                Some(p) => p,
-                None => return Ok(()),
+            let Some(p) = view::local_path(&self.store, dir)? else {
+                return Ok(());
+            };
+            // Is the folder at this path still the one the tree has here?
+            // If another folder took the name (the two were swapped, or
+            // this one was moved away and another put in its place), what
+            // is in it belongs to another node: reading it as this node's
+            // would take this node's own children for deleted. The folder
+            // above says which folder is where; it reads both through.
+            let here = match self.outside(env)?.fs.stat(&p) {
+                Err(FsError::RootUnavailable) => {
+                    self.root_away_keeping(dir, recursive);
+                    return Ok(());
+                }
+                other => other,
+            };
+            if let (Some(l), Ok(Some(m))) = (&dir_rec.local, here)
+                && (m.kind != EntryKind::Folder || m.file_id != l.file_id)
+            {
+                if let Some(up) = l.parent {
+                    self.scan_queue.entry(up).or_insert(false);
+                }
+                return Ok(());
             }
+            p
         };
-        let entries = match env.fs.list_dir(&path) {
+        // Every read of the root checks that it is the root set up: an
+        // emptied, replaced or unmounted root is then a pause before its
+        // emptiness is taken into the local picture (I6, 3.11). The guards
+        // before planning and before every removal are the net; this is
+        // the earlier and cheaper look.
+        if dir == root && !self.root_is_ours(env)? {
+            self.root_away_keeping(dir, recursive);
+            return Ok(());
+        }
+        let entries = match self.outside(env)?.fs.list_dir(&path) {
             Ok(e) => e,
             Err(FsError::NotFound | FsError::NotAFolder) if dir != root => {
                 // The folder went; its own folder says where (a move).
-                self.mark_missing(dir)?;
+                self.mark_missing(dir, now)?;
                 if let Some(p) = dir_rec.local.and_then(|l| l.parent) {
                     self.scan_queue.entry(p).or_insert(false);
                 }
                 return Ok(());
             }
             Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {
-                self.pause = Some(PauseReason::RootUnavailable);
+                self.root_away_keeping(dir, recursive);
                 return Ok(());
             }
             Err(e) => {
+                // Listed, and read again on the slow timer (or a hint):
+                // what changed inside it meanwhile is not lost.
+                let recursive = recursive || self.unread.get(&dir).copied().unwrap_or(false);
+                self.unread.insert(dir, recursive);
+                // The disk's own refusal is `Denied`; any other failure of
+                // the read is listed as the system's answer it was.
+                let kind = if e == FsError::PermissionDenied {
+                    ProblemKind::Denied
+                } else {
+                    ProblemKind::Refused
+                };
                 let w = self.problem_write(
                     Subject::Node(dir),
-                    ProblemKind::Refused,
+                    kind,
                     format!("this folder cannot be read: {e}"),
                     now,
                 )?;
@@ -168,10 +343,36 @@ impl<S: Store> Engine<S> {
                 return Ok(());
             }
         };
-        // Path problems of this folder are listed afresh.
+        if self.unread.remove(&dir).is_some() {
+            // Read at last: its listing goes, and a read that was to go
+            // through everything below it still does.
+            batch.push(Write::DelProblem(Subject::Node(dir)));
+            self.with_problem.remove(&dir);
+        }
+        // Path problems of this folder are listed afresh. One deeper down
+        // stays only while the folder it is in can still be there: a
+        // listing below a name this folder no longer holds as a folder
+        // lies where nothing is, and goes, whatever left it there (I10;
+        // review 2026-12-01 delta, H1). A folder that comes back has a new
+        // change time from its move, so it is read through and lists its
+        // items again; one that came back with nothing changed is listed
+        // again by the next full scan.
+        let folders_here: BTreeSet<&LocalName> = entries
+            .iter()
+            .filter(|e| e.meta.kind == EntryKind::Folder)
+            .map(|e| &e.name)
+            .collect();
+        let mut listed_by_path_before = BTreeSet::new();
         for p in self.store.problems()? {
-            if let Subject::Path(pp) = &p.subject
-                && pp.parent().as_ref() == Some(&path)
+            let Subject::Path(pp) = &p.subject else {
+                continue;
+            };
+            if pp.parent().as_ref() == Some(&path) {
+                batch.push(Write::DelProblem(p.subject.clone()));
+                listed_by_path_before.insert(pp.clone());
+            } else if pp.0.len() > path.0.len() + 1
+                && pp.0.starts_with(&path.0)
+                && !folders_here.contains(&pp.0[path.0.len()])
             {
                 batch.push(Write::DelProblem(p.subject.clone()));
             }
@@ -179,7 +380,12 @@ impl<S: Store> Engine<S> {
         let existing = self.store.local_children(dir)?;
         let mut by_key = std::collections::BTreeMap::new();
         let mut synced_names = BTreeSet::new();
-        let mut parked_here = BTreeSet::new();
+        // The engine's own names here that hold an item of the person's
+        // on its way between two places: a node's parking name (R15) or
+        // a two-step rename's middle name. Such an item is followed like
+        // any other, never left to the ignore list (or a crash would leave
+        // it hidden there while its node is taken for deleted).
+        let mut tied_here = BTreeSet::new();
         for c in &existing {
             if let Some(rec) = self.store.node(*c)?
                 && let Some(l) = rec.local
@@ -189,7 +395,7 @@ impl<S: Store> Engine<S> {
                     .as_str()
                     .is_some_and(|n| is_engine_name(n, false, &self.cfg.volume))
                 {
-                    parked_here.insert(l.name.clone());
+                    tied_here.insert(l.name.clone());
                 }
                 if rec.synced.is_some() {
                     synced_names.insert(l.name.clone());
@@ -217,14 +423,45 @@ impl<S: Store> Engine<S> {
         // here and take no part in matching.
         let mut cands: Vec<(crate::fs::DirEntry, crate::names::NameKey, Kind)> = Vec::new();
         let mut ignored_here = 0u64;
+        // The ignored items' names here, by key: they hold their names on
+        // the disk like any item (R42), so the planner must see them.
+        let mut ignored_names_here = std::collections::BTreeMap::new();
+        // ... and the names an operation in the journal is moving an item
+        // to: a crash between the disk's rename and its record leaves the
+        // item there with its node still at its old place, and the kept
+        // operation finishes the record (`op_move_local`).
+        if entries
+            .iter()
+            .any(|e| e.name.as_str().is_some_and(crate::names::is_moving_name))
+        {
+            self.moving_names_in_journal(dir, &path, &mut tied_here)?;
+        }
         for e in entries {
             let child_path = path.join(&e.name);
-            // The engine's own names are left alone, except a parking name
-            // a node of this folder holds (a circle of moves being undone).
+            let tied = tied_here.contains(&e.name);
+            // The engine's own names are left alone, whatever the ignore
+            // list says (R14, R21 part 1): counted among the ignored, never
+            // listed. The exception is a name tied to an item on its way
+            // (above), which is read as the item's place. A moving name
+            // tied to nothing is a person's item that a crash and a lost
+            // database left between two places: it goes to
+            // `.hearthsync/recovered/` (`recover_stray_moving`).
             if let Some(s) = e.name.as_str()
                 && is_engine_name(s, dir == root, &self.cfg.volume)
-                && !parked_here.contains(&e.name)
+                && !tied
             {
+                if crate::names::is_moving_name(s) {
+                    self.stray_moving.insert(child_path);
+                }
+                // The engine's own folder at the root is its place, not an
+                // item of the person's: only stray `*.hearthtmp` names
+                // are counted.
+                let own_folder = dir == root
+                    && crate::names::key_of_str(s, &self.cfg.volume)
+                        == crate::names::key_of_str(crate::names::ENGINE_DIR, &self.cfg.volume);
+                if !own_folder {
+                    ignored_here += 1;
+                }
                 continue;
             }
             let Some(key) = name_key(&e.name, &self.cfg.volume) else {
@@ -259,27 +496,59 @@ impl<S: Store> Engine<S> {
                 }
             };
             if !used.insert(key.clone()) {
-                batch.push(self.problem_write(
-                    Subject::Path(child_path),
-                    ProblemKind::NameClash,
-                    "another item here has the same name on Hearth".into(),
-                    now,
-                )?);
+                // In a folder the device may not add to, the second
+                // spelling of a name Hearth's item holds here could never
+                // go up in any case: it is listed for that (E40).
+                let (kind, why) = if self.yields_to_hearths_spelling(dir, &key, &mounts)? {
+                    (
+                        ProblemKind::ReadOnly,
+                        crate::plan::READ_ONLY_CREATE.to_owned(),
+                    )
+                } else {
+                    (
+                        ProblemKind::NameClash,
+                        "another item here has the same name on Hearth".to_owned(),
+                    )
+                };
+                batch.push(self.problem_write(Subject::Path(child_path), kind, why, now)?);
                 continue;
             }
-            if let Some(parts) = view::path_strs(&child_path)
+            if !tied
+                && let Some(parts) = view::path_strs(&child_path)
                 && self.ignore.is_ignored(&parts, kind == Kind::Folder)
             {
                 // Ignored: never uploaded, never deleted, not a problem
-                // (3.14, R16): counted for the client's view. A node
-                // already held under this name is kept as it is.
-                if let Some(n) = by_key.get(&key) {
-                    seen.insert(*n);
-                }
+                // (3.14, R16): counted for the client's view, and left out
+                // of the disk's picture (R21 part 2). So a synced item
+                // renamed to an ignored name is, for sync, gone from here
+                // (its node is not found under any name and its delete
+                // goes to Hearth by the ordinary rows), and a node held
+                // under a name that a new rule ignores loses its picture
+                // without the file being touched.
                 ignored_here += 1;
+                if let Some(name) = e.name.as_str() {
+                    ignored_names_here.insert(key, name.to_owned());
+                }
                 continue;
             }
             cands.push((e, key, kind));
+        }
+        // The items listed by their path have no node, so no row of theirs
+        // wakes the planner: when the set of them here changes, the folder
+        // itself is planned again (a folder Hearth deleted stays for such
+        // an item and goes with the last of them, R44).
+        let listed_by_path_now: BTreeSet<LocalPath> = batch
+            .iter()
+            .filter_map(|w| match w {
+                Write::PutProblem(p) => match &p.subject {
+                    Subject::Path(pp) if pp.parent().as_ref() == Some(&path) => Some(pp.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        if listed_by_path_now != listed_by_path_before {
+            batch.push(Write::MarkDirty(dir));
         }
         // Then matching, in an order that follows identity before names, so
         // the result does not depend on the order of the names: (rule 1)
@@ -304,17 +573,40 @@ impl<S: Store> Engine<S> {
             if let Some(c) = self.find_moved(env, dir, &e.meta, *kind, &seen)? {
                 claimed[i] = Some(c);
                 seen.insert(c);
-                self.missing.remove(&c);
+                self.leave_missing(c, &mut batch)?;
             }
         }
+        // Rule 2 is path continuity for what an editor saves by a new file,
+        // never for a mount's folder this device synced: one at its place
+        // under another file id is a folder the person made there, theirs
+        // (`mount_place_taken`, nothing in it sent into the share), and the
+        // mount's own folder, not found, is missing (`MountRootMissing`, its
+        // deletion never sent). Taken for the mount's folder, the person's
+        // new file in it went up into the share (E70, I3). A mount's folder
+        // with no base yet (taken after a lost database, Q1) keeps rule 2:
+        // what is in the folder found there meets the share's as creations,
+        // as in the first sync after a loss (review 2026-12-01, R-G11a).
         for (i, (_, key, _)) in cands.iter().enumerate() {
             if claimed[i].is_none()
                 && let Some(n) = by_key.get(key).copied()
                 && !seen.contains(&n)
+                && !self.is_synced_mount_folder(n)?
             {
                 claimed[i] = Some(n);
                 seen.insert(n);
             }
+        }
+        // A node this read found, by whichever rule, is on the disk now,
+        // whatever an earlier read said. An earlier read may have marked it
+        // missing (the person deleted the folder, then made one of the
+        // same name before the missing were settled): left in `missing`,
+        // it would lose its picture at the settle although it is here, its
+        // delete would go to Hearth, and what was read below it would be
+        // forgotten with it.
+        // Its dirty mark wakes whatever the planner left waiting for it
+        // while it was missing, also when the read finds nothing changed.
+        for n in claimed.iter().flatten() {
+            self.leave_missing(*n, &mut batch)?;
         }
         // A name here now held by an item that moved in: the node that held
         // it is gone from this place, and lets go of the name in this batch
@@ -322,20 +614,47 @@ impl<S: Store> Engine<S> {
         // the plan's fallback, which costs a transfer, never data).
         let mut freed = BTreeSet::new();
         for (i, (_, key, _)) in cands.iter().enumerate() {
-            if let Some(x) = by_key.get(key).copied()
-                && claimed[i] != Some(x)
-                && !seen.contains(&x)
-                && !self.is_mount_root(x)?
-                && self.remove_local_subtree(x, &mut batch, &mut freed)?
-            {
+            let Some(x) = by_key.get(key).copied() else {
+                continue;
+            };
+            if claimed[i] == Some(x) || seen.contains(&x) {
+                continue;
+            }
+            if self.is_mount_root(x)? {
+                // A mount's folder whose place another item took (rule 2
+                // never makes that item the mount's folder, E70): the
+                // folder is gone from the disk, and its pictures let go of
+                // the name. Nothing of the mount reads as deleted: the
+                // mount's folder keeps its base, so the mount is missing on
+                // disk (`MountRootMissing`) and every node of it waits for
+                // its folder, also after a start (the planner's
+                // `root_absent`).
+                if Some(x) != self.root {
+                    let mut all = true;
+                    for c in self.store.local_children(x)? {
+                        all &= self.remove_local_subtree(c, &mut batch, &mut freed)?;
+                    }
+                    if all {
+                        batch.push(Write::DelLocal(x));
+                    }
+                    batch.push(Write::MarkDirty(x));
+                    self.absent_roots.insert(x);
+                    seen.insert(x);
+                }
+                continue;
+            }
+            if self.remove_local_subtree(x, &mut batch, &mut freed)? {
                 seen.insert(x);
-                self.missing.remove(&x);
+                self.leave_missing(x, &mut batch)?;
             }
         }
         // Rows: nodes that move or are new take their names after every
         // node that leaves a name here has let go of it.
         let mut later = Vec::new();
         let mut finals = Vec::new();
+        // The folders this read finds moved, by their old and new places:
+        // what is listed by path inside them follows, all moves at once.
+        let mut moved_folders = Vec::new();
         for (i, (e, key, kind)) in cands.into_iter().enumerate() {
             let Some(n) = claimed[i] else {
                 later.push((e, key, kind));
@@ -355,6 +674,13 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             let row = local_row(n, Some(dir), &e.name, key, kind, &e.meta, &l);
+            // A folder found under another name, in another folder or as
+            // another folder than the tree had is read through and
+            // through: a hint for something inside it may have been told
+            // while the tree still had it at its old place, and then fell
+            // on the folder above (`hint_folder`), which is this scan.
+            // Nothing else would look inside it before the next full scan.
+            let folder_changed_place = kind == Kind::Folder && row != l;
             if row != l {
                 if row.hash.is_none() && kind == Kind::File {
                     self.hash_queue.insert(n);
@@ -369,26 +695,115 @@ impl<S: Store> Engine<S> {
                     parked.key = crate::names::NameKey(format!("\u{0}{}", n.0));
                     batch.push(Write::PutLocal(parked));
                 }
+                if folder_changed_place
+                    && (row.parent != l.parent || row.name != l.name)
+                    && let Some(from) = view::local_path(&self.store, n)?
+                {
+                    moved_folders.push((from, path.join(&e.name)));
+                }
                 finals.push(Write::PutLocal(row));
                 batch.push(Write::MarkDirty(n));
             } else if kind == Kind::File && l.hash.is_none() {
                 self.hash_queue.insert(n);
             }
-            if kind == Kind::Folder && recursive {
+            if kind == Kind::Folder && (recursive || folder_changed_place) {
                 self.scan_queue.insert(n, true);
             }
         }
+        self.move_path_listings(&moved_folders, &mut batch)?;
         batch.extend(finals);
+        // 3.10's "in use": a read of the folder is a hint for what is
+        // listed in use in it, which is tried again now (a download kept
+        // before its swap, at once; anything else is planned again).
+        let in_use_here: BTreeSet<NodeId> = claimed
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|n| {
+                self.in_use
+                    .get(n)
+                    .is_some_and(|c| *c >= super::exec::IN_USE_BEFORE_LISTING)
+            })
+            .collect();
+        if !in_use_here.is_empty() {
+            for n in &in_use_here {
+                batch.push(Write::MarkDirty(*n));
+            }
+            for mut op in self.store.ops()? {
+                if in_use_here.contains(&op.node) && op.next_try_ns.is_some() {
+                    op.next_try_ns = None;
+                    batch.push(Write::PutOp(op));
+                }
+            }
+        }
+        // E60: a read of the folder is a hint for a folder in it whose
+        // read the disk refused (`unread`): the person may have given the
+        // right back, which the disk reports as a change here, not in the
+        // refused folder. It is read again now; while still refused, it
+        // stays listed and nothing else follows. Left to the slow timer,
+        // what was saved in it meanwhile waited an hour, or was never sent
+        // when the engine went quiet first.
+        for c in self.store.local_children(dir)? {
+            if let Some(&r) = self.unread.get(&c) {
+                self.scan_queue
+                    .entry(c)
+                    .and_modify(|x| *x |= r)
+                    .or_insert(r);
+            }
+        }
+        // E39, E47: a read of the folder is a hint, too, for a download into
+        // it, or a removal from it, that the disk refused for its access
+        // rules (listed `denied`): the person may have given the right
+        // back. It is planned again now, as a refused read is (E22): the
+        // download by Hearth's children of the folder, the removal by the
+        // device's (Hearth no longer has it). With no hint, the slow timer
+        // looks at the place first (`wake_denied_writes`).
+        if !self.with_problem.is_empty() {
+            let mut here = self.store.local_children(dir)?;
+            if let Some(folder) = self.store.node(dir)?.and_then(|r| r.remote) {
+                here.extend(self.store.remote_children(&folder.id)?);
+            }
+            here.sort_unstable();
+            here.dedup();
+            for k in here {
+                if self.with_problem.contains(&k)
+                    && self
+                        .store
+                        .problem(&Subject::Node(k))?
+                        .is_some_and(|p| p.kind == ProblemKind::Denied)
+                {
+                    batch.push(Write::MarkDirty(k));
+                }
+            }
+        }
         if ignored_here == 0 {
             self.ignored.remove(&dir);
         } else {
             self.ignored.insert(dir, ignored_here);
         }
+        // A name an ignored item took or let go of may end or start a
+        // clash: the nodes listed for one are woken through the folder,
+        // which the planner names as their holder (R42).
+        let before = self.ignored_names.get(&dir).cloned().unwrap_or_default();
+        if before != ignored_names_here {
+            batch.push(Write::MarkDirty(dir));
+            if ignored_names_here.is_empty() {
+                self.ignored_names.remove(&dir);
+            } else {
+                self.ignored_names.insert(dir, ignored_names_here);
+            }
+        }
         for (e, key, kind) in later {
-            // New. If a mount's root belongs exactly here and has no local
-            // picture yet, this folder is that root.
+            // New. A folder at the place of a mount that left (R6) whose root
+            // has no local picture yet (a lost database, E44) is that root:
+            // it stays as it is, listed, and nothing of it is sent anywhere.
+            // A folder at the place of a mount still on Hearth is not taken
+            // here, before anything in it is read: the planner decides it
+            // with what it holds (the lead's ruling on E49,
+            // `Planner::mount_place_taken`), so a folder of the person's own
+            // never sends its files into a share.
             let mut node = None;
-            for m in &mounts {
+            for m in mounts.iter().filter(|m| m.has_left()) {
                 if let Some((last, above)) = m.local_path.split_last() {
                     let here = view::local_node_at(&self.store, root, above, &self.cfg.volume)?;
                     if here == Some(dir)
@@ -419,6 +834,7 @@ impl<S: Store> Engine<S> {
                 ctime_ns: e.meta.ctime_ns,
                 exec: e.meta.exec,
                 hash: None,
+                birth_ns: e.meta.birth_ns,
             };
             batch.push(Write::PutLocal(fresh));
             batch.push(Write::MarkDirty(n));
@@ -439,7 +855,7 @@ impl<S: Store> Engine<S> {
                     self.absent_roots.insert(c);
                     batch.push(Write::MarkDirty(c));
                 } else {
-                    self.missing.insert(c);
+                    self.note_missing(c, now);
                 }
             }
         }
@@ -447,9 +863,42 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// The names in folder `dir` (at `path`) that an operation in the
+    /// journal is moving an item of the person's to: a move on the disk's
+    /// target (a parking name among them) and a two-step rename's middle
+    /// name. Read only when the folder holds a moving name, so the common
+    /// read pays nothing for it.
+    fn moving_names_in_journal(
+        &self,
+        dir: NodeId,
+        path: &LocalPath,
+        names: &mut BTreeSet<crate::names::LocalName>,
+    ) -> EngineResult<()> {
+        for op in self.store.ops()? {
+            if op.kind != crate::tree::OpKind::MoveLocal {
+                continue;
+            }
+            if op.target_parent == Some(dir)
+                && let Some(n) = &op.target_name
+            {
+                names.insert(crate::names::LocalName(n.clone().into_bytes()));
+            }
+            if let Some(aside) = self.store.transfer(op.id)?.and_then(|t| t.aside)
+                && aside.parent().as_ref() == Some(path)
+                && let Some(n) = aside.file_name()
+            {
+                names.insert(n.clone());
+            }
+        }
+        Ok(())
+    }
+
     /// Rule 3: a node known by this file id elsewhere, whose old place is
-    /// now empty, with the same size and mtime (a file) or a known child
-    /// still inside (a folder).
+    /// now empty: a file with the birth time it was known by, or, where
+    /// either reading has no birth time, the same size and mtime
+    /// (`same_file`); a folder with the birth time it was known by, or,
+    /// where either reading has no birth time, a known child still inside
+    /// (`same_folder`).
     fn find_moved(
         &mut self,
         env: &mut Env<'_>,
@@ -485,11 +934,11 @@ impl<S: Store> Engine<S> {
             if inside {
                 continue;
             }
-            let old_empty = if self.missing.contains(&c) {
+            let old_empty = if self.missing.contains_key(&c) {
                 true
             } else {
                 match view::local_path(&self.store, c)? {
-                    Some(p) => match env.fs.stat(&p) {
+                    Some(p) => match self.outside(env)?.fs.stat(&p) {
                         Ok(Some(m)) => m.file_id != meta.file_id,
                         Ok(None) => true,
                         Err(_) => false,
@@ -501,14 +950,37 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             let same = match kind {
-                Kind::File => l.size == meta.size && l.mtime_ns == meta.mtime_ns,
-                Kind::Folder => self.folder_still_holds_a_child(env, c, dir, meta)?,
+                Kind::File => same_file(&l, (meta.birth_ns, meta.size, meta.mtime_ns)),
+                Kind::Folder => self.same_folder(env, &l, dir, meta)?,
             };
             if same {
                 return Ok(Some(c));
             }
         }
         Ok(None)
+    }
+
+    /// Whether a folder found at a new place under the file id of node
+    /// `l.node` is that folder (3.4 rule 3, E36, as the plan has it at
+    /// Hearth 517c4d97). With a birth time on both readings, the birth
+    /// time decides alone: the same one is the same folder wherever its
+    /// children went (turning `A/B` into `B/A` moves `A` and keeps its
+    /// id, shares and versions); another is a reused inode, a delete and
+    /// a creation. With none on either side (a system that keeps none, or
+    /// a picture from before birth times were stored), a known child must
+    /// still be inside. A child that moved out is never evidence: after a
+    /// reuse it would hand a deleted folder's shares to a new one.
+    fn same_folder(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        dir: NodeId,
+        meta: &Meta,
+    ) -> EngineResult<bool> {
+        match (l.birth_ns, meta.birth_ns) {
+            (Some(known), Some(found)) => Ok(known == found),
+            _ => self.folder_still_holds_a_child(env, l.node, dir, meta),
+        }
     }
 
     /// A known child of folder `c` is inside the folder found at a new
@@ -539,12 +1011,12 @@ impl<S: Store> Engine<S> {
         }) else {
             return Ok(false);
         };
-        let Ok(entries) = env.fs.list_dir(&dir_path) else {
+        let Ok(entries) = self.outside(env)?.fs.list_dir(&dir_path) else {
             return Ok(false);
         };
         for e in entries {
             if e.meta.file_id == meta.file_id
-                && let Ok(inside) = env.fs.list_dir(&dir_path.join(&e.name))
+                && let Ok(inside) = self.outside(env)?.fs.list_dir(&dir_path.join(&e.name))
                 && inside.iter().any(|x| known.contains(&x.meta.file_id))
             {
                 return Ok(true);
@@ -553,28 +1025,125 @@ impl<S: Store> Engine<S> {
         Ok(false)
     }
 
-    fn mark_missing(&mut self, n: NodeId) -> EngineResult<()> {
+    fn mark_missing(&mut self, n: NodeId, now: i64) -> EngineResult<()> {
         if self.is_mount_root(n)? {
             self.absent_roots.insert(n);
         } else {
-            self.missing.insert(n);
+            self.note_missing(n, now);
         }
         Ok(())
     }
 
-    /// Every queued folder has been read: what is still missing is gone
-    /// from the disk. Its local picture and those below it are removed,
-    /// deepest first; a mount's root below is kept (and its mount left
-    /// alone), and so are the folders above it.
-    fn settle_missing(&mut self) -> EngineResult<()> {
-        let missing = std::mem::take(&mut self.missing);
+    /// Every queued folder has been read: the missing items confirmed
+    /// gone (the module's header says when) lose their local picture, and
+    /// so does everything below them, deepest first; a mount's root below
+    /// is kept (and its mount left alone), and so are the folders above.
+    /// True when something was settled or a full scan was queued.
+    fn settle_missing(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
+        let now = self.timeline.now(env.clock);
+        let quiet = secs(self.cfg.missing_confirm_s);
+        let mut gone = Vec::new();
+        let mut undecided = false;
+        for (&n, m) in &self.missing {
+            if self.full_scans_done > m.scans_begun {
+                gone.push(n);
+            } else if now >= m.since_ns.saturating_add(quiet) {
+                if self.held_elsewhere(n)? {
+                    undecided = true;
+                } else {
+                    gone.push(n);
+                }
+            }
+        }
+        if undecided {
+            // Settling runs only with the queue empty, so no full scan is
+            // under way: this one begins after every such item went
+            // missing, and decides it when it ends.
+            self.queue_full_scan();
+        }
+        if gone.is_empty() {
+            return Ok(undecided);
+        }
+        // I6: what a read missed is taken as gone only from the root set
+        // up. A read of a subfolder never looks at the marker, so a root
+        // replaced meanwhile (a restored copy without the item) would
+        // otherwise drop pictures the real root still holds, and the next
+        // plan would delete them on Hearth (review 2026-11-29, finding 3).
+        // On a root that is not ours the engine pauses, the missing items
+        // kept as they are.
+        if !self.root_is_ours(env)? {
+            return Ok(true);
+        }
         let mut batch = Vec::new();
         let mut removed = BTreeSet::new();
-        for n in missing {
+        for n in gone {
+            self.leave_missing(n, &mut batch)?;
             self.remove_local_subtree(n, &mut batch, &mut removed)?;
         }
         self.commit(batch)?;
+        Ok(true)
+    }
+
+    /// An item stops being missing, not yet confirmed: whatever the
+    /// planner left waiting for it meanwhile, the item itself included
+    /// (`Planner::unconfirmed_on_the_way`), is planned again by its dirty
+    /// mark. Also when its local picture went before by another path (a
+    /// folder above it retyped, E38's device order): the removal of the
+    /// picture wakes it only when there is one to remove, and without this
+    /// mark it waited on itself for good, listed `Stuck`.
+    fn leave_missing(&mut self, n: NodeId, batch: &mut Vec<Write>) -> EngineResult<()> {
+        if self.missing.remove(&n).is_some() && self.store.node(n)?.is_some() {
+            batch.push(Write::MarkDirty(n));
+        }
         Ok(())
+    }
+
+    /// Whether another node's local picture holds a missing node's file
+    /// id as rule 3 would pair them: of its kind, for a file or a folder
+    /// with its birth time where both have one (`same_file`,
+    /// `same_folder`), else, a file, with its size and mtime, or, a folder,
+    /// holding one of its known children.
+    /// The reads pair such a node when they find it; this asks the
+    /// store's (volume, file id) index, without the disk, whether one was
+    /// missed. A number merely reused (ext4) does not count.
+    fn held_elsewhere(&self, n: NodeId) -> EngineResult<bool> {
+        let Some(l) = self.store.node(n)?.and_then(|r| r.local) else {
+            return Ok(false);
+        };
+        for c in self.store.nodes_by_file_id(l.file_id)? {
+            if c == n {
+                continue;
+            }
+            let Some(cl) = self.store.node(c)?.and_then(|r| r.local) else {
+                continue;
+            };
+            let pairs = match (l.kind, cl.kind) {
+                (Kind::File, Kind::File) => same_file(&l, (cl.birth_ns, cl.size, cl.mtime_ns)),
+                (Kind::Folder, Kind::Folder) if l.birth_ns.is_some() && cl.birth_ns.is_some() => {
+                    cl.birth_ns == l.birth_ns
+                }
+                (Kind::Folder, Kind::Folder) => {
+                    let mut known = BTreeSet::new();
+                    for k in self.store.local_children(n)? {
+                        if let Some(kl) = self.store.node(k)?.and_then(|r| r.local) {
+                            known.insert(kl.file_id);
+                        }
+                    }
+                    let mut holds = false;
+                    for k in self.store.local_children(c)? {
+                        if let Some(kl) = self.store.node(k)?.and_then(|r| r.local) {
+                            holds |= known.contains(&kl.file_id);
+                        }
+                    }
+                    holds
+                }
+                _ => false,
+            };
+            if pairs {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Post-order removal; returns whether `n`'s picture was removed.
@@ -621,8 +1190,8 @@ impl<S: Store> Engine<S> {
         let Some(path) = view::local_path(&self.store, n)? else {
             return Ok(());
         };
-        let now = env.clock.now_ns();
-        let before = match env.fs.stat(&path) {
+        let now = self.timeline.now(env.clock);
+        let before = match self.outside(env)?.fs.stat(&path) {
             Ok(Some(m)) if m.kind == EntryKind::File => m,
             Ok(_) | Err(FsError::NotFound) => {
                 if let Some(p) = l.parent {
@@ -630,19 +1199,30 @@ impl<S: Store> Engine<S> {
                 }
                 return Ok(());
             }
+            Err(FsError::RootUnavailable) => {
+                self.root_away_hashing(n);
+                return Ok(());
+            }
+            Err(FsError::PermissionDenied) => return self.read_refused(n, now),
             Err(_) => {
                 self.retry_hash(n, now)?;
                 return Ok(());
             }
         };
-        let hash = match read_hash(env, &path, before.size, self.cfg.range_size) {
+        let hash = match read_hash(self.outside(env)?, &path, before.size, self.cfg.range_size) {
             Ok(h) => h,
+            Err(FsError::RootUnavailable) => {
+                self.root_away_hashing(n);
+                return Ok(());
+            }
+            Err(FsError::PermissionDenied) => return self.read_refused(n, now),
+            Err(FsError::InUse) => return self.read_in_use(n, now),
             Err(_) => {
                 self.retry_hash(n, now)?;
                 return Ok(());
             }
         };
-        let after = env.fs.stat(&path).ok().flatten();
+        let after = self.outside(env)?.fs.stat(&path).ok().flatten();
         if after.as_ref() != Some(&before) {
             self.retry_hash(n, now)?;
             return Ok(());
@@ -655,10 +1235,241 @@ impl<S: Store> Engine<S> {
         row.exec = before.exec;
         row.hash = Some(hash);
         self.hash_tries.remove(&n);
+        self.refused_reads.remove(&n);
+        self.in_use.remove(&n);
         let mut b = vec![Write::PutLocal(row), Write::MarkDirty(n)];
         self.clear_problem(n, &mut b);
         self.commit(b)?;
         Ok(())
+    }
+
+    /// The root went while a folder was to be read (E21): the engine
+    /// pauses (I6), and the read stays queued, with its depth, for when
+    /// the root is back. A start after `resume` also scans everything,
+    /// so nothing hinted while the root was away depends on a watcher
+    /// event that may never come.
+    fn root_away_keeping(&mut self, dir: NodeId, recursive: bool) {
+        self.scan_queue
+            .entry(dir)
+            .and_modify(|r| *r |= recursive)
+            .or_insert(recursive);
+        self.pause = Some(PauseReason::RootUnavailable);
+    }
+
+    /// The root went while a file was to be hashed (E21): the engine
+    /// pauses, the hash stays queued, and the missing root does not
+    /// count as a try of a file that keeps changing.
+    fn root_away_hashing(&mut self, n: NodeId) {
+        self.hash_queue.insert(n);
+        self.pause = Some(PauseReason::RootUnavailable);
+    }
+
+    /// The writes that move what is listed by path below folders that
+    /// moved, each `(from, to)` a folder's old place and its new one: one
+    /// moved by the engine (E53, `op_move_local`), or those one read finds
+    /// moved by the person (G12). A listing follows its item (I10). Where
+    /// several moves cover one listing (a folder moved, and in the same
+    /// moment a folder inside it moved out), the deepest folder's move is
+    /// the item's: the listing goes where that folder is now, once (review
+    /// 2026-12-01 delta, H1: each move applied on its own left a copy of it
+    /// below the outer folder's new place, where nothing is). The read of
+    /// each folder at `to`, queued with its move, lists what it finds there
+    /// afresh.
+    pub(super) fn move_path_listings(
+        &self,
+        moves: &[(LocalPath, LocalPath)],
+        batch: &mut Vec<Write>,
+    ) -> EngineResult<()> {
+        if moves.is_empty() {
+            return Ok(());
+        }
+        for p in self.store.problems()? {
+            let Subject::Path(at) = &p.subject else {
+                continue;
+            };
+            let deepest = moves
+                .iter()
+                .filter(|(from, _)| at.0.starts_with(&from.0))
+                .max_by_key(|(from, _)| from.0.len());
+            if let Some((from, to)) = deepest
+                && let Some(now_at) = at.moved(from, to)
+            {
+                batch.push(Write::DelProblem(p.subject.clone()));
+                batch.push(Write::PutProblem(crate::tree::ProblemRow {
+                    subject: Subject::Path(now_at),
+                    ..p
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// The system refused the engine reading a file (E22): it is listed at
+    /// once, its picture keeps no hash (so the planner never takes it for
+    /// clean), and it is read again on the slow timer and whenever its
+    /// folder is read, until it is read or gone. Not a try of a file that
+    /// keeps changing: the refusal says nothing about that.
+    fn read_refused(&mut self, n: NodeId, now: i64) -> EngineResult<()> {
+        self.hash_tries.remove(&n);
+        self.refused_reads.insert(n);
+        let w = self.problem_write(
+            Subject::Node(n),
+            ProblemKind::Denied,
+            "the system refused access to this item: it is read again when it may be".into(),
+            now,
+        )?;
+        self.commit(vec![w])
+    }
+
+    /// Another program holds a file open so that it cannot be read (3.10's
+    /// "in use"): the first time it is read again with the next turn of
+    /// the hash queue, like a file still being written, and at the second
+    /// in a row it is listed `in_use` and read again on the slow timer and
+    /// whenever its folder is read, as a refused read is (E22). Its
+    /// picture keeps no hash meanwhile, so it is never planned as clean.
+    /// Not a try of a file that keeps changing.
+    fn read_in_use(&mut self, n: NodeId, now: i64) -> EngineResult<()> {
+        let count = self.in_use.entry(n).or_insert(0);
+        *count = count.saturating_add(1);
+        if *count < super::exec::IN_USE_BEFORE_LISTING {
+            self.hash_queue.insert(n);
+            return Ok(());
+        }
+        self.hash_tries.remove(&n);
+        self.refused_reads.insert(n);
+        let w = self.problem_write(
+            Subject::Node(n),
+            ProblemKind::InUse,
+            "in use by another program: tried again when it may be free".into(),
+            now,
+        )?;
+        self.commit(vec![w])
+    }
+
+    /// Folders whose read the disk refused (`unread`) go back into the
+    /// scan queue: the slow timer's turn for them. They stay in `unread`
+    /// until a read succeeds, which takes their listing away.
+    pub(super) fn read_unread_again(&mut self) {
+        for (&dir, &recursive) in &self.unread {
+            self.scan_queue
+                .entry(dir)
+                .and_modify(|r| *r |= recursive)
+                .or_insert(recursive);
+        }
+        // And the files the system refused (E22).
+        self.hash_queue.extend(self.refused_reads.iter().copied());
+    }
+
+    /// E39 and E47, the lead's rulings: on the slow timer, a write on the
+    /// disk that the disk refused for its access rules (listed `denied`) is
+    /// looked at again on the disk alone, with no request to Hearth: a
+    /// download of a file Hearth has, or the removal of one Hearth no
+    /// longer has. The folder of its place is listed, the place looked at,
+    /// and the folder's permission read (`Fs::may_write_in`). Only when all
+    /// three allow it is the item woken (planned again); its listing stays
+    /// until the write is done. So a place still closed costs no request at
+    /// a settled point (R46), and one opened again with no watcher event is
+    /// tried within one slow period, not at the full rescan hours later.
+    ///
+    /// Files the system refused the engine reading (`refused_reads`) and
+    /// folders it refused listing (`unread`) are not looked at here: they
+    /// are read again on the same timer (`read_unread_again`), and a read
+    /// that succeeds wakes what waits in the folder.
+    ///
+    /// Any disk error leaves the item listed as it is, for the next period
+    /// or a read of its folder; the root's absence is the scanner's to
+    /// find (I6), not this look's.
+    pub(super) fn wake_denied_writes(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+        if self.root.is_none() {
+            return Ok(());
+        }
+        let mut batch = Vec::new();
+        for p in self.store.problems()? {
+            let Subject::Node(n) = p.subject else {
+                continue;
+            };
+            if p.kind != ProblemKind::Denied
+                || self.refused_reads.contains(&n)
+                || self.unread.contains_key(&n)
+            {
+                continue;
+            }
+            let Some(place) = self.denied_place(n)? else {
+                continue;
+            };
+            if place_open(self.outside(env)?, &place) {
+                batch.push(Write::MarkDirty(n));
+            }
+        }
+        self.commit(batch)
+    }
+
+    /// Where the write waiting for `n` acts on the disk: the folder and the
+    /// path in it. A removal (the device holds a synced item Hearth no
+    /// longer has, E47) acts at the item's own place. A download acts at
+    /// the file's own place when the device holds it (a replace swaps
+    /// there), else at Hearth's name, in NFC, in the folder that holds
+    /// Hearth's parent on the device. None for an item with no such write
+    /// to wait for (no file on Hearth, or Hearth's the content the device
+    /// holds as synced, so the refusal was of something else), or whose
+    /// folder the device does not hold.
+    fn denied_place(&self, n: NodeId) -> EngineResult<Option<(LocalPath, LocalPath)>> {
+        let Some(rec) = self.store.node(n)? else {
+            return Ok(None);
+        };
+        if rec.remote.is_none() && rec.local.is_some() && rec.synced.is_some() {
+            let Some(path) = view::local_path(&self.store, n)? else {
+                return Ok(None);
+            };
+            return Ok(path.parent().map(|folder| (folder, path)));
+        }
+        let Some(remote) = rec.remote.filter(|r| r.kind == Kind::File) else {
+            return Ok(None);
+        };
+        let synced_etag = rec.synced.as_ref().and_then(|b| b.remote_etag.as_ref());
+        if rec.local.is_some() && synced_etag == remote.etag.as_ref() {
+            return Ok(None);
+        }
+        if rec.local.is_some() {
+            let Some(path) = view::local_path(&self.store, n)? else {
+                return Ok(None);
+            };
+            return Ok(path.parent().map(|folder| (folder, path)));
+        }
+        let Some(parent) = remote.parent else {
+            return Ok(None);
+        };
+        let Some(folder_node) = self.store.node_by_remote(&parent)? else {
+            return Ok(None);
+        };
+        let Some(folder) = view::local_path(&self.store, folder_node)? else {
+            return Ok(None);
+        };
+        let path = folder.join(&LocalName::from_str_nfc(&remote.name));
+        Ok(Some((folder, path)))
+    }
+
+    /// Whether a second item at the name key `key` in the folder `dir` is
+    /// the device's own spelling beside Hearth's (E40): the key is held by
+    /// an item Hearth has, and the folder's mount takes no new items from
+    /// this device.
+    fn yields_to_hearths_spelling(
+        &self,
+        dir: NodeId,
+        key: &crate::names::NameKey,
+        mounts: &[crate::tree::MountRow],
+    ) -> EngineResult<bool> {
+        let Some(holder) = self.store.local_child_by_key(dir, key)? else {
+            return Ok(false);
+        };
+        let Some(rec) = self.store.node(holder)? else {
+            return Ok(false);
+        };
+        Ok(rec.remote.is_some()
+            && mounts
+                .iter()
+                .find(|m| m.id == rec.mount)
+                .is_some_and(|m| !m.perms.allows(crate::ids::Perms::CREATE)))
     }
 
     fn retry_hash(&mut self, n: NodeId, now: i64) -> EngineResult<()> {
@@ -681,6 +1492,29 @@ impl<S: Store> Engine<S> {
 }
 
 /// The local picture from a directory entry, keeping the known hash when
+/// Whether a file found at a new place under the file id of the known file
+/// `l` is that file (3.4 rule 3). With a birth time on both readings, the
+/// birth time decides alone, as for a folder (E36): the same one is the same
+/// file, edited or not, and a reused inode has a new one. So a file edited
+/// and moved while nothing watched stays one node (both / move is cell C,
+/// then upload); read as a delete and a creation, it was uploaded new and
+/// the entry the web had renamed was deleted on Hearth (E67). With no birth
+/// time on either reading, the size and the mtime must be the known ones,
+/// so that a reused inode never makes a delete and an unrelated new file a
+/// move.
+///
+/// `found` is the reading as (birth time, size, mtime): from the disk when
+/// a read finds it (`find_moved`), or another node's local picture when the
+/// store is asked whether a missing file is held elsewhere
+/// (`held_elsewhere`); both pair by this one rule.
+fn same_file(l: &LocalRow, found: (Option<i64>, u64, i64)) -> bool {
+    let (birth_ns, size, mtime_ns) = found;
+    match (l.birth_ns, birth_ns) {
+        (Some(known), Some(now)) => known == now,
+        _ => l.size == size && l.mtime_ns == mtime_ns,
+    }
+}
+
 /// the metadata the scanner compares has not changed.
 fn local_row(
     n: NodeId,
@@ -719,6 +1553,7 @@ fn local_row(
         } else {
             None
         },
+        birth_ns: meta.birth_ns,
     }
 }
 
@@ -741,4 +1576,14 @@ pub(super) fn read_hash(
         h.update(&bytes);
     }
     Ok(h.finish())
+}
+
+/// E39's and E47's look at a refused write's place, on the disk alone: the
+/// folder can be listed, the place in it looked at, and the folder's
+/// permission lets entries be made and removed there. Any error is a no:
+/// the item stays listed.
+fn place_open(env: &mut Env<'_>, (folder, path): &(LocalPath, LocalPath)) -> bool {
+    env.fs.list_dir(folder).is_ok()
+        && env.fs.stat(path).is_ok()
+        && env.fs.may_write_in(folder) == Ok(true)
 }
