@@ -437,7 +437,8 @@ def main():
     results = []
     ok = True
     if baseline_from:
-        shutil.copy(baseline_from, kept)
+        # Read where it is and left there: several runs may share it.
+        kept = os.path.abspath(baseline_from)
     else:
         # The baseline: the same scenarios on the unmutated tree.
         clean = os.path.join(base, "baseline", "tree")
@@ -499,7 +500,8 @@ def main():
         results.append(f"{name}: {what}\n  meant to be caught by: {', '.join(meant)}\n  {v}{shown}{more}")
         print(results[-1], flush=True)
         shutil.rmtree(os.path.dirname(work), ignore_errors=True)
-    os.remove(kept)
+    if not baseline_from:
+        os.remove(kept)
     print("\n".join(["", "SUMMARY"] + results))
     sys.exit(0 if ok else 1)
 
