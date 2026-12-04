@@ -2720,6 +2720,17 @@ fn excused_below(k: ProblemKind) -> Below {
     }
 }
 
+/// Whether a `Refused` listing's reason is the engine's `mount_root`: its
+/// account of a mount's folder the person moved (docs/observation.md: a
+/// reason "begins with the ruling's word where one names it"). The word
+/// only chooses which of the world's tests the listing is held to; the
+/// test itself reads the world.
+fn moved_mount_root(reason: &str) -> bool {
+    reason
+        .strip_prefix("mount_root")
+        .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_lowercase() || c == '_'))
+}
+
 /// Update, create and delete (sync-api.md 5.2: 2, 4 and 8): a mount with
 /// all three refuses nothing for lack of rights.
 pub const FULL_RIGHTS: u32 = 0b1110;
@@ -2918,6 +2929,35 @@ fn listing_untrue(
             refusal_seen(&[Refusal::Infected]),
             "the scanner refused nothing there",
         ),
+        // The lead's ruling of 2026-12-02 (docs/model-needs.md,
+        // `mount_root`): a mount's folder the person renamed or moved on
+        // the device. The move is never sent (5.2: Hearth would refuse
+        // it 403 `mount_root`, and the engine names the listing by that
+        // word without asking); the folder stays where the person put
+        // it, the device's end of a pair whose other end is the mount's
+        // root on Hearth. True only of such a pair: Hearth's end is a
+        // present mount's place, the device's end is a folder at another
+        // place, and that folder is one the device knew as a mount's
+        // (never one the person made, which is theirs:
+        // `mount_place_taken`).
+        ProblemKind::Refused if moved_mount_root(&p.reason) => {
+            let pair = l.as_deref().zip(r.as_deref()).is_some_and(|(l, r)| {
+                key(kind, l) != key(kind, r)
+                    && local.get(l) == Some(&None)
+                    && f.hearth
+                        .state
+                        .mounts
+                        .iter()
+                        .any(|m| m.present && key(kind, &m.path) == key(kind, r))
+            });
+            let known = node
+                .and_then(|n| n.local.as_ref())
+                .is_some_and(|x| w.is_mount_folder(x.file_id.id));
+            untrue(
+                pair && known,
+                "no folder the device knew as a present mount's stands at another place than the mount has on Hearth",
+            )
+        }
         // "Hearth refused for another reason": never the device's own
         // disk, whose refusals are `denied` and `in_use`.
         ProblemKind::Refused => untrue(
@@ -4972,6 +5012,70 @@ mod tests {
             1,
             "after R5"
         );
+        // Nor does a lost database keep it.
+        w.mount_folder_removed(&team);
+        w.restarted(true);
+        assert_eq!(
+            listing_found_with(&w, &d, &h, "Moved", missing).0.len(),
+            1,
+            "after a lost database"
+        );
+    }
+
+    /// The lead's ruling of 2026-12-02 (the named scenario
+    /// `rulings/mount-root-a-moved-shares-folder-is-never-sent`, quick
+    /// seed 21025 on 0a9c495): a `Refused` listing the engine names
+    /// `mount_root` is so of a folder the device knew as a present
+    /// mount's standing at another place than the mount's; not of a
+    /// folder the person made, not at the mount's own place, not of a
+    /// file, and no other `Refused` listing is so for it.
+    #[test]
+    fn a_moved_mounts_folder_listed_mount_root_is_so() {
+        let h = with_share(31);
+        let listed = |d: &SimDisk, w: &Witness, local: &str, remote: &str, reason: &str| {
+            let mut o = obs(&[(remote, b"")]);
+            let n = &mut o.nodes[0];
+            n.local_path = Some(p(local));
+            if let (Some(l), Some(id)) = (n.local.as_mut(), d.item_id(&p(local))) {
+                l.file_id.id = id;
+            }
+            o.problems.push(ProblemView {
+                node: Some(NodeId(1)),
+                path: local.to_owned(),
+                kind: ProblemKind::Refused,
+                reason: reason.to_owned(),
+                count: 1,
+            });
+            settled_on(d, &h, &o, w)
+        };
+        let word = "mount_root, other_name:\"Team\": Hearth keeps this mount's folder there";
+        let mut d = disk();
+        d.person_mkdir(&p("Ours")).expect("made");
+        let w = Witness::default();
+        assert_none(&listed(&d, &w, "Ours", "Team", word));
+        // The same folder under a refusal nobody gave.
+        assert_eq!(
+            kinds(&listed(&d, &w, "Ours", "Team", "refused again")),
+            ["I10"]
+        );
+        assert_eq!(
+            kinds(&listed(&d, &w, "Ours", "Team", "mount_root_gone")),
+            ["I10"]
+        );
+        // Hearth's end is no mount's place.
+        assert_eq!(kinds(&listed(&d, &w, "Ours", "Other", word)), ["I10"]);
+        // A folder the person made is theirs, never the mount's.
+        let mut own = Witness::default();
+        own.person_made_folder(d.item_id(&p("Ours")).expect("there"));
+        assert_eq!(kinds(&listed(&d, &own, "Ours", "Team", word)), ["I10"]);
+        // At the mount's own place nothing was moved.
+        let mut d = disk();
+        d.person_mkdir(&p("Team")).expect("made");
+        assert_eq!(kinds(&listed(&d, &w, "Team", "Team", word)), ["I10"]);
+        // A file is no mount's folder.
+        let mut d = disk();
+        d.person_write(&p("Ours"), b"f", 0).expect("written");
+        assert_eq!(kinds(&listed(&d, &w, "Ours", "Team", word)), ["I10"]);
     }
 
     /// R44 (quick seed 20530 on c176228): a folder Hearth deleted, kept on
@@ -5257,12 +5361,16 @@ mod tests {
     }
 
     fn settled_found(h: &Hearth, o: &Observation, w: &Witness) -> Vec<Found> {
-        let disk = disk();
+        settled_on(&disk(), h, o, w)
+    }
+
+    /// The listings' findings at a settled point on a given disk.
+    fn settled_on(disk: &SimDisk, h: &Hearth, o: &Observation, w: &Witness) -> Vec<Found> {
         let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
         let names = BTreeSet::new();
         let f = SettledFacts {
             device: "Lap",
-            disk: &disk,
+            disk,
             obs: o,
             cfg: &cfg,
             hearth: h,
