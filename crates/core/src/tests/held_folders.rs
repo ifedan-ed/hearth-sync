@@ -1603,7 +1603,10 @@ fn seed_21031_a_folder_with_a_file_where_a_share_is_moved_to_is_listed_and_sends
     assert_empty(&writes_since(&w, from));
     assert_eq!(
         listed(&e),
-        vec![(ProblemKind::MountPlaceTaken, "p2".to_owned())]
+        vec![
+            (ProblemKind::Refused, "Team".to_owned()),
+            (ProblemKind::MountPlaceTaken, "p2".to_owned())
+        ]
     );
     assert_eq!(
         w.fs.read_file(&["p2", "mine.txt"]).as_deref(),
@@ -1658,7 +1661,10 @@ fn seed_21031_a_file_arriving_in_the_empty_folder_before_its_removal_survives() 
     );
     assert_eq!(
         listed(&e),
-        vec![(ProblemKind::MountPlaceTaken, "p2".to_owned())]
+        vec![
+            (ProblemKind::Refused, "Team".to_owned()),
+            (ProblemKind::MountPlaceTaken, "p2".to_owned())
+        ]
     );
     assert_eq!(
         w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
@@ -1715,7 +1721,10 @@ fn ruling_a_mount_on_the_name_of_a_deleted_folder_with_an_edit_sends_nothing() {
     assert_empty(&writes_since(&w, from));
     assert_eq!(
         listed(&e),
-        vec![(ProblemKind::MountPlaceTaken, "n5".to_owned())]
+        vec![
+            (ProblemKind::Refused, "Team".to_owned()),
+            (ProblemKind::MountPlaceTaken, "n5".to_owned())
+        ]
     );
     assert_eq!(
         w.fs.read_file(&["n5", "f"]).as_deref(),
@@ -1750,7 +1759,10 @@ fn seed_21031_a_file_of_the_persons_where_a_share_is_moved_to_is_listed() {
     assert_empty(&writes_since(&w, from));
     assert_eq!(
         listed(&e),
-        vec![(ProblemKind::MountPlaceTaken, "p2".to_owned())]
+        vec![
+            (ProblemKind::Refused, "Team".to_owned()),
+            (ProblemKind::MountPlaceTaken, "p2".to_owned())
+        ]
     );
     assert_eq!(w.fs.read_file(&["p2"]).as_deref(), Some(&b"mine"[..]));
     assert_eq!(
@@ -2012,4 +2024,82 @@ fn rv7_a8_a_held_conflict_copy_is_not_sent_into_another_mount() {
     assert_eq!(listed(&e), vec![(held.kind(), held.folder().to_owned())]);
     held.assert_nothing_in_the_mount(&w);
     assert_nothing_lost(&w, &[b"g", b"g edited here", b"g edited on the web"]);
+}
+
+/// The lead's ruling of 2026-12-04 (R42 with R10; the simulator's seed
+/// 21045): while the share's folder waits at its old place for the
+/// person's folder to leave the share's new place, it is listed there
+/// with Hearth's place (`other_name`), beside the listing of the person's
+/// folder. Both go when the place is free.
+#[test]
+fn seed_21045_the_waiting_shares_folder_is_listed_with_hearths_place() {
+    let (mut w, mut e, from) = a_share_moved_onto_the_persons_folder(21_045, 31);
+    w.fs.write(&["p2", "f6.txt"], b"c6");
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    let problems = e.observe().expect("observable").problems;
+    let team = problems
+        .iter()
+        .find(|p| p.path == "Team")
+        .unwrap_or_else(|| panic!("the share's folder is not listed: {problems:?}"));
+    assert_eq!(team.kind, ProblemKind::Refused);
+    assert!(team.reason.contains("other_name:\"p2\""), "{}", team.reason);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    w.fs.rename(&["p2"], &["Mine"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+}
+
+/// The lead's ruling on the simulator's seed 21031 (R10: "If Hearth later
+/// has another item that wants the old name in that folder, that one is
+/// the name clash and waits"): while the share's folder waits at `Team`,
+/// another device makes a folder `Team` in home. It is listed
+/// `name_clash` on this device, and it and what is below it are not
+/// brought down; nothing of the share's folder steps aside and nothing
+/// is merged into it. When the person frees the share's place, the
+/// share's folder moves there and home's `Team` comes down. Before,
+/// home's folder waited for ever with nothing listed.
+#[test]
+fn seed_21031_a_home_folder_at_the_waiting_shares_old_name_is_the_clash_and_waits() {
+    let (mut w, mut e, from) = a_share_moved_onto_the_persons_folder(21_031, 1);
+    w.fs.write(&["p2", "f18.txt"], b"c79");
+    look_at_both(&mut w, &mut e);
+    w.remote.client_write(&["Team", "home.txt"], b"home");
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    let mut l = listed(&e);
+    l.sort();
+    let mut want = vec![
+        (ProblemKind::NameClash, "Team".to_owned()),
+        (ProblemKind::Refused, "Team".to_owned()),
+        (ProblemKind::MountPlaceTaken, "p2".to_owned()),
+    ];
+    want.sort();
+    assert_eq!(l, want);
+    assert!(!w.fs.exists(&["Team", "home.txt"]), "nothing merged in");
+    assert_eq!(
+        w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    w.fs.rename(&["p2"], &["Mine"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.fs.read_file(&["Team", "home.txt"]).as_deref(),
+        Some(&b"home"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["p2", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["Mine", "f18.txt"]).as_deref(),
+        Some(&b"c79"[..])
+    );
+    assert_converged(&w, &e);
 }

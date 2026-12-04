@@ -2750,6 +2750,23 @@ impl<'a> Planner<'a> {
             && rec.local.is_some()
             && self.mounts.values().any(|m| m.root_node == rec.node)
         {
+            // R42 with R10: kept under its name on this device, the
+            // mount's folder is listed there with Hearth's place while it
+            // waits; the listing goes when it moves to its place.
+            if let Some(m) = self.mounts.values().find(|m| m.root_node == rec.node) {
+                let shown = m.local_path.join("/");
+                self.notes.borrow_mut().insert(
+                    rec.node,
+                    (
+                        ProblemKind::Refused,
+                        format!(
+                            "mount_root, other_name:{shown:?}: Hearth keeps this mount's \
+                             folder at {shown:?}, where an item of yours stands; it stays \
+                             here until that place is free"
+                        ),
+                    ),
+                );
+            }
             return Ok(Target::Wait(Some(o)));
         }
         // Before any pairing: a folder shut out of sync is never made one

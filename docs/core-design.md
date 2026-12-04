@@ -326,7 +326,9 @@ A hold keeps names and moves, never unsent content.
   yet, and one Hearth moved while its folder stands at the old place.
   The person's item at the place is never sent. A folder with anything
   in it, or a file, is listed `mount_place_taken`, and the mount's
-  folder waits for it unlisted (`check_local_target`). An empty folder,
+  folder waits for it, listed at its old place with Hearth's place
+  (`other_name`; an item Hearth has at that old name is then the name
+  clash, R10) (`check_local_target`). An empty folder,
   where the mount has its folder elsewhere, is removed by
   `RemoveLocalFolder` (which fails on a folder that is not empty, so
   what is made in it meanwhile survives) and the mount's folder moves

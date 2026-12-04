@@ -104,9 +104,16 @@ root is not at that place on the device.
 
 - The person's folder there with anything in it stays as it is, listed
   `mount_place_taken`; nothing is sent. The mount's folder stays at its
-  old place and waits for it, unlisted, under that one listing; when
-  the person moves theirs away, the mount's folder moves to its place
-  and the person's goes up in home.
+  old place, goes on syncing both ways there, and is listed there with
+  Hearth's place while it waits (`other_name`, R42 with R10: the
+  listing `refused`, reason `mount_root, other_name:"<place>"`, as for
+  a mount's folder the person moved); when the person moves theirs
+  away, the mount's folder moves to its place, the person's goes up in
+  home, and both listings go. An item Hearth then has at the mount's
+  old name (another device made a home folder there, seed 21031 whole)
+  is the name clash and waits, listed `name_clash`, with what is below
+  it (R10); nothing of the mount's folder steps aside and nothing is
+  merged into it; it comes down when the mount's folder has moved.
 - An empty folder there is taken as the mount's: it is removed, only by
   the operation that fails on a folder that is not empty
   (`OpKind::RemoveLocalFolder`; never a check followed by a recursive
@@ -134,6 +141,11 @@ before: the four `seed_21031_*` scenes (empty, with a file, a file
 arriving before the removal, the mount's folder moving with an unsent
 edit), `seed_21031_a_file_of_the_persons_where_a_share_is_moved_to_is_listed`
 and `ruling_a_mount_on_the_name_of_a_deleted_folder_with_an_edit_sends_nothing`.
+The listing with Hearth's place and the clash at the old name:
+`seed_21045_the_waiting_shares_folder_is_listed_with_hearths_place` and
+`seed_21031_a_home_folder_at_the_waiting_shares_old_name_is_the_clash_and_waits`
+(both fail without the listing: the home folder waited with nothing
+listed).
 
 ## 2026-12-04: no copy of a copy (the lead's ruling on the simulator's seeds 21101 and 43; I9, MQ10)
 
