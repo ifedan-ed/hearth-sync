@@ -343,6 +343,11 @@ struct MassCount {
     /// The device's time on (ns) at the last removal or replace counted
     /// here: a window ends after a quiet day of it (`QUIET_DAY_NS`).
     last_ns: Option<i64>,
+    /// The files removed or replaced in the window the last confirmation
+    /// ended. Only for the upper bound a pause's numbers are held to
+    /// (`world_mass_count`): an engine whose plan changed under the
+    /// confirmation asks again with the count it had, those files in it.
+    before: u64,
 }
 
 /// R1 as the owner chose it (option (b), "fewer questions"): a mount and
@@ -430,10 +435,13 @@ impl Witness {
     pub fn mass_confirmed(&mut self, approved: &[(String, &'static str, u64)]) {
         self.changed_since_confirmed.clear();
         for (mount, side, n) in approved {
+            let key = (mount.clone(), *side);
+            let before = self.mass.get(&key).map_or(0, |c| c.items.len() as u64);
             self.mass.insert(
-                (mount.clone(), *side),
+                key,
                 MassCount {
                     approved: *n,
+                    before,
                     ..MassCount::default()
                 },
             );
@@ -2128,16 +2136,21 @@ pub fn paused_step(
 
 /// What the world itself counts for one crossing a mass-change pause
 /// names: the files of the mount removed or replaced on that side since
-/// the last confirmation (`Witness::mass`, less what that confirmation
-/// approved), and the synced files of the mount the plan could still
-/// remove or replace there, read from the disk and from Hearth and not
-/// from the engine's numbers. On Hearth's side: a synced file the device
-/// no longer has with its synced content (a delete or an edit to send).
-/// On the device's side: a synced file whose entry Hearth no longer has
-/// with that content. An upper bound: a file counted here need not be in
-/// the plan, so a crossing the world's count does not reach is none.
-/// Returns the count and the mount's size (the most synced files it had
-/// in the window).
+/// the last confirmation (`Witness::mass`), and the synced files of the
+/// mount the plan could still remove or replace there, read from the disk
+/// and from Hearth and not from the engine's numbers. On Hearth's side: a
+/// synced file the device no longer has with its synced content (a delete
+/// or an edit to send). On the device's side: a synced file whose entry
+/// Hearth no longer has with that content. An upper bound: a file counted
+/// here need not be in the plan, what the last confirmation approved is
+/// not taken off, and the files removed in the window that confirmation
+/// ended are counted too (a plan that changed under the confirmation
+/// asks again with the count it had: quick 111 of the model's seeds on
+/// d6c6115, 10 carried out before the first pause, 43 still to come,
+/// named as 53 at the second). So a crossing the world's count does not reach
+/// is none. Returns the files removed or replaced so far, those that
+/// still could be, and the mount's size (the most synced files it had in
+/// the window).
 fn world_mass_count(
     w: &Witness,
     obs: &Observation,
@@ -2145,7 +2158,7 @@ fn world_mass_count(
     hearth: &Hearth,
     mount: &str,
     side: &'static str,
-) -> (u64, u64) {
+) -> (u64, u64, u64) {
     let on_disk = person_view(disk);
     let on_hearth = hearth.person_tree();
     let synced: Vec<&NodeView> = obs
@@ -2172,14 +2185,11 @@ fn world_mass_count(
             }
         })
         .count() as u64;
-    let (done, total) = w.mass.get(&(mount.to_owned(), side)).map_or((0, 0), |c| {
-        let fresh = c.fresh.len() as u64;
-        (
-            (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh,
-            c.total,
-        )
-    });
-    (done + pending, total.max(synced.len() as u64))
+    let (done, total) = w
+        .mass
+        .get(&(mount.to_owned(), side))
+        .map_or((0, 0), |c| (c.items.len() as u64 + c.before, c.total));
+    (done, pending, total.max(synced.len() as u64))
 }
 
 /// A mass-change pause names only crossings: every mount and side it
@@ -2190,8 +2200,9 @@ fn world_mass_count(
 /// an engine that named every count above zero passed, and its
 /// confirmation restarted them all). Returns the findings, and the
 /// crossings the world agrees with, each with the files a confirmation
-/// approves there: what `Witness::mass_confirmed` restarts, and nothing
-/// else. With no observation of the engine (`obs` none: the observation
+/// approves there (the engine's count, and no more than could still be
+/// removed or replaced): what `Witness::mass_confirmed` restarts, and
+/// nothing else. With no observation of the engine (`obs` none: the observation
 /// failed) the world has no count, and the engine's numbers are judged
 /// alone.
 #[must_use]
@@ -2253,9 +2264,11 @@ pub fn pause_is_due(
             agreed.push((i.mount.0.clone(), side, i.count));
             continue;
         };
-        let (count, total) = world_mass_count(w, obs, disk, hearth, &i.mount.0, side);
+        let (done, pending, total) = world_mass_count(w, obs, disk, hearth, &i.mount.0, side);
+        let count = done + pending;
         if over(count, total) {
-            agreed.push((i.mount.0.clone(), side, i.count.min(count)));
+            // The confirmation approves what is still to come, no more.
+            agreed.push((i.mount.0.clone(), side, i.count.min(pending)));
         } else {
             out.push(found(
                 "pause",
@@ -5732,6 +5745,18 @@ mod tests {
             (1, vec![home])
         );
         assert_eq!(judge(Vec::new()), (1, Vec::new()));
+        // A confirmation keeps how many files the window it ends had
+        // removed: the bound a later pause's numbers are held to counts
+        // them (a plan changed under the confirmation asks again with
+        // the count it had).
+        let mut confirmed = Witness::default();
+        let share = ("share:1".to_owned(), "device");
+        confirmed.mass.insert(share.clone(), w.mass[&share].clone());
+        confirmed.mass_confirmed(&[("share:1".to_owned(), "device", 20)]);
+        assert_eq!(
+            world_mass_count(&confirmed, &o, &d, &h, "share:1", "device").0,
+            40
+        );
     }
 
     /// The lead's rulings on quick 21045 and 21031 together, as the engine
