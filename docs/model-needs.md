@@ -534,6 +534,13 @@ settled point by them.
   rule (3.10), also inside a folder listed `mount_place_taken`, and its
   edit is sent once the file can be read (point 6).
 - A delete inside such a folder still waits with it.
+- A folder the person put where Hearth holds a file, in a mount whose
+  rights do not let that file be moved aside (the ruling on seed 21452):
+  Hearth's file is downloaded again at its name, the folder is renamed
+  on the device to a conflict copy's name and made on Hearth under it.
+  Without the right to create the folder stays, listed
+  `read_only_create`, and Hearth's file is listed `name_clash` on
+  Hearth's side and not downloaded.
 - No write may be recorded as carried out without the right sync-api
   5.2 asks of its mount: `check::check_rights` reports it. A conflict
   copy of row A where the mount gives no `CREATE` stays on the device,

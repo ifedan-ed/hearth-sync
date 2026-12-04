@@ -18842,3 +18842,94 @@ settle
         all_found(&wrong)
     );
 }
+
+/// Found by the stand-in's Hearth refusing what its rights deny (seed
+/// 35107's companion, cut to the round at fault): a read-only share left
+/// and came back, taking the folder it left behind (R6), and the merge
+/// then uploaded the file the person had made in it, which it had kept
+/// local, listed, before the share left. The device's folder still had
+/// an id of its own, and the rights were read by ids. By its place the
+/// create is in the share: "local create in a read-only folder -> stays
+/// local, listed" (3.5).
+#[test]
+fn a_create_in_a_read_only_share_that_came_back_stays_local() {
+    let text = r#"hearth-sync-scenario 2
+seed 35107
+device "Desk" ntfs +0
+mount "Team" trash=yes versions=yes perms=1 at-start=yes kind=share
+---
+web mkdir "Team/d8"
+"Desk" create "Team/d8/n3" c6
+admin share-leave "Team"
+admin share-arrive "Team"
+settle
+"#;
+    let sc = Scenario::parse(text).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let end = &t.steps.last().expect("a step").after;
+    assert!(!end.server.tree.holds("c6"));
+    assert_eq!(
+        end.devices["Desk"]
+            .listed
+            .get(&ListedAt::Device("Team/d8/n3".to_string()))
+            .map(String::as_str),
+        Some("read_only_create")
+    );
+    passes_text(text);
+}
+
+/// The lead's ruling of 2026-12-04 on seed 21452 (docs/model.md): "A
+/// retype is a delete of the base node plus a create at the same name
+/// ... Where the mount's rights refuse the delete of Hearth's file, the
+/// read-only delete row applies: the file is downloaded again and keeps
+/// its name. The person's new folder then meets the name-clash rule ...
+/// The folder is renamed on the device to a conflict copy's name and made
+/// on Hearth under that name". Before, the merge moved Hearth's file
+/// aside in a share that gives no right to delete, a write Hearth
+/// refuses (sync-api 5.2).
+#[test]
+fn seed_21452_ruling_a_folder_steps_aside_where_hearths_file_may_not_be_moved() {
+    let text = r#"hearth-sync-scenario 2
+seed 21452
+device "Desk" ext4 +19800
+mount "Team" trash=no versions=no perms=5 at-start=yes kind=share
+---
+web create "Team/n2" c1
+settle
+"Desk" retype "Team/n2" c5
+settle
+"#;
+    let sc = Scenario::parse(text).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let end = &t.steps.last().expect("a step").after;
+    assert_eq!(
+        end.server.tree.hash_at("Team/n2").map(String::as_str),
+        Some("c1")
+    );
+    let desk = &end.devices["Desk"];
+    assert_eq!(desk.tree.hash_at("Team/n2").map(String::as_str), Some("c1"));
+    for tree in [&end.server.tree, &desk.tree] {
+        assert!(
+            tree.entries
+                .iter()
+                .any(|(p, k)| p.starts_with("Team/n2 (conflict Desk") && k.is_folder()),
+            "{:?}",
+            tree.entries
+        );
+    }
+    assert!(desk.listed.is_empty(), "{:?}", desk.listed);
+    passes_text(text);
+    // With every right the plan's row stands: the folder keeps the name
+    // and Hearth's file steps aside.
+    let all = text.replace("perms=5", "perms=31");
+    let t = run(&Scenario::parse(&all).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("a step").after;
+    assert!(
+        end.server
+            .tree
+            .entries
+            .get("Team/n2")
+            .is_some_and(Kind::is_folder)
+    );
+    passes_text(&all);
+}

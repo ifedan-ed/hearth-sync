@@ -620,6 +620,15 @@ impl History {
             _ => None,
         };
         if let Some(device) = forgets {
+            // (And the rows its files stood for at their person's moves:
+            // with no synced tree a file on the disk is nobody's entry,
+            // and what its person does to it is no unsent edit of one;
+            // seeds 7137, 15013.)
+            for r in &mut self.renames {
+                if r.device == *device {
+                    r.rows.clear();
+                }
+            }
             self.known_folders.retain(|(d, _), _| d != device);
             self.synced_folders.retain(|(d, _), _| d != device);
             self.roots_missing.retain(|(d, _), _| d != device);

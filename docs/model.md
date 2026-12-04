@@ -1643,6 +1643,58 @@ step. Two faults it found at once:
 - The stand-in moved a folder into a share and then renamed a child
   inside it: now a child's move goes before the move of a folder above
   it.
+- A read-only share that left and came back takes the folder it left
+  behind (R6), and the merge then uploaded a file the person had made in
+  it: the device's folder still had an id of its own, and the rights of
+  a create were read by ids. They are read by the place as well
+  (`reconcile::place_perms`), and the file "stays local, listed"
+  (`a_create_in_a_read_only_share_that_came_back_stays_local`).
+- The creation row "file and folder" moved Hearth's file aside in a
+  share that gives no right to delete (seed 21452). The lead ruled:
+
+  "A retype is a delete of the base node plus a create at the same name
+  (plan 3.5), and the rows for each apply. Where the mount's rights
+  refuse the delete of Hearth's file, the read-only delete row applies:
+  the file is downloaded again and keeps its name. The person's new
+  folder then meets the name-clash rule: the version committed on Hearth
+  keeps the name and the local one steps aside. The folder is renamed on
+  the device to a conflict copy's name and made on Hearth under that
+  name with what is in it (it needs only CREATE). [...] Nothing the
+  rights refuse is sent; Hearth's file is never moved." And for the
+  share without `CREATE`: "the folder cannot step aside onto Hearth, so
+  it stays on the device untouched at its own name, listed itself with
+  what is in it (the read-only create row); Hearth's file is untouched,
+  listed on Hearth's side as waiting for its name, and is not brought
+  down while the folder holds it." "The row 'file and folder: the folder
+  keeps the name' stays for the case where the file may be moved aside."
+
+  Built in `reconcile::resolve_server_clashes` (the folder steps aside
+  where Hearth holds the file at the name and the rights at that place
+  lack `DELETE` or `CREATE`). Without `CREATE` the merge already did as
+  ruled: the folder `read_only_create` on the device, Hearth's file
+  `name_clash` on Hearth's side (the plan has no code of its own for a
+  file of Hearth's that waits for a name a local folder holds for lack
+  of rights; the existing code is used). The folder's conflict name
+  carries the time of a folder, which has none (1970-01-01 in the
+  device's zone), as the row "folder and folder" always gave it.
+  Regression `seed_21452_ruling_*`. The same case inside point 5 (the
+  last synced path lies in such a share) is not built: under "What is
+  left".
+
+On point 3 the lead added: "A conflict copy made by the read-only edit
+row syncs as an ordinary file (I9): where the mount gives CREATE it goes
+up beside the entry and nothing stays listed; it is listed as not
+uploaded, read-only, only where it cannot go up." That is what is built.
+
+Two faults of this round's own, found by the release suites:
+
+- The rule's memory of the rows a file stood for at its person's moves
+  outlived a lost database, and a file the device no longer knew as
+  Hearth's read as an unsent edit (seeds 7137, 15013). The history
+  forgets those rows with the database, as it forgets the mounts' folders.
+- Shape A's fix kept the id of every item with a synced row; a row at
+  the mount's place itself is the mount's, and its item takes an id of
+  its own with the folder as before (seed 35107).
 
 The sixth review's findings:
 
@@ -2263,8 +2315,9 @@ unsent content, without exception"), not covered:
 
 - Point 5 where the person may not move Hearth's file aside (no
   `DELETE` on it or no `CREATE` in its folder): the stand-in sends
-  nothing and `check_held_edits` reports the run. No row of the plan
-  covers it and no seed has shown it.
+  nothing and `check_held_edits` reports the run. The ruling on seed
+  21452 gives the row (the folder under a conflict copy's name); it is
+  not built behind a hold, and no seed has shown it.
 - An empty folder the person made in a folder Hearth moved into a
   waiting mount: point 4 speaks of files; the folder waits.
 - The conflict copy of point 3 is the person's file where the hold has

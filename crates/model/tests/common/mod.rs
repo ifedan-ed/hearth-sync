@@ -1818,11 +1818,16 @@ impl World {
                 // review's finding 2, shape A: under an id of its own the
                 // row read as the person's delete, which went to Hearth
                 // while the edit stayed here).
-                let (synced, inside): (BTreeSet<NodeId>, BTreeSet<NodeId>) = d
-                    .tree
-                    .subtree(folder)
-                    .into_iter()
-                    .partition(|id| d.base.has(*id));
+                let (synced, inside): (BTreeSet<NodeId>, BTreeSet<NodeId>) =
+                    d.tree.subtree(folder).into_iter().partition(|id| {
+                        // (A row at the place itself is none of these:
+                        // it is of the mount this folder is shut out
+                        // from, and the item takes an id of its own with
+                        // the folder; seed 35107.)
+                        d.base
+                            .path(*id)
+                            .is_some_and(|row| !is_within(&nfc_path(&row.join("/")), &place))
+                    });
                 let renumbered = renumber(&mut d.tree, &inside, &mut next);
                 d.local_only.extend(renumbered.values().copied());
                 d.local_only.extend(synced);
@@ -3872,11 +3877,24 @@ impl World {
     ///   that Hearth no longer has there is made new, under the same
     ///   name, or the folder Hearth now has at that name is used.
     ///
-    /// Where the row needs a right its mount does not give (`UPDATE` for
-    /// the edit, `CREATE` for the copy or the new file), nothing is sent
-    /// and the file is returned: `hold_back` lists it `read_only_edit`,
-    /// itself, where it is (the ruling's point 3; 3.5 Permissions, R9).
-    /// A file the disk reports in use is left alone (3.10).
+    /// Where the row needs a right its mount does not give, the plan's
+    /// permission rows apply (the ruling's point 3 as the lead corrected
+    /// it; 3.5 Permissions). An entry the person may not update, or one
+    /// Hearth changed, where a copy may be created beside it: the copy
+    /// goes up and Hearth's version comes down at its name. Where it may
+    /// not: Hearth's version comes down all the same, and the device's
+    /// file, where the hold has it, is the conflict copy on the device
+    /// only, under an id of its own and without a row (`copies`),
+    /// listed `read_only_edit`. A new file that may not be created
+    /// stays untouched, listed so too (R9; `refused`).
+    ///
+    /// A file the person made, with no entry yet, in a folder Hearth
+    /// moved into a waiting mount goes up as new at its path on the
+    /// disk, by the same walk (point 4). A file of Hearth's that holds
+    /// the name of a folder of the path steps aside under a conflict
+    /// copy's name (point 5; 3.5 Creations, "file and folder"). A file
+    /// the disk reports in use never comes here: `hold_back` puts
+    /// `in_use` before the hold (point 6; 3.10).
     ///
     /// The device's file goes on standing for what was sent, so that the
     /// person's move still waits and nothing is sent a second time once
@@ -3888,7 +3906,8 @@ impl World {
     /// (old id, new id), which `sync_device` applies to the disk's tree
     /// and the synced rows. The outcome's trees carry the new id already.
     ///
-    /// Returns the files whose row the rights refused.
+    /// Returns the files whose row the rights refused, and the copies
+    /// kept on the device only.
     #[allow(clippy::too_many_lines)]
     fn send_held_edits(
         &self,
