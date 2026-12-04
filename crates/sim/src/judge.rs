@@ -2537,6 +2537,9 @@ fn listings(
     let local = person_view(f.disk);
     let mut out = Vec::new();
     let mut ex = Excused::default();
+    // True `NameClash` listings of an item only Hearth has, by Hearth's
+    // path: excused once every pair is known (below the loop).
+    let mut clashes_on_hearth: Vec<(String, String)> = Vec::new();
     for p in &f.obs.problems {
         let node = p.node.and_then(|n| f.obs.node(n));
         let (l, r) = node_paths(node);
@@ -2562,6 +2565,11 @@ fn listings(
             // whole mount on both sides).
             (ProblemKind::Refused, Some(l), Some(r)) if l != r && moved_mount_root(&p.reason) => {
                 ex.renamed.push((r.nfc().collect(), key(kind, l)));
+            }
+            // An item of Hearth's that waits there because the device
+            // holds another item at its name: decided below the loop.
+            (ProblemKind::NameClash, None, Some(r)) => {
+                clashes_on_hearth.push((r.clone(), p.path.clone()));
             }
             // A problem that passes on its own excuses nothing at a
             // settled point (docs/model-needs.md, `transient`).
@@ -2600,6 +2608,9 @@ fn listings(
                     }
                 };
                 set.extend(mine);
+                if listed_kind == ProblemKind::MountPlaceTaken {
+                    out.extend(waiting_mount_paired(w, f, &p.path, &mut ex));
+                }
                 // The lead's ruling on R-E2EE-MOVE: a synced item the
                 // device moved into a top folder refused e2ee_required waits
                 // with the folder, held by the folder's one listing; Hearth
@@ -2624,6 +2635,25 @@ fn listings(
                         }
                     }
                 }
+            }
+        }
+    }
+    // The lead's ruling on quick 21031 (2026-12-04, from the plan's R42):
+    // where the name on the device is held by the device's end of a pair
+    // (a mount's folder waiting at its old place while Hearth has another
+    // item there), the listed item and what is below it wait on Hearth,
+    // and only they are left out: by Hearth's path and entry, on Hearth's
+    // side, so that what is in the pair is still compared at that name.
+    // Any other name clash leaves out the name on both sides, as before.
+    for (r, listed_at) in clashes_on_hearth {
+        let at = key(kind, &r);
+        match f.hearth.at_path(&r) {
+            Some(entry) if ex.renamed.iter().any(|(_, l)| *l == at) => {
+                ex.hearth_entry.push((r.nfc().collect(), entry));
+            }
+            _ => {
+                ex.paths.insert(at);
+                ex.paths.insert(key(kind, &listed_at));
             }
         }
     }
@@ -2789,6 +2819,49 @@ pub enum Blocked {
     Denied,
     /// Another program holds it open (`fault in-use`): `in_use`.
     InUse,
+}
+
+/// The lead's ruling on quick 21045 (2026-12-04, from the plan's R10),
+/// for a true `MountPlaceTaken` listing at `place`: while a folder of the
+/// person's own holds a mount's place, the mount goes on syncing both
+/// ways at its old place on the device. The folder the device held as the
+/// mount's own (`Witness::mount_folders`), standing elsewhere, is the
+/// device's end of the mount: Hearth's mount and all in it are compared
+/// there through the pair, by identity, nothing of it left out, and the
+/// folder is listed, as any item whose place differs from Hearth's is
+/// (returned as a finding when it is not). The person's folder at the
+/// place stays excused, with all below it, on the device.
+fn waiting_mount_paired(
+    w: &Witness,
+    f: &SettledFacts<'_>,
+    place: &str,
+    ex: &mut Excused,
+) -> Option<Found> {
+    let kind = f.disk.kind();
+    let mounts = &f.hearth.state.mounts;
+    let m = mounts
+        .iter()
+        .find(|m| m.present && key(kind, &m.path) == key(kind, place))?;
+    let old = mount_folder_place(w, f.disk, &m.id)?.display();
+    if key(kind, &old) == key(kind, &m.path) {
+        return None;
+    }
+    ex.renamed.push((m.path.nfc().collect(), key(kind, &old)));
+    let listed = f.obs.problems.iter().any(|q| {
+        let at = q.node.and_then(|n| f.obs.node(n));
+        let at = node_paths(at).0.unwrap_or_else(|| q.path.clone());
+        key(kind, &at) == key(kind, &old)
+    });
+    (!listed).then(|| {
+        found(
+            "I10",
+            Some(old),
+            format!(
+                "the folder of the mount at {:?}, which waits here while a folder of the person's holds its place, is not listed",
+                m.path
+            ),
+        )
+    })
 }
 
 /// Records, at a settled point, the folder the device holds as each
@@ -3525,7 +3598,18 @@ fn i8_trees_equal(
     // Hearth's items by the device path they are compared at, with
     // whether a pair put them there.
     let mut remote: BTreeMap<String, (String, Option<Hash>, bool)> = BTreeMap::new();
+    let held_entry = |p: &str| {
+        let nfc: String = p.nfc().collect();
+        ex.hearth_entry
+            .iter()
+            .any(|(at, id)| within(&nfc, at) && f.hearth.at_path(at) == Some(*id))
+    };
     for (p, v) in hearth {
+        // What a listing leaves out on Hearth's side alone is compared
+        // with nothing, so it is no second item at a device path.
+        if held_entry(p) {
+            continue;
+        }
         let (k, paired) = map_renamed(p);
         match remote.get(&k) {
             // Two of Hearth's items would stand for one item of the
@@ -3546,15 +3630,8 @@ fn i8_trees_equal(
             }
         }
     }
-    let held_entry = |p: &str| {
-        let nfc: String = p.nfc().collect();
-        ex.hearth_entry
-            .iter()
-            .any(|(at, id)| within(&nfc, at) && f.hearth.at_path(at) == Some(*id))
-    };
     for (k, (p, h, _)) in &remote {
-        if covered(&ex.paths, k) || ex.exact.contains(k) || held_entry(p) || ignored(p, h.is_none())
-        {
+        if covered(&ex.paths, k) || ex.exact.contains(k) || ignored(p, h.is_none()) {
             continue;
         }
         match local.get(k) {
@@ -5424,6 +5501,125 @@ mod tests {
         };
         let differ = tree_differences(&d, &h, &o, &ex);
         assert_eq!(differ, ["Team/hearths.txt", "Ours/devices.txt"]);
+    }
+
+    /// The lead's ruling on quick 21045 (2026-12-04): a mount whose place
+    /// a folder of the person's own holds goes on syncing at its old
+    /// place on the device. The folder held as the mount's own, standing
+    /// there, is no finding, and what is in it is compared with Hearth's
+    /// mount by identity; the person's folder at the place stays left
+    /// out. With no such folder on the device the mount's content is
+    /// owed, and a folder the device never held as the mount's is its
+    /// own item.
+    #[test]
+    fn a_mount_whose_place_is_taken_is_compared_at_its_old_place() {
+        let mut h = with_share(31);
+        assert!(h.web_write("Team/both.txt", b"b".to_vec(), true));
+        assert!(h.web_write("Team/hearths.txt", b"h".to_vec(), true));
+        assert!(h.mount_move("Team", "p2"));
+        let mut d = disk();
+        d.person_mkdir(&p("Team")).expect("made");
+        d.person_write(&p("Team/both.txt"), b"b", 0)
+            .expect("written");
+        d.person_write(&p("Team/devices.txt"), b"d", 0)
+            .expect("written");
+        d.person_mkdir(&p("p2")).expect("made");
+        d.person_write(&p("p2/own.txt"), b"o", 0).expect("written");
+        let taken = ProblemKind::MountPlaceTaken;
+        let held = holding(&h, "Team", &d, "Team");
+        let (unlisted, ex) = listing_found_with(&held, &d, &h, "p2", taken);
+        assert_eq!(
+            unlisted
+                .iter()
+                .map(|x| x.path.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("Team")],
+            "the waiting folder is not listed"
+        );
+        assert_eq!(
+            tree_differences(&d, &h, &obs(&[]), &ex),
+            ["p2/hearths.txt", "Team/devices.txt"]
+        );
+        // A folder the device never held as the mount's is its own item,
+        // and Hearth's mount stays left out with the place, as before.
+        let (untrue, ex) = listing_found_with(&Witness::default(), &d, &h, "p2", taken);
+        assert_none(&untrue);
+        assert_eq!(
+            tree_differences(&d, &h, &obs(&[]), &ex),
+            ["Team", "Team/both.txt", "Team/devices.txt"]
+        );
+    }
+
+    /// The lead's rulings on quick 21045 and 21031 together, as the engine
+    /// lists them: the waiting share's folder `Refused` `mount_root` with
+    /// its pair, and home's folder that Hearth now has at the share's old
+    /// name `NameClash`. Home's folder and what is in it wait on Hearth,
+    /// left out there alone; the share is still compared at that name.
+    /// Without the name clash listed, home's folder is a finding.
+    #[test]
+    fn hearths_item_at_a_waiting_mounts_old_place_waits_alone() {
+        let mut h = with_share(31);
+        assert!(h.web_write("Team/both.txt", b"b".to_vec(), true));
+        assert!(h.web_write("Team/hearths.txt", b"h".to_vec(), true));
+        assert!(h.mount_move("Team", "p2"));
+        assert!(h.web_mkdir("Team"));
+        assert!(h.web_write("Team/homes.txt", b"m".to_vec(), true));
+        let mut d = disk();
+        d.person_mkdir(&p("Team")).expect("made");
+        d.person_write(&p("Team/both.txt"), b"b", 0)
+            .expect("written");
+        d.person_write(&p("Team/devices.txt"), b"d", 0)
+            .expect("written");
+        d.person_mkdir(&p("p2")).expect("made");
+        d.person_write(&p("p2/own.txt"), b"o", 0).expect("written");
+        let held = holding(&h, "Team", &d, "Team");
+        let mut o = obs(&[("Team", b""), ("Team", b"")]);
+        let share = &mut o.nodes[0];
+        share.remote_path = Some(vec!["p2".to_owned()]);
+        if let (Some(l), Some(id)) = (share.local.as_mut(), d.item_id(&p("Team"))) {
+            l.file_id.id = id;
+        }
+        let homes = &mut o.nodes[1];
+        homes.local = None;
+        homes.local_path = None;
+        if let (Some(r), Some(id)) = (homes.remote.as_mut(), h.at_path("Team")) {
+            r.id = RemoteId(id.to_string());
+        }
+        let listing = |node, path: &str, kind, reason: &str| ProblemView {
+            node,
+            path: path.to_owned(),
+            kind,
+            reason: reason.to_owned(),
+            count: 1,
+        };
+        o.problems = vec![
+            listing(None, "p2", ProblemKind::MountPlaceTaken, ""),
+            listing(
+                Some(NodeId(1)),
+                "Team",
+                ProblemKind::Refused,
+                "mount_root, other_name:\"p2\"",
+            ),
+            listing(Some(NodeId(2)), "Team", ProblemKind::NameClash, ""),
+        ];
+        let differences = |o: &Observation| {
+            let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+            let names = BTreeSet::new();
+            let facts = SettledFacts {
+                device: "Lap",
+                disk: &d,
+                obs: o,
+                cfg: &cfg,
+                hearth: &h,
+                person_names: &names,
+            };
+            let (untrue, ex) = listings(&held, &facts, &h.person_tree());
+            assert_none(&untrue);
+            tree_differences(&d, &h, o, &ex)
+        };
+        assert_eq!(differences(&o), ["p2/hearths.txt", "Team/devices.txt"]);
+        o.problems.pop();
+        assert!(differences(&o).contains(&"Team/homes.txt".to_owned()));
     }
 
     /// R44 (quick seed 20530 on c176228): a folder Hearth deleted, kept on
