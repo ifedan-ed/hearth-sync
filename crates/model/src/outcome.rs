@@ -2308,6 +2308,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             .map(|(place, _)| place.clone())
             .collect();
         for (device, changes) in &unsent {
+            // The folders this device keeps local: those that hold all
+            // their person changed, and those that hold only a delete.
+            let (held_all, held_deletes): (Vec<String>, Vec<String>) = {
+                let (all, deletes): (Vec<_>, Vec<_>) = step
+                    .after
+                    .device(device)
+                    .map_or_else(Vec::new, local_folders_held)
+                    .into_iter()
+                    .partition(|(_, content)| *content);
+                (
+                    all.into_iter().map(|(p, _)| p).collect(),
+                    deletes.into_iter().map(|(p, _)| p).collect(),
+                )
+            };
             let mut pending: BTreeMap<usize, &Hash> = changes.under(&refused).collect();
             pending.extend(changes.under(&departed_folders));
             pending.extend(changes.held_under(&refused, &step.after.server.tree));
@@ -2330,14 +2344,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             // (A folder at a mount's place holds only a delete: the
             // edit, its file still on the disk, is sent.)
             if let Some(d) = step.after.device(device) {
-                let (all, deletes): (Vec<_>, Vec<_>) =
-                    local_folders_held(d).into_iter().partition(|(_, content)| *content);
-                let all: Vec<String> = all.into_iter().map(|(p, _)| p).collect();
-                let deletes: Vec<String> = deletes.into_iter().map(|(p, _)| p).collect();
-                pending.extend(changes.under(&all));
+                pending.extend(changes.under(&held_all));
                 pending.extend(
                     changes
-                        .under(&deletes)
+                        .under(&held_deletes)
                         .filter(|(i, _)| !crate::listing::has_file(&d.tree, &changes.files[*i].1)),
                 );
             }

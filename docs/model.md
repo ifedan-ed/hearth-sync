@@ -1389,7 +1389,15 @@ Open, for the lead: where the row needs a right the mount does not give
 (an edit of a mount's entry without `UPDATE`, a copy or a new file
 without `CREATE`), or the entry's last synced folder is gone from Hearth
 too, the contract gives the edit no way up; the stand-in keeps it
-waiting with the hold there. Contract (p)'s `e2ee_required` folder is
+waiting with the hold there. Also open: a file the device holds outside
+the held folder while Hearth moved its entry's folder into the waiting
+mount (seed 28211: the web moved `n2` into `Club`, which waits for
+Desk's folder, and Desk edited `n2/n3`). Its entry is now inside a mount
+not synced here, so by the ruling the edit should go up as new in home
+at its last synced place, `n2/n3`. But `n2` itself went into the mount
+with the entry, so no home folder is left there, and Desk's own `n2`
+still stands for the moved entry. The stand-in keeps the edit waiting
+there, as before (nothing is written into the mount, I3). Contract (p)'s `e2ee_required` folder is
 not under this ruling: the contract has an edit after the move into it
 wait with it.
 

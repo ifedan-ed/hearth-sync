@@ -3376,7 +3376,7 @@ impl World {
             }
             blocked_why.push((id, root.clone(), reason.clone()));
         }
-        self.send_held_edits(dev, s, &blocked_why);
+        self.send_held_edits(dev, s, &blocked_why, &waiting_ends);
         Self::newcomers_at_waiting_ends(dev, s, listed, &waiting_ends);
         self.newcomers_wait_on_hearth(dev, s, listed, &blocked_nodes);
         // What waits with a folder held whole covers the folders held
@@ -3735,7 +3735,13 @@ impl World {
     /// has no folder on Hearth any more, the edit keeps waiting with the
     /// hold (docs/model.md says so, an open question for the lead).
     #[allow(clippy::too_many_lines)]
-    fn send_held_edits(&self, dev: &Dev, s: &mut Settled, held: &[(NodeId, String, String)]) {
+    fn send_held_edits(
+        &self,
+        dev: &Dev,
+        s: &mut Settled,
+        held: &[(NodeId, String, String)],
+        waiting_ends: &[(String, String)],
+    ) {
         let mut next = self
             .next_id
             .max(s.server.next_id())
@@ -3753,8 +3759,25 @@ impl World {
             }
             perms::ALL
         };
-        for (id, _, reason) in held {
+        for (id, root, reason) in held {
             if reason != "mount_place_taken" {
+                continue;
+            }
+            // Only a file the disk holds inside the held folder: the
+            // person's folder at the mount's place, or the mount's own
+            // folder waiting where the device knew it. A file held because
+            // Hearth moved its entry into the waiting mount, the device
+            // keeping it outside, still waits (seed 28211: nothing is
+            // written into the mount, I3; its home place went with the
+            // entry's folder, an open question for the lead).
+            let inside = dev.tree.path(*id).is_some_and(|p| {
+                let p = nfc(&p.join("/"));
+                is_within(&p, root)
+                    || waiting_ends
+                        .iter()
+                        .any(|(place, end)| place == root && is_within(&p, end))
+            });
+            if !inside {
                 continue;
             }
             let (Some(here), Some(synced)) = (dev.tree.get(*id), dev.base.get(*id)) else {
