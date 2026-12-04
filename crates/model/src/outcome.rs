@@ -389,15 +389,17 @@ enum Place {
 #[derive(Debug, Clone, Default)]
 struct Unsent {
     /// (content replaced or deleted, the file's path on the device, the
-    /// right the act needs on Hearth).
-    files: Vec<(Hash, String, u8)>,
+    /// right the act needs on Hearth, the Hearth entries the file's
+    /// synced rows named when the person acted, [`item_places`]: none for
+    /// a file the device had not synced).
+    files: Vec<(Hash, String, u8, BTreeSet<crate::tree::EntryId>)>,
 }
 
 impl Unsent {
     /// The person renamed `from` to `to`: the files below follow.
     fn renamed(&mut self, volume: Option<crate::name::Volume>, from: &str, to: &str) {
         let from_key = side_key(volume, from);
-        for (_, path, _) in &mut self.files {
+        for (_, path, _, _) in &mut self.files {
             let key = side_key(volume, path);
             if is_within(&key, &from_key) {
                 // Keys keep the number of names, so the part below `from`
@@ -417,18 +419,23 @@ impl Unsent {
         self.files
             .iter()
             .enumerate()
-            .filter_map(move |(i, (h, path, _))| {
+            .filter_map(move |(i, (h, path, _, _))| {
                 let p = nfc_path(path);
                 blocked.iter().any(|b| is_within(&p, b)).then_some((i, h))
             })
     }
 
-    /// The contents Hearth holds, at this moment, under one of `blocked`
-    /// (paths in NFC): the person's change of a file of Hearth's that sits
-    /// at a refused path, or at one the device's disk denies, cannot be
-    /// sent, wherever the person moved the file on the device first (seed
-    /// 3563: renamed, then deleted; the rename is listed `other_name` and
-    /// the delete waits with it; seed 17825).
+    /// The contents whose entry Hearth holds, at this moment, under one
+    /// of `blocked` (paths in NFC), still with that content: the person's
+    /// change of a file of Hearth's that sits at a refused path, or at
+    /// one the device's disk denies, cannot be sent, wherever the person
+    /// moved the file on the device first (seed 3563: renamed, then
+    /// deleted; the rename is listed `other_name` and the delete waits
+    /// with it; seed 17825).
+    ///
+    /// By the entry the file was synced as, never by content alone (the
+    /// sixth review's finding 3: with the bytes of a deleted file also in
+    /// a removed share, a file brought back passed).
     fn held_under<'a>(
         &'a self,
         blocked: &'a [String],
@@ -437,11 +444,13 @@ impl Unsent {
         self.files
             .iter()
             .enumerate()
-            .filter_map(move |(i, (h, _, _))| {
-                hearth
-                    .entries
+            .filter_map(move |(i, (h, _, _, entries))| {
+                entries
                     .iter()
-                    .any(|(p, k)| k.hash() == Some(h) && blocked.iter().any(|b| is_within(p, b)))
+                    .filter_map(|id| hearth.path_of(*id))
+                    .any(|p| {
+                        hearth.hash_at(p) == Some(h) && blocked.iter().any(|b| is_within(p, b))
+                    })
                     .then_some((i, h))
             })
     }
@@ -455,7 +464,7 @@ impl Unsent {
         self.files
             .iter()
             .enumerate()
-            .filter_map(|(i, (h, path, _))| {
+            .filter_map(|(i, (h, path, _, _))| {
                 path.split('/')
                     .any(|name| crate::name::hearth_refuses_local(name).is_some())
                     .then_some((i, h))
@@ -478,7 +487,7 @@ impl Unsent {
         self.files
             .iter()
             .enumerate()
-            .filter_map(move |(i, (h, _, _))| {
+            .filter_map(move |(i, (h, _, _, _))| {
                 hearth
                     .tree
                     .entries
@@ -505,7 +514,7 @@ impl Unsent {
         self.files
             .iter()
             .enumerate()
-            .filter_map(move |(i, (h, _, needed))| {
+            .filter_map(move |(i, (h, _, needed, _))| {
                 hearth
                     .tree
                     .entries
@@ -1465,10 +1474,18 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 let item = item_places(&side, &file.path, before, made_here, volume);
                 let h = file.hash;
                 if let Side::Device(d) = &side {
+                    let entries = item
+                        .iter()
+                        .filter_map(|place| match place {
+                            Place::Entry(id) => Some(*id),
+                            Place::Path(_) => None,
+                        })
+                        .collect();
                     unsent.entry(d.clone()).or_default().files.push((
                         h.clone(),
                         nfc_path(&file.path),
                         right_needed(&removal),
+                        entries,
                     ));
                 }
                 match file.with_folder {
@@ -1871,7 +1888,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             .iter()
                             .filter(|(name, _)| *name != device)
                             .flat_map(|(_, u)| &u.files)
-                            .filter(|(c, p, _)| *c == h && hearth.hash_at(&nfc_path(p)) == Some(&h))
+                            .filter(|(c, p, _, _)| *c == h && hearth.hash_at(&nfc_path(p)) == Some(&h))
                             .count();
                         let on_hearth = hearth
                             .hash_counts()
@@ -2348,7 +2365,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 pending.extend(
                     changes
                         .under(&held_deletes)
-                        .filter(|(i, _)| !crate::listing::has_file(&d.tree, &changes.files[*i].1)),
+                        .filter(|(i, _)| !crate::listing::has_file(&d.tree, &nfc_path(&changes.files[*i].1))),
                 );
             }
             // And a change of a file Hearth has inside a mount that waits
@@ -2443,7 +2460,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         if matches!(step.event, Event::Settled) {
             // What still waits to be sent is still the person's change.
             for changes in unsent.values_mut() {
-                changes.files.retain(|(h, _, _)| waiting.contains(h));
+                changes.files.retain(|(h, _, _, _)| waiting.contains(h));
             }
             unsent.retain(|_, changes| !changes.files.is_empty());
             made.clear();
