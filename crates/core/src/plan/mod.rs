@@ -3893,17 +3893,9 @@ impl<'a> Planner<'a> {
                 // (what is made in it meanwhile survives, and the folder
                 // then counts as one with content), and the mount's own
                 // folder, which waits for this one, moves to the place.
-                // A file there is the person's, listed like a folder with
-                // content.
+                // (A file there is listed above: `mount_place_taken`.)
                 Taken::Free if self.mount_folder_stands_elsewhere(root)? => {
-                    if rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder) {
-                        Target::Instead(Decision::Op(PlannedOp::new(OpKind::RemoveLocalFolder)))
-                    } else {
-                        Target::Instead(Decision::Problem(
-                            ProblemKind::MountPlaceTaken,
-                            "a file of yours stands where a shared folder would go".into(),
-                        ))
-                    }
+                    Target::Instead(Decision::Op(PlannedOp::new(OpKind::RemoveLocalFolder)))
                 }
                 Taken::Free | Taken::Adopt(_) | Taken::NotYet(_) => Target::Wait(Some(root)),
             });
@@ -4283,6 +4275,17 @@ impl<'a> Planner<'a> {
         // 2026-12-02, E70).
         if local.node != root && self.root_absent(m)? {
             return Ok(listed);
+        }
+        // A file of the person's at the place is theirs and never the
+        // mount's folder: listed, and the mount waits for it to go. Read
+        // as free, the file waited for the mount's folder and the folder
+        // for the file's name, and both were listed `Stuck` (the
+        // simulator's race place-mount-file; no race is needed).
+        if local.node != root && local.local.as_ref().is_some_and(|l| l.kind == Kind::File) {
+            return Ok(Taken::Listed(format!(
+                "a file of yours stands where {:?} would go",
+                m.local_path.join("/")
+            )));
         }
         let folder = local.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
         if !folder || local.node == root || self.store.local_children(local.node)?.is_empty() {

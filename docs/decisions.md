@@ -2,6 +2,21 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): a file of the person's at an arriving mount's place is listed, and the mount waits (the simulator's race place-mount-file)
+
+A share arrives and a file of the person's stands at its place on the
+device (made just before the step that makes the share's folder, or
+there all along: no race is needed). The file waited for the share's
+folder and the folder for the file's name, and the file, the share and
+the share's files were listed `Stuck`. The ruling on E49 already says
+whose it is: the person's, listed `mount_place_taken`, nothing of it
+into the share, and the share waits until they move it away.
+`Planner::mount_place_taken` read only a folder with content as
+taken; a file is now listed there too, with its own words. Regression
+`rv8_place_a_file_at_an_arriving_shares_place_is_the_persons_and_the_share_waits`
+(every count of engine steps before the person's act, with and without
+a restart; fails before with three `Stuck`). Mutant Z1.
+
 ## 2026-12-04 (night): nothing below a listed folder that is not on Hearth is listed for its name (the simulator's seed 21411)
 
 Contract (p): a top folder Hearth refuses `e2ee_required` is listed

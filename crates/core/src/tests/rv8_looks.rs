@@ -506,3 +506,72 @@ fn rv8_q3_a_save_into_the_file_between_the_two_renames_of_a_case_only_rename() {
         assert_converged(&w, &e);
     }
 }
+
+/// A file of the person's at an arriving share's place (the simulator's
+/// race place-mount-file: the file made just before the step that makes
+/// the share's folder, the watcher late; every count of steps, the file
+/// there before the first step included). It is the person's: listed
+/// `mount_place_taken`, never sent into the share, and the share waits
+/// (the ruling on E49). When the person moves it away the share comes
+/// down and the file goes up into home. Before, the file waited for the
+/// share's folder and the folder for the file's name: both were listed
+/// `Stuck`, and so was the share's file.
+#[test]
+fn rv8_place_a_file_at_an_arriving_shares_place_is_the_persons_and_the_share_waits() {
+    for restart in [false, true] {
+        let mut tried = 0;
+        for steps in 0..14 {
+            let (mut w, mut e) = synced(
+                48_160 + steps,
+                VolumeRules::LINUX,
+                &[(&["home.txt"], b"home")],
+            );
+            w.remote
+                .add_mount("team:1", "share", "team:1", "Team", "ada");
+            w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+            e.notify(Event::RemoteHint);
+            for _ in 0..steps {
+                let _ = e.step(&mut w.env()).expect("no store failure");
+            }
+            if w.fs.exists(&["Team"]) {
+                continue;
+            }
+            tried += 1;
+            w.fs.write(&["Team"], b"my file");
+            let mut e = maybe_restarted(e, restart);
+            settle(&mut w, &mut e);
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            settle(&mut w, &mut e);
+            look(&mut w, &mut e);
+            let tag = format!("restart {restart}, steps {steps}");
+            assert_eq!(
+                listed(&e),
+                vec![(ProblemKind::MountPlaceTaken, "Team".to_owned())],
+                "{tag}"
+            );
+            assert_eq!(
+                w.fs.read_file(&["Team"]).as_deref(),
+                Some(&b"my file"[..]),
+                "{tag}"
+            );
+            assert_eq!(in_share(&mut w), ["Team/theirs.txt=theirs"], "{tag}");
+            assert!(!w.remote.files().values().any(|v| v == b"my file"), "{tag}");
+            // The person moves the file away.
+            w.fs.rename(&["Team"], &["mine.txt"]);
+            look(&mut w, &mut e);
+            assert!(listed(&e).is_empty(), "{tag}: {:?}", listed(&e));
+            assert_eq!(
+                w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
+                Some(&b"theirs"[..]),
+                "{tag}"
+            );
+            assert_eq!(
+                w.remote.read_path(&["mine.txt"]).as_deref(),
+                Some(&b"my file"[..])
+            );
+            assert_eq!(in_share(&mut w), ["Team/theirs.txt=theirs"], "{tag}");
+            assert_converged(&w, &e);
+        }
+        assert!(tried > 0, "the window was met");
+    }
+}
