@@ -11,7 +11,8 @@
 //! map them to columns one to one.
 
 use crate::ids::{
-    ConflictId, Cursor, Etag, FileId, Hash, HeldId, Kind, MountId, NodeId, OpId, Perms, RemoteId,
+    ConflictId, Cursor, Etag, FileId, Hash, Kind, MountId, NodeId, OpId, Perms, RecoveredId,
+    RemoteId,
 };
 use crate::names::{LocalName, LocalPath, NameKey};
 
@@ -35,6 +36,7 @@ pub enum MountKind {
 
 impl MountKind {
     /// The contract's word for it.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             MountKind::Home => "home",
@@ -48,6 +50,7 @@ impl MountKind {
 
     /// From the contract's word; none for a word this version does not
     /// know (the engine then leaves the mount alone and lists it).
+    #[must_use]
     pub fn parse(s: &str) -> Option<MountKind> {
         Some(match s {
             "home" => MountKind::Home,
@@ -98,6 +101,8 @@ pub struct Listing {
 }
 
 /// One mount the person has (sync-api.md 4), as the engine keeps it.
+// A mount's flags as the contract gives them (4), and the engine's own.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountRow {
     /// Hearth's id of the mount.
@@ -116,6 +121,12 @@ pub struct MountRow {
     pub local_path: Vec<String>,
     /// The person's rights in the mount.
     pub perms: Perms,
+    /// The key of whoever a write here counts against (sync-api.md 4,
+    /// R35): compared for equality only, with another mount's or with a
+    /// 507's `details.owner`.
+    pub owner: String,
+    /// The owner's name for showing; never compared.
+    pub owner_name: String,
     /// Deletes go to Hearth's trash.
     pub trash: bool,
     /// Replaced content is kept as a version.
@@ -133,6 +144,17 @@ pub struct MountRow {
     /// The feed round counter at the last request that answered
     /// `more: false`; departed entries are resolved against it.
     pub caught_up_round: u64,
+}
+
+impl MountRow {
+    /// Whether this is a mount that left Hearth's list (R6): its folder
+    /// stays on disk, shut out of sync, and the row is kept so that the
+    /// same mount coming back is recognised. (A mount Hearth said to ask
+    /// about, not chosen yet, still has its first listing pending.)
+    #[must_use]
+    pub fn has_left(&self) -> bool {
+        !self.selected && self.cursor.is_none() && self.listing.is_none()
+    }
 }
 
 /// The remote picture of one entry: what Hearth last reported (sync-api.md
@@ -171,6 +193,26 @@ pub struct RemoteRow {
     pub departed: Option<u64>,
     /// The listing generation that last delivered it (0: none).
     pub listed: u64,
+    /// Which reading of Hearth last set it: a marker is judged against
+    /// it (contract 6.6 rules 5 and 6; docs/core-design.md, "Which
+    /// reading set a remote row").
+    pub source: RowSource,
+}
+
+/// Which reading of Hearth last set a remote row. A sequence number alone
+/// cannot order a marker against a listing, because a folder moved into a
+/// mount brings its contents with the numbers they had (6.2); and a row an
+/// answer set was never waiting for its parent in a feed (rule 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RowSource {
+    /// An upsert of the mount's feed (6.3).
+    Feed,
+    /// A listing of the mount, whole or of one folder (6.4): it shows the
+    /// mount after every marker at or below its own number.
+    Listing,
+    /// The answer to one of the device's own writes, or the entry a
+    /// refusal carried (8.4): the row names the mount its parent is in.
+    Answer,
 }
 
 /// Encryption of a folder's subtree (sync-api.md 15).
@@ -210,11 +252,17 @@ pub struct LocalRow {
     pub exec: bool,
     /// The content hash, once hashed at rest; none until then.
     pub hash: Option<Hash>,
+    /// When the item was made, as the disk reported it (`fs::Meta::
+    /// birth_ns`); none where the system keeps no such time, or before it
+    /// was first read with it. Not compared as a change: it is how the
+    /// scanner tells the same folder from a reused inode (3.4 rule 3).
+    pub birth_ns: Option<i64>,
 }
 
 impl LocalRow {
     /// Whether the metadata the scanner compares (docs/sync.md 3.3) equals
     /// another observation's.
+    #[must_use]
     pub fn same_metadata(&self, m: &crate::fs::Meta) -> bool {
         self.file_id == m.file_id
             && self.size == m.size
@@ -248,6 +296,23 @@ pub struct SyncedRow {
     pub local_mtime_ns: i64,
     /// The execute bit then.
     pub exec: bool,
+    /// Set when Hearth's entry left by a marker whose reason was
+    /// `trashed`: the id it had. The base's content is then in Hearth's
+    /// trash, and this is the one fact from which "Hearth's trash has it"
+    /// is known, so that the device's copy is removed rather than moved to
+    /// the computer's trash (R37, R52: never the mount's `trash` flag).
+    /// Cleared when that id comes back (a restore from the trash is an
+    /// upsert of the same id, sync-api.md 6.10), which also gives the
+    /// entry back to this node; gone with the base.
+    pub trashed: Option<RemoteId>,
+    /// Set when Hearth's entry left by a removal marker of its own
+    /// (`trashed` or `deleted` naming its id), not only because a folder
+    /// above it left: the web deleted this item by itself. R8 keeps an
+    /// item the device moved out of a folder Hearth deleted only when the
+    /// item has no such marker; one deleted by itself stays cell D, the
+    /// delete applied (review 2026-11-29 delta, F6). Cleared when that id
+    /// comes back, as `trashed` is; gone with the base.
+    pub removed_alone: bool,
 }
 
 /// What an operation does. Each is one small state machine
@@ -268,7 +333,9 @@ pub enum OpKind {
     MoveLocal,
     /// Move or rename on Hearth, to where the disk has the item.
     MoveRemote,
-    /// Take a file off the disk, into the holding area.
+    /// Take a file off the disk: renamed to the operation's temporary
+    /// name, examined, then removed or moved to the computer's trash, or
+    /// put back (3.7).
     DeleteLocal,
     /// Take an empty folder off the disk.
     RemoveLocalFolder,
@@ -280,11 +347,17 @@ pub enum OpKind {
     ConflictAsideLocal,
     /// Rename a Hearth file to a conflict copy's name.
     ConflictAsideRemote,
+    /// Carry a circle of names the person swapped or rotated on the device
+    /// through on Hearth, through one transient name (3.17, R53): one
+    /// operation naming every member (`SwapMemberRow`), written before
+    /// the first request. Its node is the member that steps aside first;
+    /// its target is that member's transient place on Hearth.
+    SwapRemote,
 }
 
 impl OpKind {
     /// Every kind, for the store's mapping and the tests.
-    pub const ALL: [OpKind; 13] = [
+    pub const ALL: [OpKind; 14] = [
         OpKind::Download,
         OpKind::MkdirLocal,
         OpKind::Upload,
@@ -298,14 +371,20 @@ impl OpKind {
         OpKind::DeleteRemoteFolder,
         OpKind::ConflictAsideLocal,
         OpKind::ConflictAsideRemote,
+        // New kinds go last: the position is the stored code.
+        OpKind::SwapRemote,
     ];
 
     /// A stable small number for storage.
+    #[must_use]
+    // A position in `ALL`, which has far fewer than 256 entries.
+    #[allow(clippy::cast_possible_truncation)]
     pub fn code(self) -> u8 {
         OpKind::ALL.iter().position(|k| *k == self).unwrap_or(0) as u8
     }
 
     /// The inverse of `code`.
+    #[must_use]
     pub fn from_code(c: u8) -> Option<OpKind> {
         OpKind::ALL.get(c as usize).copied()
     }
@@ -321,31 +400,68 @@ pub enum OpState {
     Transferring,
     /// A download's temp file is whole and verified and flushed.
     Verified,
-    /// A download is about to swap or rename into place.
+    /// A download is about to swap or rename into place; a removal from
+    /// the disk is about to rename the file to its temporary name.
     Swapping,
-    /// The swap happened; the old file is under the temp name.
+    /// The swap happened, or a removal's rename: the old file is under the
+    /// temporary name, to be examined (3.7 step 5, R24).
     Swapped,
     /// An upload's finish was sent and answered 202 (Hearth is joining).
     Finishing,
+    /// An upload given up after its session was started: the session is
+    /// aborted on Hearth before the operation leaves the journal, so no
+    /// late or repeated finish can land after the node is planned again
+    /// (sync-api.md 10.5 and 10.6, R26).
+    Aborting,
+    /// The file under the temporary name was examined and is the synced
+    /// content, and Hearth keeps nothing of it: it is being moved into the
+    /// computer's trash (`Fs::move_to_system_trash`; 3.7, R52). After a
+    /// crash, the file still at the temporary name is moved again; one no
+    /// longer there went to the trash.
+    Trashing,
+    /// The computer's trash refused the examined file: the step is being
+    /// undone, so nothing is removed (3.7, R52). A removal renames the file
+    /// back to its name (`TransferRow::aside` says where, written before
+    /// the rename); a replace swaps the two files back and drops the
+    /// downloaded one. The file ids say after a crash how far it got.
+    /// For a `SwapRemote`: Hearth refused a move after the first, and the
+    /// moves already answered are being undone in reverse order (R53
+    /// point 4).
+    Restoring,
+    /// A `SwapRemote` whose way back was itself refused while its first
+    /// member was still under the transient name as the operation left it
+    /// (R53 point 6): only that member is the operation's now. It is listed
+    /// `swap_interrupted` and moved by its condition to the place it has on
+    /// the device as soon as that place is free on Hearth.
+    Interrupted,
 }
 
 impl OpState {
     /// Every state, for storage.
-    pub const ALL: [OpState; 6] = [
+    pub const ALL: [OpState; 10] = [
         OpState::Planned,
         OpState::Transferring,
         OpState::Verified,
         OpState::Swapping,
         OpState::Swapped,
         OpState::Finishing,
+        OpState::Aborting,
+        // New states go last: the position is the stored code.
+        OpState::Trashing,
+        OpState::Restoring,
+        OpState::Interrupted,
     ];
 
     /// A stable small number for storage.
+    #[must_use]
+    // A position in `ALL`, which has far fewer than 256 entries.
+    #[allow(clippy::cast_possible_truncation)]
     pub fn code(self) -> u8 {
         OpState::ALL.iter().position(|k| *k == self).unwrap_or(0) as u8
     }
 
     /// The inverse of `code`.
+    #[must_use]
     pub fn from_code(c: u8) -> Option<OpState> {
         OpState::ALL.get(c as usize).copied()
     }
@@ -395,6 +511,127 @@ pub struct OpRow {
     pub created_ns: i64,
 }
 
+impl OpRow {
+    /// Whether it may run at `now_ns`: it has no retry time, or one not
+    /// after `now_ns`. The one definition of "runnable" for the stores'
+    /// `count_runnable_ops` and `runnable_ops` and the executor.
+    #[must_use]
+    pub fn runnable_at(&self, now_ns: i64) -> bool {
+        self.next_try_ns.is_none_or(|t| t <= now_ns)
+    }
+}
+
+/// What one member of a `SwapRemote` does (R53).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SwapStep {
+    /// A move by id on Hearth, from where the base has the item to where
+    /// the device has it.
+    Move,
+    /// A folder the person made on the device, made on Hearth at its place
+    /// (a circle of a folder moved into a new folder of its old name: the
+    /// new folder waits for the old one to leave the name, the old one for
+    /// the new folder to exist). Made folders are kept on the way back:
+    /// they are the person's, at their real places.
+    Make,
+}
+
+impl SwapStep {
+    /// A stable small number for storage.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            SwapStep::Move => 0,
+            SwapStep::Make => 1,
+        }
+    }
+
+    /// The inverse of `code`.
+    #[must_use]
+    pub fn from_code(c: u8) -> Option<SwapStep> {
+        match c {
+            0 => Some(SwapStep::Move),
+            1 => Some(SwapStep::Make),
+            _ => None,
+        }
+    }
+}
+
+/// Where a member of a `SwapRemote` is on Hearth, as far as the operation
+/// knows from Hearth's answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SwapAt {
+    /// At the place it had before the operation (not moved yet, moved
+    /// back, or a folder not made yet).
+    From,
+    /// Under the transient name (the first member only).
+    Aside,
+    /// At its place at the end (moved, or made).
+    To,
+    /// Somewhere this operation did not put it (a fetch by id found it
+    /// moved, changed or gone): nothing more is sent for it (R53 point 4).
+    Elsewhere,
+}
+
+impl SwapAt {
+    /// A stable small number for storage.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            SwapAt::From => 0,
+            SwapAt::Aside => 1,
+            SwapAt::To => 2,
+            SwapAt::Elsewhere => 3,
+        }
+    }
+
+    /// The inverse of `code`.
+    #[must_use]
+    pub fn from_code(c: u8) -> Option<SwapAt> {
+        match c {
+            0 => Some(SwapAt::From),
+            1 => Some(SwapAt::Aside),
+            2 => Some(SwapAt::To),
+            3 => Some(SwapAt::Elsewhere),
+            _ => None,
+        }
+    }
+}
+
+/// One member of a `SwapRemote` operation (`swap_member` table, R53 point
+/// 3), written in the batch that journals the operation. The members are
+/// in the order of their steps: the first steps aside to the transient
+/// name, each next one goes to the place the one before it left, and the
+/// first goes last from the transient name to its place. Bases are written
+/// only by the last answer: the transient name is never a synced place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwapMemberRow {
+    /// The operation.
+    pub op: OpId,
+    /// Its position in the order of steps (0 steps aside first).
+    pub ord: u32,
+    /// The member.
+    pub node: NodeId,
+    /// A move or a folder made.
+    pub step: SwapStep,
+    /// Its place on Hearth before the operation (none for a folder made).
+    pub from_parent: Option<NodeId>,
+    /// The name there.
+    pub from_name: Option<String>,
+    /// Its place at the end: where the device has it.
+    pub to_parent: Option<NodeId>,
+    /// The name there.
+    pub to_name: String,
+    /// The condition its next move carries: from the entry the device
+    /// held, then from the answer to its last move (`ifSeq` for a folder,
+    /// the etag for a file). None for a folder not made yet.
+    pub condition: Option<Condition>,
+    /// Where it is on Hearth, as the operation knows it.
+    pub at: SwapAt,
+    /// Its place is to be fetched by id before its next move: an answer
+    /// to it may have been lost, or the engine stopped (R53 point 5).
+    pub verify: bool,
+}
+
 /// Resumable state of a transfer (`transfer` table).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransferRow {
@@ -417,8 +654,9 @@ pub struct TransferRow {
     /// The temp file's file id once written, to see whether a swap
     /// happened before a crash.
     pub new_file_id: Option<FileId>,
-    /// Where the old file is being put (the holding area or a conflict
-    /// name), written before the rename so recovery can find it.
+    /// Where the old file is being put (a conflict copy's name, or for a
+    /// removal put back, its own name), written before the rename so
+    /// recovery can find it.
     pub aside: Option<LocalPath>,
 }
 
@@ -462,14 +700,80 @@ pub enum ProblemKind {
     /// Hearth refused for another reason (its code is in the text).
     Refused,
     /// A file found in the engine's temp folder after a restart that no
-    /// operation of the journal names: moved to the holding area, never
-    /// unlinked (R14, R17), listed once.
+    /// operation of the journal names, or in an older engine's holding
+    /// area: moved to `.hearthsync/recovered/`, never unlinked (R14, R17,
+    /// R52), listed once.
     Recovered,
+    /// Waiting for space: the device's disk has too little room for this
+    /// item (a download that does not fit beside the reserve, or a disk
+    /// call refused for lack of space). It is the one item held back,
+    /// never the engine (I10): it is planned again when its entry changes
+    /// or goes, and when the engine measures enough free space for it
+    /// (`Config::space_check_s`).
+    NoSpace,
+    /// The computer has no trash for this place, and Hearth keeps nothing
+    /// of what would leave (3.7, R52): the item stays where it is, and for
+    /// a replace the new content is not put in place. Ends when the item
+    /// or Hearth's side changes, or when the person chooses Remove
+    /// (`Engine::remove_without_trash`); the engine never removes it by
+    /// itself.
+    NoTrash,
+    /// The item is on another volume than the engine's temporary folder
+    /// (a volume mounted inside the sync root): taking it away or putting
+    /// a file in its place would need a copy across volumes, which the
+    /// engine never makes (3.7). Left where it is (I10).
+    OtherVolume,
+    /// A circle of names swapped on the device could not be carried
+    /// through on Hearth, and the way back was refused too: the item is
+    /// on Hearth under a transient name of this device's making (R53 point
+    /// 6). Listed for as long as that lasts; it moves to its place on the
+    /// device as soon as Hearth's place is free.
+    SwapInterrupted,
+    /// A folder Hearth deleted that stays on the device because it holds
+    /// an item sync cannot take (R44): a path the disk denies, a symbolic
+    /// link or special file, a name Hearth refuses, the second of two
+    /// names that are one on Hearth (R4), an item kept here under its own
+    /// name by R10 or R42 while its entry lives elsewhere on Hearth. The
+    /// folder holds just that, is never uploaded nor made again on Hearth,
+    /// and goes once it is empty. The item keeps its own listing.
+    HoldsListed,
+    /// The device's file system denied the engine access to the item (its
+    /// permissions). A refused read is read again on the slow timer and on
+    /// a read of its folder (E22: that costs no request); anything else
+    /// waits for a change the disk reports. Never Hearth's refusal, which
+    /// is `Refused`.
+    Denied,
+    /// Hearth's virus scanner is down and it takes no upload (503
+    /// `scan_unavailable`): the upload waits, listed, and the slow timer
+    /// tries it again (R46); downloads go on.
+    ScanUnavailable,
+    /// In use: the disk refused a step of this item because another
+    /// program holds it open (a sharing violation), twice in a row (3.10,
+    /// at Hearth c609e721). Tried again on the slow timer and on any read
+    /// of its folder; nothing else waits for it (I10). A download waits
+    /// with its bytes in the engine's temporary folder and is never
+    /// written into the file while it is in use (I2).
+    InUse,
+    /// A folder of the person's own, holding what they made, stands where
+    /// a mount the device does not hold yet would go (the lead's ruling on
+    /// E49). It is never taken as the mount's root, so nothing of it goes
+    /// into a share where others see it: the folder is left untouched and
+    /// sends nothing, the mount is not made, and both are listed. Ends
+    /// when the person moves or renames the folder away; the mount is
+    /// then made at its place.
+    MountPlaceTaken,
+    /// Hearth refused a plain folder at the top of the home mount for the
+    /// person's encryption policy (403 `e2ee_required`, contract (p)). The
+    /// local folder stays, listed once with Hearth's words (what it holds
+    /// is held by the listing), and is sent again once at each `policy`
+    /// item of the home mount's feed and after a listing of the home
+    /// mount (contract (q), 6.6 rule 10); never by a timer.
+    E2eeRequired,
 }
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 19] = [
+    pub const ALL: [ProblemKind; 29] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -489,9 +793,23 @@ impl ProblemKind {
         ProblemKind::Stuck,
         ProblemKind::Refused,
         ProblemKind::Recovered,
+        // New kinds go last: the position is the stored code.
+        ProblemKind::NoSpace,
+        ProblemKind::NoTrash,
+        ProblemKind::OtherVolume,
+        ProblemKind::SwapInterrupted,
+        ProblemKind::HoldsListed,
+        ProblemKind::Denied,
+        ProblemKind::ScanUnavailable,
+        ProblemKind::InUse,
+        ProblemKind::MountPlaceTaken,
+        ProblemKind::E2eeRequired,
     ];
 
     /// A stable small number for storage.
+    #[must_use]
+    // A position in `ALL`, which has far fewer than 256 entries.
+    #[allow(clippy::cast_possible_truncation)]
     pub fn code(self) -> u8 {
         ProblemKind::ALL
             .iter()
@@ -500,8 +818,43 @@ impl ProblemKind {
     }
 
     /// The inverse of `code`.
+    #[must_use]
     pub fn from_code(c: u8) -> Option<ProblemKind> {
         ProblemKind::ALL.get(c as usize).copied()
+    }
+
+    /// Whether the slow timer tries such an item again (3.10, R25): only
+    /// one that waits for something no change announces: on Hearth a
+    /// lock, a full quota or a scanner that is down (R46); on the device a
+    /// file another program holds open (3.10's "in use": the program's
+    /// closing it tells no watcher); and a transfer whose
+    /// bytes failed their hash check again and again (E13: the fault may
+    /// be on the way and pass, with no change to tell). Every other listed
+    /// item is planned again when it, or what it waits for, changes; an
+    /// upload refused as `infected` is never sent again unchanged, and a
+    /// name Hearth refuses never again (sync-api.md 14.2).
+    #[must_use]
+    pub fn retried_by_slow_timer(self) -> bool {
+        matches!(
+            self,
+            ProblemKind::Locked
+                | ProblemKind::Quota
+                | ProblemKind::ScanUnavailable
+                | ProblemKind::InUse
+                | ProblemKind::HashMismatch
+        )
+    }
+
+    /// Whether the item's write was refused by Hearth for a reason only
+    /// time ends, and only R46's slow retry sends it again: a lock, a full
+    /// quota, a scan Hearth could not make. A start does not plan such an
+    /// item again (E23).
+    #[must_use]
+    pub fn waits_for_the_slow_retry(self) -> bool {
+        matches!(
+            self,
+            ProblemKind::Locked | ProblemKind::Quota | ProblemKind::ScanUnavailable
+        )
     }
 }
 
@@ -532,55 +885,25 @@ pub struct ProblemRow {
     pub count: u32,
 }
 
-/// Why something is in the holding area.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum HeldReason {
-    /// Deleted on Hearth, so taken off the disk.
-    RemoteDelete,
-    /// Replaced by a newer version from Hearth.
-    Replaced,
-    /// The person chose not to sync its folder any more.
-    Unselected,
-    /// Taken off the disk for another reason the engine records.
-    Retired,
-}
-
-/// Why a held entry may be emptied after its days (docs/sync.md 3.7: only
-/// entries whose bytes Hearth still has, or that were replaced by equal
-/// content).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PurgeBasis {
-    /// Deleted on a mount with a trash: the bytes went to Hearth's trash.
-    RemoteTrash,
-    /// Replaced on a mount with versions: the bytes are a version.
-    RemoteVersions,
-    /// The same bytes are a current file on Hearth (unselected folders).
-    RemoteFile,
-    /// Replaced by identical content.
-    IdenticalReplacement,
-    /// No proof: kept until a hash check against Hearth finds the bytes.
-    Unproven,
-}
-
-/// One entry of the holding area (`held` table).
+/// One file the engine keeps in `.hearthsync/recovered/` (`recovered`
+/// table): what a crash and a lost database left in the temporary places
+/// that no operation names, which may be the person's newest work (R17,
+/// R24 (e)), and what an older engine's holding area held (R52). Listed
+/// `recovered`, never removed by the engine; the row and its listing go
+/// when the person has taken the file away.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeldRow {
+pub struct RecoveredRow {
     /// Its id.
-    pub id: HeldId,
-    /// Where it was (display form for the client's restore list).
+    pub id: RecoveredId,
+    /// Where it was found (a temporary place, or the original path an
+    /// older engine's holding area recorded), for the person.
     pub original: LocalPath,
-    /// Where it is now, under `.hearthsync/held/<date>/`.
-    pub held: LocalPath,
-    /// Its content.
+    /// Where it is now, under `.hearthsync/recovered/<date>/`.
+    pub place: LocalPath,
+    /// Its content, when it could be read.
     pub hash: Option<Hash>,
     /// Bytes.
     pub size: u64,
-    /// Why it was taken.
-    pub reason: HeldReason,
-    /// Why it may be emptied.
-    pub basis: PurgeBasis,
-    /// The mount it came from (for the hash check before emptying).
-    pub mount: MountId,
     /// When (ns).
     pub at_ns: i64,
 }
@@ -600,6 +923,141 @@ pub struct ConflictRow {
     pub name: String,
     /// When (ns).
     pub at_ns: i64,
+}
+
+/// A folder whose listing Hearth asked for (`list: true` on its upsert,
+/// sync-api.md 6.3; or a folder that crossed from another mount, 6.6 rule
+/// 4) and that is not yet listed to its last page. Kept as a row, written
+/// in the batch that applies the upsert and removed in the batch that
+/// applies the listing's last page, so that a stop between the two cannot
+/// lose the duty: what is inside such a folder keeps numbers the feed will
+/// not send again, and only the listing brings it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderListRow {
+    /// The mount the folder is listed in.
+    pub mount: MountId,
+    /// The folder's id on Hearth.
+    pub folder: RemoteId,
+    /// Where the listing continues; `None` before its first page.
+    pub page: Option<String>,
+}
+
+/// Which side of a mount a change hits (the mass-change guard counts each
+/// separately, R1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Side {
+    /// The device.
+    Local,
+    /// Hearth.
+    Remote,
+}
+
+/// What the mass-change guard has counted in one mount and on one side
+/// since the counting began: the last time the engine settled, or the
+/// last time the person approved a paused mass change of that mount and
+/// side (docs/sync.md 3.11, R1). Kept as a row so that neither a stop nor
+/// the operations budget, which cuts planning into passes, resets the
+/// count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MassCountRow {
+    /// The mount.
+    pub mount: MountId,
+    /// The side.
+    pub side: Side,
+    /// Files planned for removal or a plain overwrite since the counting
+    /// began (not counting those the person approved).
+    pub count: u64,
+    /// The mount's files in the synced tree when the count first went
+    /// over the absolute threshold since the counting began (R1's
+    /// denominator, "when the plan is made"); kept, so that removals
+    /// carried out meanwhile do not shrink it. `None` until then.
+    pub total: Option<u64>,
+    /// The first few paths counted, for the person.
+    pub examples: Vec<String>,
+    /// How long the count has been quiet, as of its last reading: `None`
+    /// while a question of the guard stands for it, or for a row of an
+    /// older schema; such a count never ends by quiet time until its next
+    /// counted change reads it again.
+    pub quiet: Option<QuietStamp>,
+}
+
+/// An item counted in a mass-change count of a mount and side
+/// (`Write::PutMassCounted`): the change it was counted for, and whether
+/// the person's approval of the count carries it
+/// (`Write::ApproveMassCounted`).
+///
+/// An item counted since the count's last approval is counted once, for
+/// whatever change (R1 counts files: a file replaced and then removed is
+/// one file). An item an approval carries is skipped only for the very
+/// change approved (the same kind of operation planned again after a
+/// refusal, a restart or a resync); any other change of it is new and
+/// counts afresh (E59, MQ12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MassItem {
+    /// The kind of the operation it was counted for; `None` for an item
+    /// of a database older than schema 14, which recorded none.
+    pub kind: Option<OpKind>,
+    /// Whether the last approval of the count carries it.
+    pub approved: bool,
+}
+
+/// How long a mass-change count has gone without a counted change (R1's
+/// quiet period), read on the machine's elapsed time, never on the wall
+/// clock: a clock that is skewed or jumps never ends a count early.
+///
+/// Invariant: `quiet_ns` is quiet time the engine has seen up to the
+/// reading, in this boot and earlier ones; time the machine was off is
+/// never in it. Within the boot `boot_id`, the quiet time at a later
+/// reading is `quiet_ns` plus the elapsed time since `monotonic_ns`; in a
+/// later boot it is `quiet_ns` plus that boot's elapsed time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuietStamp {
+    /// The boot of the reading (`Clock::boot_id`).
+    pub boot_id: String,
+    /// The machine's elapsed time at the reading (`Clock::monotonic_ns`).
+    pub monotonic_ns: u64,
+    /// The quiet time seen up to the reading.
+    pub quiet_ns: u64,
+    /// The wall clock at the reading, for display only: nothing is decided
+    /// by it.
+    pub wall_ns: i64,
+}
+
+impl QuietStamp {
+    /// A reading at a counted change: quiet from now.
+    pub fn fresh(clock: &dyn crate::env::Clock) -> QuietStamp {
+        QuietStamp {
+            boot_id: clock.boot_id(),
+            monotonic_ns: clock.monotonic_ns(),
+            quiet_ns: 0,
+            wall_ns: clock.now_ns(),
+        }
+    }
+
+    /// The same count read again now: the quiet time grows by the elapsed
+    /// time since the reading in the same boot, or by the elapsed time of
+    /// this boot when the machine booted since. When the host cannot name
+    /// its boot, or elapsed time reads less than at the reading (which a
+    /// boot clock never does), nothing is added: in doubt, the count goes
+    /// on.
+    #[must_use]
+    pub fn read_again(&self, clock: &dyn crate::env::Clock) -> QuietStamp {
+        let boot = clock.boot_id();
+        let now = clock.monotonic_ns();
+        let added = if boot.is_empty() || self.boot_id.is_empty() {
+            0
+        } else if boot == self.boot_id {
+            now.saturating_sub(self.monotonic_ns)
+        } else {
+            now
+        };
+        QuietStamp {
+            boot_id: boot,
+            monotonic_ns: now,
+            quiet_ns: self.quiet_ns.saturating_add(added),
+            wall_ns: clock.now_ns(),
+        }
+    }
 }
 
 /// Everything the store holds about one node.

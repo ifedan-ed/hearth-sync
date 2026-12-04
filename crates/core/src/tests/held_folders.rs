@@ -1,0 +1,1417 @@
+//! The sync lead's two rulings on folders the device holds out of sync,
+//! checked end to end against the test kit.
+//!
+//! Ruling A, the held-folder principle: a move into a folder held out of
+//! sync waits with that folder, and the folder's one listing covers
+//! everything waiting on it. A held folder is a top folder of home Hearth
+//! refused `e2ee_required` (contract (p)), or the person's own folder at a
+//! mount's place, listed `mount_place_taken` (E62, E70). The listing covers
+//! the move (Hearth's old place left as it is, not downloaded again), a
+//! delete of the moved item's old parent held back by the move, and
+//! Hearth-only items below the old place. Exactly that one listing stands,
+//! nothing is uploaded, and once the folder is made on Hearth or freed the
+//! moves go first, then the held deletes, by the ordinary rows. Nothing is
+//! ever uploaded into a mount from inside a `mount_place_taken` folder.
+//! Every point is checked for both kinds of held folder.
+//!
+//! Ruling B, a removed share folder: a share whose folder the person
+//! removed on the device (`MountRootMissing`, E55, E70) is not synced on
+//! that device. A home item Hearth moves into it leaves the device by the
+//! ordinary rows (as R21 part 2) and stays on Hearth in the share; an edit
+//! the device made before it learnt of the move goes up as new in home;
+//! nothing is ever downloaded into the removed share's folder.
+
+use super::*;
+use crate::engine::Event;
+use crate::ids::RemoteId;
+use crate::names::LocalPath;
+use crate::tree::ProblemKind;
+
+/// What the engine lists, as (kind, path).
+fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
+    e.observe()
+        .expect("observable")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect()
+}
+
+/// The requests since `from` that change something on Hearth or bring a
+/// file down (a `read` is a download).
+fn writes_since(w: &World, from: usize) -> Vec<String> {
+    w.remote.log[from..]
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.as_str(),
+                "move"
+                    | "delete_file"
+                    | "delete_folder"
+                    | "create_file"
+                    | "upload_start"
+                    | "read"
+                    | "make_folder"
+                    | "replace_content"
+                    | "copy"
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+/// Where the first request of one of `names` stands in `writes`.
+fn first_of(writes: &[String], names: &[&str]) -> Option<usize> {
+    writes.iter().position(|r| names.contains(&r.as_str()))
+}
+
+/// Tells the engine to look at both sides, then runs to idle.
+fn look_at_both(w: &mut World, e: &mut Engine<MemStore>) {
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(w, e);
+}
+
+// ----- Ruling A: the held-folder principle -----
+
+/// The two kinds of folder held out of sync.
+#[derive(Clone, Copy, Debug)]
+enum Held {
+    /// A plain top folder of home, refused `e2ee_required` under the
+    /// person's encryption policy.
+    E2eeRequired,
+    /// The person's own folder at the place of a share the device never
+    /// knew there, listed `mount_place_taken`.
+    PlaceTaken,
+}
+
+impl Held {
+    /// The held folder's name on the device.
+    fn folder(self) -> &'static str {
+        match self {
+            Held::E2eeRequired => "Plain",
+            Held::PlaceTaken => "Team",
+        }
+    }
+
+    /// The kind of the folder's one listing.
+    fn kind(self) -> ProblemKind {
+        match self {
+            Held::E2eeRequired => ProblemKind::E2eeRequired,
+            Held::PlaceTaken => ProblemKind::MountPlaceTaken,
+        }
+    }
+
+    /// Where the folder and what it holds end up on Hearth once freed:
+    /// the refused folder at its own name; the person's folder at the name
+    /// they moved it to (the share keeps its own place, `Team`).
+    fn freed_place(self) -> &'static str {
+        match self {
+            Held::E2eeRequired => "Plain",
+            Held::PlaceTaken => "Mine",
+        }
+    }
+
+    /// Makes the held folder, holding a file of the person's
+    /// (`mine.txt`), and settles: it is listed, alone, and nothing of it
+    /// reaches Hearth.
+    fn hold(self, w: &mut World, e: &mut Engine<MemStore>) {
+        match self {
+            Held::E2eeRequired => w.remote.e2ee_required = true,
+            Held::PlaceTaken => {
+                w.remote
+                    .add_mount("team:1", "share", "team:1", "Team", "ada");
+                w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+            }
+        }
+        w.fs.mkdir_all(&[self.folder()]);
+        w.fs.write(&[self.folder(), "mine.txt"], b"mine");
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::RemoteHint);
+        settle(w, e);
+        assert_eq!(listed(e), vec![(self.kind(), self.folder().to_owned())]);
+        self.assert_nothing_in_the_mount(w);
+        assert!(w.remote.read_path(&[self.folder(), "mine.txt"]).is_none());
+    }
+
+    /// Frees the folder: the policy lifts, and home's feed says so; or the
+    /// person moves their folder away from the share's place.
+    fn free(self, w: &mut World, e: &mut Engine<MemStore>) {
+        match self {
+            Held::E2eeRequired => {
+                w.remote.set_e2ee_policy("off", true);
+                e.notify(Event::RemoteHint);
+            }
+            Held::PlaceTaken => {
+                w.fs.rename(&["Team"], &["Mine"]);
+                e.notify(Event::FolderChanged(LocalPath::root()));
+            }
+        }
+        settle(w, e);
+    }
+
+    /// Nothing of the person's folder went into the share: the share holds
+    /// only its own file (no-op for the encryption kind, which has no
+    /// mount).
+    fn assert_nothing_in_the_mount(self, w: &World) {
+        if let Held::PlaceTaken = self {
+            let in_share: Vec<String> = w
+                .remote
+                .files()
+                .into_keys()
+                .filter(|k| k.starts_with("Team/"))
+                .collect();
+            assert_eq!(
+                in_share,
+                vec!["Team/theirs.txt".to_owned()],
+                "nothing is uploaded into a mount from a mount_place_taken folder: {:?}",
+                w.remote.log
+            );
+        }
+    }
+}
+
+/// Ruling A, exactly one listing: the person's folder at a share's place
+/// is listed `mount_place_taken` once, as the folder, before and while a
+/// move waits on it. The share's root (never on the disk) waits for that
+/// folder unlisted, covered by its listing; before, each carried the
+/// listing at the same path. Ruling A's points are checked through
+/// `listed` too, with no deduplication, so a second listing is seen.
+#[test]
+fn held_a_a_mount_place_taken_folder_is_listed_once() {
+    let held = Held::PlaceTaken;
+    let (mut w, mut e, _) = scene(25_403, held, &[]);
+    assert_eq!(listed(&e), vec![(held.kind(), "Team".to_owned())]);
+    move_in(&mut w, &mut e, held);
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e), vec![(held.kind(), "Team".to_owned())]);
+}
+
+/// A home with `a/f.txt` synced (and whatever `more` adds), the held
+/// folder of `held`'s kind made and listed. Returns `a/f.txt`'s entry.
+fn scene(seed: u64, held: Held, more: &[(&[&str], &[u8])]) -> (World, Engine<MemStore>, RemoteId) {
+    let mut files: Vec<(&[&str], &[u8])> = vec![(&["a", "f.txt"], b"f")];
+    files.extend_from_slice(more);
+    let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &files);
+    let id = w.remote.id_at(&["a", "f.txt"]).expect("synced");
+    held.hold(&mut w, &mut e);
+    (w, e, id)
+}
+
+/// The person moves `a/f.txt` into the held folder.
+fn move_in(w: &mut World, e: &mut Engine<MemStore>, held: Held) {
+    w.fs.rename(&["a", "f.txt"], &[held.folder(), "f.txt"]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["a"])));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&[held.folder()])));
+}
+
+/// The waiting state of ruling A, checked twice (after the change and
+/// after another look at both sides): nothing sent or brought down since
+/// `from`, Hearth's old place `a/f.txt` as it was under its own entry, not
+/// downloaded again on the device, the file in the held folder, and exactly
+/// the folder's one listing.
+fn assert_waiting(w: &mut World, e: &mut Engine<MemStore>, held: Held, from: usize, id: &RemoteId) {
+    for _ in 0..2 {
+        assert_empty(&writes_since(w, from));
+        assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(id));
+        assert_eq!(
+            w.remote.read_path(&["a", "f.txt"]).as_deref(),
+            Some(&b"f"[..]),
+            "Hearth's old place is left as it is"
+        );
+        assert!(!w.fs.exists(&["a", "f.txt"]), "not downloaded again");
+        assert_eq!(
+            w.fs.read_file(&[held.folder(), "f.txt"]).as_deref(),
+            Some(&b"f"[..])
+        );
+        assert_eq!(
+            listed(e),
+            vec![(held.kind(), held.folder().to_owned())],
+            "the folder's one listing covers what waits on it"
+        );
+        held.assert_nothing_in_the_mount(w);
+        look_at_both(w, e);
+    }
+}
+
+/// After the folder is freed: the moved file reached the folder's place
+/// on Hearth by a move that kept its entry, nothing is listed, the run
+/// converged and nothing was lost.
+fn assert_freed(w: &World, e: &Engine<MemStore>, held: Held, id: &RemoteId, saved: &[&[u8]]) {
+    assert_eq!(
+        w.remote.id_at(&[held.freed_place(), "f.txt"]).as_ref(),
+        Some(id),
+        "moved, the same entry: {:?}",
+        w.remote.log
+    );
+    assert!(w.remote.id_at(&["a", "f.txt"]).is_none());
+    assert_eq!(
+        w.remote
+            .read_path(&[held.freed_place(), "mine.txt"])
+            .as_deref(),
+        Some(&b"mine"[..])
+    );
+    held.assert_nothing_in_the_mount(w);
+    assert_empty(&listed(e));
+    assert_converged(w, e);
+    assert_nothing_lost(w, saved);
+}
+
+/// Ruling A, point (1), the move: a synced file moved into the held folder
+/// waits with it; Hearth's old place is left as it is and not downloaded
+/// again, the folder's listing is the only one, nothing is uploaded. Freed,
+/// the file goes by an ordinary move that keeps its entry.
+fn a_move_waits(seed: u64, held: Held) {
+    let (mut w, mut e, id) = scene(seed, held, &[]);
+    let from = w.remote.log.len();
+    move_in(&mut w, &mut e, held);
+    settle(&mut w, &mut e);
+    assert_waiting(&mut w, &mut e, held, from, &id);
+    let from = w.remote.log.len();
+    held.free(&mut w, &mut e);
+    let writes = writes_since(&w, from);
+    assert_eq!(
+        writes.iter().filter(|r| *r == "move").count(),
+        1,
+        "{writes:?}"
+    );
+    assert_eq!(
+        first_of(&writes, &["delete_file", "delete_folder"]),
+        None,
+        "{writes:?}"
+    );
+    assert_freed(&w, &e, held, &id, &[b"f", b"mine"]);
+}
+
+/// Ruling A (1) for a top folder refused `e2ee_required`.
+#[test]
+fn held_a1_a_move_into_an_e2ee_refused_folder_waits_with_it() {
+    a_move_waits(25_101, Held::E2eeRequired);
+}
+
+/// Ruling A (1) for the person's folder listed `mount_place_taken`.
+#[test]
+fn held_a1_a_move_into_a_mount_place_taken_folder_waits_with_it() {
+    a_move_waits(25_102, Held::PlaceTaken);
+}
+
+/// Ruling A, point (2), a parent delete held back by the waiting move: the
+/// person moves `a/f.txt` into the held folder and deletes `a`. On Hearth
+/// `a` still holds the file, so its delete waits with the move: nothing is
+/// deleted, `a` is not listed by itself, nothing is uploaded or brought
+/// down. Freed, the move goes first, then the delete of `a`, and the run
+/// converges.
+fn a_parent_delete_waits(seed: u64, held: Held) {
+    let (mut w, mut e, id) = scene(seed, held, &[]);
+    let from = w.remote.log.len();
+    move_in(&mut w, &mut e, held);
+    w.fs.remove(&["a"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(w.remote.id_at(&["a"]).is_some(), "the delete is held back");
+    assert!(!w.fs.exists(&["a"]), "the person's delete stands here");
+    assert_waiting(&mut w, &mut e, held, from, &id);
+    let from = w.remote.log.len();
+    held.free(&mut w, &mut e);
+    let writes = writes_since(&w, from);
+    let moved = first_of(&writes, &["move"]).expect("the move is sent");
+    let deleted = first_of(&writes, &["delete_file", "delete_folder"]).expect("the delete is sent");
+    assert!(moved < deleted, "the move goes first: {writes:?}");
+    assert!(w.remote.id_at(&["a"]).is_none(), "{writes:?}");
+    assert_freed(&w, &e, held, &id, &[b"f", b"mine"]);
+}
+
+/// Ruling A (2) for a top folder refused `e2ee_required`.
+#[test]
+fn held_a2_the_old_parents_delete_waits_behind_a_move_into_an_e2ee_refused_folder() {
+    a_parent_delete_waits(25_201, Held::E2eeRequired);
+}
+
+/// Ruling A (2) for the person's folder listed `mount_place_taken`.
+#[test]
+fn held_a2_the_old_parents_delete_waits_behind_a_move_into_a_mount_place_taken_folder() {
+    a_parent_delete_waits(25_202, Held::PlaceTaken);
+}
+
+/// Ruling A, point (3), Hearth-only items below the old place: as (2),
+/// and another device has put `a/web.txt` on Hearth, which this device
+/// never held. The folder's listing covers it too: nothing else is listed,
+/// nothing is deleted or uploaded, Hearth keeps it. Freed, the move goes
+/// first; the held delete of `a`, by the ordinary rows (R21), does not take
+/// what the device never held, and the run converges with `a/web.txt` on
+/// both sides.
+fn a_hearth_only_item_waits(seed: u64, held: Held) {
+    let (mut w, mut e, id) = scene(seed, held, &[]);
+    let from = w.remote.log.len();
+    w.remote.client_write(&["a", "web.txt"], b"web");
+    move_in(&mut w, &mut e, held);
+    w.fs.remove(&["a"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let waiting = |w: &World, e: &Engine<MemStore>| {
+        let writes: Vec<String> = writes_since(w, from)
+            .into_iter()
+            .filter(|r| r != "read")
+            .collect();
+        assert_empty(&writes);
+        assert_eq!(
+            w.remote.read_path(&["a", "web.txt"]).as_deref(),
+            Some(&b"web"[..])
+        );
+        assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(&id));
+        assert!(!w.fs.exists(&["a", "f.txt"]), "not downloaded again");
+        assert_eq!(
+            listed(e),
+            vec![(held.kind(), held.folder().to_owned())],
+            "the folder's one listing covers the Hearth-only item"
+        );
+        held.assert_nothing_in_the_mount(w);
+    };
+    waiting(&w, &e);
+    look_at_both(&mut w, &mut e);
+    waiting(&w, &e);
+    let from = w.remote.log.len();
+    held.free(&mut w, &mut e);
+    let writes = writes_since(&w, from);
+    let moved = first_of(&writes, &["move"]).expect("the move is sent");
+    if let Some(deleted) = first_of(&writes, &["delete_file", "delete_folder"]) {
+        assert!(moved < deleted, "the move goes first: {writes:?}");
+    }
+    assert_eq!(
+        w.remote.read_path(&["a", "web.txt"]).as_deref(),
+        Some(&b"web"[..]),
+        "what the device never held is not deleted"
+    );
+    assert_eq!(
+        w.fs.read_file(&["a", "web.txt"]).as_deref(),
+        Some(&b"web"[..])
+    );
+    assert_freed(&w, &e, held, &id, &[b"f", b"mine", b"web"]);
+}
+
+/// Ruling A (3) for a top folder refused `e2ee_required`.
+#[test]
+fn held_a3_a_hearth_only_item_below_the_old_place_waits_with_an_e2ee_refused_folder() {
+    a_hearth_only_item_waits(25_301, Held::E2eeRequired);
+}
+
+/// Ruling A (3) for the person's folder listed `mount_place_taken`.
+#[test]
+fn held_a3_a_hearth_only_item_below_the_old_place_waits_with_a_mount_place_taken_folder() {
+    a_hearth_only_item_waits(25_302, Held::PlaceTaken);
+}
+
+/// Ruling A, the folder created on Hearth: the refused folder `Plain` is
+/// made on Hearth by another client (an encrypted folder made there, while
+/// the policy still stands). The device's folder is that folder now: the
+/// waiting move goes first, then the held delete of `a`, and the run
+/// converges.
+#[test]
+fn held_a_the_refused_folder_made_on_hearth_releases_the_move_then_the_delete() {
+    let held = Held::E2eeRequired;
+    let (mut w, mut e, id) = scene(25_401, held, &[]);
+    let from = w.remote.log.len();
+    move_in(&mut w, &mut e, held);
+    w.fs.remove(&["a"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_waiting(&mut w, &mut e, held, from, &id);
+    let from = w.remote.log.len();
+    w.remote.client_mkdir(&["Plain"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let writes = writes_since(&w, from);
+    let moved = first_of(&writes, &["move"]).expect("the move is sent");
+    let deleted = first_of(&writes, &["delete_file", "delete_folder"]).expect("the delete is sent");
+    assert!(moved < deleted, "the move goes first: {writes:?}");
+    assert!(!writes.iter().any(|r| r == "make_folder"), "{writes:?}");
+    assert!(w.remote.id_at(&["a"]).is_none(), "{writes:?}");
+    assert_freed(&w, &e, held, &id, &[b"f", b"mine"]);
+}
+
+/// Ruling A, nothing is ever uploaded into a mount from inside a
+/// `mount_place_taken` folder: the person edits the moved file while it
+/// waits there, and makes a new one beside it. Nothing goes into the
+/// share. The edit is not held (the ruling on seed 14152): it goes onto
+/// the file's entry at Hearth's old place, in home, by an upload and
+/// nothing else; the new file, which has no entry, waits with the folder.
+/// Once the person moves their folder away the file moves with its entry
+/// to the folder's new place in home, and the new file goes up there.
+#[test]
+fn held_a_an_edit_inside_a_mount_place_taken_folder_never_goes_into_the_mount() {
+    let held = Held::PlaceTaken;
+    let (mut w, mut e, id) = scene(25_402, held, &[]);
+    let from = w.remote.log.len();
+    move_in(&mut w, &mut e, held);
+    settle(&mut w, &mut e);
+    w.clock.advance(5_000_000_000);
+    w.fs.write(&["Team", "f.txt"], b"edited in the person's folder");
+    w.fs.write(&["Team", "new.txt"], b"new in the person's folder");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    let writes = writes_since(&w, from);
+    assert!(
+        !writes.iter().any(|r| matches!(
+            r.as_str(),
+            "move" | "delete_file" | "delete_folder" | "create_file" | "make_folder" | "copy"
+        )),
+        "only the edit is sent: {writes:?}"
+    );
+    assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(&id));
+    assert_eq!(
+        w.remote.read_path(&["a", "f.txt"]).as_deref(),
+        Some(&b"edited in the person's folder"[..]),
+        "the edit goes onto its entry at the old place: {writes:?}"
+    );
+    assert!(
+        !w.remote
+            .files()
+            .values()
+            .any(|v| v == b"new in the person's folder"),
+        "the new file waits with the folder"
+    );
+    assert_eq!(listed(&e), vec![(held.kind(), "Team".to_owned())]);
+    held.assert_nothing_in_the_mount(&w);
+    held.free(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["Mine", "f.txt"]).as_deref(),
+        Some(&b"edited in the person's folder"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["Mine", "new.txt"]).as_deref(),
+        Some(&b"new in the person's folder"[..])
+    );
+    assert!(w.fs.exists(&["Team", "theirs.txt"]), "the share comes down");
+    assert_freed(
+        &w,
+        &e,
+        held,
+        &id,
+        &[
+            b"f",
+            b"mine",
+            b"edited in the person's folder",
+            b"new in the person's folder",
+        ],
+    );
+}
+
+// ----- Ruling B: a removed share folder -----
+
+/// A device that synced home (`files`) and the share `Team` (one file of
+/// the share's), whose person then removed the share's folder: it is
+/// listed `MountRootMissing` and not synced on this device.
+fn removed_share(seed: u64, files: &[(&[&str], &[u8])]) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    for (p, b) in files {
+        w.remote.client_write(p, b);
+    }
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.remove(&["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountRootMissing, "Team".to_owned())]
+    );
+    (w, e)
+}
+
+/// The device and Hearth agree outside the removed share, and the share's
+/// folder is not on the device; the share stays listed, alone; the state
+/// is consistent.
+fn assert_converged_outside_the_share(w: &World, e: &Engine<MemStore>) {
+    let remote: BTreeMap<String, Vec<u8>> = w
+        .remote
+        .files()
+        .into_iter()
+        .filter(|(k, _)| !k.starts_with("Team/"))
+        .collect();
+    assert_eq!(w.fs.user_files(), remote, "disk and Hearth differ");
+    assert!(
+        !w.fs.exists(&["Team"]),
+        "nothing is downloaded into the removed share's folder"
+    );
+    assert_eq!(
+        listed(e),
+        vec![(ProblemKind::MountRootMissing, "Team".to_owned())]
+    );
+    let c = check_consistency(e.store()).expect("readable");
+    assert!(c.is_empty(), "I11: {c:#?}");
+}
+
+/// Ruling B: Hearth moves a home file into the removed share. The device's
+/// copy leaves by the ordinary rows (as R21 part 2: Hearth's current file
+/// holds the content), the content stays on Hearth in the share, nothing is
+/// downloaded into the share's folder, and so it stays after a restart.
+#[test]
+fn held_b_a_home_file_moved_into_a_removed_share_leaves_the_device() {
+    let (mut w, mut e) = removed_share(25_501, &[(&["h.txt"], b"h")]);
+    let from = w.remote.log.len();
+    w.remote.client_move(&["h.txt"], &["Team", "h.txt"]);
+    look_at_both(&mut w, &mut e);
+    assert!(!w.fs.exists(&["h.txt"]), "{:?}", &w.remote.log[from..]);
+    assert_eq!(
+        w.remote.read_path(&["Team", "h.txt"]).as_deref(),
+        Some(&b"h"[..])
+    );
+    assert_empty(&writes_since(&w, from));
+    assert_converged_outside_the_share(&w, &e);
+    assert_nothing_lost(&w, &[b"h", b"theirs"]);
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    let from = w.remote.log.len();
+    look_at_both(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    assert_converged_outside_the_share(&w, &e);
+}
+
+/// Ruling B for a folder: Hearth moves home's `d` (a file and a subfolder
+/// in it) into the removed share. The device's copies leave by the ordinary
+/// rows, Hearth keeps them in the share, and nothing comes down.
+#[test]
+fn held_b_a_home_folder_moved_into_a_removed_share_leaves_the_device() {
+    let (mut w, mut e) = removed_share(
+        25_502,
+        &[(&["d", "x.txt"], b"x"), (&["d", "sub", "y.txt"], b"y")],
+    );
+    let from = w.remote.log.len();
+    w.remote.client_move(&["d"], &["Team", "d"]);
+    look_at_both(&mut w, &mut e);
+    assert!(!w.fs.exists(&["d"]), "{:?}", &w.remote.log[from..]);
+    assert_eq!(
+        w.remote
+            .read_path(&["Team", "d", "sub", "y.txt"])
+            .as_deref(),
+        Some(&b"y"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "d", "x.txt"]).as_deref(),
+        Some(&b"x"[..])
+    );
+    assert_empty(&writes_since(&w, from));
+    assert_converged_outside_the_share(&w, &e);
+    assert_nothing_lost(&w, &[b"x", b"y", b"theirs"]);
+}
+
+/// Ruling B, an edit made before the device learns of the move: the person
+/// edits `h.txt` while Hearth moves it into the removed share. The edit goes
+/// up as a new file in home (not into the share, not over the moved entry),
+/// Hearth's share keeps the old content, and nothing comes down into the
+/// share's folder.
+#[test]
+fn held_b_an_edit_made_before_the_move_is_known_goes_up_new_in_home() {
+    let (mut w, mut e) = removed_share(25_503, &[(&["h.txt"], b"h")]);
+    let moved = w.remote.id_at(&["h.txt"]).expect("synced");
+    w.clock.advance(5_000_000_000);
+    w.fs.write(&["h.txt"], b"edited here");
+    w.remote.client_move(&["h.txt"], &["Team", "h.txt"]);
+    let from = w.remote.log.len();
+    look_at_both(&mut w, &mut e);
+    let fresh = w.remote.id_at(&["h.txt"]).expect("the edit goes up");
+    assert_ne!(fresh, moved, "a new file, not the moved entry");
+    assert_eq!(
+        w.remote.read_path(&["h.txt"]).as_deref(),
+        Some(&b"edited here"[..]),
+        "{:?}",
+        &w.remote.log[from..]
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "h.txt"]).as_deref(),
+        Some(&b"h"[..]),
+        "the share keeps the old content"
+    );
+    assert_eq!(
+        w.fs.read_file(&["h.txt"]).as_deref(),
+        Some(&b"edited here"[..])
+    );
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r == "read"),
+        "nothing comes down: {:?}",
+        &w.remote.log[from..]
+    );
+    assert_converged_outside_the_share(&w, &e);
+    assert_nothing_lost(&w, &[b"h", b"edited here", b"theirs"]);
+}
+
+/// The lead's ruling on seed 46119, in a world contract (o) allows (a
+/// mount never arrives at a name a home entry holds, but a case twin can,
+/// and a case-insensitive volume holds one of the two: R42's clash): the
+/// share `Team` waits as `name_clash` beside home's `team` and is not
+/// synced on this device. The web moves a home file into it while the
+/// device holds an edit of it not yet sent: the edit goes up as new in
+/// home at its place on the device, Hearth's moved copy in the share is
+/// left as it is, and nothing is lost. The review's scene (2026-12-04,
+/// finding 3); it fails with `root_held_off` off.
+#[test]
+fn ruling_46119_an_unsent_edit_moved_into_a_share_held_off_by_a_case_twin_goes_up_in_home() {
+    let (mut w, mut e) = synced(
+        46_303,
+        VolumeRules::MACOS,
+        &[(&["h.txt"], b"synced"), (&["team"], b"a file of home")],
+    );
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(
+        listed(&e).iter().any(|(k, _)| *k == ProblemKind::NameClash),
+        "the share waits as a name clash: {:?}",
+        listed(&e)
+    );
+    w.fs.write(&["h.txt"], b"edited here");
+    w.remote.client_move(&["h.txt"], &["Team", "h.txt"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["h.txt"]).as_deref(),
+        Some(&b"edited here"[..]),
+        "the edit goes up as new in home: {:?}",
+        listed(&e)
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "h.txt"]).as_deref(),
+        Some(&b"synced"[..]),
+        "Hearth's moved copy is left as it is"
+    );
+    assert_eq!(
+        w.fs.read_file(&["h.txt"]).as_deref(),
+        Some(&b"edited here"[..])
+    );
+    assert_nothing_lost(&w, &[b"synced", b"edited here"]);
+}
+
+/// Review 2026-12-04, finding 1: the person moves a file out of a share
+/// into home, then removes the share's folder, before the engine has sent
+/// anything. That move is the person's (E58's cross-mount move: the file
+/// goes up at its new place), not Hearth's move into a removed share
+/// (ruling B): the file stays in home on the device and reaches Hearth
+/// there, and the share's copy is left as it is. Before, ruling B's split
+/// took it for Hearth's move and removed it from home on the device.
+#[test]
+fn rv6_a_file_moved_out_of_a_share_whose_folder_is_then_removed_stays_in_home() {
+    let (mut w, mut e) = setup(46_301, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_write(&["Team", "keep.txt"], b"keep");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.rename(&["Team", "theirs.txt"], &["mine.txt"]);
+    w.fs.remove(&["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["mine.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["mine.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..]),
+        "the share's copy is left as it is while its folder is removed"
+    );
+    assert_empty(&w.fs.trash);
+    assert_nothing_lost(&w, &[b"theirs", b"keep"]);
+}
+
+/// The same, with the engine reading the move a few steps before the
+/// share's folder is removed (the upload not yet run).
+#[test]
+fn rv6_a_move_out_of_a_share_read_before_its_folder_is_removed_stays_in_home() {
+    let (mut w, mut e) = setup(46_302, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_write(&["Team", "keep.txt"], b"keep");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.rename(&["Team", "theirs.txt"], &["mine.txt"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    for _ in 0..3 {
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    w.fs.remove(&["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["mine.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert!(
+        w.remote.files().values().any(|v| v == b"theirs"),
+        "the file is on Hearth"
+    );
+    assert_empty(&w.fs.trash);
+    assert_nothing_lost(&w, &[b"theirs", b"keep"]);
+}
+/// The lead's ruling on seed 14152 (the 46119 principle wins over the
+/// held-folder principle): offline, the device edits `d2/n2` and moves
+/// `d2` into its own new folder `n5`; Hearth then moves the share `Team`
+/// onto `n5` (an admin's mount move). The mount waits on the person's
+/// folder, which holds the place, and stays listed; but the unsent edit
+/// inside it never waits on the device only: holds keep names and moves,
+/// never unsent content. The edit goes onto the entry it was synced from,
+/// `d2/n2`, where Hearth still holds its base; only the move of `d2`
+/// stays held, and the share's entries are left as they are.
+#[test]
+fn ruling_14152_an_unsent_edit_in_a_folder_a_mount_arrives_on_goes_up_in_home() {
+    let (mut w, mut e) = setup(14_152, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_write(&["d2", "n2"], b"n2 synced");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.write(&["d2", "n2"], b"n2 edited here");
+    w.fs.mkdir_all(&["n5"]);
+    w.fs.rename(&["d2"], &["n5", "d2"]);
+    w.remote.mount_mut("team:1").path = "n5".into();
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let files = w.remote.files();
+    assert_eq!(
+        w.remote.read_path(&["d2", "n2"]).as_deref(),
+        Some(&b"n2 edited here"[..]),
+        "the edit goes onto the entry it was synced from: {files:?} {:?}",
+        listed(&e)
+    );
+    assert!(
+        !files.keys().any(|p| p.starts_with("Team")),
+        "no home folder Team, no new name: {files:?}"
+    );
+    assert_eq!(
+        w.remote.read_path(&["n5", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["n5", "d2", "n2"]).as_deref(),
+        Some(&b"n2 edited here"[..]),
+        "the device's file stays where the person put it"
+    );
+    assert_nothing_lost(&w, &[b"theirs", b"n2 synced", b"n2 edited here"]);
+}
+
+/// The lead's ruling on seed 14152, for both kinds of held folder (no
+/// exception for `mount_place_taken`): the person moves `a/f.txt` into the
+/// held folder and edits it there. The move waits with the folder, listed
+/// once; the edit goes onto Hearth's `a/f.txt`, the entry it was synced
+/// from, which stays at its place.
+#[test]
+fn ruling_14152_an_edit_inside_a_held_folder_goes_onto_its_entry() {
+    for (seed, held) in [(14_153, Held::E2eeRequired), (14_154, Held::PlaceTaken)] {
+        let (mut w, mut e, id) = scene(seed, held, &[]);
+        move_in(&mut w, &mut e, held);
+        w.fs.write(&[held.folder(), "f.txt"], b"f edited here");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&[held.folder()])));
+        settle(&mut w, &mut e);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(
+            w.remote.id_at(&["a", "f.txt"]).as_ref(),
+            Some(&id),
+            "{held:?}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["a", "f.txt"]).as_deref(),
+            Some(&b"f edited here"[..]),
+            "{held:?}: the edit is not held: {:?}",
+            listed(&e)
+        );
+        assert_eq!(
+            listed(&e),
+            vec![(held.kind(), held.folder().to_owned())],
+            "{held:?}"
+        );
+        held.assert_nothing_in_the_mount(&w);
+        assert_nothing_lost(&w, &[b"f", b"f edited here"]);
+    }
+}
+
+/// A home with `a/f.txt` and `b/c/g.txt` synced and the held folder of
+/// `held`'s kind listed; the person then moves `b/c/g.txt` into the held
+/// folder and edits it there. Returns `b/c/g.txt`'s entry.
+fn an_edit_moved_into_the_hold(seed: u64, held: Held) -> (World, Engine<MemStore>, RemoteId) {
+    let (mut w, e, _) = scene(seed, held, &[(&["b", "c", "g.txt"], b"g")]);
+    let id = w.remote.id_at(&["b", "c", "g.txt"]).expect("synced");
+    w.fs.rename(&["b", "c", "g.txt"], &[held.folder(), "g.txt"]);
+    w.fs.write(&[held.folder(), "g.txt"], b"g edited here");
+    (w, e, id)
+}
+
+/// Tells the engine of the move of `b/c/g.txt` into the held folder and
+/// of Hearth's news, and settles twice (the second look changes nothing).
+fn see_the_move_and_hearth(w: &mut World, e: &mut Engine<MemStore>, held: Held) {
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["b", "c"])));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&[held.folder()])));
+    e.notify(Event::RemoteHint);
+    settle(w, e);
+    look_at_both(w, e);
+}
+
+/// Ruling A, the entry changed: the person moved `b/c/g.txt` into the held
+/// folder and edited it, and the web edited Hearth's `b/c/g.txt` too. The
+/// two versions meet as anywhere (A): Hearth's comes down at the file's
+/// place on the device, and the device's becomes the ordinary conflict
+/// copy, which goes up beside the entry, in `b/c`, never waiting in the
+/// held folder. Only the moves stay held; the folder's listing is the
+/// only one.
+#[test]
+fn ruling_a_an_edit_inside_a_held_folder_of_an_entry_hearth_changed_is_a_conflict_copy_beside_it() {
+    for (seed, held) in [(14_155, Held::E2eeRequired), (14_156, Held::PlaceTaken)] {
+        let (mut w, mut e, id) = an_edit_moved_into_the_hold(seed, held);
+        w.remote.client_write(&["b", "c", "g.txt"], b"g by the web");
+        see_the_move_and_hearth(&mut w, &mut e, held);
+        assert_eq!(
+            w.remote.id_at(&["b", "c", "g.txt"]).as_ref(),
+            Some(&id),
+            "{held:?}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["b", "c", "g.txt"]).as_deref(),
+            Some(&b"g by the web"[..]),
+            "{held:?}"
+        );
+        let copies: Vec<String> = w
+            .remote
+            .files()
+            .into_iter()
+            .filter(|(_, v)| v == b"g edited here")
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(copies.len(), 1, "{held:?}: {copies:?} {:?}", listed(&e));
+        assert!(
+            copies[0].starts_with("b/c/g (conflict "),
+            "{held:?}: the copy stands beside the entry: {copies:?}"
+        );
+        assert_eq!(
+            w.fs.read_file(&[held.folder(), "g.txt"]).as_deref(),
+            Some(&b"g by the web"[..]),
+            "{held:?}"
+        );
+        assert_eq!(
+            listed(&e),
+            vec![(held.kind(), held.folder().to_owned())],
+            "{held:?}"
+        );
+        held.assert_nothing_in_the_mount(&w);
+        assert_nothing_lost(&w, &[b"g", b"g edited here", b"g by the web"]);
+    }
+}
+
+/// Ruling A, the entry deleted: the web deleted Hearth's `b/c/g.txt`
+/// while the person moved the file into the held folder and edited it.
+/// The edit goes up as new at its last synced place, `b/c/g.txt`; only
+/// the move stays held.
+#[test]
+fn ruling_a_an_edit_inside_a_held_folder_of_an_entry_hearth_deleted_goes_up_at_its_last_place() {
+    for (seed, held) in [(14_157, Held::E2eeRequired), (14_158, Held::PlaceTaken)] {
+        let (mut w, mut e, id) = an_edit_moved_into_the_hold(seed, held);
+        w.remote.client_delete(&["b", "c", "g.txt"]);
+        see_the_move_and_hearth(&mut w, &mut e, held);
+        assert_eq!(
+            w.remote.read_path(&["b", "c", "g.txt"]).as_deref(),
+            Some(&b"g edited here"[..]),
+            "{held:?}: {:?}",
+            listed(&e)
+        );
+        assert_ne!(
+            w.remote.id_at(&["b", "c", "g.txt"]).as_ref(),
+            Some(&id),
+            "{held:?}: a new entry"
+        );
+        assert_eq!(
+            w.fs.read_file(&[held.folder(), "g.txt"]).as_deref(),
+            Some(&b"g edited here"[..]),
+            "{held:?}"
+        );
+        assert_eq!(
+            listed(&e),
+            vec![(held.kind(), held.folder().to_owned())],
+            "{held:?}"
+        );
+        held.assert_nothing_in_the_mount(&w);
+        assert_nothing_lost(&w, &[b"g", b"g edited here"]);
+    }
+}
+
+/// Ruling B.2 behind a hold: the web deleted the folder `b/c`, the last
+/// synced place of the file the person moved into the held folder and
+/// edited. The folder is made new on Hearth under the same name for the
+/// edit, which goes up in it; the device keeps its (empty) folder, and
+/// only the move stays held.
+#[test]
+fn ruling_b2_the_last_synced_folder_of_a_held_edit_is_made_again_for_it() {
+    for (seed, held) in [(28_213, Held::E2eeRequired), (28_214, Held::PlaceTaken)] {
+        let (mut w, mut e, _) = an_edit_moved_into_the_hold(seed, held);
+        let folder = w.remote.id_at(&["b", "c"]).expect("synced");
+        w.remote.client_delete(&["b", "c"]);
+        see_the_move_and_hearth(&mut w, &mut e, held);
+        assert_eq!(
+            w.remote.read_path(&["b", "c", "g.txt"]).as_deref(),
+            Some(&b"g edited here"[..]),
+            "{held:?}: {:?}",
+            listed(&e)
+        );
+        assert_ne!(
+            w.remote.id_at(&["b", "c"]).as_ref(),
+            Some(&folder),
+            "{held:?}: a new folder of the same name"
+        );
+        assert!(w.fs.exists(&["b", "c"]), "{held:?}");
+        assert_eq!(
+            w.fs.read_file(&[held.folder(), "g.txt"]).as_deref(),
+            Some(&b"g edited here"[..]),
+            "{held:?}"
+        );
+        assert_eq!(
+            listed(&e),
+            vec![(held.kind(), held.folder().to_owned())],
+            "{held:?}"
+        );
+        held.assert_nothing_in_the_mount(&w);
+        assert_nothing_lost(&w, &[b"g", b"g edited here"]);
+    }
+}
+
+/// Ruling B.2 with no hold: the web deleted the folder `n2` while the
+/// device held an unsent edit of `n2/n3`. The edit goes up as new at its
+/// last synced path, in a folder `n2` made new in home (the ordinary rows
+/// B and F), and the unchanged file beside it leaves the device.
+#[test]
+fn ruling_b2_an_unsent_edit_in_a_folder_hearth_deleted_goes_up_in_a_new_folder_of_its_name() {
+    let (mut w, mut e) = synced(
+        28_212,
+        VolumeRules::LINUX,
+        &[(&["n2", "n3"], b"n3 synced"), (&["n2", "keep"], b"kept")],
+    );
+    let folder = w.remote.id_at(&["n2"]).expect("synced");
+    w.fs.write(&["n2", "n3"], b"n3 edited here");
+    w.remote.client_delete(&["n2"]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["n2"])));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["n2", "n3"]).as_deref(),
+        Some(&b"n3 edited here"[..])
+    );
+    assert_ne!(w.remote.id_at(&["n2"]).as_ref(), Some(&folder));
+    assert!(w.remote.read_path(&["n2", "keep"]).is_none());
+    assert!(!w.fs.exists(&["n2", "keep"]));
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"n3 synced", b"n3 edited here", b"kept"]);
+}
+
+/// The 28211 scene up to the web's move: home's `n2` holds `n3` and
+/// `keep`, synced; the person's own folder `Club` holds the place where a
+/// share then arrives, so the share waits for a place, listed
+/// `mount_place_taken`; the device edits `n2/n3` and has not sent it.
+fn a_share_waiting_for_a_place(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = synced(
+        seed,
+        VolumeRules::LINUX,
+        &[(&["n2", "n3"], b"n3 synced"), (&["n2", "keep"], b"kept")],
+    );
+    w.fs.mkdir_all(&["Club"]);
+    w.fs.write(&["Club", "mine.txt"], b"mine");
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.client_write(&["Club", "theirs.txt"], b"theirs");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountPlaceTaken, "Club".to_owned())]
+    );
+    w.fs.write(&["n2", "n3"], b"n3 edited here");
+    (w, e)
+}
+
+/// What the share `Club` holds on Hearth, by path.
+fn in_club(w: &World) -> BTreeMap<String, Vec<u8>> {
+    w.remote
+        .files()
+        .into_iter()
+        .filter(|(k, _)| k.starts_with("Club/"))
+        .collect()
+}
+
+/// The lead's ruling on seed 28211 (B.1): the web moves home's folder
+/// `n2` into the share `Club`, which on this device waits for a place (the
+/// person's own folder holds it), while the device holds an unsent edit of
+/// `n2/n3`. The share is not synced here, so the edit never follows its
+/// entry into it: it goes up as new in home at its last synced path, in a
+/// folder `n2` made new in home under the same name. Nothing is written
+/// into the share, the folder's listing is the only one, and nothing is
+/// lost.
+#[test]
+fn ruling_28211_an_unsent_edit_moved_into_a_share_waiting_for_a_place_goes_up_in_home() {
+    let (mut w, mut e) = a_share_waiting_for_a_place(28_211);
+    w.remote.client_move(&["n2"], &["Club", "n2"]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["n2"])));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["n2", "n3"]).as_deref(),
+        Some(&b"n3 edited here"[..]),
+        "the edit goes up as new in home: {:?}",
+        listed(&e)
+    );
+    let club: Vec<(String, Vec<u8>)> = in_club(&w).into_iter().collect();
+    assert_eq!(
+        club,
+        vec![
+            ("Club/n2/keep".to_owned(), b"kept".to_vec()),
+            ("Club/n2/n3".to_owned(), b"n3 synced".to_vec()),
+            ("Club/theirs.txt".to_owned(), b"theirs".to_vec()),
+        ],
+        "nothing is written into the share"
+    );
+    assert_eq!(
+        w.fs.read_file(&["n2", "n3"]).as_deref(),
+        Some(&b"n3 edited here"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Club", "mine.txt"]).as_deref(),
+        Some(&b"mine"[..])
+    );
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountPlaceTaken, "Club".to_owned())]
+    );
+    assert_nothing_lost(&w, &[b"n3 synced", b"n3 edited here", b"kept", b"mine"]);
+}
+
+/// Ruling B.3, the right to create: the same scene with a home the device
+/// may not add to. The row that would carry the edit (new in home) is the
+/// ordinary refused write: the file stays untouched where it is and is
+/// listed itself, read-only; nothing is sent, and nothing is written into
+/// the share.
+#[test]
+fn ruling_b3_an_unsent_edit_that_may_not_go_up_new_in_home_is_listed_itself() {
+    let (mut w, mut e) = a_share_waiting_for_a_place(28_215);
+    w.remote.home_mut().perms = 31 & !4;
+    w.remote.client_move(&["n2"], &["Club", "n2"]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["n2"])));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["n2", "n3"]).as_deref(),
+        Some(&b"n3 edited here"[..]),
+        "untouched where it is"
+    );
+    assert!(
+        listed(&e).contains(&(ProblemKind::ReadOnly, "n2/n3".to_owned())),
+        "listed itself: {:?}",
+        listed(&e)
+    );
+    assert!(w.remote.read_path(&["n2", "n3"]).is_none());
+    assert_eq!(
+        in_club(&w).get("Club/n2/n3").map(Vec::as_slice),
+        Some(&b"n3 synced"[..]),
+        "nothing is written into the share"
+    );
+    assert_nothing_lost(&w, &[b"n3 synced", b"n3 edited here", b"kept", b"mine"]);
+}
+
+/// Ruling B.3, the right to update: the person moves `a/f.txt` into the
+/// held folder and edits it, in a home whose files the device may not
+/// change. That is 3.5's permission row, as anywhere: Hearth's version
+/// comes back at the file's name and the edit is kept as a conflict copy
+/// beside it, the file listed itself; the edit never waits unlisted
+/// behind the folder's listing. Hearth's entry is as it was, and the copy,
+/// a new file the home may take, goes up beside the entry.
+#[test]
+fn ruling_b3_an_edit_inside_a_held_folder_that_may_not_be_sent_is_listed_itself() {
+    for (seed, held) in [(28_216, Held::E2eeRequired), (28_217, Held::PlaceTaken)] {
+        let (mut w, mut e, id) = scene(seed, held, &[]);
+        w.remote.home_mut().perms = 31 & !2;
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        move_in(&mut w, &mut e, held);
+        w.fs.write(&[held.folder(), "f.txt"], b"f edited here");
+        settle(&mut w, &mut e);
+        let after_the_row = listed(&e);
+        assert!(
+            after_the_row.contains(&(ProblemKind::ReadOnly, format!("{}/f.txt", held.folder()))),
+            "{held:?}: listed itself: {after_the_row:?}"
+        );
+        look_at_both(&mut w, &mut e);
+        assert_eq!(
+            w.remote.id_at(&["a", "f.txt"]).as_ref(),
+            Some(&id),
+            "{held:?}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["a", "f.txt"]).as_deref(),
+            Some(&b"f"[..]),
+            "{held:?}"
+        );
+        assert_eq!(
+            w.fs.read_file(&[held.folder(), "f.txt"]).as_deref(),
+            Some(&b"f"[..]),
+            "{held:?}: Hearth's version is restored at the name"
+        );
+        let copies: Vec<String> =
+            w.fs.user_files()
+                .into_iter()
+                .filter(|(_, v)| v == b"f edited here")
+                .map(|(k, _)| k)
+                .collect();
+        assert_eq!(copies.len(), 1, "{held:?}: {copies:?}");
+        assert!(
+            copies[0].starts_with(&format!("{}/f (conflict ", held.folder())),
+            "{held:?}: the edit is kept beside it: {copies:?}"
+        );
+        let sent: Vec<String> = w
+            .remote
+            .files()
+            .into_iter()
+            .filter(|(_, v)| v == b"f edited here")
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(sent.len(), 1, "{held:?}: {sent:?} {:?}", listed(&e));
+        assert!(
+            sent[0].starts_with("a/f (conflict "),
+            "{held:?}: the copy goes up beside the entry: {sent:?}"
+        );
+        assert!(
+            listed(&e).contains(&(held.kind(), held.folder().to_owned())),
+            "{held:?}: {:?}",
+            listed(&e)
+        );
+        held.assert_nothing_in_the_mount(&w);
+        assert_nothing_lost(&w, &[b"f", b"f edited here"]);
+    }
+}
+
+/// Ruling B.4: a file the person made inside the folder the web then
+/// moved into the waiting share has no entry on Hearth. It goes up as new
+/// in home at its path, in the folder `n2` made new in home; it does not
+/// wait for the share, and nothing is written into the share.
+#[test]
+fn ruling_b4_a_file_made_in_a_folder_moved_into_a_share_waiting_for_a_place_goes_up_in_home() {
+    let (mut w, mut e) = a_share_waiting_for_a_place(28_218);
+    w.fs.write(&["n2", "made.txt"], b"made here");
+    w.remote.client_move(&["n2"], &["Club", "n2"]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["n2"])));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["n2", "made.txt"]).as_deref(),
+        Some(&b"made here"[..]),
+        "{:?}",
+        listed(&e)
+    );
+    assert_eq!(
+        w.remote.read_path(&["n2", "n3"]).as_deref(),
+        Some(&b"n3 edited here"[..])
+    );
+    let club: Vec<String> = in_club(&w).into_keys().collect();
+    assert_eq!(
+        club,
+        vec!["Club/n2/keep", "Club/n2/n3", "Club/theirs.txt"],
+        "nothing is written into the share"
+    );
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountPlaceTaken, "Club".to_owned())]
+    );
+    assert_nothing_lost(
+        &w,
+        &[
+            b"n3 synced",
+            b"n3 edited here",
+            b"kept",
+            b"mine",
+            b"made here",
+        ],
+    );
+}
+
+/// Ruling B.5: the folder of the edit's last synced path must be made new
+/// in home, and the web has put a file at that name meanwhile. The plan's
+/// ordinary row for a new local folder against a file of its name on
+/// Hearth applies, with no rule of its own (as
+/// `cells::create_local_folder_against_remote_file_the_folder_keeps_the_name`):
+/// the folder keeps the name, with the edit in it, Hearth's file becomes
+/// the conflict copy, and nothing is written into the share.
+#[test]
+fn ruling_b5_a_file_at_the_name_of_the_folder_to_make_again_meets_the_ordinary_clash_rule() {
+    let (mut w, mut e) = a_share_waiting_for_a_place(28_219);
+    w.remote.client_move(&["n2"], &["Club", "n2"]);
+    w.remote.client_write(&["n2"], b"the web's file");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["n2"])));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["n2", "n3"]).as_deref(),
+        Some(&b"n3 edited here"[..]),
+        "the folder keeps the name: {:?}",
+        listed(&e)
+    );
+    let copies: Vec<(String, Vec<u8>)> = conflict_copies(&w).into_iter().collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(
+        copies[0].0.starts_with("n2 (conflict ") && copies[0].1 == b"the web's file",
+        "Hearth's file becomes the conflict copy: {copies:?}"
+    );
+    let club: Vec<String> = in_club(&w).into_keys().collect();
+    assert_eq!(
+        club,
+        vec!["Club/n2/keep", "Club/n2/n3", "Club/theirs.txt"],
+        "nothing is written into the share"
+    );
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountPlaceTaken, "Club".to_owned())]
+    );
+    assert_nothing_lost(
+        &w,
+        &[
+            b"n3 synced",
+            b"n3 edited here",
+            b"kept",
+            b"mine",
+            b"the web's file",
+        ],
+    );
+}
+
+/// Ruling B.6: the file the person moved into the held folder and edited
+/// is held by another program against reading. That is the ordinary
+/// in-use row: the file is listed `in_use` itself, beside the folder's
+/// listing, never an unlisted wait behind it; once it is free its edit
+/// goes onto its entry and only the folder's listing is left.
+#[test]
+fn ruling_b6_a_file_in_use_inside_a_held_folder_is_listed_in_use_itself() {
+    for (seed, held) in [(28_220, Held::E2eeRequired), (28_221, Held::PlaceTaken)] {
+        let (mut w, mut e, id) = scene(seed, held, &[]);
+        w.fs.rename(&["a", "f.txt"], &[held.folder(), "f.txt"]);
+        w.fs.write(&[held.folder(), "f.txt"], b"f edited here");
+        w.fs.locked
+            .push(LocalPath::from_strs(&[held.folder(), "f.txt"]));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["a"])));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&[held.folder()])));
+        settle(&mut w, &mut e);
+        let mut l = listed(&e);
+        l.sort_by_key(|x| x.1.clone());
+        assert_eq!(
+            l,
+            vec![
+                (held.kind(), held.folder().to_owned()),
+                (ProblemKind::InUse, format!("{}/f.txt", held.folder())),
+            ],
+            "{held:?}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["a", "f.txt"]).as_deref(),
+            Some(&b"f"[..]),
+            "{held:?}"
+        );
+        w.fs.locked.clear();
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&[held.folder()])));
+        settle(&mut w, &mut e);
+        look_at_both(&mut w, &mut e);
+        assert_eq!(
+            w.remote.id_at(&["a", "f.txt"]).as_ref(),
+            Some(&id),
+            "{held:?}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["a", "f.txt"]).as_deref(),
+            Some(&b"f edited here"[..]),
+            "{held:?}: {:?}",
+            listed(&e)
+        );
+        assert_eq!(
+            listed(&e),
+            vec![(held.kind(), held.folder().to_owned())],
+            "{held:?}"
+        );
+        held.assert_nothing_in_the_mount(&w);
+        assert_nothing_lost(&w, &[b"f", b"f edited here"]);
+    }
+}
+
+/// Ruling A below the held folder: the person moves `a/f.txt` into a new
+/// folder inside a top folder Hearth refuses (`e2ee_required`) and edits
+/// it. Whether the top folder was refused and listed before the move
+/// (`true`) or all of it is found in one look, the refusal coming after
+/// the file was first planned (`false`: the file waits for the topmost
+/// folder not on Hearth, so that folder's listing wakes it), the edit goes
+/// onto its entry at `a/f.txt` and only the move waits, under the top
+/// folder's one listing.
+#[test]
+fn ruling_a_an_edit_moved_below_a_refused_folder_goes_onto_its_entry() {
+    for (seed, listed_first) in [(14_159, true), (14_160, false)] {
+        let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &[(&["a", "f.txt"], b"f")]);
+        let id = w.remote.id_at(&["a", "f.txt"]).expect("synced");
+        w.remote.e2ee_required = true;
+        if listed_first {
+            w.fs.mkdir_all(&["Plain"]);
+            w.fs.write(&["Plain", "mine.txt"], b"mine");
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            settle(&mut w, &mut e);
+            assert_eq!(
+                listed(&e),
+                vec![(ProblemKind::E2eeRequired, "Plain".to_owned())]
+            );
+        }
+        w.fs.mkdir_all(&["Plain", "sub"]);
+        w.fs.rename(&["a", "f.txt"], &["Plain", "sub", "f.txt"]);
+        w.fs.write(&["Plain", "sub", "f.txt"], b"f edited here");
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["a"])));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Plain"])));
+        settle(&mut w, &mut e);
+        look_at_both(&mut w, &mut e);
+        assert_eq!(
+            w.remote.id_at(&["a", "f.txt"]).as_ref(),
+            Some(&id),
+            "{listed_first}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["a", "f.txt"]).as_deref(),
+            Some(&b"f edited here"[..]),
+            "{listed_first}: {:?}",
+            listed(&e)
+        );
+        assert_eq!(
+            w.fs.read_file(&["Plain", "sub", "f.txt"]).as_deref(),
+            Some(&b"f edited here"[..]),
+            "{listed_first}"
+        );
+        assert_eq!(
+            listed(&e),
+            vec![(ProblemKind::E2eeRequired, "Plain".to_owned())],
+            "{listed_first}"
+        );
+        assert_nothing_lost(&w, &[b"f", b"f edited here"]);
+    }
+}
