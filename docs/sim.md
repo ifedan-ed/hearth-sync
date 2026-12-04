@@ -474,11 +474,56 @@ Rules of the judging that the review of 2026-11-27 asked for:
   folder the device may not read; what is on the device only for a
   refusal of Hearth's (rights, quota, the scanner), so a download owed is
   never excused; nothing below for a lock or a folder kept for ignored
-  items. `ReadOnly` is true only where the item's mount lacks a right,
+  items. `ReadOnly` is true only where the item's mount lacks a right
+  and the item is there, on the device or on Hearth at one of the
+  listing's paths (quick 20823: a listing of a file the person deleted
+  is not so),
   `Quota` only where a quota refusal stood or the item's bytes would not
   fit now, `NameClash` only where another item, told by its file id on
   the device and its entry id on Hearth (never by path text), has the
   name (N2, N3).
+- What the first reading of 2026-12-04 changed in the world's judge,
+  each by a ruling, with a unit test and a regression (the commits are
+  listed in docs/progress.md for the reviewer):
+  a `Refused` listing whose reason begins `mount_root` is held to the
+  ruling of 2026-12-02 (a folder the device knew as a present mount's,
+  at another place than the mount has on Hearth), and compared through
+  the pair; a folder the person newly makes is theirs whatever number
+  the volume gives it (ext4 gives a freed number again), so
+  `mount_places_kept` sees the folder made after a mount's folder was
+  deleted; F keeps the folders above an empty folder another side made
+  (E45); what `MountRootMissing` stands on is kept through a restore
+  of Hearth and ends with a lost database or a confirmed replaced root
+  (the ruling on quick 129); a departed mount's place stays one until
+  a mount that left from it is back there, whatever other mount Hearth
+  places there (Q3); a folder's delete is the person's also by the
+  entry's place at the last settled point, the world's own record, not
+  the engine's rows alone (E33's rule, the archived seed e59).
+- What the delta review of 2026-12-04 tightened (B2, B3), and the
+  rulings on quick 21045 and 21031: the world keeps, per mount, the
+  folder the device held as that mount's own (seen at the mount's place
+  at a settled point, before an operator's act, or when the person moves
+  it; until the device's own record ends). A `mount_root` listing is
+  true only of that folder and leaves nothing out: the folder and all in
+  it are compared through the pair. `MountGone` where another mount is
+  placed since is true only while the departed mount's own folder still
+  stands there. While a folder of the person's holds a mount's place
+  (`mount_place_taken`), the mount's own folder standing elsewhere is
+  the device's end of the mount: compared with Hearth's mount by
+  identity, and it must be listed; an item Hearth then has at that old
+  name, listed `NameClash`, is left out on Hearth's side alone, by its
+  entry. A folder's delete is the person's through the settled record
+  only while the entry is still inside the folder the person took away
+  on Hearth (R8's survivor is not). A mass-change pause names only
+  crossings: every named mount and side must be over the thresholds by
+  the engine's numbers and by the world's own count (removed or replaced
+  there since the last confirmation, plus the synced files that could
+  still be, read from the disk and from Hearth), and a confirmation
+  restarts only the counts the world agrees with.
+- The model's adapter keeps, of two bases at one path, the row of the
+  node that is leaving: the one whose entry left Hearth, or whose item
+  left the device (quick 21099: a file made a folder while its delete
+  still waited).
 - The world's I7 carries what the run is stuck on in its outcome's path:
   `loop: <request> <path> <answer>` or `hang: <devices>`; the shrinker
   keeps only candidates stuck on the same (N7).
@@ -867,6 +912,13 @@ names made plain, fault positions moved first) while its first finding
 keeps its guarantee and judge, replayed twice to prove the replay is
 exact, and with `--archive DIR` saved there with the commit, its outcome
 and `# status: open`. `hearth-sim replay <file>` prints its whole log.
+With `--model`, a failed run's log ends with what the model's trace
+holds at each step a model finding names and the twelve steps before
+it: the event, what the step changed on Hearth (its tree, its entry
+ids, what its writes kept) and on each device (disk, synced rows,
+listings, temporary places, recovered, trash, pause, root). The model
+counts steps its own way, so its step numbers are not lines of the log
+above; these notes are how a finding is read.
 A set given `--print-shrunk` prints each failure's shrunk text after its
 results (for a run whose folder cannot be read afterwards).
 When the fault is fixed, the file's status becomes `fixed` and it is a
@@ -889,10 +941,14 @@ is the copy's `ci/cargo.sh`; `cargo` is plain cargo). The check can be
 shared out: `tools/mutants.py --baseline-to FILE` runs the unmutated
 tree twice and keeps the baseline, `--baseline-from FILE NAME...` runs
 mutants against it, `--list` names them. The workflow
-`.github/workflows/sim-final.yml` (started by hand, or by pushing a
-run copy as a branch `sim-run-<commit>`) does so, one mutant a
-runner, beside a job that runs the rest of the final set and keeps its
-output.
+`.github/workflows/sim-final.yml` (started by hand, or by a run copy of
+the head as a branch `sim-run-<commit>`) does so, one mutant a runner,
+beside a job that runs the rest of the final set and keeps its output.
+A run copy reaches the public build copy only by the coordinator's
+filtered mirror route (AGENTS.md, "The public build copy"): it is never
+pushed there as it is, and helpers push nothing there. A kept baseline
+names the commit it was made on in its first line, and a run on another
+commit refuses it.
 
 ## Adding a fault
 
