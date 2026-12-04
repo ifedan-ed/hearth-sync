@@ -34,7 +34,7 @@
 //!   as unjudged, with the reason; a scenario it should read and cannot
 //!   is a finding. No run loses its second judge silently.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hearth_sync_core::guarantees::DiskFile;
 use hearth_sync_core::ids::{Hash, Kind as CoreKind, NodeId};
@@ -290,7 +290,130 @@ pub fn judged_run(sc: &Scenario, cfg: &RunConfig) -> RunReport {
     }
     r.model_judged = Some(true);
     r.log.push("model: judged".into());
+    // The model counts steps its own way (an act, a fault and a settled
+    // point are steps too), so a finding's step number is not a line of
+    // the log above: what the trace holds at each step a finding names
+    // goes into the log, for whoever classes the finding.
+    let named: BTreeSet<usize> = r
+        .findings
+        .iter()
+        .filter(|f| f.judge == Judge::Model)
+        .filter_map(|f| usize::try_from(f.tick).ok())
+        .filter(|i| *i < trace.steps.len())
+        .collect();
+    // With each such step the few before it: what a step found wrong was
+    // often made a step or two earlier.
+    let shown: BTreeSet<usize> = named
+        .iter()
+        .flat_map(|i| i.saturating_sub(STEP_NOTE_BEFORE)..=*i)
+        .collect();
+    for i in shown {
+        r.log.extend(step_note(&trace, i));
+    }
     r
+}
+
+/// The device whose engine a step is, if it is an engine's.
+fn engine_of(event: &mt::Event) -> Option<&str> {
+    match event {
+        mt::Event::Engine { device, .. } => Some(device),
+        _ => None,
+    }
+}
+
+/// How many steps before a finding's step are noted with it.
+const STEP_NOTE_BEFORE: usize = 12;
+
+/// How many of a disk's paths a step's note names at most.
+const STEP_NOTE_PATHS: usize = 24;
+
+/// What the model's trace holds at step `i`, for the log of a run with a
+/// finding there: the event, and everything the step changed in Hearth's
+/// tree and record of kept contents and in each device's view (one line
+/// per item that differs, `before => after`). Only a failed run pays for
+/// it, and only for the steps its findings name.
+fn step_note(trace: &mt::Trace, i: usize) -> Vec<String> {
+    /// The lines of one map's differences.
+    fn changed<K: Ord + std::fmt::Debug, V: PartialEq + std::fmt::Debug>(
+        what: &str,
+        before: &BTreeMap<K, V>,
+        after: &BTreeMap<K, V>,
+        out: &mut Vec<String>,
+    ) {
+        let keys: BTreeSet<&K> = before.keys().chain(after.keys()).collect();
+        for k in keys {
+            let (b, a) = (before.get(k), after.get(k));
+            if b != a {
+                out.push(format!("    {what} {k:?}: {b:?} => {a:?}"));
+            }
+        }
+    }
+    let (before, step) = (trace.before(i), &trace.steps[i]);
+    let after = &step.after;
+    let mut out = vec![format!("model step {i}: {:?}", step.event)];
+    changed(
+        "Hearth",
+        &before.server.tree.entries,
+        &after.server.tree.entries,
+        &mut out,
+    );
+    changed(
+        "Hearth's id at",
+        &before.server.tree.ids,
+        &after.server.tree.ids,
+        &mut out,
+    );
+    changed(
+        "Hearth kept of entry",
+        &before.server.kept,
+        &after.server.kept,
+        &mut out,
+    );
+    let none = mt::DeviceView::default();
+    for (name, a) in &after.devices {
+        let b = before.devices.get(name).unwrap_or(&none);
+        let mut d = Vec::new();
+        changed("disk", &b.tree.entries, &a.tree.entries, &mut d);
+        changed("synced", &b.synced.entries, &a.synced.entries, &mut d);
+        changed("synced id at", &b.synced.ids, &a.synced.ids, &mut d);
+        changed("listed", &b.listed, &a.listed, &mut d);
+        for (what, b, a) in [
+            (
+                "temporary",
+                format!("{:?}", b.temporary),
+                format!("{:?}", a.temporary),
+            ),
+            (
+                "recovered",
+                format!("{:?}", b.recovered),
+                format!("{:?}", a.recovered),
+            ),
+            ("trash", format!("{:?}", b.trash), format!("{:?}", a.trash)),
+            (
+                "paused",
+                format!("{:?}", b.paused),
+                format!("{:?}", a.paused),
+            ),
+            ("root", format!("{:?}", b.root), format!("{:?}", a.root)),
+        ] {
+            if b != a {
+                d.push(format!("    {what}: {b} => {a}"));
+            }
+        }
+        // The device's whole state in a line, so that a step that
+        // changed nothing in a place still shows what stood there.
+        let on_disk: Vec<&String> = a.tree.entries.keys().take(STEP_NOTE_PATHS).collect();
+        if !d.is_empty() || engine_of(&step.event) == Some(name.as_str()) {
+            out.push(format!(
+                "  {name}: root {:?}, online {}, {} on the disk {on_disk:?}",
+                a.root,
+                a.online,
+                a.tree.entries.len()
+            ));
+            out.extend(d);
+        }
+    }
+    out
 }
 
 /// The model names a content by its token (`c17`: docs/model-needs.md,
