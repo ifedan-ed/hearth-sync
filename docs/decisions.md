@@ -2,6 +2,21 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: three costs taken out by reading (review, second round, finding 7; no timings)
+
+- The planner asked of every item that is only on the device whether
+  it is a held conflict copy (a walk up through the folders above)
+  before the test of the mounts, which is false for nearly all of
+  them. The cheap test runs first; the meaning is the same.
+- A changed node found the nodes listed against it by walking the
+  whole record of who is listed for whom. The record is kept the other
+  way round as well (`Engine::listed_for`), one lookup.
+- A read of a folder asks of every folder it meets whether it is a
+  mount's, and each answer read the mounts table from the store. The
+  roots are read once and kept until a batch writes a mount
+  (`Engine::mount_roots`, cleared in `durable` where every batch
+  passes). Mutant MR1 (never cleared).
+
 ## 2026-12-05: the limits of the folder rule without birth times, as they are (review, second round, finding 4)
 
 docs/core-design.md, "A folder's identity", now says all of what the

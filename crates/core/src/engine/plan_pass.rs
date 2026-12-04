@@ -278,7 +278,7 @@ impl<S: Store> Engine<S> {
                     // (`Planner::cannot_sync`). No scene tells the
                     // difference: it needs that later listing to come
                     // by another route than a holder's.
-                    self.blocked_on.remove(&n);
+                    Self::unlist(&mut self.blocked_on, &mut self.listed_for, n);
                     self.clash_not_decided.remove(&n);
                     // R10, R42: a name this device cannot hold, or that
                     // another item here holds, is listed while everything
@@ -422,7 +422,9 @@ impl<S: Store> Engine<S> {
                 }
                 self.mass_counted_ahead = true;
             }
-            self.blocked_on.extend(planner.take_blockers());
+            for (listed, holder) in planner.take_blockers() {
+                Self::list_against(&mut self.blocked_on, &mut self.listed_for, listed, holder);
+            }
             self.split_off.extend(planner.take_split_off());
         }
         if next_node.get() != self.ids.node {

@@ -876,12 +876,14 @@ impl<'a> Planner<'a> {
         // the held folder, which waits with the folder, as its
         // original's does. Given home's mount here, it waited behind the
         // hold, unsent.
+        // (The test of the mounts first: it is false for nearly every
+        // item, and the other walks up through the folders above.)
         if local_only
-            && !self.is_a_held_copy_beside_an_entry(&rec)?
             && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
             && let Some(prec) = self.store.node(p)?
             && prec.mount != rec.mount
             && self.mounts.contains_key(&prec.mount)
+            && !self.is_a_held_copy_beside_an_entry(&rec)?
         {
             return Ok(Decision::Record(vec![
                 Write::PutNode(n, prec.mount),
