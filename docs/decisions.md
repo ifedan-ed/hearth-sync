@@ -2,6 +2,70 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): what is listed of a mount's folder is decided again after a mounts answer (seed 20645)
+
+The ruling of 2026-12-02, point 1: a mount whose folder the person
+removed stays listed `mount_root_missing` until the person asks to sync
+the share again, the database is lost, or a replaced root is confirmed.
+Every mounts answer took away what was listed of each mount's folder
+(to end a listing the answer made untrue) and marked the folder for
+deciding again only when its rights or place changed. So when Hearth
+moved another mount, the removed folder's `mount_root_missing` went and
+never came back; `mount_place_taken` on the person's folder stood
+alone. Now the listing is taken away only where there is one, and the
+folder is decided again in the same batch: the planner lists it again
+where its reason stands (`Engine::refresh_mounts`, engine/remote_sync.rs).
+Regression: `mount_folder_remade::seed_20645_a_removed_mounts_folder_stays_listed_when_another_mount_moves`.
+
+## 2026-12-04 (night): a known name counts whatever its kind, as the volume compares names (seeds 20506, 20794)
+
+The folder rule without birth times knew a mount's folder by a known
+child's name and kind. A retype of the share's only file (the file
+removed, a folder made at its name) keeps the name and changes the kind
+and the number: the share's folder read as made again and the share
+stopped, though nobody touched the folder. The lead's decision: an entry
+under a known child's name counts whatever its kind; a retype is an
+ordinary act of the person's. The name is compared by the volume's key
+(case and composition as the volume folds them), not by its bytes
+(`has_known_name`). Limits 2 and 4 widen with it: "an entry of any kind
+under a name the folder had". Regressions:
+`without_birth_times_a_retype_of_a_shares_only_file_is_not_the_folder_made_again`
+(both seeds' forms, one name not ASCII) and
+`without_birth_times_a_known_name_is_compared_as_the_volume_compares`.
+
+## 2026-12-04 (night): a held conflict copy goes up beside its entry in the share (the lead's ruling on review-core7's A8)
+
+The person moves a file of a share into a folder held out of sync (their
+own folder at a mount's place) and edits it; the web edits the entry
+too. Row A at the entry brings Hearth's version down at the file's
+place and keeps the device's content as a conflict copy beside it, in
+the held folder. The copy was a new item of home's, waiting behind the
+hold. Ruled: holds never keep unsent content, with no exception for an
+entry in another mount; the copy belongs beside its entry, sent as an
+item of the share under the share's rights, and without the right to
+create there it stays where it is, listed `read_only_create`.
+
+Built with less than passing a node: the engine makes the copy's node
+in the entry's mount already, and it was the planner's step "a new item
+belongs to the mount of the folder it is in" that gave it to home. That
+step now leaves such a copy alone
+(`Planner::is_a_held_copy_beside_an_entry`: a conflict copy the
+engine made, of a file that has an entry, below a held folder). The ordinary creation then sends it to the entry's folder
+(`place_onto_hearth`, within the node's own mount as ever) or lists it.
+Its place on the device reads as the person's move into the held
+folder, which waits with the folder, as the file's does. A copy made in
+a folder that is on Hearth is unchanged: an item of that folder's
+mount, sent beside the file the person moved
+(`rv7_a8_a_conflict_copy_in_a_folder_on_hearth_goes_up_there`). The
+same-mount check in `place_onto_hearth` (mutant A8) is reached by no
+scene since: the reason is at the code.
+
+Regressions: `held_folders::rv7_a8_a_held_conflict_copy_of_a_shares_file_goes_up_beside_its_entry_in_the_share`
+and `..._of_a_file_of_a_share_without_create_stays_listed` (the right
+to create taken away once the copy is made: a share without it from
+the start has the person's move undone first, R18, and the copy is made
+in the share's own folder); both fail before.
+
 ## 2026-12-04 (night): a folder made where a left share's folder was removed is the person's own (I3; the ruling on E49)
 
 The fault (the simulator, on 6a9b89f): a share leaves and the device is
@@ -39,7 +103,9 @@ What follows, derived and not ruled: a folder the person makes at the
 place while the share is still away, and the device reads then, is an
 ordinary folder of home and goes up into home.
 
-Limit, on a volume without birth times that hands the number out again:
+Limit 4 (beside the three of the folder rule without birth times,
+below), on a volume without birth times that hands the number out again,
+and the one limit where content of the person's can reach a share:
 a folder made again under the leftover's number with a file under a
 name the leftover had reads as the leftover (the rule of "A folder's
 identity"), and is taken up by content: that file meets the share's
@@ -113,6 +179,21 @@ when that item's own reason ends; no pair may hold each other up.
   decide again. Before, they looked again only when the holder changed
   or went.
 
+- Second part (the simulator's run still ended with the pair on
+  6a9b89f): the record of who is listed against whom (`blocked_on`) was
+  taken out when the holder was marked for deciding again, which the
+  slow timer's retry does too. The pass that then decided both no
+  longer knew the folder was listed for the file, listed the file for
+  the folder, and nothing looked again. The record now stays until the
+  listed node itself is decided again (`Engine::commit`; `plan_pass`
+  takes out a node listed anew or no longer listed). In the kit: the
+  file held by a program at the first look, then free, and nothing but
+  the slow timer's retry; with and without the file saved once more.
+  What listed the file first in the simulator's own run (no program
+  holds it there) is not known from its log; the pair cannot stand
+  whatever it was, as long as each listing is recorded against its
+  holder, which both `cannot sync` listings are (`Planner::clash`).
+
 Regression: `held_folders::seed_20556_two_items_are_never_listed_each_for_the_others_listing`
 (the file unreadable, and held open, at the first look; both fail
 before). Limits: `blocked_on` is the engine's memory, so after a restart
@@ -134,7 +215,11 @@ again.
 The rule (the lead's yes of 2026-12-04): without a birth time on either
 reading, a synced mount's folder found under its number is the known
 folder unless it holds something and nothing in it is known by number
-and content or by a known child's name and kind. An ordinary save, an
+and content or by a known child's name and kind (since widened: the
+name as the volume compares it, of any kind, so that a retype of the
+share's only file is no more the folder made again; seeds 20506 and
+20794; limits 2 and 4 read "an entry of any kind under a name"). An
+ordinary save, an
 edit in place or the person emptying the folder must never stop a
 share.
 
@@ -216,18 +301,9 @@ Known, not changed (the lead's confirmations; no code):
   leaves as note 3's file does); the order is not relied on, and the
   code says so.
 
-Ruled, not built:
-
-- A conflict copy the engine makes in a held folder of home for a file
-  of a share this device syncs belongs beside its entry in the share,
-  sent as an item of the share's mount under the share's rights; without
-  CREATE there it stays where it is, listed `read_only_create` (the
-  lead, 2026-12-04: "holds never keep unsent content" and B.3 make no
-  exception for an entry in another mount). Today the copy waits in the
-  held folder under the hold's listing and goes up with the folder when
-  the hold ends; `rv7_a8_a_held_conflict_copy_is_not_sent_into_another_mount`
-  pins the guard (home's node is never sent into the share under home's
-  rights), not the intended end.
+Ruled, and built since (the entry "a held conflict copy goes up beside
+its entry in the share" above): a conflict copy the engine makes in a
+held folder of home for a file of a share this device syncs.
 
 ## 2026-12-04: a conflict marker is only what the engine wrote in full (review-core7, finding 3)
 

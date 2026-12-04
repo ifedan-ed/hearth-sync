@@ -450,8 +450,18 @@ impl<S: Store> Engine<S> {
             if is_home {
                 self.root = Some(row.root_node);
             }
-            batch.push(Write::DelProblem(Subject::Node(row.root_node)));
-            self.with_problem.remove(&row.root_node);
+            // What is listed of the mount's folder is decided again
+            // with the mount as it now is, by the planner, which lists
+            // it again where its reason stands. Taken away and not
+            // decided again, a mount whose folder the person removed
+            // lost its `mount_root_missing` at the next mounts answer
+            // (another mount moved), though that hold is durable (the
+            // ruling of 2026-12-02, point 1; the simulator's seed
+            // 20645).
+            if self.with_problem.remove(&row.root_node) {
+                batch.push(Write::DelProblem(Subject::Node(row.root_node)));
+                batch.push(Write::MarkDirty(row.root_node));
+            }
             batch.push(Write::PutMount(row));
         }
         // Mounts that are gone: the person left a share, or it was

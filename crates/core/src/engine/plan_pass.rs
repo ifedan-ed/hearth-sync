@@ -266,6 +266,16 @@ impl<S: Store> Engine<S> {
                         continue;
                     }
                     let decision = planner.plan(n)?;
+                    // Decided afresh: what an earlier pass recorded of
+                    // this node being listed against a holder ends here,
+                    // and is recorded again after the pass if it still
+                    // is (`take_blockers`). Kept, a node later listed
+                    // `name_clash` for a reason of its own would still
+                    // read as listed for its old holder alone
+                    // (`Planner::cannot_sync`). No scene tells the
+                    // difference: it needs that later listing to come
+                    // by another route than a holder's.
+                    self.blocked_on.remove(&n);
                     // R10, R42: a name this device cannot hold, or that
                     // another item here holds, is listed while everything
                     // else about the item syncs.
@@ -407,9 +417,7 @@ impl<S: Store> Engine<S> {
                 }
                 self.mass_counted_ahead = true;
             }
-            for (n, holder) in planner.take_blockers() {
-                self.blocked_on.entry(holder).or_default().insert(n);
-            }
+            self.blocked_on.extend(planner.take_blockers());
             self.split_off.extend(planner.take_split_off());
         }
         if next_node.get() != self.ids.node {

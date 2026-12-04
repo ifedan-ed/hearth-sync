@@ -94,7 +94,7 @@ use super::{Engine, EngineResult, PauseReason, secs};
 use crate::env::Env;
 use crate::fs::{DirEntry, EntryKind, FsError, Meta};
 use crate::ids::{Kind, NodeId};
-use crate::names::{LocalName, LocalPath, is_engine_name, name_key};
+use crate::names::{LocalName, LocalPath, VolumeRules, is_engine_name, name_key};
 use crate::store::{Store, Write};
 use crate::tree::{LocalRow, ProblemKind, Subject};
 use crate::view;
@@ -301,7 +301,7 @@ impl<S: Store> Engine<S> {
     ///   the name, so the answer changes nothing and no read is spent;
     /// - a synced mount's folder is the known one unless it holds
     ///   something and nothing in it is known: neither by number and
-    ///   content (`is_known_child`) nor by the name and kind of a known
+    ///   content (`is_known_child`) nor by the name (of any kind) of a known
     ///   child (`has_known_name`). An ordinary save replaces a file under
     ///   its name with a new number, an edit in place changes its size
     ///   and time, and the person may empty the folder: none of these is
@@ -348,7 +348,7 @@ impl<S: Store> Engine<S> {
             {
                 continue;
             }
-            if is_known_child(&known, &x.meta) || has_known_name(&known, x) {
+            if is_known_child(&known, &x.meta) || has_known_name(&known, x, &self.cfg.volume) {
                 return Ok(true);
             }
             holds_something = true;
@@ -1722,19 +1722,18 @@ fn is_known_child(known: &[LocalRow], found: &Meta) -> bool {
 }
 
 /// Whether an entry read inside a folder bears the name of one of the
-/// items the tree knows in it, and is of its kind: the other evidence
-/// that a folder without a birth time is the known folder
-/// (`Engine::folder_known_here`). A save by replacement keeps the name and
-/// changes the number; an edit in place keeps both and changes the size
-/// and the time.
-fn has_known_name(known: &[LocalRow], found: &DirEntry) -> bool {
-    known.iter().any(|k| {
-        k.name == found.name
-            && matches!(
-                (k.kind, &found.meta.kind),
-                (Kind::File, EntryKind::File) | (Kind::Folder, EntryKind::Folder)
-            )
-    })
+/// items the tree knows in it, as the volume compares names, whatever
+/// its kind: the other evidence that a folder without a birth time is
+/// the known folder (`Engine::folder_known_here`). A save by replacement
+/// keeps the name and changes the number; an edit in place keeps both
+/// and changes the size and the time; a retype (a file removed and a
+/// folder made at its name, or the reverse) keeps the name and changes
+/// the number and the kind. Each is an ordinary act of the person's
+/// and none is the folder made again (the simulator's seeds 20506 and
+/// 20794). A name the volume's rules give no key (not UTF-8) is never
+/// a synced item's.
+fn has_known_name(known: &[LocalRow], found: &DirEntry, rules: &VolumeRules) -> bool {
+    name_key(&found.name, rules).is_some_and(|key| known.iter().any(|k| k.key == key))
 }
 
 /// Whether a file found at a new place under the file id of the known file

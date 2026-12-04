@@ -1036,3 +1036,121 @@ fn a_left_shares_place_taken_by_a_file_and_then_a_folder_is_an_ordinary_folder_o
         "in home: the share is away"
     );
 }
+
+/// The same across a restart between the removal the device read and
+/// the share's return: what is known of the left share does not rest on
+/// the scans' memory, and the folder the person then made is theirs.
+#[test]
+fn a_folder_made_where_a_left_shares_folder_was_removed_is_the_persons_after_a_restart() {
+    let (mut w, mut e) = synced_share(20_659);
+    set_listed(&mut w, &mut e, false);
+    settle(&mut w, &mut e);
+    w.fs.remove(&["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.write(&["Team", "f8.txt"], b"c7");
+    w.remote.mount_mut("team:1").listed = true;
+    settle(&mut w, &mut e);
+    assert_the_returned_share_waits_whole(&w, &e);
+}
+
+/// The simulator's seeds 20794 and 20506: on a volume without birth
+/// times the person retypes the share's only file (removes it and makes
+/// a folder at its name), 20506 after an edit and under a name that is
+/// not ASCII. Nobody touched the share's folder: the name is still
+/// inside, so it is the known folder, the retype is sent (3.5: a delete
+/// and a create) and nothing is listed. Before, a known name counted
+/// only with its kind, the folder read as made again, and the share
+/// stopped, listed `mount_root_missing` and `mount_place_taken`.
+#[test]
+fn without_birth_times_a_retype_of_a_shares_only_file_is_not_the_folder_made_again() {
+    for (seed, name, edit_first) in [(20_794, "n1.txt", false), (20_506, "Σσς", true)] {
+        let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+        w.fs.birth_times = false;
+        w.remote
+            .add_mount("team:1", "share", "team:1", "Team", "ada");
+        w.remote.client_write(&["Team", name], b"c1");
+        settle(&mut w, &mut e);
+        if edit_first {
+            w.fs.write(&["Team", name], b"c2");
+            e.notify(Event::WatcherOverflow);
+            settle(&mut w, &mut e);
+        }
+        w.fs.remove(&["Team", name]);
+        w.fs.mkdir_all(&["Team", name]);
+        w.fs.write(&["Team", name, "in.txt"], b"c3");
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_eq!(
+            w.remote.read_path(&["Team", name, "in.txt"]).as_deref(),
+            Some(&b"c3"[..]),
+            "{name}"
+        );
+        assert_converged(&w, &e);
+    }
+}
+
+/// The known name is compared as the volume compares names: on a volume
+/// that folds case and composition, the person saves the share's only
+/// file by a new file whose name differs only in its composition (as a
+/// program on such a volume may write it). It is the known name, and
+/// the folder the known one.
+#[test]
+fn without_birth_times_a_known_name_is_compared_as_the_volume_compares() {
+    let (mut w, mut e) = setup(20_507, VolumeRules::MACOS);
+    w.fs.birth_times = false;
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "\u{c9}t\u{e9}.txt"], b"c1");
+    settle(&mut w, &mut e);
+    w.fs.remove(&["Team", "\u{c9}t\u{e9}.txt"]);
+    w.fs.write(&["Team", "E\u{301}te\u{301}.txt"], b"c2");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    let files = w.remote.files();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files.values().next().map(Vec::as_slice), Some(&b"c2"[..]));
+}
+
+/// The simulator's seed 20645, the hold's length (the ruling of
+/// 2026-12-02, point 1: durable until the person asks to sync the share
+/// again, the database is lost or a replaced root is confirmed): the
+/// person removed a present share's folder and made one there. Later
+/// Hearth moves ANOTHER mount, and the device reads the mounts again.
+/// Both listings stand. Before, every mounts answer took away what was
+/// listed of each mount's folder and nothing decided it again: the
+/// share was no longer listed `mount_root_missing`.
+#[test]
+fn seed_20645_a_removed_mounts_folder_stays_listed_when_another_mount_moves() {
+    let (mut w, mut e) = synced_share(20_660);
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.client_write(&["Club", "c.txt"], b"club");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.fs.remove(&["Team"]);
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.write(&["Team", "mine.txt"], b"c7");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    let both = vec![
+        (ProblemKind::MountRootMissing, "Team".to_owned()),
+        (ProblemKind::MountPlaceTaken, "Team".to_owned()),
+    ];
+    let mut l = listed(&e);
+    l.sort();
+    assert_eq!(l, both);
+    w.remote.mount_mut("club:1").path = "Club d14".into();
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let mut l = listed(&e);
+    l.sort();
+    assert_eq!(l, both);
+    assert!(w.fs.exists(&["Club d14", "c.txt"]));
+    assert!(w.remote.read_path(&["Team", "mine.txt"]).is_none());
+}

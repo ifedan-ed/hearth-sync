@@ -153,7 +153,7 @@ were kept: either reading without one). One rule, no guess:
   on it.
 - At its own place, a synced mount's folder is the known one unless it
   holds something and nothing in it is known: neither by number and
-  content (a known child, below) nor by the name and kind of a known
+  content (a known child, below) nor by the name, of any kind, of a known
   child (`has_known_name`). What sync leaves alone (ignored names) does
   not count as something it holds. So an ordinary save (a new file
   renamed over the old: the name stays, the number changes), an edit in
@@ -175,9 +175,10 @@ between two looks:
    person's deletions and are deleted on Hearth, behind R1's question
    where the count crosses it, and into Hearth's trash where the mount
    has one.
-2. Made again with a file under a name the mount had, it reads as the
-   known folder: that file goes up as an edit of the mount's file, and
-   the rest read as deleted, as in 1.
+2. Made again with an entry of any kind under a name the mount had (as
+   the volume compares names), it reads as the known folder: a file
+   there goes up as an edit of the mount's file (a folder as a retype),
+   and the rest read as deleted, as in 1.
 
 3. The other way round, with no delete of the folder at all: every
    known file of the mount's folder gone and other names there between
@@ -191,6 +192,15 @@ between two looks:
    the safe side (the lead's ruling of 2026-12-04). The person ends it
    as any `mount_root_missing`: they move their folder off the place
    and ask to sync the share again.
+
+4. For the folder a mount that left kept on the disk (below, "A
+   mount's folder gone from the disk"): made again under its number
+   with an entry of any kind under a name the leftover had, it reads as
+   the leftover
+   and is taken up by content when the mount returns. Where that file
+   differs from the share's, the person's content goes into the share
+   as a conflict copy: the one limit where content of the person's can
+   reach a share.
 
 In 1 and 2 what happens is what the person's own removals mean anyway. The
 other choice (empty reads as made again) would stop a share, listed,
@@ -231,7 +241,9 @@ note, or on a base with no picture. Two things end with it:
   is then theirs (E49: `mount_place_taken` with content, the mount's
   when empty), never the mount's folder (I3). On a volume without birth
   times that reuses the number, a folder made again with a file under a
-  name the leftover had reads as the leftover (limit).
+  name the leftover had reads as the leftover and is taken up by
+  content (limit 4 of "A folder's identity": the one limit where
+  content of the person's can reach a share, as a conflict copy).
 - The note ends when the mount comes back after leaving. A folder
   removed before the mount returned (while it was the person's own, R6,
   or before the mount left: E55) is not the returned mount's folder
@@ -488,6 +500,12 @@ A hold keeps names and moves, never unsent content.
   When a node's own listing ends, the nodes listed against its name
   decide again (`Engine::commit`). No two items are listed each for the
   other's listing (seed 20556).
+
+- A conflict copy the engine makes below a held folder for a file whose
+  entry is in another mount this device syncs is an item of that mount
+  (`Planner::is_a_held_copy_beside_an_entry`): it goes up beside the entry
+  under that mount's rights, or is listed `read_only_create` where it
+  is. Held content never waits behind a hold (A8).
 
 ### The guards around a pass (3.11)
 

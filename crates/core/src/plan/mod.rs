@@ -337,10 +337,10 @@ pub struct Planner<'a> {
     /// under the volume's rules (the scanner's): an ignored item holds its
     /// name like any other (R42).
     pub ignored_names: &'a BTreeMap<NodeId, BTreeMap<NameKey, String>>,
-    /// The nodes listed `name_clash` against each node that holds their
-    /// name (the engine's `blocked_on`, as of the pass's start), for
+    /// The nodes listed `name_clash` for another node's name, each with
+    /// that node (the engine's `blocked_on`, as of the pass's start), for
     /// `Planner::cannot_sync`. Empty where the caller gives none.
-    pub listed_against: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    pub listed_against: BTreeMap<NodeId, NodeId>,
     /// Nodes with an operation in flight, and those given one in this
     /// pass.
     in_flight: RefCell<BTreeSet<NodeId>>,
@@ -551,10 +551,7 @@ impl<'a> Planner<'a> {
     fn cannot_sync(&self, o: NodeId, me: NodeId) -> bool {
         match self.problems.get(&o) {
             None => false,
-            Some(ProblemKind::NameClash) => !self
-                .listed_against
-                .get(&me)
-                .is_some_and(|waiting| waiting.contains(&o)),
+            Some(ProblemKind::NameClash) => self.listed_against.get(&o) != Some(&me),
             Some(_) => true,
         }
     }
@@ -813,7 +810,22 @@ impl<'a> Planner<'a> {
         // folder there): what is new inside it goes with it, or it would
         // be created under the wrong mount's rights and its neighbours
         // moved across storages, which Hearth refuses.
+        //
+        // But for one: a conflict copy the engine made, in a folder held
+        // out of sync, of a file whose entry is in another mount (the
+        // person moved a share's file into the held folder; row A at the
+        // entry kept their content as the copy). The copy's node is made
+        // in the entry's mount, and there it stays: held content never
+        // waits behind a hold, and the copy belongs beside its entry. It
+        // is sent there under that mount's rights (`place_onto_hearth`),
+        // or listed `read_only_create` where it is when the mount gives
+        // no right to create (the lead's ruling on review-core7's A8).
+        // Its place on the device then reads as the person's move into
+        // the held folder, which waits with the folder, as its
+        // original's does. Given home's mount here, it waited behind the
+        // hold, unsent.
         if local_only
+            && !self.is_a_held_copy_beside_an_entry(&rec)?
             && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
             && let Some(prec) = self.store.node(p)?
             && prec.mount != rec.mount
@@ -1746,7 +1758,14 @@ impl<'a> Planner<'a> {
             name: here.name.clone(),
         });
         // Only within the node's own mount: a place in another one is
-        // E58's copy across mounts, not this step's to make.
+        // E58's copy across mounts, not this step's to make. A held
+        // conflict copy is a node of its entry's mount when it comes
+        // here (`is_a_held_copy_beside_an_entry`), so this holds for
+        // it. No scene reaches the other answer since then (mutant A8
+        // survives): it needs an item with a base passed to the mount
+        // around it (seed 20841's step) that then stands below a hold.
+        // The check is the safe side: without it such an item would be
+        // sent into the mount it left under the rights of the other.
         if let Some(there) = there
             && there.parent != here.parent
             && let Some(parent) = there.parent
@@ -1758,6 +1777,24 @@ impl<'a> Planner<'a> {
             return Ok(Some((there, None)));
         }
         Ok(Some((here, None)))
+    }
+
+    /// Whether `rec` is a conflict copy the engine made, of a file that
+    /// has an entry, that waits in a folder held out of sync. The engine
+    /// makes such a copy's node in its entry's mount. Only below a hold:
+    /// a copy made in a folder that is on Hearth is an item of that
+    /// folder's mount and goes up there under that mount's rights,
+    /// beside the file the person moved.
+    ///
+    /// The two halves are each what the ruling names (a hold; a copy of
+    /// a file with an entry), and no scene tells either from the other
+    /// alone (mutants AB3 and AB5 survive; the two together are killed):
+    /// outside a hold the copy is sent before anything differs, and
+    /// below a hold nothing else that is new stands in another mount's
+    /// node than such a copy.
+    fn is_a_held_copy_beside_an_entry(&self, rec: &NodeRecord) -> StoreResult<bool> {
+        Ok(matches!(self.hold_above(rec)?, Some((_, true)))
+            && self.folder_of_the_original(rec)?.is_some())
     }
 
     /// For a conflict copy the engine made (3.5.1), the folder the entry
