@@ -319,6 +319,14 @@ MUTANTS = {
                      "        }\n"
                      "        let asked = items")],
     ),
+    "clash-parked-as-a-pair": (
+        "of two items at one name each is listed name_clash for the other, the holder too, and neither syncs (plan 3.8, R42; the lead's rule on quick 20556; the review of 2026-12-04, F5)",
+        ["I10"],
+        [(PLAN, "        if self.cannot_sync(o, rec.node) {\n            // Its holder cannot move (it is listed): this one cannot either.\n            return Ok(self.clash(\n                rec.node,\n                o,\n                format!(",
+                "        if true {\n            // Its holder cannot move (it is listed): this one cannot either.\n            return Ok(self.clash(\n                rec.node,\n                o,\n                format!("),
+         (PLAN, "            if self\n                .problems\n                .get(&o)\n                .is_some_and(|k| !k.retried_by_slow_timer())\n                && self.cannot_sync(o, rec.node)\n            {\n                return Ok(self.clash(",
+                "            if true {\n                return Ok(self.clash(")],
+    ),
     "pause-names-raised": (
         "as pause-names-every-count, with the named count raised to just over the thresholds (51 of 51): an engine whose stored count is wrong, which only the world's own count refuses (the review of 2026-12-04, F2)",
         ["pause"],
@@ -363,6 +371,7 @@ REQUIRED = {
     "pause-names-every-count": ["rulings/r1-a-pause-names-only-what-crossed"],
     # The reviewer's scene: the share's count confirmed once, then named
     # again under the thresholds beside home's crossing.
+    "clash-parked-as-a-pair": ["regressions/sim-name-clash-file-against-folder"],
     "pause-names-raised": ["rulings/r1-a-confirmed-window-is-not-named-again-under-the-thresholds"],
     # The ruling's own scenario: the person deletes a share's folder.
     "mount-root-missing-made-again": ["rulings/mount-root-missing-a-deleted-shares-folder-is-never-sent"],
