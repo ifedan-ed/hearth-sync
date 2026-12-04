@@ -106,7 +106,23 @@ the round's tests, the last three against the whole file):
 | the folder steps aside (seed 21452's ruling) | `seed_21452_ruling_...`, `seed_22805_...` |
 | the history forgets move-time rows with the database | `seed_15829_...`, seed 7137's two |
 
-RUNS
+What ran, where, at which commit (the code of 58d92bf; later commits
+of this entry change documents only):
+
+| What | Where | On | Result |
+| --- | --- | --- | --- |
+| `cargo test -p hearth-sync-model --release --locked --no-fail-fast --lib --test decision_table --test mutants --test regressions --test rulings --test replay` | the rented arm64 machine (`armrun cargo-bench`) | 58d92bf | lib 110, decision_table 92, mutants 56, regressions 544, replay 1, rulings 34: all passed |
+| the same | the rented x86 machine | 067ad89 (one commit earlier) | the same counts, all passed |
+| the same, the first run of the round | the rented x86 machine | ee247ee | regressions 536 passed, 6 failed: seeds 15829, 7137 (two) by the history's rows after a lost database; seeds 22805, 35107 (two) by the two faults of the merge the refusing Hearth found. All fixed after it |
+| the regression file, debug | the build server | the tree of 58d92bf | 544 passed |
+| clippy, the model crate, all targets, warnings as errors; `cargo fmt --all --check` | the build server | the tree of 58d92bf | clean |
+| 29 scenarios written by hand for the round (replay, every step printed) | the build server | the tree of 58d92bf | 0 violations each |
+| the reverts of the table above | the build server, a scratch copy with a build of its own | the trees of a4e67a1 to 067ad89, as each change came | each fails as listed |
+| the whole proof: seeds 0 to 53999 in spans of 2,000 with the coverage gate, and the three determinism pairs (500 seeds at 0, 17000 and 52000, twice each), the command and variables of `.github/workflows/model-proof.yml` | the project's own run machine (`syncrun cargo-bench`, four at a time, from a checkout frozen at 58d92bf) | 58d92bf | started; not finished when this was written. Results go into the next entry |
+
+Not run: clippy over the whole workspace (only the model crate
+changed). A span of the proof started on the rented x86 machine at
+ee247ee and at 067ad89 was stopped unfinished when the jobs moved.
 
 Not built, and what I believe may be wrong (docs/model.md, "What is
 left", has the list):
