@@ -1059,10 +1059,17 @@ impl<S: Store> Engine<S> {
                 }
                 // A node listed as a problem will not move: those waiting
                 // for it decide again (they become problems themselves).
-                Write::PutProblem(p) => {
-                    if let crate::tree::Subject::Node(n) = p.subject {
-                        targets.insert(n);
-                    }
+                Write::PutProblem(p) => targets.extend(p.subject.node()),
+                // A node whose own listing ended may move again: the
+                // nodes listed as clashing with its name decide again. A
+                // listing whose only reason is another item's listing
+                // ends when that item's own reason ends (seed 20556: the
+                // folder listed against a file in use stayed listed when
+                // the file was free, and the file was then listed
+                // against it).
+                Write::DelProblem(crate::tree::Subject::Node(n)) => {
+                    changed.insert(*n);
+                    targets.insert(*n);
                 }
                 _ => {}
             }

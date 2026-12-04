@@ -26,7 +26,19 @@
 //! volume cannot hold it; R42: another item that stays holds it under the
 //! volume's rules) is never taken on the disk: the item keeps its name
 //! here, is listed with Hearth's name (`other_name`), and syncs on by
-//! identity; no holder is ever renamed or moved to make room.
+//! identity; no holder is ever renamed or moved to make room. A place
+//! Hearth gives an item inside a folder this device cannot hold is the
+//! same: the item stays where the base has it, listed `other_name` with
+//! Hearth's place, and syncs on by identity (seed 20983).
+//!
+//! No decision leaves a node waiting for a fact that only another
+//! node's change brings without naming that node: `Decision::NotReady`
+//! is for the node's own hash alone. An entry of Hearth's whose name a
+//! file holds that the disk will not let the engine read is the listed
+//! clash, planned again when that file is read (seed 20925); and a
+//! listed node whose listing an arriving entry made stale is planned
+//! again by the entry that finds it (`stale_read_only_holder`, seed
+//! 21177).
 //!
 //! What the planner's input is (R21): the three pictures, with Hearth's
 //! side left out for an entry whose name the root's rules ignore or that
@@ -325,6 +337,10 @@ pub struct Planner<'a> {
     /// under the volume's rules (the scanner's): an ignored item holds its
     /// name like any other (R42).
     pub ignored_names: &'a BTreeMap<NodeId, BTreeMap<NameKey, String>>,
+    /// The nodes listed `name_clash` against each node that holds their
+    /// name (the engine's `blocked_on`, as of the pass's start), for
+    /// `Planner::cannot_sync`. Empty where the caller gives none.
+    pub listed_against: BTreeMap<NodeId, BTreeSet<NodeId>>,
     /// Nodes with an operation in flight, and those given one in this
     /// pass.
     in_flight: RefCell<BTreeSet<NodeId>>,
@@ -354,7 +370,8 @@ pub struct Planner<'a> {
     /// file below it.
     excluded: RefCell<BTreeMap<NodeId, view::Exclusion>>,
     /// Per pass: a node that keeps its name on the device while Hearth
-    /// calls it otherwise (R10, R42), with what it is listed as.
+    /// calls it otherwise (R10, R42), or its place while Hearth has it in
+    /// a folder this device cannot hold, with what it is listed as.
     notes: RefCell<BTreeMap<NodeId, (ProblemKind, String)>>,
     remote_paths: RefCell<BTreeMap<NodeId, Option<Vec<String>>>>,
     /// Per pass, read on first use: the folders on disk that hold an item
@@ -375,7 +392,8 @@ pub struct Planner<'a> {
     /// clash.
     claimed: RefCell<BTreeMap<(NodeId, NameKey), NodeId>>,
     /// Nodes listed in this pass because another node holds their name,
-    /// with that node: the engine plans them again when it changes.
+    /// or is the folder they cannot go into, with that node: the engine
+    /// plans them again when it changes.
     blockers: RefCell<BTreeMap<NodeId, NodeId>>,
     /// The nodes whose entry this pass split off to a node of its own,
     /// still current on Hearth under a name this device leaves out (R21
@@ -442,6 +460,7 @@ impl<'a> Planner<'a> {
             unconfirmed,
             ignore,
             ignored_names,
+            listed_against: BTreeMap::new(),
             in_flight: RefCell::new(in_flight),
             split_deletes,
             name_bytes_max,
@@ -517,6 +536,27 @@ impl<'a> Planner<'a> {
     /// the engine's note of them (`Engine::split_off`).
     pub fn take_split_off(&self) -> BTreeSet<NodeId> {
         std::mem::take(&mut self.split_off.borrow_mut())
+    }
+
+    /// Whether the holder `o` of a name `me` wants is listed as an item
+    /// that cannot sync, for a reason of its own. A listing whose only
+    /// reason is another item's listing ends when that item's own reason
+    /// ends, so no pair may hold each other up: a holder listed
+    /// `name_clash` against `me` itself (it waits for `me`'s name) is
+    /// not one that cannot sync. Counted as one, the person's new file
+    /// at a deleted folder's name, in use at the first look, and the
+    /// folder Hearth kept were each listed for the other for good, with
+    /// Hearth's file below the folder `Stuck` behind them (the
+    /// simulator's seed 20556).
+    fn cannot_sync(&self, o: NodeId, me: NodeId) -> bool {
+        match self.problems.get(&o) {
+            None => false,
+            Some(ProblemKind::NameClash) => !self
+                .listed_against
+                .get(&me)
+                .is_some_and(|waiting| waiting.contains(&o)),
+            Some(_) => true,
+        }
     }
 
     /// A name clash with the node that holds the name: listed, and looked
@@ -635,6 +675,14 @@ impl<'a> Planner<'a> {
                 // absent root, so nothing is deleted at the old place
                 // (review 2026-12-04, finding 1: the split read the
                 // person's move as Hearth's, and the file left home).
+                // The base's folder's mount is read as it is now: where
+                // Hearth moved that folder into this mount and the person
+                // moved a child of it elsewhere, the answer depends on
+                // which of the two is planned first. Both are safe (a
+                // new file in home, or the file leaving with Hearth's
+                // move), and no order of planning is relied on. A base
+                // whose folder is no longer known reads as the person's
+                // move: the safe side, a second copy, never a removal.
                 if let Some(s) = &rec.synced
                     && self.base_mount(s)?.is_none_or(|bm| bm == rec.mount)
                 {
@@ -1171,6 +1219,42 @@ impl<'a> Planner<'a> {
         let Some(lp) = self.local_place(rec) else {
             return Ok(Some(p));
         };
+        // Hearth moved an item the device keeps where the base has it
+        // into a folder this device cannot hold (3.8: such a folder is
+        // listed and never made here), or into one below it. The move
+        // cannot be followed, and nothing else about the item depends on
+        // it: only the place stays behind (I10; R10, and R42's fourth
+        // point for a move: "otherwise it stays where it is, listed the
+        // same"). The item stays where it is, listed `other_name` with
+        // Hearth's place, and its content, a folder's contents and its
+        // delete sync by identity. The folder it would go into stands as
+        // its blocker: made here (the folder above renamed on Hearth, or
+        // itself moved out), it is marked dirty, which plans the item
+        // again, and the move is followed. Hearth's own next change of
+        // the item plans it as ever. A move the person made too is left to
+        // the ordinary rows. (Seed 20983: the file waited for the folder,
+        // unlisted, at a place where Hearth has nothing.) The test of the
+        // two folders only spares the walk for the common item, whose
+        // folder on Hearth is its folder here.
+        if let Some(parent) = p.parent
+            && p.parent != lp.parent
+            && view::base_place(rec).as_ref() == Some(&lp)
+            && self.below_not_holdable(parent)?
+        {
+            let at = view::remote_path(self.store, self.mounts, rec.node)?
+                .map_or_else(|| p.name.clone(), |parts| parts.join("/"));
+            self.blockers.borrow_mut().insert(rec.node, parent);
+            self.notes.borrow_mut().insert(
+                rec.node,
+                (
+                    ProblemKind::NameNotHoldable,
+                    format!(
+                        "other_name: Hearth has it at {at:?}, in a folder this device cannot hold"
+                    ),
+                ),
+            );
+            return Ok(Some(lp));
+        }
         let at_root = p.parent == Some(self.root);
         match (rec.remote.as_ref(), p.parent) {
             (Some(r), Some(_)) if hold_refusal(&p.name, &self.cfg.volume, at_root).is_some() => {
@@ -1234,6 +1318,37 @@ impl<'a> Planner<'a> {
             }
             _ => Ok(Some(p)),
         }
+    }
+
+    /// Whether `folder`, by Hearth's picture, is a folder this device does
+    /// not have because its volume cannot hold a name on the way to it
+    /// (3.8): the folder's own name, or that of a folder above it that is
+    /// not on the disk either. A folder on the disk ends the walk: what is
+    /// below it can be made in it (one kept under its old name by R10
+    /// among them).
+    fn below_not_holdable(&self, folder: NodeId) -> StoreResult<bool> {
+        let mut cur = Some(folder);
+        // A tree deeper than this is a circle in Hearth's parents, which
+        // the consistency check reports: never loop on it.
+        for _ in 0..100_000 {
+            let Some(rec) = cur.map(|n| self.store.node(n)).transpose()?.flatten() else {
+                return Ok(false);
+            };
+            if rec.local.is_some() {
+                return Ok(false);
+            }
+            let Some(place) =
+                view::remote_place(self.store, self.mounts, self.root, &self.cfg.volume, &rec)?
+            else {
+                return Ok(false);
+            };
+            let at_root = place.parent == Some(self.root);
+            if hold_refusal(&place.name, &self.cfg.volume, at_root).is_some() {
+                return Ok(true);
+            }
+            cur = place.parent;
+        }
+        Ok(false)
     }
 
     /// The item on the disk that holds `name` in the folder `parent` under
@@ -1396,6 +1511,12 @@ impl<'a> Planner<'a> {
                 let unsent = l_hash.is_some()
                     && !same_content
                     && matches!(cell, FileCell::MoveAndUpload | FileCell::AAtLocalPlace);
+                // A move the rights refuse, or Hearth refused before, is
+                // not a held move: it takes its own rows (undone on the
+                // device, R18; `refused_moves`), and the edit then goes up
+                // from where the file stands. (The content step first
+                // would end the same, `rv7_a9_*`: the test keeps the two
+                // paths apart in the code, no scene tells them apart.)
                 let sendable = mount.perms.allows(Perms::DELETE | Perms::CREATE)
                     && !self.refused_moves.contains(&rec.node);
                 let hold = if unsent && sendable {
@@ -1943,7 +2064,11 @@ impl<'a> Planner<'a> {
     /// sync (`hold_above`), which Hearth has no entry of any more and
     /// which stays (`local_child_survives`: an edited file, a folder
     /// holding one). `Err`: not known yet for that item (a file not
-    /// hashed), whose change decides. None: no such item.
+    /// hashed), whose change decides. None: no such item. (No scene
+    /// reaches the `Err`: where the edit, the move and Hearth's delete
+    /// are seen in one look, `rv7_a7b_*`, the file is hashed before the
+    /// folder is planned. It is the same wait every other use of
+    /// `local_child_survives` takes for a content not yet known.)
     fn last_place_of_a_held_edit(&self, folder: NodeId) -> StoreResult<Option<Result<(), NodeId>>> {
         for c in self.store.synced_children(folder)? {
             let Some(crec) = self.store.node(c)? else {
@@ -2578,6 +2703,43 @@ impl<'a> Planner<'a> {
         })
     }
 
+    /// Whether `holder`, a creation of the device's listed
+    /// `read_only_create`, holds a listing that no longer says what its
+    /// own decision would be: Hearth has since made an entry of exactly
+    /// its name, with which it is paired before it is listed
+    /// (`pairs_in_read_only`). Its listing was right when it was decided,
+    /// and nothing in its own rows changes when the entry arrives, so the
+    /// entry, finding it, has it planned again (as E48's folder wakes the
+    /// file parked on it).
+    ///
+    /// This cannot repeat without a new change: it holds only while the
+    /// holder is not already to be planned (else the entry, planned before
+    /// it in every pass, would ask again for ever), and only when the
+    /// holder's decision would now be the pairing's step or record, after
+    /// which it is no longer the listed holder of the name. A holder in
+    /// flight pairs as "wait" (`pair`), one not hashed never comes this
+    /// far (`check_local_target`), and one whose decision would be its
+    /// listing again is left as it is.
+    fn stale_read_only_holder(&self, holder: &NodeRecord) -> StoreResult<bool> {
+        if self.problems.get(&holder.node) != Some(&ProblemKind::ReadOnly)
+            || self.is_dirty(holder.node)?
+        {
+            return Ok(false);
+        }
+        let Some((place, _)) = self.place_onto_hearth(holder)? else {
+            return Ok(false);
+        };
+        Ok(self.pairs_in_read_only(holder, &place)?.is_some())
+    }
+
+    /// Whether `n` is marked dirty: a pass will plan it without anything
+    /// more happening. Asked of the store's dirty set from just below
+    /// `n`, the one indexed read the store offers for it.
+    fn is_dirty(&self, n: NodeId) -> StoreResult<bool> {
+        let below = n.0.checked_sub(1).map(NodeId);
+        Ok(self.store.dirty(below, 1)?.first() == Some(&n))
+    }
+
     fn mkdir_remote(&self, rec: &NodeRecord, mount: &MountRow) -> StoreResult<Decision> {
         let Some((place, top)) = self.place_onto_hearth(rec)? else {
             return Ok(Decision::Clean);
@@ -2781,6 +2943,31 @@ impl<'a> Planner<'a> {
             ));
         }
         if o_local_only && me_remote_only {
+            // The holder is a file with no hash. A pass runs only when no
+            // file waits to be read, so it is one the disk will not let
+            // the engine read, listed for it (`denied`, `in_use`, still
+            // being written; E22): whether the two are one item cannot be
+            // told, and the holder can neither be adopted nor step aside.
+            // This entry is the clash, listed, and looks again when the
+            // holder is read or goes. Paired instead, it answered "not
+            // ready" for a hash that is the holder's to bring and marks
+            // only the holder dirty: it was unlisted meanwhile, and never
+            // planned again once the holder was read and had stepped
+            // aside (seed 20925: Hearth's file was never downloaded).
+            if orec
+                .local
+                .as_ref()
+                .is_some_and(|l| l.kind == Kind::File && l.hash.is_none())
+            {
+                return Ok(self.clash(
+                    rec.node,
+                    o,
+                    format!(
+                        "the name is held on this device by {:?}, which cannot be read",
+                        o_name.unwrap_or_default()
+                    ),
+                ));
+            }
             // Equal only under this volume's rules, and not one item: two
             // names on Hearth, one here (R42, E41). Hearth's entry stays as
             // it is, listed; the device's goes up under its own name.
@@ -2814,6 +3001,16 @@ impl<'a> Planner<'a> {
                         orec.local.as_ref().map_or_default(|l| l.name.display())
                     ),
                 ));
+            }
+            // The holder decided before this entry arrived: a creation
+            // in a folder the device may not add to, listed
+            // `read_only_create`, which nothing of its own plans again.
+            // It decides again first, now paired with this entry
+            // (`pairs_in_read_only`, E66; seed 21177: it held the name for
+            // good, and this entry, waiting for it to step aside, was
+            // never downloaded nor listed).
+            if self.stale_read_only_holder(&orec)? {
+                return Ok(Target::Instead(Decision::Record(vec![Write::MarkDirty(o)])));
             }
             return Ok(Target::Instead(self.pair(&orec, rec, rec.node)?));
         }
@@ -2900,7 +3097,7 @@ impl<'a> Planner<'a> {
             && orec.remote.is_none()
             && orec.synced.is_some()
             && orec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder)
-            && !self.problems.contains_key(&o)
+            && !self.cannot_sync(o, rec.node)
             && o_name.as_deref() == Some(place.name.as_str())
             && self.local_child_survives(o)? == Some(true)
         {
@@ -2915,7 +3112,7 @@ impl<'a> Planner<'a> {
         // then the clash below, listed with it.
         if me_remote_only
             && orec.synced.is_some()
-            && !self.problems.contains_key(&o)
+            && !self.cannot_sync(o, rec.node)
             && o_name.as_deref() == Some(place.name.as_str())
             && view::base_place(&orec).as_ref() != Some(place)
         {
@@ -2925,7 +3122,7 @@ impl<'a> Planner<'a> {
             }
             return Ok(Target::Wait(Some(o)));
         }
-        if self.problems.contains_key(&o) {
+        if self.cannot_sync(o, rec.node) {
             // Its holder cannot move (it is listed): this one cannot either.
             return Ok(self.clash(
                 rec.node,
@@ -3751,6 +3948,7 @@ impl<'a> Planner<'a> {
                 .problems
                 .get(&o)
                 .is_some_and(|k| !k.retried_by_slow_timer())
+                && self.cannot_sync(o, rec.node)
             {
                 return Ok(self.clash(
                     rec.node,
@@ -3876,7 +4074,11 @@ impl<'a> Planner<'a> {
             return Ok(None);
         };
         // The mount's exact name: a case twin is R42's clash (Q2), the
-        // held-off root of `root_held_off`.
+        // held-off root of `root_held_off`. (Once the root is listed
+        // `name_clash`, `root_held_off` gives the same answer for the
+        // twin as this function would, so a test cannot tell the two
+        // apart at the end; the name is compared so that the twin is
+        // never listed, even for a pass, as holding a mount's place.)
         let exact = hrec
             .local
             .as_ref()
@@ -3887,16 +4089,29 @@ impl<'a> Planner<'a> {
         }
         if hrec.remote.is_some() || hrec.synced.is_some() {
             // An item with an entry or a base holds the place for good
-            // only if it stays there: Hearth has it at this very place.
-            // One that Hearth moved or renamed away, or deleted, is on
-            // its way off the name (as R42 says of names: an item that
-            // is itself waiting to go does not hold one), and the mount
-            // syncs here a moment later: the mount's items wait for it.
-            // Read as "for good", an edit Hearth had moved into a share
-            // arriving at a renamed folder's old name went up as a
+            // if it stays there: Hearth has it at this very place, or
+            // the person moved it onto the name (it is theirs, listed
+            // `mount_place_taken`). One that stands where the base has
+            // it while Hearth moved or renamed it away, or deleted it, is
+            // on its way off the name (as R42 says of names: an item
+            // that is itself waiting to go does not hold one), and the
+            // mount syncs here a moment later: the mount's items wait
+            // for it. Read as "for good", an edit Hearth had moved into a
+            // share arriving at a renamed folder's old name went up as a
             // second file in home (review-core7, finding 2).
-            let stays =
-                hrec.remote.is_some() && self.remote_place(&hrec)? == self.local_place(&hrec);
+            let here = self.local_place(&hrec);
+            let hearths = match &hrec.remote {
+                Some(_) => self.remote_place(&hrec)?,
+                None => None,
+            };
+            let leaving =
+                hrec.synced.is_some() && view::base_place(&hrec) == here && hearths != here;
+            // (For an item that stays, the mount's root is listed
+            // `name_clash` against it and `root_held_off` gives the same
+            // answer from then on, so no test tells "for good" from a
+            // wait here; said here it spares the mount's items a pass of
+            // waiting for an item that will not go.)
+            let stays = !leaving;
             return Ok(Some(if stays {
                 PlaceHeld::ForGood
             } else {

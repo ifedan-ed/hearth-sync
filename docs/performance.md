@@ -41,6 +41,13 @@ isolated: the round adds per-pass reads (a mount's root picture for
 `root_absent`, E68's marker before each folder made) that a database in
 memory does not price, but nothing written and no flush.
 
+Not measured: the rulings of 2026-12-04 add one `Store::node` read of
+the folder above (`Planner::hold_above`) for every new upload and every
+folder made, a second read of what `check_remote_target` reads next,
+and one `place_holder` question for every node of a mount whose root is
+not on the device. No bench ran for them (timings on the test machine
+do not count).
+
 Third run, the gap at 50 in flight settled: 967222a against b520032, on
 disk, 50 in flight, seven pairs alternating on the bench machine, each
 started with its load under 6. Ms a file:

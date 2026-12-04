@@ -229,7 +229,7 @@ impl<S: Store> Engine<S> {
         let mut cleared: Vec<NodeId> = Vec::new();
         let mut unhashed: Vec<NodeId> = Vec::new();
         {
-            let planner = Planner::new(
+            let mut planner = Planner::new(
                 &self.store,
                 &self.cfg,
                 &mounts,
@@ -249,6 +249,7 @@ impl<S: Store> Engine<S> {
                 planned_local_s,
             )
             .with_aside_first(self.swap_refused.clone());
+            planner.listed_against.clone_from(&self.blocked_on);
             let mut after = None;
             'pages: loop {
                 let page = self.store.dirty(after, DIRTY_PAGE)?;

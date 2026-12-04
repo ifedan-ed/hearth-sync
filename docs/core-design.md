@@ -151,18 +151,47 @@ were kept: either reading without one). One rule, no guess:
   known one by its number. Rule 2 would keep its node by the name
   anyway, so no answer could change what is synced, and no read is spent
   on it.
-- At its own place, a synced mount's folder is the known one only while
-  one of its known children is still inside it; or when the tree knows
-  no child of it, where nothing on such a volume tells the two folders
-  apart and nothing of the mount can read as deleted. So on such a
-  volume a mount's folder synced empty, deleted and made again under its
-  number is the mount's folder, and what is put in it goes into the
-  mount; and a mount's folder whose known children are all gone at one
-  read, under its own number, is taken as made again
-  (`mount_root_missing`, `mount_place_taken`, nothing deleted on Hearth)
-  also when the person only emptied it. The second is the safe side of a
-  question the volume cannot answer: nothing of a mount is removed on
-  Hearth on evidence that fits a folder made again.
+- At its own place, a synced mount's folder is the known one unless it
+  holds something and nothing in it is known: neither by number and
+  content (a known child, below) nor by the name and kind of a known
+  child (`has_known_name`). What sync leaves alone (ignored names) does
+  not count as something it holds. So an ordinary save (a new file
+  renamed over the old: the name stays, the number changes), an edit in
+  place (the size and the time change), a rename of some of its files
+  and the person emptying it are never the folder made again; made
+  again with only new items it is the person's (`mount_root_missing`,
+  `mount_place_taken`, nothing sent, nothing deleted on Hearth).
+- A folder seen missing between two looks needs no rule: its picture is
+  gone or held as missing, so it is not found at its own place under
+  its number.
+
+Limits of that rule, both only on a volume that keeps no birth times
+and hands a freed number out again (NFS exports and some FUSE and
+network file systems; not ext4, APFS, NTFS or HFS+ as the scanner reads
+them), and only when the mount's folder is deleted and made again
+between two looks:
+
+1. Made again empty, it reads as emptied: the mount's files read as the
+   person's deletions and are deleted on Hearth, behind R1's question
+   where the count crosses it, and into Hearth's trash where the mount
+   has one.
+2. Made again with a file under a name the mount had, it reads as the
+   known folder: that file goes up as an edit of the mount's file, and
+   the rest read as deleted, as in 1.
+
+3. The other way round, with no delete of the folder at all: every
+   file of the mount's folder deleted and other files put there between
+   two looks leaves the same disk as the folder made again with new
+   items, and reads as that. The mount stops, listed
+   `mount_root_missing` and `mount_place_taken`; nothing is sent and
+   nothing is deleted on Hearth
+   (`without_birth_times_every_file_replaced_by_new_names_reads_as_made_again`).
+
+In 1 and 2 what happens is what the person's own removals mean anyway. The
+other choice (empty reads as made again) would stop a share, listed,
+whenever the person empties its folder on such a volume, and the rule
+before this one (a known child by number and content only) stopped it
+after any edit of its only file (the simulator's regression e61).
 
 A known child is an entry under a known child's number that is of its
 kind and, for a file, the known file by rule 3's own test (its size and
@@ -250,7 +279,11 @@ the cell into its first step and checks that step's preconditions:
   it on Hearth survives (E10); with no base on either side, a name pairs
   with the entry of exactly that name first and with one of the same
   name under the volume's rules only when none has it exactly, on both
-  sides alike (R42);
+  sides alike (R42); an entry of Hearth's whose name the device's own
+  file holds that the disk will not let the engine read is listed
+  `name_clash` with it before any pairing, and planned again when that
+  file is read or goes (seed 20925: the pairing's "not ready" is for the
+  node whose own hash is missing, never for another's);
 - a folder Hearth deleted that stays here for what it holds, and is made
   again on Hearth where Hearth now has a file of its name, waits for that
   file to step aside on Hearth (E38). The file may have decided earlier,
@@ -268,7 +301,12 @@ the cell into its first step and checks that step's preconditions:
   renames and deletes sync by identity, as R10's; moved by Hearth to
   another folder too, it goes there under its own name when that is free
   there, and otherwise stays, listed the same; the holder's change or
-  departure plans it again (`Planner::staying_holder`);
+  departure plans it again (`Planner::staying_holder`); an item Hearth
+  moved into a folder that is not on the disk because a name on the way
+  to it cannot be held stays where the base has it, listed `other_name`
+  with Hearth's place, syncing by identity, and follows when that folder
+  is made here (seed 20983, `Planner::below_not_holdable`); into a
+  folder kept here under its old name (R10) the move is followed;
 - the mount's rights allow the write, else the read-only rows of 3.5;
   a new file of Hearth's whose name the device's own unsynced item holds
   in another spelling (one name in NFC, other bytes) in a folder the
@@ -279,7 +317,10 @@ the cell into its first step and checks that step's preconditions:
   down under its own spelling and the device's item gives up its node as
   it lands, listed `read_only_create` by its path; elsewhere the device's
   item keeps its node, listed `read_only_create`, and Hearth's entry is
-  listed `name_clash` until the name is free;
+  listed `name_clash` until the name is free; a creation listed
+  `read_only_create` before Hearth made an entry of exactly its name is
+  planned again by that entry when it arrives, and paired then (E66 in
+  two rounds, seed 21177, `Planner::stale_read_only_holder`);
 - no cycle (Hearth's move wins, the local one is undone);
 - not excluded by selective sync, end-to-end encryption or ignore rules.
 
@@ -425,6 +466,13 @@ A hold keeps names and moves, never unsent content.
   item leaves by the rows where it stands, or, if it stays (edited, or
   a folder holding something that stays), passes to the mount around
   it with its node and goes up new there (seed 20841).
+
+- A holder's listing stops a node that wants its name only when the
+  holder is listed for a reason of its own (`Planner::cannot_sync`): a
+  holder listed `name_clash` against that very node is waiting for it.
+  When a node's own listing ends, the nodes listed against its name
+  decide again (`Engine::commit`). No two items are listed each for the
+  other's listing (seed 20556).
 
 ### The guards around a pass (3.11)
 
