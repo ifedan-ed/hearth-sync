@@ -3377,10 +3377,13 @@ fn deletes_only_where_told_present(
     out
 }
 
-/// The requests whose answer tells a device of its mounts: each carries
-/// the mounts or their tag (sync-api 4, 6.3, 6.4, 6.7; the same four
-/// docs/model-needs.md names, "Mounts by what the device was told").
-const TOLD_BY: [&str; 4] = ["mounts", "changes", "tree", "wait"];
+/// The request whose answer tells a device of its mounts: `mounts`
+/// alone, which says WHICH mount is there and which left. An answer to
+/// `changes` or `wait` with a changed tag only says that something
+/// changed (the lead, 2026-12-04, on quick 20645: the device received
+/// `changes` after a share left, its `mounts` request failed, and it was
+/// never told the share was away).
+const TOLD_BY: [&str; 1] = ["mounts"];
 
 /// Records, at a settled point, the folder the device holds as each
 /// present mount's own (`Witness::mount_folders`): the folder at the
