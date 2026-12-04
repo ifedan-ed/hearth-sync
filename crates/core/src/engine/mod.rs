@@ -258,8 +258,8 @@ struct Unexplained {
     held: Vec<(RemoteId, u64)>,
 }
 
-/// The state of an upload kept only in memory (rebuilt from Hearth's
-/// session status after a restart, as 3.6 says).
+/// The state of a transfer kept only in memory (an upload's is rebuilt
+/// from Hearth's session status after a restart, as 3.6 says).
 #[derive(Clone, Default)]
 struct OpRuntime {
     /// The whole file's hash as far as the chunks were read.
@@ -268,6 +268,12 @@ struct OpRuntime {
     next_chunk: u64,
     /// Chunks Hearth already holds.
     stored: BTreeSet<u64>,
+    /// For a download: the size and modification time of the file the
+    /// engine wrote, read just before it is put in place. In this run
+    /// of the engine the file found in place with them (and the number
+    /// the journal holds) is that file; after a start they are not
+    /// known, and the file is read instead (`downloaded_pictures`).
+    placed: Option<(u64, i64)>,
 }
 
 /// One sync root's engine.
