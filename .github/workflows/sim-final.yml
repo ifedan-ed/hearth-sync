@@ -15,9 +15,14 @@
 #   unless it is CAUGHT AS MEANT.
 #
 # Started by hand (on the default branch only: that is where a workflow
-# can be started by hand), or by pushing a run copy of the head under
-# review as a branch named `sim-run-<commit>`; a push has no inputs, so
-# the three settings then take the same defaults, written once below.
+# can be started by hand), or by a branch named `sim-run-<commit>`: a run
+# copy of the head under review. A run copy reaches the public build copy
+# only by the coordinator's filtered mirror route (AGENTS.md, "The public
+# build copy"); it is never pushed there as it is, and helpers push
+# nothing there. A push has no inputs, so the three settings then take
+# the same defaults, written once below. On a run copy `github.sha` is
+# the copy's commit, not the head it copies: the copy's commit message
+# names that head, and the saved fresh seeds carry the copy's commit.
 #
 # The compiler is the one rust-toolchain.toml pins (rustup reads it); core
 # dumps are off in every step that runs the engine.
