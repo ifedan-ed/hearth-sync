@@ -507,6 +507,12 @@ A hold keeps names and moves, never unsent content.
   under that mount's rights, or is listed `read_only_create` where it
   is. Held content never waits behind a hold (A8).
 
+- A node that wants a name on the device held by a node parked on it
+  (a new file waiting for a removed folder to leave Hearth's name, when
+  the folder then stays) marks the holder for deciding again
+  (`check_local_target`, E48's twin; seed 20556 as it ran). Without it
+  the two waited for each other, listed `Stuck`.
+
 ### The guards around a pass (3.11)
 
 - The root guard. The root marker and the volume are checked at every

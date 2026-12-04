@@ -2685,3 +2685,90 @@ fn rv7_a8_a_conflict_copy_in_a_folder_on_hearth_goes_up_there() {
     );
     assert_converged(&w, &e);
 }
+
+/// The simulator's seed 20556 as it ran (device on a volume without
+/// birth times, and with them): the person edits `n1.pdf/n3.pdf`, and
+/// its upload session is open when another device replaces the file on
+/// Hearth and the person removes the folder `n1.pdf` and makes a file of
+/// that name. The engine first reads the folder as leaving (its delete
+/// is the person's), and the new file waits for it to go. Then Hearth's
+/// edit of `n3.pdf` is read: the folder stays (3.5, F) and wants its
+/// name on the device, which the file holds. E38's end: the folder is a
+/// folder on both sides with Hearth's `n3.pdf`, the person's file is the
+/// conflict copy beside it, and nothing is listed, least of all the
+/// engine's own fault word. Before, the file was never woken: the two
+/// waited for each other, were listed `Stuck` with `n3.pdf`, and then
+/// `name_clash` each for the other.
+#[test]
+fn seed_20556_a_folder_that_stays_wakes_the_file_waiting_for_it_to_go() {
+    for (seed, birth_times) in [(20_560, false), (20_561, true)] {
+        let mut cfg = World::config(VolumeRules::LINUX);
+        cfg.small_file_max = 8;
+        cfg.chunk_size = 4;
+        let mut w = World::new(seed, VolumeRules::LINUX);
+        w.fs.birth_times = birth_times;
+        w.fs.reuse_freed_ids();
+        let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
+        w.remote.client_mkdir(&["n1.pdf", "n2.pdf"]);
+        w.remote
+            .client_write(&["n1.pdf", "n3.pdf"], b"c1 the first content of it");
+        settle(&mut w, &mut e);
+        w.fs.write(
+            &["n1.pdf", "n3.pdf"],
+            b"c2 the device's later content, long",
+        );
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["n1.pdf"])));
+        let from = w.remote.log.len();
+        let mut steps = 0;
+        while !w.remote.log[from..].iter().any(|r| r == "upload_start") {
+            steps += 1;
+            assert!(steps < BOUND, "the session starts");
+            if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+                e.wait_remote(&mut w.env(), 0).expect("ok");
+            }
+        }
+        // Another device's edit lands while the session is open.
+        w.remote
+            .client_write(&["n1.pdf", "n3.pdf"], b"c0 from work");
+        w.fs.remove(&["n1.pdf"]);
+        w.fs.write(&["n1.pdf"], b"c5");
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        // The engine works until it has given the session up, before
+        // it hears of anything on Hearth.
+        let mark = w.remote.log.len();
+        let mut steps = 0;
+        while !w.remote.log[mark..].iter().any(|r| r == "upload_abort") {
+            steps += 1;
+            assert!(steps < BOUND, "the session is given up");
+            assert_eq!(
+                step_or_wake(&mut w, &mut e),
+                crate::engine::StepOutcome::Worked
+            );
+        }
+        // A third device's file of that name, already a conflict copy.
+        w.remote
+            .client_write(&["n1 (conflict Desk, 2026-11-25 14.07.01).pdf"], b"c7");
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_eq!(
+            w.remote.read_path(&["n1.pdf", "n3.pdf"]).as_deref(),
+            Some(&b"c0 from work"[..]),
+            "birth times {birth_times}"
+        );
+        assert_eq!(
+            w.fs.read_file(&["n1.pdf", "n3.pdf"]).as_deref(),
+            Some(&b"c0 from work"[..])
+        );
+        let mine: Vec<_> = conflict_copies(&w)
+            .into_iter()
+            .filter(|(_, v)| v == b"c5")
+            .collect();
+        assert_eq!(mine.len(), 1, "{:?}", conflict_copies(&w));
+        assert!(
+            w.remote.files().values().any(|v| v == b"c5"),
+            "the person's file is on Hearth under the copy's name"
+        );
+        assert_converged(&w, &e);
+    }
+}
