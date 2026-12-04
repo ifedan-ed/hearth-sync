@@ -2,6 +2,19 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: a conflict marker is only what the engine wrote in full (review-core7, finding 3)
+
+The marker rule of the 21101 ruling took any ending ` (conflict ...)`
+without a bracket inside for a marker. A device label may hold brackets
+("Laptop (work)"), so such a device's copies were not recognised (a
+marker inside a marker, the time's `.28)` read as an extension), and a
+name of the person's own ("Meeting (conflict with Bob).txt") lost their
+words. `names::strip_marker` now reads the engine's own shape from the
+end: `)`, an optional ` n`, the time `yyyy-MM-dd HH.mm.ss`, `, `, a
+label of any content, and the opening ` (<word> `. Anything else is the
+person's name and is kept whole. Regression:
+`names::tests::a_marker_is_only_what_the_engine_wrote_in_full`.
+
 ## 2026-12-04: an item on its way off a name does not hold a mount's place (review-core7, finding 2)
 
 `Planner::place_holder` read any item with an entry or a base at a
