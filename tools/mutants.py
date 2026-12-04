@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """tools/mutants.py [NAME...] - the mutation check of the whole apparatus.
 
+  tools/mutants.py [NAME...]                       the baseline, then the mutants
+  tools/mutants.py --baseline-to FILE              the baseline only, kept in FILE
+  tools/mutants.py --baseline-from FILE NAME...    the mutants against a kept baseline
+  tools/mutants.py --list                          the mutants' names, as JSON
+
 Each mutant is a small, deliberate defect in the engine (crates/core),
 applied to a scratch copy of the committed tree (never to this checkout).
 
@@ -50,8 +55,16 @@ runs set in the environment): every copy is a folder named `tree`, so a
 runner that names its build folder after the checkout builds them all in
 one. The baseline is read from the baseline run's standard output, so
 nothing has to come back from where the run was but what it printed.
+`MUTANT_CARGO=cargo` is plain cargo in the copy.
+
+The check can be split over machines: `--baseline-to FILE` runs the
+unmutated tree twice (the baseline, and against it: NOT CAUGHT or the
+exit status is 1) and keeps the baseline in FILE; `--baseline-from FILE`
+runs the named mutants against that file, on any machine with the same
+commit. A baseline of another commit's scenarios is refused by the hunt
+itself. `--list` gives the names to share out.
 """
-import os, re, shutil, subprocess, sys
+import json, os, re, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The commit every copy is made from, fixed when the run starts.
@@ -345,7 +358,7 @@ def hunt(work, count, *args):
     out = subprocess.run(
         [*cargo, "run", "-q", "--release", "-p", "hearth-sync-sim",
          "--features", "model", "--locked", "--", "hunt", "--model", "--count", count, *args],
-        capture_output=True, text=True, env=env)
+        capture_output=True, text=True, env=env, cwd=work)
     # The exit status goes with stderr: a run the container's memory cap
     # killed (137) prints nothing else, and FAILED TO RUN must say why.
     return out.stdout, out.stderr + f"\n(exit status {out.returncode})"
@@ -389,8 +402,30 @@ def verdict(stdout, meant):
     return "CAUGHT OTHERWISE", caught
 
 
+def option(args, name):
+    """Takes `name VALUE` out of `args`; returns VALUE, or None when absent."""
+    if name not in args:
+        return None
+    i = args.index(name)
+    if i + 1 >= len(args):
+        sys.exit(f"{name} needs a file")
+    value = args[i + 1]
+    del args[i:i + 2]
+    return value
+
+
 def main():
-    names = sys.argv[1:] or list(MUTANTS)
+    args = sys.argv[1:]
+    if args == ["--list"]:
+        print(json.dumps(list(MUTANTS)))
+        return
+    baseline_to = option(args, "--baseline-to")
+    baseline_from = option(args, "--baseline-from")
+    if baseline_to and (baseline_from or args):
+        sys.exit("--baseline-to runs the baseline only: no mutant, no --baseline-from")
+    if baseline_from and not args:
+        sys.exit("--baseline-from needs the mutants to run, by name")
+    names = args or list(MUTANTS)
     print(f"the mutation check on {RUN_COMMIT[:7]}", flush=True)
     unknown = [n for n in names if n not in MUTANTS]
     if unknown:
@@ -398,29 +433,41 @@ def main():
     count = os.environ.get("MUTANT_SEEDS", "100")
     base = os.path.join(ROOT, "target", "mutants")
     os.makedirs(base, exist_ok=True)
-    # The baseline: the same scenarios on the unmutated tree.
-    clean = os.path.join(base, "baseline", "tree")
-    copy_of_head(clean)
-    # Written to the run's standard output and read from there: one line
-    # per scenario, its name, a tab, its outcome; then the line that says
-    # how many there are, which shows the run finished.
-    stdout, stderr = hunt(clean, count, "--write-baseline", "/dev/stdout")
-    rows = [l for l in stdout.splitlines() if "\t" in l]
-    said = [l for l in stdout.splitlines() if l.startswith("BASELINE ")]
-    if len(said) != 1 or said[0].split()[1] != str(len(rows)):
-        sys.exit("the baseline run failed:\n" + stdout[-2000:] + stderr[-2000:])
-    print(said[0], flush=True)
     kept = os.path.join(base, BASELINE)
-    with open(kept, "w") as f:
-        f.write("".join(r + "\n" for r in rows))
-    shutil.copy(kept, os.path.join(clean, BASELINE))
-    # The unmutated engine against its own baseline: it must not be caught.
-    stdout, stderr = hunt(clean, count, "--baseline", BASELINE)
-    unmutated, lines = verdict(stdout, [])
-    shutil.rmtree(os.path.dirname(clean), ignore_errors=True)
-    results = [f"the unmutated engine: {unmutated}" + "".join("\n    " + l for l in lines[:5])]
-    print(results[-1], flush=True)
-    ok = unmutated == "NOT CAUGHT"
+    results = []
+    ok = True
+    if baseline_from:
+        shutil.copy(baseline_from, kept)
+    else:
+        # The baseline: the same scenarios on the unmutated tree.
+        clean = os.path.join(base, "baseline", "tree")
+        copy_of_head(clean)
+        # Written to the run's standard output and read from there: one
+        # line per scenario, its name, a tab, its outcome; then the line
+        # that says how many there are, which shows the run finished.
+        stdout, stderr = hunt(clean, count, "--write-baseline", "/dev/stdout")
+        rows = [l for l in stdout.splitlines() if "\t" in l]
+        said = [l for l in stdout.splitlines() if l.startswith("BASELINE ")]
+        if len(said) != 1 or said[0].split()[1] != str(len(rows)):
+            sys.exit("the baseline run failed:\n" + stdout[-2000:] + stderr[-2000:])
+        print(said[0], flush=True)
+        with open(kept, "w") as f:
+            f.write("".join(r + "\n" for r in rows))
+        shutil.copy(kept, os.path.join(clean, BASELINE))
+        # The unmutated engine against its own baseline: it must not be
+        # caught.
+        stdout, stderr = hunt(clean, count, "--baseline", BASELINE)
+        unmutated, lines = verdict(stdout, [])
+        shutil.rmtree(os.path.dirname(clean), ignore_errors=True)
+        results.append(f"the unmutated engine: {unmutated}" + "".join("\n    " + l for l in lines[:5]))
+        if unmutated == "FAILED TO RUN":
+            results[-1] += "\n" + stdout[-1500:] + stderr[-1500:]
+        print(results[-1], flush=True)
+        ok = unmutated == "NOT CAUGHT"
+        if baseline_to:
+            shutil.copy(kept, baseline_to)
+            os.remove(kept)
+            sys.exit(0 if ok else 1)
     for name in names:
         what, meant, patches = MUTANTS[name]
         work = os.path.join(base, name, "tree")
