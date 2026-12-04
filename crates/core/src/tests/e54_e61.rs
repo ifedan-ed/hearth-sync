@@ -193,6 +193,50 @@ fn e59_an_approved_change_planned_again_after_a_restart_is_not_asked_again() {
     );
 }
 
+/// The approved items carried in the store, as (node, kind).
+fn approved_items(e: &Engine<MemStore>) -> Vec<(crate::ids::NodeId, Option<crate::tree::OpKind>)> {
+    let mut out = Vec::new();
+    for m in e.store().mounts().expect("reads") {
+        for side in [crate::observe::Side::Local, crate::observe::Side::Remote] {
+            for n in 0..400 {
+                let n = crate::ids::NodeId(n);
+                if let Some(i) = e.store().mass_counted(&m.id, side, n).expect("reads")
+                    && i.approved
+                {
+                    out.push((n, i.kind));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Review 2026-12-04, finding 2: a folder deleted on the device, sixty
+/// files in it, is one `DeleteRemoteFolder` counted by its files. Approved
+/// and done, it leaves no approved item behind: an approval carries its
+/// items only until the operation that covers them is done (the
+/// invariant of plan_pass.rs). Before, only the folder's own node lost
+/// its items, and the files' stayed approved until the count's quiet
+/// period ended.
+#[test]
+fn e59_a_folder_delete_approved_and_done_leaves_no_approved_item() {
+    let (mut w, mut e, _) = many_in_d(5903, 60);
+    for i in 0..20 {
+        w.remote
+            .client_write(&[format!("k{i:02}.txt").as_str()], b"kept");
+    }
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.remove(&["d"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    let v = run_to_question(&mut w, &mut e).expect("R1: the folder's files ask");
+    e.approve_mass_change(v.token);
+    assert!(run_to_question(&mut w, &mut e).is_none(), "approved once");
+    assert_converged(&w, &e);
+    assert!(w.remote.read_path(&["d", "f000.txt"]).is_none(), "the folder went");
+    assert_eq!(approved_items(&e), vec![], "no approval left behind");
+}
+
 // ----- E60: a file made in a denied folder -----
 
 /// E60 (the simulator's generated seed 7097): the disk denies the engine

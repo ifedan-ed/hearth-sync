@@ -37,17 +37,6 @@ fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
         .collect()
 }
 
-/// What the engine lists, each (kind, path) once: two listings of one
-/// kind at one path read as one place held. Ruling A's points (1) to (3)
-/// are checked through this, so that they are seen on their own while the
-/// doubled `mount_place_taken` listing stands (its own test,
-/// `held_a_a_mount_place_taken_folder_is_listed_once`, says so).
-fn listed_places(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
-    let mut l = listed(e);
-    l.dedup();
-    l
-}
-
 /// The requests since `from` that change something on Hearth or bring a
 /// file down (a `read` is a download).
 fn writes_since(w: &World, from: usize) -> Vec<String> {
@@ -141,7 +130,7 @@ impl Held {
         e.notify(Event::RemoteHint);
         settle(w, e);
         assert_eq!(
-            listed_places(e),
+            listed(e),
             vec![(self.kind(), self.folder().to_owned())]
         );
         self.assert_nothing_in_the_mount(w);
@@ -187,9 +176,10 @@ impl Held {
 
 /// Ruling A, exactly one listing: the person's folder at a share's place
 /// is listed `mount_place_taken` once, as the folder, before and while a
-/// move waits on it. The engine lists it twice at the same path: the
-/// person's folder and the share's root (never on the disk) each carry the
-/// listing.
+/// move waits on it. The share's root (never on the disk) waits for that
+/// folder unlisted, covered by its listing; before, each carried the
+/// listing at the same path. Ruling A's points are checked through
+/// `listed` too, with no deduplication, so a second listing is seen.
 #[test]
 fn held_a_a_mount_place_taken_folder_is_listed_once() {
     let held = Held::PlaceTaken;
@@ -238,7 +228,7 @@ fn assert_waiting(w: &mut World, e: &mut Engine<MemStore>, held: Held, from: usi
             Some(&b"f"[..])
         );
         assert_eq!(
-            listed_places(e),
+            listed(e),
             vec![(held.kind(), held.folder().to_owned())],
             "the folder's one listing covers what waits on it"
         );
@@ -375,7 +365,7 @@ fn a_hearth_only_item_waits(seed: u64, held: Held) {
         assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(&id));
         assert!(!w.fs.exists(&["a", "f.txt"]), "not downloaded again");
         assert_eq!(
-            listed_places(e),
+            listed(e),
             vec![(held.kind(), held.folder().to_owned())],
             "the folder's one listing covers the Hearth-only item"
         );
@@ -466,7 +456,7 @@ fn held_a_an_edit_inside_a_mount_place_taken_folder_never_goes_into_the_mount() 
         Some(&b"f"[..]),
         "the old place is untouched"
     );
-    assert_eq!(listed_places(&e), vec![(held.kind(), "Team".to_owned())]);
+    assert_eq!(listed(&e), vec![(held.kind(), "Team".to_owned())]);
     held.assert_nothing_in_the_mount(&w);
     held.free(&mut w, &mut e);
     assert_eq!(
@@ -633,31 +623,30 @@ fn held_b_an_edit_made_before_the_move_is_known_goes_up_new_in_home() {
     assert_nothing_lost(&w, &[b"h", b"edited here", b"theirs"]);
 }
 
-/// The lead's ruling on seed 46119: a mount waiting as `name_clash` (its
-/// place held on the device by a synced file of home) is not synced on
-/// this device. The web moves a home file into that mount while the
+/// The lead's ruling on seed 46119, in a world contract (o) allows (a
+/// mount never arrives at a name a home entry holds, but a case twin can,
+/// and a case-insensitive volume holds one of the two: R42's clash): the
+/// share `Team` waits as `name_clash` beside home's `team` and is not
+/// synced on this device. The web moves a home file into it while the
 /// device holds an edit of it not yet sent: the edit goes up as new in
-/// home at its place on the device, Hearth's moved copy in the mount is
-/// left as it is, and the unsent edit ends on Hearth.
+/// home at its place on the device, Hearth's moved copy in the share is
+/// left as it is, and nothing is lost. The review's scene (2026-12-04,
+/// finding 3); it fails with `root_held_off` off.
 #[test]
-fn ruling_46119_an_unsent_edit_of_a_file_moved_into_a_clashing_mount_goes_up_in_home() {
+fn ruling_46119_an_unsent_edit_moved_into_a_share_held_off_by_a_case_twin_goes_up_in_home() {
     let (mut w, mut e) = synced(
-        46119,
-        VolumeRules::LINUX,
-        &[(&["h.txt"], b"synced"), (&["Team"], b"a file of home")],
+        46_303,
+        VolumeRules::MACOS,
+        &[(&["h.txt"], b"synced"), (&["team"], b"a file of home")],
     );
     w.remote
         .add_mount("share:1", "share", "home:9", "Team", "ada");
     e.notify(Event::RemoteHint);
     settle(&mut w, &mut e);
     assert!(
-        e.observe()
-            .expect("ok")
-            .problems
-            .iter()
-            .any(|p| p.kind == ProblemKind::NameClash),
-        "the mount waits as a name clash: {:?}",
-        e.observe().expect("ok").problems
+        listed(&e).iter().any(|(k, _)| *k == ProblemKind::NameClash),
+        "the share waits as a name clash: {:?}",
+        listed(&e)
     );
     w.fs.write(&["h.txt"], b"edited here");
     w.remote.client_move(&["h.txt"], &["Team", "h.txt"]);
@@ -670,7 +659,7 @@ fn ruling_46119_an_unsent_edit_of_a_file_moved_into_a_clashing_mount_goes_up_in_
         w.remote.read_path(&["h.txt"]).as_deref(),
         Some(&b"edited here"[..]),
         "the edit goes up as new in home: {:?}",
-        e.observe().expect("ok").problems
+        listed(&e)
     );
     assert_eq!(
         w.remote.read_path(&["Team", "h.txt"]).as_deref(),
@@ -682,4 +671,152 @@ fn ruling_46119_an_unsent_edit_of_a_file_moved_into_a_clashing_mount_goes_up_in_
         Some(&b"edited here"[..])
     );
     assert_nothing_lost(&w, &[b"synced", b"edited here"]);
+}
+
+/// Review 2026-12-04, finding 1: the person moves a file out of a share
+/// into home, then removes the share's folder, before the engine has sent
+/// anything. That move is the person's (E58's cross-mount move: the file
+/// goes up at its new place), not Hearth's move into a removed share
+/// (ruling B): the file stays in home on the device and reaches Hearth
+/// there, and the share's copy is left as it is. Before, ruling B's split
+/// took it for Hearth's move and removed it from home on the device.
+#[test]
+fn rv6_a_file_moved_out_of_a_share_whose_folder_is_then_removed_stays_in_home() {
+    let (mut w, mut e) = setup(46_301, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_write(&["Team", "keep.txt"], b"keep");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.rename(&["Team", "theirs.txt"], &["mine.txt"]);
+    w.fs.remove(&["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["mine.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["mine.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_nothing_lost(&w, &[b"theirs", b"keep"]);
+}
+
+/// The same, with the engine reading the move a few steps before the
+/// share's folder is removed (the upload not yet run).
+#[test]
+fn rv6_a_move_out_of_a_share_read_before_its_folder_is_removed_stays_in_home() {
+    let (mut w, mut e) = setup(46_302, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_write(&["Team", "keep.txt"], b"keep");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.rename(&["Team", "theirs.txt"], &["mine.txt"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    for _ in 0..3 {
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    w.fs.remove(&["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["mine.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert!(
+        w.remote.files().values().any(|v| v == b"theirs"),
+        "the file is on Hearth"
+    );
+    assert_nothing_lost(&w, &[b"theirs", b"keep"]);
+}
+
+/// The lead's ruling on seed 14152 (the 46119 principle wins over the
+/// held-folder principle): offline, the device edits `d2/n2` and moves
+/// `d2` into its own new folder `n5`; Hearth then moves the share `Team`
+/// onto `n5` (an admin's mount move). The mount waits on the person's
+/// folder, which holds the place, and stays listed; but the unsent edit
+/// inside it never waits on the device only: holds keep names and moves,
+/// never unsent content. The edit goes onto the entry it was synced from,
+/// `d2/n2`, where Hearth still holds its base; only the move of `d2`
+/// stays held, and the share's entries are left as they are.
+#[test]
+fn ruling_14152_an_unsent_edit_in_a_folder_a_mount_arrives_on_goes_up_in_home() {
+    let (mut w, mut e) = setup(14_152, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_write(&["d2", "n2"], b"n2 synced");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.write(&["d2", "n2"], b"n2 edited here");
+    w.fs.mkdir_all(&["n5"]);
+    w.fs.rename(&["d2"], &["n5", "d2"]);
+    w.remote.mount_mut("team:1").path = "n5".into();
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let files = w.remote.files();
+    assert_eq!(
+        w.remote.read_path(&["d2", "n2"]).as_deref(),
+        Some(&b"n2 edited here"[..]),
+        "the edit goes onto the entry it was synced from: {files:?} {:?}",
+        listed(&e)
+    );
+    assert!(
+        !files.keys().any(|p| p.starts_with("Team")),
+        "no home folder Team, no new name: {files:?}"
+    );
+    assert_eq!(
+        w.remote.read_path(&["n5", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["n5", "d2", "n2"]).as_deref(),
+        Some(&b"n2 edited here"[..]),
+        "the device's file stays where the person put it"
+    );
+    assert_nothing_lost(&w, &[b"theirs", b"n2 synced", b"n2 edited here"]);
+}
+
+/// The lead's ruling on seed 14152, for both kinds of held folder (no
+/// exception for `mount_place_taken`): the person moves `a/f.txt` into the
+/// held folder and edits it there. The move waits with the folder, listed
+/// once; the edit goes onto Hearth's `a/f.txt`, the entry it was synced
+/// from, which stays at its place.
+#[test]
+fn ruling_14152_an_edit_inside_a_held_folder_goes_onto_its_entry() {
+    for (seed, held) in [(14_153, Held::E2eeRequired), (14_154, Held::PlaceTaken)] {
+        let (mut w, mut e, id) = scene(seed, held, &[]);
+        move_in(&mut w, &mut e, held);
+        w.fs.write(&[held.folder(), "f.txt"], b"f edited here");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&[held.folder()])));
+        settle(&mut w, &mut e);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(&id), "{held:?}");
+        assert_eq!(
+            w.remote.read_path(&["a", "f.txt"]).as_deref(),
+            Some(&b"f edited here"[..]),
+            "{held:?}: the edit is not held: {:?}",
+            listed(&e)
+        );
+        assert_eq!(
+            listed(&e),
+            vec![(held.kind(), held.folder().to_owned())],
+            "{held:?}"
+        );
+        held.assert_nothing_in_the_mount(&w);
+        assert_nothing_lost(&w, &[b"f", b"f edited here"]);
+    }
 }
