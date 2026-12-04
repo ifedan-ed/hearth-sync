@@ -21,8 +21,12 @@ pub struct Config {
     /// ...and more than this many per thousand of the mount's items (both
     /// must be exceeded; 250 is the plan's quarter).
     pub mass_change_per_mille: u64,
-    /// Days the holding area keeps what sync removed (3.7).
-    pub held_days: u32,
+    /// A mass-change count of a mount and side ends after this many seconds
+    /// with no counted removal or overwrite there, measured on the
+    /// machine's elapsed time (R1, Maintainer 2026-11-28: "fewer questions").
+    /// Never under a day: the ruling's floor, so a slow mass delete over
+    /// hours is still one count.
+    pub mass_change_quiet_s: u64,
     /// Bytes kept free on the volume besides a download (3.10).
     pub disk_reserve_bytes: u64,
     /// Files up to this size go in one request; larger ones in a session
@@ -42,9 +46,22 @@ pub struct Config {
     pub backoff_cap_ms: u64,
     /// The safety-net full scan's interval, in seconds (3.3: six hours).
     pub rescan_interval_s: u64,
+    /// How long an item a read found gone from its folder is held as
+    /// missing before the quiet rule may confirm it gone, in seconds: the
+    /// watcher gathers a folder's events for at most 5 s (3.3), so the
+    /// news of the folder a moved item entered can come up to that long
+    /// after the news of the folder it left. A full scan begun after it
+    /// went missing confirms it sooner (docs/core-design.md, "Missing,
+    /// not yet confirmed").
+    pub missing_confirm_s: u64,
     /// How often items listed as "wait for a change" are tried anyway, in
     /// seconds (3.10's slow timer).
     pub problem_retry_s: u64,
+    /// While items wait for space on the device's disk, how often free
+    /// space is measured again, in seconds; the items that fit then are
+    /// planned again with no act of the person (I10). A measurement is a
+    /// local call, no request.
+    pub space_check_s: u64,
     /// How often a file that keeps changing while hashed is tried before it
     /// is listed as still being written (3.3).
     pub hash_attempts: u32,
@@ -61,10 +78,17 @@ pub struct Config {
 pub enum ConfigError {
     /// A size or count is zero where it cannot be.
     Zero(&'static str),
+    /// A period is shorter than its floor (the setting, the floor in
+    /// seconds).
+    TooShort(&'static str, u64),
 }
+
+/// The floor of `mass_change_quiet_s`: a day (R1).
+pub const MASS_CHANGE_QUIET_MIN_S: u64 = 86_400;
 
 impl Config {
     /// The values the plan sets, for a device name and a probed volume.
+    #[must_use]
     pub fn recommended(device_name: &str, volume: VolumeRules) -> Config {
         Config {
             device_name: device_name.to_owned(),
@@ -75,7 +99,7 @@ impl Config {
                 .collect(),
             mass_change_count: 50,
             mass_change_per_mille: 250,
-            held_days: 7,
+            mass_change_quiet_s: MASS_CHANGE_QUIET_MIN_S,
             disk_reserve_bytes: 1 << 30,
             small_file_max: 8 << 20,
             chunk_size: 8 << 20,
@@ -84,7 +108,9 @@ impl Config {
             backoff_base_ms: 1000,
             backoff_cap_ms: 300_000,
             rescan_interval_s: 6 * 3600,
+            missing_confirm_s: 10,
             problem_retry_s: 3600,
+            space_check_s: 60,
             hash_attempts: 5,
             max_ops_in_flight: 1000,
             wait_s: 55,
@@ -92,6 +118,10 @@ impl Config {
     }
 
     /// Checks the settings; the engine will not start on bad ones.
+    ///
+    /// # Errors
+    ///
+    /// A `ConfigError` naming the first setting that is refused.
     pub fn validate(&self) -> Result<(), ConfigError> {
         for (v, name) in [
             (self.small_file_max, "small_file_max"),
@@ -101,10 +131,17 @@ impl Config {
             (self.backoff_cap_ms, "backoff_cap_ms"),
             (self.max_ops_in_flight as u64, "max_ops_in_flight"),
             (u64::from(self.hash_attempts), "hash_attempts"),
+            (self.space_check_s, "space_check_s"),
         ] {
             if v == 0 {
                 return Err(ConfigError::Zero(name));
             }
+        }
+        if self.mass_change_quiet_s < MASS_CHANGE_QUIET_MIN_S {
+            return Err(ConfigError::TooShort(
+                "mass_change_quiet_s",
+                MASS_CHANGE_QUIET_MIN_S,
+            ));
         }
         Ok(())
     }

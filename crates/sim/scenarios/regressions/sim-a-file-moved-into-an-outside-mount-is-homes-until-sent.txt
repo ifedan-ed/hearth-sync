@@ -1,0 +1,24 @@
+# The simulator's own fault (quick seed 20668 on c176228): Desk's person
+# moves the synced home file p0/p1 into the external mount Ext while
+# Desk downloads Lap's newer content of it (a race on the download). The
+# download lands in the file at its new place, replacing home's synced
+# content c1, which home's versions keep (Lap's replace put it there).
+# The world's R52 judge took the file for an item of the outside storage
+# by its place on the disk alone and asked for c1 in the computer's
+# trash. It is home's entry until the engine carries the move across the
+# edge (9.5); I1 judges it until Hearth holds an entry at its place in
+# the mount. The run passes. (The race draws its target from the run's
+# state: the scenario ends at the race, as the shrunk seed did, and the
+# run's own last settle follows.)
+hearth-sync-scenario 2
+seed 20668
+device "Lap" apfs -18000
+device "Desk" ext4 +46800
+mount "Ext" trash=no versions=no perms=31 at-start=yes kind=external
+---
+web mkdir "p0"
+web create "p0/p1" c1
+settle
+"Desk" allow-mount "Ext"
+"Lap" edit "p0/p1" c3
+fault "Desk" race move 1

@@ -1,0 +1,21 @@
+# found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20445, shrunk 47 -> 11 ops), as E68: Lap's root is replaced by an empty folder without the marker, unnoticed (no pause); Desk makes the folder f2.txt on Hearth and Lap takes it in; when the settle plugs Lap's real root back in (without f2.txt), Lap deletes f2.txt on Hearth, though no person of Lap removed it (the world's I8 and the model's I1).
+# outcome: I8[World]+I1 no saved bytes lost[Model] @"f2.txt"
+# detail: delete-folder deleted the folder on Hearth, and no person of this device took it away (a delete, a move from there, a change of kind) since the last settled point
+# status: open
+hearth-sync-scenario 2
+seed 20445
+device "Lap" fat +19800
+device "Desk" apfs +19800
+mount "Team" trash=no versions=no perms=1 at-start=yes kind=team
+---
+fault "Desk" offline
+admin cursor-expire
+fault "Lap" root-replaced
+web rename "d1" "d1/d1"
+"Desk" delete "f2.txt"
+"Desk" mkdir "f2.txt"
+"Lap" rename "Team/f4.txt" "Team/F4.TXT"
+fault "Desk" online
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"

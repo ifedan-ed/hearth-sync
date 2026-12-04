@@ -7,13 +7,37 @@
 //! against a naive "perfect sync". The text form is what the seed archive
 //! keeps, so a failing run can be read, edited by hand and replayed
 //! (sync.md 7.2, "Shrinking"; docs/model.md, "The scenario format").
+//!
+//! Invariants of this module:
+//!
+//! - The text form is exact: `Scenario::parse(&s.to_text()) == Ok(s)` for
+//!   every scenario, whatever its names hold (a test checks it over
+//!   generated scenarios, the corpus included).
+//! - Parsing never panics; a text it cannot read gives an error naming
+//!   the line.
+//! - A name is always quoted and a keyword never is: `web` is the web
+//!   person only bare, so a device named `web` (or `admin`, `fault`) is
+//!   read as that device.
+//! - A scenario says what happens, never how an engine should answer.
 
 use std::fmt::Write as _;
 
 use crate::name::Volume;
 
 /// The first line of every scenario text: the format and its version.
-pub const HEADER: &str = "hearth-sync-scenario 1";
+/// Version 2 gives each mount its kind (`kind=`, sync-api 4: the
+/// contract's mounts answer), which plan 4.3 judges a move between
+/// mounts by (Hearth main 79c1a8ac).
+pub const HEADER: &str = "hearth-sync-scenario 2";
+
+/// The first line of a scenario of version 1, still read: its mounts
+/// have no kind, and every one is a share of the primary store, which is
+/// what that version meant (it knew no external storage).
+pub const HEADER_V1: &str = "hearth-sync-scenario 1";
+
+/// The kinds a mount line may name (sync-api 4, `kind`; `home` is the
+/// person's own storage, never a mount line).
+pub const MOUNT_KINDS: [&str; 5] = ["share", "team", "library", "external", "remote"];
 
 /// One device taking part.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +64,27 @@ pub struct MountSpec {
     /// Whether it exists when the run starts (else it arrives later by
     /// [`AdminOp::ShareArrive`]).
     pub at_start: bool,
+    /// The storage's kind as the contract's mounts answer gives it (one
+    /// of [`MOUNT_KINDS`]): `external` and `remote` are outside the
+    /// primary store (plan 4.3: a move to or from one is a copy and a
+    /// delete), never read from `trash` or `versions`.
+    pub kind: String,
+}
+
+impl MountSpec {
+    /// Whether the mount's storage is outside Hearth's primary store
+    /// (sync-api 4: `external`, `remote`).
+    #[must_use]
+    pub fn is_external(&self) -> bool {
+        is_external_kind(&self.kind)
+    }
+}
+
+/// Whether a mount of contract kind `kind` is outside the primary store
+/// (sync-api 4: `external`, `remote`; plan 4.3).
+#[must_use]
+pub fn is_external_kind(kind: &str) -> bool {
+    matches!(kind, "external" | "remote")
 }
 
 /// Who acts: a person on one device, or a person on Hearth's web app
@@ -123,6 +168,12 @@ pub enum AdminOp {
     /// Hearth is restored from a backup taken at the previous `settle`;
     /// the epoch changes (sync-api 6.8, sync.md 3.11).
     Restore,
+    /// Hearth finds, at a later request, a restore made by hand under the
+    /// running server, and renews the epochs of every storage there (the
+    /// lead's ruling MQ11; sync.md 3.17, R29). The restore itself is
+    /// `Restore` to a judge (docs/model-needs.md); this is the step at
+    /// which the epochs change when that restore did not change them.
+    RestoreFound,
     /// Hearth restarts (in-flight requests fail).
     Restart,
     /// Every device's cursor expires by retention (sync-api 6.8).
@@ -137,6 +188,72 @@ pub enum AdminOp {
         /// The refusal code.
         code: String,
     },
+    /// A file's content is changed on Hearth's backend behind Hearth's
+    /// back (another program on the server, damage, an unnoticed backup
+    /// restore): the scanner announces it as an edit, and the content it
+    /// replaced was never a version (sync.md 2, the accepted limit; 3.17
+    /// R52).
+    BackendEdit {
+        /// The file's path.
+        path: String,
+        /// The new content token.
+        content: String,
+    },
+    /// A file or folder is removed on the backend behind Hearth's back:
+    /// Hearth reports it `deleted`, and nothing of it is in Hearth's
+    /// trash, whatever the mount's flag says (R37).
+    BackendDelete {
+        /// The removed path.
+        path: String,
+    },
+    /// The backend holds a folder where a file was, or a file (with
+    /// `content`) where a folder was: the old entry is removed with a
+    /// `deleted` marker and a new entry is made (R37).
+    BackendRetype {
+        /// The path.
+        path: String,
+        /// The new file's content (unused when a file becomes a folder).
+        content: String,
+    },
+    /// A mount's path changes on Hearth (contract (o), sync-api 4: "A
+    /// mount's path, once placed, stays until the person moves it"; a
+    /// mount Hearth finds on a home entry's name is moved the same way,
+    /// "which a client sees as any change of a mount's path"). The mount
+    /// keeps its identity and everything in it; a device sees its path
+    /// change in the mounts answer. Refused, changing nothing, where `to`
+    /// is a name an entry or a mount holds, or its folder is missing (409
+    /// `exists`), and where the mount is not there.
+    MountMove {
+        /// The mount, by its scenario name.
+        mount: String,
+        /// Its new path in the person's tree.
+        to: String,
+    },
+    /// The owner of a share renames or moves its top folder on their side
+    /// (R30, sync.md 3.17: "an owner's rename of the shared top is not
+    /// seen by recipients as a rename"). The recipient's mount keeps its
+    /// place and name and loses nothing; Hearth only publishes the change
+    /// in the share's feed, which a device reads like any other news. An
+    /// outside event of its own, so that a feed read after a settled
+    /// point has its cause in the trace (the simulator's MQ3,
+    /// `rulings/r30-owner-renames-a-shared-top`). The format and trace
+    /// word for runners: docs/model-needs.md.
+    ShareTopRename {
+        /// The share, by its scenario name.
+        share: String,
+        /// The top folder's new name on the owner's side.
+        name: String,
+    },
+    /// An organisation's encryption policy is switched on or off
+    /// (contract (p), Hearth 4a7f1208): while on, Hearth refuses a plain
+    /// folder made directly in home's root through the sync API (POST
+    /// /sync/folders, 403 `e2ee_required`) and the web. A folder inside
+    /// another, in a share's top, or moved to the top (a move, not a new
+    /// folder) is not refused.
+    E2eeRequired {
+        /// Whether the policy is on.
+        on: bool,
+    },
 }
 
 /// A fault on one device. "At n" means: at the device's n-th request (or
@@ -147,6 +264,13 @@ pub enum FaultOp {
     Offline,
     /// The network is back.
     Online,
+    /// The device's host reports that the network changed (another
+    /// interface, another address) while the device stays reachable. An
+    /// event like any other: a runner gives an engine no event that is
+    /// not a step of the scenario (sync.md 3.17, R25). At a settled
+    /// point the device may answer it only by ending its wait and
+    /// starting a new one.
+    NetworkChange,
     /// The connection is reset at the n-th request.
     Drop(u32),
     /// The n-th request stalls beyond the timeout.
@@ -159,18 +283,52 @@ pub enum FaultOp {
     DiskFull(u32),
     /// Permission denied on this path (locally).
     Deny(String),
+    /// From now on the disk reports the file at this path in use by
+    /// another program (sync.md 3.10, "File in use"; 7.3: "a file locked
+    /// by another program"), until `InUseEnd` of the same path.
+    InUse(String),
+    /// The other program lets the file at this path go.
+    InUseEnd(String),
     /// The device's clock moves by this many seconds.
     Skew(i64),
     /// The n-th download's bytes are altered in flight.
     Corrupt(u32),
     /// The sync root disappears (unplugged disk, unmounted share).
     RootVanish,
+    /// The sync root disappears inside one of the device's engine steps,
+    /// after that step found it present: during the scanner's read (the
+    /// simulator's `root-vanish-at`, which counts disk calls; the model's
+    /// stand-in counts its engine steps from here, and the root goes in
+    /// the n-th). The trace shows it as an engine step that begins with
+    /// the root present and ends with it missing. I6: nothing the engine
+    /// read before is dropped from its local picture for it.
+    RootVanishAt(u32),
     /// It comes back as it was.
     RootBack,
     /// An empty folder without the root marker takes its place.
     RootReplaced,
     /// The state database is deleted (I12).
     DbDeleted,
+    /// From now on the computer has no trash for the sync root's volume
+    /// (a volume with no trash folder possible, a refusal by the system,
+    /// a phone's app storage; sync.md 3.7). It lasts to the end of the
+    /// run: a `settle` does not bring a trash back.
+    NoTrash,
+    /// Right after the engine's n-th move of a file of this device to its
+    /// temporary name (to take it away or replace it, sync.md 3.7 steps 4
+    /// and 5), a program that holds the file open writes this content
+    /// into it there, before the engine's compare (the simulator's
+    /// `edit-after-rename`). The content is the person's from the moment
+    /// the fault is set: I1 and I2 judge it as a saved file of this
+    /// device. The compare must find it and keep it (3.7: back to its
+    /// name, or a conflict copy).
+    EditAfterRename(u32, String),
+    /// Hearth is restored from its backup (as `admin restore`) after the
+    /// device's next round is planned and before its first write of that
+    /// round arrives: the write was planned in a past the restore took
+    /// away (sync-api 8.1, changelog (l); the simulator's E30). A round
+    /// with no write leaves it waiting; a `settle` ends it unused.
+    RestoreUnderWrite,
 }
 
 /// One step of a scenario.
@@ -198,9 +356,26 @@ pub enum Op {
         /// Which device.
         device: String,
     },
+    /// The person presses "Remove" on an item the device lists
+    /// `no_trash`: the one control of that listing, which removes the old
+    /// file for good (and lets a replace go on); the engine never chooses
+    /// that itself (sync.md 3.7, R52).
+    Remove {
+        /// Which device.
+        device: String,
+        /// The listed item's path as on disk.
+        path: String,
+    },
     /// Faults stop, every device comes online, everything is left to
     /// settle; then the convergence checks run (sync.md 7.3).
     Settle,
+    /// Hearth's clock moves on by `secs` seconds and nothing else happens
+    /// (no step of its own): the mass-change count of a mount and side
+    /// ends after a quiet day (3.17, R1, Maintainer's option (b)).
+    Wait {
+        /// How many seconds pass.
+        secs: u32,
+    },
 }
 
 /// A whole scenario.
@@ -220,6 +395,7 @@ pub struct Scenario {
 /// `\u{hex}` for anything not printable ASCII-safe, so every name of the
 /// corpus (controls, bidi marks, NFD, lone combining marks) survives a
 /// round trip byte for byte and is visible to a reader.
+#[must_use]
 pub fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -238,6 +414,7 @@ pub fn quote(s: &str) -> String {
 
 impl Scenario {
     /// The scenario as text (see docs/model.md for the grammar).
+    #[must_use]
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "{HEADER}");
@@ -254,12 +431,13 @@ impl Scenario {
         for m in &self.mounts {
             let _ = writeln!(
                 out,
-                "mount {} trash={} versions={} perms={} at-start={}",
+                "mount {} trash={} versions={} perms={} at-start={} kind={}",
                 quote(&m.path),
                 yes(m.trash),
                 yes(m.versions),
                 m.perms,
-                yes(m.at_start)
+                yes(m.at_start),
+                m.kind
             );
         }
         let _ = writeln!(out, "---");
@@ -269,16 +447,22 @@ impl Scenario {
         out
     }
 
-    /// Reads the text form. The error names the line and what was wrong.
+    /// Reads the text form.
+    ///
+    /// # Errors
+    ///
+    /// A text that is not a scenario: the error names the line and what
+    /// was wrong with it.
     pub fn parse(text: &str) -> Result<Scenario, String> {
         let mut lines = text.lines().enumerate().filter(|(_, l)| {
             let t = l.trim();
             !t.is_empty() && !t.starts_with('#')
         });
-        match lines.next() {
-            Some((_, l)) if l.trim() == HEADER => {}
+        let version = match lines.next() {
+            Some((_, l)) if l.trim() == HEADER => 2,
+            Some((_, l)) if l.trim() == HEADER_V1 => 1,
             _ => return Err(format!("line 1: expected {HEADER:?}")),
-        }
+        };
         let mut sc = Scenario {
             seed: 0,
             devices: Vec::new(),
@@ -289,28 +473,29 @@ impl Scenario {
         for (n, line) in lines {
             let at = |e: String| format!("line {}: {e}", n + 1);
             let words = split_words(line).map_err(at)?;
-            let w: Vec<&str> = words.iter().map(String::as_str).collect();
-            if !body {
-                match w.as_slice() {
-                    ["---"] => body = true,
-                    ["seed", s] => {
-                        sc.seed = s.parse().map_err(|_| at(format!("bad seed {s:?}")))?
-                    }
-                    ["device", name, vol, off] => sc.devices.push(DeviceSpec {
-                        name: name.to_string(),
-                        volume: Volume::from_code(vol)
-                            .ok_or_else(|| at(format!("unknown volume {vol:?}")))?,
-                        utc_offset_secs: off
-                            .parse()
-                            .map_err(|_| at(format!("bad offset {off:?}")))?,
-                    }),
-                    ["mount", path, rest @ ..] => {
-                        sc.mounts.push(parse_mount(path, rest).map_err(at)?)
-                    }
-                    _ => return Err(at(format!("unexpected {line:?} before ---"))),
+            if body {
+                sc.ops.push(parse_op(&words, &sc).map_err(at)?);
+                continue;
+            }
+            // In the header every word is read as written: the quotes
+            // only keep a name whole.
+            let w: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+            match w.as_slice() {
+                ["---"] => body = true,
+                ["seed", s] => {
+                    sc.seed = s.parse().map_err(|_| at(format!("bad seed {s:?}")))?;
                 }
-            } else {
-                sc.ops.push(parse_op(&w, &sc).map_err(at)?);
+                ["device", name, vol, off] => sc.devices.push(DeviceSpec {
+                    name: name.to_string(),
+                    volume: Volume::from_code(vol)
+                        .ok_or_else(|| at(format!("unknown volume {vol:?}")))?,
+                    utc_offset_secs: off.parse().map_err(|_| at(format!("bad offset {off:?}")))?,
+                }),
+                ["mount", path, rest @ ..] => {
+                    sc.mounts
+                        .push(parse_mount(path, rest, version).map_err(at)?);
+                }
+                _ => return Err(at(format!("unexpected {line:?} before ---"))),
             }
         }
         if !body {
@@ -320,6 +505,7 @@ impl Scenario {
     }
 
     /// The device named `name`.
+    #[must_use]
     pub fn device(&self, name: &str) -> Option<&DeviceSpec> {
         self.devices.iter().find(|d| d.name == name)
     }
@@ -337,6 +523,7 @@ fn side_text(side: &Side) -> String {
 }
 
 /// One op as one line.
+#[must_use]
 pub fn op_text(op: &Op) -> String {
     match op {
         Op::Person { side, act } => {
@@ -355,42 +542,70 @@ pub fn op_text(op: &Op) -> String {
             AdminOp::ShareArrive { path } => format!("admin share-arrive {}", quote(path)),
             AdminOp::ShareLeave { path } => format!("admin share-leave {}", quote(path)),
             AdminOp::Restore => "admin restore".into(),
+            AdminOp::RestoreFound => "admin restore-found".into(),
             AdminOp::Restart => "admin restart".into(),
             AdminOp::CursorExpire => "admin cursor-expire".into(),
             AdminOp::EmptyTrash => "admin empty-trash".into(),
             AdminOp::Refuse { path, code } => format!("admin refuse {} {code}", quote(path)),
+            AdminOp::BackendEdit { path, content } => {
+                format!("admin backend-edit {} {content}", quote(path))
+            }
+            AdminOp::BackendDelete { path } => format!("admin backend-delete {}", quote(path)),
+            AdminOp::BackendRetype { path, content } => {
+                format!("admin backend-retype {} {content}", quote(path))
+            }
+            AdminOp::MountMove { mount, to } => {
+                format!("admin mount-move {} {}", quote(mount), quote(to))
+            }
+            AdminOp::E2eeRequired { on } => {
+                format!("admin e2ee-required {}", if *on { "on" } else { "off" })
+            }
+            AdminOp::ShareTopRename { share, name } => {
+                format!("admin share-top-rename {} {}", quote(share), quote(name))
+            }
         },
         Op::Fault { device, fault } => {
             let d = quote(device);
             match fault {
                 FaultOp::Offline => format!("fault {d} offline"),
                 FaultOp::Online => format!("fault {d} online"),
+                FaultOp::NetworkChange => format!("fault {d} network-change"),
                 FaultOp::Drop(n) => format!("fault {d} drop {n}"),
                 FaultOp::Stall(n) => format!("fault {d} stall {n}"),
                 FaultOp::LoseAnswer(n) => format!("fault {d} lose-answer {n}"),
                 FaultOp::Crash(n) => format!("fault {d} crash {n}"),
                 FaultOp::DiskFull(n) => format!("fault {d} disk-full {n}"),
                 FaultOp::Deny(p) => format!("fault {d} deny {}", quote(p)),
+                FaultOp::InUse(p) => format!("fault {d} in-use {}", quote(p)),
+                FaultOp::InUseEnd(p) => format!("fault {d} in-use-end {}", quote(p)),
                 FaultOp::Skew(s) => format!("fault {d} skew {s:+}"),
                 FaultOp::Corrupt(n) => format!("fault {d} corrupt {n}"),
                 FaultOp::RootVanish => format!("fault {d} root-vanish"),
+                FaultOp::RootVanishAt(n) => format!("fault {d} root-vanish-at {n}"),
+                FaultOp::EditAfterRename(n, c) => format!("fault {d} edit-after-rename {n} {c}"),
                 FaultOp::RootBack => format!("fault {d} root-back"),
                 FaultOp::RootReplaced => format!("fault {d} root-replaced"),
                 FaultOp::DbDeleted => format!("fault {d} db-deleted"),
+                FaultOp::NoTrash => format!("fault {d} no-trash"),
+                FaultOp::RestoreUnderWrite => format!("fault {d} restore-under-write"),
             }
         }
         Op::Confirm { device } => format!("confirm {}", quote(device)),
+        Op::Remove { device, path } => format!("remove {} {}", quote(device), quote(path)),
         Op::Settle => "settle".into(),
+        Op::Wait { secs } => format!("wait {secs}"),
     }
 }
 
-fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
+fn parse_mount(path: &str, rest: &[&str], version: u8) -> Result<MountSpec, String> {
     let mut m = MountSpec {
         path: path.to_string(),
         trash: true,
         versions: true,
         perms: 31,
         at_start: true,
+        // Version 1 knew only the primary store's shares ([`HEADER_V1`]).
+        kind: "share".into(),
     };
     let mut seen = Vec::new();
     for kv in rest {
@@ -407,98 +622,158 @@ fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
             "versions" => m.versions = flag()?,
             "perms" => m.perms = v.parse().map_err(|_| format!("bad perms {v:?}"))?,
             "at-start" => m.at_start = flag()?,
+            "kind" if version >= 2 => {
+                if !MOUNT_KINDS.contains(&v) {
+                    return Err(format!("unknown mount kind {v:?}"));
+                }
+                m.kind = (*v).to_string();
+            }
             _ => return Err(format!("unknown mount key {k:?}")),
         }
         seen.push(k);
     }
     // One explicit setting per thing: every key must be written.
-    for k in ["trash", "versions", "perms", "at-start"] {
-        if !seen.contains(&k) {
+    let keys: &[&str] = if version >= 2 {
+        &["trash", "versions", "perms", "at-start", "kind"]
+    } else {
+        &["trash", "versions", "perms", "at-start"]
+    };
+    for k in keys {
+        if !seen.contains(k) {
             return Err(format!("mount needs {k}="));
         }
     }
     Ok(m)
 }
 
-fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
+/// One op from its words. Keywords are bare words and names are quoted
+/// ([`Word`]): the side `web` is the bare word only, so a device named
+/// `web` is that device, written `"web"`.
+// One arm per op of the grammar (docs/model.md, "The scenario format"),
+// in its order: a reader checks the parser against it in one place.
+#[allow(clippy::too_many_lines)]
+fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
     let device = |d: &str| -> Result<String, String> {
         sc.device(d)
             .map(|x| x.name.clone())
             .ok_or_else(|| format!("unknown device {d:?}"))
     };
     let num = |s: &str| s.parse::<u32>().map_err(|_| format!("bad number {s:?}"));
-    Ok(match w {
-        ["settle"] => Op::Settle,
-        ["confirm", d] => Op::Confirm { device: device(d)? },
-        ["admin", rest @ ..] => Op::Admin(match rest {
+    // A keyword's place must hold a bare word, a name's place a quoted
+    // one; anything else is not this grammar.
+    let bare: Vec<Option<&str>> = words
+        .iter()
+        .map(|word| (!word.quoted).then_some(word.text.as_str()))
+        .collect();
+    let w: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+    let quoted = |i: usize| words.get(i).is_some_and(|word| word.quoted);
+    let first = bare.first().copied().flatten();
+    Ok(match (first, w.as_slice()) {
+        (Some("settle"), ["settle"]) => Op::Settle,
+        (Some("wait"), ["wait", n]) => Op::Wait { secs: num(n)? },
+        (Some("confirm"), ["confirm", d]) if quoted(1) => Op::Confirm { device: device(d)? },
+        (Some("remove"), ["remove", d, p]) if quoted(1) && quoted(2) => Op::Remove {
+            device: device(d)?,
+            path: (*p).to_string(),
+        },
+        (Some("admin"), ["admin", rest @ ..]) => Op::Admin(match rest {
             ["share-arrive", p] => AdminOp::ShareArrive {
-                path: p.to_string(),
+                path: (*p).to_string(),
             },
             ["share-leave", p] => AdminOp::ShareLeave {
-                path: p.to_string(),
+                path: (*p).to_string(),
             },
             ["restore"] => AdminOp::Restore,
+            ["restore-found"] => AdminOp::RestoreFound,
             ["restart"] => AdminOp::Restart,
             ["cursor-expire"] => AdminOp::CursorExpire,
             ["empty-trash"] => AdminOp::EmptyTrash,
             ["refuse", p, code] => AdminOp::Refuse {
-                path: p.to_string(),
-                code: code.to_string(),
+                path: (*p).to_string(),
+                code: (*code).to_string(),
             },
+            ["backend-edit", p, c] => AdminOp::BackendEdit {
+                path: (*p).to_string(),
+                content: (*c).to_string(),
+            },
+            ["backend-delete", p] => AdminOp::BackendDelete {
+                path: (*p).to_string(),
+            },
+            ["backend-retype", p, c] => AdminOp::BackendRetype {
+                path: (*p).to_string(),
+                content: (*c).to_string(),
+            },
+            ["mount-move", m, to] => AdminOp::MountMove {
+                mount: (*m).to_string(),
+                to: (*to).to_string(),
+            },
+            ["share-top-rename", m, name] => AdminOp::ShareTopRename {
+                share: (*m).to_string(),
+                name: (*name).to_string(),
+            },
+            ["e2ee-required", "on"] => AdminOp::E2eeRequired { on: true },
+            ["e2ee-required", "off"] => AdminOp::E2eeRequired { on: false },
             _ => return Err(format!("unknown admin op {rest:?}")),
         }),
-        ["fault", d, rest @ ..] => Op::Fault {
+        (Some("fault"), ["fault", d, rest @ ..]) if quoted(1) => Op::Fault {
             device: device(d)?,
             fault: match rest {
                 ["offline"] => FaultOp::Offline,
                 ["online"] => FaultOp::Online,
+                ["network-change"] => FaultOp::NetworkChange,
                 ["drop", n] => FaultOp::Drop(num(n)?),
                 ["stall", n] => FaultOp::Stall(num(n)?),
                 ["lose-answer", n] => FaultOp::LoseAnswer(num(n)?),
                 ["crash", n] => FaultOp::Crash(num(n)?),
                 ["disk-full", n] => FaultOp::DiskFull(num(n)?),
-                ["deny", p] => FaultOp::Deny(p.to_string()),
+                ["deny", p] => FaultOp::Deny((*p).to_string()),
+                ["in-use", p] => FaultOp::InUse((*p).to_string()),
+                ["in-use-end", p] => FaultOp::InUseEnd((*p).to_string()),
                 ["skew", s] => FaultOp::Skew(s.parse().map_err(|_| format!("bad skew {s:?}"))?),
                 ["corrupt", n] => FaultOp::Corrupt(num(n)?),
                 ["root-vanish"] => FaultOp::RootVanish,
+                ["root-vanish-at", n] => FaultOp::RootVanishAt(num(n)?),
+                ["edit-after-rename", n, c] => FaultOp::EditAfterRename(num(n)?, (*c).to_string()),
                 ["root-back"] => FaultOp::RootBack,
                 ["root-replaced"] => FaultOp::RootReplaced,
                 ["db-deleted"] => FaultOp::DbDeleted,
+                ["no-trash"] => FaultOp::NoTrash,
+                ["restore-under-write"] => FaultOp::RestoreUnderWrite,
                 _ => return Err(format!("unknown fault {rest:?}")),
             },
         },
-        [who, verb, args @ ..] => {
-            let side = if *who == "web" {
+        (who, [_, verb, args @ ..]) if who == Some("web") || quoted(0) => {
+            let side = if who == Some("web") {
                 Side::Web
             } else {
-                Side::Device(device(who)?)
+                Side::Device(device(w[0])?)
             };
             let act = match (*verb, args) {
                 ("create", [p, c]) => Act::Create {
-                    path: p.to_string(),
-                    content: c.to_string(),
+                    path: (*p).to_string(),
+                    content: (*c).to_string(),
                 },
                 ("edit", [p, c]) => Act::Edit {
-                    path: p.to_string(),
-                    content: c.to_string(),
+                    path: (*p).to_string(),
+                    content: (*c).to_string(),
                 },
                 ("mkdir", [p]) => Act::Mkdir {
-                    path: p.to_string(),
+                    path: (*p).to_string(),
                 },
                 ("rename", [a, b]) => Act::Rename {
-                    from: a.to_string(),
-                    to: b.to_string(),
+                    from: (*a).to_string(),
+                    to: (*b).to_string(),
                 },
                 ("delete", [p]) => Act::Delete {
-                    path: p.to_string(),
+                    path: (*p).to_string(),
                 },
                 ("copy", [a, b]) => Act::Copy {
-                    from: a.to_string(),
-                    to: b.to_string(),
+                    from: (*a).to_string(),
+                    to: (*b).to_string(),
                 },
                 ("retype", [p, c]) => Act::Retype {
-                    path: p.to_string(),
-                    content: c.to_string(),
+                    path: (*p).to_string(),
+                    content: (*c).to_string(),
                 },
                 _ => {
                     return Err(format!(
@@ -513,8 +788,16 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
     })
 }
 
+/// One word of a line: its text, and whether it was quoted (a name) or
+/// bare (a keyword, a number, a content token).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Word {
+    text: String,
+    quoted: bool,
+}
+
 /// Splits a line into words; a quoted word may hold spaces and escapes.
-fn split_words(line: &str) -> Result<Vec<String>, String> {
+fn split_words(line: &str) -> Result<Vec<Word>, String> {
     let mut out = Vec::new();
     let mut chars = line.trim().chars().peekable();
     while let Some(&c) = chars.peek() {
@@ -548,7 +831,10 @@ fn split_words(line: &str) -> Result<Vec<String>, String> {
                     Some(c) => word.push(c),
                 }
             }
-            out.push(word);
+            out.push(Word {
+                text: word,
+                quoted: true,
+            });
         } else {
             let mut word = String::new();
             while let Some(&c) = chars.peek() {
@@ -558,7 +844,10 @@ fn split_words(line: &str) -> Result<Vec<String>, String> {
                 word.push(c);
                 chars.next();
             }
-            out.push(word);
+            out.push(Word {
+                text: word,
+                quoted: false,
+            });
         }
     }
     Ok(out)
@@ -583,6 +872,7 @@ mod tests {
                 versions: true,
                 perms: 1,
                 at_start: false,
+                kind: "external".into(),
             }],
             ops: vec![
                 Op::Person {
@@ -603,6 +893,10 @@ mod tests {
                     device: "Lap top".into(),
                     fault: FaultOp::Skew(-3600),
                 },
+                Op::Fault {
+                    device: "Lap top".into(),
+                    fault: FaultOp::NetworkChange,
+                },
                 Op::Admin(AdminOp::Refuse {
                     path: "x".into(),
                     code: "locked".into(),
@@ -612,6 +906,53 @@ mod tests {
         };
         let text = sc.to_text();
         assert_eq!(Scenario::parse(&text), Ok(sc));
+    }
+
+    /// Note 39 of the model's review: a device may bear a keyword's
+    /// name; quoted, it is the device, never the web person or an op.
+    #[test]
+    fn devices_named_like_keywords_round_trip() {
+        for name in ["web", "admin", "fault", "settle", "confirm", "remove"] {
+            let sc = Scenario {
+                seed: 0,
+                devices: vec![DeviceSpec {
+                    name: name.into(),
+                    volume: Volume::Ext4,
+                    utc_offset_secs: 0,
+                }],
+                mounts: vec![],
+                ops: vec![
+                    Op::Person {
+                        side: Side::Device(name.into()),
+                        act: Act::Create {
+                            path: "a".into(),
+                            content: "c1".into(),
+                        },
+                    },
+                    Op::Fault {
+                        device: name.into(),
+                        fault: FaultOp::NoTrash,
+                    },
+                    Op::Fault {
+                        device: name.into(),
+                        fault: FaultOp::RestoreUnderWrite,
+                    },
+                    Op::Remove {
+                        device: name.into(),
+                        path: "a".into(),
+                    },
+                    Op::Confirm {
+                        device: name.into(),
+                    },
+                    Op::Admin(AdminOp::BackendEdit {
+                        path: "a".into(),
+                        content: "c2".into(),
+                    }),
+                    Op::Settle,
+                ],
+            };
+            assert_eq!(Scenario::parse(&sc.to_text()), Ok(sc), "{name}");
+        }
     }
 
     #[test]

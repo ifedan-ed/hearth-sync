@@ -1,0 +1,15 @@
+# testSeparateUpload, testUploadAfterDownload: conflict copies sync as ordinary files; no copies of copies.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "f.txt" c1
+settle
+fault "Lap" offline
+"Lap" edit "f.txt" c2
+web edit "f.txt" c3
+fault "Lap" online
+settle
+"Desk" edit "f.txt" c5
+settle

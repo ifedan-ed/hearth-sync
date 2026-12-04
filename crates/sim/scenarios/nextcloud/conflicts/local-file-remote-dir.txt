@@ -1,0 +1,13 @@
+# testLocalFileRemoteDirConflict.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+fault "Lap" offline
+"Lap" create "x" c1
+web mkdir "x"
+web create "x/in" c2
+fault "Lap" online
+settle

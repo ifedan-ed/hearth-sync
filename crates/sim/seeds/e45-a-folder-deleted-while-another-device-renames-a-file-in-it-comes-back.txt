@@ -1,0 +1,16 @@
+# found: on sim-fix bcdeee8 (core-fix 9bb3836), from quick seed 15, as E45 in docs/sim-findings.md:
+# Desk deletes the folder d2 while Lap renames d2/f5.txt to d2/other.txt (unchanged, inside the folder): plan 3.5 F applies the delete child by child, and a rename is row D's mirror (the delete applies); instead Desk downloads the file and remakes d2.
+# fixed: passes every judge on core-fix 95c2e73 (merged into sim-fix after f6def25).
+# outcome: pass
+# detail: on Hearth after this device's person deleted the folder "d2", unchanged by any other side since (plan 3.5, F; R8)
+# status: fixed
+hearth-sync-scenario 1
+seed 15
+device "Lap" ntfs +3600
+device "Desk" ext4 +3600
+---
+web mkdir "d2"
+web create "d2/f5.txt" c3
+settle
+"Lap" rename "d2/f5.txt" "d2/other.txt"
+"Desk" delete "d2"

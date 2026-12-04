@@ -1,0 +1,13 @@
+# testResetServer: an unrelated server; the device pauses and asks.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "a" c1
+settle
+admin new-instance
+run 30
+confirm "Lap"
+confirm "Desk"
+settle

@@ -1,0 +1,11 @@
+# testSymlinksDoNotSync: a link is listed, never followed.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+settle
+"Lap" mkdir "real"
+"Lap" create "real/f" c1
+"Lap" symlink "link" "/etc"
+"Lap" symlink "real/loop" ".."
+settle

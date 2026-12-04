@@ -6,66 +6,439 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
-## 2026-11-27: the chunker `cdc1` (crates/chunk)
+## 2026-12-04: the round after b520032 (core-fix, this head against b520032)
 
-Budget (docs/sync.md 3.18, added to 7.9): cutting and hashing chunks
-while the whole file is hashed, at least 400 MB/s a core with SHA
-extensions; memory under 32 MiB.
+How: `engine_first_sync` (release, 5,000 files in folders of 100,
+Hearth's listing in, the disk empty, run to idle), the database on disk,
+1,000 and 50 in flight, b520032 and the head each from its own copy and
+target in one kept job on the bench machine (`the bench runner`), seven rounds
+alternating, the order in each pair swapped every round
+(core25-out/bench.sh). 25,117 steps in every run.
 
-How: `HS_CPUS=1 ci/cargo.sh run -p hearth-sync-chunk --release --example
-throughput` (crates/chunk/examples/throughput.rs): one thread, a
-container capped at one CPU, on the shared build server (AMD EPYC 9645,
-20 virtual CPUs with SHA extensions) while its load average was between
-54 and 68, so every figure is pessimistic and noisy. 256 MiB of
-pseudo-random bytes in memory, passed over 8 times; and a 4 GiB stream
-made as it is read, through `chunk_reader`.
+First run, at 94c6721: the head was slower by a third to a half (medians
+39.3 s against 55.4 s at 1,000 in flight, 29.9 s against 37.2 s at 50),
+with the flushes near doubled: 5,131 to 10,180 and 6,052 to 11,101, one
+more an item made. The cause: a754a2d's `DelApprovedMassCounted`,
+written with every finished operation, was scoped to everything, so the
+next call to the outside after each finished operation flushed first. It
+is about its node now (decisions.md, 2026-12-04).
 
-Each column is one run, after one change, in this order: the plain
-cutter; the cutter in four phase loops; the same with `Chunker::update`
-in 64 KiB blocks (what the branch holds). Figures of one column are not
-comparable with another's beyond what the load allows.
+Second run, the fixed head; ms a file, the median then the range (one
+b520032 run at 1,000 failed to start; six runs there):
 
-| | Plain cutter | Four loops | Four loops, 64 KiB blocks |
+| database, in flight | b520032 | head | flushes |
 | --- | --- | --- | --- |
-| SHA-256 alone (the floor; the pass hashes every byte twice) | 1,091 MB/s | 1,154 MB/s | 1,021 MB/s |
-| cutter alone | 732 MB/s | 1,352 MB/s | 1,452 MB/s |
-| whole pass, in memory | 290 MB/s | 330 MB/s | 399 MB/s |
-| whole pass, 4 GiB through `chunk_reader` | 317 MB/s | 365 MB/s | 333 MB/s |
-| peak memory of that run (VmHWM) | 3.0 MB | 3.0 MB | 3.0 MB |
+| on disk, 1,000 | 10.11 (8.08 to 11.46) | 8.78 (7.49 to 13.02) | 5,131 |
+| on disk, 50 | 5.50 (4.31 to 8.49) | 8.25 (4.31 to 10.24) | 6,052 |
+| in memory, 50 (five pairs) | 0.91 (0.84 to 1.08) | 0.92 (0.90 to 0.98) | 6,052 |
 
-The review of the branch measured the last form again on the same
-machine (load average 44 to 57): SHA-256 alone 1,249 MB/s, cutter alone
-1,417, whole pass in memory 370, through `chunk_reader` 303, peak memory
-3.0 MB.
+The bench machine's load ran 12 to 17 through most of the disk runs (the runner
+waits for it under 12 before each start, and it rose during runs). At
+1,000 in flight the head was faster in five pairs of six; at 50 slower
+in five of seven. In memory, the engine's own work, the two are level.
+The flushes are b520032's exactly. The on-disk gap at 50 is not
+isolated: the round adds per-pass reads (a mount's root picture for
+`root_absent`, E68's marker before each folder made) that a database in
+memory does not price, but nothing written and no flush.
 
-- Memory: met. 3 MB against 32 MiB: one 1 MiB read buffer, two SHA-256
-  states, and 48 bytes per chunk found (a `Chunk`: offset, size, 32-byte
-  hash). The whole of a 4 GiB file never sits in memory. The chunk list
-  is the one part that grows with the file: a file that reaches
-  `blocksChunksMax` chunks is about 4.8 MB of list (see the note on
-  `chunk_reader`).
-- Speed: not met. The whole pass ran at 399 MB/s here and 370 in the
-  review, under the 400 budget by 0.25 % and 7.5 %: within 7.9's tenth,
-  so it would not fail a build, but not the budget. Through
-  `chunk_reader` it ran at 333 and 303 MB/s, which also counts making
-  the bytes (a SplitMix64 per 8 bytes) and misses by more than a tenth.
-  Both were on a machine whose cores were shared about three times
-  over. On this machine the pass has little room: with SHA-256 at
-  1,249 MB/s and the cutter at 1,417, one core doing two hashes and a
-  cut tops out near 1 / (2 / 1249 + 1 / 1417) = 434 MB/s. On a quiet
-  core of this kind (SHA-256 near 2 GB/s) it would be near 750 MB/s,
-  but that is not measured. Not met until measured on a quiet machine:
-  the release benchmarks on GitHub's runners (step 3) decide.
-- The 64 KiB blocks made the in-memory pass faster (330 to 399) and
-  the `chunk_reader` figure no faster (365, then 333): the reader's
-  1 MiB pieces were in cache already, so that change is noise there.
-- The remedy if it is missed there: hash the whole file and the chunks
-  on two cores (the budget is per core). Nothing more is to be had from
-  the cutter, which already runs faster than SHA-256.
+## 2026-12-03: the round after b520032 (core-fix, a089e9d): not measured
 
-Tests' speed (the test profile builds this crate and sha2 optimised):
-the vectors 3 s, the fuzz cases with the tiny pieces 4 s, the 5
-properties at 256 cases 13 to 32 s (with the load), at 2,048 cases 91 s.
+The comparison asked for (b520032 against a089e9d, `engine_first_sync`,
+the database on disk, 1,000 and 50 in flight, seven alternating runs, on
+the bench machine through `the bench runner`, each tree its own target) could
+not run: the bench machine's build area was over its disk cap (87 GB of 80, also
+with its caches emptied), and with the bench machine asked for alone the job does
+not fall back to this server, whose load (35 to 73 that evening) would
+not give figures comparable with the bench machine's. The script is
+core24-out/bench.sh; it is to be run when the bench machine has room.
+
+What of this round runs in that benchmark at all, by reading: E68 adds a
+marker read before each folder made on the disk (`MkdirLocal` now needs
+the root check), so a first sync with many folders pays one small read
+per folder; E67's pairing and E64's listing check cost nothing measurable
+on a first sync (no moves, no listings); E70's check is one store read per
+name read again under another file id. The rest runs only on refusals,
+aborts, moves or mounts.
+
+## 2026-12-01: the delta review of 32cc9dc (core-fix, 42a6c86 against 27a47df)
+
+How: `engine_first_sync` as below (release, the capped container: 4
+CPUs; 5,000 files in folders of 100, Hearth's listing in, the disk
+empty, run to idle), on 27a47df and on the head, each from its own copy
+and build volume, alternating, five rounds of every cell, the order in
+each pair swapped every round (core21-out/bench.sh). 25,117 steps and
+the same flushes in every run of a configuration. Figures are ms a
+file: the median, then the range of the five.
+
+Second sitting, the final head 42a6c86 (13:45 to 14:30, load 15 to 41):
+
+| database, in flight | 27a47df | 42a6c86 | flushes |
+| --- | --- | --- | --- |
+| on disk, 1,000 | 6.77 (5.98 to 8.08) | 7.01 (4.89 to 7.99) | 5,131 |
+| on disk, 50 | 3.60 (3.18 to 4.00) | 3.78 (3.12 to 3.81) | 6,052 |
+| in memory, 1,000 | 2.25 (2.18 to 3.04) | 2.27 (2.08 to 2.82) | 5,131 |
+| in memory, 50 | 0.78 (0.71 to 0.81) | 0.82 (0.78 to 1.01) | 6,052 |
+
+First sitting, fc8bb65 (13:12 to 13:28, load 19 to 42):
+
+| database, in flight | 27a47df | fc8bb65 |
+| --- | --- | --- |
+| on disk, 1,000 | 5.82 (5.19 to 7.23) | 7.72 (5.85 to 8.51) |
+| on disk, 50 | 4.82 (3.37 to 5.51) | 4.35 (4.00 to 5.53) |
+| in memory, 1,000 | 2.67 (2.16 to 2.95) | 2.70 (2.37 to 3.23) |
+| in memory, 50 | 0.82 (0.75 to 0.91) | 0.88 (0.75 to 1.00) |
+
+In the first sitting fc8bb65 was slower on disk at 1,000 in flight in
+four pairs of five. Of its changes, only one runs in this benchmark at
+all: G11's read of Q1's marker, one database read at each planning pass
+(a meta value; in memory it costs nothing, and the memory columns are
+level). 42a6c86 reads it only while the store may hold the marker
+(`Engine::lost_database_marker`), so a store that lost nothing pays no
+read. In the second sitting the two trees overlap in every cell; the
+difference was not isolated (the load moved 15 to 41 during the runs),
+so the read is a likely cause, not a proven one. The other changes of
+the round run nothing here (no refusal, no resync, no folder move, no
+power cut).
+
+The spread is the server's: the same tree moves by a third on disk
+between runs (5.98 to 8.08 ms). At 1,000 in flight on disk both trees
+are near or over the 6 ms a file that 7.9's "10,000 files in 60 s"
+gives, at these loads; at 50 in flight both are well under. The figures
+on a quiet reference machine are step 3's.
+
+## 2026-11-30: the delta review's fixes (core-fix, c9dc327 against 27a47df)
+
+How: `engine_first_sync` as below (release, the capped container: 4
+CPUs; 5,000 files in folders of 100, Hearth's listing in, the disk
+empty, run to idle), on 27a47df (before the fixes F1 to F18) and on
+c9dc327 (after), each in its own worktree and build volume, alternating
+in one sitting on the shared build server, twice round; the load
+average is given per run (a mutant run of the core shared the server
+throughout). 25,117 steps and the same flushes in every run of a
+configuration: the fixes moved no flush in this run.
+
+| database, in flight | 27a47df | c9dc327 | flushes | load |
+| --- | --- | --- | --- | --- |
+| on disk, 1,000 | 4.68, 4.88 ms a file (23.4, 24.4 s) | 4.32, 5.79 ms (21.6, 28.9 s) | 5,131 | 16-19 |
+| on disk, 50 | 2.80, 2.73 ms (14.0, 13.6 s) | 2.94, 2.48 ms (14.7, 12.4 s) | 6,052 | 16-20 |
+| in memory, 1,000 | 1.99, 2.08 ms (9.9, 10.4 s) | 2.17, 2.02 ms (10.8, 10.1 s) | 5,131 | 16-20 |
+| in memory, 50 | 0.68, 0.76 ms (3.4, 3.8 s) | 0.81, 0.88 ms (4.1, 4.4 s) | 6,052 | 16-29 |
+
+On disk the two columns overlap within the server's spread (4.32 and
+5.79 for the same tree). In memory at 1,000 in flight they overlap too.
+In memory at 50 in flight c9dc327 is slower in both pairs, by about
+0.1 ms a file (0.68 to 0.81, 0.76 to 0.88; the second "after" ran as the
+load rose to 29): the cost of the stricter rule (F2: every row a pending
+batch wrote holds its item's places, its base's among them, read for
+each transfer step that meets one). It stays; the safety is the point,
+and it is well inside 7.9's 6 ms a file. 9c3afb4 after it changes no
+step of this run (the slow timer, a 404's hold, a folder's path
+listings, a conflict copy's aside row) and was not measured apart.
+
+## 2026-11-29 (afternoon): one flush for many transfers (core-fix, 652b564 against 0a9dc8f)
+
+How: `engine_first_sync` as before (release, the capped container: 4
+CPUs; 5,000 files in folders of 100, Hearth's listing in, the disk empty,
+run to idle), on 0a9dc8f (a scratch worktree, its own volume) and on
+652b564, alternating in one sitting on the shared build server, the load
+given per pair. Both trees run with the test kit's faster Hearth of
+652b564 (its `below` in one pass, the bulk writer for the set-up), so the
+columns differ only in the engine, and the absolute figures are not those
+of the entries below. 25,117 steps in every run: the scheduler's order is
+unchanged, only where the flushes fall moved. "Flushes" is
+`Engine::flushes`; on 279fb1b a scratch counter in the store gave 29,111
+at 1,000 in flight and 30,061 at 50 (the rule there is 0a9dc8f's).
+
+| database, in flight | 0a9dc8f | 652b564 | flushes after | load |
+| --- | --- | --- | --- | --- |
+| on disk, 1,000 | 9.83 ms a file (49.2 s) | 4.95 ms (24.8 s) | 5,131 | 34 |
+| on disk, 1,000, again | 9.22 ms (46.1 s) | 4.95 ms (24.7 s) | 5,131 | 21-30 |
+| on disk, 50 | 6.10 ms (30.5 s) | 3.18 ms (15.9 s) | 6,052 | 27-25 |
+| in memory, 1,000 (four pairs) | 2.35, 2.29, 2.31, 2.32 ms | 2.13, 2.21, 2.32, 2.14 ms | 5,131 | 18-42 |
+| in memory, 50 (four pairs) | 1.16, 0.83, 0.83, 0.87 ms | 1.45, 0.84, 0.80, 0.93 ms | 6,052 | 21-41 |
+
+On disk the cost a file is halved at both sizes (flushes 29,111 to 5,131
+at 1,000 in flight). In memory the two columns are the same within the
+server's noise (the first pair at 50 ran at load 21 against 41); the
+rule's own reads were counted on a scratch build: for the 5,000 files,
+about 10,000 footprints read (one node row each; folders' chains came
+from memory but for 50 reads), 124 to 418 earlier places read and 50
+operation rows. The first form of the rule (8be9cba) read every
+footprint whole at every step and was slower in memory (2.58 against
+2.28 ms a file): docs/progress.md, 2026-11-29 (afternoon), item 5.
+
+A first sync of a million files (the database in memory, 1,000 in
+flight; the test kit's disk and Hearth of the commit after 83a65b1, which
+no longer search the whole tree per rename, listing page or name; started
+18:04 at load 20 to 30): 3,674.8 s, 5,021,022 steps, 3.67 ms a file, 732
+us a step, 1,022,900 flushes. Its progress lines: the first 39,096 files
+in 507 s (Hearth's listing of the million is in it), then about 105 s
+for every 40,000 files up to 400,000 (2.6 ms a file) and 150 s near the
+end (3.7 ms; the load rose). The run before that fix (652b564's test
+kit, stopped by hand at 119,006 files) went 10 then 16 ms a file over
+its second and third 40,000: the test kit's disk searched every inode for
+each folder above a rename's target. So the engine's cost a file grows
+little with the tree: 2.1 to 2.3 ms at 5,000 files, 2.6 at 100,000 to
+400,000 and 3.7 at a million, on a shared server. The one before both
+fixes (04239cb, 3.9 h, no figure) is the paragraph below.
+
+Against plan 7.9's "10,000 files of 10 KB, upload on a LAN: 60 s" (6 ms a
+file, network included): the engine's own cost on disk is now 4.95 ms a
+file at 1,000 in flight and 3.18 ms at 50 on this loaded server, inside
+the budget before the network; whether it holds with the network is for
+the release runners, and these figures are a download, not the plan's
+upload. What remains on disk is about one flush a file: each download's
+`Swapping` row, written and used in the step that swaps (R24 keeps the
+look at the target and the swap in one step). A step boundary there
+would let those flushes group too; that is a change to R24's step, not
+made here.
+
+## 2026-11-29 (night): fewer durable commits, and the whole change since dc8b88e (core-fix)
+
+How: `engine_first_sync` (crates/store/tests/budgets.rs, release, the
+capped container: 4 CPUs) on dc8b88e (the core-fix-base worktree, its own
+volume) and on 04239cb, run one after the other in one sitting on the
+shared build server, before and after alternating; the load average is
+given per run. 5,000 files in folders of 100, Hearth's listing in, the
+disk empty, run to idle; 25,117 steps every time in both columns (the run
+is deterministic and the steps are the same).
+
+| database, operations in flight | dc8b88e | 04239cb | load (before / after) |
+| --- | --- | --- | --- |
+| in memory, 1,000 | 20.66 ms a file (103.3 s) | 2.74 ms (13.7 s) | 23-43 / 43 |
+| in memory, 50 | 5.01 ms (25.1 s) | 0.98 ms (4.9 s) | 43-32 / 32-31 |
+| on disk, 1,000 | 43.20 ms (216.0 s) | 9.59 ms (48.0 s) | 31-42 / 42-35 |
+| on disk, 50 | 12.55 ms (62.8 s) | 6.87 ms (34.3 s) | 35-33 / 33-31 |
+
+Nothing is slower: every figure is 1.8 to 7.5 times faster. What each
+change brought (the earlier entry measured the first): the journal read
+by index (most of the in-memory gain at 1,000 in flight); the test kit's
+free space as a running counter (its walk of every file at every write
+grew with the tree, and was part of the "before" column); and the
+durability boundary (docs/core-design.md), which turns most per-step
+flushes into one per call to the outside: on disk the cost of durability
+per file went from about 22 ms (43.20 less 20.66) to about 6.9 ms (9.59
+less 2.74) at 1,000 in flight, and from 7.5 ms to 5.9 ms at 50.
+
+Against plan 7.9's "10,000 files of 10 KB, upload on a LAN: 60 s" (6 ms
+a file, network included): the engine's own cost now meets it with the
+database in memory (2.7 ms a file at 1,000 in flight, 1.0 ms at 50), and
+misses it with the database on disk, 9.6 ms a file at 1,000 in flight and
+6.9 ms at 50, on a server at load 30 to 43, before any network. The
+budget is not yet met for a real client: what is left on disk is one
+flush for most steps that call the outside (a download's swap, its check,
+a folder's flush), and these figures are a download, not the plan's
+upload. To be measured again on the release runners, where no other job
+runs, before the gates use it.
+
+A first sync of a million files through the engine (04239cb only, the
+database in memory, 1,000 in flight; started 06:55 at load 39): it did
+not finish. The run was stopped by its time limit of 14,000 s (3.9 h) at
+10:48, at load 9, and the benchmark prints only at the end, so how far it
+got is not known. At the 5,000 files' 2.74 ms a file a million would take
+46 minutes; it took more than five times that. The hours were the test
+kit's Hearth, not the engine: its set-up searched every entry for each
+name written (10^12 visits for a million files) and each listing page
+walked every entry once per folder (10^10 a page). Both are fixed
+(docs/progress.md, 2026-11-29 (afternoon), item 6), the benchmark prints
+its progress every 200,000 steps, and the run on the fixed test kit (a
+third search, the disk's, found on the way) is the entry above's: 3.67
+ms a file, 3,675 s.
+
+## 2026-11-29: the journal read by index, not whole (core-fix, after dc8b88e)
+
+How: `engine_first_sync` (5,000 files, 1,000 operations in flight, the
+database in memory), with every `Store` call timed by a wrapper kept out
+of the repository; dc8b88e and this commit built side by side and run one
+after the other on the shared server (load 39 to 43 throughout, so the
+absolute times are higher than on 2026-11-28; compare the two columns).
+
+| | dc8b88e | this commit |
+| --- | --- | --- |
+| whole run, 25,117 steps (the same steps) | 102.8 s | 16.9 s |
+| `ops()`, the whole journal decoded | 77,921 calls, 56.1 s | 7,699 calls, 4.5 s |
+| `remote_departed` | 50,210 calls, 15.7 s | 0.04 s |
+| `transfer` (the free-space check) | 2.36 M calls, 4.1 s | 10,000 calls, 0.05 s |
+| `apply` (in memory, no flush) | 3.6 s | 1.2 s |
+| the store in all | 85.5 s | 10.3 s |
+
+What changed:
+
+- The next operation is chosen by the store: `count_runnable_ops` counts
+  every operation less those whose retry time is still ahead (index
+  `op_retry`), and `runnable_ops` returns the one at the scheduler's
+  position by stepping the index `op_runnable` (ids with their retry
+  times). The choice is the old one: the engine's own holds (a pending
+  listing, orphan temps, an item missing, a hash mismatch's backoff, a
+  mount down) still read every runnable operation and filter them as
+  before (`engine/choose.rs`), and a test compares the new choice with
+  the old whole-journal one on 4,000 random journals and holds, the
+  scheduler's draws included.
+- R24's window and the wait ask only for the operations in `Swapping` and
+  `Swapped` (`ops_in_states`, index `op_state`); the planner's budget is a
+  count (`op_count`); the free space promised to downloads under way is
+  one query (`transfer_bytes_left`); a failed step finds its row by id
+  (`op`).
+- Schema 11: those indexes, the dirty nodes that wait for nothing in node
+  order (`dirty_ready`: in a first sync nearly every file waits for its
+  folder, and each page of dirty nodes stepped over all of them), and the
+  departed entries indexed by node, so their read in node order walks the
+  few departed ones instead of every remote picture. The hot reads name
+  their index (`INDEXED BY`), so a statement fails rather than fall back
+  to a whole table.
+- The connection keeps 128 prepared statements instead of rusqlite's 16:
+  the store has about fifty, and most were prepared again at every step.
+
+Left: the planning pass still reads the whole journal once (the nodes in
+flight, the names they claim), 0.6 ms at 1,000 operations; and every step
+still commits durably. Both are the next commits'.
+
+## 2026-11-28: the first sync again, and the engine's own step (core-fix)
+
+How: crates/store/tests/budgets.rs in release, in the capped container
+(4 CPUs), on the shared build server (20 cores). The load average is
+given with each run; it moved between 13 and 32 while these ran.
+
+The planner at a million entries (`store_and_planner_at_a_million_
+entries`, on 32ebcf1; load 31.7 before, 27.1 after):
+
+| | Figure |
+| --- | --- |
+| build of the synced tree | 54.0 s |
+| database size (file and WAL) (budget 300 MB) | 474 MB |
+| planner, 1,000,000 nodes, 100 changed (budget 50 ms) | 5.5 ms |
+| the same with 100 items missing, not yet confirmed | 12.3 ms |
+| confirmation's index check, 100 missing items | 5.6 ms |
+| planner, first sync of 1,000,000 nodes (budget 60 s) | 52.3 s: met |
+| memory idle after the build (budget 150 MB) | 14 MB |
+| memory peak over the run (budget 400 MB) | 16 MB |
+
+The first-sync figure is one planning pass over a million nodes, the
+budget's measure; it never calls `step`, so how often a step reads the
+journal (the review's note 30) cannot explain the earlier 63 to 66 s:
+that was the load. The step was measured on its own instead, with a new
+benchmark (`engine_first_sync`): Hearth holds 5,000 files in folders of
+100, the disk nothing, and the engine runs to idle on the SQLite store
+(25,117 steps every time: the run is deterministic).
+
+| | before (32ebcf1) | after |
+| --- | --- | --- |
+| on disk, per step (load 24.9 / 17.3) | 6,264 us | 5,595 us |
+| database in memory, per step (load 18.4 / 16.1) | 3,682 us | 2,961 us |
+| in memory, at most 50 operations in flight (load 15.0) | 1,029 us | |
+
+What it shows:
+
+- A step's cost grows with the journal's size: with 50 operations in
+  flight it is a third of what it is with the setting's 1,000. The review
+  was right that the journal is read whole several times a step: at the
+  top of every step twice for R24's window, then again to choose the
+  next operation (`op_work`), and when idle for the next timer. The two
+  reads for the window are now one (`Engine::window`): 11 % less per
+  step on disk, 20 % in memory.
+- The durable commit of each step costs about 2.6 ms here (the on-disk
+  figure less the in-memory one): `synchronous=FULL`, one fsync per
+  step, as I11 asks.
+- The test kit's disk and Hearth add their own cost (the fake disk sums
+  its files to answer free space), so these are for comparing the engine
+  with itself, not a budget's figure. At about 28 ms a file, a first
+  sync of a million files would take hours: the choice of the next
+  operation by an index instead of a whole read of the journal, and
+  fewer durable commits per file, are the next speed work (both change a
+  public trait or a durability point, so they are decisions for the
+  owner and the lead; docs/progress.md lists them).
+
+## 2026-11-28: the simulator's three sets (review N22)
+
+How: `./runall.sh <tag>` in the simulator's output folder: the named
+corpus with both judges (`named --model`), the quick set (`quick --model
+--count 200 --shrink 0`) and determinism (`determinism --count 30
+--model`), release build, the capped container (4 CPUs), on the shared
+build server (load 36 to 48 on 64 cores during the runs). Wall time from
+start to end, waits of the load guard included. No budget of 7.9 covers
+the simulator; these are for planning runs and spotting a slowdown.
+
+| Tree | Named (430 scenarios) | Quick (200 seeds) | Determinism (30 seeds twice) | All three |
+| --- | --- | --- | --- | --- |
+| sim-fix 7bcae51 (the previous entry's run, a busier machine) | | | | 1,868 s |
+| sim-fix 7b2a348 | about 60 s (47,700 engine steps) | 543 s | 67 s | 675 s |
+
+The review measured on 6a7efbc: the corpus test 12 s in release, the
+whole hunt (408 runs, both judges) 158 s on one thread.
+
+## 2026-11-27: missing, not yet confirmed
+
+How: crates/store/tests/budgets.rs (release, a million entries, the
+capped container), which now also plans the 100 changed files with 100
+other files held as missing, and runs the confirmation's index check for
+100 missing items. The server was loaded (the build of the synced tree
+took 101 s against 60 s on quieter days), so compare within the run.
+
+| | Figure |
+| --- | --- |
+| planner, 1,000,000 nodes, 100 changed (budget 50 ms) | 12.0 ms |
+| the same with 100 items missing, not yet confirmed | 19.1 ms |
+| confirmation's index check, 100 missing items | 9.1 ms (0.09 ms each) |
+| planner, first sync of 1,000,000 nodes (budget 60 s) | 92.2 s (the load; nothing missing) |
+
+What it costs and when: with nothing missing, nothing (one test of an
+empty set per planned node). With items missing, each planned node
+walks its folders up to the root against the set, plus one name lookup
+for a node from Hearth's side: 0.07 ms per planned node here, a tree of
+depth 2; it grows with depth, not with the tree's size. The executor
+does the same walk per ready operation while something is missing. The
+confirmation asks the (volume, file id) index once per missing item
+when its quiet period ends, with each holder's row (and for a folder the
+two folders' children): a few indexed reads, independent of the tree's
+size. A full scan that the check asks for in the rare case it finds a
+pairing the reads missed costs what any full scan costs.
+
+## 2026-11-27: the planner after the rulings R20 to R41
+
+How: the same benchmark (crates/store/tests/budgets.rs, release build, a
+million entries), run on the commit before this work (main at c8a822e)
+and after it, one after the other on the shared build server in the
+capped container. The server was busier than on 2026-11-24 (load between
+45 and 65, the build queue waiting on CPU), so the absolute times are
+higher than the table below and only the two columns are to be compared
+with each other.
+
+| | Before (c8a822e) | After (branch core-rulings) |
+| --- | --- | --- |
+| planner, 1,000,000 nodes, 100 changed (budget 50 ms) | 15.8 ms and 5.8 ms (two runs) | 5.8 ms and 6.9 ms |
+| planner, first sync of 1,000,000 nodes (budget 60 s) | 63.8 s and 62.6 s | 66.3 s (72.6 s before the change below) |
+| database size | 473 MB | 473 MB |
+| memory, idle and peak | 13 MB, 16 MB | 15 MB, 16 MB |
+
+What changed on the planner's path, and what was done about it:
+
+- Every node with a picture on Hearth is now asked whether its name
+  there is one the planner leaves out (R21): one of the engine's own
+  names, then the ignore rules. Before, only nodes that exist on Hearth
+  alone were asked, and only for the ignore rules. In a first sync all
+  nodes are of that kind, so the added work is the engine-name check.
+  As first written it built each name's comparison key (72.6 s); it now
+  compares an ASCII name in place and builds the key only for other
+  names (66.3 s, within the noise of the two runs before).
+- The first-sync figure misses its 60 s budget in all three columns of
+  this day, before and after alike: the load, not the change. It is to
+  be measured again on a quiet machine (the release runners) before the
+  gates use it.
+
+The scanner (not in this benchmark; there is no scan benchmark yet): a
+folder found at another place than the tree had, or under another name,
+is now read with everything below it, where before only the folder
+itself was looked at. The cost is one listing of every folder below a
+moved or renamed folder: for the plan's case of a folder with 100,000
+files renamed on the device, 100,000 directory entries read and compared
+with their rows, no hashing (the metadata is unchanged) and still one
+request to Hearth. It is what makes a watcher's hint for something
+inside such a folder safe to tell in any order. To be measured with the
+real file system (budget: under 2 s for that rename).
+
+Feed pages: applying a page asks the store once per page for the bases
+marked as trashed on Hearth (an indexed query that is empty but for the
+moments between a `trashed` marker and the local removal).
 
 ## 2026-11-24: step 1, the store and the planner at a million entries
 

@@ -1,0 +1,19 @@
+# found: on sim-fix a7b7211 (core-fix 41f686c, model-fix 98177ec; quick seed 138 shrunk on a mutant, every judge of the engine as it is passing but the model): on the NTFS device Tab, whose names fold case, the person turns the synced folder n1 into a file through the spelling N1 ("Tab" retype "N1" c4: the folder is deleted and a file N1 made). The disk and every device then hold the file N1, and Hearth too; the model settles it at n1, the old spelling, and asks for nothing at N1.
+# outcome: I7 convergence and quiescence[Model] @"N1"
+# status: open
+hearth-sync-scenario 2
+seed 138
+device "Lap" ext4 +46800
+device "Desk" hfsplus -18000
+device "Work" hfsplus +19800
+device "Old" hfsplus +19800
+device "Tab" ntfs +0
+---
+web mkdir "n1"
+settle
+fault "Lap" offline
+fault "Old" offline
+fault "Tab" offline
+fault "Old" stall 1
+"Tab" retype "N1" c4
+run 11

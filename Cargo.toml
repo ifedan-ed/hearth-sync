@@ -7,9 +7,6 @@
 [workspace]
 resolver = "3"
 members = [
-    # A pure function of bytes (the chunker of block transfer), depending
-    # on no crate here; the core and the HTTP crate will use it.
-    "crates/chunk",
     "crates/core",
     "crates/store",
     "crates/fs",
@@ -34,16 +31,9 @@ publish = false
 missing_docs = "warn"
 unreachable_pub = "warn"
 
+# Clippy's pedantic group is on by a crate attribute where a crate is
+# clean (crates/core, crates/store); it joins this table once every crate
+# is (AGENTS.md).
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "deny"
-
-# The chunker's tests cut a few hundred MiB of the contract's vectors and
-# generated data; unoptimised, the gear loop and SHA-256 are some twenty
-# times slower and the tests take minutes. Optimised in the test profile
-# for this crate and the hash only (docs/decisions.md, 2026-11-27).
-[profile.dev.package.hearth-sync-chunk]
-opt-level = 3
-
-[profile.dev.package.sha2]
-opt-level = 3

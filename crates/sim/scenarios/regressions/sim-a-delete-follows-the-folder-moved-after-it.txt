@@ -1,0 +1,21 @@
+# The simulator's own fault (quick seed 20747 on c176228): a person deletes
+# a folder `d/a/x` and then renames the folder above it, `d/a` to `d/b`.
+# The engine moves `d/a` on Hearth first and then deletes the child at the
+# folder's new place, `d/b/x`. The world's rule that a folder's delete
+# follows a person's act (the lead's rule after E33) knew the delete only
+# at its old place and called it nobody's.
+hearth-sync-scenario 1
+seed 0
+device "Lap" apfs +0
+---
+web mkdir "d"
+web mkdir "d/a"
+web mkdir "d/a/x"
+web mkdir "d/a/x/y"
+settle
+"Lap" delete "d/a/x"
+"Lap" rename "d/a" "d/b"
+settle
+expect hearth "d/b" folder
+expect hearth "d/b/x" absent
+expect hearth "d/a" absent

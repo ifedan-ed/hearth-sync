@@ -1,0 +1,29 @@
+# N35, the kill stage's class at its narrowest point (fixed in core-fix
+# 8fabad3): a large new file goes up in a session; after its last chunk
+# and before the finish the person renames it, and the finish's answer
+# is lost (Hearth made the file at the planned name). The watcher's word
+# of the rename reaches the engine before it asks again, so when the
+# repeated finish answers with the entry the local row is already at the
+# new name. The base must be the place the upload was sent to, so the
+# next plan sends the person's rename to Hearth; a base at the file's
+# present place makes Hearth's older place look like a move made on
+# Hearth, and the person's rename is undone. Lap's requests after the
+# fault: the start (1), ten chunks (2 to 11), the finish (12).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "D"
+settle
+fault "Lap" race rename 12
+fault "Lap" lose-answer 12
+run 0
+"Lap" create "big.bin" c28
+settle
+expect device "Lap" "big.bin" absent
+expect hearth "big.bin" absent
+expect device "Desk" "big.bin" absent
+expect hearth-holds c28
+expect device-holds "Lap" c28
+expect device-holds "Desk" c28

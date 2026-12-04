@@ -1,0 +1,27 @@
+# R52, unseen-edit-then-trash: the device is offline; the web edits a file
+# and then deletes it. The device removes its older content, which is among
+# what Hearth's writes kept of the entry (its version, gone to the trash
+# with it), and keeps no copy. A second file the device edited meanwhile,
+# deleted on the web, is uploaded again as a new file (row B): unsynced work
+# is never taken away.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+web create "g.txt" c3
+settle
+fault "Lap" offline
+web edit "f.txt" c2
+web delete "f.txt"
+"Lap" edit "g.txt" c4
+web delete "g.txt"
+settle
+expect device "Lap" "f.txt" absent
+expect hearth "f.txt" absent
+expect hearth-kept c1
+expect trash c2
+expect not-computer-trash "Lap" c1
+expect device "Lap" "g.txt" file c4
+expect hearth "g.txt" file c4
+expect engine-folder-clean "Lap"
