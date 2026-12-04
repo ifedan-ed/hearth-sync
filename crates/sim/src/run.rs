@@ -2469,6 +2469,8 @@ impl<'r> World<'r> {
             for m in &removed_mounts {
                 self.devices[d].witness.mount_folder_removed(m);
             }
+            let dev = &mut self.devices[d];
+            dev.witness.folders_now(&dev.disk);
             self.note_person_move(d, act);
         }
         ok.then_some(touched)
