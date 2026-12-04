@@ -940,3 +940,23 @@ fn i3_merges_a_persons_folder_into_an_arriving_mount() {
         ),
     );
 }
+
+/// The lead's ruling of 2026-12-04 ("Holds keep names and moves, never
+/// unsent content, without exception"; seed 28211): a sync that keeps an
+/// unsent edit on the device only, behind a mount that waits for a place,
+/// pointing into the mount and not listed itself. The web moved the
+/// folder of the edited file into the waiting mount; the edit belongs on
+/// Hearth as a new file in home at its last synced path.
+#[test]
+fn i10_keeps_an_unsent_edit_waiting_behind_a_mount() {
+    bites(
+        Mutant::HoldsUnsentEdits,
+        Guarantee::I10,
+        "an unsent edit behind a hold of a mount",
+        &scenario(
+            ONE,
+            "mount \"Club\" trash=yes versions=yes perms=31 at-start=no",
+            "web mkdir \"d1\"\nweb create \"d1/n1\" c1\nsettle\nfault \"A\" offline\n\"A\" mkdir \"Club\"\n\"A\" create \"Club/n2\" c2\nadmin share-arrive \"Club\"\nweb rename \"d1\" \"Club/d1\"\n\"A\" edit \"d1/n1\" c9\nfault \"A\" online\nsettle",
+        ),
+    );
+}

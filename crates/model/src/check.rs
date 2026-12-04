@@ -228,6 +228,7 @@ pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_edit_under_temporary(trace));
     out.extend(check_moves_between_mounts(trace));
     out.extend(check_mount_place_taken(trace));
+    out.extend(check_held_edits(trace));
     out.extend(check_e2ee_refusals(trace));
     out.extend(check_mount_moves(trace));
     out.extend(check_mount_roots(trace));
@@ -317,6 +318,82 @@ pub fn check_mount_place_taken(trace: &Trace) -> Vec<Violation> {
                         Some(&folder),
                         "a folder of the person's at a mount's place is listed mount_place_taken and left untouched (the lead's ruling, 2026-11-29)".into(),
                         format!("not listed so; the mount {mount:?} is there"),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The lead's ruling of 2026-12-04 (seed 28211; before it, seeds 14152
+/// and 46119): "Holds keep names and moves, never unsent content, without
+/// exception." A hold of a mount is the person's folder at a mount's
+/// place, or a mount that waits for a place on this device; what Hearth
+/// moved into the mount, and the mount's own folder where the device knew
+/// it, wait behind it. An unsent edit behind such a hold is sent all the
+/// same: to its entry, as a conflict copy beside it, or as a new file at
+/// its last synced path. "So at a settled point an unsent edit that
+/// exists on a device only is accepted in exactly two cases: listed on
+/// the file under 3, or contract (p)'s e2ee_required folder."
+///
+/// I10, at every settled point, for every file of a device behind a hold
+/// of a mount that holds an unsent edit ([`crate::listing::held_edits`]):
+/// Hearth holds the file's content, or the file itself is listed
+/// `read_only_edit` (whether that is true is [`check_i10`]'s business),
+/// or the file is kept back for a reason of its own that is no hold of a
+/// mount (a denied path, a file in use, a name or path Hearth refuses:
+/// then nothing can be read from it or sent for it, hold or no hold).
+///
+/// That Hearth holds the content is asked of the whole tree, by content:
+/// where a second file holds the very bytes this rule passes an edit it
+/// should report, and I1 still answers for the bytes. What the hold may
+/// keep on Hearth meanwhile (the content the edit replaced, inside the
+/// waiting mount) is counted with the versions (`outcome`).
+#[must_use]
+pub fn check_held_edits(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let mut history = History::default();
+    for (i, step) in trace.steps.iter().enumerate() {
+        history.note(&step.event, trace.before(i), &step.after);
+        if !matches!(step.event, Event::Settled) {
+            continue;
+        }
+        for (name, d) in &step.after.devices {
+            let Some(spec) = trace.scenario.device(name) else {
+                continue;
+            };
+            if d.root != RootState::Present {
+                continue;
+            }
+            let facts = Facts {
+                device_name: name,
+                volume: spec.volume,
+                device: d,
+                server: &step.after.server,
+                history: &history,
+            };
+            let listings = Listings::of(d);
+            for (path, kind) in &d.tree.entries {
+                let Some(content) = kind.hash() else { continue };
+                if outside_sync(&d.tree, path, spec.volume)
+                    || step.after.server.tree.holds(content)
+                    || listings.kept_back_for_itself(path)
+                    || history.is_in_use(name, &nfc_path(path))
+                {
+                    continue;
+                }
+                if let Some(edit) = crate::listing::held_edits(path, &facts).first() {
+                    out.push(violation(
+                        Guarantee::I10,
+                        i,
+                        Some(name),
+                        Some(path),
+                        "an unsent edit behind a hold of a mount sent to its entry, as a conflict copy or as a new file at its last synced path, or the file listed read_only_edit (the lead's ruling, 2026-12-04: holds keep names and moves, never unsent content)".into(),
+                        format!(
+                            "the file holds {content}, its synced row {:?} holds {}, Hearth holds {content} nowhere, and the file is not listed",
+                            edit.row, edit.synced
+                        ),
                     ));
                 }
             }
@@ -4386,7 +4463,7 @@ fn hearth_item_excused(
         server
             .id_at(p)
             .and_then(|id| d.synced.path_of(id))
-            .is_some_and(|row| moved_into_held_folder(name, d, listings, history, row))
+            .is_some_and(|row| moved_into_held_folder(name, d, listings, history, server, row))
     };
     let mut up = path;
     let mut held = false;
@@ -4470,18 +4547,46 @@ fn held_for_a_move_in(
 /// stood for that row's entry when moved. The same holds for an item of
 /// home moved into a share's folder that then left (R6: the folder, with
 /// what is in it, stays as it is, listed once; seed 24616).
+///
+/// And the row of the entry such an item's unsent edit went up as (the
+/// lead's ruling of 2026-12-04, "Holds keep names and moves, never unsent
+/// content": a conflict copy beside the item's entry, or a new file at
+/// its last synced path): the item is that entry from then on, and its
+/// move and its name still wait. Such a row holds the file's content; the
+/// entries the item stood for when it was moved have no row any more;
+/// and the row lies in the folder of one of those entries on Hearth
+/// (`server`), or of a place the item had.
 fn moved_into_held_folder(
     device: &str,
     d: &DeviceView,
     listings: &Listings<'_>,
     history: &History,
+    server: &PathTree,
     row: &str,
 ) -> bool {
     let mut folders: Vec<&str> = listings.folders_held_whole().collect();
     folders.extend(folders_waiting_with_a_mount(d));
     let entry = d.synced.id_at(row);
+    let content = d.synced.hash_at(row);
+    let took_a_new_entry = |q: &str, kind: &Kind| {
+        let stood_for = history.rows_when_moved(device, q);
+        content.is_some()
+            && kind.hash() == content
+            && !stood_for.is_empty()
+            && stood_for
+                .iter()
+                .all(|(id, _)| d.synced.path_of(*id).is_none())
+            && (stood_for
+                .iter()
+                .filter_map(|(id, _)| server.path_of(*id))
+                .any(|p| parent_path(p) == parent_path(row))
+                || history
+                    .earlier_places(device, q)
+                    .iter()
+                    .any(|p| parent_path(p) == parent_path(row)))
+    };
     !folders.is_empty()
-        && d.tree.entries.keys().any(|q| {
+        && d.tree.entries.iter().any(|(q, kind)| {
             folders
                 .iter()
                 .any(|f| is_within(&nfc_path(q), &nfc_path(f)))
@@ -4494,7 +4599,8 @@ fn moved_into_held_folder(
                             .rows_when_moved(device, q)
                             .iter()
                             .any(|(moved, _)| *moved == id)
-                    }))
+                    })
+                    || took_a_new_entry(q, kind))
         })
 }
 
@@ -4630,7 +4736,7 @@ fn synced_rows_unexplained(
             || listings.explains_hearth(row)
             || hearth_path.is_some_and(|p| listings.explains_hearth(p))
             || no_trash_item_of_row(device, listings, history, row)
-            || moved_into_held_folder(device, d, listings, history, row);
+            || moved_into_held_folder(device, d, listings, history, server, row);
         if !explained {
             out.push(violation(
                 Guarantee::I8,
