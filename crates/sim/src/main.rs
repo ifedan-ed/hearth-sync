@@ -16,6 +16,9 @@
 //! hearth-sim hunt --count M         named scenarios, then seeds: every
 //!                                   outcome, compared with a baseline
 //!                                   (the mutation check: tools/mutants.py)
+//! hearth-sim series A... then B...  several of the commands above, each
+//!                                   with its own options, one after
+//!                                   another in one process
 //! ```
 //!
 //! Options: `--first`, `--count`, `--shrink N` (runs of the shrinker per
@@ -521,8 +524,43 @@ fn collapse_repeats<'a>(lines: impl Iterator<Item = &'a String>) -> Vec<String> 
     out
 }
 
+/// `series A... then B...`: each command in turn, as if given alone, with
+/// a line before it that names it. Every command runs whatever the ones
+/// before it found; a command line that is wrong stops the series at
+/// once. Fails when any command failed, naming each. One process for a
+/// whole set of runs: where every run waits its turn for a machine, a set
+/// waits once.
+fn series(args: &[String]) -> Result<(), Failed> {
+    let mut failed = Vec::new();
+    for part in args[1..].split(|a| a == "then") {
+        if part.first().is_none_or(|c| c == "series") {
+            return Err(usage(
+                "series needs commands separated by `then`, none of them a series",
+            ));
+        }
+        let name = part.join(" ");
+        println!("== series: {name}");
+        match command(part) {
+            Ok(()) => println!("== passed: {name}"),
+            Err((msg, 2)) => return Err(usage(format!("{name}: {msg}"))),
+            Err((msg, _)) => {
+                println!("{msg}\n== FAILED: {name}");
+                failed.push(name);
+            }
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err((format!("series: failed: {}", failed.join("; ")), 1))
+    }
+}
+
 fn command(args: &[String]) -> Result<(), Failed> {
     let cmd = args.first().map_or_default(String::as_str);
+    if cmd == "series" {
+        return series(args);
+    }
     let model = args.iter().any(|a| a == "--model");
     if model && !cfg!(feature = "model") {
         return Err(usage("--model needs a build with the feature `model`"));
@@ -561,7 +599,7 @@ fn command(args: &[String]) -> Result<(), Failed> {
         "hunt" => hunt(args, model),
         "determinism" => determinism(args, model),
         _ => Err(usage(
-            "usage: hearth-sim quick|merge|nightly|named|run|replay|archive|seeds|hunt|determinism [options] (see docs/sim.md)",
+            "usage: hearth-sim quick|merge|nightly|named|run|replay|archive|seeds|hunt|determinism|series [options] (see docs/sim.md)",
         )),
     }
 }
@@ -574,5 +612,42 @@ fn main() -> ExitCode {
             println!("{msg}");
             ExitCode::from(status)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_owned).collect()
+    }
+
+    /// A series runs every command and fails if one failed; a command
+    /// line that is wrong, an empty part or a series inside one stops it
+    /// as a wrong command line (status 2), never as a failed run.
+    #[test]
+    fn a_series_runs_each_command_and_refuses_a_wrong_one() {
+        let one = "seeds 0";
+        assert_eq!(command(&words(one)), Ok(()), "seed 0 passes alone");
+        assert_eq!(command(&words(&format!("series {one} then {one}"))), Ok(()));
+        for wrong in [
+            "series",
+            "series seeds 0 then",
+            "series series seeds 0",
+            "series seeds 0 then no-such-command",
+            "series seeds x then seeds 0",
+        ] {
+            let status = command(&words(wrong)).map_err(|(_, status)| status);
+            assert_eq!(status, Err(2), "{wrong}");
+        }
+        // The message of a wrong command line names the command it was.
+        let stopped = command(&words(
+            "series archive --archive /no/such/folder then seeds 0",
+        ));
+        assert!(
+            matches!(&stopped, Err((msg, 2)) if msg.starts_with("archive --archive")),
+            "{stopped:?}"
+        );
     }
 }
