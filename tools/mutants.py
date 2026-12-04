@@ -37,8 +37,19 @@ The exit status is 1 unless the unmutated engine is NOT CAUGHT and every
 mutant run is CAUGHT AS MEANT.
 
 Run through ci/cargo.sh (loadwait, 4 CPUs, core dumps off). Copies live
-in target/mutants/ (ignored) and are removed afterwards. The build
-volume is MUTANT_TARGET (default hearth-sync-target-mutants).
+in target/mutants/<name>/tree (ignored) and are removed afterwards. The
+build volume is MUTANT_TARGET (default hearth-sync-target-mutants).
+
+MUTANT_CARGO names another way to run cargo in a copy: the words of a
+command, `{copy}` standing for the copy's folder, to which cargo's own
+arguments are added; the command must run with the copy as its working
+folder and pass the run's standard output through. The default is
+`{copy}/ci/cargo.sh`. On the bench machine it is that machine's runner
+with the copy and the word `cargo` (and whatever keeps the build between
+runs set in the environment): every copy is a folder named `tree`, so a
+runner that names its build folder after the checkout builds them all in
+one. The baseline is read from the baseline run's standard output, so
+nothing has to come back from where the run was but what it printed.
 """
 import os, re, shutil, subprocess, sys
 
@@ -46,6 +57,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The commit every copy is made from, fixed when the run starts.
 RUN_COMMIT = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"],
                             capture_output=True, text=True, check=True).stdout.strip()
+# How cargo is run in a copy (the module's text has the rule).
+CARGO = os.environ.get("MUTANT_CARGO", "{copy}/ci/cargo.sh")
+# The baseline's name in a copy, as a run there reads it: a run's working
+# folder is its copy.
+BASELINE = "baseline.txt"
 EXEC = "crates/core/src/engine/exec.rs"
 SCAN = "crates/core/src/engine/scan.rs"
 STARTUP = "crates/core/src/engine/startup.rs"
@@ -325,8 +341,9 @@ def copy_of_head(work):
 def hunt(work, count, *args):
     """Runs `hearth-sim hunt` in a copy; returns (stdout, stderr)."""
     env = dict(os.environ, HS_TARGET=os.environ.get("MUTANT_TARGET", "hearth-sync-target-mutants"))
+    cargo = [w.replace("{copy}", work) for w in CARGO.split()]
     out = subprocess.run(
-        [os.path.join(work, "ci", "cargo.sh"), "run", "-q", "--release", "-p", "hearth-sync-sim",
+        [*cargo, "run", "-q", "--release", "-p", "hearth-sync-sim",
          "--features", "model", "--locked", "--", "hunt", "--model", "--count", count, *args],
         capture_output=True, text=True, env=env)
     # The exit status goes with stderr: a run the container's memory cap
@@ -382,25 +399,31 @@ def main():
     base = os.path.join(ROOT, "target", "mutants")
     os.makedirs(base, exist_ok=True)
     # The baseline: the same scenarios on the unmutated tree.
-    clean = os.path.join(base, "baseline")
+    clean = os.path.join(base, "baseline", "tree")
     copy_of_head(clean)
-    stdout, stderr = hunt(clean, count, "--write-baseline", "/src/baseline.txt")
-    baseline = os.path.join(clean, "baseline.txt")
-    if not os.path.exists(baseline):
+    # Written to the run's standard output and read from there: one line
+    # per scenario, its name, a tab, its outcome; then the line that says
+    # how many there are, which shows the run finished.
+    stdout, stderr = hunt(clean, count, "--write-baseline", "/dev/stdout")
+    rows = [l for l in stdout.splitlines() if "\t" in l]
+    said = [l for l in stdout.splitlines() if l.startswith("BASELINE ")]
+    if len(said) != 1 or said[0].split()[1] != str(len(rows)):
         sys.exit("the baseline run failed:\n" + stdout[-2000:] + stderr[-2000:])
-    print(stdout.strip(), flush=True)
-    kept = os.path.join(base, "baseline.txt")
-    shutil.copy(baseline, kept)
+    print(said[0], flush=True)
+    kept = os.path.join(base, BASELINE)
+    with open(kept, "w") as f:
+        f.write("".join(r + "\n" for r in rows))
+    shutil.copy(kept, os.path.join(clean, BASELINE))
     # The unmutated engine against its own baseline: it must not be caught.
-    stdout, stderr = hunt(clean, count, "--baseline", "/src/baseline.txt")
+    stdout, stderr = hunt(clean, count, "--baseline", BASELINE)
     unmutated, lines = verdict(stdout, [])
-    shutil.rmtree(clean, ignore_errors=True)
+    shutil.rmtree(os.path.dirname(clean), ignore_errors=True)
     results = [f"the unmutated engine: {unmutated}" + "".join("\n    " + l for l in lines[:5])]
     print(results[-1], flush=True)
     ok = unmutated == "NOT CAUGHT"
     for name in names:
         what, meant, patches = MUTANTS[name]
-        work = os.path.join(base, name)
+        work = os.path.join(base, name, "tree")
         copy_of_head(work)
         for f, old, new in patches:
             p = os.path.join(work, f)
@@ -409,8 +432,8 @@ def main():
             if n != 1:
                 sys.exit(f"{name}: the patch for {f} matches {n} times; update the mutant")
             open(p, "w").write(s.replace(old, new))
-        shutil.copy(kept, os.path.join(work, "baseline.txt"))
-        stdout, stderr = hunt(work, count, "--baseline", "/src/baseline.txt")
+        shutil.copy(kept, os.path.join(work, BASELINE))
+        stdout, stderr = hunt(work, count, "--baseline", BASELINE)
         v, lines = verdict(stdout, meant)
         # A required scenario counts only where it is caught as meant: by
         # one of the mutant's guarantees, from a judge that is not the
@@ -428,7 +451,7 @@ def main():
         more = f"\n    ({len(lines) - 5} more)" if len(lines) > 5 else ""
         results.append(f"{name}: {what}\n  meant to be caught by: {', '.join(meant)}\n  {v}{shown}{more}")
         print(results[-1], flush=True)
-        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(os.path.dirname(work), ignore_errors=True)
     os.remove(kept)
     print("\n".join(["", "SUMMARY"] + results))
     sys.exit(0 if ok else 1)
