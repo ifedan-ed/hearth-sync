@@ -49,7 +49,9 @@
 //!   out as a delete would, with the rights a delete needs; renamed back
 //!   out, the file is a new version (a creation), except where its
 //!   engine never saw the first rename: that is a move, and what the
-//!   first rename retired is live again.
+//!   first rename retired is live again, unless another person deleted
+//!   or replaced the same file meanwhile. What is replaced or deleted
+//!   out there afterwards retires nothing more.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1398,6 +1400,21 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 {
                     continue;
                 }
+                // A file the person took out of sync was retired by that
+                // rename (R21 part 2): replacing or deleting it out there
+                // retires nothing more (seed 7352: the synced `n4` renamed
+                // to `Thumbs.db` and then edited; the edit read as a
+                // second delete of `c3`, while a copy of `c3` the person
+                // had made was live at `n2`).
+                if let Side::Device(d) = &side
+                    && taken_out.get(d).is_some_and(|out| {
+                        out.iter().any(|(went, h, _)| {
+                            *h == file.hash && is_within(&nfc_path(&file.path), went)
+                        })
+                    })
+                {
+                    continue;
+                }
                 let place = replaced_file(&side, &file, before, made_here, volume);
                 let item = item_places(&side, &file.path, before, made_here, volume);
                 let h = file.hash;
@@ -1447,6 +1464,16 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             h.clone(),
                             place,
                         ));
+                    }
+                } else {
+                    // Another person deleted or replaced the file a device
+                    // took out of sync: that act stands whatever the
+                    // device's rename turns out to be, so a rename back out
+                    // unseen gives the file no life again (seed 17864: Lap,
+                    // offline, renamed `d1` to `.DS_Store` and back to `n4`
+                    // while the web deleted `d1/n2`, moved to `n2` by Desk).
+                    for out in taken_out.values_mut() {
+                        out.retain(|(_, th, tp)| !(*th == h && *tp == place));
                     }
                 }
             }
