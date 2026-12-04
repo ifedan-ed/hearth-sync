@@ -12,6 +12,25 @@ whole mutation check) waits for the next engine head and the model's
 head of record; until then the two quick lists in the tree are NOT true
 of the head (the review's B1), and that is the next thing to do.
 
+Later the same night, two more readings, still not the final set: on
+b30969d (core-fix 6a9b89f, model-fix d9009f4) and on efc2c61 (core-fix
+4f40e44, the same model head). Both: clippy, tests, named (555), quick
+0..199, determinism (50 seeds twice) and the archive pass; quick
+20400..20799 fails 5 and 20800..21199 fails 4, none the simulator's
+after f6284a3: the engine's 20506 and 20794 (a retype of a share's only
+file on a volume without birth times reads as the folder made again),
+20556 (a `stuck` listing), 20645 (a `mount_root_missing` listing
+dropped); the model checker's alone 20471, 20837, 20983, 21031, 21045.
+Three more verdict-changing commits of the simulator, each after the
+lead's word: f400ceb (a removed mount's folder stays removed and
+listed; what the person puts there is theirs), b30969d (the removal is
+judged against the mount as the device last knew it), f6284a3 (a file
+Hearth moved into a folder the volume cannot hold is truly listed at
+its synced place). The mutation check on f400ceb: 24 of 24 caught as
+meant, the unmutated engine not caught. One scene waits outside the
+corpus for the model (.work/pending in the author's worktree, the
+never-told case of quick 20837).
+
 What ran, last, on d6c6115 (the judges as the review asked, less the
 correction 57a5f88), on the sync machine: fmt, clippy with warnings as
 errors, 166 unit tests, the archive, determinism (50 seeds twice, none
