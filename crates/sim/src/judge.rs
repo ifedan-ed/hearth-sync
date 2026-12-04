@@ -3109,7 +3109,7 @@ fn mount_folders_held(w: &mut Witness, f: &SettledFacts<'_>) {
 
 /// Where on the device the folder stands that the device held as this
 /// mount's own, if it is still a folder there (`Witness::mount_folders`).
-fn mount_folder_place(w: &Witness, disk: &SimDisk, mount: &str) -> Option<LocalPath> {
+pub(crate) fn mount_folder_place(w: &Witness, disk: &SimDisk, mount: &str) -> Option<LocalPath> {
     let item = w.mount_folder_of(mount)?;
     disk.folders()
         .into_iter()
@@ -3528,9 +3528,13 @@ fn listing_untrue(
         ProblemKind::MountRootMissing => {
             let at = r.as_deref().unwrap_or(p.path.as_str());
             untrue(
+                // The mount by its place on Hearth, or, where the engine's
+                // row has not followed a move of Hearth's yet, by the
+                // listed root's own mount.
                 f.hearth.state.mounts.iter().any(|m| {
                     m.present
-                        && key(kind, &m.path) == key(kind, at)
+                        && (key(kind, &m.path) == key(kind, at)
+                            || (l.is_none() && node.is_some_and(|n| n.mount.0 == m.id)))
                         && w.mounts_folder_removed.contains(&m.id)
                 }),
                 "no present mount is at that place whose folder the device's person deleted or retyped since its history began",

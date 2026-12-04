@@ -2536,10 +2536,19 @@ impl<'r> World<'r> {
                 } else {
                     m.present
                 };
-                present && !m.path.is_empty() && judge::within(&m.path, &path)
+                present && !m.path.is_empty()
             })
             .filter_map(|m| {
-                let place = lp(&m.path);
+                // As told, the folder is where the device holds it: Hearth
+                // may have moved the mount since, and the device's folder
+                // still stands at the old place (races/local-move-mount-*).
+                let place = as_told
+                    .then(|| judge::mount_folder_place(&dev.witness, &dev.disk, &m.id))
+                    .flatten()
+                    .unwrap_or_else(|| lp(&m.path));
+                if !judge::within(&place.display(), &path) {
+                    return None;
+                }
                 let item = dev.disk.item_id(&place)?;
                 (dev.disk.is_folder(&place) && dev.witness.is_mount_folder(item))
                     .then(|| (m.id.clone(), item))
