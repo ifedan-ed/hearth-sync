@@ -229,7 +229,7 @@ point; crates/model/src/listing.rs is the rule):
 | `device_refused:windows_character`, `windows_trailing`, `windows_reserved`, `device_too_long` | Hearth | The device's volume cannot hold the name (sync.md 3.8). |
 | `name_clash` | either | Another item in the folder has the same name on this device (R4). For a device item: another item on the disk, or an item on Hearth other than its own copy there (its own copy is the entry its synced row names, R50). For a Hearth item that waits: another item on Hearth, or an item on the disk that is not this one (R42: a name another item holds is a name the device cannot give). |
 | `engine_name` | Hearth | The name is the engine's own (R14): `.hearthsync` at the sync root, or a name ending `.hearthtmp` in any folder, compared as the volume compares names. Outside sync like an ignored name (never downloaded, written, moved or deleted by this device), and required: at a settled point every entry on Hearth that bears such a name, and is not inside something already outside sync, is listed so (R21 part 1; I10). What is inside it is not listed. On a device such an item is among the ignored and never listed. |
-| `read_only_edit` | device | A file that stays on the device because the person may not create where it is: the conflict copy of a refused edit, or an edited file Hearth deleted (R9). The mount lacks the right to create, and the file is not the one Hearth holds at that path. |
+| `read_only_edit` | device | A file that stays on the device because the person may not create where it is: the conflict copy of a refused edit, or an edited file Hearth deleted (R9). The mount lacks the right to create, and the file is not the one Hearth holds at that path. Or a file behind a hold of a mount whose unsent edit the rights refuse (the lead's ruling of 2026-12-04, point 3): the row that would carry the edit lacks `UPDATE` (the edit of its entry) or `CREATE` (a conflict copy, a new file). |
 | `read_only_create` | device | A new item where the mount lacks the right to create. |
 | `read_only_move` | device | A move the rights refuse that could not be undone (R18): Hearth still has the item at its old place (listed there `other_name:<this path>`), the old place may not lose it or the new one may not take it, and the old name is taken on the device. |
 | `refused:<code>` | either | Hearth refuses writes at the item's path (`locked`, `quota`, `virus`, `forbidden`, `scan_unavailable`: the scanner is down, sync-api 14.2). |
@@ -486,18 +486,47 @@ first character; the minute in the server's local time), and a second
 clash refused 409 `exists` with nothing changed. Today such a name is
 reported by the I10 rule on invented names (R15).
 
-## The lead's ruling of 2026-12-04: holds keep names and moves, never unsent content
+## The lead's rulings of 2026-12-04: holds keep names and moves, never unsent content
 
-No trace format change. A runner must follow it (docs/model.md, "Holds
-keep names and moves, never unsent content (14152, 46119)"):
+No trace format change. A runner must follow them (docs/model.md, "Holds
+keep names and moves, never unsent content (14152, 46119)" and "...
+without exception (seed 28211)"). `check::check_held_edits` judges every
+settled point by them.
 
 - An unsent edit of a file held at a mount's place (in the person's
-  folder listed `mount_place_taken`, or in the mount's own folder
-  waiting where the device knew it) goes up as an edit of the Hearth
-  entry it was synced from, wherever Hearth holds it now, with the
-  contract's condition on the synced version. The move stays held and
-  listed as before.
-- If that entry changed on Hearth meanwhile, a conflict copy beside it;
-  if it was deleted, or moved into a mount this device does not sync,
-  an upload as new in home at its last synced place.
+  folder listed `mount_place_taken`, or moved into the mount's own
+  folder waiting where the device knew it) goes up as an edit of the
+  Hearth entry it was synced from, wherever Hearth holds it now, with
+  the contract's condition on the synced version. The move stays held
+  and listed as before.
+- If that entry changed on Hearth meanwhile, a conflict copy beside it.
+- If it was deleted, or is now inside a mount this device does not sync
+  (one that waits for a place or a name, or whose folder the person
+  removed) because Hearth moved the entry, a folder above it or the
+  mount itself: an upload as new at its last synced path. A folder of
+  that path that Hearth no longer has there is made new under the same
+  name. Nothing is written into such a mount.
+- Unchanged items below a folder Hearth moved into such a mount do what
+  they did before: for a mount that waits for a place they stay, each
+  listed `other_name:<its place in the mount>` once the folder above
+  them is the new one in home.
+- Where the row needs a right its mount does not give (`UPDATE` for the
+  edit of the entry, `CREATE` for the conflict copy or the new file),
+  nothing is sent, the file is not touched, and it is listed itself:
+  `read_only_edit` on the device's path of the file, also inside a
+  folder listed `mount_place_taken`.
 - A delete inside such a folder still waits with it.
+
+What the trace must record for this, all of it in the format already:
+
+- The synced row of the entry the edit went up as, with that entry's id
+  (R50) and the content sent, at Hearth's path of it; and no row any
+  more for the entry the file stood for before, when the edit went up
+  as a new file or a conflict copy. A row left on the old entry with
+  another content than the file reads as an edit not sent. The file
+  itself stays where the disk has it, so the row and the file are at
+  different paths while the hold lasts.
+- The person's renames as acts (`Event::Person`), as always: the rule
+  finds a held file's rows through them.
+- The upload and the create as requests of their own (the folders made
+  new are creates in home, each with its condition).
