@@ -1888,7 +1888,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             .iter()
                             .filter(|(name, _)| *name != device)
                             .flat_map(|(_, u)| &u.files)
-                            .filter(|(c, p, _, _)| *c == h && hearth.hash_at(&nfc_path(p)) == Some(&h))
+                            .filter(|(c, p, _, _)| {
+                                *c == h && hearth.hash_at(&nfc_path(p)) == Some(&h)
+                            })
                             .count();
                         let on_hearth = hearth
                             .hash_counts()
@@ -2181,10 +2183,21 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                                     .map(nfc_path),
                             )
                             .collect();
+                        // (Only what has not gone up: a file whose
+                        // synced row, at its place, holds its content is
+                        // on Hearth already; since the lead's ruling of
+                        // 2026-12-04 that is every edit behind a hold of
+                        // a mount. The sixth review's note 8.)
+                        let listings = Listings::of(d);
                         d.tree
                             .entries
                             .iter()
                             .filter(move |(p, _)| held.iter().any(|f| is_within(&nfc_path(p), f)))
+                            .filter(move |(p, k)| {
+                                let row = listings.to_hearth(p);
+                                d.synced.hash_at(&row) != k.hash()
+                                    && d.synced.hash_at(&nfc_path(p)) != k.hash()
+                            })
                             .filter_map(|(_, k)| k.hash())
                     })
                     .collect();
@@ -2362,11 +2375,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             // edit, its file still on the disk, is sent.)
             if let Some(d) = step.after.device(device) {
                 pending.extend(changes.under(&held_all));
-                pending.extend(
-                    changes
-                        .under(&held_deletes)
-                        .filter(|(i, _)| !crate::listing::has_file(&d.tree, &nfc_path(&changes.files[*i].1))),
-                );
+                pending.extend(changes.under(&held_deletes).filter(|(i, _)| {
+                    !crate::listing::has_file(&d.tree, &nfc_path(&changes.files[*i].1))
+                }));
             }
             // And a change of a file Hearth has inside a mount that waits
             // for such a folder at its place: that mount is not synced on

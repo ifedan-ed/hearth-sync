@@ -1810,7 +1810,7 @@ pub fn held_edits(path: &str, facts: &Facts<'_>) -> Vec<HeldEdit> {
         && let Some(hash) = synced.hash_at(row)
         && stood_for.iter().all(|(_, id, _)| *id != entry)
     {
-        stood_for.push((row.to_string(), entry, hash.clone()));
+        stood_for.push((row.clone(), entry, hash.clone()));
     }
     // The edit of one of the entries.
     let sent_to_entry = stood_for.iter().any(|(_, entry, _)| {

@@ -5337,7 +5337,8 @@ impl World {
             }
             perms::ALL
         };
-        let lacks = |id: NodeId, bit: u8, need: &'static str| (rights(id) & bit == 0).then_some(need);
+        let lacks =
+            |id: NodeId, bit: u8, need: &'static str| (rights(id) & bit == 0).then_some(need);
         match change {
             Change::Insert(_, n) => lacks(n.parent, perms::CREATE, "create"),
             Change::Content(id, _) => lacks(*id, perms::UPDATE, "update"),
@@ -6669,7 +6670,8 @@ fn listed_once(listed: &mut BTreeMap<ListedAt, String>) {
             .filter(|(folder, _)| p != *folder && is_within(&p, folder))
             .map(|(_, place)| *place)
             .collect();
-        let kept = (why == "read_only_edit" || why == "in_use") && around.iter().all(|place| *place);
+        let kept =
+            (why == "read_only_edit" || why == "in_use") && around.iter().all(|place| *place);
         !around.is_empty() && !kept
     };
     // (Hearth's end of an item waiting inside such a folder is covered by

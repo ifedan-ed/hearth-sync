@@ -806,6 +806,13 @@ and the mount back on both sides), `check::check_mount_place_taken`
 out when the device meets the mount; the person's move of it away frees
 the place). Regressions `ruling_mount_place_taken_*` both ways.
 
+"Nothing in it is uploaded" is narrowed by the ruling of 2026-12-04
+("Holds keep names and moves, never unsent content", below): the unsent
+edit of a synced file the person moved into such a folder goes up, to
+its entry and never into the mount. What stands of this ruling is the
+person's own new files in the folder, which stay on the device with it
+(the lead on the sixth review's note 7, below).
+
 With it, contract (o) (Hearth main f6fb4f35, sync-api 4, "A mount's
 name"): a mount's path is a name in its folder; a write onto it is 409
 `exists`; an arriving mount never takes a name a home entry holds and
@@ -1450,27 +1457,27 @@ How the model reads it:
   follows as an ordinary move, and nothing is sent a second time.
 - Point 3's reason is `read_only_edit` for all three rows (3.5
   Permissions: "the edit kept ... listed as not uploaded: read-only";
-  R9). 3.5's row for an edit of a read-only file also restores Hearth's
-  version at the name and keeps the edit as a conflict copy beside it;
-  behind a hold the file is not touched, by the ruling's own words, so
-  only the listing is made. The listing is on the file, also inside the
-  person's folder at a mount's place, which otherwise is listed once
-  (`listing::is_true` and the stand-in's `listed_once` make that one
-  exception).
+  R9). The listing is on the file, also inside the person's folder at a
+  mount's place, which otherwise is listed once (`listing::is_true` and
+  the stand-in's `listed_once` make that one exception). Point 3 as
+  quoted above ("the file stays untouched where it is") was corrected
+  by the lead in the second round, below: the plan's permission rows
+  apply as written, Hearth's version restored included.
 - "Exactly two cases" is read of holds of a mount. The plan's other
   refusals stay as the plan has them: a denied path, a file in use
   (3.10), a name or a path Hearth refuses, a missing trash (R52), and a
   departed share's folder (R6: "nothing in it is uploaded anywhere").
-  The lead is asked whether R6's folder was meant too (docs/progress.md).
+  The lead confirmed this reading in the second round.
 
 The checker: `check::check_held_edits` (I10), at every settled point.
 For every file of a device behind a hold of a mount (in a folder listed
 `mount_place_taken`, or standing for a place inside a mount listed so on
 Hearth's side) whose item has a synced row with another content
 (`listing::held_edits`: the rows are found by entry, through the person's
-moves and the pointer's place, never by content): Hearth holds the
-file's content, or the file is listed `read_only_edit` itself, or it is
-kept back for a reason of its own that is no hold of a mount.
+moves and the pointer's place, never by content): a synced row is the
+edit's (second round, below: by entry, no longer "Hearth holds the
+file's content"), or the file is listed `read_only_edit` itself, or it
+is kept back for a reason of its own that is no hold of a mount.
 `read_only_edit` is true of such a file exactly where the row that would
 carry the edit lacks its right (`HeldEdit::refused_by_rights`). I8
 accepts the row of the entry a held edit went up as while the held file
@@ -1496,6 +1503,170 @@ new-upload paths). The companions run the stand-in's mutant
 `HoldsUnsentEdits` (the reading before the ruling) and require
 `check_held_edits` to report it, and take the edit off Hearth and every
 disk and require I1.
+
+### The ruling's second round (2026-12-04, night; the sixth review)
+
+The lead, after the first round and on the sixth review
+(docs/reviews/2026-12-04-model-fixes.md on review-model6):
+
+Point 3, corrected: "where the row that would carry the edit needs a
+right its mount does not give, the plan's permission rows of 3.5 apply
+exactly as written: an edit of a read-only file has Hearth's version
+restored at the name and the edit kept as a conflict copy beside it,
+listed; an edit of a file Hearth deleted where there is no right to
+create stays on the device untouched, listed `read_only_edit` (R9). The
+file or its copy is listed itself; never an unlisted wait behind a
+hold's listing. Rebuild point 3 to that, behind holds exactly as outside
+them."
+
+Point 4: "a file the person made, with no Hearth entry yet, inside a
+folder Hearth moved into a mount this device does not sync goes up as
+new in home at its path, the folder made new as in point 1. It does not
+wait."
+
+Point 5: "the plan's ordinary row for a new local folder against a
+Hearth file of that name applies, whatever it gives; no special rule."
+
+Point 6: "a file in use behind a hold is the ordinary in-use row, listed
+`in_use` itself by the usual rule."
+
+On "exactly two cases": it speaks of holds of a mount only; other
+refusals keep their own listed rows.
+
+On the sixth review's note 7, "moved": "An entry Hearth moved within
+what this device syncs is edited where Hearth holds it now (the table's
+edit-against-move row); moved into a mount this device does not sync, or
+deleted, the edit goes up as new in home at the last synced path." And
+"never content": "the person's own new files inside their own new folder
+listed `mount_place_taken`: the ruling of 2026-11-29 stands; they stay
+on the device with the folder, which is listed and theirs to resolve by
+renaming. That is a listed wait of a thing that never synced, not an
+unsent edit behind someone else's hold. (Point 4 is the other case:
+Hearth moved a synced folder away and the person's new file sits in
+it.)"
+
+The plan's rows used (docs/sync.md 3.5):
+
+    local edit of a read-only file     -> remote version restored at
+                                          the name; the edit kept as a
+                                          conflict copy beside it, listed
+                                          as "not uploaded: read-only"
+    local create in a read-only folder -> stays local, listed
+    local edit of a file Hearth        -> stays local, listed (R9)
+      deleted, no right to create
+
+and, for point 5, of the creation rows: "file and folder -> the folder
+keeps the name; the file becomes a conflict copy on its own side and is
+then synced under that name".
+
+How the model reads it (the stand-in's `send_held_edits`, one arm for
+each):
+
+- The entry is on Hearth outside a waiting mount, unchanged, and its
+  mount gives `UPDATE`: the edit goes onto the entry (as before).
+- Otherwise, with `CREATE` beside the entry (Hearth changed it, row A;
+  or there is no right to update): the device's file is uploaded as the
+  conflict copy beside the entry, and Hearth's version comes down at the
+  entry's name. Nothing is listed for it.
+- Otherwise (no `CREATE`): Hearth's version comes down at its name, and
+  the device's file is the conflict copy, on the device only, listed
+  `read_only_edit` itself. It has no synced row and no entry.
+- In both, the copy is the person's file where the hold has it (in their
+  folder at the mount's place, or in the mount's own folder that
+  waits): it is not moved beside Hearth's version, since moving it would
+  undo a move the hold keeps ("left untouched", I10). A reading of the
+  model's own, put to the lead in docs/progress.md.
+- The entry is deleted, or inside a mount this device does not sync: a
+  new file at the last synced path (points 1 and 2); without `CREATE`
+  where the first new name of that path goes, the file stays untouched,
+  listed `read_only_edit` (R9).
+- Point 4: a file with no synced row whose folder on the disk has its
+  entry inside a waiting mount, and no folder above it is the person's
+  folder at the place or the mount's own folder: sent as new at its
+  path on the disk, the folders made new as in point 1. In the person's
+  own folder, or in the mount's own folder where the device knew it, a
+  new file waits with the folder (the lead on note 7).
+- Point 5: where a file of Hearth's holds the name of a folder of the
+  path, that file steps aside under a conflict copy's name (with its own
+  time, on its own side: a move on Hearth, which needs `DELETE` on it
+  and `CREATE` in its folder), the folder is made, and the device then
+  gets the file under that name as any new file of Hearth's. Without
+  those rights nothing is sent and the checker reports the run: no row
+  of the plan covers it, and it is under "What is left".
+- Point 6: `in_use` goes before the hold in the stand-in's order of
+  reasons, so the file is listed `in_use` itself (also inside a folder
+  listed once), nothing is read from it, and the edit is sent in the
+  round after the program lets go. The checker no longer excuses an
+  unlisted file for being in use.
+
+The checker (`check::check_held_edits`, `listing::held_edits`):
+
+- By entry, never by content. An edit is sent when a row of an entry the
+  file stood for holds the file's content (the edit of the entry), or a
+  synced row holds it that no file of the device has at its own place,
+  in the folder of such an entry on Hearth or of an earlier place of the
+  file (the conflict copy, the new file). The content at the time of
+  each move by the person is kept (`History::rows_and_places_when_moved`),
+  so the rule also sees an edit whose old row is gone. A second file of
+  the same bytes at its own place is no such row
+  (`ruling_holds_companion_a_second_file_with_the_same_bytes_hides_no_unsent_edit`).
+- `read_only_edit` behind a hold is true exactly where no arm above may
+  send: the entry outside a waiting mount lacks `CREATE` beside it and
+  either Hearth changed it or it lacks `UPDATE`; or the new file's place
+  lacks `CREATE` (`HeldEdit::refused_by_rights`).
+- Point 4 (`check::made_in_a_moved_folder`): a file with no row, in a
+  folder whose synced entry Hearth holds inside a waiting mount, not
+  below a held folder, whose content no synced row holds, is reported.
+- `in_use` is true inside a folder held whole as `read_only_edit` is.
+- A file brought to the device as Hearth's version leaves the file that
+  stood for the entry without a row of its own: I8's allowance for the
+  row of a new entry now asks that the device's file at the row's place
+  does not hold the row's content, instead of "every former entry has no
+  row".
+
+Rights (sync-api 5.2). The stand-in's Hearth now refuses a write its
+mount's rights deny, 403 `no_permission` with nothing changed
+(`World::rights_refuse`: a create needs `CREATE` on the target mount, a
+new version `UPDATE`, a delete `DELETE`, a move `DELETE` at the source
+and `CREATE` at the target), and a plan it cannot send ends the run. A
+checker reads the same from any trace: `check::check_rights`
+(`Guarantee::Runner`) reports a write recorded as carried out (done, or
+its answer lost) without the right, on Hearth as it was before the
+step. Two faults it found at once:
+
+- The merge sent row A's conflict copy into a share with the right to
+  update and none to create. The copy now "stays local, listed"
+  `read_only_create`, as any local create there (3.5). No row of the
+  plan names this copy; the reading is put to the lead. Generated
+  scenarios never give `UPDATE` without `CREATE` (rights 31, 1 and 5),
+  so no seed had met it.
+- The stand-in moved a folder into a share and then renamed a child
+  inside it: now a child's move goes before the move of a folder above
+  it.
+
+The sixth review's findings:
+
+- 2, shape A: offline, the person moved a synced file into their new
+  folder and edited it, and a mount then moved onto the folder. The
+  stand-in gave every item of the folder an id of its own, so the
+  file's row read as the person's delete and was sent, with the edit
+  left on the device. An item with a synced row keeps its id now
+  (`take_mount_places`); the edit goes onto its entry and only the move
+  is held. The checker already reported the holding engine in every row
+  of the review's table (`review6_finding_2_*`, seven variants of what
+  Hearth did to the entry meanwhile, each with the mutant's run).
+- 3: the allowance that lets a content the person deleted stay on Hearth
+  below an item that waits there (`outcome::Unsent::held_under`:
+  `mount_root_missing`, `name_clash`, `device_refused:`, a denied path, a
+  refused path, a waiting mount) follows the entries the person's file
+  was synced as and no longer any file of the same bytes
+  (`review6_finding_3_*`, one wrong run for each kind of waiting item).
+- 4: companions that asserted "some violation" pin guarantee, text and
+  path (`seed_14152_companion_the_edit_kept_is_reported_at_its_file_and_its_entry`
+  beside the older one, which stays as it was).
+- Note 6: the delete test of a folder that holds only deletes is given
+  the path in NFC.
+- Note 8: see docs/progress.md.
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
@@ -2090,23 +2261,22 @@ where the trace names one (R50).
 Of the lead's ruling of 2026-12-04 ("Holds keep names and moves, never
 unsent content, without exception"), not covered:
 
-- A new file, which has no Hearth entry, made in a folder whose entry
-  Hearth moved into a mount that waits for a place: the ruling speaks of
-  edits. It still waits there, unlisted itself, unless an edit beside it
-  made the folder new in home (then it goes up with the folder).
-- The last synced path of a held edit (a file in the person's folder at
-  a mount's place) where a file of Hearth's holds the name of one of its
-  folders: the stand-in sends nothing, and `check_held_edits` reports
-  the run. No seed has shown it; the row has to come from the lead.
-- A file in use behind a hold: nothing is read from it (3.10), it is not
-  listed `in_use` there, and the checker lets it wait.
-- `check_held_edits` asks whether Hearth holds the edit's content
-  anywhere, by content: a second file with the very bytes hides an edit
-  not sent (I1 still answers for the bytes).
-- No checker judges a write against its mount's rights: the stand-in's
-  Hearth carries out a write into a read-only share (a real Hearth
-  answers 403), and only the outcome shows it. The earlier fix of seed
-  14152 wrote a held edit into a read-only share unreported.
+- Point 5 where the person may not move Hearth's file aside (no
+  `DELETE` on it or no `CREATE` in its folder): the stand-in sends
+  nothing and `check_held_edits` reports the run. No row of the plan
+  covers it and no seed has shown it.
+- An empty folder the person made in a folder Hearth moved into a
+  waiting mount: point 4 speaks of files; the folder waits.
+- The conflict copy of point 3 is the person's file where the hold has
+  it; a runner that puts the copy beside Hearth's restored version
+  instead moves a held file and is reported by I10. The lead is asked.
+- A scenario cannot give a mount the right to update without the right
+  to create by the generator (it draws 31, 1 and 5): row A's copy
+  without `CREATE` is covered by a written regression only.
+- `check_rights` reads the rights of the mount an entry is in before the
+  step; a move is judged at its source and its target folder. A write
+  that replaces an entry by a move (`DELETE` on the replaced one) is not
+  judged.
 
 Of that review's notes these remain:
 

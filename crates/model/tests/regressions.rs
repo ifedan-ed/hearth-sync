@@ -18153,7 +18153,10 @@ fn ruling_holds_point_3_corrected_the_copy_goes_up_where_the_person_may_create()
     let sc = Scenario::parse(&may_create).expect("the scenario");
     let t = run(&sc, Mutant::None);
     let end = &t.steps.last().expect("a step").after;
-    assert_eq!(end.server.tree.hash_at("RO/f").map(String::as_str), Some("c1"));
+    assert_eq!(
+        end.server.tree.hash_at("RO/f").map(String::as_str),
+        Some("c1")
+    );
     assert!(
         end.server
             .tree
@@ -18209,7 +18212,10 @@ fn row_a_conflict_copy_stays_local_where_the_person_may_not_create() {
     let t = run(&sc, Mutant::None);
     let end = &t.steps.last().expect("a step").after;
     assert!(!end.server.tree.holds("c9"));
-    assert_eq!(end.server.tree.hash_at("RW/f").map(String::as_str), Some("c5"));
+    assert_eq!(
+        end.server.tree.hash_at("RW/f").map(String::as_str),
+        Some("c5")
+    );
     let desk = end.devices.get("Desk").expect("the device");
     assert_eq!(desk.tree.hash_at("RW/f").map(String::as_str), Some("c5"));
     let (copy, why) = desk
@@ -18242,9 +18248,20 @@ settle
     passes_text(text);
     let sc = Scenario::parse(text).expect("the scenario");
     let mut wrong = run(&sc, Mutant::None);
-    wrong.start.server.mounts.get_mut("Team").expect("the mount").perms = 1;
+    wrong
+        .start
+        .server
+        .mounts
+        .get_mut("Team")
+        .expect("the mount")
+        .perms = 1;
     for step in &mut wrong.steps {
-        step.after.server.mounts.get_mut("Team").expect("the mount").perms = 1;
+        step.after
+            .server
+            .mounts
+            .get_mut("Team")
+            .expect("the mount")
+            .perms = 1;
     }
     assert!(
         reported(
@@ -18292,13 +18309,24 @@ fn ruling_holds_point_4_a_new_file_in_a_folder_moved_into_a_waiting_mount_goes_u
     let sc = Scenario::parse(RULING_HOLDS_NEW_FILE).expect("the scenario");
     let t = run(&sc, Mutant::None);
     let waiting = settled_where(&t, |s| s.server.tree.holds("c20"));
-    assert_eq!(waiting.server.tree.hash_at("n2/new").map(String::as_str), Some("c20"));
     assert_eq!(
-        waiting.server.tree.hash_at("n2/sub/deep").map(String::as_str),
+        waiting.server.tree.hash_at("n2/new").map(String::as_str),
+        Some("c20")
+    );
+    assert_eq!(
+        waiting
+            .server
+            .tree
+            .hash_at("n2/sub/deep")
+            .map(String::as_str),
         Some("c21")
     );
     assert_eq!(
-        waiting.server.tree.hash_at("Club/n2/n3").map(String::as_str),
+        waiting
+            .server
+            .tree
+            .hash_at("Club/n2/n3")
+            .map(String::as_str),
         Some("c7")
     );
     assert_eq!(
@@ -18333,7 +18361,8 @@ fn ruling_holds_point_4_companion_a_new_file_left_waiting_is_reported() {
     let found = check_trace(&wrong, &CheckConfig::plan_defaults());
     assert!(
         found.iter().any(|v| v.guarantee == Guarantee::I10
-            && v.expected.contains("a file the person made in a folder Hearth moved")
+            && v.expected
+                .contains("a file the person made in a folder Hearth moved")
             && v.path.as_deref() == Some("n2/new")),
         "{}",
         all_found(&wrong)
@@ -18481,7 +18510,10 @@ fn ruling_holds_point_6_a_file_in_use_behind_a_hold_is_listed_in_use() {
         let sc = Scenario::parse(text).expect("the scenario");
         let t = run(&sc, Mutant::None);
         let in_use = settled_where(&t, |s| {
-            s.devices["Desk"].tree.hash_at(path).is_some_and(|h| h == edit)
+            s.devices["Desk"]
+                .tree
+                .hash_at(path)
+                .is_some_and(|h| h == edit)
         });
         assert!(!in_use.server.tree.holds(edit), "{text}");
         assert_eq!(
@@ -18564,7 +18596,8 @@ fn ruling_holds_companion_a_second_file_with_the_same_bytes_hides_no_unsent_edit
         check_trace(&wrong, &CheckConfig::plan_defaults())
             .iter()
             .any(|v| v.guarantee == Guarantee::I10
-                && v.expected.contains("an unsent edit behind a hold of a mount")
+                && v.expected
+                    .contains("an unsent edit behind a hold of a mount")
                 && v.path.as_deref() == Some("n2/n3")),
         "{}",
         all_found(&wrong)
@@ -18607,7 +18640,10 @@ fn review6_finding_2_an_edit_in_a_folder_at_a_mounts_place_is_sent() {
         ("web rename \"d2/n2\" \"n9\"\n", "n9"),
         ("web delete \"d2\"\n", "d2/n2"),
         ("web rename \"d2/n2\" \"n5/w\"\n", "d2/n2"),
-        ("web edit \"d2/n2\" c5\nweb rename \"d2/n2\" \"n9\"\n", "n9 (conflict Desk"),
+        (
+            "web edit \"d2/n2\" c5\nweb rename \"d2/n2\" \"n9\"\n",
+            "n9 (conflict Desk",
+        ),
     ] {
         let text = REVIEW6_SHAPE_A.replace("HEARTH\n", hearth);
         let end = hearth_at_the_end(&text);
@@ -18617,7 +18653,10 @@ fn review6_finding_2_an_edit_in_a_folder_at_a_mounts_place_is_sent() {
             .filter(|(_, k)| k.hash().is_some_and(|h| h == "c8"))
             .map(|(p, _)| p)
             .collect();
-        assert!(at.len() == 1 && at[0].starts_with(place), "{hearth}: {at:?}");
+        assert!(
+            at.len() == 1 && at[0].starts_with(place),
+            "{hearth}: {at:?}"
+        );
         passes_text(&text);
         // The checker's side: the engine that keeps the edit is reported
         // in every row, at the file.
@@ -18627,7 +18666,8 @@ fn review6_finding_2_an_edit_in_a_folder_at_a_mounts_place_is_sent() {
             check_trace(&wrong, &CheckConfig::plan_defaults())
                 .iter()
                 .any(|v| v.guarantee == Guarantee::I10
-                    && v.expected.contains("an unsent edit behind a hold of a mount")
+                    && v.expected
+                        .contains("an unsent edit behind a hold of a mount")
                     && v.path.as_deref() == Some("n5/n2")),
             "{hearth}: {}",
             all_found(&wrong)
@@ -18728,7 +18768,11 @@ settle
             let wrong = brought_back(&text, "Lap", "n1");
             assert!(
                 reported(&wrong, Guarantee::I7, "content c1 gone")
-                    || reported(&wrong, Guarantee::I9, "content c1 on Hearth at most 1 times"),
+                    || reported(
+                        &wrong,
+                        Guarantee::I9,
+                        "content c1 on Hearth at most 1 times"
+                    ),
                 "{text}{}",
                 all_found(&wrong)
             );
@@ -18748,7 +18792,8 @@ fn seed_14152_companion_the_edit_kept_is_reported_at_its_file_and_its_entry() {
     let found = check_trace(&wrong, &CheckConfig::plan_defaults());
     assert!(
         found.iter().any(|v| v.guarantee == Guarantee::I10
-            && v.expected.contains("an unsent edit behind a hold of a mount")
+            && v.expected
+                .contains("an unsent edit behind a hold of a mount")
             && v.path.as_deref() == Some("Team/d11/n2")),
         "{}",
         all_found(&wrong)
@@ -18760,3 +18805,40 @@ fn seed_14152_companion_the_edit_kept_is_reported_at_its_file_and_its_entry() {
     );
 }
 
+/// The sixth review's note 6 (its probe A3N): the test "the file is still
+/// on the disk, so this is an edit and no delete" of a folder that holds
+/// only deletes was given the path as the person typed it, and the
+/// disk's paths are compared in NFC. After a rename to a decomposed name
+/// inside the held folder the edit read as a delete, and the content it
+/// replaced was allowed to stay on Hearth. The engine that keeps the edit
+/// on the device: I7 reports `c4` left on Hearth, as for any other name.
+#[test]
+fn review6_note_6_an_edit_under_a_decomposed_name_is_no_delete() {
+    let text = "hearth-sync-scenario 2
+seed 68
+device \"Desk\" ext4 +0
+mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web mkdir \"d2\"
+web create \"d2/n2\" c4
+settle
+fault \"Desk\" offline
+\"Desk\" mkdir \"n5\"
+\"Desk\" create \"n5/n6\" c14
+admin mount-move \"Team\" \"n5\"
+fault \"Desk\" online
+settle
+\"Desk\" rename \"d2/n2\" \"n5/n2\"
+\"Desk\" edit \"n5/n2\" c8
+\"Desk\" rename \"n5/n2\" \"n5/Cafe\u{301}.txt\"
+settle
+";
+    passes_text(text);
+    let sc = Scenario::parse(text).expect("the scenario");
+    let wrong = run(&sc, Mutant::HoldsUnsentEdits);
+    assert!(
+        reported(&wrong, Guarantee::I7, "content c4 gone"),
+        "{}",
+        all_found(&wrong)
+    );
+}

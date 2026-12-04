@@ -451,23 +451,23 @@ pub fn check_rights(trace: &Trace) -> Vec<Violation> {
     for (i, step) in trace.steps.iter().enumerate() {
         let Event::Engine {
             device,
-            action: EngineAction::Request(Request {
-                kind: RequestKind::Write(w),
-                outcome: Outcome::Done | Outcome::AnswerLost,
-            }),
+            action:
+                EngineAction::Request(Request {
+                    kind: RequestKind::Write(w),
+                    outcome: Outcome::Done | Outcome::AnswerLost,
+                }),
         } = &step.event
         else {
             continue;
         };
         let server = &trace.before(i).server;
-        let lacks = |at: &str, bit: u8| {
-            server
-                .mount_of(at)
-                .is_some_and(|(_, m)| m.perms & bit == 0)
-        };
+        let lacks =
+            |at: &str, bit: u8| server.mount_of(at).is_some_and(|(_, m)| m.perms & bit == 0);
         let missing = match &w.op {
             WriteOp::Replace => lacks(&w.path, perms::UPDATE).then_some("update"),
-            WriteOp::CreateFile | WriteOp::Mkdir => lacks(&w.path, perms::CREATE).then_some("create"),
+            WriteOp::CreateFile | WriteOp::Mkdir => {
+                lacks(&w.path, perms::CREATE).then_some("create")
+            }
             WriteOp::DeleteFile | WriteOp::DeleteFolder => {
                 lacks(&w.path, perms::DELETE).then_some("delete")
             }
