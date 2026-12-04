@@ -1366,6 +1366,16 @@ narrowed a rule has its companion.
   before the move (seed 48046: a stand-in fault in
   `hearth_keeps_nothing`; the companion, the same replace in home,
   passes as the accepted risk).
+- A device rename into a name outside sync is the person's delete for
+  sync (R21 part 2) in the count of versions too: it retires what it
+  takes out, with a delete's rights; renamed back out the file is a new
+  version, unless its engine never saw the first rename (a move, seed
+  4783) (seed 50642: a checker fault in `outcome::check_versions`; the
+  companion, the file renamed back out lost, is reported).
+- Each device's file moved out of a departed share's folder goes up as
+  a file of its own, one version per file (seed 51322: a checker fault
+  in `outcome::check_versions`; the companion, a third copy, is
+  reported).
 
 ### Readings of the model's own, from the open seeds of the proof on e31cc8b (2026-12-02, evening)
 

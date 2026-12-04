@@ -16538,3 +16538,104 @@ fn seed_46119_companion_without_an_edit_the_file_just_leaves_the_device() {
         Some("c141")
     );
 }
+
+/// Seed 50642 (I1 reported wrongly, of the proof on 054f9a9, span 50000).
+/// A checker fault, in `outcome::check_versions`: Phone-1 renamed its
+/// synced `n1` to `.DS_Store`, which is for sync its delete (R21 part 2),
+/// and the delete went; renamed back out to `n3`, the file went up as a
+/// new one (a creation), and the web then edited `n3`. The checker
+/// retired nothing at the first rename and counted the rename out as one
+/// more version, so `c2` was looked for after the web's edit. Fixed: a
+/// device rename into a name outside sync retires what it takes out, as
+/// a delete would, with a delete's rights; renamed back out unseen by its
+/// engine (a move, seed 4783) it is live again.
+const SEED_50642: &str = r#"hearth-sync-scenario 2
+seed 50642
+device "Phone-1" fat -18000
+---
+web create "n1" c2
+"Phone-1" rename "n1" ".DS_Store"
+"Phone-1" rename ".DS_Store" "n3"
+web edit "n3" c5
+settle
+"#;
+
+#[test]
+fn seed_50642_a_rename_into_a_name_outside_sync_is_a_delete_for_sync() {
+    passes_text(SEED_50642);
+}
+
+/// Its companion: without the web's edit, the file renamed back out is
+/// a live version, and losing it from Hearth and the disk is reported.
+#[test]
+fn seed_50642_companion_the_file_renamed_back_out_is_live() {
+    let text = SEED_50642.replace("web edit \"n3\" c5\n", "");
+    assert_ne!(text, SEED_50642);
+    passes_text(&text);
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.remove("n3");
+            t.ids.remove("n3");
+        });
+        let phone = s.devices.get_mut("Phone-1").expect("device");
+        phone.tree = edited(&phone.tree, |t| {
+            t.entries.remove("n3");
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I1, "c2"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 51322 (I9 reported wrongly, of the proof on 054f9a9, span 50000).
+/// A checker fault, in `outcome::check_versions`: the share `Team`, moved
+/// to `n3`, left (R6), and Lap and Phone-1 each moved their own copy of
+/// the departed folder out into home. Each copy goes up from where it is
+/// as a file of its own, so two files hold `c8`; the checker made the
+/// content live once whoever moved it out. Fixed: each file moved out of
+/// a departed folder that the share had taken away is one more version,
+/// once per file.
+const SEED_51322: &str = r#"hearth-sync-scenario 2
+seed 51322
+device "Lap" ext4 +0
+device "Phone-1" ntfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+mount "Team (2)" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/n2" c8
+admin mount-move "Team" "n3"
+admin share-leave "Team"
+"Lap" rename "n3" "d11"
+"Phone-1" rename "n3" "d12"
+settle
+"#;
+
+#[test]
+fn seed_51322_each_copy_moved_out_of_a_departed_folder_is_its_own_version() {
+    passes_text(SEED_51322);
+}
+
+/// Its companion: a third file of `c8` on Hearth is one more than people
+/// made, and is reported.
+#[test]
+fn seed_51322_companion_a_third_copy_is_reported() {
+    let wrong = last_settled_changed(&Scenario::parse(SEED_51322).expect("the scenario"), |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.insert(
+                "n9".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c8".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("n9".into(), 99);
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I9, "once per version people made"),
+        "{}",
+        all_found(&wrong)
+    );
+}

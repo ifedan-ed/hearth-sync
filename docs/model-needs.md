@@ -420,7 +420,7 @@ other does not is a bug in one of the two checkers.
   folder (or file) is deleted and the new item made under the name the
   act gave, as the disk reads it (MR-retype-spelling).
 
-## What the open seeds of the proof on 054f9a9 (span 46000 and 48000) ask of a runner
+## What the open seeds of the proof on 054f9a9 (spans 46000 to 50000) ask of a runner
 
 No trace format changes. What an engine must do:
 
@@ -450,6 +450,13 @@ No trace format changes. What an engine must do:
 - A synced item the person moved into a folder held whole, and then
   deleted there, is the person's delete by the ordinary rows: the
   delete of Hearth's entry at its old place is sent (seed 46152).
+- Each device's own copy that its person moves out of a departed
+  share's folder goes up from where it lands as a file of its own, also
+  when another device already sent up its copy of the same content (seed
+  51322).
+- A synced file renamed to a name outside sync and then back out, with
+  the engine seeing both renames, is a delete for sync followed by a
+  creation (R21 part 2); seen as one move, it is a move (seed 50642).
 
 ## A restore from the trash (contract (r), Hearth main 48b8c555)
 

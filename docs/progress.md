@@ -2,7 +2,7 @@
 
 Newest first. What was done, what is half done, what is next.
 
-## 2026-12-03: seeds 46119, 46152, 46812, 47204, 47329, 48046 and 47921, clippy and fmt on 9fc6d37 (sync-model, branch model-fix, not merged; the whole proof on this head to follow)
+## 2026-12-03: seeds 46119, 46152, 46812, 47204, 47329, 48046, 50642, 51322 and 47921, clippy and fmt on 9fc6d37 (sync-model, branch model-fix, not merged; the whole proof on this head to follow)
 
 Continued from 9fc6d37, against the same plan and contract (Hearth
 904d7d83, through (s)); `CONTRACT` is not moved here. Clippy (-D
@@ -18,6 +18,8 @@ warnings) was clean on 9fc6d37; fmt found the regressions of 40177 and
 | 47329 (span 46000) | checker (`moved_back`) | an item taken back out of a local folder may go to Hearth's present place of its entry (R18, row C) |
 | 47921 (span 46000) | none | passes with 42228's fix, confirmed by replay |
 | 48046 (span 48000) | stand-in (`hearth_keeps_nothing`) | a replace on a mount without versions trashes the old content, even after a backend edit made while the file was on a mount with versions |
+| 50642 (span 50000) | checker (`outcome::check_versions`) | a device rename into a name outside sync retires what it takes out, as the delete for sync it is (R21 part 2); renamed back out unseen it is live again |
+| 51322 (span 50000) | checker (`outcome::check_versions`) | each device's file moved out of a departed share's folder is one more version, once per file |
 
 Each has its regression `seed_<n>_*` and, where a rule narrowed, a
 companion. The ruling is in docs/model.md ("A mount waiting for a name,

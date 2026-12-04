@@ -44,6 +44,12 @@
 //!   brought down to what is visible only at a settled point. A file is
 //!   retired once however many people replace it: by Hearth's entry
 //!   where the trace names it (R50).
+//! - A device rename from a name inside sync to one outside it is the
+//!   person's delete for sync (R21 part 2), and retires what it takes
+//!   out as a delete would, with the rights a delete needs; renamed back
+//!   out, the file is a new version (a creation), except where its
+//!   engine never saw the first rename: that is a move, and what the
+//!   first rename retired is live again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -158,6 +164,27 @@ fn initial_live(s: &Snapshot) -> Live {
         }
     }
     live
+}
+
+/// Whether `act` of `side` is a device rename from a name inside sync to
+/// one outside it (sync.md 3.14, R14, R21 part 2), and if so the path
+/// (NFC) it took the item to. `before` and `after` are the snapshots
+/// around the act.
+fn taken_out_of_sync(
+    devices: &[crate::scenario::DeviceSpec],
+    side: &Side,
+    act: &Act,
+    before: &Snapshot,
+    after: &Snapshot,
+) -> Option<String> {
+    let (Side::Device(d), Act::Rename { from, to }) = (side, act) else {
+        return None;
+    };
+    let volume = devices.iter().find(|spec| spec.name == *d)?.volume;
+    let (was, now) = (before.device(d)?, after.device(d)?);
+    (!crate::check::outside_sync(&was.tree, from, volume)
+        && crate::check::outside_sync(&now.tree, to, volume))
+    .then(|| nfc_path(to))
 }
 
 /// The right a person's act on a device needs on Hearth to replace or
@@ -1123,6 +1150,17 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // (content, file) pairs retired since the last settled point or
     // restore (one device's lost database clears nothing: seed 21008).
     let mut retired: BTreeSet<(Hash, Place)> = BTreeSet::new();
+    // Per device, since the last settled point: what each rename of its
+    // person into a name outside sync retired, as the delete for sync it
+    // is (R21 part 2), with the path (NFC) the files went to: (that path,
+    // the content, the retired file). A rename back out that its engine
+    // never saw the first half of is a move (seed 4783), and gives back
+    // what the first half retired.
+    let mut taken_out: BTreeMap<String, Vec<(String, Hash, Place)>> = BTreeMap::new();
+    // The files each device's person moved out of a departed share's
+    // folder, by (device, the path it had there, NFC; content): each goes
+    // up once as a file of its own (R6, seeds 12827 and 51322).
+    let mut returned: BTreeSet<(String, String, Hash)> = BTreeSet::new();
     // What may stay on Hearth in this window beyond what is live.
     let mut may: MayStay = MayStay::new();
     // Of those, the contents a person's change replaced that only waits
@@ -1274,12 +1312,28 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 ),
                 Side::Web => (None, None),
             };
+            // A device rename from a name inside sync to one outside it
+            // is, for sync, the person's delete of what it takes out (R21
+            // part 2: "an item renamed to such a name on one side is
+            // deleted there for sync"), with the rights a delete needs
+            // (seed 50642: Phone-1 renamed the synced `n1` to `.DS_Store`
+            // and the delete went; the file renamed back out to `n3` was
+            // one new version, not a second beside a live `n1`).
+            let taken_out_to =
+                taken_out_of_sync(&trace.scenario.devices, &side, &act, before, &step.after);
+            let removal = taken_out_to.as_ref().map_or_else(
+                || act.clone(),
+                |_| match &act {
+                    Act::Rename { from, .. } => Act::Delete { path: from.clone() },
+                    other => other.clone(),
+                },
+            );
             // The places the folder this act deletes stands for, for R8:
             // its own path and, of each folder in it, the place Hearth
             // has its entry at (seed 32975: the person moved `d2` into
             // `d1` and made `d1` a file, while the web moved `d2/n3` into
             // a share; on Hearth the folder deleted with it is `d2`).
-            let deleted_folders = folder_places(&side, &act, before, made_here, volume);
+            let deleted_folders = folder_places(&side, &removal, before, made_here, volume);
             // The folders of present mounts this act removes on the
             // device: the removal is never sent and nothing of the mount
             // leaves Hearth (the lead, 2026-12-02, `mount_root_missing`),
@@ -1308,7 +1362,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 }
                 _ => Vec::new(),
             };
-            for file in superseded(&trace.scenario.devices, &act, &side, before) {
+            for file in superseded(&trace.scenario.devices, &removal, &side, before) {
                 // (Only what the mount holds on Hearth, a file the device
                 // synced there with that content: a file of the person's
                 // own made in the folder and never sent leaves with the
@@ -1351,7 +1405,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     unsent.entry(d.clone()).or_default().files.push((
                         h.clone(),
                         nfc_path(&file.path),
-                        right_needed(&act),
+                        right_needed(&removal),
                     ));
                 }
                 match file.with_folder {
@@ -1385,15 +1439,22 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 }
                 // Two people replacing the same file (one of them stale)
                 // retire it once: the file is known by its entry.
-                if retired.insert((h.clone(), place)) {
+                if retired.insert((h.clone(), place.clone())) {
                     retire(&mut live, &h);
+                    if let (Side::Device(d), Some(to)) = (&side, &taken_out_to) {
+                        taken_out.entry(d.clone()).or_default().push((
+                            to.clone(),
+                            h.clone(),
+                            place,
+                        ));
+                    }
                 }
             }
             // A folder deleted (or made a file) on the device takes along,
             // for R8, the files deleted in it before that the engine never
             // saw gone while the folder was there.
             if let (Side::Device(d), Act::Delete { path } | Act::Retype { path, .. }) =
-                (&side, &act)
+                (&side, &removal)
                 && let Some(files) = unseen_alone.get(d)
             {
                 let folder = nfc_path(path);
@@ -1434,18 +1495,33 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // A file the person moves out of a departed share's folder
                 // is theirs again and goes up from where it is (R6: "until
                 // ... the person acts in it"; seed 12827): live again.
+                // Each device's file so moved out goes up as a file of its
+                // own: a content the share took away when it left (retired
+                // then, kept for its return) is one more version per such
+                // file, once per file however often it moves (seed 51322:
+                // Lap and Phone-1 each moved their own copy of the departed
+                // folder out, and two files went up). One the person made
+                // there since was live from its making.
                 if let Act::Rename { from, to } = &act
                     && in_departed(&departed, before, from)
                     && !in_departed(&departed, before, to)
                     && let Some(dv) = step.after.device(d)
                 {
-                    let to = nfc_path(to);
+                    let (from_n, to_n) = (nfc_path(from), nfc_path(to));
                     for (q, k) in &dv.tree.entries {
+                        let q = nfc_path(q);
                         if let Some(h) = k.hash()
-                            && is_within(&nfc_path(q), &to)
+                            && is_within(&q, &to_n)
                         {
+                            let was_at = format!("{from_n}{}", &q[to_n.len()..]);
+                            let kept = kept_for_return(&departed, &away, before, &was_at, h)
+                                && !made_while_away.get(d).is_some_and(|made| made.contains(h));
                             let e = live.entry(h.clone()).or_insert(0);
-                            *e = (*e).max(1);
+                            if kept && returned.insert((d.clone(), was_at, h.clone())) {
+                                *e += 1;
+                            } else {
+                                *e = (*e).max(1);
+                            }
                         }
                     }
                 }
@@ -1530,6 +1606,18 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                                     .any(|(q, kk)| nfc_path(q) == *row && kk.hash() == Some(h))
                         })
                     };
+                    // (Such a move unseen was no delete for sync either: what
+                    // the rename in retired is live again.)
+                    if let Some(out) = taken_out.get_mut(d) {
+                        out.retain(|(went, h, place)| {
+                            if !(is_within(went, &from_n) && a_move_unseen(h)) {
+                                return true;
+                            }
+                            retired.remove(&(h.clone(), place.clone()));
+                            *live.entry(h.clone()).or_insert(0) += 1;
+                            false
+                        });
+                    }
                     for (q, k) in &dv.tree.entries {
                         if let Some(h) = k.hash()
                             && is_within(&nfc_path(q), &to_n)
@@ -2217,6 +2305,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             }
             unsent.retain(|_, changes| !changes.files.is_empty());
             made.clear();
+            taken_out.clear();
             with_folder.clear();
             moved.clear();
             unseen_alone.clear();
