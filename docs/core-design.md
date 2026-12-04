@@ -180,12 +180,17 @@ between two looks:
    the rest read as deleted, as in 1.
 
 3. The other way round, with no delete of the folder at all: every
-   file of the mount's folder deleted and other files put there between
+   known file of the mount's folder gone and other names there between
    two looks leaves the same disk as the folder made again with new
    items, and reads as that. The mount stops, listed
    `mount_root_missing` and `mount_place_taken`; nothing is sent and
    nothing is deleted on Hearth
    (`without_birth_times_every_file_replaced_by_new_names_reads_as_made_again`).
+   The other choice would send the person's new files into a share and
+   delete on Hearth on a guess; a stop the person sees and can end is
+   the safe side (the lead's ruling of 2026-12-04). The person ends it
+   as any `mount_root_missing`: they move their folder off the place
+   and ask to sync the share again.
 
 In 1 and 2 what happens is what the person's own removals mean anyway. The
 other choice (empty reads as made again) would stop a share, listed,

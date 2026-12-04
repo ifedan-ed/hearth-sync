@@ -862,3 +862,33 @@ fn without_birth_times_every_file_replaced_by_new_names_reads_as_made_again() {
         Some(&b"c2"[..])
     );
 }
+
+/// The simulator's seed 20837 whole (the lead's ruling of 2026-12-04):
+/// the share leaves and returns while the device is offline, and in
+/// between the person deletes its folder and makes one there with a
+/// file. The device was never told the share was away: by what it knows
+/// a present mount's folder was removed and a folder made there, so the
+/// ruling of 2026-12-02, point 2, holds: the mount is listed
+/// `mount_root_missing`, the person's folder `mount_place_taken`, and
+/// nothing is sent into the share or deleted from it.
+#[test]
+fn seed_20837_a_share_away_and_back_unseen_is_a_present_mounts_folder_made_again() {
+    let (mut w, mut e) = synced_mount(20_838, "share", 5, Volume::Reuses);
+    let at = w
+        .remote
+        .mounts
+        .iter()
+        .position(|m| m.path == "Team")
+        .expect("the share");
+    let away = w.remote.mounts.remove(at);
+    delete_and_make_again(&mut w);
+    w.fs.write(&["Team", "mine.txt"], b"c7");
+    w.remote.mounts.push(away);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    e.notify(Event::RemoteHint);
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_the_mount_is_untouched(&w, &e, before);
+    assert!(w.remote.read_path(&["Team", "mine.txt"]).is_none());
+}

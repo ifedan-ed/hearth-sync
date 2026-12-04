@@ -2,6 +2,34 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): a synced share kept at its old place is no hold for its own content (the lead's decision, R42/R10); a share away and back unseen (seed 20837 whole)
+
+- A share already synced on this device that Hearth moves to a place
+  the person's folder holds keeps its folder at the old place, listed
+  `other_name` with Hearth's place, and is no hold for its own content:
+  an edit in the kept folder goes to its entry in the share, a change
+  of the share's comes down there, and a move from home into it is a
+  move into the share, sent with its edit under the share's rights (the
+  ordinary permission rows where the share refuses). The hold rulings
+  (14152 A/B.1, 28211, 21452, B.3) are for the person's own folder at
+  the place (`mount_place_taken`), for a mount that never came down or
+  returned to a taken place, for a mount the device does not sync, and
+  for `name_clash` holds. The engine did this already; pinned, tests
+  only: `held_folders::a_synced_share_kept_at_its_old_place_takes_a_folder_moved_into_it_with_its_edit`
+  (14152's own scene, the move seen before the share moved and not),
+  `..._still_syncs_its_own_content` (the edit before and after the
+  listing, the web's change, a home file moved in with its edit) and
+  `a_synced_read_only_share_kept_at_its_old_place_refuses_by_the_permission_rows`
+  (the move is put back, R18, and its edit goes up in home; the edit of
+  the share's file is a conflict copy listed `read_only_create`).
+- Seed 20837 whole: a share that left and returned while the device was
+  offline, its folder deleted and made again with a file in between.
+  The device was never told the share was away, so by what it knows a
+  present mount's folder was removed and a folder made there: the
+  ruling of 2026-12-02, point 2 (both listings, nothing sent). No
+  change; pinned by
+  `mount_folder_remade::seed_20837_a_share_away_and_back_unseen_is_a_present_mounts_folder_made_again`.
+
 ## 2026-12-04 (night): no two items are listed each for the other's listing (the lead's rule; the simulator's seed 20556)
 
 The scene, whole: the web (another device) edits `n1.pdf/n3.pdf` while
@@ -66,12 +94,15 @@ person's own removals mean anyway:
 2. Made again with a file under a name the mount had: that file goes up
    as an edit of the mount's file and the rest read as deleted.
 
-3. Open, pinned as built: with no delete of the folder at all, every
-   file of it deleted and other files put there between two looks
-   leaves the same disk as the folder made again with new items and
-   reads as that (the mount stops, listed twice; nothing sent, nothing
-   deleted on Hearth). The volume cannot answer; which side to give up
-   is the lead's to rule.
+3. Ruled, kept as built: with no delete of the folder at all, every
+   known file of it gone and other names there between two looks leaves
+   the same disk as the folder made again with new items and reads as
+   that (the mount stops, listed `mount_root_missing` and
+   `mount_place_taken`; nothing sent, nothing deleted on Hearth). The
+   other choice sends the person's new files into a share and deletes
+   on Hearth on a guess; a visible stop the person can end is the safe
+   side. The person ends it by moving their folder off the place and
+   asking to sync the share again.
 
 The simulator's family of twelve (seed 20802: an external mount allowed
 after the start, its only file deleted) is the emptied case:
