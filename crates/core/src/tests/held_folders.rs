@@ -1187,6 +1187,10 @@ fn ruling_b3_an_edit_inside_a_held_folder_that_may_not_be_sent_is_kept_as_a_conf
         .collect();
     assert_eq!(sent.len(), 1, "{held:?}: {sent:?} {:?}", listed(&e));
     assert!(
+        !w.fs.exists(&["a", "f.txt"]),
+        "{held:?}: nothing comes down at the old place"
+    );
+    assert!(
         sent[0].starts_with("a/f (conflict "),
         "{held:?}: the copy goes up beside the entry: {sent:?}"
     );
@@ -1483,4 +1487,62 @@ fn ruling_21452_without_the_right_to_create_the_folder_stays_on_the_device_liste
         ]
     );
     assert_nothing_lost(&w, &[b"n2 file", b"inside"]);
+}
+
+/// The independent re-review of f9904aa (review-core7, the reviewer's
+/// scene): the person moves `b/c/g.txt` into the held folder and edits it;
+/// the web deletes `b/c/g.txt` and writes a new file at that name (other
+/// content, or the very same as before). Row B sends the edit up as new
+/// at its last synced folder, where the name is now Hearth's other
+/// file's: two creations of one name, so Hearth's keeps the name and the
+/// device's file steps aside, once, under a conflict copy's name, and
+/// goes up under that name. Before, the upload kept aiming at the base's
+/// name: the file was renamed again every pass, without end, and the edit
+/// never reached Hearth.
+#[test]
+fn rv7_q3_a_held_edit_whose_entry_was_deleted_and_replaced_by_a_new_file() {
+    let held = Held::PlaceTaken;
+    for (seed, theirs) in [(14_161, &b"g by the web"[..]), (14_162, &b"g"[..])] {
+        let (mut w, mut e, id) = an_edit_moved_into_the_hold(seed, held);
+        w.remote.client_delete(&["b", "c", "g.txt"]);
+        w.remote.client_write(&["b", "c", "g.txt"], theirs);
+        see_the_move_and_hearth(&mut w, &mut e, held);
+        assert_ne!(w.remote.id_at(&["b", "c", "g.txt"]).as_ref(), Some(&id));
+        assert_eq!(
+            w.remote.read_path(&["b", "c", "g.txt"]).as_deref(),
+            Some(theirs),
+            "Hearth's new file keeps the name"
+        );
+        let sent: Vec<String> = w
+            .remote
+            .files()
+            .into_iter()
+            .filter(|(_, v)| v == b"g edited here")
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(sent.len(), 1, "{sent:?} {:?}", listed(&e));
+        assert!(
+            sent[0].starts_with("b/c/g (conflict ") && sent[0].matches("(conflict").count() == 1,
+            "one conflict copy, at the last synced folder: {sent:?}"
+        );
+        let here: Vec<String> =
+            w.fs.user_files()
+                .into_iter()
+                .filter(|(_, v)| v == b"g edited here")
+                .map(|(k, _)| k)
+                .collect();
+        assert_eq!(
+            here,
+            vec![sent[0].replacen("b/c/", "Team/", 1)],
+            "renamed once, inside the held folder"
+        );
+        assert_eq!(
+            w.fs.read_file(&["b", "c", "g.txt"]).as_deref(),
+            Some(theirs),
+            "Hearth's new file comes down"
+        );
+        assert_eq!(listed(&e), vec![(held.kind(), "Team".to_owned())]);
+        held.assert_nothing_in_the_mount(&w);
+        assert_nothing_lost(&w, &[b"g", b"g edited here", theirs]);
+    }
 }

@@ -252,3 +252,61 @@ fn r5_a_confirmed_replaced_root_deletes_nothing() {
     assert_eq!(w.remote.files().len(), 3, "{:?}", w.remote.files().keys());
     assert_empty(&conflict_copies(&w));
 }
+
+/// The lead's ruling on the simulator's seed 21101 (I9, MQ10). The device
+/// edits `d1/f3.txt` and renames it to `d1/p6`; the web edits `d1/f3.txt`
+/// too and makes a file `d1/p6` of its own. The cell is "A, at the
+/// local's new place", and the entry's new name is held on Hearth by
+/// another file. Row A first: the device's losing content becomes the one
+/// conflict copy, under the first conflict name of `p6`. Then the clash:
+/// Hearth's `p6` keeps the name and the entry, with the web's edit, steps
+/// aside under the next free conflict name, to which its move is sent.
+/// No `f3.txt` is left, and no name carries a marker inside a marker.
+#[test]
+fn ruling_21101_a_moved_edit_against_an_edit_and_a_taken_name_makes_no_copy_of_a_copy() {
+    let (mut w, mut e) = synced(21_101, VolumeRules::LINUX, &[(&["d1", "f3.txt"], b"c1")]);
+    let id = w.remote.id_at(&["d1", "f3.txt"]).expect("synced");
+    w.fs.write(&["d1", "f3.txt"], b"c5");
+    w.fs.rename(&["d1", "f3.txt"], &["d1", "p6"]);
+    w.remote.client_write(&["d1", "f3.txt"], b"c6");
+    w.remote.client_write(&["d1", "p6"], b"c8");
+    for _ in 0..2 {
+        e.notify(crate::engine::Event::WatcherOverflow);
+        e.notify(crate::engine::Event::RemoteHint);
+        settle(&mut w, &mut e);
+    }
+    let hearth = w.remote.files();
+    assert_eq!(hearth.len(), 3, "{hearth:?}");
+    assert_eq!(hearth.get("d1/p6").map(Vec::as_slice), Some(&b"c8"[..]));
+    assert!(
+        hearth.keys().all(|k| k.matches("(conflict").count() <= 1),
+        "no copy of a copy: {hearth:?}"
+    );
+    let name_of = |content: &[u8]| -> String {
+        hearth
+            .iter()
+            .find(|(_, v)| v.as_slice() == content)
+            .map(|(k, _)| k.clone())
+            .unwrap_or_else(|| panic!("{content:?} is not on Hearth: {hearth:?}"))
+    };
+    let (copy, entry) = (name_of(b"c5"), name_of(b"c6"));
+    assert!(copy.starts_with("d1/p6 (conflict "), "{hearth:?}");
+    assert!(entry.starts_with("d1/p6 (conflict "), "{hearth:?}");
+    let entry_parts: Vec<&str> = entry.split('/').collect();
+    assert_eq!(
+        w.remote.id_at(&entry_parts).as_ref(),
+        Some(&id),
+        "the entry moved, with the web's edit: {hearth:?}"
+    );
+    // Each name carries the time of the file it was made for (3.5.1): the
+    // copy the device's edit's, the entry the downloaded version's. Where
+    // the two times are one, the entry's is the next number
+    // (`names::tests::a_conflict_copys_name_is_never_marked_twice`).
+    assert_ne!(entry, copy);
+    assert!(
+        !copy.ends_with(" 2)"),
+        "the losing copy has the first name of its time: {hearth:?}"
+    );
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"c1", b"c5", b"c6", b"c8"]);
+}

@@ -301,7 +301,7 @@ A hold keeps names and moves, never unsent content.
   under its version condition; where Hearth changed the entry too, the
   ordinary download with a conflict copy, and the copy goes up beside
   the entry; where Hearth deleted the entry, a new upload at the last
-  synced place and name, the folder of that place made again on Hearth
+  synced folder, the folder of that place made again on Hearth
   when Hearth deleted it too (`place_onto_hearth`,
   `last_place_of_a_held_edit`). The base stays at, or is recorded at,
   the place on Hearth, so what remains is the person's move, which
