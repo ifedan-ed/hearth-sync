@@ -17050,3 +17050,112 @@ settle
 fn seed_39679_a_pause_names_no_window_its_plan_left_after_a_delete() {
     passes_text(SEED_39679);
 }
+
+/// Seed 17279 (I1 reported wrongly, of the proof on f789e66, the
+/// determinism pair at 17000). A checker fault, in `LostDisk::update`:
+/// Lap renamed `d1` to `Thumbs.db`, a delete for sync of `d1/n2`, lost
+/// its database, and deleted `Thumbs.db/n2`. The lost database's count
+/// took the file under the ignored name for one the engine keeps or
+/// sends again, so `c3` read as live after the person's delete. Fixed:
+/// what a lost disk holds outside sync gives no content life again.
+const SEED_17279: &str = r#"hearth-sync-scenario 2
+seed 17279
+device "Lap" apfs +46800
+---
+web mkdir "d1"
+web create "d1/n2" c3
+"Lap" rename "d1" "Thumbs.db"
+fault "Lap" db-deleted
+"Lap" delete "Thumbs.db/n2"
+settle
+"#;
+
+#[test]
+fn seed_17279_a_lost_disk_gives_no_life_to_what_it_holds_outside_sync() {
+    passes_text(SEED_17279);
+}
+
+/// Its companion: renamed to a name inside sync and kept, the folder's
+/// file is the person's on the lost disk, and losing it everywhere is
+/// reported.
+#[test]
+fn seed_17279_companion_a_lost_disk_file_inside_sync_is_live() {
+    let text = SEED_17279
+        .replace("\"Lap\" delete \"Thumbs.db/n2\"\n", "")
+        .replace("\"Thumbs.db\"", "\"d9\"");
+    assert!(text.contains("\"d9\"") && !text.contains("\"Lap\" delete"));
+    passes_text(&text);
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        let gone = |t: &mut PathTree| {
+            let paths: Vec<String> = t
+                .entries
+                .iter()
+                .filter(|(_, k)| k.hash().is_some_and(|h| h == "c3"))
+                .map(|(p, _)| p.clone())
+                .collect();
+            for p in paths {
+                t.entries.remove(&p);
+                t.ids.remove(&p);
+            }
+        };
+        s.server.tree = edited(&s.server.tree, gone);
+        for d in s.devices.values_mut() {
+            d.tree = edited(&d.tree, gone);
+        }
+    });
+    assert!(
+        reported(&wrong, Guarantee::I1, "c3"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 42299 (I7 reported wrongly, of the proof on a3cfe0b, span 42000).
+/// A checker fault, in `outcome::check_outcome`: Desk copied the synced
+/// `n1` to `cache.tmp` and, offline, renamed `n1` to `n3`, the copy to
+/// `n1` and `n3` on to `cache.tmp` (a delete for sync of the original);
+/// the web deleted the copy, and Desk renamed `cache.tmp` to `n4`. The
+/// check remembered `c2` as made at `cache.tmp` by the copy, so the
+/// original renamed back out read as that copy and no new version.
+/// Fixed: what the person made follows the person's renames.
+const SEED_42299: &str = r#"hearth-sync-scenario 2
+seed 42299
+device "Desk" ntfs +19800
+---
+web create "n1" c2
+"Desk" copy "n1" "cache.tmp"
+fault "Desk" offline
+"Desk" rename "n1" "n3"
+"Desk" rename "cache.tmp" "n1"
+"Desk" rename "n3" "cache.tmp"
+fault "Desk" online
+web delete "n1"
+"Desk" rename "cache.tmp" "n4"
+settle
+"#;
+
+#[test]
+fn seed_42299_a_file_renamed_out_of_sync_and_back_is_a_new_version() {
+    passes_text(SEED_42299);
+}
+
+/// Its companion: that new version is live, and losing it from Hearth
+/// and the disk is reported.
+#[test]
+fn seed_42299_companion_the_version_renamed_back_is_live() {
+    let wrong = last_settled_changed(&Scenario::parse(SEED_42299).expect("the scenario"), |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.remove("n4");
+            t.ids.remove("n4");
+        });
+        let desk = s.devices.get_mut("Desk").expect("device");
+        desk.tree = edited(&desk.tree, |t| {
+            t.entries.remove("n4");
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I1, "c2"),
+        "{}",
+        all_found(&wrong)
+    );
+}
