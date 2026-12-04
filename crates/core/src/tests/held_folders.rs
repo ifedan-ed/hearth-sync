@@ -25,6 +25,7 @@ use super::*;
 use crate::engine::Event;
 use crate::ids::RemoteId;
 use crate::names::LocalPath;
+use crate::store::Store;
 use crate::tree::ProblemKind;
 
 /// What the engine lists, as (kind, path).
@@ -2771,4 +2772,262 @@ fn seed_20556_a_folder_that_stays_wakes_the_file_waiting_for_it_to_go() {
         );
         assert_converged(&w, &e);
     }
+}
+
+/// The engine stopped and started again on its store.
+fn restarted(e: Engine<MemStore>) -> Engine<MemStore> {
+    Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("valid settings")
+}
+
+/// The slow timer's period passes and the engine works until it rests.
+fn after_the_slow_timer(w: &mut World, e: &mut Engine<MemStore>) {
+    let period = i64::try_from(e.config().problem_retry_s).expect("small");
+    w.clock.advance(period * 1_000_000_000 + 1);
+    settle(w, e);
+}
+
+/// The pair of seed 20556 across a stop (review of 2026-12-04, second
+/// round): the person's file at a removed folder's name is held by a
+/// program, the folder Hearth kept is listed against it, and the engine
+/// stops and starts while they are. Free again, the file steps aside as
+/// a copy and the folder comes down, also after one more stop. Before,
+/// the start forgot which of the two was listed for the other (the
+/// engine keeps that in memory), each took the other's `name_clash` for
+/// a reason of its own, and both stayed listed for good.
+#[test]
+fn rv8_q4_the_pair_across_a_restart() {
+    for (seed, read_refused) in [(48_500, true), (48_501, false)] {
+        let (mut w, e) = synced(seed, VolumeRules::LINUX, &[(&["n1.pdf", "n3.pdf"], b"c1")]);
+        let mut e = e;
+        w.remote.client_write(&["n1.pdf", "n3.pdf"], b"c0");
+        w.fs.remove(&["n1.pdf"]);
+        w.fs.write(&["n1.pdf"], b"c5");
+        let held = LocalPath::from_strs(&["n1.pdf"]);
+        if read_refused {
+            w.fs.locked.push(held);
+        } else {
+            w.fs.in_use.push(held);
+        }
+        look_at_both(&mut w, &mut e);
+        assert!(
+            listed(&e).contains(&(ProblemKind::NameClash, "n1.pdf".to_owned())),
+            "read_refused {read_refused}: the folder is listed against the file"
+        );
+        let mut e = restarted(e);
+        settle(&mut w, &mut e);
+        w.fs.locked.clear();
+        w.fs.in_use.clear();
+        after_the_slow_timer(&mut w, &mut e);
+        let mut e = restarted(e);
+        settle(&mut w, &mut e);
+        after_the_slow_timer(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.fs.read_file(&["n1.pdf", "n3.pdf"]).as_deref(),
+            Some(&b"c0"[..]),
+            "read_refused {read_refused}"
+        );
+        assert_eq!(conflict_copies(&w).len(), 1, "read_refused {read_refused}");
+        assert_nothing_lost(&w, &[b"c5", b"c0"]);
+    }
+}
+
+/// A ring of names (the same review): Hearth turns three names round
+/// (a to b, b to c, c to a), or four, while a program holds one of the
+/// files. Free again, every rename is made. Before, each item of the
+/// ring was listed `name_clash` against the next, and each took the
+/// next's listing for a reason of its own: the ring stayed listed for
+/// good. With a stop and start before the file is free, too.
+#[test]
+fn rv8_q4_names_turned_round_while_one_file_is_held() {
+    const NAMES: [&str; 4] = ["a.txt", "b.txt", "c.txt", "d.txt"];
+    for n in [3usize, 4] {
+        for restart in [false, true] {
+            for (seed, read_refused, which) in [
+                (48_520, true, 0usize),
+                (48_521, false, 0),
+                (48_522, false, n - 1),
+                (48_523, true, 1),
+            ] {
+                let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+                for name in &NAMES[..n] {
+                    w.remote.client_write(&[name], name.as_bytes());
+                }
+                settle(&mut w, &mut e);
+                assert_converged(&w, &e);
+                // Each name goes to the next, the last to the first.
+                w.remote.client_move(&[NAMES[n - 1]], &["t.txt"]);
+                for i in (0..n - 1).rev() {
+                    w.remote.client_move(&[NAMES[i]], &[NAMES[i + 1]]);
+                }
+                w.remote.client_move(&["t.txt"], &[NAMES[0]]);
+                let held = LocalPath::from_strs(&[NAMES[which]]);
+                if read_refused {
+                    w.fs.locked.push(held);
+                } else {
+                    w.fs.in_use.push(held);
+                }
+                look_at_both(&mut w, &mut e);
+                let mut e = if restart { restarted(e) } else { e };
+                settle(&mut w, &mut e);
+                w.fs.locked.clear();
+                w.fs.in_use.clear();
+                after_the_slow_timer(&mut w, &mut e);
+                let tag = format!(
+                    "{n} names, restart {restart}, held {}, read_refused {read_refused}",
+                    NAMES[which]
+                );
+                assert!(listed(&e).is_empty(), "{tag}: {:?}", listed(&e));
+                for i in 0..n {
+                    assert_eq!(
+                        w.fs.read_file(&[NAMES[(i + 1) % n]]).as_deref(),
+                        Some(NAMES[i].as_bytes()),
+                        "{tag}"
+                    );
+                }
+                assert_converged(&w, &e);
+            }
+        }
+    }
+}
+
+/// `Stuck` is no reason of an item's own (finding 3 of the same
+/// review): two files whose names Hearth exchanged are listed `Stuck`
+/// (the rows written as the engine's fault word would leave them), and
+/// the engine starts. Each waits for the other and the exchange is
+/// made. Read as a reason, each was listed `name_clash` against the
+/// other at the start, for good, and the fault word was gone from the
+/// list.
+#[test]
+fn rv8_q4_two_items_listed_stuck_are_not_listed_name_clash_for_each_other() {
+    let (mut w, mut e) = synced(
+        48_540,
+        VolumeRules::LINUX,
+        &[(&["a.txt"], b"A"), (&["b.txt"], b"B")],
+    );
+    w.remote.client_move(&["a.txt"], &["t.txt"]);
+    w.remote.client_move(&["b.txt"], &["a.txt"]);
+    w.remote.client_move(&["t.txt"], &["b.txt"]);
+    for name in ["a.txt", "b.txt"] {
+        w.fs.in_use.push(LocalPath::from_strs(&[name]));
+    }
+    look_at_both(&mut w, &mut e);
+    let rows = e.store().problems().expect("readable");
+    assert_eq!(rows.len(), 2, "both are listed: {rows:#?}");
+    let stuck = rows
+        .into_iter()
+        .map(|mut p| {
+            p.kind = ProblemKind::Stuck;
+            crate::store::Write::PutProblem(p)
+        })
+        .collect();
+    e.store_mut().apply(stuck).expect("written");
+    w.fs.in_use.clear();
+    let mut e = restarted(e);
+    settle(&mut w, &mut e);
+    after_the_slow_timer(&mut w, &mut e);
+    assert!(listed(&e).is_empty(), "{:?}", listed(&e));
+    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"B"[..]));
+    assert_eq!(w.fs.read_file(&["b.txt"]).as_deref(), Some(&b"A"[..]));
+    assert_converged(&w, &e);
+}
+
+/// A clash that stands is a reason, also after a start (the other side
+/// of the rule above): on a volume that folds case Hearth moves
+/// `a/f.txt` to `b/F.txt`, beside `b/f.txt` (one name here: listed, and
+/// the file stays where it is on the device), and makes a new
+/// `a/f.txt`, whose name the listed file still holds here. Both are
+/// listed, before and after a stop: the new entry never waits,
+/// unlisted, for a file that is not going anywhere (I10).
+#[test]
+fn rv8_q4_a_clash_that_stands_keeps_the_item_that_wants_its_name_listed_across_a_restart() {
+    let (mut w, mut e) = synced(
+        48_560,
+        VolumeRules::WINDOWS,
+        &[(&["a", "f.txt"], b"one"), (&["b", "f.txt"], b"two")],
+    );
+    w.remote.client_move(&["a", "f.txt"], &["b", "F.txt"]);
+    w.remote.client_write(&["a", "f.txt"], b"new");
+    look_at_both(&mut w, &mut e);
+    let both = |e: &Engine<MemStore>, tag: &str| {
+        let l = listed(e);
+        assert_eq!(l.len(), 2, "{tag}: {l:?}");
+        assert!(
+            l.iter().all(|(k, _)| *k == ProblemKind::NameClash),
+            "{tag}: {l:?}"
+        );
+    };
+    both(&e, "before the stop");
+    let mut e =
+        Engine::new(e.into_store(), World::config(VolumeRules::WINDOWS)).expect("valid settings");
+    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    both(&e, "after the start");
+    after_the_slow_timer(&mut w, &mut e);
+    both(&e, "after the slow timer");
+    assert_nothing_lost(&w, &[b"one", b"two", b"new"]);
+}
+
+/// The simulator's seed 21351: another device turns three names round
+/// (and the web edits one of the files) while this device's disk
+/// refuses access to one of them. The refused file stays listed
+/// `denied` for as long as the disk refuses it: that is why it still
+/// holds its old content. The two that wait for names are listed
+/// against it. Given access again, the turn is made and the edit comes
+/// down. Before the rule of finding 3 (the ring), the refused file's
+/// own listing was replaced by a `name_clash` of the ring, and nothing
+/// said why the file was not read.
+#[test]
+fn seed_21351_a_file_the_disk_refuses_stays_listed_denied_inside_a_ring_of_names() {
+    let (mut w, mut e) = synced(
+        48_800,
+        VolumeRules::WINDOWS,
+        &[
+            (&["d", "f4.txt"], b"c1"),
+            (&["d", "f5.txt"], b"c2"),
+            (&["d", "f7.txt"], b"c4"),
+        ],
+    );
+    w.remote.client_write(&["d", "f4.txt"], b"c7");
+    w.remote.client_move(&["d", "f4.txt"], &["d", "swap"]);
+    w.remote.client_move(&["d", "f5.txt"], &["d", "f4.txt"]);
+    w.remote.client_move(&["d", "f7.txt"], &["d", "f5.txt"]);
+    w.remote.client_move(&["d", "swap"], &["d", "f7.txt"]);
+    w.fs.denied.push(LocalPath::from_strs(&["d", "f4.txt"]));
+    let period = i64::try_from(e.config().problem_retry_s).expect("small");
+    for round in 0..4 {
+        look_at_both(&mut w, &mut e);
+        w.clock.advance(period * 1_000_000_000 + 1);
+        settle(&mut w, &mut e);
+        let l = listed(&e);
+        assert!(
+            l.contains(&(ProblemKind::Denied, "d/f4.txt".to_owned())),
+            "round {round}: {l:?}"
+        );
+        assert!(
+            l.iter()
+                .all(|(k, p)| p != "d/f4.txt" || *k == ProblemKind::Denied),
+            "round {round}: {l:?}"
+        );
+    }
+    w.fs.denied.clear();
+    look_at_both(&mut w, &mut e);
+    w.clock.advance(period * 1_000_000_000 + 1);
+    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert!(listed(&e).is_empty(), "{:?}", listed(&e));
+    assert_eq!(
+        w.fs.read_file(&["d", "f7.txt"]).as_deref(),
+        Some(&b"c7"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["d", "f4.txt"]).as_deref(),
+        Some(&b"c2"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["d", "f5.txt"]).as_deref(),
+        Some(&b"c4"[..])
+    );
+    assert_converged(&w, &e);
 }

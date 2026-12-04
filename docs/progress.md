@@ -1279,6 +1279,11 @@ the list but those below. Survivors, each with its reason at the code:
 | AB3, AB5 | either half of `is_a_held_copy_beside_an_entry` | the two together are killed |
 | BK2 | forgetting a listed node's holder as it is planned | needs a later `name_clash` by another route |
 | X4 | the hash rule after a step aside alone | the kit cannot act between the look and the rename |
+| DP2, DP3 | the two tests that spare reading a downloaded file again | the read alone gives the same answer; they are speed |
+| DP5 | the base's size where the file in place is the person's | only R19's comparison reads it, for an entry whose hash Hearth does not know |
+| DP8 | the hash rule on a removal put back | no scene stops a removal between the way back and its record with a save between |
+| CS4 | a holder listed `name_clash` with no holder of its own counts as unable to sync | no scene has another item want such an item's name |
+| CS7 | a chain of listings that comes round without the asker | the planner breaks a ring as it forms; none stands to be asked about |
 | NA3 | the identity look where the read after a start put the picture at the target | that read took the item by the scanner's identity already |
 | NA5 | a file's birth time in the look after the engine's rename | a file made again differs in size or time and is written unhashed either way |
 | X5 | the look before a folder's removal | an empty folder made again is the same node by rule 2 |

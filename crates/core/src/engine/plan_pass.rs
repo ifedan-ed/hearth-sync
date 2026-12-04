@@ -250,6 +250,9 @@ impl<S: Store> Engine<S> {
             )
             .with_aside_first(self.swap_refused.clone());
             planner.listed_against.clone_from(&self.blocked_on);
+            planner
+                .clash_not_decided
+                .clone_from(&self.clash_not_decided);
             let mut after = None;
             'pages: loop {
                 let page = self.store.dirty(after, DIRTY_PAGE)?;
@@ -276,6 +279,7 @@ impl<S: Store> Engine<S> {
                     // difference: it needs that later listing to come
                     // by another route than a holder's.
                     self.blocked_on.remove(&n);
+                    self.clash_not_decided.remove(&n);
                     // R10, R42: a name this device cannot hold, or that
                     // another item here holds, is listed while everything
                     // else about the item syncs.

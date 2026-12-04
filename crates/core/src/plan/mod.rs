@@ -341,6 +341,11 @@ pub struct Planner<'a> {
     /// that node (the engine's `blocked_on`, as of the pass's start), for
     /// `Planner::cannot_sync`. Empty where the caller gives none.
     pub listed_against: BTreeMap<NodeId, NodeId>,
+    /// The nodes listed `name_clash` since before the engine's start
+    /// whose plan has not run again yet (the engine's
+    /// `clash_not_decided`): whether one is listed against a holder is
+    /// not known until it has.
+    pub clash_not_decided: BTreeSet<NodeId>,
     /// Nodes with an operation in flight, and those given one in this
     /// pass.
     in_flight: RefCell<BTreeSet<NodeId>>,
@@ -461,6 +466,7 @@ impl<'a> Planner<'a> {
             ignore,
             ignored_names,
             listed_against: BTreeMap::new(),
+            clash_not_decided: BTreeSet::new(),
             in_flight: RefCell::new(in_flight),
             split_deletes,
             name_bytes_max,
@@ -539,21 +545,67 @@ impl<'a> Planner<'a> {
     }
 
     /// Whether the holder `o` of a name `me` wants is listed as an item
-    /// that cannot sync, for a reason of its own. A listing whose only
-    /// reason is another item's listing ends when that item's own reason
-    /// ends, so no pair may hold each other up: a holder listed
-    /// `name_clash` against `me` itself (it waits for `me`'s name) is
-    /// not one that cannot sync. Counted as one, the person's new file
-    /// at a deleted folder's name, in use at the first look, and the
-    /// folder Hearth kept were each listed for the other for good, with
-    /// Hearth's file below the folder `Stuck` behind them (the
-    /// simulator's seed 20556).
+    /// that cannot sync, for a reason of its own. The rule: a listing
+    /// whose only reason is another item's wait is no reason for a third
+    /// to be listed, so no ring of items, of any length, holds itself
+    /// up, in one run of the engine or across a stop.
+    ///
+    /// - `name_clash` against a holder (`listed_against`) says the item
+    ///   waits for that holder's name: the question passes to the
+    ///   holder, along the chain. Where the chain comes round (to `me`,
+    ///   or to itself) nothing in it has a reason of its own: the
+    ///   holder is waited for like any other, and the planner's cycle
+    ///   break applies. Where it ends at an item listed for something
+    ///   else, or at one that is not listed (it holds its name and
+    ///   stays), the clash stands.
+    /// - `name_clash` with no holder (two of Hearth's names that are
+    ///   one name on this device) is a reason of its own.
+    /// - The chain is memory. After a start an item listed `name_clash`
+    ///   whose plan has not run again (`clash_not_decided`) may be
+    ///   either: it is waited for, and its plan, which lists it again
+    ///   with its holder or without, wakes the items waiting for it.
+    /// - `Stuck` is the engine's word for a wait that nothing can end,
+    ///   not a reason of the item's own: an item that wants a stuck
+    ///   item's name waits for it too. Counted as a reason, two items
+    ///   listed `Stuck` were each planned again and listed `name_clash`
+    ///   for the other, which hid the engine's fault word behind two
+    ///   listings that told the person to rename a file.
+    ///
+    /// Before, only a holder listed against `me` itself was excused:
+    /// three names turned round on Hearth while one file was in use
+    /// stayed listed, each for the next, after the file was free, and a
+    /// pair listed for each other before a stop stayed so after the
+    /// start (review of 2026-12-04, second round, finding 3; the pair
+    /// was the simulator's seed 20556).
     fn cannot_sync(&self, o: NodeId, me: NodeId) -> bool {
-        match self.problems.get(&o) {
-            None => false,
-            Some(ProblemKind::NameClash) => self.listed_against.get(&o) != Some(&me),
-            Some(_) => true,
+        let mut cur = o;
+        // No chain is longer than the nodes listed against another.
+        for _ in 0..=self.listed_against.len() {
+            match self.problems.get(&cur) {
+                // The holder itself is not listed; the end of a chain
+                // from a listed one holds its name and stays.
+                None => return cur != o,
+                Some(ProblemKind::Stuck) => return false,
+                Some(ProblemKind::NameClash) => {}
+                Some(_) => return true,
+            }
+            if self.clash_not_decided.contains(&cur) {
+                return false;
+            }
+            match self.listed_against.get(&cur) {
+                // Listed for a clash with no holder: the rule as it was
+                // (a listed holder is a clash). No scene has another
+                // item want such an item's name (mutant CS4 survives).
+                None => return true,
+                Some(next) if *next == me => return false,
+                Some(next) => cur = *next,
+            }
         }
+        // A chain that came round without meeting `me`. No scene builds
+        // one (mutant CS7 survives): the planner breaks a ring as it
+        // forms, so its listings do not stand to be asked about. The
+        // answer is the one that cannot keep a listing alive.
+        false
     }
 
     /// A name clash with the node that holds the name: listed, and looked

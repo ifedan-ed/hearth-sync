@@ -381,6 +381,9 @@ impl<S: Store> Engine<S> {
         for p in self.store.problems()? {
             if let crate::tree::Subject::Node(n) = p.subject {
                 self.with_problem.insert(n);
+                if p.kind == crate::tree::ProblemKind::NameClash {
+                    self.clash_not_decided.insert(n);
+                }
                 if !p.kind.waits_for_the_slow_retry() && self.store.node(n)?.is_some() {
                     batch.push(Write::MarkDirty(n));
                 }

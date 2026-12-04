@@ -258,8 +258,8 @@ struct Unexplained {
     held: Vec<(RemoteId, u64)>,
 }
 
-/// The state of an upload kept only in memory (rebuilt from Hearth's
-/// session status after a restart, as 3.6 says).
+/// The state of a transfer kept only in memory (an upload's is rebuilt
+/// from Hearth's session status after a restart, as 3.6 says).
 #[derive(Clone, Default)]
 struct OpRuntime {
     /// The whole file's hash as far as the chunks were read.
@@ -268,6 +268,12 @@ struct OpRuntime {
     next_chunk: u64,
     /// Chunks Hearth already holds.
     stored: BTreeSet<u64>,
+    /// For a download: the size and modification time of the file the
+    /// engine wrote, read just before it is put in place. In this run
+    /// of the engine the file found in place with them (and the number
+    /// the journal holds) is that file; after a start they are not
+    /// known, and the file is read instead (`downloaded_pictures`).
+    placed: Option<(u64, i64)>,
 }
 
 /// One sync root's engine.
@@ -370,6 +376,11 @@ pub struct Engine<S: Store> {
     /// name: when the holder changes or goes, they are planned again at
     /// once (rebuilt at a start, when every listed node is planned again).
     blocked_on: BTreeMap<NodeId, NodeId>,
+    /// The nodes found listed `name_clash` at the start and not planned
+    /// again yet: `blocked_on` is memory, so until its plan runs it is
+    /// not known whether such a node is listed for a reason of its own
+    /// or against a holder (`Planner::cannot_sync`).
+    clash_not_decided: BTreeSet<NodeId>,
     refused_moves: BTreeSet<NodeId>,
     orphan_temps_pending: bool,
     /// Items found under one of the engine's moving names that no node or
@@ -493,6 +504,7 @@ impl<S: Store> Engine<S> {
             with_problem: BTreeSet::new(),
             durability: durable::Durability::at_start(),
             blocked_on: BTreeMap::new(),
+            clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeSet::new(),
             orphan_temps_pending: false,
             stray_moving: BTreeSet::new(),
@@ -987,6 +999,7 @@ impl<S: Store> Engine<S> {
     fn forget_node(&mut self, n: NodeId) {
         self.blocked_on.remove(&n);
         self.blocked_on.retain(|_, holder| *holder != n);
+        self.clash_not_decided.remove(&n);
         self.scan_queue.remove(&n);
         self.missing.remove(&n);
         self.hash_queue.remove(&n);

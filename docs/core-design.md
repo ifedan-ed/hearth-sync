@@ -511,10 +511,15 @@ A hold keeps names and moves, never unsent content.
 
 - A holder's listing stops a node that wants its name only when the
   holder is listed for a reason of its own (`Planner::cannot_sync`): a
-  holder listed `name_clash` against that very node is waiting for it.
-  When a node's own listing ends, the nodes listed against its name
-  decide again (`Engine::commit`). No two items are listed each for the
-  other's listing (seed 20556).
+  holder listed `name_clash` against another waits for that one's name,
+  and the question passes along the chain of holders; a chain that
+  comes round has no reason in it, and `Stuck` is none either. The
+  chain is memory: after a start, an item listed `name_clash` whose
+  plan has not run again is waited for until it has. When a node's own
+  listing ends, the nodes listed against its name decide again
+  (`Engine::commit`). No ring of items, of any length, is listed each
+  for the next one's listing, in one run or across a stop (seed 20556;
+  review of 2026-12-04, second round, finding 3).
 
 - A conflict copy the engine makes below a held folder for a file whose
   entry is in another mount this device syncs is an item of that mount
