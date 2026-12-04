@@ -17193,7 +17193,10 @@ fn seed_40177_a_synced_file_moved_into_a_folder_let_go_is_one_file() {
 /// the disk is reported.
 #[test]
 fn seed_40177_companion_the_file_in_the_folder_let_go_is_live() {
-    let text = SEED_40177_WHOLE.replace("admin share-leave \"Club\"\n\"Desk\" delete \"Club\"\n", "admin share-leave \"Club\"\n");
+    let text = SEED_40177_WHOLE.replace(
+        "admin share-leave \"Club\"\n\"Desk\" delete \"Club\"\n",
+        "admin share-leave \"Club\"\n",
+    );
     assert_ne!(text, SEED_40177_WHOLE);
     passes_text(&text);
     let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
