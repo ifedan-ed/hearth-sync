@@ -371,7 +371,9 @@ REQUIRED = {
     "pause-names-every-count": ["rulings/r1-a-pause-names-only-what-crossed"],
     # The reviewer's scene: the share's count confirmed once, then named
     # again under the thresholds beside home's crossing.
-    "clash-parked-as-a-pair": ["regressions/sim-name-clash-file-against-folder"],
+    # The person puts a file at the name Hearth's rename is arriving at: two
+    # items at one name, which the mutant lists for each other.
+    "clash-parked-as-a-pair": ["races/place-rename-file"],
     "pause-names-raised": ["rulings/r1-a-confirmed-window-is-not-named-again-under-the-thresholds"],
     # The ruling's own scenario: the person deletes a share's folder.
     "mount-root-missing-made-again": ["rulings/mount-root-missing-a-deleted-shares-folder-is-never-sent"],
