@@ -1295,3 +1295,24 @@ fn regression_a_call_under_a_folder_whose_old_name_a_pending_base_held() {
         assert!(r.is_ok(), "{what}: {r:?}");
     }
 }
+
+/// Regression, found by the 20,000-case run of
+/// `random_changes_on_a_case_insensitive_volume` on da7698a: on Hearth,
+/// `b/f.txt` moves to `a/F.txt` (one name here with `a/f.txt`), `b` is
+/// deleted, and a new `b/f.txt` is written. What cannot sync is listed and
+/// everything else converges.
+#[test]
+fn regression_a_case_twin_moved_out_of_a_folder_deleted_and_made_again() {
+    random_case(
+        VolumeRules::WINDOWS,
+        0,
+        &[],
+        &[
+            Change::Move(1, 0, 0, 2),
+            Change::DeleteFolder(1),
+            Change::Write(1, 0, 0),
+        ],
+        None,
+    )
+    .expect("what cannot sync is listed");
+}

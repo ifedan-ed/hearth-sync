@@ -128,8 +128,8 @@ impl<R> Watched<R> {
     /// Whether a refused request may go again with no news: only R46's
     /// slow retry of a locked write, a whole period after its refusal or
     /// at the lock's end (or after the clock was set back before the
-    /// refusal: the engine's timers then come early by one request, by
-    /// design, `mind_the_clock`).
+    /// refusal: a listing written by an earlier run, at a wall clock since
+    /// set back, is due at a start, `slow_retries_due`).
     fn slow_retry(&self, r: &Refused) -> bool {
         let Some((at, until)) = r.locked else {
             return false;

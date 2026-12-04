@@ -36,13 +36,19 @@ use crate::view;
 /// Whether an operation may only run while the sync root is the one set
 /// up (3.11, I6): what removes or replaces something on either side, and
 /// a move on Hearth, which a tree that vanished from under the scan could
-/// cause as well as a person.
+/// cause as well as a person; and what puts a new item on the disk (a
+/// download, a folder made). An item made in a root that replaced the real
+/// one is recorded as synced there, and when the real root returns without
+/// it, that record reads as the person's delete and goes to Hearth (E68:
+/// a folder another device made while this root was replaced was deleted
+/// on Hearth).
 pub(super) fn needs_root_check(kind: OpKind) -> bool {
     matches!(
         kind,
         OpKind::DeleteLocal
             | OpKind::RemoveLocalFolder
             | OpKind::Download
+            | OpKind::MkdirLocal
             | OpKind::DeleteRemote
             | OpKind::DeleteRemoteFolder
             | OpKind::MoveRemote
@@ -283,6 +289,20 @@ impl<S: Store> Engine<S> {
                         }
                         Decision::Wait(on) => {
                             writes.push(Write::Wait(n, on.unwrap_or(crate::store::WAIT_ANY)));
+                            // A listing of the item's place (a name clash,
+                            // a name this device cannot hold) is the
+                            // planner's, decided afresh on every pass: one
+                            // that waits with no such note has left it (the
+                            // web moved the item into a folder listed
+                            // itself, which covers it: E64).
+                            if note.is_none()
+                                && matches!(
+                                    listed.get(&n),
+                                    Some(ProblemKind::NameClash | ProblemKind::NameNotHoldable)
+                                )
+                            {
+                                cleared.push(n);
+                            }
                         }
                         Decision::Record(w) => {
                             // A change of the store alone: applied before
@@ -351,12 +371,13 @@ impl<S: Store> Engine<S> {
             for (n, holder) in planner.take_blockers() {
                 self.blocked_on.entry(holder).or_default().insert(n);
             }
+            self.split_off.extend(planner.take_split_off());
         }
         if next_node.get() != self.ids.node {
             self.ids.node = next_node.get();
             self.ids.changed = true;
         }
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         for n in cleared {
             self.clear_problem(n, &mut writes);
         }

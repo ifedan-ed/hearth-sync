@@ -289,7 +289,7 @@ pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
         .filter(|m| m.selected)
         .map(|m| m.id.clone())
         .collect();
-    let problems: BTreeSet<NodeId> = obs.problems.iter().filter_map(|p| p.node).collect();
+    let problems = listed_nodes(obs);
     let inside = inside_listed(obs, &problems);
     // Hearth's id of each node, to compare a local parent with a remote
     // one: the same place is the same folder on all three pictures.
@@ -398,6 +398,30 @@ pub fn i9_conflict_copies(obs: &Observation, copies: &[ConflictRow]) -> Vec<Viol
 /// folder's name, the device cannot hold it), and the folder's listing
 /// covers it: a runner need not list it again (docs/model-needs.md,
 /// `inside_listed`; E10).
+/// The nodes a listing covers as itself: each listed node, and a mount's
+/// root that is on Hearth only and waits at the place of a listed folder
+/// of the person's (the held-folder ruling: that folder's one listing
+/// covers everything waiting on it, the mount's root and what is below it
+/// included). Nothing else is covered by a place: Hearth's file at the
+/// place of a listed file of the device's is a download owed, and unlisted
+/// (E66).
+fn listed_nodes(obs: &Observation) -> BTreeSet<NodeId> {
+    let mut listed: BTreeSet<NodeId> = obs.problems.iter().filter_map(|p| p.node).collect();
+    let paths: BTreeSet<&str> = obs.problems.iter().map(|p| p.path.as_str()).collect();
+    for n in &obs.nodes {
+        let waiting_root =
+            n.local.is_none() && n.remote.as_ref().is_some_and(|r| r.parent.is_none());
+        if waiting_root
+            && n.remote_path
+                .as_ref()
+                .is_some_and(|p| paths.contains(p.join("/").as_str()))
+        {
+            listed.insert(n.node);
+        }
+    }
+    listed
+}
+
 fn inside_listed(obs: &Observation, listed: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
     let by_remote: BTreeMap<&RemoteId, NodeId> = obs
         .nodes

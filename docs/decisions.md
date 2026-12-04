@@ -2,6 +2,275 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: a mount held off by a name clash, and Hearth moves into it (the lead's ruling on seed 46119)
+
+The ruling: a mount waiting as `name_clash` is not synced on that device.
+When the web moves a file with an unsent device edit into it, the edit
+goes up as new in home at its device place, and Hearth's moved copy is
+left alone; an unsent edit always ends on Hearth.
+
+Checked with a scene (tests/held_folders.rs, `ruling_46119_*`: a synced
+home file `Team` holds the place a share then takes). Two faults:
+
+- The mount's root waited for the home file at its place, unlisted, as
+  for a holder that would step aside; a synced item Hearth keeps at that
+  very place never does, so the root was listed `Stuck` as a fault (E50
+  had the reverse case, a mount's root holding a home entry's name). A
+  mount's root whose exact place is held by an item whose place on the
+  device is its place on Hearth is now the clash, listed `name_clash`,
+  and looks again when the holder changes or goes (`check_local_target`).
+- The item Hearth moved in followed its entry into the mount and its
+  edit never went up. The planner's split for a removed share's folder
+  (`root_absent`, the ruling of 2026-12-03) now covers a mount whose
+  root is held off this way (`root_held_off`: no picture, no base,
+  listed `name_clash`): Hearth's entry gets a node of its own, which
+  waits with the listed root; the device's picture stays in home and,
+  edited, goes up there as new (row B). The rest of such a mount waits
+  with its listed root, as before.
+
+## 2026-12-04: an operation's end removes its node's approved items, about that node only
+
+The benchmark of b520032 against 94c6721 (seven alternating rounds on
+the bench machine) showed the head slower on disk by a third, with the flushes of
+a first sync of 5,000 files near doubled at both sizes (5,131 to 10,180
+at 1,000 in flight, 6,052 to 11,101 at 50): one more flush an item made.
+The cause: a754a2d's `Write::DelApprovedMassCounted(node)`, written with
+every finished operation (E59), was scoped as `WriteAbout::Everything`,
+so the next call to the outside after every finished operation flushed
+first. The write removes only that node's approved items, in every mount
+and side; no unapproved count changes, so no question about another node
+can depend on it, and the node's own calls still wait for it (the same
+batch's `DelOp` names the node anyway). It is now about its node, as
+`PutRemovalApproval` is; the engine's rule and the store's witness both
+read it from `Write::about`. Regression in engine/durable.rs: another
+item's transfer goes ahead of such a write, the item's own does not.
+
+## 2026-12-03: a share whose folder the person removed, and Hearth moves into it (the lead's ruling, built)
+
+- A share whose folder the person removed on the device (listed
+  `mount_root_missing`) is not synced on that device. When Hearth moves a
+  home item into it (contract 6.6 rule 4 gives the node the share's
+  mount), the planner treats the move as one to a place this device leaves
+  out, as R21 (b): Hearth's entry gets a node of its own
+  (`split_remote`), which waits with the share, unlisted, so nothing ever
+  comes down into the removed folder; the device's picture, still where
+  it was on the disk, goes back to the mount around it there. Left as
+  synced it leaves the device by the ordinary rows (the content stays on
+  Hearth in the share, R21 part 2); edited before the device learnt of the
+  move, it goes up as new in home (row B). An item the person made inside
+  a moved folder goes back with it. Before, every such node waited on the
+  missing share folder for good. Tests: `tests/held_folders.rs`, `held_b_*`.
+
+## 2026-12-03: the held-folder principle, checked; a place-taken folder listed once
+
+- A move into a folder held out of sync (refused `e2ee_required`, or the
+  person's own folder listed `mount_place_taken`) waits with that folder;
+  the folder's one listing covers the move (Hearth's old place left as it
+  is, not downloaded), a parent delete held back by it and Hearth-only
+  items below the old place. When the folder is made on Hearth or freed,
+  the move goes first, then the held delete, by the ordinary rows; nothing
+  goes into a mount from inside a `mount_place_taken` folder. The engine
+  did this; tests for each point and both kinds: `tests/held_folders.rs`.
+- One fault found: a `mount_place_taken` folder was listed twice, by the
+  person's folder and by the mount's root (`Planner::pair` listed both).
+  Now only the person's folder is listed; the root waits for it, unlisted.
+
+## 2026-12-03: E63, E66, E71, E72, E73 (the simulator's runs 11)
+
+- E66: in a folder the device may not add to, a creation of the device's
+  at a name where Hearth has its own entry with no base (after a restore
+  or a share's return) is paired with it before it is listed
+  (`Planner::pairs_in_read_only`): equal, one item; different, the
+  device's steps aside as a conflict copy, which is listed
+  `read_only_create`, and Hearth's comes down at the name. It was listed
+  at once and Hearth's entry waited on it, unlisted, for good. Only for
+  Hearth's entry of exactly the device's spelling: another spelling in a
+  read-only folder stays E40's (the device's item is never touched).
+- The core's own I10 judge (`guarantees::listed_nodes`): a mount's root
+  that is on Hearth only and waits at the place of a listed folder of the
+  person's is covered by that listing, with what is below it (the
+  held-folder ruling's one listing). No other node is covered by a place:
+  Hearth's file at the place of a listed file of the device's is a
+  download owed (E66's fault, which the simulator's world judge passed).
+- E71: a commit takes a node whose picture it writes as seen on the disk,
+  so no longer missing. A picture that changes only the node of the folder
+  above (a merge of that folder with Hearth's folder of its name) is
+  bookkeeping and is no longer taken as a sighting (`placed_nodes`). A
+  folder the person moved and then deleted stopped being missing when a
+  restore's resync merged the folder it had been in, and was made on
+  Hearth at its new place.
+- E72: R44's join also makes a folder kept for an item that cannot sync
+  (`holds_listed`) the folder Hearth makes or moves to its name, when the
+  item it is kept for was edited since its base (its content known and
+  another): Hearth's delete of it lost to the edit (row B), so it lets go
+  of its base and is the person's creation in the joined folder, sent once
+  it can be read. An item left as synced keeps the join waiting until it
+  goes: Hearth's delete of it stands, and the kept folder is no folder to
+  join, so Hearth's folder is the listed name clash it was before. (A first
+  build waited on such an item, unlisted, for good: the properties at
+  20,000 cases found it, regression
+  `props::regression_a_case_twin_moved_out_of_a_folder_deleted_and_made_again`.) A base is never rewritten to follow
+  the join (a first build did, and the model's I3 judge, rightly, read it
+  as the device taking up content neither side then held there).
+- Found with E72's scene (I7): an upload whose read the disk refused
+  (`denied`) read its folder before it was planned again, a rule E57 made
+  for a file not where the tree has it. The read planned the same upload
+  again, refused again, for ever. Now only a file not found (`NotFound`,
+  `NotAFolder`) has its folder read (`exec::not_there`); a refused read is
+  listed and waits, as before E57.
+- E73: the person deleted a file and made a new one at its name, which the
+  volume gave the deleted file's number (inode) again, as ext4 does. E58's
+  guard (`moved_copy_not_sent`) held the delete back for "the moved copy
+  not yet sent", found by that number, and the new file's upload waited
+  for the name the delete frees: both were listed for good. A copy moved
+  where Hearth cannot follow is always in another mount (a move within one
+  mount keeps its node by the scan's rule 3), so the guard now looks there
+  only. The core scene first missed the case: the test kit's disk gave the
+  new file a new number; the regression makes it reuse the old one.
+- E63 does not reproduce at this head (it replays "ok" on the simulator;
+  its fix came with E64's); its scene is a core regression.
+
+## 2026-12-03: every timer runs on the engine's own timeline (E65, the lead's ruling)
+
+- Retry timing uses the device's monotonic elapsed time, never wall time.
+  Before, timers were wall moments and a clock seen moving back brought a
+  list of them forward to now (`mind_the_clock`); the transfer backoff of
+  a download whose bytes arrived altered was not on that list, so with the
+  clock set back three years the download waited three years (the
+  simulator's quick seed 20511).
+- Now every timer (backoffs of requests and operations, a mount held
+  back, the transfer backoff, the slow timer and the listings it reads,
+  missing items' quiet periods, the rescan, the space check, the orphan
+  temps' retry, the ack period, a lock's end) is a moment on
+  `engine::timeline::Timeline`, which starts at the wall clock and moves
+  with `Clock::monotonic_ns` only within a boot; across boots the host
+  cannot tell apart it moves by the wall clock's forward steps only. It
+  never goes back. `mind_the_clock` is gone; a network change still makes
+  every backing-off operation due.
+- What is kept in the store on the timeline (an operation's next try, a
+  listing's times) reads as a wall time after a restart, since the next
+  run's timeline starts at the wall clock; a start already makes every
+  operation due and a listing "from the future" due, so a clock set back
+  between runs strands nothing.
+- Wall time is read only for dates: conflict copies' and transient names,
+  recovered files' dates, the mtime of a file Hearth dated zero. The
+  times handed to a host (`Idle::wake_at`, `WaitOutcome`'s `until_ns`
+  and `retry_at_ns`, `OpView::next_try`) are wall moments: the timer's
+  delay from the clock's present reading. Their types are unchanged.
+
+## 2026-12-03: an aborted upload whose join landed is the device's own write (E74)
+
+- Contract 10.6: once Hearth has answered an abort, no file of the session
+  can still appear, but a finish that was already making the file visible
+  is waited for, and its file stays. The engine left the journal at that
+  answer and took the file, when it arrived by the feed, for somebody
+  else's change: the person's newer edit became a conflict copy of the
+  device's own earlier content (the simulator's quick seed 20671).
+- Now an upload whose abort was answered, and which was not given up for a
+  refusal, is settled as a write whose answer was lost (8.5): after a feed
+  round that began after the abort's answer, an entry holding exactly the
+  hash the session sent is this device's own write and becomes the base,
+  and the newer edit goes up as its next version; anything else, nothing
+  was made, and the node is planned again as before. The abort is not
+  asked again while the round is awaited (in memory; a restart asks once
+  more, answered 204).
+
+## 2026-12-03: an encrypted top folder at a path Hearth refuses (the lead's ruling, checked)
+
+- Listed exactly once, by the refusal that decided its fate. Sent, it is
+  the code Hearth answered (`e2ee_required` or another). Held back by the
+  engine for a known path refusal (`names::remote_refusal`, checked in
+  `check_remote_target` before anything is sent), it is that refusal's
+  listing (`name_refused`), with no `e2ee_required` listing, since the
+  policy is never asked. Nothing inside is listed in either case: it waits
+  inside the listed folder. The engine already did this; the regression is
+  `ruling_an_encrypted_top_folder_at_a_refused_path_is_listed_once_by_its_refusal`.
+
+## 2026-12-03: a mount's folder moved or renamed on the device (the lead's ruling)
+
+- The move is never sent (contract 5.2, 403 `mount_root`); the engine
+  never sends a move, delete or retype of a mount's folder. The folder is
+  not moved back either (it was, by `move_local`, before): it stays where
+  the person put it, and everything in it syncs by identity through it, as
+  R10 has it. Moving it back sends nothing and ends the listing. Moved
+  into another mount's folder it is still its own mount's. If the mount
+  leaves while it is moved, R6 lists it where it is. A folder still where
+  its base has it follows a move Hearth made, as before.
+- The listing: one, on the folder where it is, kind `Refused`, reason
+  `mount_root, other_name:"<Hearth's place>": ...`. For the lead: the
+  ruling's text ("listed `other_name:<Hearth's place>`, with Hearth's root
+  listed `mount_root`") is built as this one listing carrying both codes;
+  a second listing by path at Hearth's place, where nothing is on the
+  disk, is not built; the lead to say if one is wanted.
+
+## 2026-12-03: a mount's folder deleted on the device (the lead's ruling, E70); place listings follow the place (E64)
+
+- The lead's ruling of 2026-12-02 on a mount's folder deleted on the
+  device, as built:
+  1. The deletion is never sent. The mount is listed `MountRootMissing`,
+     and its folder stays absent, not made again for anything Hearth
+     brings, until the person asks to sync the share again, the database
+     is lost, or a replaced root is confirmed (each drops the base). The
+     hold is durable: a mount's folder with a base and no picture on the
+     disk is missing (`Planner::root_absent`), not only while the scans'
+     note in memory (`absent_roots`) lasts, and every node of the mount
+     waits for it.
+  2. What the person puts at the mount's place, a file or a folder, full
+     or empty, is theirs: listed `mount_place_taken`, and nothing of it
+     goes into the share. By file identity (E70): 3.4's rule 2 (same name,
+     other file id, the same node) never applies to a mount's folder this
+     device synced (one with a base; a folder taken after a lost database
+     and not yet synced keeps rule 2, so Q1's adoption by content stands,
+     review 2026-12-01 R-G11a). A
+     folder made there under another file id is a new node; the mount's
+     folder lets go of the name (its pictures and those below it go, its
+     base stays, so nothing of the mount reads as deleted).
+  3. If Hearth then moves the mount away, the person's item at the old
+     place is planned again (the mounts answer marks it) and goes up into
+     home; the mount at its new place stays `MountRootMissing`.
+- E64, I10: a listing of an item's place (`name_clash`,
+  `name_not_holdable`) is the planner's, decided afresh on every pass, so
+  one that now waits with no such note has left it, and its listing ends
+  (the web moved a clashing file into a folder listed itself, which
+  covers it).
+
+## 2026-12-03: R52 has no exception but E61's (E69); a file's birth time decides a move (E67); nothing is made on the disk in a root not ours (E68)
+
+- E69, the lead's ruling on R52: a replace on a mount without versions, a
+  delete on a mount without a trash, and every removal Hearth reports
+  `deleted` go to the computer's trash, with no exception. E61's "a current
+  file on Hearth holds the very content" counts only for a `trashed`
+  removal on a mount without versions. Before, a file renamed on an outside
+  storage's far side (reported `deleted`) was removed for good because the
+  web had copied its content to a name the device ignores, on a storage
+  that keeps no versions. Outside R52's cases the check stands, because
+  Hearth reported no removal and the node's own entry is still current: a
+  folder the person stopped syncing (finding 9), and a file the web renamed
+  into a name the device leaves out (R21 part 2, E34; the planner notes the
+  split in memory, `Engine::split_off`, and a restart that forgets it sends
+  the file to the computer's trash, the safe side).
+- E67, plan 3.4 rule 3, widened for files as E36 did for folders: a file
+  found under a known file id at a new place is that file when both
+  readings have a birth time and it is unchanged, edited or not; a reused
+  inode has a new birth time. Without birth times, size and mtime must
+  match as before. An edit and a rename made while nothing watched, against
+  a rename on the web, is then cell both / move (C, then upload: Hearth's
+  place wins and the edit goes up as the entry's next version); read as a
+  delete and a creation, it was uploaded new and the web's renamed entry
+  was deleted on Hearth. `held_elsewhere` pairs by the same rule. For the
+  lead: the plan's 3.4 rule 3 text names birth time for folders only.
+- E68, I6: a folder made on the disk (`MkdirLocal`) waits for the root
+  check before it runs, as a download does. Made in a root that replaced
+  the real one, it was recorded as synced, and when the real root returned
+  without it, the record read as the person's delete and went to Hearth.
+  One marker read per such operation.
+- E62: an entry with no parent in an answer or a refusal is a mount's root,
+  and it is that mount's (`mount_of_answer`). Hearth's 409 `exists` to a
+  creation at a mount's place names the mount's root (contract (o)); taken
+  for the node's own mount, the share's root became a home entry with no
+  place, and the engine planned it for ever. A parentless entry of a mount
+  not yet known is not taken in: only the mounts answer brings a mount.
+
 ## 2026-12-03: listings of a mount end with it (E55); a place not synced (E54)
 
 - E55, I10: when a mount leaves, nothing of it that is off the disk stays

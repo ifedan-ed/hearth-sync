@@ -30,8 +30,12 @@
 //! - A settled engine (`Idle`, nothing listed as waiting) makes no request
 //!   but the wait (R25). A network change starts a new wait and nothing
 //!   else.
-//! - No timer outlives a clock that moved back: when the clock is seen to
-//!   run backwards every retry time is brought forward to now.
+//! - Every timer (backoff, retry, quiet period, periodic timer) is a
+//!   moment on the engine's own timeline, which moves with the machine's
+//!   elapsed time (`timeline`): a wall clock set back or forward neither
+//!   strands nor hurries one (E65). The times a host is given (`wake_at`,
+//!   `until_ns`, `retry_at_ns`, an operation's `next_try`) are wall
+//!   moments, converted from the timeline at the latest reading.
 //!
 //! docs/core-design.md, "What a host must do", is the host's side of this.
 
@@ -44,6 +48,7 @@ mod plan_pass;
 mod remote_sync;
 mod scan;
 mod startup;
+mod timeline;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -56,7 +61,9 @@ use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
 use crate::remote::Hello;
 use crate::store::{Batch, MetaKey, Store, StoreError, Write};
-use crate::tree::{ConflictRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, Subject};
+use crate::tree::{
+    ConflictRow, LocalRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, Subject,
+};
 
 /// What one step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,7 +72,10 @@ pub enum StepOutcome {
     Worked,
     /// Nothing to do until an event, Hearth's wait, or `wake_at` (ns).
     Idle {
-        /// The next timer, if any.
+        /// The next timer, if any, as a wall moment on the `Clock` (the
+        /// timer's delay from the clock's present reading): a host that
+        /// sleeps to it with a clock set meanwhile wakes early or late,
+        /// and the engine's own timers are not moved by that.
         wake_at: Option<i64>,
     },
     /// A guard stopped syncing; nothing changes until it is resolved.
@@ -132,14 +142,16 @@ pub enum WaitOutcome {
     /// event, or the time `Idle` gave), then steps. It must not call
     /// `wait_remote` again before that: nothing would be sent.
     BackingOff {
-        /// When Hearth may be asked again (ns on the `Clock`).
+        /// When Hearth may be asked again (a wall moment on the `Clock`,
+        /// as `Idle`'s `wake_at` is).
         until_ns: i64,
     },
     /// The request was sent and got no answer, or one that says "later"
     /// (a lost connection, 429, 5xx). The engine backs off: the host
     /// sleeps until `retry_at_ns` (or an event), then steps.
     Unreachable {
-        /// When Hearth may be asked again (ns on the `Clock`).
+        /// When Hearth may be asked again (a wall moment on the `Clock`,
+        /// as `Idle`'s `wake_at` is).
         retry_at_ns: i64,
     },
     /// The engine is paused (it was before, or the answer stopped it): the
@@ -371,6 +383,18 @@ pub struct Engine<S: Store> {
     /// Failed adoptions of orphan temps so far, for the backoff.
     orphan_attempt: u32,
     split_deletes: BTreeSet<NodeId>,
+    /// Nodes whose entry the planner split off to a node of its own, still
+    /// current on Hearth under a name this device leaves out (R21 part 2):
+    /// a removal of such a node's synced file may be unlinked where a
+    /// current file on Hearth holds the content (E34), as Hearth reported
+    /// no removal. In memory: forgotten in a restart, the file goes to the
+    /// computer's trash instead, the safe side (`a_current_file_may_keep_it`).
+    split_off: BTreeSet<NodeId>,
+    /// Upload sessions whose abort Hearth has answered, waiting for a feed
+    /// round before the operation is settled (`step_abort`, E74): the abort
+    /// is not asked again. In memory: a restart asks once more, which
+    /// Hearth answers 204 (10.6).
+    aborts_answered: BTreeSet<OpId>,
     runtime: BTreeMap<OpId, OpRuntime>,
     /// Members of a circle whose last carrying through Hearth was refused
     /// at their move (R53 point 3): in that circle, one of them steps aside
@@ -412,8 +436,8 @@ pub struct Engine<S: Store> {
     /// for space (`ProblemKind::NoSpace`); none while nothing waits. In
     /// memory: a start plans every listed item again, which measures.
     next_space_check_ns: Option<i64>,
-    /// The latest time read from the clock, to see it move back.
-    last_now_ns: Option<i64>,
+    /// The clock every timer above is read on (`timeline`).
+    timeline: timeline::Timeline,
     /// A network change was reported: operations that back off are tried
     /// at the next step.
     retry_ops_now: bool,
@@ -475,6 +499,8 @@ impl<S: Store> Engine<S> {
             orphan_retry_ns: None,
             orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
+            split_off: BTreeSet::new(),
+            aborts_answered: BTreeSet::new(),
             runtime: BTreeMap::new(),
             swap_refused: BTreeSet::new(),
             swap_refusal: BTreeMap::new(),
@@ -487,7 +513,7 @@ impl<S: Store> Engine<S> {
             next_problem_retry_ns: None,
             next_slow_retry_ns: None,
             next_space_check_ns: None,
-            last_now_ns: None,
+            timeline: timeline::Timeline::default(),
             retry_ops_now: false,
         })
     }
@@ -546,7 +572,7 @@ impl<S: Store> Engine<S> {
         if let Some(p) = &self.pause {
             return Ok(StepOutcome::Paused(p.clone()));
         }
-        self.mind_the_clock(env.clock.now_ns())?;
+        self.retry_ops_now_if_asked(self.timeline.now(env.clock))?;
         let worked = match self.stage {
             Stage::Root => self.start_root(env)?,
             Stage::Recover => self.start_recover(env)?,
@@ -568,7 +594,9 @@ impl<S: Store> Engine<S> {
             return Ok(StepOutcome::Paused(p.clone()));
         }
         Ok(StepOutcome::Idle {
-            wake_at: self.next_wake(env.clock.now_ns())?,
+            wake_at: self
+                .next_wake(self.timeline.now(env.clock))?
+                .map(|t| self.timeline.to_wall(t)),
         })
     }
 
@@ -587,7 +615,7 @@ impl<S: Store> Engine<S> {
 
     /// One step of the running engine: the first kind of work found.
     fn run(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         // R24 (b): a replaced file waiting for its check is examined before
         // any other work, a request included. One whose step the disk
         // refused waits for its retry, and so does everything else: no
@@ -922,14 +950,20 @@ impl<S: Store> Engine<S> {
     ///
     /// `Store` when the state database fails; its last committed state stands.
     pub fn observe(&self) -> EngineResult<Observation> {
-        Ok(crate::observe::observe(
+        let mut o = crate::observe::observe(
             &self.store,
             self.phase(),
             &self.absent_roots,
             &self.ignore,
             self.ignored.values().sum(),
             &self.mount_holds.keys().cloned().collect(),
-        )?)
+        )?;
+        // An operation's next try is kept on the timeline; a status
+        // screen reads a wall moment.
+        for op in &mut o.ops {
+            op.next_try = op.next_try.map(|t| self.timeline.to_wall(t));
+        }
+        Ok(o)
     }
 
     /// The phase for the observation.
@@ -970,6 +1004,7 @@ impl<S: Store> Engine<S> {
         self.with_problem.remove(&n);
         self.refused_moves.remove(&n);
         self.split_deletes.remove(&n);
+        self.split_off.remove(&n);
         self.mismatches.remove(&n);
         self.refused.remove(&n);
         self.swap_refused.remove(&n);
@@ -1074,11 +1109,11 @@ impl<S: Store> Engine<S> {
         }
         // A node whose local picture is written here was just seen at its
         // place (a read, or an operation's look after its own move): it is
-        // no longer missing. Otherwise the quiet rule would later drop the
+        // no longer missing (`placed_nodes` says which writes count). Otherwise the quiet rule would later drop the
         // picture of a file that is there, and the next read would take it
         // for a new item beside its own node (review 2026-11-29, finding 1:
         // a file put back at its name while a read had missed it).
-        let placed = placed_nodes(&batch);
+        let placed = self.placed_nodes(&batch)?;
         let marks = batch
             .iter()
             .filter(|w| matches!(w, Write::MarkDirty(_)))
@@ -1386,9 +1421,10 @@ impl<S: Store> Engine<S> {
     /// refusal ("each listed item at most once per period of the slow
     /// timer", counting the write that was refused), the others' due time
     /// kept in `next_slow_retry_ns`. Between ticks (`tick` false), only
-    /// those that came due. A listing written later than `now` (the clock
-    /// was set back) is due: an early retry costs one request, as
-    /// `mind_the_clock` says.
+    /// those that came due. A listing written later than `now` (by an
+    /// earlier run, whose timeline began at a wall clock since set back)
+    /// is due: an early retry costs one request, a late one leaves the
+    /// item waiting.
     fn slow_retries_due(&mut self, now: i64, tick: bool) -> EngineResult<Batch> {
         let period = secs(self.cfg.problem_retry_s);
         let mut next: Option<i64> = None;
@@ -1417,60 +1453,59 @@ impl<S: Store> Engine<S> {
 }
 
 impl<S: Store> Engine<S> {
-    /// Keeps timers honest about the clock, and acts on a reported network
-    /// change. A retry time is "now plus a delay" on the clock as it was;
-    /// if the clock then moves back (the person or a time service set it),
-    /// that time may lie hours ahead and the retry would wait for it. So
-    /// when the clock is seen behind its last reading, every retry time is
-    /// brought forward to now: an early retry costs one request, a late
-    /// one leaves a file unsynced. No decision about what to sync reads
-    /// the clock (3.15), so nothing else can be affected.
-    fn mind_the_clock(&mut self, now: i64) -> EngineResult<()> {
-        let back = self.last_now_ns.is_some_and(|last| now < last);
-        self.last_now_ns = Some(now);
-        if back {
-            self.remote_retry_at = self.remote_retry_at.map(|t| t.min(now));
-            self.mount_holds.clear();
-            for t in [
-                &mut self.next_rescan_ns,
-                &mut self.next_problem_retry_ns,
-                &mut self.next_slow_retry_ns,
-                &mut self.next_space_check_ns,
-                &mut self.orphan_retry_ns,
-            ] {
-                *t = t.map(|x| x.min(now));
-            }
-            // A missing item's quiet period runs from now at the latest.
-            for m in self.missing.values_mut() {
-                m.since_ns = m.since_ns.min(now);
-            }
-            // A timer that came due this way is set anew from now by
-            // `fire_timers`, which runs after this.
+    /// Acts on a reported network change (R25): every operation that
+    /// backs off is tried at this step. A clock set back needs nothing
+    /// here: every timer is on the timeline, which no setting of the clock
+    /// moves (`timeline`, E65).
+    fn retry_ops_now_if_asked(&mut self, now: i64) -> EngineResult<()> {
+        if !self.retry_ops_now {
+            return Ok(());
         }
-        if back || self.retry_ops_now {
-            self.retry_ops_now = false;
-            let mut b = Vec::new();
-            for mut op in self.store.ops()? {
-                if op.next_try_ns.is_some_and(|t| t > now) {
-                    op.next_try_ns = None;
-                    b.push(Write::PutOp(op));
-                }
+        self.retry_ops_now = false;
+        let mut b = Vec::new();
+        for mut op in self.store.ops()? {
+            if op.next_try_ns.is_some_and(|t| t > now) {
+                op.next_try_ns = None;
+                b.push(Write::PutOp(op));
             }
-            self.commit(b)?;
         }
-        Ok(())
+        self.commit(b)
     }
 }
 
-/// The nodes whose local picture a batch writes (`Engine::commit`).
-fn placed_nodes(batch: &Batch) -> Vec<NodeId> {
-    batch
-        .iter()
-        .filter_map(|w| match w {
-            Write::PutLocal(l) => Some(l.node),
-            _ => None,
-        })
-        .collect()
+impl<S: Store> Engine<S> {
+    /// The nodes a batch places on the disk (`Engine::commit`): those whose
+    /// local picture it writes, except a picture that changes nothing but
+    /// the node of the folder above it. That is a merge of that folder
+    /// with Hearth's folder of its name (3.5, creations; R44), bookkeeping
+    /// that sees nothing on the disk: a child the reads hold as missing
+    /// stays missing. Taken as seen, a folder the person had moved and
+    /// then deleted stopped being missing when a restore's resync merged
+    /// the folder it had been in, and was made on Hearth at its new place
+    /// (E71, I8).
+    fn placed_nodes(&self, batch: &Batch) -> EngineResult<Vec<NodeId>> {
+        let mut placed = Vec::new();
+        for w in batch {
+            let Write::PutLocal(l) = w else {
+                continue;
+            };
+            let reparented_only =
+                self.store
+                    .node(l.node)?
+                    .and_then(|r| r.local)
+                    .is_some_and(|old| {
+                        old.parent != l.parent
+                            && LocalRow {
+                                parent: l.parent,
+                                ..old
+                            } == *l
+                    });
+            if !reparented_only {
+                placed.push(l.node);
+            }
+        }
+        Ok(placed)
+    }
 }
 
 /// Seconds to nanoseconds, saturating.

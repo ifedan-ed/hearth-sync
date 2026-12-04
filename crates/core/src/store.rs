@@ -302,6 +302,13 @@ impl Write {
             | Write::ClearDirty(n)
             | Write::PutRemovalApproval(n, _)
             | Write::DelRemovalApproval(n)
+            // Removes only this node's approved items (in every mount and
+            // side), written with its operation's end: no unapproved count
+            // changes, so no other node's question can depend on it. As
+            // wide it flushed before the next call after every finished
+            // operation, a flush a file on a first sync (5,131 became
+            // 10,180 in the benchmark of 2026-12-04).
+            | Write::DelApprovedMassCounted(n)
             | Write::PutProblem(ProblemRow {
                 subject: Subject::Node(n),
                 ..
@@ -339,8 +346,7 @@ impl Write {
             | Write::PutMassCount(_)
             | Write::DelMassCount(..)
             | Write::PutMassCounted(..)
-            | Write::ApproveMassCounted(..)
-            | Write::DelApprovedMassCounted(_) => WriteAbout::Everything,
+            | Write::ApproveMassCounted(..) => WriteAbout::Everything,
         }
     }
 }
