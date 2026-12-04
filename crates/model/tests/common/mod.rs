@@ -3764,6 +3764,12 @@ impl World {
             }
         }
         refused_copies.extend(sent.copies);
+        // (So does the file that stays for R9 once its row is gone with
+        // the folder Hearth deleted: it waits here, listed, as long as
+        // the hold has it. The plain shape of the seventh review's
+        // finding 5: listed in the round that met the delete, and in
+        // none after it.)
+        refused_copies.extend(sent.refused);
         // What holds its name on the device this round: the kept-back
         // items and the folders kept for them.
         blocked_nodes.extend(kept_folders);
@@ -4172,6 +4178,9 @@ impl World {
                     // path and steps aside for it: (its id, its new name).
                     let mut aside: Vec<(NodeId, String)> = Vec::new();
                     let mut name_kept = false;
+                    // The folders made under a conflict copy's name
+                    // because Hearth's file keeps theirs.
+                    let mut stepped_aside: Vec<NodeId> = Vec::new();
                     // The folders of the disk that take a folder made new:
                     // (the id the disk has it under, the new entry's).
                     let mut taken_over: BTreeMap<NodeId, NodeId> = BTreeMap::new();
@@ -4205,8 +4214,32 @@ impl World {
                             let may_move = rights(&s.server, file) & perms::DELETE != 0
                                 && rights(&s.server, parent) & perms::CREATE != 0;
                             let Some(node) = s.server.get(file).filter(|_| may_move) else {
-                                name_kept = true;
-                                break;
+                                // The lead's ruling on seed 21452, built
+                                // behind a hold too (the seventh review's
+                                // finding 5): "the version committed on
+                                // Hearth keeps the name and the local one
+                                // steps aside ... made on Hearth under
+                                // that name with what is in it (it needs
+                                // only CREATE). Where the mount gives no
+                                // CREATE either, the folder stays on the
+                                // device". Hearth's file is never moved.
+                                if rights(&s.server, parent) & perms::CREATE == 0 {
+                                    name_kept = true;
+                                    break;
+                                }
+                                made.push((
+                                    next,
+                                    Node {
+                                        parent,
+                                        name: copy_name(s, parent, &name, stamp),
+                                        kind: Kind::Folder,
+                                    },
+                                ));
+                                stepped_aside.push(next);
+                                parent = next;
+                                next += 1;
+                                by_rows = false;
+                                continue;
                             };
                             let stamp = Stamp::local(node.kind.mtime(), dev.ctx.utc_offset_secs);
                             aside.push((file, copy_name(s, parent, &name, stamp)));
@@ -4247,10 +4280,13 @@ impl World {
                         ));
                         parent = new;
                     }
-                    // Hearth's file may not be moved aside: the edit stays
-                    // as it is (the checker reports it; no seed has shown
-                    // it).
+                    // Hearth's file may not be moved aside and nothing
+                    // may be created beside it: the edit stays local,
+                    // listed, as below.
                     if name_kept {
+                        if synced.is_some() {
+                            out.refused.push(*id);
+                        }
                         continue;
                     }
                     let first_new = made.first().map_or(parent, |(_, n)| n.parent);
@@ -4270,6 +4306,16 @@ impl World {
                         }
                     }
                     for (folder, node) in &made {
+                        // (A folder that stepped aside is new on both
+                        // sides: the device makes it too, empty, where
+                        // it has the folder above; the file's move into
+                        // it waits with the hold.)
+                        if stepped_aside.contains(folder)
+                            && (node.parent == ROOT || s.device.has(node.parent))
+                        {
+                            s.device.nodes.insert(*folder, node.clone());
+                            s.base.nodes.insert(*folder, node.clone());
+                        }
                         if let Some(row) = dev.base.get(*folder) {
                             s.base.nodes.insert(*folder, row.clone());
                         }

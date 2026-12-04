@@ -2014,7 +2014,9 @@ pub fn held_edits(path: &str, facts: &Facts<'_>) -> Vec<HeldEdit> {
                 .iter()
                 .filter_map(|(_, entry, _)| facts.server.tree.path_of(*entry))
                 .any(|at| parent_path(at) == parent_path(row))
-                || places.iter().any(|p| parent_path(p) == parent_path(row)))
+                || places.iter().any(|p| {
+                    in_the_folder_or_one_aside(p, row, facts.device_name, &facts.server.tree)
+                }))
     });
     if sent_to_entry || sent_as_new || stood_for.is_empty() {
         return Vec::new();
@@ -2028,6 +2030,50 @@ pub fn held_edits(path: &str, facts: &Facts<'_>) -> Vec<HeldEdit> {
             synced: hash,
         })
         .collect()
+}
+
+/// Whether the synced row `row` lies in the folder of `place`, a place
+/// its item had, or in that folder made again under a conflict copy's
+/// name of `device` because a file of Hearth's keeps a folder's name of
+/// the path (the lead's ruling on seed 21452, behind a hold too: "the
+/// version committed on Hearth keeps the name and the local one steps
+/// aside ... made on Hearth under that name with what is in it"; the
+/// seventh review's finding 5). Each folder of the two paths is the same
+/// name, or the row's is a conflict copy of the place's where Hearth
+/// (`hearth`) holds a file at the place's.
+pub(crate) fn in_the_folder_or_one_aside(
+    place: &str,
+    row: &str,
+    device: &str,
+    hearth: &PathTree,
+) -> bool {
+    let (was, now) = (parent_path(place), parent_path(row));
+    if was == now {
+        return true;
+    }
+    let (was, now): (Vec<&str>, Vec<&str>) = (was.split('/').collect(), now.split('/').collect());
+    let mut aside = false;
+    was.len() == now.len()
+        && (0..was.len()).all(|i| {
+            was[i] == now[i]
+                || (!aside
+                    && crate::name::is_conflict_copy_of(now[i], was[i], device)
+                    && hearth
+                        .get(
+                            &now[..i]
+                                .iter()
+                                .chain([&was[i]])
+                                .copied()
+                                .collect::<Vec<_>>()
+                                .join("/"),
+                        )
+                        .is_some_and(|k| !k.is_folder())
+                    && {
+                        aside = true;
+                        true
+                    })
+        })
+        && aside
 }
 
 /// sync.md 3.7 and 3.17, R52: "Where the computer has no trash for that

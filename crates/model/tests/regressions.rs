@@ -20268,3 +20268,93 @@ settle
 "#,
     );
 }
+
+/// The seventh review's finding 5: the ruling's point 5 where Hearth's
+/// file may not be moved aside, built behind a hold by the ruling on seed
+/// 21452 ("the version committed on Hearth keeps the name and the local
+/// one steps aside ... made on Hearth under that name with what is in it
+/// (it needs only CREATE). Where the mount gives no CREATE either, the
+/// folder stays on the device"). The edit's last synced path lies in a
+/// share that may be added to and not changed; Hearth deleted the folder
+/// and holds a file at its name. Before, no behaviour passed.
+const REVIEW7_FINDING_5: &str = r#"hearth-sync-scenario 2
+seed 76
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+mount "S" trash=yes versions=yes perms=5 at-start=yes kind=share
+---
+web mkdir "S/d"
+web create "S/d/f" c1
+settle
+fault "Desk" offline
+"Desk" edit "S/d/f" c9
+"Desk" mkdir "n5"
+"Desk" rename "S/d/f" "n5/f"
+admin mount-move "Team" "n5"
+web delete "S/d"
+web create "S/d" c2
+fault "Desk" online
+settle
+"#;
+
+#[test]
+fn review7_finding_5_the_edits_folder_steps_aside_where_hearths_file_may_not_move() {
+    passes_text(REVIEW7_FINDING_5);
+    let hearth = hearth_at_the_end(REVIEW7_FINDING_5);
+    assert_eq!(hearth.hash_at("S/d").map(String::as_str), Some("c2"));
+    assert!(
+        hearth
+            .entries
+            .iter()
+            .any(|(p, k)| p.starts_with("S/d (conflict Desk")
+                && p.ends_with("/f")
+                && k.hash().is_some_and(|h| h == "c9")),
+        "{:?}",
+        hearth.entries
+    );
+    // Without the right to create, with Hearth's file at the name and
+    // without it: the edit stays, listed `read_only_edit`, for as long as
+    // the hold has it (it was listed for one round only once its row
+    // had gone with the folder).
+    let read_only = REVIEW7_FINDING_5.replace("perms=5", "perms=1");
+    for text in [read_only.replace("web create \"S/d\" c2\n", ""), read_only] {
+        passes_text(&text);
+        let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+        let end = &t.steps.last().expect("a step").after;
+        assert_eq!(
+            end.devices["Desk"]
+                .listed
+                .get(&ListedAt::Device("n5/f".into()))
+                .map(String::as_str),
+            Some("read_only_edit"),
+            "{text}"
+        );
+        assert!(!end.server.tree.holds("c9"));
+    }
+}
+
+/// Its companions: the edit held back is reported, and a row in a folder
+/// under a conflict copy's name is the edit's only where a file of
+/// Hearth's keeps the folder's name.
+#[test]
+fn review7_finding_5_companion_an_edit_held_or_put_aside_without_cause_is_reported() {
+    let sc = Scenario::parse(REVIEW7_FINDING_5).expect("the scenario");
+    let unsent = |t: &Trace| {
+        check_trace(t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| {
+                v.guarantee == Guarantee::I10
+                    && v.expected
+                        .contains("an unsent edit behind a hold of a mount")
+                    && v.path.as_deref() == Some("n5/f")
+            })
+    };
+    let wrong = run(&sc, Mutant::HoldsUnsentEdits);
+    assert!(unsent(&wrong), "{}", all_found(&wrong));
+    let wrong = last_settled_changed(&sc, |s| {
+        let tree = std::sync::Arc::make_mut(&mut s.server.tree);
+        tree.entries.remove("S/d");
+        tree.ids.remove("S/d");
+    });
+    assert!(unsent(&wrong), "{}", all_found(&wrong));
+}

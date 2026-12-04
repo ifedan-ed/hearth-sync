@@ -4738,7 +4738,7 @@ fn moved_into_held_folder(
                 || history
                     .earlier_places(device, q)
                     .iter()
-                    .any(|p| parent_path(p) == parent_path(row)))
+                    .any(|p| crate::listing::in_the_folder_or_one_aside(p, row, device, server)))
     };
     !folders.is_empty()
         && d.tree.entries.iter().any(|(q, kind)| {
