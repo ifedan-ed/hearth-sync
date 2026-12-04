@@ -30,6 +30,20 @@ jobs:
         run: cargo fmt --all --check
       - name: Lints
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The real-disk identity tests (crates/fs/tests/real_disk_identity.rs)
+      # run every scene a second time on a volume that keeps no birth
+      # times: an ext2 image with 128-byte inodes, which have no room for
+      # one. The tests fail if the folder named here reports birth times,
+      # and say "NOT RUN" where the variable is not set.
+      - name: A volume without birth times
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          truncate -s 64M "$RUNNER_TEMP/nobirth.img"
+          mkfs.ext2 -q -F -I 128 "$RUNNER_TEMP/nobirth.img"
+          mkdir "$RUNNER_TEMP/nobirth"
+          sudo mount -o loop "$RUNNER_TEMP/nobirth.img" "$RUNNER_TEMP/nobirth"
+          sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/nobirth"
+          echo "HEARTH_FS_NOBIRTH_DIR=$RUNNER_TEMP/nobirth" >> "$GITHUB_ENV"
       - name: Tests
         env:
           PROPTEST_CASES: "2048"

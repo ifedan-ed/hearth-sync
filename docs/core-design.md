@@ -241,6 +241,35 @@ Tests: `tests/mount_folder_remade.rs` (the simulator's seeds 20943 and
 20837), on the test kit's volume that reuses numbers
 (`FakeFs::reuse_freed_ids`), with and without birth times.
 
+What a real disk answers is checked apart from the engine, in
+`crates/fs/tests/real_disk_identity.rs`: through the reading the
+engine's `fs::Meta` is built from (`hearth_sync_fs::identity::read`), in
+a scratch folder of the build directory on each system CI runs (ext4,
+APFS, NTFS), and on Linux a second time on a volume without birth times
+(an ext2 image the workflow mounts and names in `HEARTH_FS_NOBIRTH_DIR`;
+unset, those tests print that they did not run). Each test names the
+rule above that leans on it: a birth time is reported only where the
+volume keeps one and never moves while the item lives (writes, renames,
+children, a modification time set back); a rename keeps number and birth
+time and a copy has its own; a save by replacement puts another number
+at the name and a save in place shows in size or time; a case-only
+rename in two steps keeps the identity; a file and a folder at one name
+are never confused; no two items share a number. Where the systems
+differ the answer of each is asserted (Windows gives a name deleted
+within 15 seconds its old creation time back, so there the number, not
+the birth time, tells a remade item apart).
+
+One answer of a real disk is not what this section says, and its test
+fails until it is ruled on: on ext4 an item deleted and made again at
+once often has the number and the birth time it had (about three lives
+in four, in a loop on the test machine), because a birth time has the
+grain of the kernel's clock tick and the freed number is handed out
+again within it. The bound is tested too and holds: an item that lived
+through one step of the volume's clock before it was deleted is never
+met again with its pair. So the pair fails to tell two items apart only
+when both were made within one tick (a few milliseconds) and the engine
+read the first in between.
+
 ### A mount's folder gone from the disk: what is remembered, and until when
 
 The scans note a mount's folder gone in memory (`absent_roots`) and keep

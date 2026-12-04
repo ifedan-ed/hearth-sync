@@ -1,0 +1,1073 @@
+//! A real disk held to what the engine's rules assume of an item's
+//! identity.
+//!
+//! The engine decides whether an item on the disk "is the one it knew" by
+//! its file number and its birth time, with one rule of its own for a
+//! volume that keeps no birth times (docs/core-design.md, "A folder's
+//! identity"). Every scene of the engine runs on a simulated disk, so
+//! these tests are the only proof of what ext4, APFS and NTFS really
+//! answer. Each test names the rule that leans on the fact it checks; a
+//! system that answers otherwise fails here, in a test run, and not on a
+//! person's files.
+//!
+//! How they run:
+//!
+//! - Every look goes through `hearth_sync_fs::identity::read`, the reading
+//!   the engine's `fs::Meta` is built from. What the person's programs do
+//!   (write, rename, copy, delete) is done with the standard library, as
+//!   any program would.
+//! - Each scene runs on the volume of the build directory, which must
+//!   keep birth times (ext4, APFS and NTFS do), in `with_birth_times`.
+//! - On Linux each scene runs again in `without_birth_times`, on a volume
+//!   that keeps none: the folder named by `HEARTH_FS_NOBIRTH_DIR`, which
+//!   the workflow prepares (.github/workflows/ci.yml: an ext2 image with
+//!   128-byte inodes). With the variable unset those tests say on the
+//!   error stream that they did not run, and why; with it set, a folder
+//!   that does report birth times fails them.
+//! - Where the three systems rightly differ, the expected answer of each
+//!   is asserted for that system. Nothing is asserted as "either".
+//!
+//! Timestamps have a grain (a kernel tick on ext4, a second on ext2). A
+//! scene that needs "later" waits for the volume's own clock to step
+//! (`Volume::clock_step`) and never sleeps a guessed time.
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
+
+use std::collections::BTreeSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use hearth_sync_core::fs::{EntryKind, Meta};
+use hearth_sync_core::ids::FileId;
+use hearth_sync_fs::identity;
+
+/// The variable naming a folder on a volume without birth times (Linux).
+const NOBIRTH_DIR: &str = "HEARTH_FS_NOBIRTH_DIR";
+
+/// How many times an item is deleted and made again at once.
+const REMAKES: usize = 200;
+
+/// Whether the volumes these tests run on take two names that differ only
+/// in case for one name: APFS and NTFS as the runners have them do, ext4
+/// and ext2 do not.
+const CASE_BLIND: bool = cfg!(any(target_os = "macos", windows));
+
+/// One line on the error stream, written past the test harness's capture
+/// so that it shows in the log of a passing run too.
+fn say(line: &str) {
+    let mut err = std::io::stderr().lock();
+    writeln!(err, "real-disk: {line}").expect("the error stream");
+}
+
+/// Whether the volume under test keeps birth times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Births {
+    /// Every item has one.
+    Kept,
+    /// No item has one. Only Linux has such a volume to test on, so the
+    /// other systems never make this value.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    NotKept,
+}
+
+/// What the engine knows an item by: its number and its birth time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Who {
+    /// Volume and file number.
+    number: FileId,
+    /// The birth time, where the volume keeps one.
+    birth: Option<i64>,
+}
+
+/// A scratch folder on a real volume, removed with the value.
+struct Volume {
+    /// The scratch folder.
+    scratch: tempfile::TempDir,
+    /// What the volume must answer for a birth time.
+    births: Births,
+}
+
+impl Volume {
+    /// A scratch folder under the build directory, whose volume must keep
+    /// birth times.
+    fn of_the_build() -> Volume {
+        let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .expect("a scratch folder under the build directory");
+        let v = Volume {
+            scratch,
+            births: Births::Kept,
+        };
+        let probe = v.path("probe");
+        fs::write(&probe, b"x").unwrap();
+        assert!(
+            v.look(&probe).birth_ns.is_some(),
+            "the build directory ({}) is on a volume that reports no birth time: these tests \
+             need ext4, btrfs or xfs (Linux), APFS (macOS) or NTFS (Windows) under it; the \
+             scenes without birth times run on the folder {NOBIRTH_DIR} names",
+            env!("CARGO_TARGET_TMPDIR"),
+        );
+        fs::remove_file(&probe).unwrap();
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            say(&format!(
+                "with birth times: {} ({})",
+                env!("CARGO_TARGET_TMPDIR"),
+                volume_type(Path::new(env!("CARGO_TARGET_TMPDIR")))
+            ));
+        });
+        v
+    }
+
+    /// A scratch folder on the volume without birth times that
+    /// `HEARTH_FS_NOBIRTH_DIR` names; none, said aloud, when the variable
+    /// is not set. A folder that is set and reports a birth time is a
+    /// failure: the scenes would otherwise pass without testing the rule
+    /// they are for.
+    #[cfg(target_os = "linux")]
+    fn without_birth_times(test: &str) -> Option<Volume> {
+        let Some(dir) = std::env::var_os(NOBIRTH_DIR) else {
+            say(&format!(
+                "NOT RUN: without_birth_times::{test}: {NOBIRTH_DIR} is not set (it names a \
+                 folder on a volume that keeps no birth times, such as an ext2 image made \
+                 with `mkfs.ext2 -I 128`; .github/workflows/ci.yml prepares one)"
+            ));
+            return None;
+        };
+        let dir = PathBuf::from(dir);
+        let scratch = tempfile::tempdir_in(&dir).unwrap_or_else(|e| {
+            panic!(
+                "{NOBIRTH_DIR} is set to {}, where no folder can be made: {e}",
+                dir.display()
+            )
+        });
+        let v = Volume {
+            scratch,
+            births: Births::NotKept,
+        };
+        let probe = v.path("probe");
+        fs::write(&probe, b"x").unwrap();
+        assert_eq!(
+            v.look(&probe).birth_ns,
+            None,
+            "{NOBIRTH_DIR} is set to {}, but that volume ({}) reports birth times",
+            dir.display(),
+            volume_type(&dir),
+        );
+        fs::remove_file(&probe).unwrap();
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            say(&format!(
+                "without birth times: {} ({})",
+                dir.display(),
+                volume_type(&dir)
+            ));
+        });
+        Some(v)
+    }
+
+    /// A path in the scratch folder.
+    fn path(&self, name: &str) -> PathBuf {
+        self.scratch.path().join(name)
+    }
+
+    /// What the disk reports of the item at `path`, which must be there.
+    fn look(&self, path: &Path) -> Meta {
+        identity::read(path)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
+            .unwrap_or_else(|| panic!("nothing at {}", path.display()))
+    }
+
+    /// The identity of the item at `path`, held to what this volume must
+    /// answer for a birth time: one, after 1970, where it keeps them; none
+    /// at all where it does not (`fs::Meta::birth_ns`: "none where it does
+    /// not, never a guess": not zero, not the modification time).
+    fn who(&self, path: &Path) -> Who {
+        let m = self.look(path);
+        match self.births {
+            Births::Kept => {
+                let birth = m.birth_ns.unwrap_or_else(|| {
+                    panic!(
+                        "{} has no birth time on a volume that keeps them",
+                        path.display()
+                    )
+                });
+                assert!(birth > 0, "a birth time of {birth} at {}", path.display());
+            }
+            Births::NotKept => assert_eq!(
+                m.birth_ns,
+                None,
+                "{} has a birth time on a volume that keeps none",
+                path.display()
+            ),
+        }
+        Who {
+            number: m.file_id,
+            birth: m.birth_ns,
+        }
+    }
+
+    /// Returns once the volume's clock has stepped: a file written now
+    /// has a later modification time than one written before the call
+    /// (and, the clock being one, an item made now a later birth time).
+    fn clock_step(&self) {
+        let probe = self.path(".clock");
+        fs::write(&probe, b"0").unwrap();
+        let first = self.look(&probe).mtime_ns;
+        let started = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(1));
+            fs::write(&probe, b"1").unwrap();
+            if self.look(&probe).mtime_ns > first {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the volume's clock did not step in 10 seconds"
+            );
+        }
+    }
+}
+
+/// The volume's type, for the log: the file system's magic number on
+/// Linux, the system's usual one elsewhere (these tests cannot ask).
+fn volume_type(dir: &Path) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        let magic = rustix::fs::statfs(dir).expect("statfs").f_type;
+        let name = match u64::try_from(magic).unwrap_or(0) {
+            0xEF53 => "ext2/ext3/ext4",
+            0x9123_683E => "btrfs",
+            0x5846_5342 => "xfs",
+            0x0102_1994 => "tmpfs",
+            0x794C_7630 => "overlayfs",
+            _ => "another file system",
+        };
+        format!("{name}, statfs type {magic:#x}")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        String::from(if cfg!(target_os = "macos") {
+            "expected APFS"
+        } else {
+            "expected NTFS"
+        })
+    }
+}
+
+/// Nanoseconds since 1970 now, by the computer's clock.
+fn now_ns() -> i64 {
+    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    i64::try_from(d.as_nanos()).unwrap()
+}
+
+/// Appends bytes to a file that exists, in place.
+fn append(path: &Path, bytes: &[u8]) {
+    let mut f = OpenOptions::new().append(true).open(path).unwrap();
+    f.write_all(bytes).unwrap();
+}
+
+/// Writes bytes over the start of a file that exists, in place, keeping
+/// its length.
+fn overwrite(path: &Path, bytes: &[u8]) {
+    let mut f = OpenOptions::new().write(true).open(path).unwrap();
+    f.write_all(bytes).unwrap();
+}
+
+/// Sets an item's modification time, as `touch -d`, `rsync -t`, an
+/// archive tool or the engine's own `Fs::set_meta` does.
+fn set_mtime(path: &Path, to_ns: i64) {
+    let to = UNIX_EPOCH + Duration::from_nanos(u64::try_from(to_ns).unwrap());
+    #[cfg(unix)]
+    let file = fs::File::open(path).unwrap();
+    // Windows opens a folder only with the backup flag
+    // (FILE_FLAG_BACKUP_SEMANTICS, 0x0200_0000), and changing a time
+    // needs the right to write attributes (FILE_WRITE_ATTRIBUTES, 0x100).
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        OpenOptions::new()
+            .access_mode(0x100)
+            .custom_flags(0x0200_0000)
+            .open(path)
+            .unwrap()
+    };
+    file.set_modified(to).unwrap();
+}
+
+/// Makes an empty folder or a small file at a free name.
+fn make(path: &Path, is_folder: bool) {
+    if is_folder {
+        fs::create_dir(path).unwrap();
+    } else {
+        fs::write(path, b"content").unwrap();
+    }
+}
+
+/// Removes what `make` made.
+fn unmake(path: &Path, is_folder: bool) {
+    if is_folder {
+        fs::remove_dir(path).unwrap();
+    } else {
+        fs::remove_file(path).unwrap();
+    }
+}
+
+// ---------------------------------------------------------------------
+// The scenes. Each runs on a volume with birth times and, on Linux, on
+// one without (the list at the end of the file).
+// ---------------------------------------------------------------------
+
+/// A birth time is reported exactly where the volume keeps one, and it is
+/// a time of making: near now for an item made now, by the same clock as
+/// the modification time.
+///
+/// Rule: `fs::Meta::birth_ns` (crates/core/src/fs.rs: "none where it does
+/// not, never a guess"); every `(l.birth_ns, meta.birth_ns)` match in
+/// crates/core/src/engine/scan.rs (`folder_known_here`, `same_folder`,
+/// `same_file`) takes "none" for "this volume keeps none" and goes to the
+/// rule without birth times. A zero or a copy of the modification time
+/// there would be compared as a birth time and decide alone.
+fn a_birth_time_is_reported_only_where_the_volume_keeps_one(v: &Volume) {
+    let day_ns: i64 = 24 * 3600 * 1_000_000_000;
+    let file = v.path("made-now.txt");
+    let folder = v.path("made-now");
+    fs::write(&file, b"content").unwrap();
+    fs::create_dir(&folder).unwrap();
+    for path in [&file, &folder] {
+        let who = v.who(path);
+        let m = v.look(path);
+        assert!(
+            (m.mtime_ns - now_ns()).abs() < day_ns,
+            "the modification time of an item made now is not near now: {m:?}"
+        );
+        match v.births {
+            Births::Kept => {
+                let birth = who.birth.unwrap();
+                assert!(
+                    (birth - now_ns()).abs() < day_ns,
+                    "the birth time of an item made now is not near now: {m:?}"
+                );
+            }
+            Births::NotKept => assert_eq!(who.birth, None),
+        }
+    }
+    // Not the modification time in disguise: a later write moves the one
+    // and not the other.
+    let born = v.who(&file);
+    v.clock_step();
+    append(&file, b" and more");
+    let after = v.look(&file);
+    assert_eq!(v.who(&file), born);
+    if let Some(birth) = born.birth {
+        assert!(
+            after.mtime_ns > birth,
+            "a file written after a clock step has a modification time ({}) not later than \
+             its birth time ({birth})",
+            after.mtime_ns
+        );
+    }
+}
+
+/// An item's number and birth time never change while it lives: not by a
+/// write into a file, a rename of it or of its folder, nor, for a folder,
+/// by items added to it or removed from it.
+///
+/// Rule: `Engine::folder_known_here` and `Engine::same_folder`
+/// (crates/core/src/engine/scan.rs): "with a birth time on both readings
+/// it decides alone", so a birth time that moved would make a share's
+/// folder read as made again (`mount_root_missing`), and `same_file`
+/// would read a moved file as a delete and a creation.
+fn an_items_number_and_birth_time_never_change_while_it_lives(v: &Volume) {
+    let folder = v.path("album");
+    let file = folder.join("photo.jpg");
+    fs::create_dir(&folder).unwrap();
+    fs::write(&file, b"first").unwrap();
+    let the_folder = v.who(&folder);
+    let the_file = v.who(&file);
+
+    // A write into the file, later by the volume's clock.
+    v.clock_step();
+    append(&file, b", then more");
+    assert_eq!(v.who(&file), the_file, "after a write into the file");
+    assert_eq!(v.who(&folder), the_folder, "after a write into its file");
+
+    // The folder gains and loses children.
+    v.clock_step();
+    fs::write(folder.join("new.txt"), b"new").unwrap();
+    fs::create_dir(folder.join("sub")).unwrap();
+    assert_eq!(v.who(&folder), the_folder, "after children were added");
+    fs::remove_file(folder.join("new.txt")).unwrap();
+    fs::remove_dir(folder.join("sub")).unwrap();
+    assert_eq!(v.who(&folder), the_folder, "after children were removed");
+
+    // The file renamed in its folder.
+    let renamed = folder.join("picture.jpg");
+    fs::rename(&file, &renamed).unwrap();
+    assert_eq!(v.who(&renamed), the_file, "after a rename of the file");
+    assert_eq!(v.who(&folder), the_folder, "after a rename inside it");
+
+    // The folder renamed: itself and what it holds stay who they were
+    // (E36: "a known child still inside").
+    let moved = v.path("pictures");
+    fs::rename(&folder, &moved).unwrap();
+    assert_eq!(v.who(&moved), the_folder, "after a rename of the folder");
+    assert_eq!(
+        v.who(&moved.join("picture.jpg")),
+        the_file,
+        "the file, after a rename of its folder"
+    );
+    assert_eq!(identity::read(&folder).unwrap(), None);
+}
+
+/// Setting an item's modification time, also to a time before it was
+/// made, leaves its number and birth time alone.
+///
+/// Rule: the same as above (`fs::Meta::birth_ns`: "it never changes for
+/// one item"). `touch -d`, `rsync -t`, `cp -p` and archive tools set old
+/// times on files and folders that exist, and the engine's own
+/// `Fs::set_meta` gives a download Hearth's modification time. A system
+/// that moves the birth time back with it (HFS+ did, to keep "made" at or
+/// before "modified") makes the folder another folder to
+/// `Engine::folder_known_here`.
+fn a_modification_time_set_back_keeps_the_birth_time(v: &Volume) {
+    // 2001-01-01, long before anything here was made.
+    let old_ns: i64 = 978_307_200 * 1_000_000_000;
+    let folder = v.path("touched");
+    let file = folder.join("touched.txt");
+    fs::create_dir(&folder).unwrap();
+    fs::write(&file, b"content").unwrap();
+    for path in [&file, &folder] {
+        let before = v.who(path);
+        set_mtime(path, old_ns);
+        assert_eq!(
+            v.look(path).mtime_ns,
+            old_ns,
+            "the time set on {}",
+            path.display()
+        );
+        assert_eq!(
+            v.who(path),
+            before,
+            "{} after its modification time was set to 2001",
+            path.display()
+        );
+    }
+}
+
+/// A rename, in the folder or into another, keeps the number and the
+/// birth time of a file and of a folder; a copy is another item, with its
+/// own number and its own birth time.
+///
+/// Rule: 3.4 rule 3, `Engine::find_moved` with `same_file` and
+/// `Engine::same_folder` (crates/core/src/engine/scan.rs): an item found
+/// at a new place under a known number with the known birth time is that
+/// item, moved; a copy must never pair with its original.
+fn a_rename_keeps_the_number_and_birth_time_and_a_copy_has_its_own(v: &Volume) {
+    let here = v.path("here");
+    let there = v.path("there");
+    fs::create_dir(&here).unwrap();
+    fs::create_dir(&there).unwrap();
+    let file = here.join("letter.txt");
+    let folder = here.join("box");
+    fs::write(&file, b"dear reader").unwrap();
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("inside.txt"), b"inside").unwrap();
+    let the_file = v.who(&file);
+    let the_folder = v.who(&folder);
+    let before = v.look(&file);
+
+    // A copy, made later by the volume's clock, as a program writes one:
+    // a new file with the same bytes. (A system's own copy call may clone
+    // times; the engine's rule needs only the number to be new.)
+    v.clock_step();
+    let copy = here.join("letter copy.txt");
+    fs::write(&copy, fs::read(&file).unwrap()).unwrap();
+    let the_copy = v.who(&copy);
+    assert_ne!(the_copy.number, the_file.number, "a copy's number");
+    if let (Some(copied), Some(original)) = (the_copy.birth, the_file.birth) {
+        assert!(
+            copied > original,
+            "a copy made after a clock step is not born later: {copied} against {original}"
+        );
+    }
+    let system_copy = here.join("letter system copy.txt");
+    fs::copy(&file, &system_copy).unwrap();
+    assert_ne!(
+        v.who(&system_copy).number,
+        the_file.number,
+        "the number of a copy made by the system's copy call"
+    );
+    let folder_copy = here.join("box copy");
+    fs::create_dir(&folder_copy).unwrap();
+    assert_ne!(v.who(&folder_copy).number, the_folder.number);
+
+    // Renames: in the folder, then into another folder.
+    let renamed = here.join("note.txt");
+    fs::rename(&file, &renamed).unwrap();
+    assert_eq!(v.who(&renamed), the_file, "a file renamed in its folder");
+    let moved = there.join("note.txt");
+    fs::rename(&renamed, &moved).unwrap();
+    assert_eq!(v.who(&moved), the_file, "a file moved to another folder");
+    // The rename is no edit: size and modification time are the file's
+    // own (`hash_only_for_what_it_was_read_from`, exec.rs, keeps a hash
+    // across the engine's rename exactly when these two are unchanged).
+    let after = v.look(&moved);
+    assert_eq!(
+        (after.size, after.mtime_ns),
+        (before.size, before.mtime_ns),
+        "a rename changed the size or the modification time"
+    );
+
+    let folder_renamed = here.join("case");
+    fs::rename(&folder, &folder_renamed).unwrap();
+    assert_eq!(v.who(&folder_renamed), the_folder, "a folder renamed");
+    let folder_moved = there.join("case");
+    fs::rename(&folder_renamed, &folder_moved).unwrap();
+    assert_eq!(v.who(&folder_moved), the_folder, "a folder moved");
+    assert_eq!(v.look(&folder_moved.join("inside.txt")).size, 6);
+
+    // The copies are still themselves.
+    assert_eq!(v.who(&copy), the_copy);
+}
+
+/// An editor's save by replacement (a new file written beside the target
+/// and renamed over it) leaves another item at the name: a new number. A
+/// save in place keeps the number and the birth time and shows in the
+/// size or the modification time.
+///
+/// Rule: 3.4 rules 1 and 2 (scan.rs, the module's "Matching": "same
+/// folder and name key is the same node, whatever its file id: editors
+/// save by rename"); `LocalRow::same_metadata` (crates/core/src/tree.rs)
+/// sees either save as a change, by the number or by the size and time;
+/// `has_known_name` (scan.rs) exists because a save by replacement
+/// changes a child's number, and `is_known_child` because a save in place
+/// changes its size and time.
+///
+/// The birth time at the name after a replacement differs by system and
+/// is asserted for each:
+///
+/// - Linux, macOS: the new file's own birth time (it is the item now at
+///   the name).
+/// - Windows: the replaced file's creation time. NTFS keeps the creation
+///   time of a name removed from a folder for 15 seconds and gives it to
+///   the next file to take that name ("tunnelling", made for exactly this
+///   save), so on Windows a birth time follows the name, not the item,
+///   and only the number says that the item is another.
+fn a_save_by_replacement_gives_the_name_another_item_and_a_save_in_place_keeps_it(v: &Volume) {
+    let target = v.path("report.txt");
+    fs::write(&target, b"first draft").unwrap();
+    let old = v.who(&target);
+
+    // By replacement: the temporary file is made later by the volume's
+    // clock, so "the new file's birth time" and "the old one's" differ
+    // where there are birth times.
+    v.clock_step();
+    let temp = v.path("report.txt.tmp~");
+    fs::write(&temp, b"second draft, saved by replacement").unwrap();
+    let new = v.who(&temp);
+    assert_ne!(new.number, old.number, "two files that both exist");
+    fs::rename(&temp, &target).unwrap();
+    let at_name = v.who(&target);
+    assert_eq!(
+        at_name.number, new.number,
+        "the name does not hold the file that was renamed onto it"
+    );
+    if cfg!(windows) {
+        assert_eq!(
+            at_name.birth, old.birth,
+            "Windows: the replaced file's creation time was expected at the name (tunnelling)"
+        );
+    } else {
+        assert_eq!(
+            at_name.birth, new.birth,
+            "the name does not carry the birth time of the file renamed onto it"
+        );
+        if let (Some(now), Some(before)) = (at_name.birth, old.birth) {
+            assert!(now > before, "the new file is not born after the old one");
+        }
+    }
+    assert_eq!(identity::read(&temp).unwrap(), None);
+
+    // In place, a longer content: the same item, another size.
+    let before = v.look(&target);
+    v.clock_step();
+    append(&target, b"; third draft, saved in place");
+    let after = v.look(&target);
+    assert_eq!(v.who(&target), at_name, "after a save in place");
+    assert_ne!(after.size, before.size);
+    assert!(
+        after.mtime_ns > before.mtime_ns,
+        "a save in place after a clock step did not move the modification time"
+    );
+
+    // In place, the same length: only the time says so.
+    let before = after;
+    v.clock_step();
+    overwrite(&target, b"SECOND");
+    let after = v.look(&target);
+    assert_eq!(v.who(&target), at_name, "after a save of the same length");
+    assert_eq!(after.size, before.size);
+    assert!(
+        after.mtime_ns > before.mtime_ns,
+        "a save of the same length after a clock step did not move the modification time"
+    );
+}
+
+/// An item deleted and made again under its name, at once and many
+/// times: where the volume keeps birth times, the number and the birth
+/// time together are never the pair the item had. Whether the number
+/// alone comes back is counted and logged, never relied on.
+///
+/// Rule: `Engine::folder_known_here` (scan.rs): "a volume hands a freed
+/// number to the next new item (ext4), so a folder deleted and made
+/// again can come back with the number it had ... The identity is the
+/// number and the birth time"; `same_file` and
+/// `Engine::is_the_pictured_item_after_its_rename` (exec.rs) for a file.
+/// A remade item with the pair it had is the old item to all of them.
+///
+/// Asserted for each system:
+///
+/// - Linux (ext4): the pair differs. The number may come back, so the
+///   birth time must then differ.
+/// - macOS (APFS): the number is never handed out again.
+/// - Windows (NTFS): the number is never the same (a record handed out
+///   again carries a new sequence number), and the birth time is the
+///   same: the creation time of the deleted name is given to the item
+///   that takes the name within 15 seconds (tunnelling). On Windows the
+///   birth time alone therefore does not tell the two apart; the number
+///   does.
+/// - A volume without birth times: nothing to assert of a pair; the
+///   count shows that the number comes back, which is why the engine has
+///   its other rule there.
+///
+/// Every life is looked at before the verdict, so a failure says how
+/// often the pair came back, not only that it did once.
+fn an_item_made_again_at_once_is_never_the_pair_it_was(v: &Volume) {
+    let mut same_pair = Vec::new();
+    for (what, is_folder) in [("a file", false), ("a folder", true)] {
+        let path = v.path(if is_folder { "remade" } else { "remade.txt" });
+        make(&path, is_folder);
+        let mut was = v.who(&path);
+        let (mut reused, mut pairs) = (0, 0);
+        for life in 1..=REMAKES {
+            unmake(&path, is_folder);
+            make(&path, is_folder);
+            let is = v.who(&path);
+            if is.number == was.number {
+                reused += 1;
+            }
+            if is == was && v.births == Births::Kept {
+                pairs += 1;
+            }
+            if cfg!(any(target_os = "macos", windows)) {
+                assert_ne!(
+                    is.number, was.number,
+                    "{what} made again got the number it had (life {life}); APFS and NTFS \
+                     were expected never to hand one out again"
+                );
+            }
+            if cfg!(windows) {
+                assert_eq!(
+                    is.birth, was.birth,
+                    "Windows: {what} made again under its name within 15 seconds was expected \
+                     to carry the old creation time (tunnelling) (life {life})"
+                );
+            }
+            was = is;
+        }
+        say(&format!(
+            "{what} deleted and made again at once, {REMAKES} times, {:?}: the old number \
+             came back {reused} times, the old number and birth time together {pairs} times",
+            v.births
+        ));
+        if pairs > 0 {
+            same_pair.push(format!("{what}: {pairs} of {REMAKES} lives"));
+        }
+        unmake(&path, is_folder);
+    }
+    assert!(
+        same_pair.is_empty(),
+        "an item deleted and made again at once came back with the number and the birth time \
+         it had ({}): the engine would take it for the item it knew",
+        same_pair.join("; ")
+    );
+}
+
+/// The same for an item that has lived through one step of the volume's
+/// clock before it is deleted and made again at once: the bound of the
+/// scene above. A birth time has the grain of the volume's clock (a
+/// kernel tick on ext4), so two items made within one step can share
+/// it; an item the engine has known for longer than a step cannot be
+/// met again as a remade one with the pair it had. On Linux and macOS
+/// the remade item is born later. (Windows gives the old creation time
+/// to the name for 15 seconds; its answer is asserted in the scene
+/// above, and here only that the number is another.)
+///
+/// Rule: as above, `Engine::folder_known_here` and `same_file`.
+fn an_item_that_lived_a_clock_step_is_never_the_pair_it_was_when_made_again(v: &Volume) {
+    // On a volume without birth times there is no pair to hold, and its
+    // clock may step once a second: once is enough to run the code.
+    let lives = if v.births == Births::Kept { 40 } else { 1 };
+    for is_folder in [false, true] {
+        let path = v.path(if is_folder { "later" } else { "later.txt" });
+        make(&path, is_folder);
+        for life in 1..=lives {
+            let was = v.who(&path);
+            v.clock_step();
+            unmake(&path, is_folder);
+            make(&path, is_folder);
+            let is = v.who(&path);
+            if cfg!(windows) {
+                assert_ne!(is.number, was.number, "life {life}");
+            } else if let (Some(now), Some(before)) = (is.birth, was.birth) {
+                assert!(
+                    now > before,
+                    "an item made again after a clock step is not born later (life {life}): \
+                     {is:?} after {was:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A rename that changes only the case of a name, done in two steps
+/// through a temporary name beside it as the engine does it
+/// (`fs::layout::beside`, crates/core/src/fs.rs), keeps the identity of a
+/// file and of a folder at each step.
+///
+/// Rule: `Engine::is_the_pictured_item_after_its_rename`
+/// (crates/core/src/engine/exec.rs): after each of the two renames the
+/// item at the name must be the pictured one by number and birth time,
+/// or the step is not finished and the folder is read again.
+///
+/// Whether the old spelling still reaches the item is asserted for each
+/// system: it does on APFS and NTFS (one name to them), it does not on
+/// ext4.
+fn a_case_only_rename_in_two_steps_keeps_the_identity(v: &Volume) {
+    let folder = v.path("letters");
+    fs::create_dir(&folder).unwrap();
+    for (lower, upper, is_folder) in [
+        ("report.txt", "Report.txt", false),
+        ("drafts", "Drafts", true),
+    ] {
+        let from = folder.join(lower);
+        let middle = folder.join(format!(".17{}", hearth_sync_core::names::TEMP_SUFFIX));
+        let to = folder.join(upper);
+        if is_folder {
+            fs::create_dir(&from).unwrap();
+            fs::write(from.join("inside.txt"), b"inside").unwrap();
+        } else {
+            fs::write(&from, b"content").unwrap();
+        }
+        let it = v.who(&from);
+        fs::rename(&from, &middle).unwrap();
+        assert_eq!(v.who(&middle), it, "{lower} at the temporary name");
+        assert_eq!(identity::read(&from).unwrap(), None);
+        fs::rename(&middle, &to).unwrap();
+        assert_eq!(v.who(&to), it, "{lower} at {upper}");
+        assert_eq!(identity::read(&middle).unwrap(), None);
+        if is_folder {
+            assert_eq!(v.look(&to.join("inside.txt")).kind, EntryKind::File);
+        }
+        // The old spelling.
+        let by_old_name = identity::read(&from).unwrap();
+        if CASE_BLIND {
+            let m = by_old_name.expect("the old spelling reaches the item on this volume");
+            assert_eq!(m.file_id, it.number);
+        } else {
+            assert_eq!(by_old_name, None, "the old spelling is another name here");
+        }
+        // The folder holds one entry of that name, spelled the new way.
+        let names: Vec<String> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.eq_ignore_ascii_case(lower))
+            .collect();
+        assert_eq!(names, [upper]);
+    }
+}
+
+/// A file and a folder that take one name in turn are never confused: the
+/// reading says what is there now, a folder has no size, and a link is a
+/// link, never what it points at. Whether the number passes from the one
+/// to the other is logged, not relied on.
+///
+/// Rule: `LocalRow::same_metadata` (crates/core/src/tree.rs: "an item of
+/// another kind is never the same, whatever its number and times say: a
+/// volume hands a freed number out again, to a folder as to a file");
+/// `Engine::is_the_pictured_item` (exec.rs) and `is_known_child`
+/// (scan.rs) match on the kind before anything else; `has_known_name`'s
+/// "retype".
+fn a_file_and_a_folder_under_one_name_are_never_confused(v: &Volume) {
+    let name = v.path("thing");
+    fs::write(&name, b"a file").unwrap();
+    let as_file = v.look(&name);
+    assert_eq!(as_file.kind, EntryKind::File);
+    assert_eq!(as_file.size, 6);
+
+    fs::remove_file(&name).unwrap();
+    fs::create_dir(&name).unwrap();
+    let as_folder = v.look(&name);
+    assert_eq!(as_folder.kind, EntryKind::Folder);
+    assert_eq!(as_folder.size, 0, "a folder's size is reported as 0");
+    fs::write(name.join("child"), b"x").unwrap();
+    assert_eq!(v.look(&name).size, 0);
+    fs::remove_file(name.join("child")).unwrap();
+
+    fs::remove_dir(&name).unwrap();
+    fs::write(&name, b"a file again").unwrap();
+    let again = v.look(&name);
+    assert_eq!(again.kind, EntryKind::File);
+    say(&format!(
+        "a name retyped file, folder, file, {:?}: the folder {} the file's number; the second \
+         file {} the folder's",
+        v.births,
+        if as_folder.file_id == as_file.file_id {
+            "got"
+        } else {
+            "did not get"
+        },
+        if again.file_id == as_folder.file_id {
+            "got"
+        } else {
+            "did not get"
+        },
+    ));
+
+    // A file and a folder side by side: two numbers, one volume.
+    let beside = v.path("thing beside");
+    fs::create_dir(&beside).unwrap();
+    let folder_beside = v.look(&beside);
+    assert_ne!(folder_beside.file_id.id, again.file_id.id);
+    assert_eq!(folder_beside.file_id.volume, again.file_id.volume);
+
+    // Links: reported as links with their target, not followed.
+    for (link, target, is_folder) in [
+        ("link to folder", "thing beside", true),
+        ("link to file", "thing", false),
+    ] {
+        let link = v.path(link);
+        #[cfg(unix)]
+        {
+            let _ = is_folder;
+            std::os::unix::fs::symlink(target, &link).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let made = if is_folder {
+                std::os::windows::fs::symlink_dir(target, &link)
+            } else {
+                std::os::windows::fs::symlink_file(target, &link)
+            };
+            // ERROR_PRIVILEGE_NOT_HELD: Windows lets only an
+            // administrator, or anyone in developer mode, make a link.
+            if made.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
+                say("NOT RUN: the look at a link: this account may not make links");
+                return;
+            }
+            made.unwrap();
+        }
+        let m = v.look(&link);
+        assert_eq!(m.kind, EntryKind::Symlink(String::from(target)));
+        assert_ne!(m.file_id, folder_beside.file_id);
+        assert_ne!(m.file_id, again.file_id);
+    }
+}
+
+/// No two items that exist at once share a number, files and folders
+/// alike, and all of one folder tree are on one volume; a second name
+/// for one file (a hard link) is the same item under both names.
+///
+/// Rule: `ids::FileId` (crates/core/src/ids.rs: "two different files
+/// never share one while both exist"), which the store's (volume, file
+/// id) index and `Engine::find_moved` rest on; `find_moved` takes the
+/// old place for empty when what stands there has another number
+/// (`m.file_id != meta.file_id`), which a hard link left at the old
+/// place is not.
+fn no_two_items_share_a_number_while_both_exist(v: &Volume) {
+    let top = v.path("many");
+    fs::create_dir(&top).unwrap();
+    let mut numbers = BTreeSet::new();
+    let mut volumes = BTreeSet::new();
+    let mut made = 0;
+    for d in 0..20 {
+        let dir = top.join(format!("folder {d}"));
+        fs::create_dir(&dir).unwrap();
+        let m = v.look(&dir);
+        numbers.insert(m.file_id.id);
+        volumes.insert(m.file_id.volume);
+        made += 1;
+        for f in 0..25 {
+            let file = dir.join(format!("file {f}"));
+            // Some empty, some with content: an empty file has a number
+            // of its own too.
+            fs::write(&file, if f % 2 == 0 { &b""[..] } else { &b"x"[..] }).unwrap();
+            let m = v.look(&file);
+            numbers.insert(m.file_id.id);
+            volumes.insert(m.file_id.volume);
+            made += 1;
+        }
+    }
+    assert_eq!(numbers.len(), made, "two items share a number");
+    assert_eq!(volumes.len(), 1, "one folder tree on more than one volume");
+
+    let first = top.join("folder 0").join("file 1");
+    let second = top.join("folder 1").join("second name");
+    fs::hard_link(&first, &second).unwrap();
+    assert_eq!(v.who(&second), v.who(&first), "two names of one file");
+    let it = v.who(&first);
+    fs::remove_file(&first).unwrap();
+    assert_eq!(v.who(&second), it, "the file under its remaining name");
+}
+
+/// What the change time says. On Linux and macOS a rename moves the
+/// change time of the renamed file and leaves its modification time; and
+/// a save in place whose modification time is put back still shows in
+/// the change time. Windows keeps a change time too, but this layer
+/// reports none (0), so there such a save is invisible to the metadata
+/// the scanner compares: asserted as it is, a known limit.
+///
+/// Rule: `LocalRow::same_metadata` (crates/core/src/tree.rs) compares
+/// the change time, the one field a program cannot set, to catch the
+/// second case; `Engine::is_the_pictured_item_after_its_rename` (exec.rs:
+/// "the rename moved the change time, so a file is known by its number
+/// and, where the volume keeps one, its birth time") drops that
+/// comparison after the engine's own rename because of the first.
+fn the_change_time_moves_with_a_rename_and_with_a_hidden_edit(v: &Volume) {
+    let file = v.path("ledger.txt");
+    fs::write(&file, b"1234567890").unwrap();
+    let before = v.look(&file);
+
+    v.clock_step();
+    let renamed = v.path("ledger-2.txt");
+    fs::rename(&file, &renamed).unwrap();
+    let after_rename = v.look(&renamed);
+    assert_eq!(after_rename.mtime_ns, before.mtime_ns);
+    if cfg!(windows) {
+        assert_eq!((before.ctime_ns, after_rename.ctime_ns), (0, 0));
+    } else {
+        assert!(
+            after_rename.ctime_ns > before.ctime_ns,
+            "a rename after a clock step did not move the change time"
+        );
+    }
+
+    // The same length written in place, and the time put back.
+    v.clock_step();
+    overwrite(&renamed, b"0987654321");
+    set_mtime(&renamed, after_rename.mtime_ns);
+    let after_edit = v.look(&renamed);
+    assert_eq!(after_edit.file_id, after_rename.file_id);
+    assert_eq!(after_edit.size, after_rename.size);
+    assert_eq!(
+        after_edit.mtime_ns, after_rename.mtime_ns,
+        "the modification time was not put back exactly"
+    );
+    if cfg!(windows) {
+        assert_eq!(
+            after_edit, after_rename,
+            "Windows: with no change time read, an edit of the same length with its time put \
+             back was expected to read as no change"
+        );
+    } else {
+        assert!(
+            after_edit.ctime_ns > after_rename.ctime_ns,
+            "an edit with its modification time put back does not show in the change time"
+        );
+    }
+}
+
+/// The engine's own swap (`Fs::exchange`: `RENAME_EXCHANGE`) and its
+/// rename that replaces nothing (`Fs::rename_noreplace`:
+/// `RENAME_NOREPLACE`) move items whole: after a swap each name holds
+/// the other item, number and birth time, and nothing else of either
+/// changed. Linux only: the calls of the other two systems
+/// (`renamex_np`, `ReplaceFileW`) have no layer here yet to test through.
+///
+/// Rule: the download's swap (crates/core/src/fs.rs: "the old file ends
+/// up under the temp name, so the engine examines what it replaced");
+/// `Engine::is_the_pictured_item` (exec.rs) is asked of the item at the
+/// temporary name after it.
+#[cfg(target_os = "linux")]
+fn the_engines_swap_moves_both_items_whole(v: &Volume) {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+    let target = v.path("synced.txt");
+    let temp = v.path(".42.download");
+    fs::write(&target, b"the person's file").unwrap();
+    v.clock_step();
+    fs::write(&temp, b"Hearth's newer content").unwrap();
+    let (old, new) = (v.who(&target), v.who(&temp));
+    let (old_meta, new_meta) = (v.look(&target), v.look(&temp));
+
+    renameat_with(CWD, &temp, CWD, &target, RenameFlags::EXCHANGE).unwrap();
+    assert_eq!(v.who(&target), new, "the target after the swap");
+    assert_eq!(v.who(&temp), old, "the temporary name after the swap");
+    let (at_target, at_temp) = (v.look(&target), v.look(&temp));
+    assert_eq!(
+        (at_target.size, at_target.mtime_ns),
+        (new_meta.size, new_meta.mtime_ns)
+    );
+    assert_eq!(
+        (at_temp.size, at_temp.mtime_ns),
+        (old_meta.size, old_meta.mtime_ns)
+    );
+
+    // A rename that replaces nothing refuses a taken name and moves
+    // neither item.
+    let refused = renameat_with(CWD, &temp, CWD, &target, RenameFlags::NOREPLACE);
+    assert_eq!(refused, Err(rustix::io::Errno::EXIST));
+    assert_eq!(v.who(&target), new);
+    assert_eq!(v.who(&temp), old);
+    let free = v.path("free name.txt");
+    renameat_with(CWD, &temp, CWD, &free, RenameFlags::NOREPLACE).unwrap();
+    assert_eq!(v.who(&free), old);
+}
+
+/// Each scene as a test on the volume of the build directory, which
+/// keeps birth times, and, on Linux, as a second test on the volume
+/// without them that `HEARTH_FS_NOBIRTH_DIR` names.
+macro_rules! on_real_disks {
+    ($($(#[$attr:meta])* $scene:ident,)*) => {
+        mod with_birth_times {
+            $(
+                $(#[$attr])*
+                #[test]
+                fn $scene() {
+                    super::$scene(&super::Volume::of_the_build());
+                }
+            )*
+        }
+
+        #[cfg(target_os = "linux")]
+        mod without_birth_times {
+            $(
+                $(#[$attr])*
+                #[test]
+                fn $scene() {
+                    if let Some(v) = super::Volume::without_birth_times(stringify!($scene)) {
+                        super::$scene(&v);
+                    }
+                }
+            )*
+        }
+    };
+}
+
+on_real_disks! {
+    a_birth_time_is_reported_only_where_the_volume_keeps_one,
+    an_items_number_and_birth_time_never_change_while_it_lives,
+    a_modification_time_set_back_keeps_the_birth_time,
+    a_rename_keeps_the_number_and_birth_time_and_a_copy_has_its_own,
+    a_save_by_replacement_gives_the_name_another_item_and_a_save_in_place_keeps_it,
+    an_item_made_again_at_once_is_never_the_pair_it_was,
+    an_item_that_lived_a_clock_step_is_never_the_pair_it_was_when_made_again,
+    a_case_only_rename_in_two_steps_keeps_the_identity,
+    a_file_and_a_folder_under_one_name_are_never_confused,
+    no_two_items_share_a_number_while_both_exist,
+    the_change_time_moves_with_a_rename_and_with_a_hidden_edit,
+    #[cfg(target_os = "linux")]
+    the_engines_swap_moves_both_items_whole,
+}

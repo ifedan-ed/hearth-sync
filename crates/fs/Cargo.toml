@@ -7,5 +7,24 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+# The answer type the engine reads (`fs::Meta`) and the file id in it.
+hearth-sync-core = { path = "../core" }
+
+# Linux: statx, the one call that says whether a volume keeps a birth
+# time at all (std's metadata cannot tell "none" from an error), through
+# rustix's safe wrapper.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs", "std"] }
+
+# Windows: the 128-bit file id (`FILE_ID_INFO`), which std does not
+# offer on a stable compiler.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+# Scratch folders for the real-disk tests, made under the build directory.
+tempfile = "3"
+
 [lints]
 workspace = true

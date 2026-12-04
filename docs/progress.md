@@ -2,6 +2,51 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: real disks held to the identity rules (branch core-fix-realdisk)
+
+Tests only, and the one reading they need; no rule of the engine
+changed, no public type of the core changed.
+
+Done:
+
+- `crates/fs/src/identity.rs`: `identity::read(path)`, one look at one
+  item as the core's `fs::Meta` (kind, number, birth time, size, times)
+  on Linux (statx), macOS (lstat) and Windows (one handle, the 128-bit
+  file id). For the owner of `crates/fs`: the Linux layer on the client
+  branches builds its `Meta` in `LinuxFs::meta` from a statx mask
+  without `BTIME` and has no `birth_ns` yet; when it meets this branch
+  it should build from `identity` (or the tests be pointed at it), so
+  that what is tested is what the engine reads. That crate there
+  forbids `unsafe`; the Windows file id here needs one small block.
+- `crates/fs/tests/real_disk_identity.rs`: twelve scenes, each run on
+  the build directory's volume (with birth times) and, on Linux, on a
+  volume without (`HEARTH_FS_NOBIRTH_DIR`). The list and the rule each
+  leans on are in the file.
+- `.github/workflows/ci.yml`: the ubuntu runner makes and mounts an ext2
+  image with 128-byte inodes and sets the variable.
+
+Ran on the test machine (Linux x86, ext4 under the build directory),
+`cargo test -p hearth-sync-fs`, with clippy and the format check: 23
+pass, 1 fails. The scenes without birth times did not run there (no
+right to mount; they printed so); with the variable pointed at a tmpfs
+they fail as they must ("reports birth times").
+
+Open:
+
+- The failing test is a finding, not a fault of the test:
+  `with_birth_times::an_item_made_again_at_once_is_never_the_pair_it_was`.
+  ext4 gave a file remade at once its old number and birth time in 148
+  of 200 lives, a folder in 156 of 200. The bound holds
+  (`an_item_that_lived_a_clock_step_is_never_the_pair_it_was_when_made_again`).
+  For the lead to rule on; docs/core-design.md, "A folder's identity",
+  says what it means.
+- Unproven until the run on GitHub: everything on macOS and Windows
+  (written from the systems' documentation, never compiled), and the
+  scenes without birth times on Linux.
+- Expected to fail on macOS if APFS does what HFS+ did:
+  `a_modification_time_set_back_keeps_the_birth_time` (a modification
+  time set before the birth time moves the birth time back).
+
 ## 2026-12-04 (night): the core author's round on core-fix (review-core7's findings, the simulator's seeds, two merges)
 
 docs/decisions.md has each point in full; this is the list, what ran,

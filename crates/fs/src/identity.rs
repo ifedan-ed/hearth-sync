@@ -1,0 +1,275 @@
+//! What a real disk reports of one item: its kind, its file number, its
+//! birth time, its size and its times, as the core's `fs::Meta`.
+//!
+//! This is the one place that turns a system's answer into the facts the
+//! engine knows an item by (docs/core-design.md, "A folder's identity"):
+//! every `Fs::stat` and `Fs::list_dir` of a real file system is to build
+//! its `Meta` from here, so that what `tests/real_disk_identity.rs` proves
+//! of a real volume is proved of what the engine reads.
+//!
+//! Invariants:
+//!
+//! - One call, one look: every field comes from a single answer of the
+//!   system about a single item (one `statx`, one `lstat`, one open
+//!   handle), never from two looks a rename could fall between.
+//! - A link is reported as a link; nothing is followed.
+//! - `birth_ns` is none exactly where the system says it keeps no birth
+//!   time for the item. It is never zero, never the modification time and
+//!   never a guess.
+//! - The file number is the whole number the system has: device and inode
+//!   on Linux and macOS, the volume serial number and the 128-bit file id
+//!   on Windows (the 64-bit index is not unique on ReFS).
+//!
+//! What this does not do, because it needs the sync root: an item on
+//! another device than the root, or the root of a mount, is `Special` to
+//! the engine; the `Fs` implementation decides that from the kind and the
+//! volume returned here.
+
+use std::io;
+use std::path::Path;
+
+use hearth_sync_core::fs::Meta;
+
+/// The metadata of the item at `path`, or none if nothing is there (also
+/// when a part of the path is not a folder).
+///
+/// # Errors
+///
+/// The system's error when the item cannot be looked at for any other
+/// reason (no right to search its folder, a disk that fails).
+pub fn read(path: &Path) -> io::Result<Option<Meta>> {
+    imp::read(path)
+}
+
+/// Nanoseconds since 1970 from seconds and nanoseconds, saturating far
+/// outside the range a file can have (year 2262).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn ns(sec: i64, nsec: i64) -> i64 {
+    sec.saturating_mul(1_000_000_000).saturating_add(nsec)
+}
+
+/// A link's target as text, for the problem list; empty when it cannot be
+/// read (the link went away since the look).
+fn link_target(path: &Path) -> String {
+    std::fs::read_link(path)
+        .map(|t| t.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::io;
+    use std::path::Path;
+
+    use hearth_sync_core::fs::{EntryKind, Meta};
+    use hearth_sync_core::ids::FileId;
+    use rustix::fs::{AtFlags, CWD, FileType, StatxFlags};
+    use rustix::io::Errno;
+
+    use super::{link_target, ns};
+
+    /// One `statx`, not following a link. The birth time is asked for and
+    /// taken only when the answer's mask says the volume filled it in:
+    /// a volume that keeps none (ext2 and ext4 with 128-byte inodes, NFS
+    /// before 4.2, many FUSE and network file systems) leaves the bit
+    /// clear and the field zero.
+    pub(super) fn read(path: &Path) -> io::Result<Option<Meta>> {
+        let st = match rustix::fs::statx(
+            CWD,
+            path,
+            AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT,
+            StatxFlags::BASIC_STATS | StatxFlags::BTIME,
+        ) {
+            Ok(st) => st,
+            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mode = u32::from(st.stx_mode);
+        let kind = match FileType::from_raw_mode(mode) {
+            FileType::RegularFile => EntryKind::File,
+            FileType::Directory => EntryKind::Folder,
+            FileType::Symlink => EntryKind::Symlink(link_target(path)),
+            _ => EntryKind::Special,
+        };
+        let has_birth = StatxFlags::from_bits_retain(st.stx_mask).contains(StatxFlags::BTIME);
+        Ok(Some(Meta {
+            size: if kind == EntryKind::File {
+                st.stx_size
+            } else {
+                0
+            },
+            kind,
+            file_id: FileId {
+                volume: (u64::from(st.stx_dev_major) << 32) | u64::from(st.stx_dev_minor),
+                id: u128::from(st.stx_ino),
+            },
+            mtime_ns: ns(st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)),
+            ctime_ns: ns(st.stx_ctime.tv_sec, i64::from(st.stx_ctime.tv_nsec)),
+            // The owner's execute bit is the one Hearth keeps (3.9).
+            exec: mode & 0o100 != 0,
+            birth_ns: has_birth.then(|| ns(st.stx_btime.tv_sec, i64::from(st.stx_btime.tv_nsec))),
+        }))
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::io;
+    use std::os::macos::fs::MetadataExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+    use std::path::Path;
+
+    use hearth_sync_core::fs::{EntryKind, Meta};
+    use hearth_sync_core::ids::FileId;
+
+    use super::{link_target, ns};
+
+    /// One `lstat`. macOS has a birth time field for every item; a volume
+    /// that keeps none answers zero there, which is reported as none (no
+    /// file was made in the first nanosecond of 1970). Not proven on a
+    /// real volume without birth times: the test runners have none.
+    pub(super) fn read(path: &Path) -> io::Result<Option<Meta>> {
+        let md = match std::fs::symlink_metadata(path) {
+            Ok(md) => md,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        let ft = md.file_type();
+        let kind = if ft.is_file() {
+            EntryKind::File
+        } else if ft.is_dir() {
+            EntryKind::Folder
+        } else if ft.is_symlink() {
+            EntryKind::Symlink(link_target(path))
+        } else {
+            EntryKind::Special
+        };
+        let birth = (md.st_birthtime(), md.st_birthtime_nsec());
+        Ok(Some(Meta {
+            size: if kind == EntryKind::File { md.len() } else { 0 },
+            kind,
+            file_id: FileId {
+                volume: md.dev(),
+                id: u128::from(md.ino()),
+            },
+            mtime_ns: ns(md.mtime(), md.mtime_nsec()),
+            ctime_ns: ns(md.ctime(), md.ctime_nsec()),
+            // The owner's execute bit is the one Hearth keeps (3.9).
+            exec: md.mode() & 0o100 != 0,
+            birth_ns: (birth != (0, 0)).then(|| ns(birth.0, birth.1)),
+        }))
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::fs::OpenOptions;
+    use std::io;
+    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+    use std::os::windows::io::AsRawHandle as _;
+    use std::path::Path;
+
+    use hearth_sync_core::fs::{EntryKind, Meta};
+    use hearth_sync_core::ids::FileId;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    use super::link_target;
+
+    /// 1601-01-01 to 1970-01-01 in the 100-nanosecond steps Windows counts
+    /// file times in.
+    const EPOCH_1970: i128 = 116_444_736_000_000_000;
+
+    /// Nanoseconds since 1970 from a Windows file time, saturating.
+    fn ns(filetime: u64) -> i64 {
+        let ns = (i128::from(filetime) - EPOCH_1970) * 100;
+        i64::try_from(ns).unwrap_or(if ns < 0 { i64::MIN } else { i64::MAX })
+    }
+
+    /// `ERROR_FILE_NOT_FOUND` and `ERROR_PATH_NOT_FOUND` (a folder of the
+    /// path is missing) and `ERROR_DIRECTORY` (a part of it is a file):
+    /// nothing is at the path.
+    fn nothing_there(e: &io::Error) -> bool {
+        matches!(e.raw_os_error(), Some(2 | 3 | 267))
+    }
+
+    /// One handle on the item itself (a link or a junction is opened, not
+    /// what it points at; a folder needs the backup flag to be opened at
+    /// all), asking for no access: the times, the size, the kind and the
+    /// file id are then all read from that handle, so they are of one
+    /// item even if its name is taken by another meanwhile. Sharing
+    /// everything, the look never makes another program's open, rename or
+    /// delete fail.
+    ///
+    /// The change time Windows keeps is not read: `ctime_ns` is 0 here
+    /// (`fs::Meta`: "0 where the OS has none"). The birth time is the
+    /// creation time; a volume that keeps none answers zero, reported as
+    /// none.
+    pub(super) fn read(path: &Path) -> io::Result<Option<Meta>> {
+        let file = match OpenOptions::new()
+            .access_mode(0)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(e) if nothing_there(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let md = file.metadata()?;
+        let mut id = FILE_ID_INFO::default();
+        // SAFETY: `file` is an open handle for the whole call; the buffer
+        // is a live, writable `FILE_ID_INFO`, the structure this
+        // information class fills, and the size passed is its size (a
+        // small constant that fits `u32`), so the system writes nothing
+        // outside it. The structure is plain integers: any bytes written
+        // are a valid value.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut id).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ft = md.file_type();
+        let kind = if ft.is_symlink() {
+            EntryKind::Symlink(link_target(path))
+        } else if ft.is_dir() {
+            EntryKind::Folder
+        } else if ft.is_file() {
+            EntryKind::File
+        } else {
+            EntryKind::Special
+        };
+        let created = md.creation_time();
+        Ok(Some(Meta {
+            size: if kind == EntryKind::File {
+                md.file_size()
+            } else {
+                0
+            },
+            kind,
+            file_id: FileId {
+                volume: id.VolumeSerialNumber,
+                id: u128::from_le_bytes(id.FileId.Identifier),
+            },
+            mtime_ns: ns(md.last_write_time()),
+            ctime_ns: 0,
+            exec: false,
+            birth_ns: (created != 0).then(|| ns(created)),
+        }))
+    }
+}
