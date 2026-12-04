@@ -951,6 +951,9 @@ fn mount_placed(before: &Snapshot, after: &Snapshot) -> Option<(String, String)>
 struct Shares<'a> {
     away: &'a mut BTreeMap<String, Live>,
     departed: &'a mut Departed,
+    /// Of those away, the ones a device was told are gone, each as
+    /// (device, mount).
+    told_gone: &'a mut BTreeSet<(String, String)>,
 }
 
 /// Mount `id` arrived at `mount` (NFC) between `before` and `after`.
@@ -988,8 +991,16 @@ fn share_arrived(
         }
         return;
     };
-    if shares.departed.get(mount).is_some_and(|left| left == id) {
+    // (A share no device was told had left comes back to devices for
+    // which it never went: their edits and deletes in it are known as
+    // such, and nothing may stay beside them.)
+    let told = shares.told_gone.iter().any(|(_, gone)| gone == id);
+    shares.told_gone.retain(|(_, gone)| gone != id);
+    let left_from_here = shares.departed.get(mount).is_some_and(|left| left == id);
+    if left_from_here {
         shares.departed.remove(mount);
+    }
+    if told && left_from_here {
         let mut there: BTreeMap<Hash, usize> = BTreeMap::new();
         for d in before.devices.values() {
             for (p, k) in &d.tree.entries {
@@ -1162,6 +1173,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // the mount's identity; and the folders mounts left, by place.
     let mut away: BTreeMap<String, Live> = BTreeMap::new();
     let mut departed: Departed = Departed::new();
+    // The shares away that some device has been told are gone (an answer
+    // that carries the mounts or their tag, sync-api 4, 6.3, 6.4, 6.7,
+    // received since the share left): only such a share left a folder
+    // behind anywhere (the lead on seed 20837, 2026-12-04: "Judge by what
+    // the device was told ... not Hearth's history").
+    // Each as (device, mount).
+    let mut told_gone: BTreeSet<(String, String)> = BTreeSet::new();
     // Per device, the contents in a departed share's folder that count as
     // live: made there by its person since the share left, or counted by
     // a restore's recount of the disks.
@@ -1224,6 +1242,21 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         .map(|(name, d)| (name.clone(), d.tree.clone()))
         .collect();
     for (i, step) in trace.steps.iter().enumerate() {
+        if let Event::Engine {
+            device,
+            action:
+                crate::trace::EngineAction::Request(crate::trace::Request {
+                    kind:
+                        crate::trace::RequestKind::Mounts
+                        | crate::trace::RequestKind::Changes
+                        | crate::trace::RequestKind::Tree
+                        | crate::trace::RequestKind::Wait,
+                    outcome: crate::trace::Outcome::Done,
+                }),
+        } = &step.event
+        {
+            told_gone.extend(away.keys().map(|id| (device.clone(), id.clone())));
+        }
         let before = trace.before(i);
         for (name, d) in &before.devices {
             if d.root == RootState::Present {
@@ -1956,6 +1989,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         &mut Shares {
                             away: &mut away,
                             departed: &mut departed,
+                            told_gone: &mut told_gone,
                         },
                         &mut live,
                         &mut may,
@@ -2194,17 +2228,8 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     .devices
                     .values()
                     .flat_map(|d| {
-                        // (And the mount's own folder waiting at its old
-                        // place, probe B: what is new in it waits with it.)
-                        let held: Vec<String> = local_folders_held(d)
-                            .into_iter()
-                            .map(|(p, _)| p)
-                            .chain(
-                                crate::check::folders_waiting_with_a_mount(d)
-                                    .into_iter()
-                                    .map(nfc_path),
-                            )
-                            .collect();
+                        let held: Vec<String> =
+                            local_folders_held(d).into_iter().map(|(p, _)| p).collect();
                         d.tree
                             .entries
                             .iter()
@@ -2337,7 +2362,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         // the team folder by id while Desk, offline, edited its copy
         // there; the edit stays in Desk's departed folder, and the entry's
         // content in home is no resurrection).
-        let departed_folders: Vec<String> = departed
+        // (Only on a device that was told the share left: to any other
+        // the mount is present and the change still to send, `told_gone`.)
+        let departed_now: Vec<(&String, &String)> = departed
             .iter()
             .filter(|(place, id)| {
                 step.after
@@ -2346,9 +2373,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     .get(*place)
                     .is_none_or(|now| now.id != **id)
             })
-            .map(|(place, _)| place.clone())
             .collect();
         for (device, changes) in &unsent {
+            let departed_folders: Vec<String> = departed_now
+                .iter()
+                .filter(|(_, id)| told_gone.contains(&(device.clone(), (*id).clone())))
+                .map(|(place, _)| (*place).clone())
+                .collect();
             // The folders this device keeps local: those that hold all
             // their person changed, and those that hold only a delete.
             let (held_all, held_deletes): (Vec<String>, Vec<String>) = {

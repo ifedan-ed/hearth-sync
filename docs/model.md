@@ -1883,22 +1883,6 @@ state of each):
   becomes exactly one conflict copy uploaded beside it; on the device
   the file takes the copy's name once inside the held folder and its
   move waits with the folder."
-- On a mount that waits (seed 21045), two cases: "(a) A mount whose
-  folder never came to this device (it arrives, or returns, at a place
-  the person's item holds): as you have it. Not synced here, waits
-  whole, never merged item by item, nothing written into it. (b) A
-  mount ALREADY synced on this device at its place, which Hearth then
-  moves to a place the person's item holds: this is R42's case with R10
-  ... the person's folder stays untouched, listed mount_place_taken,
-  nothing of it sent or merged; the share's folder keeps its old place
-  on the device, listed other_name with Hearth's place, and its content
-  syncs both ways by identity through that pair ... It ends when the
-  place is free: the folder moves, the listings go." The model has case
-  (a)'s wait for both; under it an engine that follows (b) is reported.
-  With it, seed 21031: "home's Team is listed name_clash, it and
-  everything below wait on Hearth and are not brought down, covered by
-  that one listing; the share's folder does not step aside and nothing
-  is merged into it."
 - Three rulings from the plan: a file listed `read_only_create` whose
   name Hearth then holds ("equal content is one item; different,
   Hearth's file comes down at the name and the device's becomes a
@@ -1919,6 +1903,176 @@ state of each):
   later that only passes because such a count was restarted."
 - The simulator's seed 43: a conflict copy of a conflict copy passes
   I9; not looked into yet.
+
+### A mount synced here, moved onto the person's folder (seeds 21045, 21031; 2026-12-04)
+
+The lead's ruling on the simulator's seed 21045, in two cases: "(a) A
+mount whose folder never came to this device (it arrives, or returns,
+at a place the person's item holds): as you have it. Not synced here,
+waits whole, never merged item by item, nothing written into it. Points
+3/4/6 of the hold rulings rest on this case and stand. (b) A mount
+ALREADY synced on this device at its place, which Hearth then moves to
+a place the person's item holds: this is R42's case with R10 ... the
+person's folder stays untouched, listed mount_place_taken, nothing of
+it sent or merged; the share's folder keeps its old place on the
+device, listed other_name with Hearth's place, and its content syncs
+both ways by identity through that pair (a web create p2/b comes down
+to "Team (2)/b"; a device create "Team (2)/c" goes up into the share at
+p2/c under the share's rights; an edit goes to its entry). It ends when
+the place is free: the folder moves, the listings go. The empty-folder
+rule is unchanged. I3 is not touched: nothing of the person's folder at
+p2 enters the share." And: "Regression both ways (a device that freezes
+the share in case (b) for good is refused as content owed; one that
+merges the person's p2 into the share is refused)."
+
+Its companion, seed 21031 (R10: "If Hearth later has another item that
+wants the old name in that folder, that one is the name clash and
+waits"): "home's Team is listed name_clash, it and everything below
+wait on Hearth and are not brought down, covered by that one listing;
+the share's folder does not step aside and nothing is merged into it.
+When the share's folder moves to its place, home's Team comes down."
+
+The model had case (a)'s wait for both, and the hold rulings (seed
+14152's A and B.1, seed 28211's points 1 to 3) were pinned on scenes
+that are case (b): a mount synced at its place, moved by `admin
+mount-move` onto the person's folder, the edited file in the mount's
+own folder. Asked which holds, the lead decided (2026-12-04, by R42 and
+R10: another side's rename "must not stop a person's work here from
+reaching Hearth"): "in a synced mount's own folder kept at its old
+place nothing is held: an edit there goes to its entry (n5/x becomes
+c9, nothing new in home); a person's move from home into that folder is
+a move into the share, sent with its edit under the share's rights (and
+the ordinary permission rows where the share refuses it); a web change
+in the share comes down into the folder at the old place. What keeps
+the hold rulings (14152 A/B.1, 28211 points 1 to 6, 21452, B.3): the
+person's own folder at the place (listed mount_place_taken: nothing of
+it sent, nothing into the share), every pointer into a case (a) mount
+(never came down, or returned to a taken place: not synced here), a
+mount the device does not sync at all, and folders held by name_clash."
+
+What changed:
+
+- The stand-in (`hold_back`): where the mount's own folder is on the
+  disk at another place than Hearth's, the hold has the mount's root
+  (its place) and what the disk has in the person's folder, nothing of
+  the mount's content; the root covers nothing below it, so the merge's
+  ordinary listings in the mount's folder stand (a file made at the
+  name of Hearth's in a read-only share is `read_only_create`, Hearth's
+  the `name_clash`, as without the move).
+- I3 (`check_mount_place_taken`): a write of an entry the device has
+  synced, and a create of what the device holds at the same place in
+  its folder of the mount (or a conflict copy beside it), are the
+  mount's own content and pass; anything else into the mount is the
+  person's folder merged, reported as before.
+- The listings (`Listings::holds_the_place_alone`): the
+  `mount_place_taken` of such a mount explains its root alone, and the
+  person's folder's listing nothing of what Hearth has in the mount: a
+  difference there is content owed, I8. Such a mount is no waiting
+  mount (`in_waiting_mount`), so no file in its folder is "behind a
+  hold".
+- The mutant `HoldsUnsentEdits` also freezes such a mount, as the model
+  read it before.
+
+Regressions: `seed_21045_case_b_*` and its companion (the frozen share:
+I8 at the edit, the device's create and the web's create; the merged
+folder: I3; the web's file left on Hearth under the listings: I8),
+`seed_21031_*` and its companion (home's folder unlisted, and its file
+merged into the share's folder).
+
+The older regressions whose scenario is case (b) keep their scenario
+texts; their assertions changed as the decision requires, each saying
+so where it does: `seed_14152_*` (the move into the share is sent with
+its edit; before: the move waited and the edit went to `d2/n2`),
+`ruling_holds_point_1_*` on `RULING_HOLDS_MOVED_MOUNT` (the edit goes
+to its entry; before: new in home), `ruling_holds_point_2_*` on
+`RULING_HOLDS_FOLDER_GONE`, `ruling_holds_an_edit_against_a_changed_entry_*`,
+`ruling_holds_an_edit_of_a_deleted_entry_*` and their two companions
+(the same in the share), the five `ruling_holds_point_3_*` on
+`RULING_HOLDS_RIGHTS` and `RULING_HOLDS_NO_CREATE` (the ordinary
+permission rows: Hearth's version at the name, the edit a conflict copy
+beside it listed `read_only_create`, or sent where the rights give it;
+each run equals the run of the same scene without the mount's move),
+one row of `review6_finding_2_*` (Hearth moved the entry into the
+synced mount: the edit goes to its entry there), and
+`seed_10299_companion_*` (the file made in the read-only share's folder
+is listed `read_only_create`, which before was the fault; left unlisted
+it is reported). Their companions report the frozen share as content
+owed (`frozen_share_reported`: I8, and no "edit behind a hold").
+
+Where the hold rulings stay pinned: point 1 and point 2 in case (a) by
+`seed_28211_*` and `ruling_holds_point_1_unchanged_*` (a share that
+arrived at a taken place; the edit goes up new in home, its folder made
+new); seed 14152's A and B.1 in the person's folder at the place by
+`review6_finding_2_*` and `ruling_holds_*_own_folder`; point 3 there by
+`ruling_holds_point_3_the_file_is_listed_itself_inside_the_persons_folder`.
+A mount's own folder in case (a) cannot exist: the mount never came
+down.
+
+### Mounts by what the device was told (seed 20837; 2026-12-04)
+
+The lead: "Ruling of 2026-12-02, point 2: what the person puts at the
+place of a mount whose folder they removed, "a file or a folder, full
+or empty, is theirs: listed mount_place_taken". The empty-folder-is-the-
+mount's rule is only for a mount that arrives or moves to a place."
+And, corrected: a share away while its folder was removed and a folder
+made there returns as "a plain arrival at a taken place:
+mount_place_taken only, no mount_root_missing" only "if the device was
+TOLD the share left ... the device was offline across both the leave
+and the return and no answer it received said the share was away; by
+what it was told, a present mount's folder was removed and a folder
+made there, so the 2026-12-02 point 2 result (mount_root_missing on the
+mount, mount_place_taken on the person's folder) is right for it. Judge
+by what the device was told (the mounts answers it received), not
+Hearth's history." And: "a folder the person makes at a LEFT share's
+place while the share is away (the device was told of the leave, the
+leftover folder removed), seen by the device before any return, is an
+ordinary folder of home: it goes up into home, nothing listed. Only the
+folder the share left behind is taken up by content when the share
+returns; a folder made after the leftover was removed is the person's
+(if the device meets it only at the return: mount_place_taken, nothing
+of it into the share; an empty one is taken as the mount's)."
+
+The model judged by Hearth's history, and its stand-in acted on a
+share's leaving the moment it happened. Now:
+
+- A device is told at each answer that carries the mounts or their tag
+  (sync-api 4, 6.3, 6.4, 6.7: the `Mounts`, `Changes`, `Tree` and
+  `Wait` requests answered; docs/model-needs.md). The stand-in keeps a
+  leave from a device until its next round, and drops it where the
+  share is back at its place before that.
+- `History::told_mounts`: a folder stays known as a mount's, and its
+  removal by the person makes the mount's root missing, until the
+  device is told the mount left; a removal before that leaves no
+  departed folder behind (`removed_untold`); a move of the folder
+  before that is a move of a present mount's folder (`told_gone`).
+- A folder newly listed `no_longer_shared` is judged by the folder
+  (`History::departed_folder`), not by the path alone: a real engine
+  lists it at the step it is told, where the person has it by then.
+- The outcome: a change in a share's folder waits there (R6) only on a
+  device told the share left, and the returning mount's version may
+  stay beside it (R5, seed 113) only if some device was told. Before,
+  a content the person had replaced was let stay once whenever a share
+  left and came back, told or not.
+
+And the removed root's hold (the lead, the same day): "the person
+deletes a PRESENT share's folder (mount_root_missing, the durable
+hold); the share then leaves and the device is told; the share arrives
+again. The hold ended with the mount: the return is an arrival, the
+folder is made again and synced (E49 if the person's item stands
+there). Only a device never told of the leave keeps the hold." The
+history and the stand-in drop the hold at the answer that tells the
+device the mount is gone
+(`ruling_a_removed_roots_hold_ends_when_the_device_is_told_the_mount_left`
+and its companion: the told device that keeps the listing after the
+return is reported).
+
+Regressions: `seed_20837_a_mount_is_judged_by_what_the_device_was_told`
+(never told, full and empty; told, full and empty; seen before the
+return) and its companion (each device with the other's listing is
+reported; the merged folder is reported); `seed_113_companion_*` keeps
+its scenario, in which the device is never told: no file of the
+replaced content may stay, and the added one is I7's; the allowance is
+pinned by `seed_113_told_the_returning_mounts_version_may_stay_once`.
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 

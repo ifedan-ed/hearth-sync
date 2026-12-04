@@ -201,7 +201,10 @@ pub(crate) enum Mutant {
     /// I10 (the lead's ruling of 2026-12-04: "Holds keep names and moves,
     /// never unsent content, without exception"): keeps an unsent edit
     /// waiting behind a hold of a mount, on the device only and not listed
-    /// itself, as the reading before the ruling did.
+    /// itself, as the reading before the ruling did. And I8 (the lead's
+    /// ruling of 2026-12-04 on seed 21045, case (b)): freezes a mount the
+    /// device syncs, moved on Hearth to a place the person's folder
+    /// holds, with all in its folder at the old place.
     HoldsUnsentEdits,
 }
 
@@ -340,6 +343,9 @@ struct Dev {
     /// the mount is listed `mount_root_missing` wherever it goes, until a
     /// lost database or a confirmed replaced root (then it is made again).
     roots_missing: BTreeSet<NodeId>,
+    /// The shares that left since this device's last mounts answer: it
+    /// does not know yet (the lead on seed 20837).
+    untold_leaves: Vec<UntoldLeave>,
 }
 
 #[derive(Debug, Clone)]
@@ -1034,18 +1040,52 @@ impl World {
         }
     }
 
+    /// The roots of the mounts device `name` takes as present: Hearth's
+    /// present mounts, and those that left without the device being told
+    /// (the lead on seed 20837: to the device they are present).
+    fn mount_roots_as_told(&self, name: &str) -> BTreeSet<NodeId> {
+        self.mounts
+            .iter()
+            .filter(|m| m.present)
+            .filter_map(|m| lookup(&self.server, Namespace::Hearth, &m.path))
+            .chain(
+                self.devs
+                    .get(name)
+                    .into_iter()
+                    .flat_map(|d| d.untold_leaves.iter().map(|l| l.root)),
+            )
+            .collect()
+    }
+
+    /// A share is back at `place`: each device learns of it as it was
+    /// told of the leave. One never told that the share was away, which
+    /// finds it where it was, has nothing to learn: to it the mount was
+    /// there all along. One that finds it at another place is told both
+    /// now.
+    fn tell_share_back(&mut self, mount: &str, place: &str) {
+        for name in self.devs.keys().cloned().collect::<Vec<_>>() {
+            let untold = self.devs.get_mut(&name).and_then(|d| {
+                let at = d.untold_leaves.iter().position(|l| l.mount == mount)?;
+                Some(d.untold_leaves.remove(at))
+            });
+            match untold {
+                Some(left) if left.path == place => {}
+                Some(left) => {
+                    self.share_left_on(&name, mount, left.root, &left.path);
+                    self.share_back_on(&name, mount, place);
+                }
+                None => self.share_back_on(&name, mount, place),
+            }
+        }
+    }
+
     fn person(&mut self, side: &Side, act: &Act) {
         let applied = match side {
             Side::Web => self.web_act(act),
             Side::Device(name) => {
                 let time = self.time;
                 let mut next = self.next_id;
-                let roots: BTreeSet<NodeId> = self
-                    .mounts
-                    .iter()
-                    .filter(|m| m.present)
-                    .filter_map(|m| lookup(&self.server, Namespace::Hearth, &m.path))
-                    .collect();
+                let roots = self.mount_roots_as_told(name);
                 let applied = match self.devs.get_mut(name) {
                     Some(d) if d.root == RootState::Present => {
                         let mtime = time + d.skew * 1_000_000;
@@ -1297,9 +1337,7 @@ impl World {
                         None => self.make_mount_folder(&place),
                     }
                     let mount = self.mounts[i].name.clone();
-                    for name in self.devs.keys().cloned().collect::<Vec<_>>() {
-                        self.share_back_on(&name, &mount, &place);
-                    }
+                    self.tell_share_back(&mount, &place);
                 }
             }
             AdminOp::ShareLeave { path } => {
@@ -1318,9 +1356,18 @@ impl World {
                                 hidden.nodes.insert(id, n);
                             }
                         }
+                        // A device learns that a share left from a mounts
+                        // answer, at its next round, and acts on it then
+                        // (the lead on seed 20837, 2026-12-04: "Judge by
+                        // what the device was told (the mounts answers it
+                        // received), not Hearth's history").
                         let mount = self.mounts[i].name.clone();
-                        for name in self.devs.keys().cloned().collect::<Vec<_>>() {
-                            self.share_left_on(&name, &mount, root, path);
+                        for d in self.devs.values_mut() {
+                            d.untold_leaves.push(UntoldLeave {
+                                mount: mount.clone(),
+                                root,
+                                path: path.clone(),
+                            });
                         }
                     }
                     self.mounts[i].present = false;
@@ -2148,6 +2195,26 @@ impl World {
         {
             return false;
         }
+        // The round's mounts answer tells the device which shares left
+        // since its last one.
+        // A mount it is told is gone takes the hold of its removed
+        // folder with it (the lead, 2026-12-04: "The hold ended with the
+        // mount: the return is an arrival, the folder is made again and
+        // synced ... Only a device never told of the leave keeps the
+        // hold").
+        for left in self
+            .devs
+            .get_mut(name)
+            .map_or_default(|d| std::mem::take(&mut d.untold_leaves))
+        {
+            self.share_left_on(name, &left.mount, left.root, &left.path);
+            if let Some(d) = self.devs.get_mut(name) {
+                d.roots_missing.remove(&left.root);
+            }
+        }
+        let Some(dev) = self.devs.get(name).cloned() else {
+            return false;
+        };
         // `fault root-vanish-at`: the root goes inside this round's first
         // step, its scan, after the round found it there. The engine
         // keeps what it saw before (I6); the round ends.
@@ -3307,6 +3374,13 @@ impl World {
                 (here != *place).then(|| (place.clone(), here))
             })
             .collect();
+        // The roots of the mounts so kept and synced where they are (case
+        // (b)): held for their place alone, they cover nothing in them.
+        let synced_roots: BTreeSet<NodeId> = waiting_ends
+            .iter()
+            .filter(|_| self.mutant != Mutant::HoldsUnsentEdits)
+            .filter_map(|(place, _)| lookup(&self.server, Namespace::Hearth, place))
+            .collect();
         let mut blocked_nodes: Vec<NodeId> = Vec::new();
         // Each with the blocked path that covers it and the reason.
         let mut blocked_why: Vec<(NodeId, String, String)> = Vec::new();
@@ -3385,11 +3459,34 @@ impl World {
                 // (The waiting end holds what the disk has in it now: an
                 // item of Hearth's the round would put there is another
                 // item that wants the place, `newcomers_at_waiting_ends`.)
+                // The lead's ruling of 2026-12-04 on seed 21045, case
+                // (b): a mount this device already syncs, moved on
+                // Hearth to a place the person's folder holds, "keeps
+                // its old place on the device ... and its content syncs
+                // both ways by identity through that pair"; only "the
+                // person's folder stays untouched ... nothing of it sent
+                // or merged". There the hold has the mount's root (its
+                // place) and what the disk has in the person's folder,
+                // and nothing of the mount's content.
+                // (The mutant freezes such a mount whole, with every
+                // unsent edit in its folder, as the model did before.)
+                let end = waiting_ends.iter().find(|(place, _)| place == b);
+                if r == "mount_place_taken"
+                    && end.is_some()
+                    && self.mutant != Mutant::HoldsUnsentEdits
+                {
+                    let root = lookup(&self.server, Namespace::Hearth, b);
+                    let persons = lookup(&dev.tree, Namespace::Device(dev.ctx.volume), b);
+                    let below = |tree: &IdTree, top: Option<NodeId>| {
+                        top.is_some_and(|top| tree.subtree(top).contains(&id))
+                    };
+                    return root == Some(id)
+                        || below(&dev.tree, persons)
+                        || below(&s.device, persons);
+                }
                 candidates.iter().any(|p| is_within(p, b))
                     || (r == "mount_place_taken"
-                        && waiting_ends.iter().any(|(place, end)| {
-                            place == b && here.iter().any(|p| is_within(p, end))
-                        }))
+                        && end.is_some_and(|(_, end)| here.iter().any(|p| is_within(p, end))))
             }) else {
                 continue;
             };
@@ -3444,15 +3541,22 @@ impl World {
                     | "no_longer_shared"
                     | "mount_root_missing"
                     | "name_clash"
-            ) {
+            ) && !synced_roots.contains(&id)
+            {
                 held_whole.insert(id);
             }
             blocked_why.push((id, root.clone(), reason.clone()));
         }
+        // (A mount this device syncs at its old place, case (b), does
+        // not wait: its entries are written like any other's.)
         let waiting_mounts: Vec<String> = blocked
             .iter()
             .filter(|(_, r)| r == "mount_place_taken")
             .map(|(place, _)| place.clone())
+            .filter(|place| {
+                self.mutant == Mutant::HoldsUnsentEdits
+                    || !waiting_ends.iter().any(|(at, _)| at == place)
+            })
             .collect();
         let sent = self.send_held_edits(dev, s, &blocked_why, &waiting_mounts, became);
         // (The entries the device's files took are held where the files
@@ -3480,7 +3584,8 @@ impl World {
                 }
             }
         }
-        Self::newcomers_at_waiting_ends(dev, s, listed, &waiting_ends, became);
+        let frozen = self.mutant == Mutant::HoldsUnsentEdits;
+        Self::newcomers_at_waiting_ends(dev, s, listed, &waiting_ends, became, frozen);
         self.newcomers_wait_on_hearth(dev, s, listed, &blocked_nodes);
         // What waits with a folder held whole covers the folders held
         // for it: they are listed nothing of their own (the lead's ruling
@@ -3675,8 +3780,10 @@ impl World {
                 && !self.server.has(*id)
                 && dev.tree.path(*id).is_some_and(|p| {
                     let p = nfc(&p.join("/"));
-                    waiting_mounts.iter().any(|place| is_within(&p, place))
-                        || waiting_ends.iter().any(|(_, end)| is_within(&p, end))
+                    // (In the person's folder at a mount's place.)
+                    blocked
+                        .iter()
+                        .any(|(place, r)| r == "mount_place_taken" && is_within(&p, place))
                 })
         });
         let new_copies = became
@@ -4307,14 +4414,23 @@ impl World {
         listed: &mut BTreeMap<ListedAt, String>,
         waiting_ends: &[(String, String)],
         became: &BTreeMap<NodeId, NodeId>,
+        frozen: bool,
     ) {
         let on_disk: BTreeSet<NodeId> = became.values().copied().collect();
-        for (_, end) in waiting_ends {
+        for (place, end) in waiting_ends {
+            // (Not what Hearth has in the mount itself: that comes down
+            // into the folder, case (b) of the ruling on seed 21045.)
+            let of_the_mount = |id: NodeId| {
+                s.server
+                    .path(id)
+                    .is_some_and(|p| is_within(&nfc(&p.join("/")), place))
+            };
             let newcomers: Vec<(NodeId, String)> = s
                 .device
                 .nodes
                 .keys()
                 .filter(|id| !dev.tree.has(**id) && !on_disk.contains(*id) && s.server.has(**id))
+                .filter(|id| frozen || !of_the_mount(**id))
                 .filter_map(|id| {
                     let p = nfc(&s.device.path(*id)?.join("/"));
                     is_within(&p, end).then_some((*id, p))
@@ -6192,6 +6308,15 @@ impl World {
     }
 }
 
+/// A share's leaving that a device has not been told of: the mount's
+/// name in the scenario, its root and its place when it left.
+#[derive(Debug, Clone)]
+struct UntoldLeave {
+    mount: String,
+    root: NodeId,
+    path: String,
+}
+
 impl Dev {
     /// The lead's ruling of 2026-12-02, at the person's act `act` on this
     /// device: a delete or change of kind of the folder it knows as a
@@ -6341,6 +6466,7 @@ impl Dev {
             after_db_loss: false,
             known_mounts: BTreeSet::new(),
             roots_missing: BTreeSet::new(),
+            untold_leaves: Vec::new(),
         }
     }
 
