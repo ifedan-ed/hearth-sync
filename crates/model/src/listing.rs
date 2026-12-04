@@ -2429,6 +2429,23 @@ pub fn place_taken<'f>(path: &str, facts: &Facts<'f>) -> Option<&'f String> {
     {
         return Some(mount);
     }
+    // The lead's ruling of 2026-12-05 (the simulator's scene
+    // `races/place-mount-file`): "A person's FILE at an arriving (or
+    // moved, or returning) mount's place is treated as their folder there
+    // is: it stays untouched, listed mount_place_taken, nothing sent, the
+    // mount waits ... One rule for every item of the person's at a
+    // mount's place".
+    let file = facts.device.tree.get(path).is_some_and(|k| !k.is_folder());
+    if file {
+        let synced_here = facts
+            .device
+            .synced
+            .id_at(&at)
+            .is_some_and(|id| facts.server.tree.path_of(id).is_some());
+        return (!synced_here
+            && !crate::check::outside_sync(&facts.device.tree, path, facts.volume))
+        .then_some(mount);
+    }
     let folder = facts
         .device
         .tree

@@ -22225,3 +22225,193 @@ fn sim_21253_a_planned_overwrite_of_a_file_found_gone_counts_toward_the_pause() 
         assert_eq!(found.is_empty(), due, "{edited}: {}", all_found(&t));
     }
 }
+
+/// The simulator's seed 20995: `seed_21463_as_the_engine_ran_it`'s shape
+/// where Hearth renamed the file to a name outside sync. The program's
+/// write under the temporary name makes the device's file a new one of
+/// the person's; Hearth's file, which no device write reaches, keeps
+/// `c2`, and that content is not retired (the fix for seed 21463 had
+/// retired it, and I7 called it "on Hearth again"). Here by the trace of
+/// 21463's scene with Hearth's file put at a name outside sync in every
+/// snapshot from its rename on.
+#[test]
+fn sim_20995_a_file_hearth_renamed_out_of_sync_keeps_its_content() {
+    let mut t = seed_21463_as_the_engine_ran_it("c7");
+    let mut renamed = false;
+    for step in &mut t.steps {
+        renamed |= step.after.server.tree.entries.contains_key("F7.TXT");
+        if !renamed {
+            continue;
+        }
+        // Hearth's entry at the ignored name, with the synced content;
+        // what the device sent as its edit is a file of its own.
+        step.after.server.tree = edited(&step.after.server.tree, |tree| {
+            if let Some(id) = tree.ids.remove("F7.TXT") {
+                let kind = tree.entries.remove("F7.TXT").expect("the file");
+                tree.entries.insert(
+                    "~$lock.docx".into(),
+                    Kind::File {
+                        hash: "c4".into(),
+                        mtime: kind.mtime(),
+                    },
+                );
+                tree.ids.insert("~$lock.docx".into(), id);
+                if kind.hash().is_some_and(|h| h == "c7") {
+                    tree.entries.insert("F7.TXT".into(), kind);
+                    tree.ids.insert("F7.TXT".into(), id + 1_000);
+                }
+            }
+        });
+    }
+    assert!(
+        !reported(&t, Guarantee::I7, "content c4 gone"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The simulator's race scenes `crash-replace-file-*`: the engine puts
+/// Hearth's `c3` in place and dies before its record holds that; the
+/// person edits the file; the engine, back, finds both sides changed
+/// against its row and keeps the person's content as a conflict copy
+/// beside `c3`. Built from the stand-in's run of the scene in which the
+/// person edits before the download (the same conflict): a step that
+/// puts `c3` on the disk, the row unchanged, goes in before the edit.
+fn an_edit_over_a_download_the_record_did_not_hold() -> Trace {
+    let text = "hearth-sync-scenario 2\nseed 24\ndevice \"Lap\" ext4 +0\n---\n\
+                web mkdir \"D\"\nweb create \"D/f.txt\" c1\nsettle\nfault \"Lap\" offline\n\
+                web edit \"D/f.txt\" c3\n\"Lap\" edit \"D/f.txt\" c9\nfault \"Lap\" online\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let edit = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(&s.event, Event::Person { side, applied: true, .. }
+                if *side != hearth_sync_model::scenario::Side::Web)
+        })
+        .expect("the person's edit");
+    let mut placed = t.steps[edit - 1].clone();
+    placed.event = Event::Engine {
+        device: "Lap".into(),
+        action: EngineAction::Disk("put in place".into()),
+    };
+    let hearths = placed.after.server.tree.entries["D/f.txt"].clone();
+    let lap = placed.after.devices.get_mut("Lap").expect("the device");
+    lap.tree = edited(&lap.tree, |tree| {
+        tree.entries.insert("D/f.txt".into(), hearths);
+    });
+    t.steps.insert(edit, placed);
+    t
+}
+
+/// The lead: "where its own record did not yet hold that the file had
+/// Hearth's content, keeping the person's content as a conflict copy
+/// beside Hearth's is the safe outcome and is allowed ... A needless
+/// conflict copy after a crash is acceptable; a lost edit never is."
+#[test]
+fn race_a_conflict_copy_after_a_download_the_record_did_not_hold_is_allowed() {
+    let t = an_edit_over_a_download_the_record_did_not_hold();
+    assert!(
+        !reported(&t, Guarantee::I7, "content c3 gone"),
+        "{}",
+        all_found(&t)
+    );
+    // Its companion: the person's edit lost is I1's all the same.
+    let mut lost = an_edit_over_a_download_the_record_did_not_hold();
+    let at = lost
+        .steps
+        .iter()
+        .rposition(|s| matches!(s.event, Event::Settled))
+        .expect("a settled point");
+    without_content(&mut lost.steps[at].after, "c9");
+    assert!(reported(&lost, Guarantee::I1, "c9"), "{}", all_found(&lost));
+}
+
+/// The lead's ruling of 2026-12-05 (the simulator's scene
+/// `races/place-mount-file`): "A person's FILE at an arriving (or moved,
+/// or returning) mount's place is treated as their folder there is: it
+/// stays untouched, listed `mount_place_taken`, nothing sent, the mount
+/// waits; it ends when the person moves or removes it. ... The ordinary
+/// file-against-folder row is for items inside a synced tree, not for a
+/// mount's root: it would rename a person's file to make room for a
+/// share they may not want there."
+const A_FILE_AT_A_MOUNTS_PLACE: &str = r#"hearth-sync-scenario 2
+seed 5
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=no kind=share
+---
+web mkdir "D"
+settle
+fault "Lap" offline
+"Lap" create "Team" c9
+admin share-arrive "Team"
+web create "Team/a" c1
+fault "Lap" online
+settle
+"Lap" rename "Team" "mine.txt"
+settle
+"#;
+
+#[test]
+fn ruling_a_persons_file_at_an_arriving_mounts_place_takes_it() {
+    let t = run(
+        &Scenario::parse(A_FILE_AT_A_MOUNTS_PLACE).expect("the scenario"),
+        Mutant::None,
+    );
+    assert_eq!(
+        listed_at_settled(&t, 1, "Lap"),
+        vec![
+            (
+                ListedAt::Device("Team".to_string()),
+                "mount_place_taken".to_string()
+            ),
+            (
+                ListedAt::Hearth("Team".to_string()),
+                "mount_place_taken".to_string()
+            ),
+        ]
+    );
+    let (hearth, lap) = trees_at_settled(&t, 1, "Lap");
+    assert_eq!(lap.hash_at("Team").map(String::as_str), Some("c9"));
+    assert!(!hearth.holds("c9"), "{:?}", hearth.entries);
+    // The file moved away: the mount comes down, the file goes up.
+    assert_eq!(listed_at_settled(&t, 2, "Lap"), vec![]);
+    let (hearth, lap) = trees_at_settled(&t, 2, "Lap");
+    assert_eq!(hearth.entries, lap.entries);
+    assert_eq!(lap.hash_at("Team/a").map(String::as_str), Some("c1"));
+    assert_eq!(hearth.hash_at("mine.txt").map(String::as_str), Some("c9"));
+    passes_text(A_FILE_AT_A_MOUNTS_PLACE);
+}
+
+/// Its companions: the file renamed aside as a conflict copy to make
+/// room (the plan's row for items inside a synced tree, which the model
+/// applied here before) is reported; so is the file waiting unlisted.
+#[test]
+fn ruling_companion_a_file_at_a_mounts_place_moved_aside_or_unlisted_is_reported() {
+    let sc = Scenario::parse(A_FILE_AT_A_MOUNTS_PLACE).expect("the scenario");
+    let aside = settled_changed(&sc, 1, |s| {
+        let lap = s.devices.get_mut("Lap").expect("the device");
+        lap.tree = edited(&lap.tree, |tree| {
+            let file = tree.entries.remove("Team").expect("the file");
+            tree.entries
+                .insert("Team (conflict Lap, 2026-11-25 14.03.28)".into(), file);
+            tree.entries.insert("Team".into(), Kind::Folder);
+        });
+        lap.listed.clear();
+    });
+    assert_ne!(
+        check_trace(&aside, &CheckConfig::plan_defaults()),
+        vec![],
+        "nothing reported"
+    );
+    let unlisted = settled_changed(&sc, 1, |s| {
+        s.devices.get_mut("Lap").expect("the device").listed.clear();
+    });
+    assert!(
+        check_trace(&unlisted, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8),
+        "{}",
+        all_found(&unlisted)
+    );
+}

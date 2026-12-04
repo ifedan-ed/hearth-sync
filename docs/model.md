@@ -2251,6 +2251,43 @@ Hearth no longer has and the device lists a folder `kept_for_ignored`
 `sim_21407_a_kept_folders_row_at_its_old_place_is_history` and its
 companion (without a kept folder the row is reported).
 
+### A file at a mount's place; a conflict copy after a crash; a file renamed out of sync (2026-12-05)
+
+The lead, on the simulator's scene `races/place-mount-file`: "A
+person's FILE at an arriving (or moved, or returning) mount's place is
+treated as their folder there is: it stays untouched, listed
+mount_place_taken, nothing sent, the mount waits; it ends when the
+person moves or removes it. One rule for every item of the person's at
+a mount's place (the 2026-12-02 "a file or a folder", extended to
+arrival; an empty folder alone is taken as the mount's). The ordinary
+file-against-folder row is for items inside a synced tree, not for a
+mount's root: it would rename a person's file to make room for a share
+they may not want there." The model had the ordinary row (the file a
+conflict copy, sent). Changed: `listing::place_taken` and the
+stand-in's `take_mount_places`.
+`ruling_a_persons_file_at_an_arriving_mounts_place_takes_it` and its
+companion (the file moved aside, and the file unlisted, are reported).
+
+On the race scenes `crash-replace-file-*`: "After a crash the engine
+may not assume what the person saw; where its own record did not yet
+hold that the file had Hearth's content, keeping the person's content
+as a conflict copy beside Hearth's is the safe outcome and is allowed
+(a content the person replaced may stay once in that case, as you did
+for 21465). A needless conflict copy after a crash is acceptable; a
+lost edit never is." The outcome lets a content stay once where the
+person replaces or deletes a file that holds what Hearth's entry holds
+while the device's synced row records another content
+(`outcome::held_unrecorded`).
+`race_a_conflict_copy_after_a_download_the_record_did_not_hold_is_allowed`
+(with the lost edit still reported).
+
+The simulator's seed 20995, a fault of the fix for seed 21463: a file
+Hearth renamed to a name outside sync, written over by a program under
+its temporary name on the device. Hearth's file keeps its content (no
+write of the device's reaches it), and the outcome retired it. Not any
+more where Hearth has the entry outside sync for that device.
+`sim_20995_a_file_hearth_renamed_out_of_sync_keeps_its_content`.
+
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
 Each with its seed and regression in tests/regressions.rs; each that

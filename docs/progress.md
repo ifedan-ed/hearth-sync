@@ -38,6 +38,18 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: a file at a mount's place, the crash-replace scenes, seed 20995 (sync-model, branch model-fix, not merged)
+
+On top of 5f8edf2; docs/model.md, "A file at a mount's place; a
+conflict copy after a crash; a file renamed out of sync".
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| a person's file at a mount's place takes it, stand-in | `a_file` | both `ruling_*a_file_at*` tests |
+| the same, the listing's truth | the file's branch in `place_taken` | `ruling_a_persons_file_at_an_arriving_mounts_place_takes_it` |
+| a content may stay once where the record did not hold that the file had it | the `excuse` | `race_a_conflict_copy_after_a_download_the_record_did_not_hold_is_allowed` |
+| a content Hearth holds outside sync is not retired by a program's write | the `outside_sync` filter | `sim_20995_a_file_hearth_renamed_out_of_sync_keeps_its_content` |
+
 ## 2026-12-05: a pause judged by the plan it showed; seed 21407 (sync-model, branch model-fix, not merged)
 
 On top of 73e7fbe; docs/model.md, "A pause is judged by the plan it

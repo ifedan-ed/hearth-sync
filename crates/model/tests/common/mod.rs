@@ -1806,8 +1806,11 @@ impl World {
                 *r == "mount_place_taken"
                     && matches!(at, ListedAt::Device(p) if {
                         let place = nfc_path(p);
+                        // (A file of the person's there holds the place
+                        // while it is there: the lead, 2026-12-05.)
                         !places.contains(&place)
                             || (!missing.contains(&place)
+                                && tree.get(p).is_some_and(hearth_sync_model::tree::Kind::is_folder)
                                 && !hearth_sync_model::listing::holds_own_items(&tree, p, &place, &hearth, volume))
                     })
             })
@@ -1871,7 +1874,14 @@ impl World {
             if known || d.local_only.contains(&folder) || d.taken_back.contains(&folder) {
                 continue;
             }
+            // The lead's ruling of 2026-12-05: "A person's FILE at an
+            // arriving (or moved, or returning) mount's place is treated
+            // as their folder there is: it stays untouched, listed
+            // mount_place_taken, nothing sent, the mount waits".
+            let a_file = d.tree.get(folder).is_some_and(|n| !n.kind.is_folder())
+                && !hearth_sync_model::check::outside_sync(&tree, &at, volume);
             if missing.contains(&place)
+                || a_file
                 || (d.tree.get(folder).is_some_and(|n| n.kind.is_folder())
                     && hearth_sync_model::listing::holds_own_items(
                         &tree, &at, &place, &hearth, volume,
