@@ -224,7 +224,7 @@ fn naive_sync_satisfies_every_checker() {
         scenarios.len()
     );
     eprintln!("longest run: {} steps (seed {})", longest.0, longest.1);
-    eprintln!("removals passed as R52's accepted risk (outside_change): {accepted}");
+    eprintln!("removals passed as the accepted risk of R52 (R54) (outside_change): {accepted}");
     let all = hearth_sync_model::reconcile::all_cells();
     let missing: Vec<&String> = all.iter().filter(|c| !cells.contains(*c)).collect();
     eprintln!(
