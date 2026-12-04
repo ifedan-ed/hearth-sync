@@ -6,6 +6,41 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-04: the round after b520032 (core-fix, this head against b520032)
+
+How: `engine_first_sync` (release, 5,000 files in folders of 100,
+Hearth's listing in, the disk empty, run to idle), the database on disk,
+1,000 and 50 in flight, b520032 and the head each from its own copy and
+target in one kept job on the bench machine (`the bench runner`), seven rounds
+alternating, the order in each pair swapped every round
+(core25-out/bench.sh). 25,117 steps in every run.
+
+First run, at 94c6721: the head was slower by a third to a half (medians
+39.3 s against 55.4 s at 1,000 in flight, 29.9 s against 37.2 s at 50),
+with the flushes near doubled: 5,131 to 10,180 and 6,052 to 11,101, one
+more an item made. The cause: a754a2d's `DelApprovedMassCounted`,
+written with every finished operation, was scoped to everything, so the
+next call to the outside after each finished operation flushed first. It
+is about its node now (decisions.md, 2026-12-04).
+
+Second run, the fixed head; ms a file, the median then the range (one
+b520032 run at 1,000 failed to start; six runs there):
+
+| database, in flight | b520032 | head | flushes |
+| --- | --- | --- | --- |
+| on disk, 1,000 | 10.11 (8.08 to 11.46) | 8.78 (7.49 to 13.02) | 5,131 |
+| on disk, 50 | 5.50 (4.31 to 8.49) | 8.25 (4.31 to 10.24) | 6,052 |
+| in memory, 50 (five pairs) | 0.91 (0.84 to 1.08) | 0.92 (0.90 to 0.98) | 6,052 |
+
+The bench machine's load ran 12 to 17 through most of the disk runs (the runner
+waits for it under 12 before each start, and it rose during runs). At
+1,000 in flight the head was faster in five pairs of six; at 50 slower
+in five of seven. In memory, the engine's own work, the two are level.
+The flushes are b520032's exactly. The on-disk gap at 50 is not
+isolated: the round adds per-pass reads (a mount's root picture for
+`root_absent`, E68's marker before each folder made) that a database in
+memory does not price, but nothing written and no flush.
+
 ## 2026-12-03: the round after b520032 (core-fix, a089e9d): not measured
 
 The comparison asked for (b520032 against a089e9d, `engine_first_sync`,

@@ -632,3 +632,54 @@ fn held_b_an_edit_made_before_the_move_is_known_goes_up_new_in_home() {
     assert_converged_outside_the_share(&w, &e);
     assert_nothing_lost(&w, &[b"h", b"edited here", b"theirs"]);
 }
+
+/// The lead's ruling on seed 46119: a mount waiting as `name_clash` (its
+/// place held on the device by a synced file of home) is not synced on
+/// this device. The web moves a home file into that mount while the
+/// device holds an edit of it not yet sent: the edit goes up as new in
+/// home at its place on the device, Hearth's moved copy in the mount is
+/// left as it is, and the unsent edit ends on Hearth.
+#[test]
+fn ruling_46119_an_unsent_edit_of_a_file_moved_into_a_clashing_mount_goes_up_in_home() {
+    let (mut w, mut e) = synced(
+        46119,
+        VolumeRules::LINUX,
+        &[(&["h.txt"], b"synced"), (&["Team"], b"a file of home")],
+    );
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(
+        e.observe()
+            .expect("ok")
+            .problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::NameClash),
+        "the mount waits as a name clash: {:?}",
+        e.observe().expect("ok").problems
+    );
+    w.fs.write(&["h.txt"], b"edited here");
+    w.remote.client_move(&["h.txt"], &["Team", "h.txt"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["h.txt"]).as_deref(),
+        Some(&b"edited here"[..]),
+        "the edit goes up as new in home: {:?}",
+        e.observe().expect("ok").problems
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "h.txt"]).as_deref(),
+        Some(&b"synced"[..]),
+        "Hearth's moved copy is left as it is"
+    );
+    assert_eq!(
+        w.fs.read_file(&["h.txt"]).as_deref(),
+        Some(&b"edited here"[..])
+    );
+    assert_nothing_lost(&w, &[b"synced", b"edited here"]);
+}

@@ -2,6 +2,49 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: a mount held off by a name clash, and Hearth moves into it (the lead's ruling on seed 46119)
+
+The ruling: a mount waiting as `name_clash` is not synced on that device.
+When the web moves a file with an unsent device edit into it, the edit
+goes up as new in home at its device place, and Hearth's moved copy is
+left alone; an unsent edit always ends on Hearth.
+
+Checked with a scene (tests/held_folders.rs, `ruling_46119_*`: a synced
+home file `Team` holds the place a share then takes). Two faults:
+
+- The mount's root waited for the home file at its place, unlisted, as
+  for a holder that would step aside; a synced item Hearth keeps at that
+  very place never does, so the root was listed `Stuck` as a fault (E50
+  had the reverse case, a mount's root holding a home entry's name). A
+  mount's root whose exact place is held by an item whose place on the
+  device is its place on Hearth is now the clash, listed `name_clash`,
+  and looks again when the holder changes or goes (`check_local_target`).
+- The item Hearth moved in followed its entry into the mount and its
+  edit never went up. The planner's split for a removed share's folder
+  (`root_absent`, the ruling of 2026-12-03) now covers a mount whose
+  root is held off this way (`root_held_off`: no picture, no base,
+  listed `name_clash`): Hearth's entry gets a node of its own, which
+  waits with the listed root; the device's picture stays in home and,
+  edited, goes up there as new (row B). The rest of such a mount waits
+  with its listed root, as before.
+
+## 2026-12-04: an operation's end removes its node's approved items, about that node only
+
+The benchmark of b520032 against 94c6721 (seven alternating rounds on
+the bench machine) showed the head slower on disk by a third, with the flushes of
+a first sync of 5,000 files near doubled at both sizes (5,131 to 10,180
+at 1,000 in flight, 6,052 to 11,101 at 50): one more flush an item made.
+The cause: a754a2d's `Write::DelApprovedMassCounted(node)`, written with
+every finished operation (E59), was scoped as `WriteAbout::Everything`,
+so the next call to the outside after every finished operation flushed
+first. The write removes only that node's approved items, in every mount
+and side; no unapproved count changes, so no question about another node
+can depend on it, and the node's own calls still wait for it (the same
+batch's `DelOp` names the node anyway). It is now about its node, as
+`PutRemovalApproval` is; the engine's rule and the store's witness both
+read it from `Write::about`. Regression in engine/durable.rs: another
+item's transfer goes ahead of such a write, the item's own does not.
+
 ## 2026-12-03: a share whose folder the person removed, and Hearth moves into it (the lead's ruling, built)
 
 - A share whose folder the person removed on the device (listed

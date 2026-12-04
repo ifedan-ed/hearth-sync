@@ -561,7 +561,14 @@ impl<'a> Planner<'a> {
         };
         // A mount that left is shut out by R6 below, also when its folder
         // is gone from the disk: then nothing of it is listed (E55).
-        if self.root_absent(mount)? && !mount.has_left() {
+        let absent = self.root_absent(mount)?;
+        // A mount whose folder never came to this device because its place
+        // is a listed name clash (the lead's ruling on seed 46119) is not
+        // synced here either: Hearth moving an item of the person's into
+        // it is the same move to a place this device leaves out, split off
+        // as below. The rest of such a mount waits with its listed root.
+        let away = absent || self.root_held_off(mount)?;
+        if away && !mount.has_left() {
             // Hearth moved an item of the person's into this mount, whose
             // folder the person removed here (the lead's ruling of
             // 2026-12-03): the mount is not synced on this device, so the
@@ -596,6 +603,8 @@ impl<'a> Planner<'a> {
                 }
                 return Ok(Decision::Record(w));
             }
+        }
+        if absent && !mount.has_left() {
             return Ok(if n == mount.root_node {
                 Decision::Problem(
                     ProblemKind::MountRootMissing,
@@ -2556,6 +2565,25 @@ impl<'a> Planner<'a> {
                 ),
             ));
         }
+        if o_name.as_deref() == Some(place.name.as_str())
+            && self.mounts.values().any(|m| m.root_node == rec.node)
+            && self.local_place(&orec) == self.remote_place(&orec)?
+        {
+            // E50's other half (seed 46119): a mount's root whose place
+            // an item of another mount holds, exactly, where Hearth has it
+            // too. That item has nowhere to go, and a mount's root never
+            // steps aside (5.2): waiting for it was waiting for ever,
+            // listed `Stuck` as a fault. The mount is the clash, listed,
+            // and looks again when the holder changes or goes.
+            return Ok(self.clash(
+                rec.node,
+                o,
+                format!(
+                    "the name is held on this device by {:?}, which Hearth keeps there",
+                    o_name.unwrap_or_default()
+                ),
+            ));
+        }
         if o_name.as_deref() == Some(place.name.as_str()) {
             // The holder has exactly this name: it leaves, steps aside or
             // pairs by its own decision; unless the two (or more) wait for
@@ -3382,6 +3410,21 @@ impl<'a> Planner<'a> {
             .store
             .node(mount.root_node)?
             .is_some_and(|r| r.local.is_none() && r.synced.is_some()))
+    }
+
+    /// Whether a mount's folder was never made on this device because its
+    /// place is held, listed as a name clash (seed 46119): the root has no
+    /// picture on the disk and no base, and is listed `name_clash`.
+    fn root_held_off(&self, mount: &MountRow) -> StoreResult<bool> {
+        if mount.local_path.is_empty()
+            || self.problems.get(&mount.root_node) != Some(&ProblemKind::NameClash)
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .store
+            .node(mount.root_node)?
+            .is_some_and(|r| r.local.is_none() && r.synced.is_none()))
     }
 
     /// The places on disk of the mounts whose root has no local picture
