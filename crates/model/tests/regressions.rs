@@ -21941,3 +21941,287 @@ fn sim_21465_companion_a_second_copy_is_reported() {
         all_found(&t)
     );
 }
+
+/// The simulator's seed 21481, its shape (E61): a file is deleted on
+/// Hearth in a share with a trash and no versions; the device, whose
+/// computer has no trash, keeps its copy and lists it `no_trash`. Built
+/// from the stand-in's run (which removes the copy, Hearth's trash
+/// holding the content: also right): cut before the device takes the
+/// file away, the listing made instead.
+fn a_trashed_removal_listed_no_trash(versions: &str) -> Trace {
+    let text = format!(
+        "hearth-sync-scenario 2\nseed 21481\ndevice \"Desk\" fat +46800\n\
+         mount \"Team (2)\" trash=yes versions={versions} perms=31 at-start=yes kind=share\n---\n\
+         web create \"Team (2)/f7.txt\" c5\nsettle\nfault \"Desk\" no-trash\n\
+         fault \"Desk\" offline\nweb delete \"Team (2)/f7.txt\"\nfault \"Desk\" online\nsettle\n"
+    );
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let taken = t
+        .steps
+        .iter()
+        .position(|s| {
+            s.after.devices["Desk"].online
+                && s.after.server.tree.get("Team (2)/f7.txt").is_none()
+                && s.after.devices["Desk"]
+                    .tree
+                    .get("Team (2)/f7.txt")
+                    .is_none()
+        })
+        .expect("the copy taken away");
+    let mut steps: Vec<hearth_sync_model::trace::Step> = t.steps[..taken].to_vec();
+    let mut listed = steps.last().expect("a step").clone();
+    listed.event = Event::Engine {
+        device: "Desk".into(),
+        action: EngineAction::Note("commit".into()),
+    };
+    listed
+        .after
+        .devices
+        .get_mut("Desk")
+        .expect("the device")
+        .listed
+        .insert(
+            ListedAt::Device("Team (2)/f7.txt".to_string()),
+            "no_trash".to_string(),
+        );
+    let mut settled = listed.clone();
+    settled.event = Event::Settled;
+    steps.push(listed);
+    steps.push(settled);
+    Trace { steps, ..t }
+}
+
+#[test]
+fn sim_21481_no_trash_is_true_of_a_trashed_removal_on_a_mount_without_versions() {
+    let t = a_trashed_removal_listed_no_trash("no");
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: on a mount that keeps versions the trashed file's
+/// content is Hearth's to keep, and the listing is untrue.
+#[test]
+fn sim_21481_companion_with_versions_the_listing_is_untrue() {
+    let t = a_trashed_removal_listed_no_trash("yes");
+    assert!(
+        reported(
+            &t,
+            Guarantee::I10,
+            "a listing reason the documents give, true of this item"
+        ),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The lead on the simulator's seed 20645: "only the `mounts` answer
+/// tells a device that a mount left (it alone says WHICH); a changes,
+/// tree or wait answer whose tag changed only says that something
+/// changed." `SEED_20837_NEVER_TOLD` with a changes answer received
+/// while the share is away: the device is still never told, and its
+/// listings (the mount's root missing, the person's folder at the place)
+/// are true. With a mounts answer in that place it is told, and the
+/// same listings are untrue.
+#[test]
+fn seed_20645_only_a_mounts_answer_tells_a_device_that_a_mount_left() {
+    let sc = Scenario::parse(SEED_20837_NEVER_TOLD).expect("the scenario");
+    for (kind, told) in [
+        (hearth_sync_model::trace::RequestKind::Changes, false),
+        (hearth_sync_model::trace::RequestKind::Wait, false),
+        (hearth_sync_model::trace::RequestKind::Mounts, true),
+    ] {
+        let mut t = run(&sc, Mutant::None);
+        let left = t
+            .steps
+            .iter()
+            .position(|s| matches!(s.event, Event::Admin(_)))
+            .expect("the share's leaving");
+        let mut answer = t.steps[left].clone();
+        answer.event = Event::Engine {
+            device: "Desk".into(),
+            action: EngineAction::Request(hearth_sync_model::trace::Request {
+                kind,
+                outcome: hearth_sync_model::trace::Outcome::Done,
+            }),
+        };
+        t.steps.insert(left + 1, answer);
+        let untrue = check_trace(&t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I10 && v.path.as_deref() == Some("Team"));
+        assert_eq!(untrue, told, "{}", all_found(&t));
+    }
+}
+
+/// The simulator's seed 21407: Lap keeps the folder `d2` for an ignored
+/// file and its person renames it `trailing.`; Hearth has made `d2` a
+/// file, which comes down to the name.
+const SEED_21407: &str = r#"hearth-sync-scenario 2
+seed 21407
+device "Lap" apfs +46800
+---
+web mkdir "d2"
+web create "d2/f4.txt" c1
+web create "d2/f7.txt" c4
+settle
+"Lap" rename "d2/f4.txt" "d2/.~lock.report.odt#"
+web retype "d2" c11
+"Lap" rename "d2" "trailing."
+settle
+"#;
+
+/// The stand-in's run of it with the kept folder's row left in the
+/// synced tree at its last agreed place, `d2`, as the engine keeps it
+/// (the row hides the file's own row there: a trace's synced tree holds
+/// one row a path).
+fn the_kept_folders_row_stays_at_its_old_place() -> Trace {
+    let sc = Scenario::parse(SEED_21407).expect("the scenario");
+    let folder = run(&sc, Mutant::None)
+        .steps
+        .iter()
+        .find(|s| matches!(s.event, Event::Settled))
+        .and_then(|s| s.after.devices["Lap"].synced.id_at("d2"))
+        .expect("the folder's entry");
+    last_settled_changed(&sc, |s| {
+        let lap = s.devices.get_mut("Lap").expect("the device");
+        assert!(lap.tree.hash_at("d2").is_some_and(|h| h == "c11"));
+        lap.synced = edited(&lap.synced, |t| {
+            t.entries.insert("d2".into(), Kind::Folder);
+            t.ids.insert("d2".into(), folder);
+        });
+    })
+}
+
+/// "a folder the device keeps only for what it does not sync, after
+/// Hearth deleted its entry, keeps its synced row at the last agreed
+/// place; that row is history, not a claim that the path holds a folder
+/// now."
+#[test]
+fn sim_21407_a_kept_folders_row_at_its_old_place_is_history() {
+    let t = the_kept_folders_row_stays_at_its_old_place();
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: without a folder kept for ignored files, a folder's
+/// row where the device holds Hearth's file is reported as before.
+#[test]
+fn sim_21407_companion_without_a_kept_folder_the_row_is_reported() {
+    let mut t = the_kept_folders_row_stays_at_its_old_place();
+    let at = t
+        .steps
+        .iter()
+        .rposition(|s| matches!(s.event, Event::Settled))
+        .expect("a settled point");
+    let lap = t.steps[at]
+        .after
+        .devices
+        .get_mut("Lap")
+        .expect("the device");
+    lap.listed.retain(|_, why| why != "kept_for_ignored");
+    assert!(
+        reported(&t, Guarantee::I8, "the synced tree to record"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The simulator's own scene of a confirmed pause: the web deletes
+/// fifty-one of sixty files while Desk is away; Desk pauses for them;
+/// its person edits five of them while it asks; the confirmation lets
+/// the other forty-six go; five more are deleted afterwards. The pause
+/// was a true crossing when shown, by the plan it showed, and its
+/// confirmation restarts the count (the first build of the rule on named
+/// crossings counted only what was carried out, forty-six, and called
+/// the five that followed unasked).
+#[test]
+fn pause_crossings_a_pause_is_judged_by_the_plan_it_showed() {
+    let mut ops = String::from("web mkdir \"M\"\n");
+    for i in 0..60 {
+        let _ = writeln!(ops, "web create \"M/f{i}\" m{i}");
+    }
+    ops.push_str("settle\nfault \"A\" offline\n");
+    for i in 0..51 {
+        let _ = writeln!(ops, "web delete \"M/f{i}\"");
+    }
+    ops.push_str("fault \"A\" online\n");
+    for i in 0..5 {
+        let _ = writeln!(ops, "\"A\" edit \"M/f{i}\" e{i}");
+    }
+    ops.push_str("confirm \"A\"\nsettle\n");
+    for i in 51..56 {
+        let _ = writeln!(ops, "web delete \"M/f{i}\"");
+    }
+    ops.push_str("settle\n");
+    let sc = scenario("device \"A\" ext4 +0", &ops);
+    let t = run(&sc, Mutant::None);
+    assert_eq!(mass_pauses(&t, "A"), 1, "{}", all_found(&t));
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The lead's ruling on the simulator's seed 21253: "R1's count is made
+/// from what the device KNOWS when it plans: a planned overwrite of a
+/// file the device had not yet seen its person delete counts toward the
+/// pause, and the count is not taken back when the look finds the path
+/// empty. The pause errs toward asking." Fifty-one files are edited on
+/// the web while A is away, and A's person deletes one of them. The
+/// stand-in counts fifty overwrites and does not pause; the engine
+/// counted fifty-one and did. Built from the stand-in's run with that
+/// pause and its confirmation put in ahead of the downloads: the pause
+/// is due (it was reported as not due, and its crossing as under the
+/// thresholds). With the fifty-first file never edited on the web it is
+/// a pause for fifty, and reported.
+#[test]
+fn sim_21253_a_planned_overwrite_of_a_file_found_gone_counts_toward_the_pause() {
+    for (edited, due) in [(51, true), (50, false)] {
+        let mut ops = String::from("web mkdir \"M\"\n");
+        for i in 0..62 {
+            let _ = writeln!(ops, "web create \"M/f{i}\" m{i}");
+        }
+        ops.push_str("settle\nfault \"A\" offline\n");
+        for i in 0..edited {
+            let _ = writeln!(ops, "web edit \"M/f{i}\" e{i}");
+        }
+        ops.push_str("\"A\" delete \"M/f0\"\nfault \"A\" online\nsettle\n");
+        let sc = scenario("device \"A\" ext4 +0", &ops);
+        let mut t = run(&sc, Mutant::None);
+        assert_eq!(mass_pauses(&t, "A"), 0);
+        let online = t
+            .steps
+            .iter()
+            .rposition(|s| matches!(s.event, Event::Fault { .. }))
+            .expect("the device back");
+        let mut paused = t.steps[online].clone();
+        paused.event = Event::Engine {
+            device: "A".into(),
+            action: EngineAction::Note("commit".into()),
+        };
+        {
+            let a = paused.after.devices.get_mut("A").expect("the device");
+            a.paused = Some("mass_change".into());
+            a.pause_crossings = Some(vec![hearth_sync_model::trace::Crossing {
+                side: "device".into(),
+                mount: String::new(),
+                items: BTreeSet::new(),
+            }]);
+        }
+        let mut confirmed = t.steps[online].clone();
+        confirmed.event = Event::Confirm { device: "A".into() };
+        t.steps.insert(online + 1, paused);
+        t.steps.insert(online + 2, confirmed);
+        let found = check_trace(&t, &CheckConfig::plan_defaults());
+        assert_eq!(found.is_empty(), due, "{edited}: {}", all_found(&t));
+    }
+}

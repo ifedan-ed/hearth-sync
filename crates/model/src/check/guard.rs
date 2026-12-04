@@ -679,6 +679,7 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                         == Some("mass_change")
                 {
                     g.paused_at = Some(i);
+                    g.plan_shown = plan_shown(&step.after, device);
                     // The plan it asks about was made now: the counts it
                     // was judged against are those after any quiet day
                     // up to this moment, and they stay while it asks.
@@ -725,6 +726,7 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     owed,
                     counted_before: std::mem::take(&mut g.counted),
                     approved: Counted::new(),
+                    plan_shown: std::mem::take(&mut g.plan_shown),
                     taken: BTreeSet::new(),
                     watch: ApprovalWatch::new(device, i),
                     steps: Vec::new(),
@@ -792,6 +794,10 @@ struct Guard {
     /// The step at which the device paused for a mass change, while no
     /// outside event has changed what it was asked about since.
     paused_at: Option<usize>,
+    /// What the plan of the pause now shown was to delete or overwrite,
+    /// per side and mount ([`plan_shown`]); kept through outside events
+    /// until the pause's confirmation.
+    plan_shown: BTreeMap<(&'static str, String), usize>,
     /// The plan a confirmation approved, while it runs.
     approval: Option<Approval>,
     /// Per mount and side, the device's elapsed time ([`elapsed`]) at its
@@ -823,6 +829,9 @@ struct Approval {
     counted_before: Counted,
     /// What the approved plan deleted or overwrote.
     approved: Counted,
+    /// Per side and mount, how many files the plan the pause showed was
+    /// to delete or overwrite ([`plan_shown`]).
+    plan_shown: BTreeMap<(&'static str, String), usize>,
     /// The approved items already let through: each lets one loss go.
     taken: BTreeSet<Loss>,
     /// What changed since other than by the engine, and the moves that
@@ -895,9 +904,26 @@ impl Approval {
         device: &str,
         cfg: &CheckConfig,
     ) -> BTreeSet<(&'static str, String)> {
-        past_thresholds(trace.before(self.at), device, &self.total(), cfg)
+        let asked = self.total();
+        let at = trace.before(self.at);
+        // And by the plan the pause showed, where less of it was carried
+        // out (the lead's ruling on the simulator's seed 21253: "R1's
+        // count is made from what the device KNOWS when it plans ... the
+        // count is not taken back when the look finds the path empty.
+        // The pause errs toward asking"; and the simulator's scene of a
+        // pause for fifty-one deletes of which the person, by edits made
+        // while it asked, took five back): the pause was a true crossing
+        // when shown, and its confirmation restarts the count.
+        let by_plan = self.plan_shown.iter().filter_map(|(key, n)| {
+            let n = n + self.counted_before.get(key).map_or(0, BTreeSet::len);
+            let total = synced_files_of(at, device, &key.1);
+            (n > cfg.mass_files && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0)
+                .then(|| key.clone())
+        });
+        past_thresholds(at, device, &asked, cfg)
             .into_iter()
             .map(|(side, mount, _, _)| (side, mount))
+            .chain(by_plan)
             .collect()
     }
 
@@ -908,6 +934,41 @@ impl Approval {
         add_counts(&mut total, &self.approved);
         total
     }
+}
+
+/// What the plan of a pause was to delete or overwrite, per side and
+/// mount, read from the snapshot at which the pause shows, by what the
+/// device knows then (the lead: "R1's count is made from what the device
+/// KNOWS when it plans"): on the disk, each synced file its last look
+/// (`local_view`) still holds as synced whose entry Hearth has changed
+/// or no longer has; on Hearth, each synced file its look no longer
+/// holds as synced whose entry Hearth still has with the synced content.
+fn plan_shown(at: &Snapshot, device: &str) -> BTreeMap<(&'static str, String), usize> {
+    let mut out = BTreeMap::new();
+    let Some(d) = at.device(device) else {
+        return out;
+    };
+    let server = &at.server.tree;
+    for (row, kind) in &d.synced.entries {
+        let (Some(h), Some(id)) = (kind.hash(), d.synced.id_at(row)) else {
+            continue;
+        };
+        let seen = d
+            .local_view
+            .entries
+            .iter()
+            .find(|(p, _)| nfc_path(p) == *row)
+            .and_then(|(_, k)| k.hash());
+        let hearth = server.path_of(id).and_then(|p| server.hash_at(p));
+        let side = match (seen == Some(h), hearth == Some(h)) {
+            (true, false) => "device",
+            (false, true) => "hearth",
+            _ => continue,
+        };
+        let mount = at.server.mount_of(row).map_or_default(|(m, _)| m.clone());
+        *out.entry((side, mount)).or_insert(0) += 1;
+    }
+    out
 }
 
 impl Guard {

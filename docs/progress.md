@@ -468,6 +468,37 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: a pause judged by the plan it showed; seed 21407 (sync-model, branch model-fix, not merged)
+
+On top of 73e7fbe; docs/model.md, "A pause is judged by the plan it
+showed; a kept folder's row".
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| a named count is over also by the plan the pause showed | `by_plan` | `pause_crossings_a_pause_is_judged_by_the_plan_it_showed` |
+| a kept folder's stale row does not stand for its old place | `row_of_a_kept_folder` | `sim_21407_a_kept_folders_row_at_its_old_place_is_history` |
+
+`sim_21253_*` passes by the first change (a second mechanism, counting
+at the download onto the empty path, was built, found unneeded on the
+engine's trace of seed 21253 and taken out again). On the engine's
+traces (the simulator's replay with this tree): its scene
+`sim-a-confirmed-pause-restarts-the-count-it-names`, seeds 21253 and
+21407 pass.
+
+## 2026-12-05: told by the mounts answer alone; seed 21481 (sync-model, branch model-fix, not merged)
+
+On top of 6238383.
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| a device is told of its mounts by a `Mounts` answer alone (the lead on seed 20645) | changes and wait answers telling too | `seed_20645_only_a_mounts_answer_tells_a_device_that_a_mount_left` |
+| `no_trash` true of a `trashed` removal on a mount without versions (E61; seed 21481, which the entry below wrongly lists as not the checker's) | `trashed_blind` | `sim_21481_no_trash_is_true_of_a_trashed_removal_on_a_mount_without_versions` |
+
+The stand-in reads the mounts (a `Mounts` request) at the start of a
+round whenever they changed since it last did. Debug, the test machine,
+at this commit: lib 110, mutants 57, rulings 34, regressions 601, all
+passed; clippy and fmt clean.
+
 ## 2026-12-05: seed 21465 (sync-model, branch model-fix, not merged)
 
 On top of 3f639c7; docs/model.md, "An upload whose answer was lost,

@@ -2030,9 +2030,12 @@ of it into the share; an empty one is taken as the mount's)."
 The model judged by Hearth's history, and its stand-in acted on a
 share's leaving the moment it happened. Now:
 
-- A device is told at each answer that carries the mounts or their tag
-  (sync-api 4, 6.3, 6.4, 6.7: the `Mounts`, `Changes`, `Tree` and
-  `Wait` requests answered; docs/model-needs.md). The stand-in keeps a
+- A device is told by a mounts answer and by no other (the lead on
+  seed 20645: "only the `mounts` answer tells a device that a mount
+  left (it alone says WHICH); a changes, tree or wait answer whose tag
+  changed only says that something changed"; the first build took any
+  answer that carries the tag): a `Mounts` request answered `Done`
+  (sync-api 4; docs/model-needs.md). The stand-in keeps a
   leave from a device until its next round, and drops it where the
   share is back at its place before that.
 - `History::told_mounts`: a folder stays known as a mount's, and its
@@ -2198,6 +2201,55 @@ while the device's synced row records another content
 and its companion (a second file of it is reported). The same scene
 with a web person's edit in the backend edit's place is not changed:
 that person saw `c6` and replaced it, and Hearth's versions hold it.
+
+### `no_trash` on a `trashed` removal without versions (the simulator's seed 21481; 2026-12-05)
+
+A checker's fault against E61 ("R52 widened", above): "A `trashed`
+removal on a mount that keeps no versions also goes to the computer's
+trash, unless ... a current file on Hearth holds the exact content".
+The truth of `no_trash` asked whether Hearth's writes had kept the
+content of the entry, which a device cannot know on such a mount (the
+trash may hold a newer content), and called the listing untrue where
+they had. It is now true of every removal from a mount with a trash and
+without versions unless one of Hearth's current files holds the
+content (`History::trashed_unversioned`). The stand-in's own way, the
+copy removed where Hearth's trash holds it, passes as before.
+`sim_21481_no_trash_is_true_of_a_trashed_removal_on_a_mount_without_versions`
+and its companion (with versions the listing is untrue).
+
+### A pause is judged by the plan it showed; a kept folder's row (the simulator's seeds 21253 and 21407; 2026-12-05)
+
+On seed 21253 the lead: "R1's count is made from what the device KNOWS
+when it plans: a planned overwrite of a file the device had not yet
+seen its person delete counts toward the pause, and the count is not
+taken back when the look finds the path empty. The pause errs toward
+asking. So "51 of 62" there is a true crossing and its confirmation
+restarts the count; count by the device's knowledge at planning (its
+last look), not by the disk's truth." The rule on named crossings had
+counted only what was carried out. Whether a named count was over is
+now judged also by the plan the pause showed (`guard::plan_shown`, read
+at the step the pause appears: on the disk, each synced file the
+device's last look, its `local_view`, still holds as synced whose entry
+Hearth changed or no longer has; on Hearth the mirror), added to the
+count before it. What an engine removed unasked is counted from the
+disk and from Hearth as before. Regressions:
+`pause_crossings_a_pause_is_judged_by_the_plan_it_showed` (the
+simulator's own scene: fifty-one deletes asked about, five taken back
+by the person's edits while the pause asked, five more deleted after)
+and `sim_21253_a_planned_overwrite_of_a_file_found_gone_counts_toward_the_pause`
+(the pause put into the stand-in's run; with fifty planned it is
+reported as not due).
+
+On seed 21407: "a folder the device keeps only for what it does not
+sync, after Hearth deleted its entry, keeps its synced row at the last
+agreed place; that row is history, not a claim that the path holds a
+folder now." A trace's synced tree holds one row a path, so that row
+hides the row of Hearth's file downloaded to the name; I8 no longer
+asks for the file's row where the row there is a folder's whose entry
+Hearth no longer has and the device lists a folder `kept_for_ignored`
+(`check::row_of_a_kept_folder`).
+`sim_21407_a_kept_folders_row_at_its_old_place_is_history` and its
+companion (without a kept folder the row is reported).
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
