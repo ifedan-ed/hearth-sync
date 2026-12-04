@@ -2,6 +2,54 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (early): crash and pair families, a reading on 90aed17; not the final set (sim-final, the simulator's author)
+
+Branch sim-final at 90aed17: core-fix 22971fd and model-fix 6238383
+merged. A reading on the sync machine, not the final set: the two quick
+lists are still not made again.
+
+Done since the entry below:
+
+- `races/crash-*` (364 scenes; 30566aa, 28b7247): an operation cut by a
+  crash at each of its disk calls (an upload at each request), and the
+  person's act before the restart's first step (`fault after-crash`).
+  On core-fix 336da0f it found two causes by the world: the journal's
+  replay of a download recorded Hearth's content over a file the person
+  had changed since (14 scenes), and a person's new file at the name of
+  a file just gone to the computer's trash was never sent (4 scenes).
+  Both gone on 22971fd. A fault of mine in 30566aa (the act carried out
+  inside the dying step) was corrected in 28b7247; six findings I had
+  sent as the model's were of that fault.
+- `races/place-conflict-copy-*` (fault `place-at-copy`) and
+  `races/pair-*` (99 scenes: a folder's rename or delete with a file's
+  transfer in it in flight): no finding.
+- The world's judge, each after the lead's word: 28b7247 (a person's
+  file at a mount's place is truly listed `mount_place_taken`), 1746202
+  ("told" is the `mounts` answer alone, e2c1234 taken back; a removal
+  counts only of a folder the device held as the mount's by its own
+  record).
+- The mutation check on 2a43af0: 26 mutants, the unmutated engine not
+  caught, 25 caught as meant; `clash-parked-as-a-pair` was caught by
+  the world but not in the scene named for it (90aed17 names
+  `races/place-rename-file`).
+- The reading on 90aed17: clippy; named 1,270 scenes, six failing, all
+  by the model's checker alone (four `races/crash-replace-file-*`,
+  `races/place-mount-file`, the scene
+  `sim-a-confirmed-pause-restarts-the-count-it-names`, with it one of
+  the crate's 174 lib tests); quick 0 to 199: none failing; 20400 to
+  20799: 20645 by the model alone (20471 passes and is still on the old
+  list); 20800 to 21199: 20983, 20995, 21031, 21045 by the model alone;
+  determinism (50 seeds twice, none differed) and the archive pass. No
+  finding of the engine's judge or the world's anywhere in it.
+
+Half done, or not done:
+
+- The mutation check on 90aed17 is running as this is written.
+- The fresh range 21200 to 21599 was not run on 90aed17 (its run on
+  6e9d983 had not ended).
+- The lists of expected failures (the reviews' B1 and F1): with the
+  final set, on the heads of record.
+
 ## 2026-12-04 (night): races on local operations, the second review answered; still not the final set (sim-final, the simulator's author)
 
 Branch sim-final, with core-fix 6702f9e and model-fix c38ebc7 merged.
