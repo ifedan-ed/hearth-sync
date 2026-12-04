@@ -5267,6 +5267,9 @@ struct DepartedShares {
     /// (device, the folder's path as on that disk, the identity of the
     /// mount that left it: `MountView::id`).
     watched: BTreeSet<(String, String, String)>,
+    /// (device, mount) of each mount that left and of whose leaving the
+    /// device has not been told yet.
+    untold: BTreeSet<(String, String)>,
 }
 
 impl DepartedShares {
@@ -5286,23 +5289,42 @@ impl DepartedShares {
             if mount.is_empty() || after.server.mount_by_id(&view.id).is_some() {
                 continue;
             }
-            for (device, d) in &after.devices {
-                let Some(spec) = trace.scenario.device(device) else {
-                    continue;
-                };
-                for (here, kind) in &d.tree.entries {
-                    if kind.is_folder()
-                        && history.departed_folder(device, here, &after.server, spec.volume)
-                            == Some(view.id.clone())
-                    {
-                        self.watched
-                            .insert((device.clone(), here.clone(), view.id.clone()));
-                    }
+            for device in after.devices.keys() {
+                self.untold.insert((device.clone(), view.id.clone()));
+            }
+        }
+        // The watch begins when the device is told that the mount left
+        // (the lead on seed 20837: "Judge by what the device was told");
+        // until then the folder is a present mount's to it, and what its
+        // engine does there is judged as in any mount (the simulator's
+        // seed 21285: a download fetched before the share left was put
+        // in place after, before any answer told the device).
+        let told: Vec<(String, String)> = self
+            .untold
+            .iter()
+            .filter(|(device, id)| history.told_gone(device, id))
+            .cloned()
+            .collect();
+        for (device, id) in told {
+            self.untold.remove(&(device.clone(), id.clone()));
+            let (Some(d), Some(spec)) =
+                (after.devices.get(&device), trace.scenario.device(&device))
+            else {
+                continue;
+            };
+            for (here, kind) in &d.tree.entries {
+                if kind.is_folder()
+                    && history.departed_folder(&device, here, &after.server, spec.volume)
+                        == Some(id.clone())
+                {
+                    self.watched
+                        .insert((device.clone(), here.clone(), id.clone()));
                 }
             }
         }
         for (mount, view) in &after.server.mounts {
             if before.server.mount_by_id(&view.id).is_none() {
+                self.untold.retain(|(_, id)| *id != view.id);
                 self.watched
                     .retain(|(_, folder, id)| nfc_path(folder) != *mount || *id != view.id);
             }

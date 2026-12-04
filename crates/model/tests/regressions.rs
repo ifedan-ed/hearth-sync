@@ -21749,3 +21749,83 @@ fn sim_21463_companion_a_content_nobody_wrote_is_reported() {
         "nothing reported"
     );
 }
+
+/// The simulator's seed 21285, its shape: a download fetched while the
+/// share was there is put in place just after the share left, before
+/// any answer has told the device. The folder is a present mount's to
+/// the device until it is told (the lead on seed 20837), and the watch
+/// over a departed share's folder (R6: it "stays exactly as it is")
+/// begins then. Built from the stand-in's run, in which the download is
+/// done before the share leaves: the share's leaving is moved to just
+/// after the download's request.
+fn share_left_between_a_download_and_its_file() -> Trace {
+    let text = "hearth-sync-scenario 2\nseed 21285\ndevice \"Desk\" ext4 +0\n\
+                mount \"Team\" trash=yes versions=yes perms=1 at-start=yes kind=share\n---\n\
+                web create \"Team/kk\" c9\nadmin share-leave \"Team\"\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let download = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(&s.event, Event::Engine { action: EngineAction::Request(r), .. }
+                if matches!(r.kind, hearth_sync_model::trace::RequestKind::Download { .. }))
+        })
+        .expect("the download");
+    let left = t
+        .steps
+        .iter()
+        .position(|s| matches!(s.event, Event::Admin(_)))
+        .expect("the share's leaving");
+    assert!(download < left);
+    let gone = t.steps[left].after.server.clone();
+    let mut leave = t.steps.remove(left);
+    leave.after = t.steps[download].after.clone();
+    leave.after.server = gone.clone();
+    for step in &mut t.steps[download + 1..left] {
+        step.after.server = gone.clone();
+    }
+    t.steps.insert(download + 1, leave);
+    t
+}
+
+#[test]
+fn sim_21285_a_download_put_in_place_before_the_device_is_told_the_share_left() {
+    let t = share_left_between_a_download_and_its_file();
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: once the device is told, the folder is watched as
+/// before: a file taken out of it at the last settled point is reported.
+#[test]
+fn sim_21285_companion_a_departed_folder_changed_after_the_device_is_told_is_reported() {
+    let mut t = share_left_between_a_download_and_its_file();
+    let last = t.steps.len() - 1;
+    let lap = t.steps[last]
+        .after
+        .devices
+        .get_mut("Desk")
+        .expect("the device");
+    assert_eq!(
+        lap.listed
+            .get(&ListedAt::Device("Team".to_string()))
+            .map(String::as_str),
+        Some("no_longer_shared")
+    );
+    lap.tree = edited(&lap.tree, |tree| {
+        tree.entries.remove("Team/kk").expect("the file");
+    });
+    assert!(
+        reported(
+            &t,
+            Guarantee::I10,
+            "a departed share's folder stays exactly as it is"
+        ),
+        "{}",
+        all_found(&t)
+    );
+}

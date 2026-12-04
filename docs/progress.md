@@ -38,6 +38,25 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: a departed folder watched from the telling answer (sync-model, branch model-fix, not merged)
+
+On top of f888e42; docs/model.md, "A departed folder is watched from
+the answer that tells the device".
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| R6's watch begins when the device is told | the `told_gone` filter | `sim_21285_a_download_put_in_place_before_the_device_is_told_the_share_left` |
+| a root removed before the mount left leaves no folder behind, also after the hold's end | (shown by `seed_7525_a_removed_mount_folder_leaves_no_departed_folder`, which failed with the first change alone) | that test |
+
+The stand-in now shows the answer that tells a device of a leave as a
+`Mounts` request of its own, ahead of what the device does about it
+(the mutants `i10_takes_a_departed_share_away*` showed the removal a
+step before any answer).
+
+Debug, the test machine, at this commit: lib 110, mutants 57, rulings
+34, regressions 596, all passed; clippy and fmt clean; decision_table
+and replay not run again (nothing of theirs changed).
+
 ## 2026-12-05: the pause rule's exception closed; the simulator's seed 21581 and its race scenes (sync-model, branch model-fix, not merged)
 
 On top of c38ebc7; docs/model.md, "Named pause crossings", "A content a

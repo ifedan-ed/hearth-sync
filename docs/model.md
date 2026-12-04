@@ -2166,6 +2166,22 @@ in the synced tree. `race_a_moved_mounts_folder_deleted_at_its_old_place_retires
 companion (the person's own unsent file in that folder is deleted with
 it, and reported if Hearth has it afterwards).
 
+### A departed folder is watched from the answer that tells the device (the simulator's seed 21285; 2026-12-05)
+
+A checker's fault, left over from "Mounts by what the device was told".
+R6's watch over a departed share's folder ("stays exactly as it is")
+began at the step the share left on Hearth. In seed 21285 a download
+fetched while the share was there was put in place a step after it
+left, before any answer had told the device, and the model reported the
+folder as touched. The watch now begins at the answer that tells the
+device (`History::told_gone`); until then the folder is a present
+mount's. With it, what the hold's end had dropped is kept: a mount
+whose folder the person removed before it left leaves no folder behind
+(`removed_before_leaving`; seed 7525 showed it).
+`sim_21285_a_download_put_in_place_before_the_device_is_told_the_share_left`
+and its companion (the folder changed after the device is told is
+reported).
+
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
 Each with its seed and regression in tests/regressions.rs; each that
