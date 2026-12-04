@@ -18933,3 +18933,174 @@ settle
     );
     passes_text(&all);
 }
+
+/// `t` with device `name`'s disk paths at or below `from` moved below
+/// `to`, in the snapshots of steps `steps`.
+fn disk_renamed(t: &mut Trace, steps: std::ops::Range<usize>, name: &str, from: &str, to: &str) {
+    for step in &mut t.steps[steps] {
+        let d = step.after.devices.get_mut(name).expect("the device");
+        d.tree = edited(&d.tree, |tree| {
+            let moved: Vec<String> = tree
+                .entries
+                .keys()
+                .filter(|p| *p == from || p.starts_with(&format!("{from}/")))
+                .cloned()
+                .collect();
+            for p in moved {
+                let kind = tree.entries.remove(&p).expect("the entry");
+                tree.entries.insert(format!("{to}{}", &p[from.len()..]), kind);
+            }
+        });
+    }
+}
+
+/// The run of `text` (which ends with a backend edit that the device
+/// downloads) as the engine of the simulator's quick seed 20869 ran it:
+/// the person of `name` renames `from` to `to` right after the backend
+/// edit, before the device reads the feed, and the download is put in
+/// place under the new name while the move is still unsent. Returns the
+/// trace and the step that puts the download in place.
+fn renamed_before_the_download(text: &str, name: &str, from: &str, to: &str) -> (Trace, usize) {
+    let sc = Scenario::parse(text).expect("the scenario");
+    let mut t = run(&sc, Mutant::None);
+    let edit = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(
+                &s.event,
+                Event::Admin(hearth_sync_model::scenario::AdminOp::BackendEdit { .. })
+            )
+        })
+        .expect("the backend edit");
+    let mut rename = t.steps[edit].clone();
+    rename.event = Event::Person {
+        side: hearth_sync_model::scenario::Side::Device(name.to_string()),
+        act: hearth_sync_model::scenario::Act::Rename {
+            from: from.to_string(),
+            to: to.to_string(),
+        },
+        applied: true,
+    };
+    t.steps.insert(edit + 1, rename);
+    let end = t.steps.len();
+    disk_renamed(&mut t, edit + 1..end, name, from, to);
+    let put = (edit + 2..end)
+        .find(|i| matches!(&t.steps[*i].event, Event::Engine { action: EngineAction::Disk(_), .. }))
+        .expect("the download put in place");
+    (t, put)
+}
+
+/// The simulator's quick seeds 20869 and 20511 (R52's accepted risk; a
+/// checker fault, `check::Removal::outside_change`). A backend act
+/// replaced `c3` in an entry on a mount with versions; the person renamed
+/// the folder on the device before the device read the feed; the engine
+/// put the download of what the act wrote in place over the file, which
+/// stood under the folder's new name, before it sent the move. The rule
+/// looked for the entry's file at the synced row's path, at a listed
+/// item's place, or at Hearth's place of the entry, and reported I1. The
+/// file is that entry's still: the rule follows the row it had when its
+/// person moved it.
+const SIM_20869: &str = r#"hearth-sync-scenario 2
+seed 20869
+device "Lap" hfsplus +3600
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "d1/f4.txt" c2
+web create "d1/f5.txt" c3
+settle
+admin backend-edit "d1/f5.txt" c4
+settle
+"#;
+
+#[test]
+fn sim_20869_a_backend_edit_downloaded_over_a_renamed_file_is_r52s_risk() {
+    use hearth_sync_model::check::{check_i1, outside_changes};
+    let (t, put) = renamed_before_the_download(SIM_20869, "Lap", "d1", "d6");
+    assert_eq!(
+        t.steps[put].after.devices["Lap"].tree.hash_at("d6/f5.txt").map(String::as_str),
+        Some("c4")
+    );
+    let found = check_i1(&t);
+    assert!(found.is_empty(), "{found:?}");
+    assert!(
+        outside_changes(&t)
+            .iter()
+            .any(|c| c.step == put && c.content == "c3"),
+        "{:?}",
+        outside_changes(&t)
+    );
+    // The same for a file renamed by itself (seed 20511's shape).
+    let (t, _) = renamed_before_the_download(SIM_20869, "Lap", "d1/f5.txt", "f8.txt");
+    let found = check_i1(&t);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// Its companions. A content the device had not synced, in the renamed
+/// file when the download is put over it, is no accepted risk: the
+/// person's unsent edit `c77` taken away is I1. And the accepted risk
+/// stays with the entry: where the same step takes away the device's
+/// file of another entry (`d6/f4.txt`, `c2`, which no backend act
+/// touched and Hearth no longer holds), I1 reports it.
+#[test]
+fn sim_20869_companion_an_unsynced_content_or_another_entrys_is_still_reported() {
+    use hearth_sync_model::check::check_i1;
+    let holds = |t: &mut Trace, steps: std::ops::Range<usize>, path: &str, hash: Option<&str>| {
+        for step in &mut t.steps[steps] {
+            let d = step.after.devices.get_mut("Lap").expect("the device");
+            d.tree = edited(&d.tree, |tree| match hash {
+                Some(h) => {
+                    if let Some(Kind::File { hash, .. }) = tree.entries.get_mut(path) {
+                        *hash = h.into();
+                    }
+                }
+                None => {
+                    tree.entries.remove(path);
+                }
+            });
+        }
+    };
+    let (mut t, put) = renamed_before_the_download(SIM_20869, "Lap", "d1", "d6");
+    let rename = t
+        .steps
+        .iter()
+        .position(|s| matches!(&s.event, Event::Person { act: hearth_sync_model::scenario::Act::Rename { .. }, .. }))
+        .expect("the rename");
+    // (The person's edit, as an act of its own after the rename.)
+    let mut edit = t.steps[rename].clone();
+    edit.event = Event::Person {
+        side: hearth_sync_model::scenario::Side::Device("Lap".to_string()),
+        act: hearth_sync_model::scenario::Act::Edit {
+            path: "d6/f5.txt".to_string(),
+            content: "c77".into(),
+        },
+        applied: true,
+    };
+    t.steps.insert(rename + 1, edit);
+    holds(&mut t, rename + 1..put + 1, "d6/f5.txt", Some("c77"));
+    let found = check_i1(&t);
+    assert!(
+        found
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I1 && v.expected.contains("content c77")),
+        "{found:?}"
+    );
+    let (mut t, put) = renamed_before_the_download(SIM_20869, "Lap", "d1", "d6");
+    let end = t.steps.len();
+    holds(&mut t, put..end, "d6/f4.txt", None);
+    for step in &mut t.steps[put..end] {
+        step.after.server.tree = edited(&step.after.server.tree, |tree| {
+            tree.entries.remove("d1/f4.txt");
+            tree.ids.remove("d1/f4.txt");
+        });
+    }
+    let found = check_i1(&t);
+    assert!(
+        found
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I1 && v.expected.contains("content c2")),
+        "{found:?}"
+    );
+}
+

@@ -1761,6 +1761,9 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
     // Per device, the content of a program's write set to fire under a
     // temporary name (`fault <device> edit-after-rename`), until it does.
     let mut program_writes: BTreeMap<String, Hash> = BTreeMap::new();
+    // The persons' renames so far, for the entry a renamed file stands
+    // for while its move is unsent.
+    let mut history = History::default();
     for (i, step) in trace.steps.iter().enumerate() {
         let before = trace.before(i);
         match &step.event {
@@ -1815,6 +1818,7 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
                 removable: &removable,
                 has_trash: !without_trash.contains(dev),
                 by_program: by_program.as_ref(),
+                history: &history,
             };
             let judged = judged.left_the_device();
             out.extend(judged.violations);
@@ -1839,6 +1843,7 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
             }
         }
         ever.note(&step.after);
+        history.note(&step.event, before, &step.after);
     }
     (out, accepted)
 }
@@ -1919,6 +1924,8 @@ struct Removal<'a> {
     /// The content a program's write overwrote at this step, if it fired
     /// here ([`overwritten_by_program`]).
     by_program: Option<&'a Hash>,
+    /// The run before this step.
+    history: &'a History,
 }
 
 impl Removal<'_> {
@@ -2066,9 +2073,23 @@ impl Removal<'_> {
             // Hearth has the entry now, when the device moved it there in
             // the same round before its row was written (seed 3342).
             let place = hearth_after.path_of(*id);
+            // Or where its person renamed it to, the move not yet sent:
+            // the file is that entry's still, by the row it had when it
+            // was moved (the simulator's quick seeds 20869 and 20511: the
+            // download was put in place under the folder's new name
+            // before the folder's move went up).
             let at_entry = |q: &str| {
+                let moved = || {
+                    self.history
+                        .rows_when_moved(self.device, q)
+                        .iter()
+                        .any(|(entry, _)| entry == id)
+                };
                 let q = nfc_path(q);
-                q == **row || listings.to_hearth(&q) == **row || place.is_some_and(|p| *p == q)
+                q == **row
+                    || listings.to_hearth(&q) == **row
+                    || place.is_some_and(|p| *p == q)
+                    || moved()
             };
             let written = self.backend.get(id)?.iter().any(|(old, _)| {
                 old == h
