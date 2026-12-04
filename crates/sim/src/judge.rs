@@ -533,6 +533,26 @@ impl Witness {
         self.person_folders.insert(item);
     }
 
+    /// The folders (disk items) the volume holds now: a folder of the
+    /// person's that is gone is forgotten, so that the next folder the
+    /// volume gives its number to (ext4 gives a freed number again) is not
+    /// read as the person's (the delta review of 2026-12-04, N1: a folder
+    /// the engine makes for a mount would be). Told after every act of
+    /// the person's and every step of the engine's; a folder removed and
+    /// its number given again within one engine step is not seen.
+    pub fn folders_now(&mut self, disk: &SimDisk) {
+        // A root that is away shows no folder; none is gone for that.
+        if disk.root_state() != RootState::Present {
+            return;
+        }
+        let now: BTreeSet<u128> = disk
+            .folders()
+            .iter()
+            .filter_map(|p| disk.item_id(p))
+            .collect();
+        self.person_folders.retain(|item| now.contains(item));
+    }
+
     /// Somebody other than this device's person (the web, another device)
     /// acted on the item at this path, or, with `None`, an operator acted
     /// (`e2ee_moves_kept` then judges nothing of this period).
@@ -746,6 +766,7 @@ pub struct StepFacts<'a> {
 /// as the world shows them.
 pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     let mut out = Vec::new();
+    w.folders_now(f.disk);
     w.person_removed
         .extend(f.replaced_meanwhile.iter().copied());
     let on_disk: BTreeSet<Hash> = f.after.iter().map(|x| x.hash).collect();
@@ -3196,8 +3217,12 @@ fn listing_untrue(
                 .into_iter()
                 .flatten()
                 .any(|x| {
+                    // On the device as the volume compares names (the
+                    // delta review of 2026-12-04, N3), on Hearth in NFC.
                     let nfc: String = x.nfc().collect();
-                    local.contains_key(x) || tree.contains_key(&nfc)
+                    f.disk
+                        .exists(&LocalPath::from_strs(&x.split('/').collect::<Vec<_>>()))
+                        || tree.contains_key(&nfc)
                 });
             if there {
                 untrue(
