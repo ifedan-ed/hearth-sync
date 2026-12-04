@@ -494,6 +494,17 @@ pub enum Fault {
     /// and an operation's execution). When the engine hears of it is the
     /// `RaceOrder`.
     Race(RaceKind, u32, RaceOrder),
+    /// `place file|folder "<path>" <n>`: just before the n-th engine step
+    /// that has an operation in flight on the item Hearth has at this
+    /// path while nothing stands there on the disk (a folder about to be
+    /// made, a download about to land, a rename about to arrive), the
+    /// person puts a file (the race's content, `race_content`) or an
+    /// empty folder at the path, and the watcher's word of it is held
+    /// back as for `race`. The question it asks: can an operation that
+    /// makes an item replace what the person just put at its name. For
+    /// named scenarios (`races/place-*`); the generator does not draw
+    /// it.
+    Place(bool, String, u32),
 }
 
 /// What a person does to the item of an operation in flight
@@ -621,6 +632,7 @@ impl Fault {
             Fault::ChangeDuringRead(..) => "change-during-read",
             Fault::Race(_, _, RaceOrder::Late) => "race",
             Fault::Race(_, _, RaceOrder::ThenScan) => "race-then-scan",
+            Fault::Place(..) => "place",
             _ => return None,
         })
     }
@@ -1189,6 +1201,8 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["change-during-read", p, c] => {
                     Fault::ChangeDuringRead((*p).to_owned(), content_token(c)?)
                 }
+                ["place", "file", p, n] => Fault::Place(false, (*p).to_owned(), num(n)?),
+                ["place", "folder", p, n] => Fault::Place(true, (*p).to_owned(), num(n)?),
                 ["volume-changed"] => Fault::VolumeChanged,
                 ["no-trash"] => Fault::NoTrash,
                 ["no-trash", p] => Fault::NoTrashBelow((*p).to_owned()),
@@ -1362,6 +1376,11 @@ pub fn op_text(op: &Op) -> String {
                 Fault::ChangeDuringRead(p, c) => {
                     format!("fault {d} change-during-read {} {c}", quote(p))
                 }
+                Fault::Place(folder, p, n) => format!(
+                    "fault {d} place {} {} {n}",
+                    if *folder { "folder" } else { "file" },
+                    quote(p)
+                ),
                 Fault::VolumeChanged => format!("fault {d} volume-changed"),
                 Fault::NoTrash => format!("fault {d} no-trash"),
                 Fault::NoTrashBelow(p) => format!("fault {d} no-trash {}", quote(p)),

@@ -426,6 +426,10 @@ struct Device {
     /// saves where it saves bytes (`race_content`), and when the engine
     /// hears of it.
     race: Option<(RaceKind, u32, String, RaceOrder)>,
+    /// An armed `place`: whether a folder, the path, the content a file
+    /// gets, and how many more steps with the operation in flight pass
+    /// before it.
+    place: Option<(bool, String, String, u32)>,
     /// What a race changed that the watcher has not told the engine yet.
     late_watch: Option<LateWatch>,
     /// A `then-scan` race whose change the engine was told of at once,
@@ -716,6 +720,7 @@ impl<'r> World<'r> {
                     sent_at_round_start: BTreeMap::new(),
                     repeated: (String::new(), 0),
                     race: None,
+                    place: None,
                     then_scan: None,
                     person_moves: BTreeMap::new(),
                     moves_excused: false,
@@ -842,6 +847,7 @@ impl<'r> World<'r> {
         // A race's change comes before the files the step is judged
         // against are read: it is the person's, between two steps.
         self.race_before_step(d);
+        self.place_before_step(d);
         // A cut is judged in the step it ends (`SimDisk::files_before_cut`).
         self.devices[d].disk.forget_cut();
         let tick = self.tick;
@@ -1455,6 +1461,76 @@ impl<'r> World<'r> {
                 self.tell_watcher(d, touched);
             }
         }
+    }
+
+    /// `Fault::Place`: when armed and an operation in flight is on the
+    /// item Hearth has at the fault's path while nothing stands there on
+    /// the disk, the person puts a file or an empty folder at that path
+    /// just before the n-th such step, and the watcher's word of it is
+    /// held back until the operation has run (`late_watch_after_step`).
+    fn place_before_step(&mut self, d: usize) {
+        let dev = &self.devices[d];
+        let Some((folder, path, content, left)) = dev.place.clone() else {
+            return;
+        };
+        if dev.paused.is_some() || dev.engine.is_none() || dev.late_watch.is_some() {
+            return;
+        }
+        let Some(obs) = &dev.obs else { return };
+        let at = lp(&path);
+        if dev.disk.exists(&at) {
+            return;
+        }
+        let wanted: String = path.nfc().collect();
+        let Some(op) = obs.ops.iter().find(|o| {
+            obs.node(o.node)
+                .and_then(|n| n.remote_path.as_ref())
+                .is_some_and(|r| r.join("/").nfc().collect::<String>() == wanted)
+        }) else {
+            return;
+        };
+        let (op, state) = (op.id, op.state.clone());
+        if left > 1 {
+            self.devices[d].place = Some((folder, path, content, left - 1));
+            return;
+        }
+        let act = if folder {
+            Act::Mkdir { path: path.clone() }
+        } else {
+            Act::Create {
+                path: path.clone(),
+                content,
+            }
+        };
+        let name = self.devices[d].spec.name.clone();
+        let op_line = op_text(&Op::Person {
+            side: Side::Device(name.clone()),
+            act: act.clone(),
+        });
+        let done = self.person_on_device(d, &act);
+        self.log(format!(
+            "  place before the step, on op {}: {op_line} (applied {})",
+            op.0,
+            done.is_some()
+        ));
+        self.record(SimEvent::Person {
+            side: Side::Device(name),
+            act: act.clone(),
+            applied: done.is_some(),
+        });
+        // The disk refused the person (the folder above is not there
+        // yet): the fault stays armed for the next step.
+        let Some(paths) = done else { return };
+        self.person_names.extend(judge::person_file_name(&act));
+        let dev = &mut self.devices[d];
+        dev.place = None;
+        *dev.fired.entry("place").or_default() += 1;
+        dev.late_watch = Some(LateWatch {
+            paths,
+            op,
+            state,
+            steps_left: LATE_WATCH_STEPS,
+        });
     }
 
     /// Watches a `then-scan` race after each step: it happened as meant
@@ -3212,6 +3288,11 @@ impl<'r> World<'r> {
                 let content = race_content(self.races_armed);
                 self.races_armed += 1;
                 self.devices[d].race = Some((*kind, (*n).max(1), content, *order));
+            }
+            Fault::Place(folder, path, n) => {
+                let content = race_content(self.races_armed);
+                self.races_armed += 1;
+                self.devices[d].place = Some((*folder, path.clone(), content, (*n).max(1)));
             }
         }
     }

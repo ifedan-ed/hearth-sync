@@ -349,6 +349,81 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
         }
     }
     out.extend(local_race_scenarios());
+    out.extend(place_scenarios());
+    out
+}
+
+/// The races on an operation that MAKES an item (the lead, 2026-12-04):
+/// the person puts a file or a folder at the planned name just before
+/// the operation's step, `races/place-<operation>-<file|folder>[-<n>]`.
+/// The question: can a download or a rename into place replace what the
+/// person just put there. The operations: a folder made (`mkdir`), a
+/// small new file (`download`), a large new file at each step of its
+/// download (`download-big`, the landing among them), Hearth's rename
+/// arriving at its new name (`rename`), and a share's folder made when
+/// the share arrives (`mount`). A conflict copy's creation is not here:
+/// its name is chosen by the engine in the step that makes it, so a
+/// scenario cannot name the place beforehand.
+fn place_scenarios() -> Vec<(String, Scenario)> {
+    // As `race_scenarios`: the ranges a large file comes down in.
+    const BIG_STEPS: u32 = 8;
+    // The word, the mount line, what is synced first, the act that makes
+    // the engine plan the operation, the place, and the steps raced.
+    let families: [(&str, &str, &str, &str, &str, u32); 5] = [
+        ("mkdir", "", "", "web mkdir \"D/new\"\n", "D/new", 1),
+        (
+            "download",
+            "",
+            "",
+            "web create \"D/n.txt\" c1\n",
+            "D/n.txt",
+            1,
+        ),
+        (
+            "download-big",
+            "",
+            "",
+            "web create \"D/big.bin\" c28\n",
+            "D/big.bin",
+            BIG_STEPS,
+        ),
+        (
+            "rename",
+            "",
+            "web create \"D/f.txt\" c1\n",
+            "web rename \"D/f.txt\" \"D/g.txt\"\n",
+            "D/g.txt",
+            1,
+        ),
+        (
+            "mount",
+            "mount \"Team\" trash=yes versions=no perms=31 at-start=no kind=share\n",
+            "",
+            "admin share-arrive \"Team\"\n",
+            "Team",
+            1,
+        ),
+    ];
+    let mut out = Vec::new();
+    for (word, mount, synced, act, place, steps) in families {
+        for what in ["file", "folder"] {
+            for n in 1..=steps {
+                let text = format!(
+                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{mount}---\nweb mkdir \"D\"\n{synced}settle\nfault \"Lap\" place {what} \"{place}\" {n}\nrun 0\n{act}settle\n",
+                    crate::scenario::HEADER
+                );
+                let name = if steps == 1 {
+                    format!("races/place-{word}-{what}")
+                } else {
+                    format!("races/place-{word}-{what}-{n:02}")
+                };
+                out.push((
+                    name,
+                    Scenario::parse(&text).expect("the place scenarios parse"),
+                ));
+            }
+        }
+    }
     out
 }
 
