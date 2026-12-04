@@ -1785,6 +1785,13 @@ impl<'a> Planner<'a> {
     /// a copy made in a folder that is on Hearth is an item of that
     /// folder's mount and goes up there under that mount's rights,
     /// beside the file the person moved.
+    ///
+    /// The two halves are each what the ruling names (a hold; a copy of
+    /// a file with an entry), and no scene tells either from the other
+    /// alone (mutants AB3 and AB5 survive; the two together are killed):
+    /// outside a hold the copy is sent before anything differs, and
+    /// below a hold nothing else that is new stands in another mount's
+    /// node than such a copy.
     fn is_a_held_copy_beside_an_entry(&self, rec: &NodeRecord) -> StoreResult<bool> {
         Ok(matches!(self.hold_above(rec)?, Some((_, true)))
             && self.folder_of_the_original(rec)?.is_some())
