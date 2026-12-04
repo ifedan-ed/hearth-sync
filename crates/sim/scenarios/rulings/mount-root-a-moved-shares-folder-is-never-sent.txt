@@ -1,0 +1,29 @@
+# The lead's ruling of 2026-12-02 (docs/model-needs.md, `mount_root`): the
+# person renames the folder of a share synced on Lap. The move is never
+# sent (sync-api 5.2); the folder stays where the person put it, the
+# device's end of a pair whose Hearth end is the mount's root, and what is
+# in it syncs through the pair both ways. Moved back, nothing is sent and
+# the listings end.
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/f1.txt" c1
+settle
+"Lap" rename "Team" "Ours"
+settle
+expect never-sent "Lap" move
+expect hearth "Team/f1.txt" file c1
+expect device "Lap" "Ours/f1.txt" file c1
+expect device "Lap" "Team" absent
+"Lap" edit "Ours/f1.txt" c4
+web create "Team/f2.txt" c2
+settle
+expect hearth "Team/f1.txt" file c4
+expect device "Lap" "Ours/f2.txt" file c2
+"Lap" rename "Ours" "Team"
+settle
+expect never-sent "Lap" move
+expect device "Lap" "Team/f2.txt" file c2
+expect lists-nothing "Lap"

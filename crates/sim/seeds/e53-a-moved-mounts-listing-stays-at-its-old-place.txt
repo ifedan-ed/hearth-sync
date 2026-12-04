@@ -1,0 +1,15 @@
+# found: on sim-fix 5586d33 with core-fix 29b7d20 and model-fix 5cfde52 (seed 61, the quick set, shrunk), as E53 in docs/sim-findings.md:
+# On the read-only share Club, Lap makes Club/Ångström (listed read_only_create) while the web makes Club/Ångström; the person moves the mount to "Club d8" (admin mount-move). Lap moves its folder with it, but the listing stays at Club/Ångström, the old place, where nothing is: the world finds it untrue (I10) and, with the item no longer explained, its content differing from Hearth's (I8); the model finds I1, I8 and I10.
+# fixed: passes every judge on core-fix 32cc9dc (merged into sim-fix with 9aade02).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 61
+device "Lap" ext4 +3600
+device "Phone-1" ext4 +0
+mount "Club" trash=yes versions=no perms=1 at-start=yes kind=share
+---
+settle
+"Lap" create "Club/\u{212b}ngstr\u{f6}m" c69
+web create "Club/\u{c5}ngstr\u{f6}m" c70
+admin mount-move "Club" "Club d8"

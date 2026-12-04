@@ -1,0 +1,22 @@
+# The simulator's own fault (quick seed 20698 on c176228): Desk's root is
+# replaced by an empty folder and the power is cut while it is away. The
+# simulated disk counted every number not on the empty folder free,
+# also those of the root's own volume; back in its place, the volume gave
+# them out again, and a new file took the number of `.hearthsync` itself.
+# The marker was gone, and the engine paused on its root at every step
+# for good. A volume that is away keeps its numbers.
+hearth-sync-scenario 1
+seed 0
+device "Desk" ext4 +0
+---
+web create "a" c1
+web create "b" c2
+settle
+fault "Desk" root-replaced
+fault "Desk" power-cut 1
+web create "c" c3
+web create "d" c4
+settle
+expect device "Desk" "c" file c3
+expect device "Desk" "d" file c4
+expect device "Desk" "a" file c1

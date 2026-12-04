@@ -1,0 +1,18 @@
+# R52, replace-synced: a synced file on the home mount is edited on the
+# web. Settled, the device has the new content, the old one is nowhere on
+# the device (not in its own folder, not in the computer's trash: the mount
+# keeps versions) and is a version on Hearth; `.hearthsync/` holds the
+# marker alone.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+web edit "f.txt" c2
+settle
+expect device "Lap" "f.txt" file c2
+expect hearth-kept c1
+expect not-computer-trash "Lap" c1
+expect engine-folder-clean "Lap"
+expect lists-nothing "Lap"

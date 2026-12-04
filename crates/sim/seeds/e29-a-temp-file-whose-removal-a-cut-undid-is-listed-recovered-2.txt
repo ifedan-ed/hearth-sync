@@ -1,0 +1,25 @@
+# found: on sim-fix with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 147, shrunk 95 -> 14 ops), as E29 in docs/sim-findings.md:
+# Lap's root vanishes (a cut of that disk alone; the database lives on) while operations had left the journal before their temp files' removal was durable; after the root is back Lap lists two of them recovered (the model's I10).
+# fixed: passes every judge on core-fix 70b1f24 (merged into sim-fix with core-fix 07600c4).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 147
+device "Lap" hfsplus +19800
+device "Desk" ext4 +0
+device "Phone-1" ext4 +46800
+---
+web mkdir "d1"
+web create "f2.txt" c1
+web create "f3.txt" c2
+web create "d1/f8.txt" c7
+settle
+fault "Desk" offline
+web edit "f3.txt" c8
+fault "Lap" stall 1
+"Phone-1" create "d9/level-146/level-831/level-953/level-114/level-337/level-95/level-419/level-879/level-47/level-892/level-556/level-412/level-81/level-397/level-844/level-530/level-85/level-854/level-306/level-520/level-269/level-533/level-482/level-7/deep.txt" c11
+settle
+"Lap" create "d10/level-146/level-831/level-953/level-114/level-337/level-95/level-419/f11.txt" c18
+"Desk" rename "d1" "D1"
+fault "Lap" root-vanish
+confirm "Phone-1"

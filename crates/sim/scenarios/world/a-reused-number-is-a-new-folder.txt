@@ -1,0 +1,24 @@
+# Plan 3.4 rule 3 (E36, a folder known by its birth time): the person
+# moves A/f.txt out, deletes A, makes a new folder C that the disk gives
+# A's number (a reused inode, with a new birth time), and puts f.txt in
+# it. C is a new folder, not A moved: A goes from Hearth, C is made there,
+# and f.txt keeps its entry. The known-child test alone would take C for
+# A (it holds a known child of A under A's number).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "A"
+web create "A/f.txt" c1
+settle
+fault "Lap" offline
+"Lap" rename "A/f.txt" "f.txt"
+"Lap" delete "A"
+fault "Lap" reuse-number
+"Lap" mkdir "C"
+"Lap" rename "f.txt" "C/f.txt"
+settle
+expect hearth "A" absent
+expect hearth "C" folder
+expect hearth "C/f.txt" file c1
+expect device "Lap" "C/f.txt" file c1

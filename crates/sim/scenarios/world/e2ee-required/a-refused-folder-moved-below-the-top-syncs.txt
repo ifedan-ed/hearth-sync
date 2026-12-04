@@ -1,0 +1,24 @@
+# Contract (p) and 6.6 rule 10 (review 2026-12-01 P5, the reviewer's
+# mutant r-e2ee-held-below-the-top): a top folder refused `e2ee_required`
+# is held only while it is at the top of home. Lap's "Secret" is refused
+# and listed; the person moves it into the synced folder "Old", where the
+# policy covers nothing, and the folder with its file reaches Hearth and
+# Desk with no item or listing needed. An engine that kept holding it
+# leaves it on Lap alone, which the world's I8 and I10 find.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+---
+web mkdir "Old"
+settle
+admin e2ee-required on
+"Lap" mkdir "Secret"
+"Lap" create "Secret/a.txt" c1
+settle
+expect listed "Lap" "Secret" E2eeRequired
+"Lap" rename "Secret" "Old/Secret"
+settle
+expect hearth "Old/Secret/a.txt" file c1
+expect device "Desk" "Old/Secret/a.txt" file c1
+expect lists-nothing "Lap"

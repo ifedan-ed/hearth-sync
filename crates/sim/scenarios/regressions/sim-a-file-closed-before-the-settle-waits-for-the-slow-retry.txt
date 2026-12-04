@@ -1,0 +1,21 @@
+# The simulator's own fault (quick seed 20307 on 2f0eff8): a file another
+# program held open is closed by the scenario (`in-use-end`) before the
+# settle. Nothing tells the engine a file was closed: it tries the item
+# again on its slow timer (plan 3.10, R46). A settle that lifts an
+# `in-use` itself lets time pass to that retry; one after an `in-use-end`
+# did not, and the world called the engine's `in_use` listing untrue at
+# the settled point. Here the web's edit cannot be written while the file
+# is open; it is written once the file is closed.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" in-use "f.txt"
+web edit "f.txt" c2
+run 30
+fault "Lap" in-use-end "f.txt"
+settle
+expect device "Lap" "f.txt" file c2
+expect lists-nothing "Lap"

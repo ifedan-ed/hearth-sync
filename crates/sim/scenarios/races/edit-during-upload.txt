@@ -1,0 +1,14 @@
+# N35: the person saves new bytes into a large file while its upload
+# session is open. Hearth must not end with the old bytes as if they were
+# the last (I5, I8).
+hearth-sync-scenario 1
+seed 15
+device "Lap" ext4 +0
+device "Desk" ext4 +0
+---
+settle
+fault "Lap" race edit 4
+run 0
+"Lap" create "big.bin" c2
+settle
+expect hearth "big.bin" file c90000

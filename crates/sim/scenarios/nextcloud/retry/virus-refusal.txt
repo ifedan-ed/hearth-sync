@@ -1,0 +1,13 @@
+# A refused upload (virus) is listed and not retried until the content changes.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+admin refuse "bad.exe" virus
+"Lap" create "bad.exe" c1
+settle
+"Lap" edit "bad.exe" c2
+admin unrefuse "bad.exe"
+settle

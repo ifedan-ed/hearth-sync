@@ -1,0 +1,15 @@
+# renameOnBothSides: one folder renamed two ways; Hearth's name wins, inner renames go on.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "F"
+web create "F/x" c1
+settle
+fault "Lap" offline
+"Lap" rename "F" "Local"
+"Lap" rename "Local/x" "Local/y"
+web rename "F" "Remote"
+fault "Lap" online
+settle

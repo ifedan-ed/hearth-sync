@@ -1,0 +1,41 @@
+# The simulator's own fault (quick seed 20241 on 2f0eff8, shrunk): Desk
+# swaps three names (R53), and Lap, which edited f4.txt meanwhile, keeps
+# its edit as a conflict copy of the item under Desk's transient name:
+# "f4 (swap Desk, <time>) (conflict Lap, <time>).txt". That is a new
+# item of Lap's making with an ordinary name (3.5.1); Desk records it as
+# synced, which is right. The world's R53 and R15 judges took any name
+# holding Desk's swap marker for Desk's transient name; they now ask
+# that the marker close the name, before the extension alone.
+hearth-sync-scenario 2
+seed 20241
+device "Lap" ntfs +46800
+device "Desk" ntfs +46800
+device "Phone-1" apfs +3600
+---
+web mkdir "d1"
+web create "f2.txt" c1
+web create "d1/f3.txt" c2
+web create "f4.txt" c3
+web create "f5.txt" c4
+web create "d1/f6.txt" c5
+web create "f7.txt" c6
+settle
+web edit "d1/f3.txt" c7
+web edit "d1/f3.txt" c8
+fault "Phone-1" stall 1
+web delete "f7.txt"
+web mkdir "f7.txt"
+"Desk" create "f8.txt" c10
+"Lap" edit "f4.txt" c11
+fault "Desk" offline
+"Desk" rename "f2.txt" "swap-c12"
+"Desk" rename "f4.txt" "f2.txt"
+"Desk" rename "f5.txt" "f4.txt"
+"Desk" rename "swap-c12" "f5.txt"
+fault "Desk" online
+web edit "f4.txt" c13
+"Desk" retype "d1/f3.txt" c14
+"Phone-1" edit "f2.txt" c15
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"

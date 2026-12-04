@@ -1,0 +1,19 @@
+# R30: the owner of a share renames its top folder while changes go on. The
+# recipient's mount keeps its place and name, no change is lost, nothing is
+# listed.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web create "Team/f" c1
+settle
+admin share-top-rename "Team" "Budget 2027"
+web create "Team/g" c3
+"Lap" create "Team/h" c4
+settle
+expect device "Lap" "Team/f" file c1
+expect device "Lap" "Team/g" file c3
+expect hearth "Team/h" file c4
+expect device "Lap" "Budget 2027" absent
+expect lists-nothing "Lap"

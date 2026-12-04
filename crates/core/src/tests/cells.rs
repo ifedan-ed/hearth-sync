@@ -73,6 +73,9 @@ fn remote(w: &mut World, c: Ch) {
 }
 
 /// Runs one cell and returns the converged world.
+// Short names as the tests use them throughout: `w` the world, `e` the
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 fn cell(l: Ch, r: Ch) -> World {
     let (mut w, mut e) = base_world(11);
     local(&mut w, l);
@@ -151,16 +154,19 @@ fn file_none_both_moves_then_downloads() {
 }
 
 #[test]
-fn file_none_delete_removes_locally_through_the_holding_area() {
+fn file_none_delete_removes_locally_keeping_no_copy() {
     let w = cell(Ch::None, Ch::Delete);
     assert_eq!(plain(&w), files(&[]));
-    let held: Vec<_> =
+    // H (R52): the synced content is in Hearth's trash; the device keeps
+    // nothing of it, in its own folder or in the computer's trash.
+    let kept: Vec<_> =
         w.fs.files()
             .into_iter()
-            .filter(|f| f.path.display().starts_with(".hearthsync/held/"))
+            .filter(|f| f.hash == Hash::of(BASE))
             .collect();
-    assert_eq!(held.len(), 1);
-    assert_eq!(held[0].hash, Hash::of(BASE));
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_empty(&w.fs.trash);
+    assert!(w.remote.keeps(&Hash::of(BASE)));
 }
 
 #[test]
@@ -568,7 +574,7 @@ fn create_local_folder_against_remote_file_the_folder_keeps_the_name() {
 
 fn read_only_world(seed: u64) -> (World, Engine<MemStore>) {
     let (mut w, e) = synced(seed, VolumeRules::LINUX, &[(&["r.txt"], b"orig")]);
-    w.remote.perms = 1;
+    w.remote.home_mut().perms = 1;
     (w, e)
 }
 

@@ -1,0 +1,16 @@
+# found: on 2f0eff8 (generated seed 7007, shrunk by hand from the shrinker's 7 acts to the plain move it holds):
+# Lap's person allows the remote mount Ext (no trash, no versions); the web makes Ext/n5.txt and Lap downloads it. The person moves it out of the mount into home as n8.md. Lap's first request is a delete-file of Ext/n5.txt, which removes it from Hearth for good, before any upload of n8.md: Hearth does not hold the content anywhere while the device alone has it. Contract 9.5 has that move done as "an upload or a copy there and a delete here"; the plan (4.3) as "a copy and a delete".
+# fixed: passes every judge on core-fix 652eb95 (merged into sim-fix with 1064eb5).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 7007
+device "Lap" ext4 +46800
+mount "Ext" trash=no versions=no perms=31 at-start=yes kind=remote
+---
+settle
+"Lap" allow-mount "Ext"
+web create "Ext/n5.txt" c8
+settle
+"Lap" rename "Ext/n5.txt" "n8.md"
+settle

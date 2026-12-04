@@ -1,0 +1,15 @@
+# N35: Hearth's file is deleted on the web; the device plans its local
+# removal, and the person saves new bytes into the file before the step
+# that removes it, the watcher telling only after. The engine's last
+# check (the file is still the synced content) must keep the new bytes:
+# they go to Hearth again, nothing is removed unseen (I1, I2).
+hearth-sync-scenario 1
+seed 1
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" race edit 1
+run 0
+web delete "f.txt"
+settle

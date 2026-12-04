@@ -1,0 +1,15 @@
+# found: on 2f0eff8 (quick seed 20195, shrunk by hand; quick 20305 is the same kind)
+# The web renames a synced folder d2 to ".~lock.report.odt#", a name the device ignores: the device keeps d2 with its file and lists d2 `Stuck` ("waiting for another item that cannot change") for good; a file renamed so leaves the device (r21b).
+# fixed: passes every judge on core-fix baa8ec9 (merged into sim-fix 7cac721).
+# outcome: pass
+# detail: listed Stuck, which is not so: nothing in this world gives that reason
+# status: fixed
+hearth-sync-scenario 2
+seed 20195
+device "Lap" apfs +0
+---
+web mkdir "d2"
+web create "d2/f8.txt" c5
+settle
+web rename "d2" ".~lock.report.odt#"
+settle

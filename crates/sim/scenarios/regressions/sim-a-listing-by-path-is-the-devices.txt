@@ -1,0 +1,19 @@
+# The simulator's own fault (quick 113 on bcdeee8): a listing the engine
+# makes for a path, with no node (Subject::Path, a device path), was read
+# by the model's adapter as Hearth's item. Two spellings Hearth's NFC
+# makes one: the device keeps the one it cannot send, listed name_clash
+# at its own path, and every judge passes.
+hearth-sync-scenario 1
+seed 113
+device "Lap" ntfs +3600
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=no perms=31 at-start=yes
+---
+web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+web create "d3/f5.txt" c2
+"Lap" mkdir "Team/d10"
+fault "Desk" offline
+"Lap" create "d3/\u{212b}ngstr\u{f6}m" c9
+"Lap" create "d3/\u{c5}ngstr\u{f6}m" c10

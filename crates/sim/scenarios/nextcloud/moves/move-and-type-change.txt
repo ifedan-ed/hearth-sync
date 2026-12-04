@@ -1,0 +1,11 @@
+# testMoveAndTypeChange.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "a" c1
+settle
+"Lap" rename "a" "b"
+"Lap" mkdir "a"
+settle
