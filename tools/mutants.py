@@ -61,8 +61,12 @@ The check can be split over machines: `--baseline-to FILE` runs the
 unmutated tree twice (the baseline, and against it: NOT CAUGHT or the
 exit status is 1) and keeps the baseline in FILE; `--baseline-from FILE`
 runs the named mutants against that file, on any machine with the same
-commit. A baseline of another commit's scenarios is refused by the hunt
-itself. `--list` gives the names to share out.
+commit. The file's first line names the commit it was made on, and a
+baseline of another commit is refused (the scenario names alone do not
+tell: a merge changes outcomes and adds no name, and every scenario that
+differs would be counted to each mutant). The file is kept only when the
+unmutated engine was not caught against it. `--list` gives the names to
+share out.
 """
 import json, os, re, shutil, subprocess, sys
 
@@ -464,12 +468,20 @@ def main():
     count = os.environ.get("MUTANT_SEEDS", "100")
     base = os.path.join(ROOT, "target", "mutants")
     os.makedirs(base, exist_ok=True)
-    kept = os.path.join(base, BASELINE)
+    # This run's own copy of the baseline: runs side by side share the folder.
+    kept = os.path.join(base, f"baseline-{os.getpid()}.txt")
     results = []
     ok = True
     if baseline_from:
-        # Read where it is and left there: several runs may share it.
-        kept = os.path.abspath(baseline_from)
+        # Read where it is and left there: several runs may share it. Only
+        # a baseline of this very commit says what the unmutated engine
+        # does here.
+        text = open(baseline_from).read()
+        head, _, rows = text.partition("\n")
+        if head != KEPT_HEAD + RUN_COMMIT:
+            sys.exit(f"{baseline_from} is no baseline of {RUN_COMMIT}: its first line is {head!r}")
+        with open(kept, "w") as f:
+            f.write(rows)
     else:
         # The baseline: the same scenarios on the unmutated tree.
         clean = os.path.join(base, "baseline", "tree")
@@ -497,7 +509,11 @@ def main():
         print(results[-1], flush=True)
         ok = unmutated == "NOT CAUGHT"
         if baseline_to:
-            shutil.copy(kept, baseline_to)
+            # Kept only when it is one: a baseline the unmutated engine
+            # does not repeat is no baseline.
+            if ok:
+                with open(baseline_to, "w") as f:
+                    f.write(KEPT_HEAD + RUN_COMMIT + "\n" + open(kept).read())
             os.remove(kept)
             sys.exit(0 if ok else 1)
     for name in names:
@@ -531,8 +547,7 @@ def main():
         results.append(f"{name}: {what}\n  meant to be caught by: {', '.join(meant)}\n  {v}{shown}{more}")
         print(results[-1], flush=True)
         shutil.rmtree(os.path.dirname(work), ignore_errors=True)
-    if not baseline_from:
-        os.remove(kept)
+    os.remove(kept)
     print("\n".join(["", "SUMMARY"] + results))
     sys.exit(0 if ok else 1)
 
