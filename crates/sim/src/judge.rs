@@ -3639,7 +3639,29 @@ fn listing_untrue(
                 || tree
                     .iter()
                     .any(|(path, v)| ignored_below(path, v.is_none()));
-            untrue(holds_ignored, "no ignored item is in that folder")
+            // docs/model-needs.md, `kept_for_ignored`, the second case:
+            // "the device deleted it and Hearth still holds in it
+            // something this device does not sync (an ignored name, an
+            // engine name, a name it cannot hold, the second of a name
+            // clash), so it stayed on Hearth and was made again on the
+            // device" (quick 21320: the world knew the ignored names
+            // only).
+            let below = |path: &String| within(path, &any_path) && path != &any_path;
+            let not_synced_below = tree.keys().any(|path| {
+                below(path)
+                    && path[any_path.len() + 1..]
+                        .split('/')
+                        .any(|x| !kind.holds(x.as_bytes()) || engine_name(kind, x))
+            }) || f.obs.problems.iter().any(|q| {
+                q.kind == ProblemKind::NameClash
+                    && node_paths(q.node.and_then(|n| f.obs.node(n)))
+                        .1
+                        .is_some_and(|r| below(&r))
+            });
+            untrue(
+                holds_ignored || (not_synced_below && local.contains_key(&any_path)),
+                "no item that sync leaves alone is in that folder",
+            )
         }
         // R44: a folder Hearth deleted, kept on the device alone for an
         // item in it that sync cannot take, which is listed itself. "On
