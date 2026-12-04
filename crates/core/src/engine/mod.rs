@@ -1063,7 +1063,11 @@ impl<S: Store> Engine<S> {
                 // ends when that item's own reason ends (seed 20556: the
                 // folder listed against a file in use stayed listed when
                 // the file was free, and the file was then listed
-                // against it).
+                // against it). Since the record of who is listed for
+                // whom outlives the holder's waking (below), the scenes
+                // end the same without this arm (mutant L2 survives):
+                // it is kept for a holder whose listing ends in a pass
+                // that planned the listed node before it.
                 Write::DelProblem(crate::tree::Subject::Node(n)) => {
                     changed.insert(*n);
                     targets.insert(*n);
