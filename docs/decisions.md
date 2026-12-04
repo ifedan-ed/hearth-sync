@@ -2,6 +2,33 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: an approval is taken by the count after it unless that count names more (R1; the simulator's seed 21253)
+
+The person's answer to a mass change was taken only when the pass
+after it counted exactly what was shown. Where the plan had shrunk
+meanwhile (the person had deleted one of the files to be replaced, so
+fifty stood where fifty-one were shown and nothing was over the line),
+the answer was dropped unused: the number ran on from before the
+answer, and nine more files brought a second question naming sixty,
+the files replaced before the first one among them. R1 counts between
+two confirmations, and the person had confirmed.
+
+Now the answer is for the first count after it, and is taken where
+that count asks nothing beyond what was shown: the same plan, less of
+it, or nothing over the line at all. The counting of the mounts and
+sides the answer named starts afresh then, as before. A count that
+names more than was shown is another plan and is asked about (as
+before: an approval does not carry over to a larger plan). An answer
+not taken by that count is gone.
+
+Regressions, tests/rv8_mass.rs:
+`seed_21253_an_approval_is_taken_when_the_plan_shrank_before_the_count_after_it`
+(one of the files deleted, and all six that brought the question;
+fails before with a second question naming 59),
+`seed_21253_a_plan_that_grows_after_its_approval_is_asked_about_only_for_the_growth`
+and `an_approval_is_not_taken_for_a_count_that_names_more_than_was_shown`
+(both guards). Mutants MA1, MA2, MA3 killed.
+
 ## 2026-12-05: a node is of a mount the store has (review, second round, finding 6)
 
 `check_consistency` (I11) now says so. A share that left and whose

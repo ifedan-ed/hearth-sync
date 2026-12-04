@@ -232,8 +232,8 @@ pub struct MassChangeItem {
 /// A paused mass change (docs/sync.md 3.11).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MassChangeView {
-    /// Pass this to `Engine::approve_mass_change` to let exactly this plan
-    /// go on.
+    /// Pass this to `Engine::approve_mass_change` to let this plan go on
+    /// (or less of it; a count that names more is asked about anew).
     pub token: u64,
     /// What is over the thresholds.
     pub items: Vec<MassChangeItem>,

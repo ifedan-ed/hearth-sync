@@ -441,7 +441,9 @@ pub struct Engine<S: Store> {
     /// changed since, with the feed round at which each began to wait
     /// for the feed to say what Hearth holds (`settle_own_upload`).
     awaiting_echo: BTreeMap<OpId, u64>,
-    mass_approved: Option<u64>,
+    /// The mass change the person approved, until the next count takes
+    /// the answer or asks anew (`plan_pass`).
+    mass_approved: Option<MassChangeView>,
     /// The dirty nodes past an operations budget were counted for the
     /// mass-change guard in this counting period (`plan_pass`). In memory:
     /// a start counts ahead once more, which counts nothing twice.
@@ -713,13 +715,14 @@ impl<S: Store> Engine<S> {
         self.remote_wait(env, wait_s)
     }
 
-    /// Lets a paused mass change go on: exactly the plan whose token is
-    /// given (from `PauseReason::MassChange`).
+    /// Lets a paused mass change go on: the plan whose token is given
+    /// (from `PauseReason::MassChange`), or less of it. A count that
+    /// names more than was shown is asked about anew (`plan_pass`).
     pub fn approve_mass_change(&mut self, token: u64) {
         if let Some(PauseReason::MassChange(v)) = &self.pause
             && v.token == token
         {
-            self.mass_approved = Some(token);
+            self.mass_approved = Some(v.clone());
             self.pause = None;
         }
     }
