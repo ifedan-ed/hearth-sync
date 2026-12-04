@@ -1506,8 +1506,10 @@ fn still_inside_taken(
 /// change of kind. An empty folder counts as much as a full one. What a
 /// rule makes of a person's delete stays inside it: the engine's split of
 /// a folder's delete into its children's (a folder's one-request delete
-/// refused, R21) and R8's survivor moved out of a deleted folder are
-/// deletes at or below the folder the person deleted. A folder a power cut
+/// refused, R21) are deletes at or below the folder the person deleted.
+/// R8's survivor, which another side moved out of the deleted folder, is
+/// no delete of the person's, by the world's record and by the engine's
+/// row alike (plan 3.17; the reviews of 2026-12-04). A folder a power cut
 /// undid on the disk, or one the engine lost track of, is nobody's delete
 /// (E33). Compared as the volume compares names, in NFC.
 fn folder_deletes_follow_a_person(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
@@ -1537,20 +1539,23 @@ fn folder_deletes_follow_a_person(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<
         // or inside it on Hearth (`still_inside_taken`): R8's survivor,
         // which another side moved out, is no delete of the person's
         // (plan 3.17; the delta review of 2026-12-04, B2c).
-        let by_settled_record = l
-            .entry
-            .as_deref()
-            .and_then(|e| e.parse::<u64>().ok())
-            .is_some_and(|e| still_inside_taken(w, f, &taken, path, e));
+        let entry = l.entry.as_deref().and_then(|e| e.parse::<u64>().ok());
+        let by_settled_record = entry.is_some_and(|e| still_inside_taken(w, f, &taken, path, e));
+        // The engine's own row says where the device held the entry only
+        // for an entry the world has no settled record of (made since the
+        // last settled point). For a recorded one the entry test above
+        // decides: an engine whose rows have not followed Hearth's move
+        // still holds R8's survivor below the place the person took away
+        // (the review of 2026-12-04, F3).
+        let recorded = entry.is_some_and(|e| w.settled_ids.values().any(|id| *id == e));
+        let below_taken = |k: &String| {
+            taken
+                .iter()
+                .any(|t| *k == *t || k.starts_with(&format!("{t}/")))
+        };
         let by_a_person = by_settled_record
-            || [Some(&k), device_path.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|k| {
-                    taken
-                        .iter()
-                        .any(|t| *k == *t || k.starts_with(&format!("{t}/")))
-                });
+            || below_taken(&k)
+            || (!recorded && device_path.as_ref().is_some_and(below_taken));
         if !by_a_person {
             out.push(found(
                 "I8",
@@ -5974,6 +5979,34 @@ mod tests {
             world_mass_count(&confirmed, &o, &d, &h, "share:1", "device").0,
             40
         );
+    }
+
+    /// The review of 2026-12-04, F3 (its probe): R8's survivor again, but
+    /// the engine's row of the entry still stands at `old/sub` (it has
+    /// not followed Hearth's move to `keep/sub`). The delete of
+    /// `keep/sub` is no delete of the person's by the engine's own row
+    /// either.
+    #[test]
+    fn r8s_survivor_is_no_delete_of_the_persons_by_the_engines_row_either() {
+        let d = disk();
+        let before = d.files();
+        let mut delete = request("delete-folder", WriteFacts::DeleteFolder, "keep/sub", b"");
+        delete.removed.clear();
+        delete.before = None;
+        delete.entry = Some("7".to_owned());
+        let mut o = obs(&[("old/sub", b"")]);
+        if let Some(r) = o.nodes[0].remote.as_mut() {
+            r.id = RemoteId("7".to_owned());
+            r.kind = Kind::Folder;
+        }
+        o.nodes[0].remote_path = Some(vec!["keep".to_owned(), "sub".to_owned()]);
+        let mut w = Witness::default();
+        w.settled_ids.insert("old".into(), 6);
+        w.settled_ids.insert("old/sub".into(), 7);
+        w.settled_ids.insert("keep".into(), 5);
+        w.person_took_away("old");
+        let found = judged(&mut w, &d, &before, &o, &[delete], RootState::Present, &[]);
+        assert_eq!(kinds(&found), ["I8"]);
     }
 
     /// The review of 2026-12-04, F2 (its probe): the share's count was
