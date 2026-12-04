@@ -430,6 +430,9 @@ struct Device {
     /// gets, and how many more steps with the operation in flight pass
     /// before it.
     place: Option<(bool, String, String, u32)>,
+    /// An armed `place-at-copy`: whether a folder, the path of the file
+    /// whose conflict copy is about to be made, and the content.
+    place_at_copy: Option<(bool, String, String)>,
     /// What a race changed that the watcher has not told the engine yet.
     late_watch: Option<LateWatch>,
     /// A `then-scan` race whose change the engine was told of at once,
@@ -721,6 +724,7 @@ impl<'r> World<'r> {
                     repeated: (String::new(), 0),
                     race: None,
                     place: None,
+                    place_at_copy: None,
                     then_scan: None,
                     person_moves: BTreeMap::new(),
                     moves_excused: false,
@@ -848,6 +852,7 @@ impl<'r> World<'r> {
         // against are read: it is the person's, between two steps.
         self.race_before_step(d);
         self.place_before_step(d);
+        self.place_at_copy_before_step(d);
         // A cut is judged in the step it ends (`SimDisk::files_before_cut`).
         self.devices[d].disk.forget_cut();
         let tick = self.tick;
@@ -1497,11 +1502,84 @@ impl<'r> World<'r> {
             self.devices[d].place = Some((folder, path, content, left - 1));
             return;
         }
+        if self.person_places(d, folder, &path, content.clone(), op, state, "place") {
+            self.devices[d].place = None;
+        }
+    }
+
+    /// `Fault::PlaceAtCopy`: when armed and an operation that makes the
+    /// conflict copy of the file at the fault's path is in flight (the
+    /// copy's own rename, or the download that replaces the file), the person puts a file or an empty folder at that name
+    /// just before the step. The name is the plan's (3.5.1), worked out
+    /// as the engine will: from the device's picture of the file (its
+    /// name and its time of change, in the device's own time zone), the
+    /// first of its numbered forms.
+    fn place_at_copy_before_step(&mut self, d: usize) {
+        let dev = &self.devices[d];
+        let Some((folder, path, content)) = dev.place_at_copy.clone() else {
+            return;
+        };
+        if dev.paused.is_some() || dev.engine.is_none() || dev.late_watch.is_some() {
+            return;
+        }
+        let Some(obs) = &dev.obs else { return };
+        let file = lp(&path);
+        let Some((op, local)) = obs.ops.iter().find_map(|o| {
+            let n = obs.node(o.node)?;
+            // The copy is made by the rename of its own operation, or
+            // inside the download that replaces the file.
+            (matches!(o.kind, OpKind::ConflictAsideLocal | OpKind::Download)
+                && n.local_path.as_ref() == Some(&file))
+            .then(|| n.local.clone().map(|l| (o, l)))
+            .flatten()
+        }) else {
+            return;
+        };
+        let (op, state) = (op.id, op.state.clone());
+        let secs = local.mtime_ns.div_euclid(1_000_000_000)
+            + i64::from(dev.clock.utc_offset_s(local.mtime_ns));
+        let original: String = local.name.as_str().unwrap_or_default().nfc().collect();
+        let Some(name) =
+            hearth_sync_core::names::conflict_name(&original, &dev.cfg.device_name, secs, 1, 250)
+        else {
+            return;
+        };
+        let at = file
+            .parent()
+            .unwrap_or_else(LocalPath::root)
+            .join(&LocalName(name.into_bytes()))
+            .display();
+        if dev.disk.exists(&lp(&at)) {
+            return;
+        }
+        if self.person_places(d, folder, &at, content, op, state, "place-at-copy") {
+            self.devices[d].place_at_copy = None;
+        }
+    }
+
+    /// The person of device `d` puts a file or an empty folder at `path`
+    /// just before the step of operation `op`, and the watcher's word of
+    /// it is held back until the operation has run
+    /// (`late_watch_after_step`). False when the disk refused the person
+    /// (the folder above is not there yet): the fault stays armed.
+    #[allow(clippy::too_many_arguments)] // one act with its place, its content and the operation raced
+    fn person_places(
+        &mut self,
+        d: usize,
+        folder: bool,
+        path: &str,
+        content: String,
+        op: OpId,
+        state: String,
+        word: &'static str,
+    ) -> bool {
         let act = if folder {
-            Act::Mkdir { path: path.clone() }
+            Act::Mkdir {
+                path: path.to_owned(),
+            }
         } else {
             Act::Create {
-                path: path.clone(),
+                path: path.to_owned(),
                 content,
             }
         };
@@ -1512,7 +1590,7 @@ impl<'r> World<'r> {
         });
         let done = self.person_on_device(d, &act);
         self.log(format!(
-            "  place before the step, on op {}: {op_line} (applied {})",
+            "  {word} before the step, on op {}: {op_line} (applied {})",
             op.0,
             done.is_some()
         ));
@@ -1521,19 +1599,17 @@ impl<'r> World<'r> {
             act: act.clone(),
             applied: done.is_some(),
         });
-        // The disk refused the person (the folder above is not there
-        // yet): the fault stays armed for the next step.
-        let Some(paths) = done else { return };
+        let Some(paths) = done else { return false };
         self.person_names.extend(judge::person_file_name(&act));
         let dev = &mut self.devices[d];
-        dev.place = None;
-        *dev.fired.entry("place").or_default() += 1;
+        *dev.fired.entry(word).or_default() += 1;
         dev.late_watch = Some(LateWatch {
             paths,
             op,
             state,
             steps_left: LATE_WATCH_STEPS,
         });
+        true
     }
 
     /// Watches a `then-scan` race after each step: it happened as meant
@@ -3291,6 +3367,11 @@ impl<'r> World<'r> {
                 let content = race_content(self.races_armed);
                 self.races_armed += 1;
                 self.devices[d].race = Some((*kind, (*n).max(1), content, *order));
+            }
+            Fault::PlaceAtCopy(folder, path) => {
+                let content = race_content(self.races_armed);
+                self.races_armed += 1;
+                self.devices[d].place_at_copy = Some((*folder, path.clone(), content));
             }
             Fault::Place(folder, path, n) => {
                 let content = race_content(self.races_armed);

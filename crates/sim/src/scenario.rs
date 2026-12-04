@@ -505,6 +505,13 @@ pub enum Fault {
     /// named scenarios (`races/place-*`); the generator does not draw
     /// it.
     Place(bool, String, u32),
+    /// `place-at-copy file|folder "<path>"`: as `place`, at the name the
+    /// conflict copy of the device's file at this path is about to get,
+    /// just before the step of the operation that renames the file to
+    /// it. The engine chooses that name in the step itself, so the
+    /// runner works it out as the engine will (the plan's 3.5.1 name,
+    /// from the device's picture of the file). Named scenarios only.
+    PlaceAtCopy(bool, String),
 }
 
 /// What a person does to the item of an operation in flight
@@ -633,6 +640,7 @@ impl Fault {
             Fault::Race(_, _, RaceOrder::Late) => "race",
             Fault::Race(_, _, RaceOrder::ThenScan) => "race-then-scan",
             Fault::Place(..) => "place",
+            Fault::PlaceAtCopy(..) => "place-at-copy",
             _ => return None,
         })
     }
@@ -1201,6 +1209,8 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["change-during-read", p, c] => {
                     Fault::ChangeDuringRead((*p).to_owned(), content_token(c)?)
                 }
+                ["place-at-copy", "file", p] => Fault::PlaceAtCopy(false, (*p).to_owned()),
+                ["place-at-copy", "folder", p] => Fault::PlaceAtCopy(true, (*p).to_owned()),
                 ["place", "file", p, n] => Fault::Place(false, (*p).to_owned(), num(n)?),
                 ["place", "folder", p, n] => Fault::Place(true, (*p).to_owned(), num(n)?),
                 ["volume-changed"] => Fault::VolumeChanged,
@@ -1376,6 +1386,11 @@ pub fn op_text(op: &Op) -> String {
                 Fault::ChangeDuringRead(p, c) => {
                     format!("fault {d} change-during-read {} {c}", quote(p))
                 }
+                Fault::PlaceAtCopy(folder, p) => format!(
+                    "fault {d} place-at-copy {} {}",
+                    if *folder { "folder" } else { "file" },
+                    quote(p)
+                ),
                 Fault::Place(folder, p, n) => format!(
                     "fault {d} place {} {} {n}",
                     if *folder { "folder" } else { "file" },
