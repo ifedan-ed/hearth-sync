@@ -2,170 +2,1086 @@
 
 Newest first. What was done, what is half done, what is next.
 
-## 2026-12-03: the mirror never rewrites what is published (branch public-incremental)
+## 2026-12-04 (later): the fifth review's findings (sync-model, branch model-fix, not merged; the whole proof on this head to follow)
 
-- Maintainer: no history rewrites at all. The export no longer refilters
-  the whole history and demands a fast-forward of it: it finds the commit
-  of main the published tip was made from (by its author and committer
-  times) and lays the filtered copies of the later commits on the
-  published tip (tools/export/public-graft.py). Published commits stay
-  exactly as they are, trailers and all; the rules and checks apply to
-  new commits only (the lines they add, the paths they touch, their
-  identities and messages, new blobs, gitleaks over the new range), and a
-  private path is refused in the new tip too. The earlier entry's plan to
-  replace the published main is dropped.
-- Matching made firmer (from Hearth Mail's export, whose upstream has
-  chains of commits made in the same second): a published commit's source
-  is found by its id when no rule touched it, by today's filtered copy
-  being exactly it, and only then by author and committer times, with
-  same-second commits told apart by their parents' sources.
-- Tests added: an older list publishes a word and a later export leaves
-  that commit exactly as it is; nothing new is "up to date"; a refused
-  word in a new commit on top of a published one stops it; a rule change
-  rewrites nothing and still fast-forwards; a new commit removing a
-  refused word goes out; an unreadable public copy stops the export.
-- Review (a second helper, 2026-12-03): nothing blocks. Fixed from it:
-  the clone and the graft read one pinned commit of main; new commits
-  that all come out empty leave the published tip as it is (up to date,
-  not a refusal); two tests above. Fixed besides: two commits made in the
-  same second are told apart by their parents' times. Open: a private
-  record of published-to-source commits (instead of times) if a collision
-  ever stops the export (it fails closed, exit 2); whether gitleaks reads
-  merges' own changes over a range.
+The fifth review (docs/reviews/2026-12-04-model-delta.md on
+review-model5, f854075) judged feaf097..0489620: 1 blocking, 3 must
+fix, 5 notes.
 
-## 2026-12-03: the mirror's checks fail closed (branch public-checks)
+| Finding | Fix |
+| --- | --- |
+| 1, blocking: a correct run of the ruling on a removed mount's folder reported I7 | `check_versions`: content below an item listed `mount_root_missing` may stay on Hearth as below one listed `name_clash` or `device_refused:` (the ruling's "its content stays on Hearth in the share"). Regression `ruling_removed_mount_an_edit_of_a_file_moved_into_it_goes_up_as_new` (the review's probe 5) and its companion (the edit left unsent, unlisted or listed either way, and the edit lost everywhere: reported) |
+| 2: seed 14152's acceptance against the principle of 46119 | the lead's ruling of 2026-12-04, "Holds keep names and moves, never unsent content (14152, 46119)", in docs/model.md and docs/model-needs.md. Checker: `local_folders_held` holds content only for `e2ee_required` (contract (p)); a folder at a mount's place holds a delete only; the probe B waiting end none. Stand-in: `send_held_edits` sends the held edit to its entry, as a conflict copy, or as new at its last synced place. Regression `seed_14152_a_held_move_sends_its_edit_to_the_entry` and its companion (`c8` kept on the device only: reported) |
+| 3: seed 13874's narrowing had no companion | `seed_13874_companion_the_copy_brought_into_sync_is_live` (the review's probe 6) |
+| 4: the proof's mirror commits | recorded in the entry below, with the check that the trees differ from d1222ef and e8850fa in comments only |
 
-- tools/export/public-mirror.sh searched `git log` through a pipe into
-  `grep -m5` inside `if`: git died of SIGPIPE and pipefail read that as
-  "no match", so a hit could be printed and still published. Every
-  history is now written to a file first and searched by
-  tools/export/public-scan.py with one word list (public-deny.txt) over
-  file lines, file and folder paths, identities and messages; exact
-  exceptions in public-allow.txt (one: the iana-time-zone-haiku crate in
-  files named Cargo.lock). A check that cannot run stops the export (exit 2).
-- The exemption for co-author trailers before 2026-11-25 is gone: every
-  assistant trailer is stripped from messages. That changes published
-  commits from the first one on, so the next normal run refuses (not a
-  fast-forward) until Maintainer approves the prepared replacement of the
-  published main (same trees, messages without trailers; it is an
-  ancestor of what this script now makes).
-- docs/reviews/2026-11-27-chunk.md named a server folder: the export now
-  writes it as a relative path.
-- tools/export/public-mirror.test.sh: a clean history passes; a private
-  word in a file, a model name in a file, a private word in a folder
-  name, a private author address, a model name in a message and an empty
-  denylist each stop the export; a co-author trailer is stripped.
-- Review (a second helper, 2026-12-03): the first version still passed
-  binary files (crash dumps under another name), files marked -diff and,
-  under a user's log.showRoot=false, the first commit; all three are now
-  read (--root --text, no textconv or external diff) and tested. Also
-  fixed from it: the owner's name is replaced and refused in any case; a
-  message line that looks like a diff header no longer changes the
-  scanner's context (messages are read as messages only); the crate
-  exception is limited to files named Cargo.lock; tests added for the
-  private-path, big-blob and many-hits refusals. Answered, not changed:
-  AGENTS.md's "history already pushed stays as it is" is Maintainer's to
-  change when he approves the replacement of the public main; a gitleaks
-  run that cannot start still refuses (its message says "found
-  something").
+The notes:
 
-## 2026-11-27: the day's sync work, where each branch stands (coordinator)
+- 5 (two "same file" tests by content, `a_move_unseen` and `moved_in`):
+  kept as they are for now. Both can only under-count versions where a
+  second file holds the very bytes, never hide content that ends
+  nowhere, as the review found. Following by entry where the trace
+  names one (R50) is the better rule; it is under "What is left" in
+  docs/model.md.
+- 6 (MR2's addition judged only where the pause is owed its due): the
+  reason is now written beside the ruling in docs/model.md. An outside
+  event between the pause and its confirmation can empty a window the
+  pause rightly named, so judging it always would report a correct
+  engine.
+- 7 (46119 enforced through I1, I8 and I10): the sentence is in
+  docs/model.md under the new ruling, which covers 46119 as well.
+- 8 (64-bit digests): accepted as they are. They are enough to catch
+  nondeterminism. The whole-trace comparison the review prepared
+  (`review5_whole_traces_to_files`) remains open.
+- 9: recorded. Probes 5 and 6 are now regressions here. Probes 1 to 4
+  stay in the review's file.
 
-Merged today: `crates/chunk` (below), with its review. Nothing else of
-this day is on main yet; each branch is on the Forgejo remote, none
-reviewed again after its fixes.
+Open from the review: the revert spot-checks of the regressions, and
+the review's own determinism runs on the bench machine, were not run by the
+review and are not run here either.
 
-- The kill stage's "lost file" (docs/handoff-2026-11-27.md) was an
-  engine fault, found with the client's new trace (`HEARTH_SYNC_TRACE`,
-  branch `kill-trace`): an upload planned at one place ran after the
-  person renamed the file, and its base took the file's new place while
-  Hearth held the planned one; the next pass took that for Hearth's
-  move and renamed the file back. No content was lost; renames were
-  undone. Fixed on `core-fix` (a base records only what Hearth
-  confirmed), with tests that rename between planning and the step.
-  The strict kill stage then ran its whole churn; its settle found two
-  more engine faults, fixed on `core-fix` since: a write whose answer a
-  kill lost was not settled first (a file the person deleted came
-  back), and nested folder moves were taken for a cycle (Stuck).
-- Reviews finished: the model (docs/reviews/2026-11-27-model.md on
-  `review-model`: 9 blocking, 13 must fix, 20 notes), the engine
-  (2026-11-27-core.md on `review-core`: 8, 12, 22), the simulator
-  (2026-11-27-sim.md on `review-sim`: 4, 12, 21), the chunker
-  (2026-11-27-chunk.md, merged here).
-- `core-fix` (from a6e7a02): the engine review's blocking findings 1,
-  2, 3, 5, 8, the planning part of 9, 10 for downloads, must-fix 6, 11,
-  14, and the three faults of the end-to-end runs. Open: a property
-  case (a folder made again before its delete is sent), R52 as decided
-  at Hearth 4f31298d with findings 4, 7, 9, 12, 13, 16, 17, R42 to R53,
-  a guard for items a partial scan finds missing.
-- `model-fix` (from c48af85): the model review's findings, R42 to R53
-  and the new R52; in progress.
-- `sim-fix` (from `sim-3`): the review's N1 to N5, N7, N9, N25, N34 to
-  N37; a fault that changes an item between planning and carrying out
-  its step (N35, the class of the kill-stage fault). Open: proving the
-  race families catch that class, classing the quick set's failures.
-- `kill-int`: `client-int` with `kill-trace` and `core-fix`, for the
-  end-to-end runs; the client is to be rebased onto main and reviewed
-  again after the engine merges.
-- R52 (Hearth 4f31298d, changelog (j)): devices keep no "Removed by
-  sync" copies; the computer's trash only where Hearth keeps nothing;
-  `.hearthsync/recovered/` after a crash with a lost database. Built
-  nowhere yet; AGENTS.md's I1 and I2 change with the engine's commit.
-- `CONTRACT` still pins 5a7281a. It moves with the engine's merge, to a
-  Hearth commit holding (g), (h), (j) and (k) (ec0b0e5a or later).
+## 2026-12-04: the whole proof clean on d1222ef, sharded (sync-model, branch model-fix, not merged; ready for the delta review)
 
-## 2026-11-27: the chunker `cdc1` and the manifest (chunk)
+Continued from 9fc6d37, against the same plan and contract (Hearth
+904d7d83, through (s)); `CONTRACT` is not moved here. The proof now runs
+sharded: `.github/workflows/model-proof.yml` (34517f6) gives each span of
+2000 seeds its own runner on the public mirror, and the three
+determinism pairs run apart, compared byte for byte by a last job.
 
-Built against the contract at Hearth commit ec0b0e5a (changelog (h),
-and (k), which settled the five questions this work raised: the
-reasons of `manifest_invalid`, a malformed hash in a manifest, 21.8's
-step 0, the hex recipe part, fuzz.json's `about` text); `CONTRACT` is
-not moved (it moves when the engine and the simulated
-server implement section 21). New crate `crates/chunk`
-(hearth-sync-chunk), depending on sha2 only and on no crate here:
+| Seed | Fault | Fix |
+| --- | --- | --- |
+| 7352 (proof on a3cfe0b) | checker (`outcome::check_versions`) | a file a rename took out of sync is retired once; a later edit or delete of it out there retires nothing more |
+| 8451, companion (after 7352's fix) | checker (`LostDisk::update`) | a lost database's file that gives a content life again is allowed on Hearth once, not twice |
+| 13874 (proof on ac6f675) | checker (`outcome::check_versions`) | what a rename took out of sync stays retired once across settled points, until it is renamed back into sync |
+| 16189 and its family (proof on a3cfe0b) | stand-in (`mass_change`) | a pause during an approval names again only the windows still asked, none its plan left empty |
+| 17279 (proof on 333f51e) | checker (`LostDisk::update`) | a lost disk's files outside sync give no content life again |
+| 17864 (proof on a3cfe0b) | checker (`outcome::check_versions`) | another person's delete stands through a rename back into sync |
+| 26185, 49519 (proof on 869f05e) | checker (`outcome::check_versions`) | a rename out of sync ends the record of what the person made there; renamed back in, the file is a new version (42299's fix had kept the record) |
+| 40177, generated whole (proof on 276d118) | checker (mount let go) | a synced file moved into a folder let go at a mount's place is one file, not two |
+| 42299 (proof on 333f51e) | checker (`outcome::check_versions`) | what the person made follows their renames |
 
-- `cdc1::Cutter`: the cut points of 21.3, streaming, two words of
-  state; the gear table derived from its stated rule at first use.
-- `Chunker` and `chunk_reader`: one pass that cuts, hashes every chunk
-  and hashes the whole file, over pieces of any size or any reader, with
-  one 1 MiB buffer (peak memory 3 MB for a 4 GiB stream).
-- `Manifest`: built from a cut file (`build`) or checked from the wire
-  form (`validate`, `ManifestParts`) against the seven rules of 21.4
-  with the server's `Limits` (21.2), among them one hash with two sizes
-  (changelog (h)). Each error's `reason` is the one 21.5 lists
-  (`chunker`, `hash`, `lengths`, `chunks`, `size`, `total`, `small`);
-  which one comes back when several rules break is not promised. No
-  JSON here: that is the HTTP crate's.
-- Tests (33): vectors.json (all 11 vectors, the gear table and the
-  parameters, and the table in 21.3's text) and fuzz.json (all 70
-  cases, the six "hex" edge recipes among them), both copied byte for
-  byte and held to their SHA-256 from `git show`; 5 properties (read
-  sizes, exact cover and hashes, the bounds and the cuts against a plain
-  transcription of 21.3, edits keep the chunks away from them, built
-  manifests validate and round-trip); the six edge cases and 20 MiB of
-  zeros cut in pieces of 1 to 7 bytes; 13 manifest rule tests; 10 unit
-  tests. A deliberate off-by-one at NORMAL fails fuzz-68, in both forms
-  the cutter had (see docs/decisions.md).
-- Speed: the whole pass at 399 MB/s here and 370 in the review, on the
-  loaded shared server: under the 400 budget, within 7.9's tenth, not
-  met until measured on a quiet machine; memory 3 MB, met
-  (docs/performance.md).
+Each has its regression `seed_<n>_*` and, where a rule narrowed, a
+companion. The readings are in docs/model.md ("Readings of the model's
+own, from the sharded proof on a3cfe0b"), what a runner must follow in
+docs/model-needs.md. There is no trace format change. The commits are
+34517f6 to d1222ef, then e8850fa (`crates/model/.gitattributes`: the
+Unicode data files stay LF on a Windows checkout, which fixes
+`name::tests::unicode_version_is_the_named_one` there; Linux results do
+not change).
 
-Reviewed: docs/reviews/2026-11-27-chunk.md (no blocking finding; the
-four must-fix findings answered, the second look at 96c05b02 found it
-ready). Merged to main. Next: the engine's use
-(the local chunk index, upload and download by manifest in crates/core,
-the requests in crates/remote, the simulated Hearth's section 21), and
-what (k) left to them: crates/remote decodes a manifest into
-`ManifestParts` with a wrong JSON type or unknown field as `invalid`
-on the server's side of the test and `null` read as missing, and
-ignores unknown fields in the server's answer; the engine keeps 21.8
-step 0's state (a manifest that fails `validate` or does not match the
-feed entry: download whole, use nothing of it, do not ask for that
-etag's manifest again; no manifest request for an entry whose hash is
-`null`); and
-the measurements P1 and the rest of docs/sync.md 3.18 when both halves
-exist.
+The proof, GitHub run 47311002077 on d1222ef's crates (proof-run
+00ec26a): 27 spans, seeds 0 to 53999, every cell required, all clean,
+and the determinism pairs at 0, 17000 and 52000 byte for byte the same
+(500 lines each):
+
+How the mirror's commit was matched to d1222ef (the fifth review's
+finding 4). The public mirror's filter rewrites the owner's first name
+in comments as "Maintainer", so its commits are not Forgejo's. Mirror
+commit 00ec26a153cd3d2dda8fe02cc75da9bccbf56169 has `crates/model` tree
+125141a against d1222ef's 14d6438; its `cli`, `core`, `desktop`, `ffi`,
+`fs`, `remote`, `sim` and `store` trees are identical to d1222ef's, and
+it has main's `crates/chunk` besides, which the model does not use.
+Compared blob by blob (`gh api
+repos/ifedan-ed/hearth-sync/git/trees/<sha>?recursive=1` against `git
+ls-tree -r d1222ef:crates/model`), six files differ: src/check/guard.rs,
+src/check/tests.rs, src/scenario.rs, src/trace.rs, tests/mutants.rs and
+tests/regressions.rs, each in comment lines only (the rewritten name;
+`diff` of the fetched file against `git show d1222ef:<path>`). The CI
+run 47331518838 ran on mirror commit
+01981ede95199351845c5581adcf1e1943da88c3, `crates/model` tree f30da35
+against e8850fa's 6ebcc12: the same six files, the same way, and the
+other crates' trees identical. Cargo.toml, Cargo.lock and
+rust-toolchain.toml are the same on both sides.
+
+| First seed | sha256 of the digests |
+| --- | --- |
+| 0 | 5f1dbbfd90b560a32d0e4fc133f2510f98e9bcf714da40355e9b027e6e7e2ac4 |
+| 17000 | d0417debda59dbd1e6e40a3ad40642f9cd3b1fa539bfed214d5b2e32172d4e39 |
+| 52000 | e3c32c36609b4d6b66e617cad6ddc2604b364b8cfbc8aa1629dcab0542b1d591 |
+
+They are the digests of a3cfe0b, on the bench machine and on GitHub alike: the
+fixes are in the checkers and the stand-in's judging, not in what the
+scenarios generate. CI on e8850fa (run 47331518838): fmt, clippy and the
+tests pass on Linux, macOS and Windows.
+
+Open: restores from the trash are not judged; the items under "What is
+left" in docs/model.md stand; the chunk crate's Windows checkout is fixed
+at merge time.
+
+## 2026-12-03: seeds 46119, 46152, 46812, 47204, 47329, 48046, 50642, 51322, 52513 and 47921, clippy and fmt on 9fc6d37 (sync-model, branch model-fix, not merged; the whole proof on this head to follow)
+
+Continued from 9fc6d37, against the same plan and contract (Hearth
+904d7d83, through (s)); `CONTRACT` is not moved here. Clippy (-D
+warnings) was clean on 9fc6d37; fmt found the regressions of 40177 and
+42228 unformatted, fixed here.
+
+| Seed | Fault | Fix |
+| --- | --- | --- |
+| 46119 (span 46000) | stand-in (`mounts_waiting_for_a_name`) | the lead's ruling on this seed: a mount waiting on Hearth as `name_clash` is not synced on that device; an unsent edit of a file Hearth moved into it goes up as new in home at its place on the device |
+| 46152 (span 46000) | checker (`EntryPlaces::restart`) | an item moved into a folder held whole keeps its places in that folder across a settled point while it waits, so the person's delete of it there is theirs |
+| 46812 (span 46000) | stand-in (`hold_back`) | what Hearth adds below a synced item waiting in a departed share's folder stays on Hearth, not written into the folder |
+| 47204 (span 46000) | checker (`Guard::judge`) | a count is judged only at a step that adds to it, never again at a later run against its smaller synced tree |
+| 47329 (span 46000) | checker (`moved_back`) | an item taken back out of a local folder may go to Hearth's present place of its entry (R18, row C) |
+| 47921 (span 46000) | none | passes with 42228's fix, confirmed by replay |
+| 48046 (span 48000) | stand-in (`hearth_keeps_nothing`) | a replace on a mount without versions trashes the old content, even after a backend edit made while the file was on a mount with versions |
+| 50642 (span 50000) | checker (`outcome::check_versions`) | a device rename into a name outside sync retires what it takes out, as the delete for sync it is (R21 part 2); renamed back out unseen it is live again |
+| 52513 (span 52000) | checker (`History::known_folders`) | a mount that leaves takes no folder with it, so deleting the departed folder after the mount came back elsewhere is no `mount_root_missing` |
+| 51322 (span 50000) | checker (`outcome::check_versions`) | each device's file moved out of a departed share's folder is one more version, once per file |
+
+Each has its regression `seed_<n>_*` and, where a rule narrowed, a
+companion. The ruling is in docs/model.md ("A mount waiting for a name,
+and what Hearth moves into it"), the readings under "Readings of the
+model's own, from the open seeds of the proof on 054f9a9". What the
+simulator must follow is in docs/model-needs.md. There is no trace
+format change.
+
+Replays: cargo through the build server's lane passes MODEL_REPLAY as
+`--config 'env.MODEL_REPLAY="../../.scratch/..."' --config
+'env.MODEL_REPLAY_TRACE="1"'` (the lane passes no MODEL_REPLAY itself).
+
+## 2026-12-03: seeds 23582, 27120, 40177 and 42228, the lead's addition to MR2 (sync-model, branch model-fix, not merged, in progress: six seeds of span 46000 open, no proof run on this head yet)
+
+Continued from 6bc709f (model code as at 054f9a9). Built against the same
+plan and contract (Hearth 904d7d83, through (s)); `CONTRACT` is not moved
+here.
+
+| Seed | Fault | Fix |
+| --- | --- | --- |
+| 23582 (proof on 054f9a9, span 22000) | stand-in (`keep_places_of_holders`) | a row of an item made to keep its name after the merge is synced at its own Hearth place where the name it keeps here is another entry's once the round is done (seed 39393's rule, now also after `hold_back`); 39393's and 36407's fixes stand |
+| 27120 (proof on 054f9a9, span 26000) | checker (`check_i8`) | a synced folder Hearth deleted, held on the device for an item in it that points into a mount waiting for the person's folder (another hand's move into it), waits with it, covered by the mount's one listing (the lead's principle on seed 29999; `Listings::holds_a_move_into_a_held_item`) |
+| 40177 (proof on 054f9a9, span 40000) | stand-in (`take_mount_places`) | a folder the person makes again at a taken mount place, after deleting the shut-out one unseen, is shut out and listed `mount_place_taken` in its turn (the standing listing no longer passes it over) |
+| 42228 (proof on 054f9a9, span 42000) | checker (`outcome`) | a file the person made in their folder at a mount's place is one version when the place lets the folder go (seed 30987's rule, for the folder let go) |
+| MR2's addition (the lead) | checker (`check/guard.rs`) | a pause whose crossings name a (side, mount) where the model's own count (before the confirmation, with the plan it let through) holds nothing is reported, where the pause is owed its due |
+
+Seed 23582's cause: the merge (correctly, on its own inputs) moved Lap's
+`n1` (entry 1) to `n3` and undid the other two moves; the stand-in's
+`hold_back` then held back both items at the refused `n3`, putting entry
+1 back at `n1` on Hearth, and `keep_places_of_holders` made entry 8 keep
+its device name `n1` and wrote its synced row there. Two rows met at
+`n1`, and the one-row-per-path rule of seed 36407 dropped entry 8's, so
+after Desk's delete of `n1` the file went up again as new. Regressions
+`seed_23582_a_row_kept_under_a_name_hearth_gives_another_is_at_hearths_place`
+and its companion (under a name free on Hearth the row stays under the
+device's name); `seed_27120_*` with its companion (the waiting item out
+of the folder: the folder is reported); `seed_40177_*` with its companion
+(the place left empty lists nothing but the mount's missing folder);
+`seed_42228_*` with its companion (the file lost without a delete is
+reported); unit test
+`check::tests::mr2_a_pause_that_names_an_empty_window_is_reported`.
+
+For the simulator (docs/model-needs.md): a pause's `pause_crossings`
+must name only (side, mount) windows whose files it counted; one the
+model's own count shows empty is a `MassChange` finding at the
+confirmation. No trace format change.
+
+The previous driver (`.scratch/runs24`, on 054f9a9, kept job proof15a)
+goes on with spans 48000 to 52000 and the determinism pairs. On 054f9a9
+spans 24000, 28000 to 38000 and 44000 were clean; 26000 found 27120,
+40000 found 40177, 42000 found 42228 (all fixed above), and 46000 found
+seven seeds, six of them open (47921 has 42228's shape and should pass
+with its fix; to be confirmed by replay):
+
+| Seed | Finding (read from the shrunk scenario and the checker's message; not yet traced) |
+| --- | --- |
+| 46119 | I1/I2: after a confirmed mass-change pause, Lap's unsent edit of `d19/n53` (`c142`), which the web moved into `Club` (arrived while Lap's own `club` holds the place on APFS, read-only perms), is removed with no copy kept |
+| 46152 | I1: under the policy (`e2ee-required on`) Lap moved `d1/d8` into its own refused `d6`, then deleted `d6/d8`: a delete of Hearth's `d1/d8` was sent that the person did not make (the ruling on seed 29999: the move waits with `d6`) |
+| 46812 | I10 and I3: Desk moved `d2` into its own `Team (2)/d6` while offline, the share left (R6); the departed folder was changed by a later round, and a row took up `c10` its disk never held |
+| 47204 | 3.11: three folders of 60 web files; Desk deleted `d10` and the policy came on: 51 to 60 files removed on Hearth and on Phone-1 without a pause |
+| 47329 | I10: on the read-only `Team`, Lap moved `d1` into its own `Team/d10` (listed `read_only_create`) while the web renamed `d1` to `d14`; the listed `Team/d10/d13` left the disk |
+| 47921 | I1: as 42228 (a file made in a folder at a mount's place, the share left, the folder deleted) |
+
+Shrunk texts in `.scratch/runs24/seeds/s<seed>.txt` (47204's was
+interleaved with the harness's output in the log and was repaired by
+hand); replay each with `MODEL_REPLAY=../../.scratch/runs24/seeds/s<seed>.txt
+MODEL_REPLAY_TRACE=1` on the bench machine (`the bench runner <worktree> ...
+cargo test -p hearth-sync-model --release --locked --test replay --
+--nocapture`). Each to be fixed at the root with its regression; then
+the whole proof on the final head: `.scratch/runs25/proof.sh <head>`
+(it waits for the previous driver to end, drops proof15a, removes the
+worktree model-fix-proof15, then runs seeds 0 to 53999 one span at a
+time in the one kept job proof16a and the determinism pairs; results in
+`.scratch/runs25/done.txt`). It is not running now: a proof on this
+head would only find the open seeds again. The bench machine's queue was the
+bottleneck this round (jobs of this author waited up to three hours for
+a slot).
+
+## 2026-12-02 (evening): the eleven open seeds, MR1 by item, R52 with no exception, the lead's rulings on moves into held folders (sync-model, branch model-fix, not merged, in progress: the whole proof running)
+
+Continued from 98177ec. Built against the same plan and contract (Hearth
+904d7d83, through (s)); `CONTRACT` is not moved here. Each fix at the
+root with its regression in tests/regressions.rs, a companion where a
+rule narrowed; docs/model.md has the rulings ("R52 with no exception but
+E61", "A move into a folder held out of sync", MR1 corrected) and the
+readings; docs/model-needs.md says what a runner must do.
+
+| Seed | Fault | Fix |
+| --- | --- | --- |
+| 19132 | stand-in | a departed folder is never another mount's by its place (`share_left_on`) |
+| 21008 | checker (`outcome`) | one device's lost database clears nothing of which entries were retired |
+| 29999 | both, by the lead's ruling | a parent delete held by a move into a held folder waits with it, listed nothing (`held_for_a_move_out`, `held_back`; stand-in: no `holds_listed` for what a held-whole folder covers) |
+| 30987 | checker (`outcome`) | a file the person made in their folder at a mount's place is one version when moved out |
+| 36407 | stand-in | a row kept for a listing gives way to the entry Hearth has at its path (`commit`) |
+| 37817 | merge | a device's delete never reaches into what waits on Hearth (`keep_what_waits_on_hearth`), and the outcome lets it stay |
+| 38177 | checker | a listing holds its item only while the run keeps it for the same reason |
+| 38792 | stand-in | a kept `no_trash` item takes no listing at the place it does not go to |
+| 39393 | merge | a row kept under another name is synced at Hearth's place where that name is another entry's (`settled_base`) |
+| 44307 | checker | a move into a probe B mount folder waits with it (`folders_waiting_with_a_mount`) |
+| 5539 | both, by the lead's ruling | `mount_place_taken` read as R-E2EE-MOVE: held whole, no pointers (`folders_held_whole`, `keeps_folder_local`, stand-in `listed_once`, `hold_back`); seed 4299's companion turned (a pointer there is untrue) |
+| MR1 | both, the lead's correction | the guard counts by item (`Items`, `ItemNo`): moved-then-removed and replaced-twice (the simulator's quick seed 20619) are one |
+| R52 | both, the lead's ruling | equal content elsewhere on Hearth answers only for E61's case (`Removal::on_hearth`, stand-in `hearth_keeps_nothing`) |
+| 3498, 1846, 3989, 679 (proof on 308eabe) | stand-in | "the same device under another name" only for what the disk holds throughout (`pull_to_device`, `keep_without_trash`) |
+| 2482 (proof on 308eabe) | checker (`outcome`) | a file made under an ignored name and renamed out is one version |
+| 899, 1375 (proof on 308eabe) | checker | a person's own unsent file in a removed mount folder leaves with the delete; the start taken in before the first step (`History::note`) |
+| 395, 3350 (proof on 308eabe) | stand-in | a newcomer at a probe B waiting end waits, `name_clash` |
+| MR-retype-spelling (the simulator) | model (`apply_act`) | a retype takes the act's spelling |
+| MR2 (the simulator's quick seed 20619) | both, the lead's ruling | the trace carries the pause's crossings (`DeviceView::pause_crossings`); a confirmation restarts exactly those counts; the stand-in fills them; due-ness stays the model's own count's |
+| R1's window (the lead's ruling) | none (already so) | an idle confirm is a no-op: unit test |
+| 7119 (proof on 4901640) | stand-in, by the lead's ruling | the web refuses a delete or retype of a mount's top |
+| 7525 | both | a removed mount folder leaves no departed folder |
+| 4127, 5061 | stand-in | a file moved into a removed mount leaves the device |
+| 4783 | checker (`outcome`) | a rename through an ignored name unseen is a move |
+| 5539 (shrunk again) | stand-in | no `name_clash` in a moved-in folder's old place |
+| 6630 | stand-in and generator | a pause during an approval names its counts too; more confirmation rounds (MR2) |
+| 9157, 9276, 14315 (proof on 2380c20) | stand-in | a removed mount has left sync for that device (R21 part 2 by analogy): the merge sees it under an ignored name |
+| 14152 | checker (`outcome`) | a probe B waiting mount folder holds what is moved into it |
+
+Proofs this round: on 308eabe, ee6c7cc, 4901640 and 2380c20 each
+stopped once it had found seeds (all fixed and in this table). The whole
+proof on 054f9a9 (code as at 4aa4a97: the commits since are docs only)
+runs on the bench machine, one span at a time in the kept target proof15a
+(`the bench runner`; the build server's lane, server-lane.sh, only
+when the bench machine refuses), driven by `.scratch/runs24/resume.sh` and
+`spans4.sh` in this worktree, with the proof worktree
+../hearth-sync-wt/model-fix-proof15 and results in
+`.scratch/runs24/done.txt`. Finished clean (exit 0, 40 of 40 cells):
+spans 0 to 20000. Span 22000 failed with one seed, 23582 (I9: `c3` twice
+on Hearth), shrunk in `.scratch/runs24/seeds/s23582.txt`, open: on Lap
+(APFS), offline, the person rotated `n1` (`c2`), `f6.txt` (`c3`, which
+the web renamed `F6.TXT`) and `n3` (`c4`, refused `scan_unavailable`)
+through `n5`; Desk then deleted `n1`; Lap uploaded its `n1` (`c3`, entry
+8's file, listed waiting at `F6.TXT`) as a new file instead of sending
+the waiting move of entry 8, because its synced row for entry 8 was gone
+after the round at step 38. Suspect: seed 39393's change to
+`reconcile::settled_base` (a row kept under another name is synced at
+Hearth's place where that name is another entry's) or the stand-in's
+one-row-per-path rule in `commit` (seed 36407); the seed passed on
+e31cc8b. The driver goes on with spans 24000 to 52000 and the
+determinism pairs, to find any other seed before the fix; after the fix
+the whole proof runs again. On an all-clean result: the "ready for the delta review" entry,
+then `the bench runner's drop of proof15a`, the proof worktree removed,
+and the lane's volume hearth-sync-target-model-proof15a removed if it
+was made; the earlier volumes hearth-sync-target-model-proof15a/-b on
+the build server are to be removed too.
+
+Open: the lead's addition to MR2 (a pause that names a (side, mount)
+whose count the model shows empty is reported), for the round after this
+proof. After the proof: the "ready for the delta review" entry only on
+an all-clean result, then remove the proof worktree and its two volumes.
+
+## 2026-12-02 (later): the proof's older seeds, the lead's rulings on a mount's folder, MR1 and seed 10749 (sync-model, branch model-fix, not merged, in progress: 11 seeds open, no proof run yet)
+
+Continued from 7c9d85e. Built against the same plan; the contract
+through (s) (Hearth 904d7d83), noted in docs/model.md; `CONTRACT` is not
+moved here. Each fix at the root, with its regression in
+tests/regressions.rs and a companion where a rule narrowed; docs/model.md
+has the rulings ("A mount's folder removed or moved on the device",
+"The refusal that decided", "MR1") and the readings ("Readings of the
+model's own, from the proof on e31cc8b").
+
+| Seeds | Fault | Fix |
+| --- | --- | --- |
+| 10299, 17438, 37640, 9865 | stand-in | probe B: what is in the mount's own folder, kept where the device knew it while the mount waits, waits with the mount (`hold_back`: the waiting ends; a device-side ancestor held whole covers the merge's listings) |
+| 27879, 43461, 35929 | both, by the lead's ruling | a mount's folder deleted or made a file is never sent; `mount_root_missing` on Hearth's root; what the person puts at the place is theirs (`mount_place_taken`); `check_mount_roots` (I3 for any delete or move of a mount's root, I10 for the listing); the stand-in's `roots_missing`; windows not exact (`outcome::mount_folder_replaced`); a held delete outlives a settled point in `check_mount_moves` |
+| 22635 (existing regression) | both, by the lead's ruling | a mount's folder renamed or moved is never sent: a pair, `other_name` on the device's folder, `mount_root` on Hearth's root, content syncing through it (`reconcile::Listing::MountRoot`) |
+| 38581 | checker | an upload into a moved mount's new place is judged only while the mount is still there (a restore put it back) |
+| 38558 | stand-in | a folder refused `e2ee_required` at a returning share's place is judged as a folder at a mount's place |
+| 41927, 38834 | checker | a rename out of a name outside sync is a creation (R21): one more version a person made (I9) |
+| 10749 | stand-in, by the lead's ruling | the listing names the refusal that decided: the create's `e2ee_required` answer, ahead of a path refusal Hearth took up later |
+| 33687 | stand-in | a mount's place compared exactly for Hearth's pointer (`keep_places_of_holders`) |
+| 35107 | checker | a lost database forgets which folder a mount left behind (Q1) |
+| 36603 | checker | a departed folder moved away before the share left outlives the share's return at its old place (Q3) |
+| MR1 (the simulator's scenario) | both | the guard counts each file once, by its path (`Counted`, `MassCounts`); seed 1343's regression gains two edited files to keep its point |
+
+Trace and format changes for the simulator (docs/model-needs.md): two
+listing codes on Hearth's side, `mount_root_missing` (the mount whose
+folder the person removed, at its root's place, wherever it moves) and
+`mount_root` (a mount's root whose folder the person moved; the device's
+folder lists `other_name:<Hearth's place>`). A runner never sends a
+delete, move or change of kind of a mount's root, nor a move onto a
+mount's place.
+
+Open, each to be traced and fixed at the root with its regression
+(shrunk texts in .scratch/runs19/seeds/s<seed>.txt, replay with
+`MODEL_REPLAY=/src/<file>` and `MODEL_REPLAY_TRACE=1`, test `replay`):
+19132 (R6: a mkdir sent into a departed `Team (2)`'s folder), 21008 (I9),
+29999 (I10 `holds_listed` on Hearth after a move out and a delete under
+the policy), 30987 (I1), 36407 and 37817 (I3), 38177 (I10 `in_use` with
+an edit after rename), 38792 (I10 `other_name` to a reserved name
+`COM1` on FAT), 39393, 44307, 5539 (I8).
+
+Then the whole proof (`.scratch/runs19/spans.sh`, with a proof worktree
+and volumes of its own, removed after), and the "ready for the delta
+review" entry only on an all-clean result.
+
+## 2026-12-02: the fourth review's findings and the lead's rulings of 2026-12-02 (sync-model, branch model-fix, not merged, in progress: the proof is not clean, 26 seeds open)
+
+Continued from feaf097. Answers docs/reviews/2026-12-01-model.md on
+origin/review-model4 (d5d3307). Built against the same plan and contract
+as before (Hearth main; the contract through (q), cf74324b); `CONTRACT`
+is not moved here. The lead's two rulings on note 12 are in
+docs/model.md ("Probe C" and "NTFS and a file in use").
+
+| Finding | Fix | Test |
+| --- | --- | --- |
+| 1 (blocks): a mount's folder known by the mount | `History::knows_folder` (by the folder: begun where the synced tree comes to hold the root, followed through moves on the disk, ended when the disk loses it, a lost database, a confirmed replaced root) and `History::folder_stands_for` (the folder a synced row was made for, for R42's holder); the device end of a pair whose Hearth end is the moved mount's root waiting is true (probe B); a window whose device holds another folder at a mount's place is not exact (`outcome::mount_folder_replaced`, probe C) | `review4_finding_1_probe_a_*`, `review4_finding_1_probe_b_*` (both ways), `review4_probe_c_*` and its companion |
+| 2 (blocks), seed 53819 | the stand-in ends a departed folder's listing at its person's act on it or above (`let_go_of_departed_moved`); probe A's merge came from the same stale listing | `seed_53819_a_deleted_departed_folder_is_listed_no_more` (also moved away) |
+| 2, seed 52979 | R16/R21 win: `History::departed_folder` stops at a name outside sync; the stand-in lists no such folder | `seed_52979_*` and its companion |
+| 2, seed 53875 | the `no_trash` truth rule looks for the row at the device's own place as well as through the pair | `seed_53875_*` (companion: a content Hearth kept) |
+| 3: (q)'s reset by acts inside | only an act at the folder or above (a copy's target only) resets | `review4_finding_3_*` (probes E, E2; the move away and back companion); kills K7 |
+| 4: listed once | any listing inside a folder listed `e2ee_required` or `no_longer_shared` is untrue (`Listings::inside_folder_held_whole`); the stand-in lists only the folder (`listed_once`) | `review4_finding_4_*` (probes D, E3, and R6) |
+| 5: the retry after a listing of home | tests only | `review4_finding_5_*` (lost database, restore, expired cursor; one accepted, two reported); kills K4, K5 |
+| 6: R6's watch | starts from `History::departed_folder`'s places | `review4_finding_6_probe_j_*` |
+| 7: the name refusal both ways | `e2ee_refused` false where Hearth refuses the name | `review4_finding_7_*` (probe F; the skip held where an engine sent the create); kills K13 |
+| 8: K9, K11, K18 | tests | `review4_finding_8_k9_*`, `review4_finding_8_k11_*`, `review4_finding_8_k18_*` |
+| 9 | the E35 paragraph moved back onto `waits_for_remove` | |
+| 10 | the quotation in docs/model.md made to read as said; observation.md is the engine's file (its words `e2ee_required` and `mount_place_taken` still wanted there) | |
+| 11 | test of the allowance's end | `seed_33273_companion_the_allowance_ends_once_the_folder_went_up` |
+| 12 | the lead's rulings built: probe C (above) and NTFS in use (a refused folder move counts for its files in use; Hearth's end of the waiting pair is truly `in_use`) | `ruling_in_use_*` (both outcomes accepted; the file changed or lost reported) |
+| 13 | `expect` with its reason in the fifth stream; check.rs not split (a move of 470 lines with no change of behaviour, left for its own commit) | |
+| 14 | unchanged: the statement says exactly what is judged | |
+
+The generator's fifth stream also makes probes A, B and C
+(`mount_folder_made_again`, `move_a_mount` onto a person's folder).
+
+Trace format for the simulator (docs/model-needs.md): a refused move of
+a folder holding a file in use is `EngineAction::DiskRefused { path:
+<the folder>, reason: "in_use" }`, counted for every file in use in it;
+the device lists the folder `other_name:<Hearth's place>` and Hearth's
+folder `in_use`.
+
+Mutants: the review's K4, K5, K7 (now the reverse: the wider reset put
+back), K9, K11, K13, K18 and six of this round's own (knowledge kept
+after the folder left the disk; the synced-row identity dropped; the
+listed-once rule dropped; the R6 watch at Hearth's place only; the name
+refusal dropped from `e2ee_refused`; the `no_trash` row at the device's
+place dropped) are each caught by the new tests.
+
+Also folded in, from the lead on 2026-12-02 (docs/model.md has each in
+the lead's words): contract (r) at 48b8c555 (nothing in the model relies
+on the restored name; docs/model-needs.md says what a runner adding a
+trash restore needs); the simulator's quick seeds 20055 (a lock below a
+folder), 20137 (an R-E2EE-MOVE item Hearth deleted), 20377 and the Q1
+wording (any item the mount lacks, an empty folder too, and names below
+the place compared exactly: seed 7137's reading withdrawn, its seed kept
+with the new outcome) and seed 7122 (R52 widened; the model already
+judged by the content Hearth kept). Commits 74b7b45, 1b9ad08, e4969ea,
+e31cc8b, 7326fa1, 6aadc38.
+
+The proofs this round:
+
+- On 74b7b45 (stopped for the rulings): spans 0 clean, 2000 failed 2599
+  and 2634 (R6 by Hearth's place for a person's folder the mount was
+  moved onto), fixed in e4969ea.
+- On e31cc8b (`.scratch/runs19/spans.sh`, seeds 0 to 53999; stopped
+  after span 44000): 0, 2000, 12000, 14000, 22000 and 24000 clean; 30
+  failing seeds in the rest. Their shrunk texts were replayed on feaf097
+  (the head the fourth review judged) and on this round's head: 27 of
+  them fail on feaf097 as well, faults older than this round that the
+  generator's new cases (probes A, B, C) and the new spans reach. Fixed:
+  the three that were this round's own, 43047 and 28892 (6aadc38:
+  Hearth's pointer into a folder listed once) and 29936 (6aadc38: a
+  replaced root comes back with its departed folders), and one older,
+  7452 (7326fa1: a folder deleted by itself and then with a folder above
+  it, unseen between, holds R8 as a file does).
+
+Open, each to be fixed at the root with its regression (shrink with
+`MODEL_FIRST_SEED=<n> MODEL_SEEDS=1 MODEL_REPORT_EVERY=1` on 6aadc38):
+
+- Probe B's shape (a mount moved onto a folder the person made
+  offline: the mount's folder kept at its old place while the mount
+  waits): 10299, 17438, 37640, 9865 (I10, `read_only_create` inside the
+  kept folder untrue), 35929 (I10, Hearth's `mount_place_taken` after
+  another device retyped the folder), 38558 (I10, with the encryption
+  policy), 27879, 43461 (I1, `check_mount_moves`: the kept folder's
+  delete read as a delete of the moved mount's entries), 38581 (I9, an
+  upload into the moved mount).
+- Probes A and C's shapes and R6: 33687 (I10, a case variant `team` of
+  home beside the mount's folder made again, HFS+), 35107 (I10, a share
+  that left and came back, a lost database, a delete behind Hearth's
+  back), 19132 (I10, a create sent into a departed share's folder),
+  36603 (I10, `.htaccess` listed `no_longer_shared`).
+- Contract (p): 10749 (I10, a refused `virus` path on a folder refused
+  `e2ee_required`).
+- Others: 21008, 38834, 41927 (I9), 29999 (I10 `holds_listed`), 30987
+  (I1), 36407, 37817 (I3), 38177 (I10 `in_use`), 38792 (I10
+  `other_name` to a reserved name), 39393, 44307, 5539 (I8).
+
+Then the whole proof again on one head (`.scratch/runs19/spans.sh`:
+seeds 0 to 53999 in 27 spans with the coverage gate, determinism pairs
+0, 17000 and 52000), and the "ready for the delta review" entry only on
+an all-clean result. The proof worktree and its two volumes, and the
+worktree and volume used to replay on feaf097, are removed.
+
+## 2026-12-01: the proof's seeds after the third review, the clean proof on 7211042 (sync-model, branch model-fix, not merged, ready for the delta review)
+
+Continued from af99e25. Ready for the delta review: the whole proof on
+7211042 is clean (the last paragraph of this entry).
+
+What changed since af99e25, each seed fixed at the root with its
+regression (tests/regressions.rs, tests/rulings.rs, tests/decision_table.rs,
+src/check/tests.rs) and a companion where a rule narrowed; docs/model.md
+has the readings ("Readings of the model's own, from the proof on
+af99e25", "R-E2EE-MOVE", "The name refusal wins"):
+
+- The proof on af99e25 (spans 0 to 15999), 47 seeds: 5cfde52.
+- The proof on 5cfde52: 64bd5fa (17014, 17825, 16178) and 8a37b8e (the
+  lead's R-E2EE-MOVE and about 25 seeds in 9 families; R18 in the merge,
+  seed 20841).
+- The proof on 8a37b8e: fac59b4 (3272 second shape), 860b987 (14398),
+  8fc8ab3 (16717, 17014 second shape, 33273).
+- The simulator's listed failures (26f1ec1): R21 test (c) was a model
+  fault, now fixed; MQ3 needs the new word `admin share-top-rename`
+  (docs/model-needs.md), and the simulator has to record it; MR16 is an
+  engine fault (it lists an HFS+ NFD name `not_nfc` instead of
+  normalising it; the right reason is `too_long`). Reported to the lead.
+- The proof on 914c1b5 (runs16): 15 of 17 spans clean, both determinism
+  pairs the same (366ed691..., 6d08fdae...); seeds 28085 and 32975
+  (third shape) fixed in 7211042.
+
+The clean proof, on 7211042 (every span built from that one committed
+head, in a worktree of its own, two build volumes;
+`.scratch/runs17/spans.sh`, `MODEL_REQUIRE_CELLS=1`): seeds 0 to 33999,
+34,000 scenarios, 12,044,809 steps checked, 150,083 settled points
+(57,130 against the exact outcome), 6,357 removals passed as R52's
+accepted risk, no failing seed; every one of the 17 spans of 2,000
+reaches the 40 cells of the decision table (40 of 40). Longest run:
+5,563 steps (seed 4483). Determinism (I13): seeds 0 to 499 and 17000 to
+17499, each in two processes, the digests the same (seeds 0 to 499:
+366ed691cb7834edc5afbae4fa926882f2a63489b36a45c13f9fe6e169c697db; 17000
+to 17499: 6d08fdae89160470ff76296a415de29dd22ac948fc1f7f510ed86ed4381a697a;
+both unchanged from the proof on 914c1b5). The proof worktree and its
+two volumes are removed.
+
+## 2026-11-29: the third review's findings (sync-model, branch model-fix, not merged, in progress)
+
+Continued from 44043fa. Answers docs/reviews/2026-11-29-model.md on
+origin/review-model3 (341d3fc). Built against Hearth main: the plan as
+before (51f503fc with 517c4d97, 6ed0732a, c609e721, 79c1a8ac); the
+contract through (o) (f6fb4f35), (p) (4a7f1208) and (q) (cf74324b). `CONTRACT` is not moved here.
+
+| Finding | Test |
+| --- | --- |
+| 1 (blocks), seed 32831: a removal the device still holds back at a settled point (its row there, the item or something in it listed) stays the person's after it (`check_folder_deletes`, `held_back`) | `seed_32831_a_held_delete_outlives_the_settled_point`; companion `seed_32831_companion_a_delete_nothing_held_is_reported` |
+| 2 (blocks), seed 33940: each entry's item is followed on the disk from its synced row through every move on the disk once, the person's and the engine's; a row the engine records adds its own path (`EntryPlaces`) | `seed_33940_renames_are_not_replayed_over_rows_already_moved`; companion `seed_33940_companion_a_folder_the_person_kept_is_reported` |
+| 3 (blocks), seed 32975: R8 keyed by the item's entries, not its content (`item_places`); the moved file's content may stay once per move | `seed_32975_r8_is_keyed_by_the_item_not_its_content`; companion `seed_32975_companion_the_deleting_sides_own_move_earns_no_r8` (also finding 10: kills M2) |
+| 4 (blocks) and Q2: `place_taken` compares a mount's place exactly (NFC; contract (o)); a folder whose synced row names an entry Hearth has holds its name by R42; the stand-in the same | `review3_finding_4_a_home_folder_differing_in_case_keeps_its_name` (both ends untrue), `review3_q2_a_new_folder_differing_in_case_goes_up_into_home` |
+| Q1: a folder whose every file equals the mount's is the mount's; one with a file of its own takes the place, also after a lost database; a device knows a mount's folder until it loses its database (`History::knows_mount`), a restore's resync keeps that | `review3_q1_after_a_lost_database_an_equal_folder_is_the_mounts`, `review3_q1_after_a_lost_database_a_folder_with_its_own_file_is_listed` |
+| 5 (blocks): `check_mount_place_taken` judged from the trees: nothing sent into the mount (I3, any write and any upload: also M3), and the folder listed by the settled point (I10) | mutant `i3_merges_a_persons_folder_into_an_arriving_mount` (`MergesFolderIntoArrivingMount`); `review3_finding_5_an_unlisted_folder_at_a_mounts_place_is_reported` |
+| 6 (blocks) and Q3: R6's departure, return and watch, and the settled outcome's departed shares, keyed by the mount's identity (`MountView::id`, a trace change: docs/model-needs.md); the stand-in takes back only the folder that very mount left, at the place it is back at | `review3_finding_6_another_mount_at_a_departed_folder_is_something_else` and its companion; `review3_q3_a_departed_mount_returns_at_another_place` and its companion |
+| 13, M7: the truth rule of `no_longer_shared` alone | `review3_m7_no_longer_shared_needs_a_mount_that_left` |
+| 7, MQ12: an approved loss must have been due when the pause was shown (on the disk, the entry gone from Hearth or holding another content then; on Hearth, the row gone or changed on the disk then) (`approved_loss`) | `review3_finding_7_an_approval_covers_only_the_plan_shown` (probe p4) |
+| 13, M4: an approved item another side moved away and back since the pause counts afresh | `review3_m4_an_approved_item_moved_by_another_counts_afresh` (both ways) |
+| 8: a mount's change of path, `admin mount-move <mount> <to>` (a format change), and a web rename of a mount's top: the stand-in's mount follows its root; `check_mount_moves`: no delete of the mount's entries, nothing of it sent again | `review3_finding_8_a_mount_that_moves_is_followed` (probes p5, p5b), `review3_finding_8_companion_a_moved_mount_is_not_deleted_or_sent_again` |
+| 9, M1: the content condition of Remove | `review3_finding_9_*` |
+| 10, M2: R8 only for another side's move | `seed_32975_companion_the_deleting_sides_own_move_earns_no_r8` |
+| 11, plan 3.10: the watch of a file in use ends only at the person's act or `in-use-end`; an engine step that takes it away or moves it is reported (`check_in_use`, `History`) | `review3_finding_11_a_download_into_a_file_in_use_in_two_steps` (probe p6, both shapes) |
+| 12: the generator's fifth stream: a third share `Team (2)`; home at a mount's name (both spellings); a device's folder at an arriving mount's place made offline; `admin mount-move`; a departed `Team (2)` meeting `Team`; the encryption policy | generator `mount_rulings_and_contracts_o_and_p_are_generated` |
+| Contracts (p) and (q) (cf74324b) and the lead's rulings (listed once, as the folder; one retry per policy item or listing of home; synced once lifted): `admin e2ee-required on|off` (a format change); the stand-in refuses a plain top folder once, keeps and lists it `e2ee_required`, never sends it again; `check_e2ee_refusals` (I7); the listing's truth (`listing::e2ee_refused`) | `contract_p_a_plain_top_folder_is_refused_kept_and_not_sent_again`, `contract_p_companion_a_repeat_or_a_missing_listing_is_reported` |
+| A span of 2,000 seeds on this work, before the proof: seeds 1553, 1367, 532 (I2, stand-in: it held a file in use by its old path after its own engine moved the folder above it, and downloaded into it; it now follows its engine's folder moves); 173, 1741, 833 (I10, I8: a move into a top folder refused `e2ee_required` waits with it; Hearth's pointer is true through the folder's listing, as for M21; a row stands for its entry through a pair at the entry's present place); 1001, 1938, 1971 (I3, a checker fault: epochs judged by the mount's identity, not its place); 1938 (I1, a checker fault older than this work: a content the departed share never took away is retired by the person's edit in its folder, `kept_for_return`); 182, 428, 660, 1377, 1461 (I10, stand-in: no create of a top folder outside sync under the policy); `place_taken` read the place below a folder of every path (a panic) | `seed_1553_*`, `seed_1367_*`, `seed_532_*`, `seed_173_*` and its companion, `seed_1741_*`, `seed_833_*` and its companion, `seed_1001_*`, `seed_1938_*` and its companion, `seed_182_*`, `review3_place_taken_*` (both ways) |
+| Notes: 14 (the header names (o) and (p)), 15 (the three comments), 16 (the guard is `check/guard.rs`; the place bound once), 18 (MQ10's bound counts only files that differ from Hearth's at their path), 19 (docs/model-needs.md: what a runner's server keeps) | |
+
+Format and trace changes for the simulator (docs/model-needs.md):
+`MountView::id` (the mount's id, storage and root as one value); the
+scenario words `admin mount-move <mount> <to>` and `admin e2ee-required
+on|off`; a write refused `e2ee_required` is `Outcome::Refused(403,
+"e2ee_required")`, and the folder is listed `e2ee_required` once, as the folder; an `admin e2ee-required`
+step that changes the policy is the home feed's policy item (contract
+(q)), on which each refused create is tried once more.
+
+## 2026-11-29: the second review's findings fixed, plan 3.10 and 4.3, the lead's rulings in full, MQ12, mount_place_taken and contract (o), the clean proof on 4bb4dde (sync-model, branch model-fix, not merged, ready for a second look)
+
+Continued from 0322205. Answers docs/reviews/2026-11-28-model.md on
+origin/review-model-2 (8040700). Built against Hearth main: the plan at
+51f503fc with 3.4 rule 3 (517c4d97), R1's quiet day (6ed0732a), 3.10's
+file in use (c609e721) and 4.3's moves between mounts (79c1a8ac); the
+contract through (m) (8cf3ad8e). `CONTRACT` is not moved here.
+
+| Finding | Commit | Test |
+| --- | --- | --- |
+| 1 (blocks), seed 16134: the stand-in put two items at one name on a FAT disk (a rotation of three names through a place the disk denies); an item made to keep its name on the device holds it in turn (`keep_places_of_holders`) | 910f5e0 | regressions `seed_16134_a_rotation_through_a_denied_place_keeps_one_item_per_name` |
+| 2 (blocks), seed 16281: a rename after a lost database brings the old name back (I12); the checker counted only files at their old path; a file moved away before the engine acted again lets Hearth's file at the old name stay beside it, once per move (`outcome::moved_after_loss`) | b5a828c | `seed_16281_a_rename_after_a_lost_database_brings_the_old_name_back`; companion `seed_16281_companion_without_the_rename_a_third_copy_is_reported` (also a fourth copy with the rename) |
+| 3 (blocks), seeds 16714 and 16900: the stand-in asked what Hearth kept by the merge's own id of an item under an ignored name (`Dev::entry_of`); and (16900, a checker fault found beside it) the way back from a `no_trash` item to its row did not cross the engine's own move of a folder above it (`History::note_engine_moves`, read from a step whose one change is a move) | 64aa597, b19323e | `seed_16714_what_hearths_versions_kept_is_not_listed_no_trash`, `seed_16900_a_no_trash_file_is_followed_through_the_engines_move_of_its_folder`; companion `seed_16900_companion_a_no_trash_listing_hearth_kept_is_reported` |
+| 4 (blocks): a Remove answers only an item listed `no_trash` on a device without a trash when pressed, with the content it held then (`check::removable_items`; the stand-in the same) | 90d2686 | `review2_finding_4_a_remove_on_an_unlisted_item_excuses_no_unlink` (both ways) |
+| 5 (blocks): R8's allowance once per move of the content out of the deleted folder by a person of another side, since the last settled point (with 14383's observation rule as before) | 5a41653 | `review2_finding_5_r8_needs_a_move_out_of_the_folder` (both ways), `review2_finding_5_r8_lets_the_moved_item_stay_once` |
+| 6: MQ10 one copy per losing version: per device and content at most as many copies as the disk held files of it when the step began | f8f00c8 | `review2_finding_6_mq10_one_copy_per_losing_version` |
+| 7: an approval ends at another device's write that changes Hearth (an outside event for every other device); the stand-in the same (the mutant `TakesConfirmationAhead` now keeps its approval across it too) | 1a1568a | `review2_finding_7_an_approval_ends_at_another_devices_write` (inside the approval and after a settled point); `seed_3588` gains Lap's answer to the pause this now brings, as its comment says |
+| 8: only a `mass_change` pause's confirmation opens an approval; a root or instance confirmation is an outside event (checker and stand-in) | 1a1568a | unit `r1_a_confirmed_root_pause_approves_no_mass_change` |
+| 9: the guard counts per path on the disk and per entry on Hearth, never netted across paths (`check/disk.rs`: `disk_change`, `disk_losses`, `hearth_losses`); a loss into the temporary place counts when it leaves it other than back to a real name; one visible disk change per engine step is a runner rule (`check_one_disk_change_per_step`); the stand-in makes its rounds step by step (`move_stages`, `fill_stages`, `adopt_folders`) and counts its own recorded steps with the checker's function (`files_changed_at`), at each step's time (note 18), with `CheckConfig::plan_defaults` and `QUIET_DAY_US` (note 19) | b19323e | `review2_finding_9_sixty_overwrites_beside_sixty_copies_pause` (Lap pauses; the round in one step is the runner's slip and sixty unasked overwrites); unit tests in `check/disk.rs` |
+| 10: R6's watch ends only when the person deletes the folder, moves it away or makes it a file, or the share returns | 7ec0313 | mutant `i10_takes_a_departed_share_away_after_an_act_inside_it` |
+| 11: plan 3.10, file in use: `fault <d> in-use <path>`, `in-use-end`; `EngineAction::DiskRefused`; listing `in_use` true after two refusals, explaining both sides and R44's folder; the slow retry allowed (a download and the refusal are one attempt); no download into a file in use (`check_in_use`, I2); generated from a third stream; the stand-in holds the file back, refused twice | 7ab82e0, d974075, ae4ebdb | `review2_finding_11_*` (five: the listing after two refusals and the wait, one refusal untrue, a download into it, the slow retry once and twice, R44); generator `files_in_use_are_generated_and_let_go`; seeds 82, 2175, 2774, 2222 of the runs (a file is in use only while the disk has it, and a root away hides it) |
+| 12: the nightly runs the model with `MODEL_REQUIRE_CELLS=1`, a new span of 2,000 seeds each night | eeaa714 | (.github/workflows/nightly.yml) |
+| 13: plan 4.3: `MountSpec::kind`, `MountView::kind` (the contract's kind; scenario format 2, `kind=`; version 1 still read, all primary shares); `check_moves_between_mounts`: both epochs on a move between primary mounts, no move by id to or from external storage, no delete of an entry the person moved across primary mounts while that mount is there | d974075, ae4ebdb | unit `plan_4_3_a_move_between_mounts` (both epochs right; a copy and a delete reported; external by kind reported; no trash and no versions is no external storage); `m_412_epoch_only_for_a_stale_epoch_the_write_named` reads 4.3; seed 3430 |
+| MR-E46 (the simulator's E46): a folder Hearth renames out of an ignored name comes down; the exact outcome's synced tree leaves Hearth's ignored entries out | 0211a43 | rulings `sim_e46_a_folder_renamed_out_of_an_ignored_name_comes_down`; companion `sim_e46_companion_a_renamed_out_folder_left_on_hearth_is_reported` |
+| Seed 2561: the stand-in lets go of a file in use at its person's act that leaves its path empty, as the checker does (`let_go_of_files_gone`) | f6a946b | `seed_2561_a_file_moved_to_the_place_of_a_file_in_use_is_not_in_use`; companion `seed_2561_companion_the_newcomer_listed_in_use_is_reported` |
+| The simulator's words `root-vanish-at` and `edit-after-rename`: I6 judges the engine's local picture in a step the root went in; I1 and I2 a program's write under the temporary name; generated from a fourth stream | 396aae3 | mutants `i6_reads_a_root_that_vanished_during_a_scan_as_empty` (`MissingRootAsEmpty`), `i1_removes_a_temporary_file_unchecked`, `i2_removes_a_temporary_file_unchecked` (`RemovesTemporaryUnchecked`); rulings `sim_root_vanishes_during_a_scan`, `sim_edit_after_the_move_to_the_temporary_name`; `words_seed_*` |
+| MQ12 (the lead, 2026-11-29; the simulator's quick seeds 23, 61, 85, 99, 119, 163, 165): a confirmation approves exactly the plan it showed, item by item (`check::approved_loss`, `ApprovalWatch`: entry, content and place, changed since by nobody but the device's own engine), through unrelated writes, another device's among them; a removal or overwrite outside it, or of an approved item changed since, counts afresh; the approval ends only at the settled point or the next confirmation; the mounts and sides it named are read when it ends, and its steps judged then. Readings of the model's own, from the seeds of the work: the engine's own writes are the plan at work (seed 963); a synced row is found through the person's moves (963); the engine's own moves are followed back (239); an item without an entry by its path and the folders above (3183). The stand-in sorts its plan and its steps with the same function, and ends approvals only where the checker does; the mutant `TakesConfirmationAhead` is now a standing answer | 2bbce53 | `seed_61_an_approval_outlives_another_devices_upload` (the seed, and in the simulator's order); `mq12_a_burst_outside_the_approved_plan_pauses`; `mq12_an_approved_item_edited_before_its_overwrite_counts_afresh` (web and person, both ways, with the mutant); `seed_963_an_engines_own_writes_change_no_approved_item`; unit `mq12_an_approval_holds_each_item_as_its_pause_showed_it`, `mq12_a_path_is_followed_back_through_the_engines_moves`; finding 7's test, renamed `review2_finding_7_another_devices_burst_is_no_part_of_an_approval`, reports the burst as before; mutant `a_confirmation_given_ahead_answers_nothing` bites; seeds 239 and 3183 hold |
+| MR-E41 again (the lead, 2026-11-29: the simulator's seed 43 still failed): the simulator's engine moved `kk` aside before sending the delete of the Kelvin-sign file, and sent the folder up in a later run. An entry the device synced and its person took off the disk holds no name there (`listing::hearth_item_clashes`), and a Hearth `name_clash` whose reason ended holds nothing, on the record or not (`touched_listed_items`) | 2bbce53 | `sim_seed_43_the_clash_ends_at_the_persons_delete_whatever_is_sent_first` (gives the simulator's finding word for word on the old rules); the companion `sim_seed_43_companion_while_the_clash_holds_the_item_waits` still reported |
+| Seed 1544 (I3, plan 4.3's rule, older than this work: it fails on 688d25e too): a file made again at a name its person deleted is a new item; the old row does not move with its folder to another mount (`rows_moved_with`) | 2bbce53 | `seed_1544_a_file_made_again_at_a_deleted_name_did_not_move_with_its_folder`; companion `seed_1544_companion_a_moved_entry_deleted_on_hearth_is_reported` |
+| Seed 2491 (I1; a stand-in fault in `edit_after_rename`, found by the proof on 2bbce53): the program's write under a temporary name took a file whose content Hearth kept only of another entry (a copy); it now takes only one whose content Hearth holds, or kept of that very entry (I1's places) | 9edc5e8 | `seed_2491_a_program_writes_only_into_a_file_hearth_keeps` |
+| The simulator's MR-EAR (its quick seed 45): Hearth lost a content behind its back, and a program's write under the temporary name overwrote the device's last copy in the engine's own step. I1 reads the step where the fault's content first enters the temporary place as that write; the one content the disk lost there is the program's, not the engine's (`overwritten_by_program`) | a13afc2 | unit `mr_ear_a_programs_write_over_a_content_hearth_lost_is_not_the_engines` (with its two companions: no write set, a write set that did not fire there) |
+| Seeds 12350, 15233, 13736, 15636, 17386, 23141, 24718, 28525, 28890 (I3, plan 4.3's rule; the proof on a13afc2, failing on 688d25e too): a move across mounts to a name outside sync leaves sync, and its delete on Hearth is R21 part 2's; no move by id was due | 789d2b4 | `seed_15233_a_move_across_mounts_to_an_ignored_name_leaves_sync`, `seed_12350_a_move_across_mounts_into_an_ignored_folder_leaves_sync` |
+| Seeds 26800 and 18115 (I7; the lead's ruling, 2026-11-29: a move beside a delete of the same unchanged file is row D; R8 only for a file deleted because its folder was): the merge read R8 from the trees alone; on Hearth's side an entry removed by a marker of its own was deleted by itself (`DeviceContext::removed_alone`, `IdTree::removed_by_themselves`, in the stand-in and the exact outcome) | f19da09 | `seed_26800_a_move_beside_a_delete_of_the_same_file_is_row_d`, companion `seed_26800_companion_a_file_gone_only_with_its_folder_survives_by_r8`, `seed_18115_a_file_deleted_before_its_folder_was_made_a_file`; decision table `r8_a_file_hearth_removed_before_its_folder_stays_d` (both ways) |
+| Seed 9733 (I7, a checker fault): at a settled point what a rule let stay is live also as often as one disk holds it (a copy left local, `read_only_create`, beside Hearth's file come down again after a restore) | f19da09 | `seed_9733_a_local_copy_beside_hearths_file_is_a_file_of_its_own`; companion `seed_9733_companion_a_further_copy_is_reported` |
+| Seed 10467 (I7, a checker fault): a file the resync after a restore met in use is undecided at the settled point; the resync's allowance lasts for it to the first settled point at which it is no longer listed `in_use` (`in_use_undecided`) | f19da09 | `seed_10467_a_file_in_use_through_a_restore_is_decided_later`; companion `seed_10467_companion_a_second_copy_is_reported` |
+| Seed 17077 (I10, a checker fault): an item kept under its own name (R10) whose content's swap moves it to its temporary name, where a program writes into it, is not touched when it is back under that name by the end of the engine's run | f19da09 | `seed_17077_a_paired_items_content_swap_keeps_its_name`; companion `seed_17077_companion_an_item_not_back_by_the_runs_end_is_reported` |
+| Seeds 19530 and 23599 (I8, I3 R27; a stand-in fault): a kept-back item's old synced row and another entry the device moved to that place made two rows at one path; the kept row moves to where the item is on the disk (`held_rows_give_way`) | f19da09 | `seed_19530_a_kept_back_row_gives_its_place_to_the_entry_moved_there`, `seed_23599_a_kept_back_row_does_not_show_through_later` |
+| Seed 19568 (I10, a checker fault): R21 part 3's `kept_for_ignored` is asked of the folder the person deleted, known by its entry; a new folder another device made at that path is another folder | f19da09 | `seed_19568_a_new_folder_at_a_deleted_folders_path_is_another_folder`; companion `seed_19568_companion_the_deleted_folder_kept_on_hearth_is_listed` |
+| Seed 20536 (I9, a fault of the merge, stage 8): a new file of the disk and a new file of Hearth's under one name as the volume compares names, with equal content, are one file, Hearth's, at Hearth's spelling (3.8, 3.5's creation row); different contents stay the clash (the lead's ruling on the simulator's seed 43). The stand-in finds the disk's file as the volume finds a name | f19da09 | `seed_20536_one_name_on_the_volume_and_one_content_is_one_file`; decision table `creations_one_name_on_the_volume_and_equal_content_adopt_as_one` (both ways) |
+| Seed 20574 (I10, a checker fault): a person's rename is followed back by the disk's own spelling of the move (`History::note`), not the act's | f19da09 | `seed_20574_a_rename_by_another_spelling_keeps_the_way_to_its_row`; companion `seed_20574_companion_a_no_trash_listing_hearth_kept_is_reported` |
+| Seeds 21271 and 25597 (I7, a checker fault): a file a person moved out of a leaving share goes up from where it is (seed 7525's rule) also with an older content than another person gave the share's entry meanwhile (`moved_out_older`) | f19da09 | `seed_21271_a_file_moved_out_of_a_leaving_share_keeps_its_older_content`, `seed_25597_a_file_moved_out_of_a_team_folder_edited_meanwhile`; companions `*_companion_a_second_copy_is_reported` |
+| Seed 22932 (I1, a checker fault): at a replaced root, a file of Hearth's that another device's person has replaced, not yet sent, keeps no content of the old root alive | f19da09 | `seed_22932_a_file_waiting_to_be_replaced_keeps_no_lost_copy_alive`; companion `seed_22932_companion_without_the_edit_the_content_is_required` |
+| Seed 23556 (I9, a stand-in fault): a content the round itself sends as a new file (a conflict copy Hearth alone can hold) needs no `no_trash` listing (`keep_without_trash`) | f19da09 | `seed_23556_a_copy_sent_by_the_round_needs_no_no_trash_listing` |
+| Seed 23595 (I8, I1; a stand-in fault): a new file kept back because the place it stands for through its folder's pair is refused is listed `refused:` on the device (`hold_back`) | f19da09 | `seed_23595_a_new_file_kept_back_through_a_folders_pair_is_listed` |
+| Seed 24168 (I7, a checker fault): a file one person deleted and another edited is retired once also where the device's file stands for the entry through a pair (`replaced_file`) | f19da09 | `seed_24168_one_file_two_people_replaced_through_a_pair_is_retired_once`; companion `seed_24168_companion_the_content_is_required` |
+| Seed 24671 (I10; two stand-in faults and a checker gap): a departed mount's folder is found by its place when the disk does not hold the mount's ids (`share_left_on`); R6's "nothing in it is uploaded anywhere" is judged (`DepartedShares::touched`); a shut-out file is never adopted as Hearth's (`adopt_identities`) | f19da09 | `seed_24671_a_departed_folder_found_by_its_place_is_shut_out`; companions `seed_24671_companion_an_upload_from_a_departed_folder_is_reported`, `seed_24671_companion_hearths_new_file_at_a_departed_folders_path` |
+| Seed 25047 (I7, a fault of the merge, stage 3): a create's right is judged where it lands, its folder at its place in the outcome (a folder moved into a read-only mount goes back by R18, and what was made in it goes up) | f19da09 | `seed_25047_a_file_made_in_a_folder_moved_back_goes_up`; decision table `permissions_a_create_is_judged_where_its_folder_lands` (both ways) |
+| Seed 25353 (I7, a checker fault): an unsent change follows the engine's moves of its folders, and is held where the move took it | f19da09 | `seed_25353_an_unsent_edit_follows_the_engines_move_of_its_folder`; companion `seed_25353_companion_a_second_copy_is_reported` |
+| Seed 27254 (I10, a stand-in fault): a download that waits for a name a kept-back item holds is listed on Hearth only (`newcomers_wait_on_hearth`) | f19da09 | `seed_27254_a_download_that_waits_is_listed_on_hearth` |
+| Seed 28756 (I1 E33, a stand-in fault): the row of an entry Hearth moved out of a leaving mount stays only where the disk holds that entry outside the mount's folder (`share_left_on`) | f19da09 | `seed_28756_a_row_moved_out_of_a_leaving_share_is_not_kept_for_a_file_inside` |
+| Seed 30787 (I2, a checker fault): I2 reads a program's write under a temporary name as I1 does (MR-EAR) | f19da09 | `seed_30787_a_programs_write_over_an_unsynced_content_is_not_the_engines`; companion `seed_30787_companion_without_the_programs_write_i2_reports_the_step` |
+| The lead's ruling on seed 20536 (asked by the model): one name on the volume and one content is one file, Hearth's, at Hearth's spelling; different contents stay the clash (seed 43) | 705f583 | `seed_20536_companion_different_contents_stay_the_clash`; docs/model.md, "Rulings of the lead" |
+| The lead's ruling `mount_place_taken` (2026-11-29; the simulator's MR-MPT, its rulings/e49): a folder at a new mount's place becomes its root only if the device knew it as that mount's folder, or it is empty or holds only names outside sync; otherwise it is listed at both ends, left untouched, nothing in it uploaded (I3, `check_mount_place_taken`); a mount that left takes its folder (R6). The stand-in lists it when the device meets the mount (`take_mount_places`) and frees the place when the person moves the folder away. With it contract (o) (Hearth main f6fb4f35): an arriving mount takes the first free numbered name where home holds its own (`free_mount_place`); the checkers read a mount's place from the snapshots (`outcome::mount_placed`) | 84b9c96, f16485a, 735ee60 | `ruling_mount_place_taken_*` (listed; an upload reported; empty or ignored-only becomes the root, both ends untrue there; a mount that left takes its folder; moved away frees the place), `sim_e49_a_private_folder_at_a_shares_place_is_listed_and_sends_nothing`, `contract_o_a_mount_arrives_under_the_first_free_numbered_name` |
+| The proof on 705f583 (spans clean but 20000 and 24000; digests the same): seed 20536 unshrunk (I9): the equal new file is adopted before stage 7 meets an exact name of another content (`adopt_equal_new_files`); seed 25597 shrunk anew (I7): an unsent change made in a share's folder before it left is held there (R6) | 635ae82 | `seed_20536_the_equal_file_is_adopted_before_an_exact_name_of_another_content`, `seed_25597_an_unsent_edit_in_a_departed_folder_is_held_there`; companion `seed_25597_companion_held_in_a_departed_folder_a_second_copy_is_reported` |
+| The proof on 635ae82 (spans clean but 24000; digests the same): seed 25597 a third time (I7): a file moved out of a leaving share may stay with a content another person's unsent edit replaced (`moved_out_contents`) | 4bb4dde | `seed_25597_a_file_moved_out_whose_content_another_person_replaced_unsent`; companion `seed_25597_companion_both_moved_out_a_second_copy_is_reported` |
+
+On MQ12, two choices said here for the reviewer: another device's
+write still starts a new run of the engine for the denominator, as
+before (MQ12 is about approvals, not about the tree a plan is counted
+against); and an approval's own steps are judged when it ends, so that
+a mount its pause named counts from the confirmation even where the
+engine meets an item outside the plan before it has done the plan's
+own. Seed 3588 and the mutant `TakesConfirmationAhead` were read again:
+3588 keeps its last confirmation (finding 8; Lap holds no approval);
+the mutant had to become a standing answer, since under MQ12 an early
+confirmation approves nothing a later delete changes.
+
+Notes: 14 (the rulings in their words: docs/model.md, "Rulings of the
+lead"), 17 (the R4 file-and-folder listing asserted; overwrites in the
+guard by finding 9's test), 18, 19 (settings and `Kind::mtime`), 20
+(the header), 21 (the mutant table), 22 (10717's companion holds the
+version rule) and 24 (README) are done. 15, 16 and 23 remain, said in
+docs/model.md, "What is left".
+
+Model findings sent meanwhile, fixed: the lead's ruling on the
+simulator's seed 43 (E41: a `name_clash` listing holds its Hearth item
+only while true; c10c4c6, `sim_seed_43_*` both ways); the simulator's
+quick 131 (I11's record ends at a restore; 6ca7828, unit
+`i11_a_restore_ends_the_record_of_answered_transfers`). Quick 165 was
+the runner's slip (a root brought back without `root-back`), answered.
+The simulator's words `root-vanish-at` and `edit-after-rename` are
+taken in (396aae3).
+
+For the owners of `crates/sim`: the trace gains
+`EngineAction::DiskRefused { path, reason }` and `MountView::kind`; the
+scenario format is version 2 (`kind=` on every mount line); `FaultOp`
+gains `InUse` and `InUseEnd`; a runner must keep one visible disk change
+per engine step, now a checked rule (docs/model-needs.md).
+
+The proof on a13afc2 was clean for seeds 0 to 7999; 31 seeds from 8000
+on failed, every one also on 688d25e, so older than MQ12: nine are
+answered in 789d2b4, the other 22 in f19da09 (the rows above).
+
+The clean proof, on 4bb4dde (every span built from that one committed
+head, in a worktree of its own, two build volumes;
+`.scratch/runs10/spans.sh` pointed at it, `MODEL_REQUIRE_CELLS=1`):
+seeds 0 to 31999, 32,000 scenarios, 11,522,609 steps checked, 141,357
+settled points (58,712 against the exact outcome), no failing seed;
+every span of 2,000 reaches the 40 cells of the decision table (40 of
+40). Determinism (I13): seeds 0 to 499 and 17000 to 17499, each in two
+processes, the digests the same (the digests of seeds 0 to 499: 84ef4b57…; of 17000 to 17499: 652d9388…). The worktree and the three
+proof volumes are removed.
+
+## 2026-11-28 (night): the seeds of the proofs on 8273ed0 and 116c17e, plan 3.4 rule 3 (E36), contract (m), the clean proof on ca3f9b8 (sync-model, branch model-fix, not merged, ready for an independent review)
+
+Continued from 798b2b0. Built against Hearth main 8cf3ad8e: the plan's
+3.4 rule 3 for E36 (517c4d97), R1's quiet day as at 6ed0732a, and the
+contract with changelog (m) (697a3939). `CONTRACT` is not moved here.
+The plan's 3.10 change of c609e721 (a file in use) is not taken in.
+
+| Item | Commit | Test |
+| --- | --- | --- |
+| Seed 3861 (I10): two names swapped offline where the disk denies one place. The lead's ruling: `name_clash` at the device's end of a pair blocks only the name, the content syncs both ways through the pair, I2 holds for the download. Checker: `touched_device_item`, `Listings::explains_device`. Stand-in: the newcomer that waits on Hearth keeps the content the round agreed on, on Hearth and in its synced row (`agreed_content`), not the old row. docs/model-needs.md's table of one item under two paths gains the shape | 95c9326 | `seed_3861_an_item_waiting_for_its_new_name_takes_hearths_edit`; companion `seed_3861_companion_a_waiting_item_with_another_content_is_reported` |
+| Seed 1491 (I1): a replace on a mount without versions trashed `c2`, a restore brought it back, a second replace trashed it again. The trace's `DeviceView::trash` was a set, so the second could not show as new (and the person may have emptied the trash between). Now a list, one entry per trashing, only added to; what entered at a step is counted (`newly_trashed`) | 7e1afd2 | `seed_1491_the_same_content_trashed_twice_from_one_place`; companion `seed_1491_companion_a_second_replace_without_trashing_is_reported` |
+| Seed 927 (I10): Hearth made a file a folder on a mount that keeps nothing, on a device without a trash; the file stays listed `no_trash` (3.7) and its person moved it deep into another folder; Hearth's folder then took the freed name and its synced row (3.5: a retype is a delete plus a create, row D). `no_trash_on_device` read the row at the earlier place at the settled point. `History` now keeps, at each person's move, the synced rows the moved item stood for then (`rows_when_moved`) | 698abd8, 657fd65 | `seed_927_a_moved_no_trash_item_keeps_the_row_it_had_when_moved`; companion `seed_927_companion_a_no_trash_listing_on_other_content_is_reported` |
+| Seed 1343 (3.11): the stand-in compared a round's start with its end, so a delete (`n1`, copied to `n3` by another device, then deleted) was cancelled by `n3` arriving a step later, and Desk passed 50 without a pause. The stand-in now counts as the checker does (R1W): the device's two visible steps of a round apart (`moved_shape`, then the contents put in place), Hearth's writes each alone (only an entry's own move keeps its content) | f82fe78 | `seed_1343_a_delete_is_not_cancelled_by_a_copy_that_arrives_later` (Desk pauses on the 51st) |
+| Plan 3.4 rule 3 (E36): a folder keeps its identity by its file id and an unchanged birth time wherever its children went; a reused file id has a new birth time. `check_folder_deletes` already reported `A`'s delete when `A/B` becomes `B/A`; it now also reports a device that moves the entry of a folder its person deleted (or made a file) to a new place. Every volume the model knows gives a birth time; docs/model-needs.md says the runner's disk must show one (a rename keeps it, a new folder gets a new one, also under a reused file id), and docs/model.md that a volume without one is not in the model | 751500b | unit `e36_a_b_into_b_a_keeps_a_where_birth_times_exist`, `e36_a_reused_file_id_with_a_new_birth_time_is_a_delete_plus_create`; rulings `e36_a_b_into_b_a_moves_a_on_hearth_by_its_id` |
+| Contract (m) (Hearth main 697a3939, the simulator's E37, C1-unnamed): 412 `epoch` only when an epoch the write named is not its storage's present one; a storage touched but not named is judged by the ordinary conditions. `check_i3_epochs` calls a named epoch stale when it is no storage's present epoch (a storage whose mount is away keeps its last epoch until a restore renews every one) | 116c17e | unit `m_412_epoch_only_for_a_stale_epoch_the_write_named` (both ways); `l_the_epoch_on_every_write` reads the new rule |
+| The proof on 116c17e (spans 0, 2000, 4000, 14000 clean; digests the same): seed 7195 (I1, E36's check): a folder its person deleted that a restore brought back and the resync put on the disk again is that entry's folder once more, and may move (`forget_folders_back_on_disk`) | bd4f889 | `seed_7195_a_deleted_folder_brought_back_by_a_restore_may_move`; the unit test of E36 stays the companion |
+| Seeds 10724, 11696 (I10): by the 3861 ruling the content of an item waiting for its name syncs both ways; the held-listing rule of `check_i10` still reported a content write to the Hearth end (`other_name`) of such a pair. A `Replace` there is right; a rename is still reported (`Listings::device_reason`) | 4804094 | `seed_10724_an_edit_of_an_item_waiting_for_its_name_goes_up`, `seed_11696_an_edit_of_a_retyped_item_waiting_for_its_name_goes_up`; companion `seed_10724_companion_a_rename_of_the_waiting_hearth_item_is_reported` |
+| Seed 9843 (I10, older than this branch): `device_item_clashes` took Hearth's `n3` for a new file's own entry by the synced row there, which is the other end of a pair (a synced file moved into a denied place). A Hearth path a pair ties to another device item is not this item's own | 702b05c | `seed_9843_a_new_file_at_the_name_a_waiting_file_keeps_on_hearth_clashes` |
+| Seed 8044 (I8, I10, older than this branch): Hearth moved a file into a folder an NTFS device keeps under its old name (R10), at a place the disk denies; the stand-in kept it back unlisted (Hearth's path compared with the denied place as text), and a Hearth item's `denied` was judged by its own spelling. The stand-in lists Hearth's item `denied` and the device's `other_name`; the rule reads the place through the pair of the folder above (`Listings::to_device`) | 8e400ef | `seed_8044_a_file_moved_into_a_denied_place_through_a_pair_is_listed`; companion `seed_8044_companion_the_kept_back_file_unlisted_is_reported` |
+| Seed 13984 (I10, older than this branch), the lead's ruling on the question sent: a file listed `no_trash` still holds its name on the device, so a second spelling of it (NFC and NFD on FAT) keeps waiting, `name_clash`, until the Remove; "blocks nothing else" frees no name it occupies; one device item per Hearth path. The stand-in sent the second spelling up; what stays for want of a trash now holds the Hearth name it stands for (`newcomers_wait_on_hearth`) | ca3f9b8 | `seed_13984_a_no_trash_file_keeps_its_name_from_another_spelling`; companion `seed_13984_companion_the_second_spelling_on_hearth_is_reported` |
+
+For the owners of `crates/sim`: `DeviceView::trash` is now a
+`Vec<(String, Hash)>`, one entry per file that entered the computer's
+trash, in order, never taken out (docs/model-needs.md); and a simulated
+disk should give folders birth times as above.
+
+Ruling questions: one, seed 13984, sent and answered by the lead (the
+second spelling waits). 3861 had the lead's ruling before; 927 is
+answered by the plan's table (row D and the retype); 1491 and 1343 were
+faults of the trace's shape and of the stand-in.
+
+The clean proof, on ca3f9b8 (every span built from that one committed
+head, in a worktree of its own, two build volumes; `.scratch/runs9/spans.sh`
+pointed at it): seeds 0 to 15999, 16,000 scenarios, 5,366,100 steps
+checked, 70,571 settled points (32,188 against the exact outcome), no
+failing seed; every span of 2,000 reaches the 40 cells of the decision
+table (40 of 40). Determinism (I13): seeds 0 to 499 in two processes,
+the digests of all 500 the same. One seed over 20 s (4483: 4,862 steps,
+16 s to run). The worktree and the two volumes are removed.
+
+On the way: the proof on 751500b was stopped after its first two spans
+(clean) when contract (m) changed the head; the proof on 116c17e ran in
+full (spans 0, 2000, 4000, 14000 clean, digests the same) and found
+seeds 7195, 8044, 9843, 10724, 11696 and 13984, fixed above at the root.
+Of those, 8044, 9843 and 13984 fail on 798b2b0 too (older faults the
+longer run reached), and 10724 and 11696 failed there differently (I7).
+
+Fixed tests on ca3f9b8: lib 91, decision_table 88, mutants 50,
+regressions 192, rulings 29, and the default property run; clippy
+pedantic and rustfmt clean.
+
+Ready for an independent review: the brief's four seeds, plan 3.4 rule
+3 and contract (m) are in, and the proof is clean on one head. The
+review reads the whole diff from 8f66e0e (the last entry's base) or from
+main, against the contract at (m) and the plan's section 2.
+
+## 2026-11-28 (evening): R1W, R1 (b), E35, MQ11, the folder cells, note 40 (sync-model, branch model-fix, not merged, not yet ready for review)
+
+Continued from 8f66e0e. Built against Hearth main 1427fa43 (the plan:
+docs/sync.md, unchanged in sync since af63b034 but for a pointer) and
+the contract with changelog (l). `CONTRACT` is not moved here. Rulings
+taken in: the lead's R1W (with the answer that a confirmation restarts
+only the counts its pause named), E35, MQ11, and Maintainer's option (b) for
+R1 as the lead ruled it.
+
+| Item | Commit | Test |
+| --- | --- | --- |
+| R1W: the mass-change count runs per device, mount and side between confirmations (a settled point, an admin act and every other event end nothing; a confirmation restarts what its pause named, read from the counts; the approved plan is not counted); the stand-in and the generator (confirms before every settle) count the same | 3d1affc | unit `r1w_sixty_deletes_in_batches_of_five_count_across_settled_points`; mutant `r1w_a_count_that_ends_at_a_settled_point` |
+| R1 (b): a quiet day (at least 86,400 s of the device's elapsed time, `DeviceView::on_time`, else Hearth's clock) ends a count; `wait <seconds>`; the generator passes an hour or two days | 8273ed0 | unit `r1b_a_quiet_day_ends_the_count_and_a_second_less_does_not`, `r1b_a_skew_inside_the_gap_changes_nothing`, `r1b_a_reboot_inside_the_gap_leaves_out_the_time_the_device_was_off`; mutant `r1b_a_count_that_ignores_a_quiet_day` |
+| E35: a `no_trash` listing on the device's item explains Hearth's new content of that entry (I8), at its place or one its person moved it from; the stand-in lists the device's item only | d8d38a2 | unit `e35_a_no_trash_listing_explains_hearths_new_content_of_its_item` (both ways); rulings `e35_r52_no_trash_one_listing_per_item` (the simulator's `rulings/r52-no-trash`) |
+| Found with E35: a computer without a trash keeps nothing there (I1 took the stand-in's trash on such a device as a place) | d8d38a2 | unit `r52_a_computer_without_a_trash_keeps_nothing_there` |
+| Note 40: companions for seeds 286, 3852, 1439, 1363, 8005, 563, 408, 1137, 2621 | 7d43cc7 | regressions `seed_*_companion_*` |
+| E33's check (`check_folder_deletes`): an act's path as the volume reads it; items moved into a deleted folder go with it; a folder moved into a share that left is taken out of sync (seeds 2136, 3187, 4037, 1554, 3871, 5685, 6057, 6539, 6612, 6875, 8250, 8395, 13143, 13268, 14836 of the run on d2082c2) | 45f3ced, cdcb477, e751521 | regressions named after each seed |
+| Seed 12827 (I7): an edit in a departed share's folder retired a copy made out of it (`outcome::check_versions`) | e751521 | `seed_12827_*`, `seed_49_*` |
+| MQ11: an epoch changes only at `admin restore` or `admin restore-found` (new event; docs/model-needs.md) | 4ea9251 | unit `mq11_an_epoch_changes_only_at_a_restore_or_where_hearth_found_one`; rulings `mq11_a_restore_found_later_renews_the_epochs_there` (the simulator's `r29-restore-without-new-epochs`) |
+| The folder cells of moves: a quarter of concurrent edits meet on a folder (move/move, move/delete) | c0fe3c9 | unit `folders_are_moved_against_moves_and_deletes`; every span below reaches 40 of 40 |
+| A seed over 20 s is named with where its time went | ae17767 | (the reading below) |
+| R1 (b) as now in the plan (Hearth main 6ed0732a): "A pause already asking never runs out": no quiet day ends a count while a confirmation's plan runs, and the counts a pause was judged on are those at the pause | HEAD | unit `r1b_a_pause_already_asking_never_runs_out` |
+
+The runner must now fill `DeviceView::on_time` (or leave it `None`) and
+record `admin restore-found` where Hearth renews epochs for a restore it
+found (docs/model-needs.md); the pause's crossings are wanted there too.
+
+Why the 400-seed check with the folder patch did not finish (item 3 of
+the brief): a slow shrink, not a stuck run. On d2082c2 with the patch,
+seed 85 runs in under a second to 2,273 steps and fails the old guard
+(61 files deleted unconfirmed, the generator's confirmations of that
+day); shrinking that long scenario took the rest of the time. On the
+fixed head the same 400 seeds run clean in about two minutes.
+
+The old run on d2082c2 (seeds 0 to 15999; before R1W and E35) finished:
+its failures are the E33 seeds and seed 12827 above, all fixed at the
+root; its worktree and volume are removed.
+
+Checked against the plan's text of R1's quiet day (Hearth main
+6ed0732a): it matches the lead's ruling; the one point added there, a
+pause already asking never runs out, is in HEAD. "The setting cannot be
+lowered below a day" concerns the engine's setting; the model's
+`QUIET_DAY_US` is that day.
+
+The proof on 8273ed0 (stopped after spans 0 and 2000, superseded): 4000
+scenarios, every cell reached in both spans (40 of 40), the quiet-day
+rule reached; four seeds failed, not yet fixed:
+
+- 3861 (I10): two names swapped offline where the disk denies one place;
+  the item waiting under its new name (`name_clash` on the device's
+  end, `other_name` on Hearth's) takes Hearth's edit. The lead ruled it
+  a name obstacle only: content syncs both ways through the pair, I2
+  still holds. Half done, in .scratch/wip-after-8273ed0.patch (not
+  committed): the checker part (`touched_device_item`: name only for
+  that shape; `Listings::explains_device`: content compared through the
+  pair), the regression and its companion, and the new row of
+  docs/model-needs.md's table. Still failing there: the stand-in keeps
+  the item's old synced row after the download (I8 "the synced tree to
+  record c19"); `hold_back`/`settled_base` must record the agreed
+  content for that shape too.
+- 1491 (I1): `restore-under-write` and web edits on a mount without
+  versions; c2 taken off the device in no place of that entry.
+- 927 (I10): a `no_trash` listing on an item the person moved deep into
+  a renamed folder after the web retyped it, listed untrue.
+- 1343 (3.11): 51 overwrites counted on a device that was offline from
+  the start, without a pause, against 49 synced files: likely the
+  stand-in's per-round count against the checker's per-step count, to
+  be read from the trace.
+
+The shrunk scenarios of all four are in the span logs of that run
+(.scratch/runs9/span-0.log and span-2000.log, in the worktree, not in
+git), and seed 3861's in .scratch/s3861/.
+
+Owed after those, in order: the plan's 3.4 rule 3 change (Hearth main
+517c4d97: a folder found under the same file id with an unchanged birth
+time is the same folder; where the system gives none, at least one
+known child must still be inside): check whether the merge or the
+checkers lean on the old rule, and say in docs/model-needs.md what the
+runner must show (a folder's birth time); then the clean proof (seeds
+0 to 15999 on one head, .scratch/runs9/spans.sh, and the digests), and
+the review note in this file and docs/model.md.
+
+Fixed tests on HEAD: lib 88, decision_table 88, mutants 50,
+regressions 176, rulings 28, and the default property run; clippy
+pedantic and rustfmt clean.
+
+## 2026-11-28 (later): the four open seeds, contract (l), E33 (sync-model, branch model-fix, not merged, not yet ready for review)
+
+Continued from bffb321. Built against Hearth main 4f31298d (R52) and,
+for contract (l), af63b034. `CONTRACT` is not moved here.
+
+| Item | Commit | Test |
+| --- | --- | --- |
+| 15003 (I1), checker: "moved out of a leaving share" judged by the entry's synced row inside the share | 22e04ad | regressions `seed_15003_a_file_the_web_moved_into_a_leaving_share_while_the_device_renamed_it` |
+| 14958 (I10), checker: a Hearth item the device holds under another spelling is not this item's (`read_only_create` true) | 22e04ad | `seed_14958_a_new_nfd_file_beside_hearths_nfc_one_in_a_read_only_share` |
+| 15703 (I10), merge: an item kept on the device alone (R9) is not moved back by R18 | 22e04ad | `seed_15703_*`; table `r9_a_renamed_and_edited_file_hearth_deleted_stays_where_the_person_put_it` |
+| 15506 (3.11), merge: stage 8 knows the disk item made one with Hearth's in stage 7 (`on_disk_as`) | 22e04ad | `seed_15506_*`; table `r7_a_disk_item_made_one_with_hearths_keeps_its_name_against_another_spelling` |
+| Contract (l): `Write::epochs`, `MountView::epoch`, `check_i3_epochs`, refused writes change nothing (kept too), `fault <d> restore-under-write`, generator, stand-in 412 `epoch` and resync | d2082c2 | unit `l_the_epoch_on_every_write`; mutants `i3_writes_on_a_restored_past`, `i3_resends_after_an_epoch_refusal` |
+| E33 (the lead): a folder a device deletes on Hearth is one its person deleted (`check_folder_deletes`) | d2082c2 | unit `e33_a_folder_deleted_on_hearth_is_one_its_person_deleted` |
+
+The runner must now fill `Write::epochs` and `MountView::epoch`
+(docs/model-needs.md).
+
+Fixed tests on d2082c2: lib 79, decision_table 88, mutants 48,
+regressions 150, rulings 26, and the default property run; clippy
+pedantic and rustfmt clean.
+
+Not done (context ran out), in order:
+
+1. R1W (the lead): the mass-change count runs from the last
+   confirmation of that device, mount and side across settled points
+   and admin acts, reset only by a confirmation (check.rs
+   `check_mass_change`, the `Settled` and `Admin` arms clear `bursts`);
+   the stand-in's guard (tests/common `mass_change`) and the
+   generator's confirmations must count the same way; test: 60 deletes
+   in batches of 5 with settles between, the 51st unpaused a finding.
+2. E35 (the lead): a `no_trash` listing on an item explains Hearth's
+   content not held there too (I8, `check_i8`); a test both ways.
+3. The proof: seeds 0 to 15999 on one head (.scratch/runs8/spans.sh
+   runs them from the worktree .scratch/proof-wt, then the digests);
+   started on d2082c2, which predates 1 and 2, so it must be run again
+   after them.
+4. The folder cells of the generator: .scratch/generator-folder-cells.patch
+   (a quarter of concurrent edits meet on a folder, second stream) is
+   written but not proven: a 400-seed run with it did not finish in 35
+   minutes and was stopped; find why (a slow shrink, or a stuck run)
+   before taking it.
+5. Note 40 companions for seeds 286, 3852, 1439, 1363, 8005, 563, 408,
+   1137, 2621 (docs/model.md, "What is left").
+
+## 2026-11-28: the sixteen open seeds fixed; the guard's confirmations; note 40 (sync-model, branch model-fix, not merged)
+
+Continued from 775f348. Built against the same plan and contract
+(Hearth main 8102312a; docs/sync-api.md with changelog (j)), with the
+lead's rulings on seeds 9779 and 14383 and MQ10 taken in. `CONTRACT` is
+not moved here.
+
+Each open seed of the proof on 5d67eed, to its root, with its test
+(regressions, named after the seed; the `open_seed_*` ignores are gone):
+
+| Seed | Cause | Fixed in | Test |
+| --- | --- | --- | --- |
+| 7525 | checker: a `no_trash` item moved by its person looked for its row by its present path | listing.rs `History::earlier_places`, both `no_trash` rules | `seed_7525_a_no_trash_item_moved_by_its_person_is_found_by_its_row` |
+| 10544, 11162, 12047 | merge: a folder kept `holds_listed` stayed beside Hearth's new folder of its name (R44: "holds its name as R43 says") | reconcile.rs `join_kept_folders` | `seed_10544_*`, `seed_11162_*`, `seed_12047_*` |
+| 11245, 12923, 14321 | stand-in: a `no_trash` item listed at its old path after Hearth moved a folder above it | tests/common `keep_without_trash` (listed where the round leaves it) | `seed_11245_*`, `seed_12923_*`, `seed_14321_*` |
+| 11410 | merge: an item kept under a refused name renamed on the disk when its entry stepped aside on Hearth; its row kept at a place the round gave away | reconcile.rs `rename_to_copy`, `settled_base` | `seed_11410_an_item_kept_under_a_refused_name_steps_aside_on_hearth_only` |
+| 14383 | checker: R8 granted by the people's acts, not by what the engine observed (the lead's ruling: (a), narrowed to observations) | outcome.rs `unseen_alone` | `seed_14383_r8_by_what_the_engine_observed`; unit `r8_is_judged_by_what_the_engine_observed` (both ways) |
+| 15595, 8668 | stand-in: a kept-back item's listing overwritten by the merge's (a name left behind) | tests/common `sync_device` (the block's listing stays) | `seed_15595_*`, `seed_8668_*` |
+| 9245 | checker: I8 did not follow a folder's pair to an item kept under its own name in it | check.rs `check_i8` | `seed_9245_*` |
+| 9779 | merge: R4's second spelling listed in one pass, copied in the next (the lead's ruling: (b), the merge a fixed point) | reconcile.rs `resolve_server_clashes` | `seed_9779_*`; table `r4_two_spellings_meet_hearths_own_file_the_same_at_once_and_round_by_round` |
+| 15003, 8424, 15506 | open at seed level; the shrinker lost the confirmation | shrink.rs (confirmations go only one at a time) | unit `a_confirmation_is_removed_only_on_its_own`; the seed run below |
+
+MQ10 (the simulator's E32): after a restore, a new conflict copy of a
+content the sending device's disk held when its step began may stay
+(outcome.rs); unit `mq10_after_a_restore_a_content_the_disk_holds_goes_up_as_a_conflict_copy`,
+positive and negative.
+
+The guard (item 2 of the brief): a confirmation counts only where the
+device shows a pause (check.rs `check_mass_change`, and the stand-in);
+a mass-change pause followed by a burst under the thresholds is a
+finding; the generator confirms where a pause may be due, as many
+times over as there are devices. Units
+`r1_a_confirmation_where_no_pause_waits_lets_nothing_through`,
+`r1_a_pause_not_due_is_a_finding`; mutants `TakesConfirmationAhead`,
+`PausesWithoutCause`.
+
+Finding 17: unit `finding_17_a_restore_while_a_root_is_away_counts_what_that_disk_holds`.
+Note 36: a second share (`Club`, from a stream of its own) is generated;
+a rights change during a run is not. Note 40: companions for seeds 17,
+298, 7797, 219 (loss reported) and 113, 239, 1952, 3437, 7298, 1300,
+8451 (a copy beyond the allowance reported); the others are listed in
+docs/model.md, "What is left".
+
+What the first spans then found, each fixed at the root with its
+regression: 547 (I8's rows rule: a row of an entry moved to a name
+outside sync is as gone), 7728 and 7264 (a pause overtaken by another
+device's write is not judged as not due), 7784 (every device online
+before the confirmations), 8424 (every delete or type change is
+confirmed, whatever the generator's picture holds), 11385 (a returning
+share ends only its own listing; stand-in).
+
+Run, seeds 0 to 15999 in eight spans of 2000, one process each, on
+6df8de2 (spans 12000 and 14000 were built with 627c02b's stand-in fix
+for 11385 already in the working tree; the code of the checkers and the
+generator was 6df8de2's throughout): 16000 scenarios, 5,380,307 steps
+checked, 70,651 settled points, 31,870 of them against the exact
+outcome; 2,994 removals passed as R52's accepted risk; every cell of
+the files and folders table reached in at least one span (40 of 40 in
+four; `folder:move/move` or `folder:move/delete` missed in four). Five
+seeds failed: 11385 (fixed since, 627c02b) and four left open:
+
+- 15003 (I1, shrunk: a file the web moves into a share while the
+  offline device moves it elsewhere, then the share leaves), 15506
+  (3.11: 59 files deleted after a restore against one synced file):
+  the two older ones, not yet run to their cause;
+- 14958 (I10: a device's new NFD-spelled file in a read-only share,
+  Hearth holding the NFC name, listed `read_only_create`), 15703 (I10:
+  `read_only_move` in a read-only share on FAT): new with the second
+  share's rights, not yet run to their cause.
+
+Determinism, on 627c02b: seeds 0 to 499 twice, in two processes, the
+digests of every scenario, step and finding byte for byte the same
+(500 lines compared).
+
+Fixed tests on 627c02b: lib 77, decision_table 86, mutants 46,
+regressions 146 (none ignored), rulings 26; clippy pedantic and
+rustfmt clean.
+
+Not done, and why: the four seeds above (context ran out; each has its
+shrunk scenario in the span logs and above); note 36's rights change
+during a run; note 40 for the listing, I2, I3, I6 and exact-outcome
+faults (docs/model.md, "What is left"). A clean full run on one head is
+still owed after those four.
+
+## 2026-11-27: the model answers its review and follows R42 to R53 (sync-model, branch model-fix, not merged)
+
+Built from `model-3` at c48af85; the uncompiled start of R51 on top of
+it (816ce08) was dropped and R51 done again from the text. Built against
+the plan and the contract in the Hearth repository at main 8102312a
+(docs/sync.md 3.17 with R1 to R53, R52 as Maintainer decided it and section
+12, answer 8, as he confirmed it; docs/sync-api.md with changelog (j)).
+`CONTRACT` is not moved here.
+
+The review (branch review-model, docs/reviews/2026-11-27-model.md at
+f5b561e), finding by finding, each fixed at the root with a test named
+after it:
+
+| Finding | Severity | Fixed in | Test |
+| --- | --- | --- | --- |
+| 1 seed 11305, exact outcome forgot what a disk holds outside sync | blocks | outcome.rs `Window::from`; the online-device skip narrowed to name listings | regressions `seed_11305_the_exact_outcome_knows_what_a_disk_holds_outside_sync` (with its companion) |
+| 2 seed 14340, one file retired twice under two spellings | blocks | outcome.rs `replaced_file` (by Hearth's entry id, R50) | `seed_14340_one_file_two_spellings_is_retired_once` (with companion) |
+| 3 seed 13692, a cancelled download kept its synced row | blocks | tests/common `hold_back` | `seed_13692_a_cancelled_download_leaves_no_synced_row` |
+| 4 seed 10593, a kept folder lost its synced row | blocks | tests/common `keep_folders_of_kept_back`; listing.rs `holds_listed` (a file of Hearth's at that name) | `seed_10593_a_folder_kept_for_a_denied_file_keeps_its_synced_row` (asserts no device write before the rename) |
+| 5 seed 15434, stand-in panic, a restored name taken | blocks | tests/common `newcomers_wait_on_hearth`; listing.rs `name_clash` by id | `seed_15434_a_kept_back_item_holds_its_name_on_hearth` |
+| 6 seed 10717, an edit under a name Hearth refuses taken for a sent replace | blocks | outcome.rs `Unsent::under_refused_names` | `seed_10717_an_edit_under_a_name_hearth_refuses_is_not_sent` (with companion) |
+| 7 a device-only file in neither tree | blocks | reconcile.rs `keep_folders_of_what_stays`, server-only spread stops at device-only nodes | table `finding_7_a_device_only_file_keeps_its_folder_when_hearth_moves_it_away`; regression `finding_7_a_file_that_stays_on_the_device_keeps_its_folder` |
+| 8 a deleted folder made again on Hearth for a device-only child | blocks | reconcile.rs stages 5 and 6 (R44) | table `r44_a_folder_hearth_deleted_stays_on_the_device_alone_for_what_cannot_go_up`; regression `finding_8_a_deleted_folder_is_not_made_again_for_what_stays_local` |
+| 9 R4 for two files only | blocks | reconcile.rs `resolve_server_clashes` | table `r4_two_local_items_of_one_name_whatever_their_kinds`; regression `finding_9_two_local_folders_of_one_name_are_not_merged` |
+| 10 a discarded download counted as lost bytes | must fix | check.rs `EverHeld::saved`, `device_places`, I2's temporary rule | unit `a_download_thrown_away_from_its_temporary_name_is_no_lost_content` |
+| 11 R27 skipped for an `Upload` | must fix | check.rs `check_i3` (Hearth changes only at a carried-out write) | unit `hearths_files_change_only_by_a_carried_out_write`; mutant `i3_replaces_by_an_upload_alone` |
+| 12 "content came back" unjudged after a resync | must fix | outcome.rs: allowances per window (`MayStay`), promoted at the settled point | covered by the version check's runs; seed 60 regression (the waiting kind) |
+| 13 I9's allowance only grew | must fix | outcome.rs: I9 counted with the versions (live + allowed) | seed 56 regression; property runs |
+| 14 R6 not judged | must fix | check.rs `DepartedShares` | mutant `i10_takes_a_departed_share_away` |
+| 15 mass-change guard: mount, per content, per burst | must fix | check.rs `check_mass_change`, `changed_files`; the stand-in's guard the same | unit `r1_the_mass_change_guard_counts_by_mount_by_file_and_by_burst`; ruling `r52_mass_delete_from_web` |
+| 16 case folding not C and S of CaseFolding.txt | must fix | name.rs (the file itself, data/CaseFolding-18.0.0.txt) | unit `r7_case_folding_is_every_c_and_s_line_of_the_file` |
+| 17 a restore while a root is away | must fix | outcome.rs `live_after_restore` | (by reading; property runs) |
+| 18 I8: extra synced rows | must fix | check.rs `synced_rows_unexplained` | unit `i8_judges_the_synced_tree_and_both_sides` |
+| 19 a move into a refused folder deleted on Hearth | must fix | reconcile.rs `spread_device_only` (contract-questions M21) | table `m21_a_synced_file_moved_into_a_refused_folder_keeps_hearths_entry`; regression `finding_19_a_move_into_a_refused_folder_deletes_nothing_on_hearth` |
+| 21 an arriving share's names called invented | must fix | check.rs `check_i10` (`given`) | unit `the_names_a_share_brings_are_not_invented` |
+| 22 rules with no proof they can fail | must fix | src/check/tests.rs | one unit test per rule named (see docs/model.md, "The proof that they bite") |
+| 35 cells reached not measured | must fix | tests/properties.rs, `run_with_cells`, `MODEL_REQUIRE_CELLS` | the property run's report |
+| 20 resync judged at a confirmed replaced root | note | check.rs `check_i6` | (via R5 runs) |
+| 25 R24 (b) rests on observation.md | note | check.rs comment | — |
+| 26 one event ended the quiet for all | note | check.rs `Quiet` per device | units `r46_*` |
+| 27 a mutant caught by any rule | note | tests/mutants.rs `bites` asks for the rule's words | all 42 mutants |
+| 28 `Note` steps with requests | note | model-needs.md: a `Note` never carries a request; session parts are `Upload` | — |
+| 29 devices skipped without a word | note | check.rs `check_i8` reports the runner | unit `a_root_away_at_settled_is_the_runners_slip` |
+| 30 `Write.before` believed | note | check.rs `before_problem` | unit `a_writes_before_is_checked_against_hearths_tree` |
+| 31 dead code; a blanket allow | note | `Listings::device_items`, `PathTree::nfc` removed; `#[allow(dead_code)]` at each `mod common` with its reason | — |
+| 32 limits not said | note | docs/model.md, the limits | — |
+| 33 the determinism test narrow | note | tests/properties.rs `MODEL_DIGESTS`; the in-process test compares steps and findings | the two-process run below |
+| 34 sentences saying more than the code | note | name.rs, docs/model.md, model-needs.md corrected | — |
+| 36 parts of 7.2 not generated | note, partly | generate.rs: mass overwrite, backend acts, no-trash and "Remove", swaps and rotations | left: a second mount, a rights change during a run |
+| 37 long names the corpus lacks | note, left | — | — |
+| 38 a copy name past 250 bytes | note | name.rs `marked_name` (contract-questions M20) | unit `m20_a_conflict_name_always_fits` |
+| 39 a device named `web` | note | scenario.rs quoted words | unit `devices_named_like_keywords_round_trip` |
+| 40 checker fixes held by `passes` only | note, partly | companions for 1, 2, 6 and 60 | left: the 17 older ones |
+| 41 R15 on devices | note | check.rs `invented_names` on each disk | unit `r15_the_engine_invents_no_name_on_the_device_either` |
+| 42 folder cells do not look at folders | note | tests/decision_table.rs `ends_with_tree` | the nine folder cells |
+| 23, 24 | note | R50 ends 23's widths; 24 needed nothing | — |
+
+Rulings: R42 to R53 as docs/model.md's table "The rulings R42 to R53,
+one by one" says. The holding area is gone from the trace, the
+stand-in and the checkers (R52): I1 is judged per entry against
+Hearth's current files, what Hearth's writes kept of that entry, the
+device under another name, `recovered/` and the computer's trash; R52's
+accepted risk is counted apart (`check::outside_changes`). Entry ids are
+in every trace (R50).
+
+The lead's rulings taken in on the way, each in its own commit with
+its test: Q2 (the expected outcome from the people's acts alone, mutant
+`BaseAtCurrentPlace`), MI3 (`Step::held`), the crash in the quiet steps
+(`EngineAction::Died`), MG1 (the generator confirms after a restore),
+MR27 and its sequel (R27 judged by the item, from its latest read to the
+record; mutant `RecordsStaleContent`), MQ5 (a person's file at an engine
+name stays in the device's tree), MQ6 (an edit is decided by hash), MQ7
+(root-back after root-replaced brings the original disk back) and MQ9
+(after a lost database any orphan may be listed `recovered`).
+
+Proof, on 5d67eed: seeds 0 to 15999 in eight spans of 2000, one process
+each: 16000 scenarios, 5,267,847 steps checked, 70,653 settled points,
+32,355 of them against the exact outcome; 3,038 removals passed as R52's
+accepted risk; every cell of the files and folders table reached in at
+least one span (40 of 40 in five; `folder:move/move` or
+`folder:move/delete` missed in three). Seeds 0 to 5999 pass. Sixteen
+seeds fail (listed below). Determinism: seeds 0 to 499 twice, in two
+processes, digests compared. Fixed tests: lib 69, decision_table 85,
+mutants 44, regressions 118 (and 13 ignored, the open seeds), rulings
+26; clippy pedantic and rustfmt clean. Earlier spans ran on earlier
+heads while fixes went in; only the run on 5d67eed is the proof.
+
+Not done, and why:
+
+- Sixteen seeds of 16000 still fail on 5d67eed, each a deep meeting of
+  two rules the stand-in or a checker does not yet compose: 7525 (a
+  `no_trash` item moved by both sides; the listing looks for its row by
+  path), 10544, 11162, 12047 (a folder kept `holds_listed` meets a new
+  folder of Hearth's of the same name), 11245, 12923, 14321 (a `no_trash`
+  item later taken off the disk), 11410 (a conflict copy taken off the
+  disk), 14383 (a deleted content back on Hearth), 15595, 8668, 9245
+  (names the device cannot hold, and pairs), 9779 (a conflict copy's
+  name as the volume spells it), 15003 (a file moved into a share that
+  leaves; its first shape is fixed), 8424 and 15506 (a mass change after
+  a restore or a mass delete; their shrunk forms lose the confirmation
+  and read as runner slips, so they are open at seed level). Thirteen
+  are kept as ignored regressions (`open_seed_*`), with what is known.
+- Notes 36 (a second mount, a rights change during a run) and 40 (the
+  seventeen older checker-fault regressions without companions).
+- Contract questions M20, M21 and M22 wait for the plan's owner.
+- An empty orphan in the engine's temporary place after a lost database
+  is the engine's to fix (MQ9).
+
+## 2026-11-27: the model follows R1 to R41 (sync-model, branch model-3, not merged)
+
+Built against the plan and the contract as they stand in the Hearth
+repository at 64ab0a8b (docs/sync.md 3.17 with R1 to R41;
+docs/sync-api.md with changelog (f) and (g)). `CONTRACT` is not moved
+here: it pins what the engine and the simulated server implement.
+
+Done (crates/model; docs/model.md has each rule, and a table of R20 to
+R41 with what the model does about each or why it is not touched):
+
+- R21: names outside sync (the ignore list and the engine's own names)
+  are left out of both trees in the merge and in every comparison; an
+  engine name on Hearth must be listed; nothing outside sync is the
+  subject of a request or changed by an engine step; a folder's delete
+  is judged by R27 for every file in it and takes along nothing the
+  device lists as kept; a folder made again for what Hearth holds in it
+  is listed `kept_for_ignored`.
+- R22 (and R13): from a restore, or a lost database, to the next settled
+  point a device is judged as one without history: it takes away only
+  what later news justify (I6, I12).
+- R24: I2's window: an unsynced content at no real name only under a
+  journalled temporary name, never at a settled point, never in `held/`
+  unless listed `recovered`; no rest while it waits, no request after a
+  crash before it is out. `DeviceView::temporary` apart from `holding`.
+- R25: what a settled device sends, counted; `fault <device>
+  network-change` as a scenario op, generated.
+- R27: I3 from `Write.before`, Hearth's tree before the step and the
+  device's synced tree before the step; the synced tree takes only what
+  both sides had.
+- R31, R37: a folder is listed `no_longer_shared` only for a mount that
+  left; a held copy is judged by what Hearth's trash holds, never by a
+  mount's flag.
+- The six findings of 2026-11-24 are settled, each with its shrunk
+  scenario under the seed's name in tests/regressions.rs: 1359 and 1383
+  the stand-in, 1300 a checker, 1439 the merge (R18) and then a checker,
+  1883 the stand-in and a checker, 1311 the trace's format (a listing
+  did not name its side) and the checker that read it.
+- Found by the long runs of this work and kept the same way: seeds 562,
+  563, 219, 3588, 408, 1662, 1240, 1137, 2621, 8451, 8712, 9168 and
+  9809. The merge was at fault in three. In 8712 an item left on Hearth
+  alone, inside a folder that waits for its name, stayed in the synced
+  tree, and the next merge deleted it on Hearth as if the person had.
+  In 9809 a name the disk holds for an ignored file was taken for free.
+  In 9168 a folder kept for its ignored files was held apart from
+  Hearth's new folder of the same name. A checker was at
+  fault in 562, 563, 219 and 3588 (one fault), 408, 1137, 2621 (these
+  three in rules this work had just added, cut back to what R21 says)
+  and 8451; the stand-in in 562, 408, 1662 and 1240.
+- The draft left on this branch by the stopped attempt was read against
+  the plan and the contract. Kept: the listings module, the sides of a
+  listing, the shared trees of a trace, the bounded runner, the
+  regression archive. Changed: engine names on Hearth are filtered like
+  ignored names (the draft kept an R10 pair for them, and its own
+  checker then forbade what its merge did); the folder delete check and
+  the swap-window check asked more than their rulings; R27's second
+  rule read "both had" at one step only; a mount that left by a restore
+  was not known to have left; the stand-in sent writes in an order
+  Hearth would refuse and recorded its commit at no step of its own.
+- ci/cargo.sh passes MODEL_SEEDS, MODEL_FIRST_SEED and the model's other
+  settings into its container.
+- Clippy's pedantic lints hold for the library and for the tests (they
+  were switched on by the draft but not followed: 172 findings in the
+  library).
+
+The generator changed (a network change now and then, one more fault
+kind, one more refusal code), so a seed names another scenario than it
+did; the archive keeps scenarios as text and is not affected.
+
+Proof, at commit ff7e58c, every command through ci/cargo.sh (the pinned
+container, under the load guard):
+
+- `cargo test -p hearth-sync-model --locked`: 33 unit tests (9 of
+  them the checker rules shown on traces written by hand, broken and
+  kept), 79 decision-table tests (one per cell, and the rulings), 40
+  mutants (each caught by the checker meant for it, on a scenario the
+  unbroken stand-in passes), 62 regression scenarios, 10 scenarios the
+  rulings name as their tests, the property test on seeds 0 to 99 and
+  its determinism test, the replay tool: all pass.
+- The property run, release build, `MODEL_SEEDS=1000` with
+  `MODEL_FIRST_SEED` 0, 1000, and so on to 9000 (ten runs): 10,000
+  scenarios, 2,266,442 steps checked, 43,173 settled points, 17,093 of
+  them against the exact outcome, no violation and no panic. 83 to 122
+  seconds per thousand seeds on the loaded build server; the longest
+  run is 3,060 steps (seed 9509).
+- `cargo clippy -p hearth-sync-model --all-targets --locked -- -D
+  warnings` with the pedantic lints on in the library and in every
+  test file, and `cargo fmt -p hearth-sync-model --check`: clean.
+
+Not proven: seeds above 9999. The long runs kept finding one rare case
+per thousand seeds or so up to 9999 (thirteen in all, listed above);
+the same should be expected above it, and each is a fault to settle,
+not noise.
+
+Open: the readings M18 and M19 of docs/contract-questions.md (the hash
+check once settled; the slow retry; R24 (b) for a judge; what a resync
+without history may still take away; how long a kept folder stays
+listed; entries by path; a waiting item that steps aside). Not done:
+the exact outcome is not computed for windows with a restore or a lost
+database (the general checks judge them); a trace has no entry ids
+(M19 (f)).
+
+Waiting: the reviewer's reading before merge. The simulator adapts to
+the public changes listed in the hand-over.
 
 ## 2026-11-25: rulings R20 to R41 (contract changelog (f))
 
@@ -183,6 +1099,29 @@ answer that cannot be true; no deletion from a 404), R27 (I3 judged
 against the synced tree), R24 (I2's window), R21 (ignored names left
 out of both trees; no folder delete over what is not held as synced).
 
+## 2026-11-25: the model follows the rulings (sync-model, branch model-rulings, not merged)
+
+Done (crates/model): R1 (mass change counts deletes and overwrites, per
+side and mount, against the synced tree), R3 (device label), R4 (device
+trees kept by names on disk; the keeper rule; the `name_clash` truth),
+R6 (a left mount's folder stays, unsynced, listed `no_longer_shared`),
+R7 (Unicode 18.0.0 named and tested), R8 (moved out of a deleted
+folder survives), R10 (only the name stays behind; I8 maps through
+`other_name:<Hearth path>`), R14 (engine names compared as the volume
+compares), R16 (the default ignore list; ignored names outside every
+comparison and never listed; a folder kept for ignored files listed
+once), R17 (holding covers `.hearthsync/tmp` and `*.hearthtmp`, in
+docs/model-needs.md), R18 (refused moves undone, listed only when they
+cannot go back). Also: a read-only copy is uploaded when the person may
+create; no conflict copies of an item kept local by a refused name.
+
+Tests: 21 unit, 66 decision-table (rulings included), 18 mutants (all
+caught), fmt and clippy clean. Not clean: the property run (see
+docs/model.md, "Open findings"), including the CI default seeds.
+
+Waiting: a reviewer's reading before merge (AGENTS.md, "How the sync
+work is done"); M17 (engine names against the ignore list; renames into
+or out of ignored names).
 ## 2026-11-25: block-level transfer designed (contract section 21)
 
 Docs only; nothing built here. Decided in the Hearth repository:
