@@ -40,7 +40,7 @@ use hearth_sync_core::guarantees::DiskFile;
 use hearth_sync_core::ids::{Hash, Kind as CoreKind, NodeId};
 use hearth_sync_core::names::LocalPath;
 use hearth_sync_core::observe::{NodeView, Observation, ProblemView};
-use hearth_sync_core::tree::ProblemKind;
+use hearth_sync_core::tree::{ProblemKind, Side as TreeSide};
 use hearth_sync_model::check::{CheckConfig, check_trace};
 use hearth_sync_model::generate::{GenConfig, generate};
 use hearth_sync_model::scenario as ms;
@@ -48,7 +48,7 @@ use hearth_sync_model::trace as mt;
 use hearth_sync_model::tree::{self as mt_tree, Kind as MKind, PathTree};
 
 use crate::disk::{RootState, SimDisk};
-use crate::hearth::{Picture, name_refusal};
+use crate::hearth::{MountDef, Picture, name_refusal};
 use crate::judge::{
     engine_path, holds_saved_content, in_recovered, in_tmp, is_temp_name, named_by_journal,
 };
@@ -495,7 +495,15 @@ impl TraceRecorder {
         };
         let previous = self.last().and_then(|s| s.devices.get(device)).cloned();
         let memory = self.entries.entry(device.to_owned()).or_default();
-        let now = device_view(d, &self.names, previous.as_ref(), memory);
+        let hearth = world.hearth.borrow();
+        let now = device_view(
+            d,
+            &hearth.state.mounts,
+            &self.names,
+            previous.as_ref(),
+            memory,
+        );
+        drop(hearth);
         let view = match self.begun.as_ref().filter(|(on, _)| on == device) {
             Some((_, found)) => mt::DeviceView {
                 tree: now.tree,
@@ -552,6 +560,7 @@ fn same_device(a: &mt::DeviceView, b: &mt::DeviceView) -> bool {
         && a.root == b.root
         && a.online == b.online
         && a.paused == b.paused
+        && a.pause_crossings == b.pause_crossings
 }
 
 impl Recorder for TraceRecorder {
@@ -574,7 +583,14 @@ impl Recorder for TraceRecorder {
         let before = self.last().and_then(|s| s.devices.get(device)).cloned();
         self.begun = world.devices.iter().find(|d| d.name == device).map(|d| {
             let memory = self.entries.entry(device.to_owned()).or_default();
-            let view = device_view(d, &self.names, before.as_ref(), memory);
+            let hearth = world.hearth.borrow();
+            let view = device_view(
+                d,
+                &hearth.state.mounts,
+                &self.names,
+                before.as_ref(),
+                memory,
+            );
             (device.to_owned(), view)
         });
     }
@@ -933,7 +949,10 @@ fn snapshot(
     for d in &world.devices {
         let before = previous.and_then(|p| p.devices.get(d.name));
         let memory = entries.entry(d.name.to_owned()).or_default();
-        devices.insert(d.name.to_owned(), device_view(d, names, before, memory));
+        devices.insert(
+            d.name.to_owned(),
+            device_view(d, &h.mounts, names, before, memory),
+        );
     }
     mt::Snapshot {
         time,
@@ -942,11 +961,14 @@ fn snapshot(
     }
 }
 
-/// One device in the model's words. `before` is its view in the snapshot
-/// before, whose trees are handed on where nothing changed in them;
-/// `memory` the entry ids its engine's nodes last showed.
+/// One device in the model's words. `mounts` are Hearth's mounts (a
+/// pause's crossings name each present one by its path there); `before` is
+/// the device's view in the snapshot before, whose trees are handed on
+/// where nothing changed in them; `memory` the entry ids its engine's
+/// nodes last showed.
 fn device_view(
     d: &crate::record::DeviceView<'_>,
+    mounts: &[MountDef],
     names: &Names,
     before: Option<&mt::DeviceView>,
     memory: &mut BTreeMap<NodeId, mt_tree::EntryId>,
@@ -1017,10 +1039,57 @@ fn device_view(
         },
         online: d.online,
         paused,
+        pause_crossings: Some(d.obs.map_or_default(|o| pause_crossings(o, mounts))),
         // The machine's time on over its boots (docs/model-needs.md,
         // `on_time`): R1's quiet day, time off left out.
         on_time: Some(d.on_time_us),
     }
+}
+
+/// The crossings the engine's mass-change pause names, in the model's
+/// words (docs/model-needs.md, `devices[name].pause_crossings`; the
+/// lead's MR2): one per mount and side of `Observation::mass_change`,
+/// which is the view of `PauseReason::MassChange` while that pause stands
+/// and none otherwise, so the list is empty exactly while no such pause
+/// stands. It is read from the same observation as `paused`, so the two
+/// never part; the confirmation the runner gives (`Run::answer_pause`)
+/// approves that view's token.
+///
+/// - The side: the engine's `Local` is the model's `device`, `Remote` its
+///   `hearth`.
+/// - The mount: its path on Hearth now (`""` is home), by the mount's id.
+///   A mount Hearth no longer has (a share that left) has no path there
+///   and is named `<mount ID is not on Hearth>`, which is no path: the
+///   model's own count has nothing under it, so such a crossing is judged
+///   by the model's rule on a crossing with no count of its own and never
+///   passes for home's or another mount's.
+/// - The items: the engine's `examples`, which are the first paths it
+///   counted (ten at most), not every item: the observation offers no
+///   more. The model reads the side and the mount only (its own counts
+///   say which items); the paths are for a person reading the trace.
+fn pause_crossings(obs: &Observation, mounts: &[MountDef]) -> Vec<mt::Crossing> {
+    let Some(pause) = &obs.mass_change else {
+        return Vec::new();
+    };
+    pause
+        .items
+        .iter()
+        .map(|i| mt::Crossing {
+            side: match i.side {
+                TreeSide::Local => "device",
+                TreeSide::Remote => "hearth",
+            }
+            .to_owned(),
+            mount: mounts
+                .iter()
+                .find(|m| m.present && m.id == i.mount.0)
+                .map_or_else(
+                    || format!("<mount {} is not on Hearth>", i.mount.0),
+                    |m| m.path.clone(),
+                ),
+            items: i.examples.iter().cloned().collect(),
+        })
+        .collect()
 }
 
 /// The synced folder as a person lists it: names as on disk, without the
@@ -1445,11 +1514,19 @@ mod tests {
     //! a step of its device, and Hearth's entry ids in every tree that
     //! carries them.
 
+    use std::fmt::Write as _;
+
     use super::*;
 
     fn recorded(ops: &str) -> mt::Trace {
+        recorded_with("", ops)
+    }
+
+    /// As `recorded`, with more lines of the scenario's head (`mounts`,
+    /// each ending in a newline).
+    fn recorded_with(mounts: &str, ops: &str) -> mt::Trace {
         let sc = Scenario::parse(&format!(
-            "{}\nseed 3\ndevice \"Lap\" ext4 +0\n---\n{ops}",
+            "{}\nseed 3\ndevice \"Lap\" ext4 +0\n{mounts}---\n{ops}",
             crate::scenario::HEADER
         ))
         .expect("the test's scenario parses");
@@ -1778,6 +1855,62 @@ mod tests {
             assert_eq!(lap.synced.id_at(p), server.id_at(p), "synced {p}");
             assert_eq!(lap.remote_view.id_at(p), server.id_at(p), "remote {p}");
         }
+    }
+
+    /// MR2: a mass-change pause is shown with the crossings the engine
+    /// names, each mount by its path on Hearth and each side in the
+    /// model's word, from the snapshot the confirmation answers; and with
+    /// an empty list wherever no such pause stands (never `None`: the
+    /// model then reads the engine's crossings, not its own inference).
+    /// Fifty-one files deleted on the web are a crossing of home on the
+    /// device's side; fifty-one deleted on the device in a share are one
+    /// of that share on Hearth's.
+    #[test]
+    fn a_mass_change_pause_names_its_crossings() {
+        let files = |dir: &str| {
+            (0..51).fold(String::new(), |mut all, i| {
+                writeln!(all, "web create \"{dir}/f{i}.txt\" c{}", i + 1).expect("a string");
+                all
+            })
+        };
+        let crossing_at_confirm = |trace: &mt::Trace| {
+            let i = trace
+                .steps
+                .iter()
+                .position(|s| matches!(s.event, mt::Event::Confirm { .. }))
+                .expect("the pause was confirmed");
+            let lap = &trace.before(i).devices["Lap"];
+            assert_eq!(lap.paused.as_deref(), Some("mass_change"));
+            let named = lap.pause_crossings.clone().expect("the runner reports");
+            assert_eq!(named.len(), 1, "{named:?}");
+            for s in &trace.steps {
+                let lap = &s.after.devices["Lap"];
+                if lap.paused.as_deref() != Some("mass_change") {
+                    assert_eq!(lap.pause_crossings, Some(Vec::new()));
+                }
+            }
+            named[0].clone()
+        };
+
+        let home = recorded(&format!(
+            "web mkdir \"M\"\n{}settle\nweb delete \"M\"\nrun 300\nconfirm \"Lap\"\nsettle\n",
+            files("M")
+        ));
+        let c = crossing_at_confirm(&home);
+        assert_eq!((c.side.as_str(), c.mount.as_str()), ("device", ""));
+        // The engine's examples: the first ten paths it counted.
+        assert_eq!(c.items.len(), 10);
+        assert!(c.items.iter().all(|p| p.starts_with("M/f")), "{c:?}");
+
+        let share = recorded_with(
+            "mount \"Team\" kind=share trash=yes versions=yes perms=31 at-start=yes\n",
+            &format!(
+                "web mkdir \"Team/M\"\n{}settle\n\"Lap\" delete \"Team/M\"\nrun 300\nconfirm \"Lap\"\nsettle\n",
+                files("Team/M")
+            ),
+        );
+        let c = crossing_at_confirm(&share);
+        assert_eq!((c.side.as_str(), c.mount.as_str()), ("hearth", "Team"));
     }
 
     /// MR16: a `name_refused` listing's reason is judged on the NFC name, as

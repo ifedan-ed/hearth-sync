@@ -862,6 +862,8 @@ names made plain, fault positions moved first) while its first finding
 keeps its guarantee and judge, replayed twice to prove the replay is
 exact, and with `--archive DIR` saved there with the commit, its outcome
 and `# status: open`. `hearth-sim replay <file>` prints its whole log.
+A set given `--print-shrunk` prints each failure's shrunk text after its
+results (for a run whose folder cannot be read afterwards).
 When the fault is fixed, the file's status becomes `fixed` and it is a
 regression test for ever (tests/archive.rs). `hearth-sim seeds <n>
 --tail <k>` runs a seed and prints its findings, its scenario and the

@@ -20,7 +20,8 @@
 //!
 //! Options: `--first`, `--count`, `--shrink N` (runs of the shrinker per
 //! failure), `--archive DIR` (save failures there), `--commit SHA`
-//! (written into saved failures), `--model` (run the reference model's
+//! (written into saved failures), `--print-shrunk` (print each failure's
+//! shrunk scenario after a set's results), `--model` (run the reference model's
 //! checkers too, and take half the scenarios from its generator; needs
 //! the feature `model`), `--expect FILE` (a list of expected failures:
 //! the command fails on any difference from it, and only then),
@@ -435,6 +436,13 @@ fn set(
         }
     });
     print_stats(label, first, &st);
+    // The shrunk text itself, for a run whose archive folder cannot be
+    // read afterwards (a set run on another machine prints all it gives).
+    if args.iter().any(|a| a == "--print-shrunk") {
+        for f in &st.failures {
+            println!("SHRUNK seed {} ({:?}):\n{}", f.seed, f.source, f.shrunk);
+        }
+    }
     let pinned = pinned_counts(args, label, &st);
     conclude(args, label, &st.results).and(pinned)
 }
