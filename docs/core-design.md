@@ -131,8 +131,8 @@ recognises a folder by what the disk reports:
   `Engine::held_elsewhere`.
 
 With a birth time on both readings, the stored picture's and the disk's,
-the birth time decides alone: equal is the same folder, another is a
-new folder under a reused number. A folder at its own place that is not
+the birth time decides alone: equal is the same folder (within limit
+6 below), another is a new folder under a reused number. A folder at its own place that is not
 the known one is then read by the rules after rule 1: in home, rule 2
 keeps its node by the name (the folder stays on Hearth, what it held is
 deleted there and what is new in it is created: the person's change,
@@ -259,16 +259,22 @@ differ the answer of each is asserted (Windows gives a name deleted
 within 15 seconds its old creation time back, so there the number, not
 the birth time, tells a remade item apart).
 
-One answer of a real disk is not what this section says, and its test
-fails until it is ruled on: on ext4 an item deleted and made again at
-once often has the number and the birth time it had (about three lives
-in four, in a loop on the test machine), because a birth time has the
-grain of the kernel's clock tick and the freed number is handed out
-again within it. The bound is tested too and holds: an item that lived
-through one step of the volume's clock before it was deleted is never
-met again with its pair. So the pair fails to tell two items apart only
-when both were made within one tick (a few milliseconds) and the engine
-read the first in between.
+Limit 6, on a volume with birth times (measured on ext4; the others
+above are of volumes without): an item made again under its number has
+another birth time unless both were made within one step of the
+volume's clock. A birth time has the grain of that clock (on ext4 the
+kernel's tick, a few milliseconds), and ext4 hands the freed number out
+again at once: in a loop on the test machine a file deleted and made
+again at once had the number and the birth time it had in about three
+lives of four, a folder the same. An item the engine has known across a
+look cannot be met this way unless it was made, read, removed and made
+again within that step; then the remade item reads as the known one,
+and what it holds as the person's changes to it. The real-disk tests
+hold ext4 to exactly this: the pair comes back only while the volume's
+clock has not stepped since the first was made, and never after
+(`an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step`,
+`an_item_that_lived_a_clock_step_is_never_the_pair_it_was_when_made_again`).
+APFS never hands a number out again, and NTFS never the same number.
 
 ### A mount's folder gone from the disk: what is remembered, and until when
 

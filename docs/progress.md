@@ -27,25 +27,60 @@ Done:
 
 Ran on the test machine (Linux x86, ext4 under the build directory),
 `cargo test -p hearth-sync-fs`, with clippy and the format check: 23
-pass, 1 fails. The scenes without birth times did not run there (no
+passed, 1 failed (ruled on below). The scenes without birth times did not run there (no
 right to mount; they printed so); with the variable pointed at a tmpfs
 they fail as they must ("reports birth times").
 
+Ruled by the lead the same day: ext4 gives an item deleted and made
+again at once its old number and birth time (148 of 200 lives of a file,
+156 of 200 of a folder, on the test machine), because a birth time has
+the grain of the kernel's clock tick. It is the disk's truth: the scene
+now asserts that the pair comes back only while the volume's clock has
+not stepped since the first was made
+(`an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step`),
+and the wording that claimed more is corrected (crates/core/src/fs.rs,
+a comment; docs/core-design.md, limit 6). No rule changed. With
+origin/core-fix merged, the fs crate's tests, clippy and the format
+check pass on the test machine.
+
 Open:
 
-- The failing test is a finding, not a fault of the test:
-  `with_birth_times::an_item_made_again_at_once_is_never_the_pair_it_was`.
-  ext4 gave a file remade at once its old number and birth time in 148
-  of 200 lives, a folder in 156 of 200. The bound holds
-  (`an_item_that_lived_a_clock_step_is_never_the_pair_it_was_when_made_again`).
-  For the lead to rule on; docs/core-design.md, "A folder's identity",
-  says what it means.
 - Unproven until the run on GitHub: everything on macOS and Windows
   (written from the systems' documentation, never compiled), and the
   scenes without birth times on Linux.
 - Expected to fail on macOS if APFS does what HFS+ did:
   `a_modification_time_set_back_keeps_the_birth_time` (a modification
   time set before the birth time moves the birth time back).
+
+For the client layer (the owner of `crates/fs`):
+
+- `LinuxFs::meta` on the client branches must build its `Meta` from
+  `identity::read`'s reading (its statx mask has no `BTIME`, and its
+  `Meta` no `birth_ns`), or these tests be pointed at `LinuxFs`:
+  otherwise what is tested is not what the engine reads.
+- That crate has `#![forbid(unsafe_code)]`; the Windows 128-bit file id
+  needs one small `unsafe` block (std's `file_index` is not stable).
+  One of the two gives way at the merge.
+- `list_dir` against `stat`: no listing exists to test. A Windows
+  directory enumeration returns sizes and times cached in the folder's
+  entry, which can lag the file's own, and 64-bit ids only; the listing
+  needs a scene of its own that holds it equal to `identity::read`.
+- Windows change time: `identity` reports `ctime_ns` 0 (`fs::Meta`: "0
+  where the OS has none"), so an edit of the same length with its
+  modification time put back reads as no change there (asserted in
+  `the_change_time_moves_with_a_rename_and_with_a_hidden_edit`). NTFS
+  keeps a change time (`FILE_BASIC_INFO::ChangeTime`); reading it is a
+  decision for the layer.
+- FAT and exFAT on Windows are untested: the file index comes from the
+  place of the entry in its folder, and tunnelling gives a name deleted
+  within 15 seconds its old creation time, so a folder made again may
+  have the number and the birth time it had, for longer than one clock
+  step. A virtual disk on the Windows runner could hold a scene.
+- `exchange` on macOS (`renamex_np`) and Windows (`ReplaceFileW`) is
+  untested: only Linux has the call here.
+- A mount point or an item of another device as `Special`, and
+  `FileId::volume` against `Fs::volume()`, need the sync root and are
+  the layer's, not `identity`'s.
 
 ## 2026-12-04 (night): the core author's round on core-fix (review-core7's findings, the simulator's seeds, two merges)
 

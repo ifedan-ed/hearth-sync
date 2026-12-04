@@ -207,18 +207,24 @@ impl Volume {
         }
     }
 
+    /// The volume's clock now: the modification time it gives a file
+    /// written at this moment. It is the clock birth times are taken
+    /// from, so an item made after this call is not born before it.
+    fn clock_now(&self) -> i64 {
+        let probe = self.path(".clock");
+        fs::write(&probe, b"now").unwrap();
+        self.look(&probe).mtime_ns
+    }
+
     /// Returns once the volume's clock has stepped: a file written now
     /// has a later modification time than one written before the call
     /// (and, the clock being one, an item made now a later birth time).
     fn clock_step(&self) {
-        let probe = self.path(".clock");
-        fs::write(&probe, b"0").unwrap();
-        let first = self.look(&probe).mtime_ns;
+        let first = self.clock_now();
         let started = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(1));
-            fs::write(&probe, b"1").unwrap();
-            if self.look(&probe).mtime_ns > first {
+            if self.clock_now() > first {
                 return;
             }
             assert!(
@@ -616,21 +622,28 @@ fn a_save_by_replacement_gives_the_name_another_item_and_a_save_in_place_keeps_i
 }
 
 /// An item deleted and made again under its name, at once and many
-/// times: where the volume keeps birth times, the number and the birth
-/// time together are never the pair the item had. Whether the number
-/// alone comes back is counted and logged, never relied on.
+/// times. Where the volume keeps birth times, the number and the birth
+/// time together are the pair the item had only while the volume's
+/// clock has not stepped since the first was made; once it has, never.
+/// How often the number alone comes back, and the pair within one step,
+/// is counted and logged, never relied on.
 ///
 /// Rule: `Engine::folder_known_here` (scan.rs): "a volume hands a freed
 /// number to the next new item (ext4), so a folder deleted and made
 /// again can come back with the number it had ... The identity is the
 /// number and the birth time"; `same_file` and
-/// `Engine::is_the_pictured_item_after_its_rename` (exec.rs) for a file.
-/// A remade item with the pair it had is the old item to all of them.
+/// `Engine::is_the_pictured_item_after_its_rename` (exec.rs) for a file;
+/// docs/core-design.md, "A folder's identity", limit 6, which is this
+/// answer of ext4 written down: a birth time has the grain of the
+/// volume's clock, so an item made, removed and made again within one
+/// step has the pair it had, and is the old item to all of them.
 ///
 /// Asserted for each system:
 ///
-/// - Linux (ext4): the pair differs. The number may come back, so the
-///   birth time must then differ.
+/// - Linux (ext4): the number may come back. With it the birth time is
+///   the old one only if the volume's clock, read just before the
+///   delete, had not stepped past the first item's birth time; a pair
+///   that comes back after a step fails.
 /// - macOS (APFS): the number is never handed out again.
 /// - Windows (NTFS): the number is never the same (a record handed out
 ///   again carries a new sequence number), and the birth time is the
@@ -641,17 +654,16 @@ fn a_save_by_replacement_gives_the_name_another_item_and_a_save_in_place_keeps_i
 /// - A volume without birth times: nothing to assert of a pair; the
 ///   count shows that the number comes back, which is why the engine has
 ///   its other rule there.
-///
-/// Every life is looked at before the verdict, so a failure says how
-/// often the pair came back, not only that it did once.
-fn an_item_made_again_at_once_is_never_the_pair_it_was(v: &Volume) {
-    let mut same_pair = Vec::new();
+fn an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step(v: &Volume) {
     for (what, is_folder) in [("a file", false), ("a folder", true)] {
         let path = v.path(if is_folder { "remade" } else { "remade.txt" });
         make(&path, is_folder);
         let mut was = v.who(&path);
         let (mut reused, mut pairs) = (0, 0);
         for life in 1..=REMAKES {
+            // Whether this life has outlived a step of the clock its
+            // birth time was read from.
+            let stepped = was.birth.is_some_and(|born| v.clock_now() > born);
             unmake(&path, is_folder);
             make(&path, is_folder);
             let is = v.who(&path);
@@ -659,6 +671,12 @@ fn an_item_made_again_at_once_is_never_the_pair_it_was(v: &Volume) {
                 reused += 1;
             }
             if is == was && v.births == Births::Kept {
+                assert!(
+                    !stepped,
+                    "{what} made again (life {life}) has the number and the birth time it had, \
+                     though the volume's clock had stepped since it was first made: the engine \
+                     would take it for the item it knew ({is:?})"
+                );
                 pairs += 1;
             }
             if cfg!(any(target_os = "macos", windows)) {
@@ -679,28 +697,19 @@ fn an_item_made_again_at_once_is_never_the_pair_it_was(v: &Volume) {
         }
         say(&format!(
             "{what} deleted and made again at once, {REMAKES} times, {:?}: the old number \
-             came back {reused} times, the old number and birth time together {pairs} times",
+             came back {reused} times; the old number and birth time together {pairs} times, \
+             each within one step of the volume's clock",
             v.births
         ));
-        if pairs > 0 {
-            same_pair.push(format!("{what}: {pairs} of {REMAKES} lives"));
-        }
         unmake(&path, is_folder);
     }
-    assert!(
-        same_pair.is_empty(),
-        "an item deleted and made again at once came back with the number and the birth time \
-         it had ({}): the engine would take it for the item it knew",
-        same_pair.join("; ")
-    );
 }
 
-/// The same for an item that has lived through one step of the volume's
-/// clock before it is deleted and made again at once: the bound of the
-/// scene above. A birth time has the grain of the volume's clock (a
-/// kernel tick on ext4), so two items made within one step can share
-/// it; an item the engine has known for longer than a step cannot be
-/// met again as a remade one with the pair it had. On Linux and macOS
+/// The other half of the scene above, made certain: an item that has
+/// lived through one step of the volume's clock, deleted and made again
+/// at once, never has the pair it had. This is what the engine's rule
+/// needs of a birth time (limit 6): an item it has known for longer
+/// than a step cannot be met again as a remade one. On Linux and macOS
 /// the remade item is born later. (Windows gives the old creation time
 /// to the name for 15 seconds; its answer is asserted in the scene
 /// above, and here only that the number is another.)
@@ -1062,7 +1071,7 @@ on_real_disks! {
     a_modification_time_set_back_keeps_the_birth_time,
     a_rename_keeps_the_number_and_birth_time_and_a_copy_has_its_own,
     a_save_by_replacement_gives_the_name_another_item_and_a_save_in_place_keeps_it,
-    an_item_made_again_at_once_is_never_the_pair_it_was,
+    an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step,
     an_item_that_lived_a_clock_step_is_never_the_pair_it_was_when_made_again,
     a_case_only_rename_in_two_steps_keeps_the_identity,
     a_file_and_a_folder_under_one_name_are_never_confused,
