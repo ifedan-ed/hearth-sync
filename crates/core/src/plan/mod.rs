@@ -84,13 +84,19 @@ use crate::tree::{
     SwapMemberRow, SwapStep, SyncedRow,
 };
 use crate::view::{self, Place};
-use table::{FileChange, FileStep, FolderCell, FolderChange, file_cell, file_step, folder_cell};
+use table::{
+    FileCell, FileChange, FileStep, FolderCell, FolderChange, file_cell, file_step, folder_cell,
+};
 
 /// The words of a new item on the device in a folder it may not add to:
 /// kept here, never uploaded (3.5's permission rows). The leading word is
 /// the listing's code, as docs/observation.md has it for the read-only
 /// listings.
 pub(crate) const READ_ONLY_CREATE: &str = "read_only_create: not uploaded: the folder is read-only";
+
+/// The words of an edit of the device's that the entry's mount gives no
+/// right to send (3.5's permission rows).
+const READ_ONLY_EDIT: &str = "not uploaded: read-only";
 
 /// One operation the planner asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -567,8 +573,17 @@ impl<'a> Planner<'a> {
         // synced here either: Hearth moving an item of the person's into
         // it is the same move to a place this device leaves out, split off
         // as below. The rest of such a mount waits with its listed root.
-        let away = absent || self.root_held_off(mount)?;
-        if away && !mount.has_left() {
+        // Nor is a mount that waits for a place: the person's own item
+        // stands where its folder would go, listed `mount_place_taken`
+        // (the lead's ruling on seed 28211, B.1). Its holder is asked for
+        // only when the folder is not on the disk and was never synced.
+        let holder = if absent {
+            None
+        } else {
+            self.place_holder(mount)?
+        };
+        let away = absent || self.root_held_off(mount)? || matches!(holder, Some((_, true)));
+        if (away || holder.is_some()) && !mount.has_left() {
             // Hearth moved an item of the person's into this mount, whose
             // folder the person removed here (the lead's ruling of
             // 2026-12-03): the mount is not synced on this device, so the
@@ -591,6 +606,14 @@ impl<'a> Planner<'a> {
                 )?
                 .is_none()
             {
+                // Whether the item at the mount's place is the person's
+                // own cannot be told yet (a file in it is not hashed, the
+                // mount's listing is not whole): decided when that item
+                // changes, which wakes this one. Waiting for the mount's
+                // root instead, it slept through the folder's listing.
+                if !away && let Some((h, _)) = holder {
+                    return Ok(Decision::Wait(Some(h)));
+                }
                 // Only Hearth's move in: the base's place is outside this
                 // mount. A base inside it means the person moved the item
                 // out of the mount on the device (then removed the
@@ -1314,27 +1337,50 @@ impl<'a> Planner<'a> {
             FileStep::Download => Ok(self.download(rec, None)),
             FileStep::DownloadNew => self.download_new(rec),
             FileStep::Upload => {
-                let r = rec.remote.as_ref();
                 if !mount.perms.allows(Perms::UPDATE) {
                     // Read-only: Hearth's version comes back; the edit is
                     // kept beside it as a conflict copy by the replace (3.5).
                     return Ok(match self.download(rec, None) {
-                        Decision::Op(op) => Decision::Op(
-                            op.listing(ProblemKind::ReadOnly, "not uploaded: read-only"),
-                        ),
+                        Decision::Op(op) => {
+                            Decision::Op(op.listing(ProblemKind::ReadOnly, READ_ONLY_EDIT))
+                        }
                         other => other,
                     });
                 }
-                let Some(cond) = r.and_then(file_condition) else {
-                    return Ok(Decision::Wait(None));
-                };
-                Ok(Decision::Op(
-                    PlannedOp::new(OpKind::Upload).cond(cond).expect(l_hash),
-                ))
+                Ok(Self::upload_to_the_entry(rec, l_hash))
             }
             FileStep::UploadNew => self.upload_new(rec, mount),
             FileStep::MoveLocal => self.move_local(rec),
-            FileStep::MoveRemote => self.move_remote(rec, mount),
+            FileStep::MoveRemote => {
+                // The lead's ruling on seed 14152: holds keep names and
+                // moves, never unsent content. The device's content is not
+                // Hearth's (the cells "move and upload" and "A at the
+                // local place"), and the move cannot be sent, because the
+                // folder the person moved the file into is not on Hearth.
+                let unsent = l_hash.is_some()
+                    && !same_content
+                    && matches!(cell, FileCell::MoveAndUpload | FileCell::AAtLocalPlace);
+                let sendable = mount.perms.allows(Perms::DELETE | Perms::CREATE)
+                    && !self.refused_moves.contains(&rec.node);
+                let hold = if unsent && sendable {
+                    self.hold_above(rec)?
+                } else {
+                    None
+                };
+                match hold {
+                    // That folder is held out of sync, listed: the content
+                    // step goes first, at the entry the file was synced
+                    // from, wherever Hearth holds it; only the move waits.
+                    Some((_, true)) => Ok(self.content_at_the_entry(rec, mount, cell, l_hash)),
+                    // Not listed (it may be made in a moment): the move
+                    // waits for the topmost folder not on Hearth, whose
+                    // listing, if it comes, wakes this file to decide
+                    // again. Parked on a folder between, it slept through
+                    // that listing, its edit held unlisted behind it.
+                    Some((top, false)) => Ok(Self::wait_at(rec, top, self.move_remote(rec, mount)?)),
+                    None => self.move_remote(rec, mount),
+                }
+            }
             FileStep::DeleteLocal => Ok(Decision::Op(
                 PlannedOp::new(OpKind::DeleteLocal).expect(s.hash),
             )),
@@ -1364,6 +1410,171 @@ impl<'a> Planner<'a> {
             }
             FileStep::Drop => self.drop_node(rec),
         }
+    }
+
+    /// An upload of the device's content onto the node's entry on Hearth,
+    /// by its id and under the condition of the version last seen (I3):
+    /// the entry's place plays no part in it.
+    fn upload_to_the_entry(rec: &NodeRecord, l_hash: Option<Hash>) -> Decision {
+        let Some(cond) = rec.remote.as_ref().and_then(file_condition) else {
+            return Decision::Wait(None);
+        };
+        Decision::Op(PlannedOp::new(OpKind::Upload).cond(cond).expect(l_hash))
+    }
+
+    /// The content step of a file whose move is held back by a folder held
+    /// out of sync (the lead's rulings of 2026-12-04 on seeds 14152 and
+    /// 28211): the unsent edit goes onto the entry the file was synced
+    /// from, where Hearth holds it now, and the move alone stays held.
+    ///
+    /// - The entry is as the base has it (`MoveAndUpload`): an upload to
+    ///   its id, with the version condition. Where its mount gives no
+    ///   right to update, that is the ordinary refused write, but nothing
+    ///   is brought down behind the hold: the file stays untouched where
+    ///   it is and is listed itself (B.3, I10), never left waiting
+    ///   unlisted behind the folder's listing.
+    /// - The entry changed too (`AAtLocalPlace`): A. Hearth's version
+    ///   comes down at the file's place on the device and the device's is
+    ///   kept beside it as a conflict copy by the replace (3.5.1); that
+    ///   copy goes up beside the entry (`place_onto_hearth`).
+    fn content_at_the_entry(
+        &self,
+        rec: &NodeRecord,
+        mount: &MountRow,
+        cell: FileCell,
+        l_hash: Option<Hash>,
+    ) -> Decision {
+        if cell == FileCell::AAtLocalPlace {
+            return self.download(rec, None);
+        }
+        if !mount.perms.allows(Perms::UPDATE) {
+            return Decision::Problem(ProblemKind::ReadOnly, READ_ONLY_EDIT.into());
+        }
+        Self::upload_to_the_entry(rec, l_hash)
+    }
+
+    /// The folder that holds back a step onto Hearth at a node's place on
+    /// the device, and whether it is held out of sync: the topmost of the
+    /// folders above the node, on the disk, that Hearth does not have
+    /// (folders are made on Hearth from the top, so that one is made, or
+    /// refused, first). Held: it is listed, and not for a reason the slow
+    /// timer tries again (refused `e2ee_required`, the person's folder at
+    /// a mount's place, a name Hearth refuses). None when the folder the
+    /// node is in is on Hearth.
+    fn hold_above(&self, rec: &NodeRecord) -> StoreResult<Option<(NodeId, bool)>> {
+        let mut top = None;
+        let mut cur = rec.local.as_ref().and_then(|l| l.parent);
+        // Capped like the planner's other walks up: a cycle in the rows is
+        // the consistency checker's to report.
+        for _ in 0..10_000 {
+            let Some(p) = cur else {
+                break;
+            };
+            let Some(prec) = self.store.node(p)? else {
+                break;
+            };
+            if prec.remote.is_some() {
+                break;
+            }
+            top = Some(p);
+            cur = prec.local.as_ref().and_then(|l| l.parent);
+        }
+        Ok(top.map(|t| {
+            let held = self
+                .problems
+                .get(&t)
+                .is_some_and(|k| !k.retried_by_slow_timer());
+            (t, held)
+        }))
+    }
+
+    /// A wait for the folder a node is in, not on Hearth, of a node that
+    /// carries unsent content, is a wait for the topmost such folder
+    /// (`hold_above`): its listing wakes the node, which a wait for a
+    /// folder between the two slept through. Any other decision stands,
+    /// a wait for anything else (the holder of a name, a circle) too.
+    fn wait_at(rec: &NodeRecord, top: NodeId, d: Decision) -> Decision {
+        let parent = rec.local.as_ref().and_then(|l| l.parent);
+        match d {
+            Decision::Wait(Some(on)) if Some(on) == parent => Decision::Wait(Some(top)),
+            other => other,
+        }
+    }
+
+    /// Where a step that puts a node with unsent content onto Hearth (a
+    /// new upload, a folder made again) sends it: its place on the device,
+    /// the ordinary case; or, when that place is inside a folder held out
+    /// of sync (`hold_above`), the place Hearth is to hold it at instead
+    /// (the lead's rulings of 2026-12-04, A and B.2: an unsent edit never
+    /// waits behind a hold).
+    /// For an item with a base whose entry Hearth deleted or moved away
+    /// that is its last synced place, under its last synced name; and for
+    /// a conflict copy the engine made of a file waiting in the held
+    /// folder (A at the entry, `content_at_the_entry`), the folder of
+    /// that file's entry under the copy's own name, so the copy stands
+    /// beside it; in both cases only inside the node's own mount. The base then
+    /// records the place sent (`exec`), and the item's place on the device
+    /// reads as the person's move, which waits with the held folder. With
+    /// it the folder to wait at when the step must wait for one not on
+    /// Hearth (`wait_at`), if any.
+    fn place_onto_hearth(&self, rec: &NodeRecord) -> StoreResult<Option<(Place, Option<NodeId>)>> {
+        let Some(here) = self.local_place(rec) else {
+            return Ok(None);
+        };
+        let Some((top, held)) = self.hold_above(rec)? else {
+            return Ok(Some((here, None)));
+        };
+        if !held {
+            // A new item of the device's waits for its own folder, as
+            // ever; one with a base carries what Hearth has not got.
+            return Ok(Some((here, rec.synced.is_some().then_some(top))));
+        }
+        // The last synced place, name and all: a new name the person gave
+        // in the held folder is part of the move that waits.
+        let there = match &rec.synced {
+            Some(s) => s.parent.map(|parent| Place {
+                parent: Some(parent),
+                name: s.name.clone(),
+            }),
+            None => self.folder_of_the_original(rec)?.map(|parent| Place {
+                parent: Some(parent),
+                name: here.name.clone(),
+            }),
+        };
+        // Only within the node's own mount: a place in another one is
+        // E58's copy across mounts, not this step's to make.
+        if let Some(there) = there
+            && there.parent != here.parent
+            && let Some(parent) = there.parent
+            && self
+                .store
+                .node(parent)?
+                .is_some_and(|f| f.mount == rec.mount)
+        {
+            return Ok(Some((there, None)));
+        }
+        Ok(Some((here, None)))
+    }
+
+    /// For a conflict copy the engine made (3.5.1), the folder the entry
+    /// of the file it was made beside is in on Hearth, when that file
+    /// still has one.
+    fn folder_of_the_original(&self, rec: &NodeRecord) -> StoreResult<Option<NodeId>> {
+        for c in self.store.conflicts()? {
+            if c.copy != rec.node {
+                continue;
+            }
+            let Some(parent) = self
+                .store
+                .node(c.node)?
+                .and_then(|o| o.remote)
+                .and_then(|r| r.parent)
+            else {
+                return Ok(None);
+            };
+            return self.store.node_by_remote(&parent);
+        }
+        Ok(None)
     }
 
     fn plan_folder(
@@ -1580,6 +1791,16 @@ impl<'a> Planner<'a> {
         let kids = self.store.local_children(rec.node)?;
         let holds_by_path = self.holds_path_listed(rec.node)?;
         if kids.is_empty() && !holds_by_path {
+            // B.2 (the lead's ruling of 2026-12-04): the folder is the
+            // last synced place of an item with unsent content that now
+            // waits inside a folder held out of sync. That content goes up
+            // here (`place_onto_hearth`), so the folder is made again on
+            // Hearth for it, under its name, and stays on the device.
+            match self.last_place_of_a_held_edit(rec.node)? {
+                Some(Ok(())) => return self.mkdir_remote(rec, mount),
+                Some(Err(unknown)) => return Ok(Decision::Wait(Some(unknown))),
+                None => {}
+            }
             return Ok(Decision::Op(PlannedOp::new(OpKind::RemoveLocalFolder)));
         }
         let mut unknown = None;
@@ -1632,6 +1853,36 @@ impl<'a> Planner<'a> {
         // Else wait for a child that leaves: its going (or its being
         // listed) wakes this folder.
         Ok(Decision::Wait(leaving))
+    }
+
+    /// Whether a folder Hearth deleted is the last synced place of an
+    /// item the person moved, on the device, into a folder held out of
+    /// sync (`hold_above`), which Hearth has no entry of any more and
+    /// which stays (`local_child_survives`: an edited file, a folder
+    /// holding one). `Err`: not known yet for that item (a file not
+    /// hashed), whose change decides. None: no such item.
+    fn last_place_of_a_held_edit(&self, folder: NodeId) -> StoreResult<Option<Result<(), NodeId>>> {
+        for c in self.store.synced_children(folder)? {
+            let Some(crec) = self.store.node(c)? else {
+                continue;
+            };
+            let moved_away = crec
+                .local
+                .as_ref()
+                .is_some_and(|l| l.parent != Some(folder));
+            if !moved_away
+                || crec.remote.is_some()
+                || !matches!(self.hold_above(&crec)?, Some((_, true)))
+            {
+                continue;
+            }
+            match self.local_child_survives(c)? {
+                Some(true) => return Ok(Some(Ok(()))),
+                None => return Ok(Some(Err(c))),
+                Some(false) => {}
+            }
+        }
+        Ok(None)
     }
 
     /// The words of a folder kept for an item sync cannot take (R44).
@@ -2158,7 +2409,7 @@ impl<'a> Planner<'a> {
     }
 
     fn upload_new(&self, rec: &NodeRecord, mount: &MountRow) -> StoreResult<Decision> {
-        let Some(place) = self.local_place(rec) else {
+        let Some((place, top)) = self.place_onto_hearth(rec)? else {
             return Ok(Decision::Clean);
         };
         if !mount.perms.allows(Perms::CREATE) {
@@ -2177,7 +2428,13 @@ impl<'a> Planner<'a> {
         }
         match self.check_remote_target(rec, &place)? {
             Target::Free => {}
-            Target::Wait(t) => return Ok(Decision::Wait(t)),
+            Target::Wait(t) => {
+                let wait = Decision::Wait(t);
+                return Ok(match top {
+                    Some(top) => Self::wait_at(rec, top, wait),
+                    None => wait,
+                });
+            }
             Target::Instead(d) => return Ok(d),
         }
         let hash = rec.local.as_ref().and_then(|l| l.hash);
@@ -2239,7 +2496,7 @@ impl<'a> Planner<'a> {
     }
 
     fn mkdir_remote(&self, rec: &NodeRecord, mount: &MountRow) -> StoreResult<Decision> {
-        let Some(place) = self.local_place(rec) else {
+        let Some((place, top)) = self.place_onto_hearth(rec)? else {
             return Ok(Decision::Clean);
         };
         // Contract (q), 6.6 rule 10: a folder Hearth refused for the
@@ -2269,7 +2526,13 @@ impl<'a> Planner<'a> {
                     .cond(Condition::IfNoneMatch)
                     .to(&place),
             )),
-            Target::Wait(t) => Ok(Decision::Wait(t)),
+            Target::Wait(t) => {
+                let wait = Decision::Wait(t);
+                Ok(match top {
+                    Some(top) => Self::wait_at(rec, top, wait),
+                    None => wait,
+                })
+            }
             Target::Instead(d) => Ok(d),
         }
     }
@@ -3444,6 +3707,59 @@ impl<'a> Planner<'a> {
             .store
             .node(mount.root_node)?
             .is_some_and(|r| r.local.is_none() && r.synced.is_none()))
+    }
+
+    /// The item of the device's that stands exactly at the place of a
+    /// mount whose folder is not on the disk and was never synced here,
+    /// and whether it holds the place for good: it is the person's own,
+    /// listed `mount_place_taken` (a folder with content of theirs, or an
+    /// item Hearth already holds elsewhere, moved onto the name). Then the
+    /// mount waits for a place and is not synced on this device (the
+    /// lead's ruling on seed 28211, B.1). False while that cannot be told
+    /// yet (`Taken::NotYet`). None when nothing stands there, or what
+    /// stands there is, or becomes, the mount's own folder.
+    fn place_holder(&self, mount: &MountRow) -> StoreResult<Option<(NodeId, bool)>> {
+        // Home has no place to wait for (and is every first sync's mount:
+        // nothing is read for it).
+        if mount.local_path.is_empty() {
+            return Ok(None);
+        }
+        let root = mount.root_node;
+        let Some((dir, name, _)) = self
+            .pending_mount_places()?
+            .into_iter()
+            .find(|(_, _, r)| *r == root)
+        else {
+            return Ok(None);
+        };
+        if self.store.node(root)?.is_none_or(|r| r.synced.is_some()) {
+            return Ok(None);
+        }
+        let key = key_of_str(&name, &self.cfg.volume);
+        let Some(h) = self.store.local_child_by_key(dir, &key)? else {
+            return Ok(None);
+        };
+        let Some(hrec) = self.store.node(h)? else {
+            return Ok(None);
+        };
+        // The mount's exact name: a case twin is R42's clash (Q2), the
+        // held-off root of `root_held_off`.
+        let exact = hrec
+            .local
+            .as_ref()
+            .and_then(|l| l.name.as_str())
+            .is_some_and(|n| to_nfc(n) == name);
+        if !exact || h == root {
+            return Ok(None);
+        }
+        if hrec.remote.is_some() || hrec.synced.is_some() {
+            return Ok(Some((h, true)));
+        }
+        Ok(match self.mount_place_taken(&hrec, root)? {
+            Taken::Listed(_) => Some((h, true)),
+            Taken::NotYet(_) => Some((h, false)),
+            Taken::Free | Taken::Adopt(_) => None,
+        })
     }
 
     /// The places on disk of the mounts whose root has no local picture
