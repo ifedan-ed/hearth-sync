@@ -799,7 +799,7 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     // not change inside a device's step). A lost answer tells nothing.
     if f.requests
         .iter()
-        .any(|l| l.name == "mounts" && matches!(l.outcome, Outcome::Done))
+        .any(|l| TOLD_BY.contains(&l.name) && matches!(l.outcome, Outcome::Done))
     {
         let mounts = &f.hearth_now.state.mounts;
         w.told_mounts(mounts.iter().filter(|m| m.present).map(|m| m.id.clone()));
@@ -3109,6 +3109,11 @@ fn removed_mount_folders_stay_removed(w: &Witness, f: &SettledFacts<'_>) -> Vec<
     }
     out
 }
+
+/// The requests whose answer tells a device of its mounts: each carries
+/// the mounts or their tag (sync-api 4, 6.3, 6.4, 6.7; the same four
+/// docs/model-needs.md names, "Mounts by what the device was told").
+const TOLD_BY: [&str; 4] = ["mounts", "changes", "tree", "wait"];
 
 /// Records, at a settled point, the folder the device holds as each
 /// present mount's own (`Witness::mount_folders`): the folder at the
