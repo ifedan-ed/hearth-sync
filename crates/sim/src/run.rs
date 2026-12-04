@@ -2781,8 +2781,28 @@ impl<'r> World<'r> {
                     return None;
                 }
                 let item = dev.disk.item_id(&place)?;
-                (dev.disk.is_folder(&place) && dev.witness.is_mount_folder(item))
-                    .then(|| (m.id.clone(), item))
+                // A removal counts only of the folder the device held as
+                // this mount's by its own record: at a settled point
+                // (`Witness::mount_folders`), or in the engine's database
+                // now (a recorded step: the observation's row of the
+                // folder). A
+                // folder the engine made and never recorded (its process
+                // died first) is not that: what the person then puts
+                // there is theirs at an arriving mount's place (the lead
+                // on races/crash-mount-made, 2026-12-04).
+                let held = if as_told {
+                    dev.witness.mount_folder_of(&m.id) == Some(item)
+                        || dev.obs.as_ref().is_some_and(|o| {
+                            o.nodes.iter().any(|n| {
+                                n.mount.0 == m.id
+                                    && n.local_path.as_ref() == Some(&place)
+                                    && n.local.as_ref().is_some_and(|l| l.file_id.id == item)
+                            })
+                        })
+                } else {
+                    dev.witness.is_mount_folder(item)
+                };
+                (dev.disk.is_folder(&place) && held).then(|| (m.id.clone(), item))
             })
             .collect()
     }
