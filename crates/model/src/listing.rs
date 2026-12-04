@@ -296,7 +296,13 @@ pub struct History {
     ///   a replaced root (seed 11212). A restore's resync keeps it (R22
     ///   part 2 drops what the device held from Hearth, not which local
     ///   folder is the mount's), and so does a root that is away (its
-    ///   disk is hidden, not gone).
+    ///   disk is hidden, not gone). A mount that leaves ends it: what it
+    ///   left behind is a departed folder (R6), the person's own, also
+    ///   once the mount returns elsewhere (the lead's Q3; seed 52513:
+    ///   `Club` left and came back as `Club (2)`, and the person's delete
+    ///   of the folder left at `Club` read as a removal of the mount's
+    ///   folder). Its return makes it known again where its root is
+    ///   synced at its place.
     known_folders: std::collections::BTreeMap<(String, String), String>,
     /// (device, mount identity) of every mount whose folder, known to the
     /// device (`known_folders`), its disk lost at its person's delete or
@@ -307,7 +313,10 @@ pub struct History {
     /// `mount_root_missing`, wherever Hearth moves it, until the device
     /// loses its database or its person confirms a replaced root (then
     /// the folder is made again).
-    roots_missing: BTreeSet<(String, String)>,
+    /// Each with the step (`seen`) at which it went missing: a folder
+    /// the mount had left behind before then (R6) stays a departed folder
+    /// (seed 52513's companion).
+    roots_missing: std::collections::BTreeMap<(String, String), usize>,
     /// Per (device, a folder's place on its disk, NFC), the entry of the
     /// synced row that folder stands for: kept, followed and ended by the
     /// same rules as `known_folders`, for every folder row (`place_taken`
@@ -608,7 +617,7 @@ impl History {
         if let Some(device) = forgets {
             self.known_folders.retain(|(d, _), _| d != device);
             self.synced_folders.retain(|(d, _), _| d != device);
-            self.roots_missing.retain(|(d, _)| d != device);
+            self.roots_missing.retain(|(d, _), _| d != device);
             // (And which folder a mount left behind there: a folder the
             // share took back on its return, still at its place, is after
             // a lost database judged by Q1 as any other; seed 35107. One
@@ -633,19 +642,10 @@ impl History {
             } => Some(device.as_str()),
             _ => None,
         };
-        for ((name, place), id) in &self.known_folders {
-            if person == Some(name.as_str())
-                && !on_disk(&(name.clone(), place.clone()))
-                && after.server.mount_by_id(id).is_some()
-                && after
-                    .devices
-                    .get(name)
-                    .is_some_and(|d| d.root == RootState::Present)
-            {
-                self.roots_missing.insert((name.clone(), id.clone()));
-            }
-        }
-        self.known_folders.retain(|at, _| on_disk(at));
+        self.note_roots_missing(person, after);
+        // (A mount that left takes no folder with it: see `known_folders`.)
+        self.known_folders
+            .retain(|at, id| on_disk(at) && after.server.mount_by_id(id).is_some());
         self.synced_folders.retain(|at, _| on_disk(at));
         // The run's first step also takes in what its start held.
         let first = self.seen == 1;
@@ -678,6 +678,27 @@ impl History {
                     self.known_folders
                         .insert((name.clone(), nfc_path(place)), mount.id.clone());
                 }
+            }
+        }
+    }
+
+    /// For [`History::note_known_folders`]: each folder known as a present
+    /// mount's (`known_folders`) that the act of `person` (a delete or a
+    /// change of kind) took off a present root's disk is missing from now
+    /// on (`roots_missing`), dated by this step.
+    fn note_roots_missing(&mut self, person: Option<&str>, after: &Snapshot) {
+        for ((name, place), id) in &self.known_folders {
+            let Some(d) = after.devices.get(name) else {
+                continue;
+            };
+            if person == Some(name.as_str())
+                && d.root == RootState::Present
+                && !has_folder(&d.tree, place)
+                && after.server.mount_by_id(id).is_some()
+            {
+                self.roots_missing
+                    .entry((name.clone(), id.clone()))
+                    .or_insert(self.seen);
             }
         }
     }
@@ -816,8 +837,10 @@ impl History {
     /// 52979, the fourth review's finding 2): the walk stops there.
     ///
     /// A mount whose folder this device's person removed (the lead's
-    /// `mount_root_missing`) left none behind here: what the person made
-    /// at its place is theirs (seed 7525).
+    /// `mount_root_missing`) before it left left none behind here: what
+    /// the person made at its place is theirs (seed 7525). A folder it had
+    /// left behind before the removal (it left, came back elsewhere, and
+    /// the person then removed its new folder: the lead's Q3) stays R6's.
     #[must_use]
     pub fn departed_folder(
         &self,
@@ -827,17 +850,23 @@ impl History {
         volume: Volume,
     ) -> Option<String> {
         self.departed_folder_by_place(device, path, server, volume)
-            .filter(|id| !self.root_missing(device, id))
+            .filter(|(left, id)| {
+                self.roots_missing
+                    .get(&(device.to_string(), id.clone()))
+                    .is_none_or(|missing| missing > left)
+            })
+            .map(|(_, id)| id)
     }
 
-    /// [`History::departed_folder`], by places alone.
+    /// [`History::departed_folder`], by places alone, with the step at
+    /// which the mount left.
     fn departed_folder_by_place(
         &self,
         device: &str,
         path: &str,
         server: &ServerView,
         volume: Volume,
-    ) -> Option<String> {
+    ) -> Option<(usize, String)> {
         // The step at which a mount left from `at` for this device, and
         // that mount, if its folder there is that mount's still: from the
         // place on Hearth, or from where the device's synced tree held its
@@ -876,8 +905,8 @@ impl History {
         if folder_outside_sync(&at, volume) {
             return None;
         }
-        if let Some((_, id)) = left_here(&at) {
-            return Some(id);
+        if let Some(left) = left_here(&at) {
+            return Some(left);
         }
         let mut latest = 0usize;
         for r in self.renames.iter().rev() {
@@ -898,7 +927,7 @@ impl History {
                         .map(|(id, step)| (*step, id.clone()))
                 };
                 if let Some((left, id)) = left_here(&at).or_else(traced) {
-                    return (latest < left).then_some(id);
+                    return (latest < left).then_some((left, id));
                 }
             }
         }
@@ -918,7 +947,7 @@ impl History {
     #[must_use]
     pub fn root_missing(&self, device: &str, id: &str) -> bool {
         self.roots_missing
-            .contains(&(device.to_string(), id.to_string()))
+            .contains_key(&(device.to_string(), id.to_string()))
     }
 
     /// Whether the folder at `place` (NFC) on `device`'s disk is one the

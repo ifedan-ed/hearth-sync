@@ -1376,6 +1376,16 @@ narrowed a rule has its companion.
   a file of its own, one version per file (seed 51322: a checker fault
   in `outcome::check_versions`; the companion, a third copy, is
   reported).
+- A mount that leaves takes no folder with it: the folder left behind
+  is a departed folder, and the person's delete of it, once the mount
+  is back at another place, removes no mount's folder (seed 52513: a
+  checker fault in `History`; the companion, the returned mount's own
+  folder deleted, must be listed `mount_root_missing`). And a mount
+  whose new folder the person removed after it came back still left its
+  old folder behind: that folder stays `no_longer_shared` (Q3); only a
+  removal before the mount left leaves none behind (seed 7525), judged
+  by when each happened (`History::departed_folder`, found by the same
+  companion).
 
 ### Readings of the model's own, from the open seeds of the proof on e31cc8b (2026-12-02, evening)
 

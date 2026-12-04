@@ -16639,3 +16639,49 @@ fn seed_51322_companion_a_third_copy_is_reported() {
         all_found(&wrong)
     );
 }
+
+/// Seed 52513 (I10 reported wrongly, of the proof on 054f9a9, span
+/// 52000). A checker fault, in `History` (`known_folders`): the share
+/// `Club` left, its folder stayed on Lap as a departed folder (R6), the
+/// web made a home folder `Club`, and the share came back as `Club (2)`
+/// (contract (o); the lead's Q3: the same mount, synced at its new
+/// place). Lap's person then deleted the departed folder at `Club`. The
+/// checker still knew that folder as the mount's and read the delete as
+/// a removal of the mount's folder (`mount_root_missing`). Fixed: a mount
+/// that leaves takes no folder with it; its return makes its folder known
+/// again where its root is synced.
+const SEED_52513: &str = r#"hearth-sync-scenario 2
+seed 52513
+device "Lap" ntfs +3600
+mount "Club" trash=yes versions=no perms=1 at-start=yes kind=share
+---
+admin share-leave "Club"
+web mkdir "Club"
+admin share-arrive "Club"
+"Lap" delete "Club"
+settle
+"#;
+
+#[test]
+fn seed_52513_a_departed_folder_deleted_is_no_mounts_folder() {
+    passes_text(SEED_52513);
+}
+
+/// Its companion: the person's delete of the returned mount's folder at
+/// `Club (2)` is a removal of the mount's folder, listed
+/// `mount_root_missing`, and without the listing it is reported.
+#[test]
+fn seed_52513_companion_the_returned_mounts_folder_deleted_is_missing() {
+    let text = SEED_52513.replace("\"Lap\" delete \"Club\"\n", "\"Lap\" delete \"Club (2)\"\n");
+    assert_ne!(text, SEED_52513);
+    passes_text(&text);
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        let lap = s.devices.get_mut("Lap").expect("device");
+        lap.listed.retain(|_, why| why != "mount_root_missing");
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "mount_root_missing"),
+        "{}",
+        all_found(&wrong)
+    );
+}
