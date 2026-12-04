@@ -1255,10 +1255,11 @@ fn ruling_b4_a_file_made_in_a_folder_moved_into_a_share_waiting_for_a_place_goes
 
 /// Ruling B.5: the folder of the edit's last synced path must be made new
 /// in home, and the web has put a file at that name meanwhile. The plan's
-/// ordinary rule for a new local folder against a file of its name on
-/// Hearth applies, with no rule of its own: both end on Hearth in home,
-/// the edit inside a folder, the web's file kept, and nothing is written
-/// into the share.
+/// ordinary row for a new local folder against a file of its name on
+/// Hearth applies, with no rule of its own (as
+/// `cells::create_local_folder_against_remote_file_the_folder_keeps_the_name`):
+/// the folder keeps the name, with the edit in it, Hearth's file becomes
+/// the conflict copy, and nothing is written into the share.
 #[test]
 fn ruling_b5_a_file_at_the_name_of_the_folder_to_make_again_meets_the_ordinary_clash_rule() {
     let (mut w, mut e) = a_share_waiting_for_a_place(28_219);
@@ -1268,21 +1269,17 @@ fn ruling_b5_a_file_at_the_name_of_the_folder_to_make_again_meets_the_ordinary_c
     e.notify(Event::RemoteHint);
     settle(&mut w, &mut e);
     look_at_both(&mut w, &mut e);
-    let home: BTreeMap<String, Vec<u8>> = w
-        .remote
-        .files()
-        .into_iter()
-        .filter(|(k, _)| !k.starts_with("Club/"))
-        .collect();
-    assert!(
-        home.iter()
-            .any(|(k, v)| k.ends_with("/n3") && v == b"n3 edited here"),
-        "the edit is on Hearth in home, in a folder: {home:?} {:?}",
+    assert_eq!(
+        w.remote.read_path(&["n2", "n3"]).as_deref(),
+        Some(&b"n3 edited here"[..]),
+        "the folder keeps the name: {:?}",
         listed(&e)
     );
+    let copies: Vec<(String, Vec<u8>)> = conflict_copies(&w).into_iter().collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
     assert!(
-        home.values().any(|v| v == b"the web's file"),
-        "the web's file is kept: {home:?}"
+        copies[0].0.starts_with("n2 (conflict ") && copies[0].1 == b"the web's file",
+        "Hearth's file becomes the conflict copy: {copies:?}"
     );
     let club: Vec<String> = in_club(&w).into_keys().collect();
     assert_eq!(

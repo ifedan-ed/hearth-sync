@@ -41,8 +41,9 @@ Ruling B (seed 28211).
    at its path, the folder made new in home as in point 1. It does not
    wait for the mount.
 5. Where a folder of the last synced path must be made new in home and
-   Hearth has a file at that name, the plan's ordinary name-clash rule
-   for a new local folder applies; no special rule.
+   Hearth has a file at that name, the plan's ordinary row for a new
+   local folder against a Hearth file of that name applies, whatever it
+   gives; no special rule.
 6. A file in use behind a hold is the ordinary in-use row: listed
    `in_use` itself by the usual rule.
 
@@ -99,7 +100,8 @@ What was wrong, and what the planner does now (`plan/mod.rs`):
 - B.4 to B.6 needed no code of their own: a file the person made in the
   moved folder is a new file of the folder that stays in home, and goes
   up when the folder is made again; a file at the folder's name on
-  Hearth meets the rule for a new local folder; a file that cannot be
+  Hearth meets the row for a new local folder (the folder keeps the
+  name, Hearth's file becomes the conflict copy); a file that cannot be
   read is listed `in_use` by the scanner before any row is asked.
 
 Scenes (`tests/held_folders.rs`): `ruling_14152_*` (two),

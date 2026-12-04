@@ -217,7 +217,7 @@ fn approved_items(e: &Engine<MemStore>) -> Vec<(crate::ids::NodeId, Option<crate
 /// files in it, is one `DeleteRemoteFolder` counted by its files. Approved
 /// and done, it leaves no approved item behind: an approval carries its
 /// items only until the operation that covers them is done (the
-/// invariant of plan_pass.rs). Before, only the folder's own node lost
+/// invariant of `plan_pass.rs`). Before, only the folder's own node lost
 /// its items, and the files' stayed approved until the count's quiet
 /// period ended.
 #[test]
