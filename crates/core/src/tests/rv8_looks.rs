@@ -10,6 +10,7 @@ use super::*;
 use crate::engine::Event;
 use crate::names::LocalPath;
 use crate::tree::ProblemKind;
+use crate::view;
 
 fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
     e.observe()
@@ -371,5 +372,206 @@ fn rv8_q3_a_folder_made_under_a_files_number_just_before_the_engines_rename() {
             bad.is_empty(),
             "restart {restart}: the person's folder was not left as theirs at steps {bad:?}"
         );
+    }
+}
+
+/// The same look for an ordinary folder (the simulator's races
+/// local-move-folder-remake and -remake-full): Hearth renames `D/sub` to
+/// `D/sub2`; before the engine's rename the person removes `D/sub` and
+/// makes it again, empty or with a file, under the freed number. The
+/// rename does not run on the folder it was not planned for; the folder
+/// is read, the old file's deletion goes to Hearth (Hearth's rename is
+/// no edit), the person's new file is sent, and both sides end the
+/// same with nothing listed. By the number alone the person's new
+/// folder was renamed with the old picture: its file was never sent,
+/// and Hearth kept a file the device no longer had.
+///
+/// The new folder ends at `D/sub2`: a folder of home made again at a
+/// known folder's name keeps that folder's node (the scanner's rule
+/// 2), so it is the folder Hearth renamed, and the rename runs on it by
+/// a new plan. The same end as the person's act seen first and the
+/// rename after (the lead's ruling of 2026-12-04).
+#[test]
+fn rv8_q3_a_home_folder_made_again_just_before_the_engines_move_of_it() {
+    for (restart, full) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut bad = Vec::new();
+        let mut tried = 0;
+        for steps in 0..16 {
+            let (mut w, mut e) = synced(
+                48_120 + steps,
+                VolumeRules::LINUX,
+                &[
+                    (&["D", "sub", "f.txt"], b"synced"),
+                    (&["D", "keep.txt"], b"keep"),
+                ],
+            );
+            w.fs.reuse_freed_ids();
+            w.remote.client_move(&["D", "sub"], &["D", "sub2"]);
+            e.notify(Event::RemoteHint);
+            for _ in 0..steps {
+                let _ = e.step(&mut w.env()).expect("no store failure");
+            }
+            if w.fs.exists(&["D", "sub2"]) {
+                continue;
+            }
+            tried += 1;
+            let old = w.fs.file_id_at(&["D", "sub"]);
+            w.fs.remove(&["D", "sub"]);
+            w.fs.mkdir_all(&["D", "sub"]);
+            assert_eq!(w.fs.file_id_at(&["D", "sub"]), old, "the number was reused");
+            if full {
+                w.fs.write(&["D", "sub", "private.txt"], b"private");
+            }
+            let mut e = maybe_restarted(e, restart);
+            settle(&mut w, &mut e);
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&["D"])));
+            settle(&mut w, &mut e);
+            look(&mut w, &mut e);
+            let mut want: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            want.insert("D/keep.txt".into(), b"keep".to_vec());
+            if full {
+                want.insert("D/sub2/private.txt".into(), b"private".to_vec());
+            }
+            if w.remote.files() != want
+                || w.fs.user_files() != want
+                || !listed(&e).is_empty()
+                || !w.fs.exists(&["D", "sub2"])
+                || w.fs.exists(&["D", "sub"])
+                || w.remote.id_at(&["D", "sub2"]).is_none()
+                || w.remote.id_at(&["D", "sub"]).is_some()
+            {
+                bad.push(steps);
+            }
+        }
+        assert!(tried > 0, "the window was met");
+        assert!(
+            bad.is_empty(),
+            "restart {restart}, full {full}: not the ruled end at steps {bad:?}"
+        );
+    }
+}
+
+/// The second half alone: a rename finished after a crash runs with no
+/// look. Hearth's case-only rename goes through a temporary name; the
+/// second rename is refused once, and before the next try a program that
+/// holds the file open saves into it (it is under the temporary name
+/// then). The picture written at the new name carries no hash for that
+/// size and time: the file is read and the save goes up. With the old
+/// hash it was recorded as synced and never sent.
+#[test]
+fn rv8_q3_a_save_into_the_file_between_the_two_renames_of_a_case_only_rename() {
+    for restart in [false, true] {
+        // The index of the second rename among the engine's calls.
+        let second = {
+            let (mut w, mut e) = synced(48_140, VolumeRules::MACOS, &[(&["readme"], b"r")]);
+            w.remote.client_move(&["readme"], &["README"]);
+            e.notify(Event::RemoteHint);
+            settle(&mut w, &mut e);
+            let at: Vec<usize> = (0..w.fs.calls.len())
+                .filter(|i| w.fs.calls[*i] == "rename_noreplace")
+                .collect();
+            at[at.len() - 1]
+        };
+        let (mut w, mut e) = synced(48_140, VolumeRules::MACOS, &[(&["readme"], b"r")]);
+        w.remote.client_move(&["readme"], &["README"]);
+        e.notify(Event::RemoteHint);
+        w.fs.fail_at = Some((second, crate::fs::FsError::Io("refused once".into())));
+        for _ in 0..BOUND {
+            if w.fs.fail_at.is_none() {
+                break;
+            }
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        assert!(w.fs.fail_at.is_none(), "the fault was met");
+        let held: Vec<String> =
+            w.fs.files()
+                .into_iter()
+                .filter_map(|f| view::path_strs(&f.path).map(|p| p.join("/")))
+                .filter(|p| p.ends_with(crate::names::TEMP_SUFFIX))
+                .collect();
+        assert_eq!(
+            held.len(),
+            1,
+            "the file is under the temporary name: {held:?}"
+        );
+        w.fs.write(&[held[0].as_str()], b"saved through the open file");
+        let mut e = maybe_restarted(e, restart);
+        settle(&mut w, &mut e);
+        look(&mut w, &mut e);
+        assert_eq!(
+            w.remote.read_path(&["README"]).as_deref(),
+            Some(&b"saved through the open file"[..]),
+            "restart {restart}"
+        );
+        assert_converged(&w, &e);
+    }
+}
+
+/// A file of the person's at an arriving share's place (the simulator's
+/// race place-mount-file: the file made just before the step that makes
+/// the share's folder, the watcher late; every count of steps, the file
+/// there before the first step included). It is the person's: listed
+/// `mount_place_taken`, never sent into the share, and the share waits
+/// (the ruling on E49). When the person moves it away the share comes
+/// down and the file goes up into home. Before, the file waited for the
+/// share's folder and the folder for the file's name: both were listed
+/// `Stuck`, and so was the share's file.
+#[test]
+fn rv8_place_a_file_at_an_arriving_shares_place_is_the_persons_and_the_share_waits() {
+    for restart in [false, true] {
+        let mut tried = 0;
+        for steps in 0..14 {
+            let (mut w, mut e) = synced(
+                48_160 + steps,
+                VolumeRules::LINUX,
+                &[(&["home.txt"], b"home")],
+            );
+            w.remote
+                .add_mount("team:1", "share", "team:1", "Team", "ada");
+            w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+            e.notify(Event::RemoteHint);
+            for _ in 0..steps {
+                let _ = e.step(&mut w.env()).expect("no store failure");
+            }
+            if w.fs.exists(&["Team"]) {
+                continue;
+            }
+            tried += 1;
+            w.fs.write(&["Team"], b"my file");
+            let mut e = maybe_restarted(e, restart);
+            settle(&mut w, &mut e);
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            settle(&mut w, &mut e);
+            look(&mut w, &mut e);
+            let tag = format!("restart {restart}, steps {steps}");
+            assert_eq!(
+                listed(&e),
+                vec![(ProblemKind::MountPlaceTaken, "Team".to_owned())],
+                "{tag}"
+            );
+            assert_eq!(
+                w.fs.read_file(&["Team"]).as_deref(),
+                Some(&b"my file"[..]),
+                "{tag}"
+            );
+            assert_eq!(in_share(&mut w), ["Team/theirs.txt=theirs"], "{tag}");
+            assert!(!w.remote.files().values().any(|v| v == b"my file"), "{tag}");
+            // The person moves the file away.
+            w.fs.rename(&["Team"], &["mine.txt"]);
+            look(&mut w, &mut e);
+            assert!(listed(&e).is_empty(), "{tag}: {:?}", listed(&e));
+            assert_eq!(
+                w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
+                Some(&b"theirs"[..]),
+                "{tag}"
+            );
+            assert_eq!(
+                w.remote.read_path(&["mine.txt"]).as_deref(),
+                Some(&b"my file"[..])
+            );
+            assert_eq!(in_share(&mut w), ["Team/theirs.txt=theirs"], "{tag}");
+            assert_converged(&w, &e);
+        }
+        assert!(tried > 0, "the window was met");
     }
 }
