@@ -280,6 +280,53 @@ fn e72_a_folder_kept_for_a_denied_item_is_joined_with_the_folder_hearth_makes_at
     );
 }
 
+/// E72's other half: the denied file is left as synced. Hearth's delete of
+/// it stands, so the kept folder is no folder to join while it is there:
+/// Hearth's new n1.md is the listed name clash, and nothing is uploaded.
+/// Once the disk lets the file be read it goes from the device, the kept
+/// folder with it, and Hearth's folder comes down with n4.md; the deleted
+/// file is not sent back to Hearth (mutant N-E72b dropped its base and
+/// sent it as new).
+#[test]
+fn e72_an_unchanged_denied_item_keeps_hearths_delete() {
+    use crate::names::LocalPath;
+    use crate::tree::ProblemKind;
+    let (mut w, mut e) = synced(7203, VolumeRules::LINUX, &[(&["n1.md", "n2.txt"], b"c1")]);
+    w.fs.denied.push(LocalPath::from_strs(&["n1.md", "n2.txt"]));
+    w.remote.client_delete(&["n1.md"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.remote.client_mkdir(&["n1.md"]);
+    w.remote.client_write(&["n1.md", "n4.md"], b"c4");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(
+        listed(&e).iter().any(|(k, _)| *k == ProblemKind::Denied),
+        "{:?}",
+        listed(&e)
+    );
+    assert!(
+        w.remote.read_path(&["n1.md", "n2.txt"]).is_none(),
+        "nothing sent back"
+    );
+    w.fs.denied.clear();
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["n1.md"])));
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(listed(&e).is_empty(), "{:?}", listed(&e));
+    assert_converged(&w, &e);
+    assert!(
+        w.remote.read_path(&["n1.md", "n2.txt"]).is_none(),
+        "Hearth's delete stands"
+    );
+    assert_eq!(
+        w.fs.read_file(&["n1.md", "n4.md"]).as_deref(),
+        Some(&b"c4"[..])
+    );
+    assert_nothing_lost(&w, &[b"c1"]);
+}
+
 // ----- E73: deleted and made again at a name a swap on Hearth filled -----
 
 /// Synced f8.txt and f9.txt; another device swaps them on Hearth (f8.txt

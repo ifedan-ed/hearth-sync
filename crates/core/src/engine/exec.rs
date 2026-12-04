@@ -1289,7 +1289,13 @@ impl<S: Store> Engine<S> {
     ///
     /// An entry with no parent that is no known mount's root is the root of
     /// a mount the device has not been told of yet: only the mounts answer
-    /// brings a mount (5.2), so it is not taken in here (E62).
+    /// brings a mount (5.2), so it is not taken in here (E62). No test
+    /// tells this rule apart (mutant N-E62b survives
+    /// `n_e62b_a_refusal_naming_the_root_of_a_mount_not_yet_known_is_not_taken_in`,
+    /// which meets the case): taken in, the entry is a parentless row
+    /// that no planned step reaches, and the mounts answer that follows
+    /// makes that same id the share's root. The rule stays because it is
+    /// 5.2 stated plainly, not a repair after the fact.
     fn take_in_entry(&mut self, env: &mut Env<'_>, n: NodeId, e: &Entry) -> EngineResult<()> {
         if e.parent.is_none() && !self.store.mounts()?.iter().any(|m| m.root_remote == e.id) {
             return Ok(());
