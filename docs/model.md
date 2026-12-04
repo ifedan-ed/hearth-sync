@@ -441,6 +441,7 @@ note 27) on a short scenario the unbroken sync passes:
 | records a new file's base at its present place after a lost answer, undoing the person's rename | I7 (the exact outcome) |
 | takes a departed share's folder away after the person acted inside it | I10 (R6; the review of 2026-11-28, finding 10) |
 | merges a person's folder at an arriving mount's place into the mount, unlisted | I3 (the lead's `mount_place_taken`; the third review's finding 5) |
+| keeps an unsent edit waiting behind a mount that waits for a place, unlisted | I10 (the lead's ruling of 2026-12-04: holds keep no unsent content) |
 | decides conflicts by modification time | I1 |
 
 Rules the stand-in cannot provoke (it never crashes inside a swap, has
@@ -1385,30 +1386,116 @@ withdrawn) and in the stand-in (`send_held_edits`, at the end of
 "wherever Hearth holds it now"; a move into a mount not synced here is
 46119's, which `hold_back` already sends as new.
 
-Open, for the lead: where the row needs a right the mount does not give
-(an edit of a mount's entry without `UPDATE`, a copy or a new file
-without `CREATE`), or the entry's last synced folder is gone from Hearth
-too, the contract gives the edit no way up; the stand-in keeps it
-waiting with the hold there. Also open: a file the device holds outside
-the held folder while Hearth moved its entry's folder into the waiting
-mount (seed 28211: the web moved `n2` into `Club`, which waits for
-Desk's folder, and Desk edited `n2/n3`). Its entry is now inside a mount
-not synced here, so by the ruling the edit should go up as new in home
-at its last synced place, `n2/n3`. But `n2` itself went into the mount
-with the entry, so no home folder is left there, and Desk's own `n2`
-still stands for the moved entry. The stand-in keeps the edit waiting
-there, as before (nothing is written into the mount, I3). Contract (p)'s `e2ee_required` folder is
-not under this ruling: the contract has an edit after the move into it
-wait with it.
+The two questions this left open (a row that needs a right its mount
+does not give, or a last synced folder gone from Hearth; and seed 28211)
+are closed by the ruling below, which also replaces how the rule is
+enforced: it has a checker of its own now. Contract (p)'s `e2ee_required`
+folder is not under either ruling: the contract has an edit after the
+move into it wait with it.
 
-The ruling is enforced through I1, I7 and I8 rather than a rule of its
-own (the fifth review's note 7, said of 46119): an engine that keeps
-the edit on the device only leaves the old content on Hearth with no
-allowance (I7), and the content nowhere else (I1). A later listing code
-that could be true of such a file must be checked against this ruling.
 Regressions `seed_14152_a_held_move_sends_its_edit_to_the_entry` and
 its companion (`c8` kept on the device only, Hearth's entry at `c4`:
 reported).
+
+### Holds keep names and moves, never unsent content, without exception (2026-12-04; seed 28211)
+
+The lead, on seed 28211 and the two questions above:
+
+"Holds keep names and moves, never unsent content, without exception.
+
+1. Where the unsent edit's Hearth entry is now inside a mount this
+   device does not sync (waiting for a place, held off, or its folder
+   removed) because Hearth moved the entry, or a folder above it, there:
+   the edit goes up as new in home at the file's last synced path. A
+   folder of that path that home no longer has on Hearth is made new in
+   home for it, under the same name. Nothing is written into the mount
+   (I3). Unchanged items below a moved folder follow the rows they
+   followed before.
+2. The same where the entry's last synced folder is gone from Hearth
+   altogether: the folders are made new in home and the edit goes up
+   there.
+3. Where the row that would carry the edit needs a right its mount does
+   not give (UPDATE or CREATE), that is the ordinary refused write: the
+   file stays untouched where it is and is listed itself with that
+   row's ordinary reason (I10). It is never an unlisted wait behind a
+   hold's listing.
+
+So at a settled point an unsent edit that exists on a device only is
+accepted in exactly two cases: listed on the file under 3, or contract
+(p)'s e2ee_required folder."
+
+How the model reads it:
+
+- "A mount this device does not sync" is one listed `mount_place_taken`
+  (it waits for a place the person's folder holds), `name_clash` as a
+  mount (it waits for a name, seed 46119) or `mount_root_missing` (its
+  folder removed). For the last two nothing had to be built: the merge
+  is shown such a mount under an ignored name, and the ordinary rows
+  send the edit as new and make its folder again
+  (`ruling_removed_mount_*`, `seed_46119_*`).
+- The mount that waits for a place has three shapes: the edited file is
+  on the disk outside the person's folder, and Hearth moved its entry or
+  a folder above it into the mount (seed 28211); Hearth moved the mount
+  itself, and the file is in the mount's own folder where the device
+  knew it (probe B); or the person moved the file into their own folder
+  at the mount's place. In all three the item is held, and the stand-in's
+  `send_held_edits` sends its edit as new at the last synced path and
+  makes the folders of that path that Hearth no longer has there. A
+  folder of the disk whose entry Hearth moved into the mount is the new
+  folder in home from then on; what is unchanged in it keeps its entry
+  and points into the mount, each item by itself.
+- The device's file stands for what was sent (the new file, or the
+  conflict copy of the ruling above), under that entry's id, and its
+  synced row is at Hearth's place: a move by the person still waits, or
+  follows as an ordinary move, and nothing is sent a second time.
+- Point 3's reason is `read_only_edit` for all three rows (3.5
+  Permissions: "the edit kept ... listed as not uploaded: read-only";
+  R9). 3.5's row for an edit of a read-only file also restores Hearth's
+  version at the name and keeps the edit as a conflict copy beside it;
+  behind a hold the file is not touched, by the ruling's own words, so
+  only the listing is made. The listing is on the file, also inside the
+  person's folder at a mount's place, which otherwise is listed once
+  (`listing::is_true` and the stand-in's `listed_once` make that one
+  exception).
+- "Exactly two cases" is read of holds of a mount. The plan's other
+  refusals stay as the plan has them: a denied path, a file in use
+  (3.10), a name or a path Hearth refuses, a missing trash (R52), and a
+  departed share's folder (R6: "nothing in it is uploaded anywhere").
+  The lead is asked whether R6's folder was meant too (docs/progress.md).
+
+The checker: `check::check_held_edits` (I10), at every settled point.
+For every file of a device behind a hold of a mount (in a folder listed
+`mount_place_taken`, or standing for a place inside a mount listed so on
+Hearth's side) whose item has a synced row with another content
+(`listing::held_edits`: the rows are found by entry, through the person's
+moves and the pointer's place, never by content): Hearth holds the
+file's content, or the file is listed `read_only_edit` itself, or it is
+kept back for a reason of its own that is no hold of a mount.
+`read_only_edit` is true of such a file exactly where the row that would
+carry the edit lacks its right (`HeldEdit::refused_by_rights`). I8
+accepts the row of the entry a held edit went up as while the held file
+holds its content (`check::moved_into_held_folder`). The older reading,
+that I1, I7 and I8 enforce it between them, missed two runs: an edit
+waiting behind a pointer into the mount (I8 excused it by the mount's
+listing), and an edit whose entry Hearth had deleted (nothing of the old
+content was left on Hearth for I7 to find).
+
+Faults of the earlier fix that the regressions of this ruling found:
+`send_held_edits` sent the edit of a file in the mount's own folder into
+the waiting mount (I3); its conflict copy left the synced row on Hearth's
+content with the file on the edit, so the next round sent the edit over
+Hearth's change (I1, I3, I9); and it read the mounts' rights from a
+context without mounts, so every right was given.
+
+Regressions (tests/regressions.rs, at the end), each with a companion:
+`seed_28211_*`, `ruling_holds_point_1_*` (three shapes, and what is
+unchanged below the moved folder), `ruling_holds_point_2_*`,
+`ruling_holds_point_3_*`, `ruling_holds_an_edit_against_a_changed_entry_*`
+and `ruling_holds_an_edit_of_a_deleted_entry_*` (the conflict-copy and
+new-upload paths). The companions run the stand-in's mutant
+`HoldsUnsentEdits` (the reading before the ruling) and require
+`check_held_edits` to report it, and take the edit off Hearth and every
+disk and require I1.
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
@@ -1999,6 +2086,23 @@ seed 4783's rule; `moved_in`, seed 40177's). Where a second file holds
 the very bytes, a version the person made can go uncounted. No content
 can end nowhere through them. They should follow the synced row's entry
 where the trace names one (R50).
+
+Of the lead's ruling of 2026-12-04 ("Holds keep names and moves, never
+unsent content, without exception"), not covered:
+
+- A new file, which has no Hearth entry, made in a folder whose entry
+  Hearth moved into a mount that waits for a place: the ruling speaks of
+  edits. It still waits there, unlisted itself, unless an edit beside it
+  made the folder new in home (then it goes up with the folder).
+- The last synced path of a held edit (a file in the person's folder at
+  a mount's place) where a file of Hearth's holds the name of one of its
+  folders: the stand-in sends nothing, and `check_held_edits` reports
+  the run. No seed has shown it; the row has to come from the lead.
+- A file in use behind a hold: nothing is read from it (3.10), it is not
+  listed `in_use` there, and the checker lets it wait.
+- `check_held_edits` asks whether Hearth holds the edit's content
+  anywhere, by content: a second file with the very bytes hides an edit
+  not sent (I1 still answers for the bytes).
 
 Of that review's notes these remain:
 

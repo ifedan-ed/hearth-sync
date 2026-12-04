@@ -17829,6 +17829,105 @@ fn ruling_holds_point_3_companion_an_unlisted_wait_or_an_untrue_listing_is_repor
     );
 }
 
+/// Point 3 inside the person's own folder at a mount's place, which is
+/// otherwise listed once for all it holds: Desk edited `RO/f` and moved it
+/// into its `Club`, where the mount `Club` waits. The file is "listed
+/// itself", `read_only_edit`, the one listing that is true inside such a
+/// folder. Once the place is free the ordinary rows take over (R18: the
+/// move out of the read-only share is undone; 3.5: Hearth's version is
+/// restored and the edit kept as a copy, listed).
+const RULING_HOLDS_RIGHTS_OWN_FOLDER: &str = r#"hearth-sync-scenario 2
+seed 8
+device "Desk" ext4 +0
+mount "Club" trash=yes versions=yes perms=31 at-start=no kind=team
+mount "RO" trash=yes versions=yes perms=1 at-start=yes kind=share
+---
+web create "RO/f" c1
+settle
+fault "Desk" offline
+"Desk" mkdir "Club"
+"Desk" create "Club/n5" c11
+admin share-arrive "Club"
+fault "Desk" online
+settle
+fault "Desk" offline
+"Desk" edit "RO/f" c9
+"Desk" rename "RO/f" "Club/f"
+fault "Desk" online
+settle
+"Desk" rename "Club" "mine"
+settle
+"#;
+
+/// The device `name` lists its file at `path` `read_only_edit` at the
+/// first settled point of `t` at which its disk holds the content `h`
+/// there, and Hearth holds `h` nowhere.
+fn listed_read_only_edit(t: &Trace, name: &str, path: &str, h: &str) -> bool {
+    t.steps
+        .iter()
+        .filter(|s| matches!(s.event, Event::Settled))
+        .find(|s| {
+            s.after
+                .devices
+                .get(name)
+                .is_some_and(|d| d.tree.hash_at(path).is_some_and(|x| x == h))
+        })
+        .is_some_and(|s| {
+            !s.after.server.tree.holds(h)
+                && s.after.devices.get(name).is_some_and(|d| {
+                    d.listed
+                        .get(&ListedAt::Device(path.to_string()))
+                        .is_some_and(|why| why == "read_only_edit")
+                })
+        })
+}
+
+#[test]
+fn ruling_holds_point_3_the_file_is_listed_itself_inside_the_persons_folder() {
+    let sc = Scenario::parse(RULING_HOLDS_RIGHTS_OWN_FOLDER).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    assert!(listed_read_only_edit(&t, "Desk", "Club/f", "c9"));
+    passes_text(RULING_HOLDS_RIGHTS_OWN_FOLDER);
+    held_edit_reported(RULING_HOLDS_RIGHTS_OWN_FOLDER);
+}
+
+/// Point 3 for the two rows that need CREATE, in a share that gives READ
+/// and UPDATE only: the conflict copy beside an entry Hearth changed, and
+/// the new file at the last synced path of an entry Hearth deleted (R9).
+/// Neither is sent; the held file is listed `read_only_edit`.
+const RULING_HOLDS_NO_CREATE: &str = r#"hearth-sync-scenario 2
+seed 9
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+mount "RW" trash=yes versions=yes perms=3 at-start=yes kind=share
+---
+web create "RW/f" c1
+settle
+fault "Desk" offline
+"Desk" edit "RW/f" c9
+"Desk" rename "RW/f" "Team/f"
+"Desk" mkdir "n5"
+"Desk" create "n5/n6" c14
+admin mount-move "Team" "n5"
+web edit "RW/f" c5
+fault "Desk" online
+settle
+"Desk" rename "n5" "mine"
+settle
+"#;
+
+#[test]
+fn ruling_holds_point_3_a_copy_or_a_new_file_without_the_right_to_create_is_listed() {
+    let deleted = RULING_HOLDS_NO_CREATE.replace("web edit \"RW/f\" c5", "web delete \"RW/f\"");
+    for text in [RULING_HOLDS_NO_CREATE, deleted.as_str()] {
+        let sc = Scenario::parse(text).expect("the scenario");
+        let t = run(&sc, Mutant::None);
+        assert!(listed_read_only_edit(&t, "Desk", "Team/f", "c9"), "{text}");
+        passes_text(text);
+        held_edit_reported(text);
+    }
+}
+
 /// The conflict-copy path of `send_held_edits` (the ruling on seed 14152:
 /// "If that entry changed or went away on Hearth meanwhile, the edit
 /// takes the ordinary row instead. A change gives a conflict copy beside
@@ -17878,6 +17977,18 @@ fn ruling_holds_an_edit_against_a_changed_entry_goes_up_as_a_conflict_copy() {
                 && k.hash().is_some_and(|h| h == "c8")),
         "{:?}",
         waiting.entries
+    );
+    // (The person's file stays where it is: read as a newcomer at the
+    // mount's own folder, it was taken off the disk once the copy was up.)
+    let desk = t
+        .steps
+        .iter()
+        .find(|s| matches!(s.event, Event::Settled) && s.after.server.tree.holds("c8"))
+        .and_then(|s| s.after.devices.get("Desk"))
+        .expect("the device");
+    assert_eq!(
+        desk.tree.hash_at("Team/d11/n2").map(String::as_str),
+        Some("c8")
     );
     let end = hearth_at_the_end(RULING_HOLDS_CONFLICT);
     assert_eq!(end.hash_counts().get("c8"), Some(&1));

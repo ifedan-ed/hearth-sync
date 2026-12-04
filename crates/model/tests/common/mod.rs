@@ -1676,112 +1676,6 @@ impl World {
             .collect()
     }
 
-    /// The lead's ruling of 2026-12-04 (seed 28211), point 1: "Where the
-    /// unsent edit's Hearth entry is now inside a mount this device does
-    /// not sync ... because Hearth moved the entry, or a folder above it,
-    /// there: the edit goes up as new in home at the file's last synced
-    /// path. A folder of that path that home no longer has on Hearth is
-    /// made new in home for it, under the same name. Nothing is written
-    /// into the mount (I3). Unchanged items below a moved folder follow
-    /// the rows they followed before."
-    ///
-    /// For a mount that waits for a place (`mount_place_taken`), before
-    /// the merge: each file of the disk outside the person's folder at
-    /// that place that holds an unsent edit, and whose entry Hearth now
-    /// has inside the waiting mount, parts from that entry. It takes an
-    /// id of its own, and so does each folder above it on the disk whose
-    /// entry is inside the mount too (the folder Hearth moved there, or
-    /// the mount's own folder where the device knew it, probe B: Hearth
-    /// moved the mount). To the merge Hearth has then deleted them, and
-    /// the ordinary rows do the rest: the edit beats the delete and goes
-    /// up as a new file (row B), its folders are made again (F), in home.
-    /// The unchanged items in such a folder keep their entries: Hearth's
-    /// move of them waits as before, each pointing into the mount.
-    ///
-    /// A mount whose folder the person removed, or that waits for a name,
-    /// needs none of this: the merge is shown it under an ignored name
-    /// (`sync_device`), and the same rows follow.
-    ///
-    /// The synced rows keep naming Hearth's entries in the trace until
-    /// the round's commit (`aliases`, as for the merge's own renumbering).
-    /// A file the disk reports in use is left alone: nothing is read from
-    /// it (3.10).
-    fn part_from_entries_in_waiting_mounts(&mut self, name: &str) {
-        if self.mutant == Mutant::HoldsUnsentEdits {
-            return;
-        }
-        let Some(d) = self.devs.get(name) else {
-            return;
-        };
-        // The roots, on Hearth, of the mounts that wait for a place.
-        let roots: Vec<NodeId> = d
-            .listed
-            .iter()
-            .filter_map(|(at, why)| match at {
-                ListedAt::Device(p) if why == "mount_place_taken" => {
-                    lookup(&self.server, Namespace::Hearth, &nfc(p))
-                }
-                _ => None,
-            })
-            .collect();
-        if roots.is_empty() {
-            return;
-        }
-        // Whether Hearth has entry `id` at or below one of those roots.
-        let in_waiting_mount = |id: NodeId| {
-            let mut up = Some(id);
-            while let Some(at) = up.filter(|at| *at != ROOT) {
-                if roots.contains(&at) {
-                    return true;
-                }
-                up = self.server.get(at).map(|n| n.parent);
-            }
-            false
-        };
-        let shut_out = d.shut_out();
-        let mut parting: BTreeSet<NodeId> = BTreeSet::new();
-        for (id, here) in &d.tree.nodes {
-            let edited = d.base.get(*id).is_some_and(|row| {
-                !row.kind.is_folder()
-                    && !here.kind.is_folder()
-                    && !here.kind.same_content(&row.kind)
-            });
-            let in_use = d
-                .tree
-                .path(*id)
-                .is_some_and(|p| d.in_use.contains_key(&nfc(&p.join("/"))));
-            if !edited || in_use || shut_out.contains(id) || !in_waiting_mount(*id) {
-                continue;
-            }
-            parting.insert(*id);
-            let mut up = here.parent;
-            while let Some(folder) = d.tree.get(up).filter(|_| up != ROOT) {
-                if in_waiting_mount(up) && !shut_out.contains(&up) {
-                    parting.insert(up);
-                }
-                up = folder.parent;
-            }
-        }
-        if parting.is_empty() {
-            return;
-        }
-        let mut next = self.next_id;
-        let Some(d) = self.devs.get_mut(name) else {
-            return;
-        };
-        let new_ids = renumber(&mut d.tree, &parting, &mut next);
-        d.base.renumber(&new_ids);
-        for (old, new) in &new_ids {
-            if d.base.has(*new) {
-                d.aliases.insert(*new, *old);
-            }
-            if let Some(content) = d.before_edit.remove(old) {
-                d.before_edit.insert(*new, content);
-            }
-        }
-        self.next_id = next;
-    }
-
     /// The lead's ruling of 2026-11-29 (`mount_place_taken`), with its
     /// answers Q1 and Q2, at the start of each round of device `name`: a
     /// folder of its disk at exactly the place of a present mount (in NFC:
@@ -2307,7 +2201,6 @@ impl World {
             self.request(name, RequestKind::Changes, Outcome::Done);
         }
         self.refuse_top_folders(name);
-        self.part_from_entries_in_waiting_mounts(name);
         let Some(dev) = self.devs.get(name).cloned() else {
             return false;
         };
@@ -4109,9 +4002,7 @@ impl World {
                                 // mount, and the disk still has it outside
                                 // the person's folder at the place: the
                                 // disk's folder is the new one in home from
-                                // here on, as for an edit made in it
-                                // (`part_from_entries_in_waiting_mounts`);
-                                // what is unchanged in it keeps its entry
+                                // here on; what is unchanged in it keeps its entry
                                 // and points into the mount (`hold_back`).
                                 if !as_row
                                     && by_rows
