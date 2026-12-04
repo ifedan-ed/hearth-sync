@@ -179,7 +179,15 @@ between two looks:
    known folder: that file goes up as an edit of the mount's file, and
    the rest read as deleted, as in 1.
 
-What happens then is what the person's own removals mean anyway. The
+3. The other way round, with no delete of the folder at all: every
+   file of the mount's folder deleted and other files put there between
+   two looks leaves the same disk as the folder made again with new
+   items, and reads as that. The mount stops, listed
+   `mount_root_missing` and `mount_place_taken`; nothing is sent and
+   nothing is deleted on Hearth
+   (`without_birth_times_every_file_replaced_by_new_names_reads_as_made_again`).
+
+In 1 and 2 what happens is what the person's own removals mean anyway. The
 other choice (empty reads as made again) would stop a share, listed,
 whenever the person empties its folder on such a volume, and the rule
 before this one (a known child by number and content only) stopped it

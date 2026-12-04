@@ -66,6 +66,19 @@ person's own removals mean anyway:
 2. Made again with a file under a name the mount had: that file goes up
    as an edit of the mount's file and the rest read as deleted.
 
+3. Open, pinned as built: with no delete of the folder at all, every
+   file of it deleted and other files put there between two looks
+   leaves the same disk as the folder made again with new items and
+   reads as that (the mount stops, listed twice; nothing sent, nothing
+   deleted on Hearth). The volume cannot answer; which side to give up
+   is the lead's to rule.
+
+The simulator's family of twelve (seed 20802: an external mount allowed
+after the start, its only file deleted) is the emptied case:
+`without_birth_times_the_only_file_of_an_allowed_external_mount_deleted_is_a_deletion`;
+what sync ignores does not count as held:
+`..._an_emptied_mounts_folder_holding_an_ignored_file_is_not_made_again`.
+
 Where: `Engine::folder_known_here`, `has_known_name` (engine/scan.rs);
 docs/core-design.md, "A folder's identity". The two listings seen
 together in the regression were two nodes at one path (the mount's root

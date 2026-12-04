@@ -779,3 +779,86 @@ fn a_listing_inside_a_shares_folder_stays_while_the_folder_is_there() {
     let l = listed(&e);
     assert!(l.len() == 1 && l[0].0 == ProblemKind::ReadOnly, "{l:?}");
 }
+
+/// What sync leaves alone says nothing about the folder: emptied by the
+/// person with only an ignored file left in it (`.DS_Store`), a mount's
+/// folder without a birth time is still the folder emptied, not one
+/// made again, and the share is not stopped.
+#[test]
+fn without_birth_times_an_emptied_mounts_folder_holding_an_ignored_file_is_not_made_again() {
+    let (mut w, mut e) = synced_mount(61_010, "team", 31, Volume::ReusesNoBirth);
+    w.fs.write(&["Team", ".DS_Store"], b"finder");
+    w.fs.remove(&["Team", "f3.txt"]);
+    w.fs.remove(&["Team", "f8.txt"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_empty(&w.remote.files());
+    assert!(w.fs.exists(&["Team", ".DS_Store"]));
+}
+
+/// The simulator's seed 20802 (one of a family of twelve): an external
+/// mount the person allowed after the start, on a volume without birth
+/// times; the person deletes its only file. Nobody touched the folder:
+/// it is the mount's, emptied, the deletion is sent and nothing is
+/// listed. Before, the folder read as made again and the mount stopped.
+#[test]
+fn without_birth_times_the_only_file_of_an_allowed_external_mount_deleted_is_a_deletion() {
+    for (seed, share) in [(20_802, false), (20_803, true)] {
+        let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+        w.fs.birth_times = false;
+        if share {
+            w.remote.add_mount("ext:1", "share", "ext:1", "Ext", "ada");
+        } else {
+            let i = w
+                .remote
+                .add_mount("ext:1", "external", "ext:1", "Ext", "ada");
+            w.remote.mounts[i].prompt = "ask".into();
+            w.remote.mounts[i].trash = false;
+            w.remote.mounts[i].versions = false;
+        }
+        w.remote.client_write(&["Ext", "n1.txt"], b"c1");
+        settle(&mut w, &mut e);
+        if !share {
+            e.select_mount(&crate::ids::MountId("ext:1".into()), true)
+                .expect("ok");
+            settle(&mut w, &mut e);
+        }
+        assert_converged(&w, &e);
+        w.fs.remove(&["Ext", "n1.txt"]);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_empty(&w.remote.files());
+        assert!(w.fs.exists(&["Ext"]), "share {share}");
+        assert_converged(&w, &e);
+    }
+}
+
+/// What the volume cannot answer, pinned as it behaves: without birth
+/// times, every file of a mount's folder deleted and other files put
+/// there between two looks leaves the same disk as the folder made
+/// again with new items, and reads as that: the mount is listed
+/// `mount_root_missing`, the folder `mount_place_taken`, nothing is sent
+/// and nothing is deleted on Hearth.
+#[test]
+fn without_birth_times_every_file_replaced_by_new_names_reads_as_made_again() {
+    let (mut w, mut e) = a_share_of_one_file_without_birth_times(61_011);
+    let files = w.remote.files();
+    w.fs.remove(&["Team", "n1"]);
+    w.fs.write(&["Team", "n2"], b"c9");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    let mut kinds: Vec<_> = listed(&e).into_iter().map(|(k, _)| k).collect();
+    kinds.sort();
+    assert_eq!(
+        kinds,
+        [ProblemKind::MountRootMissing, ProblemKind::MountPlaceTaken]
+    );
+    assert_eq!(w.remote.files(), files, "nothing changed on Hearth");
+    assert!(w.remote.read_path(&["Team", "n2"]).is_none());
+    assert_eq!(
+        w.remote.read_path(&["Team", "n1"]).as_deref(),
+        Some(&b"c2"[..])
+    );
+}
