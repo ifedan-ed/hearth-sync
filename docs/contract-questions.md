@@ -481,3 +481,8 @@ on a mount with versions is unlinked) cannot tell. Reading: the removal
 by the download of that content or of a later content of the same entry
 is the accepted risk; a removal by a delete is judged as usual. Asked:
 is that the meaning? (check.rs, `Removal::outside_change`.)
+
+Closed 2026-12-04 by the owner's decision: accepted, the same risk as
+R52, and wider than the reading above. It is R54 in the plan: "Hearth's present state is the truth and supersedes a device's unedited copy. The accepted risk is about the content, not the step: a synced content that a backend act replaced on a mount with versions may leave the device by the download of what the act wrote or of a later content of the same entry, or by Hearth's delete or trash of that same entry. A delete that comes from Hearth on a mount with versions removes the device's copy as 3.7 says. A content the device had not synced, any other entry's content, and a mount without versions are judged as before."
+The checker follows it (`Removal::outside_change`; regressions
+`sim_20801_*` for the simulator's quick seeds 20801 and 20577).

@@ -1531,6 +1531,26 @@ fn last_settled_changed(
     t
 }
 
+/// Puts entry `id` back among Hearth's files in snapshot `s`, holding
+/// `hash`, at a path of its own: Hearth still has the entry with that
+/// content, so nothing of it had to go to a computer's trash.
+fn hearth_still_has(
+    s: &mut hearth_sync_model::trace::Snapshot,
+    id: hearth_sync_model::tree::EntryId,
+    hash: &str,
+) {
+    let tree = std::sync::Arc::make_mut(&mut s.server.tree);
+    let path = format!("still-there-{id}");
+    tree.entries.insert(
+        path.clone(),
+        Kind::File {
+            hash: hash.into(),
+            mtime: 0,
+        },
+    );
+    tree.ids.insert(path, id);
+}
+
 /// Whether some violation of `g` names `words` in what it expected.
 fn reported(
     t: &hearth_sync_model::trace::Trace,
@@ -5422,9 +5442,11 @@ fn seed_16900_companion_a_no_trash_listing_hearth_kept_is_reported() {
                 .find_map(|s| s.after.devices["Lap"].synced.id_at("d1/f5.txt"))
         })
         .expect("the file's entry");
-    let wrong = last_settled_changed(&sc, |s| {
-        s.server.kept.entry(entry).or_default().insert("c3".into());
-    });
+    // (Until the ruling of 2026-12-04 on the simulator's seed 20819 the
+    // untrue listing was built by a content Hearth kept; a removal
+    // reported `deleted` is now `no_trash` whatever Hearth kept, so the
+    // listing is made untrue by Hearth still having the entry with it.)
+    let wrong = last_settled_changed(&sc, |s| hearth_still_has(s, entry, "c3"));
     assert!(
         reported(&wrong, Guarantee::I10, "true of this item"),
         "{}",
@@ -7744,9 +7766,8 @@ fn seed_20574_companion_a_no_trash_listing_hearth_kept_is_reported() {
                 .id_at("Club/\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}")
         })
         .expect("the file's entry");
-    let wrong = last_settled_changed(&sc, |s| {
-        s.server.kept.entry(entry).or_default().insert("c9".into());
-    });
+    // (As in seed 16900's companion: by Hearth still having the entry.)
+    let wrong = last_settled_changed(&sc, |s| hearth_still_has(s, entry, "c9"));
     assert!(
         reported(&wrong, Guarantee::I10, "true of this item"),
         "{}",
@@ -12514,8 +12535,10 @@ settle
 fn seed_53875_a_no_trash_rows_place_is_the_devices_own_too() {
     passes_text(SEED_53875);
     let wrong = last_settled_changed(&Scenario::parse(SEED_53875).expect("the scenario"), |s| {
+        // (As in seed 16900's companion: by Hearth still having the
+        // entry, since the ruling of 2026-12-04 on seed 20819.)
         let id = s.devices["Lap"].synced.id_at("d2/n2").expect("the row");
-        s.server.kept.entry(id).or_default().insert("c5".into());
+        hearth_still_has(s, id, "c5");
     });
     assert!(
         reported(&wrong, Guarantee::I10, "true of this item"),
@@ -18948,7 +18971,8 @@ fn disk_renamed(t: &mut Trace, steps: std::ops::Range<usize>, name: &str, from: 
                 .collect();
             for p in moved {
                 let kind = tree.entries.remove(&p).expect("the entry");
-                tree.entries.insert(format!("{to}{}", &p[from.len()..]), kind);
+                tree.entries
+                    .insert(format!("{to}{}", &p[from.len()..]), kind);
             }
         });
     }
@@ -18986,7 +19010,15 @@ fn renamed_before_the_download(text: &str, name: &str, from: &str, to: &str) -> 
     let end = t.steps.len();
     disk_renamed(&mut t, edit + 1..end, name, from, to);
     let put = (edit + 2..end)
-        .find(|i| matches!(&t.steps[*i].event, Event::Engine { action: EngineAction::Disk(_), .. }))
+        .find(|i| {
+            matches!(
+                &t.steps[*i].event,
+                Event::Engine {
+                    action: EngineAction::Disk(_),
+                    ..
+                }
+            )
+        })
         .expect("the download put in place");
     (t, put)
 }
@@ -19019,7 +19051,10 @@ fn sim_20869_a_backend_edit_downloaded_over_a_renamed_file_is_r52s_risk() {
     use hearth_sync_model::check::{check_i1, outside_changes};
     let (t, put) = renamed_before_the_download(SIM_20869, "Lap", "d1", "d6");
     assert_eq!(
-        t.steps[put].after.devices["Lap"].tree.hash_at("d6/f5.txt").map(String::as_str),
+        t.steps[put].after.devices["Lap"]
+            .tree
+            .hash_at("d6/f5.txt")
+            .map(String::as_str),
         Some("c4")
     );
     let found = check_i1(&t);
@@ -19065,7 +19100,15 @@ fn sim_20869_companion_an_unsynced_content_or_another_entrys_is_still_reported()
     let rename = t
         .steps
         .iter()
-        .position(|s| matches!(&s.event, Event::Person { act: hearth_sync_model::scenario::Act::Rename { .. }, .. }))
+        .position(|s| {
+            matches!(
+                &s.event,
+                Event::Person {
+                    act: hearth_sync_model::scenario::Act::Rename { .. },
+                    ..
+                }
+            )
+        })
         .expect("the rename");
     // (The person's edit, as an act of its own after the rename.)
     let mut edit = t.steps[rename].clone();
@@ -19134,7 +19177,12 @@ fn not_read_before_the_next_act(text: &str, name: &str, path: &str) -> (Trace, u
         .expect("the web's act");
     t.steps.drain(edit + 1..next);
     let gone = (edit + 1..t.steps.len())
-        .find(|i| !t.steps[*i].after.devices[name].tree.entries.contains_key(path))
+        .find(|i| {
+            !t.steps[*i].after.devices[name]
+                .tree
+                .entries
+                .contains_key(path)
+        })
         .expect("the file taken off the disk");
     for step in &mut t.steps[edit..gone] {
         let d = step.after.devices.get_mut(name).expect("the device");
@@ -19224,7 +19272,10 @@ fn sim_20801_companion_without_versions_the_removal_is_reported() {
         .replace("VERSIONS", "yes")
         .replace("PLACE", "")
         .replace("admin EDIT", "web edit");
-    let t = run(&Scenario::parse(&web_edit).expect("the scenario"), Mutant::None);
+    let t = run(
+        &Scenario::parse(&web_edit).expect("the scenario"),
+        Mutant::None,
+    );
     assert!(check_i1(&t).is_empty());
     assert!(outside_changes(&t).is_empty());
 }
@@ -19242,7 +19293,10 @@ fn saved_into_the_replacement() -> Trace {
         .position(|s| {
             matches!(
                 &s.event,
-                Event::Fault { fault: hearth_sync_model::scenario::FaultOp::RootBack, .. }
+                Event::Fault {
+                    fault: hearth_sync_model::scenario::FaultOp::RootBack,
+                    ..
+                }
             )
         })
         .expect("the root back");
@@ -19322,14 +19376,21 @@ fn sim_20843_companion_a_content_of_the_real_root_missing_after_root_back_is_rep
         .position(|s| {
             matches!(
                 &s.event,
-                Event::Fault { fault: hearth_sync_model::scenario::FaultOp::RootBack, .. }
+                Event::Fault {
+                    fault: hearth_sync_model::scenario::FaultOp::RootBack,
+                    ..
+                }
             )
         })
         .expect("the root back");
     for step in &mut t.steps[back..] {
         without_content(&mut step.after, "c1");
     }
-    assert!(reported(&t, Guarantee::I1, "content c1"), "{}", all_found(&t));
+    assert!(
+        reported(&t, Guarantee::I1, "content c1"),
+        "{}",
+        all_found(&t)
+    );
 }
 
 /// The run of `SIM_20988` as the simulator's engine ran it: the root goes
@@ -19345,10 +19406,23 @@ fn committed_while_the_root_is_away(seen: &str) -> (Trace, usize) {
     let lost = t
         .steps
         .iter()
-        .position(|s| matches!(&s.event, Event::Fault { fault: FaultOp::DbDeleted, .. }))
+        .position(|s| {
+            matches!(
+                &s.event,
+                Event::Fault {
+                    fault: FaultOp::DbDeleted,
+                    ..
+                }
+            )
+        })
         .expect("the lost database");
     let commit = (lost + 1..t.steps.len())
-        .find(|i| t.steps[*i].after.devices["Lap"].synced.hash_at("n1.md").is_some())
+        .find(|i| {
+            t.steps[*i].after.devices["Lap"]
+                .synced
+                .hash_at("n1.md")
+                .is_some()
+        })
         .expect("the row taken up again");
     let disk = t.steps[commit - 1].after.devices["Lap"].tree.clone();
     let with = |hash: &str| {
@@ -19373,10 +19447,26 @@ fn committed_while_the_root_is_away(seen: &str) -> (Trace, usize) {
         step
     };
     let nothing = edited(&disk, |tree| tree.entries.clear());
-    let vanish = fault(&t, commit - 1, FaultOp::RootVanish, RootState::Missing, nothing.clone());
-    let back = fault(&t, commit, FaultOp::RootBack, RootState::Present, with(seen));
+    let vanish = fault(
+        &t,
+        commit - 1,
+        FaultOp::RootVanish,
+        RootState::Missing,
+        nothing.clone(),
+    );
+    let back = fault(
+        &t,
+        commit,
+        FaultOp::RootBack,
+        RootState::Present,
+        with(seen),
+    );
     {
-        let d = t.steps[commit].after.devices.get_mut("Lap").expect("the device");
+        let d = t.steps[commit]
+            .after
+            .devices
+            .get_mut("Lap")
+            .expect("the device");
         d.root = RootState::Missing;
         d.tree = nothing;
     }
@@ -19414,7 +19504,10 @@ fn sim_20988_a_row_written_while_the_root_is_away_records_what_was_read() {
         hearth_sync_model::trace::RootState::Missing
     );
     let found = check_i3(&t);
-    assert!(!found.iter().any(|v| v.expected.contains(TAKEN_UP)), "{found:?}");
+    assert!(
+        !found.iter().any(|v| v.expected.contains(TAKEN_UP)),
+        "{found:?}"
+    );
 }
 
 /// Its companion: a row taken up, while the root is away, for a content
@@ -19478,11 +19571,15 @@ settle
         "\"Desk\" rename \"n5/a\" \"n5/b\"\n\"Desk\" create \"n5/a\" c7\n\"Desk\" edit \"n5/b\" c8\n",
     );
     passes_text(&edited);
-    let wrong = run(&Scenario::parse(&edited).expect("the scenario"), Mutant::HoldsUnsentEdits);
+    let wrong = run(
+        &Scenario::parse(&edited).expect("the scenario"),
+        Mutant::HoldsUnsentEdits,
+    );
     let found = check_trace(&wrong, &CheckConfig::plan_defaults());
     assert!(
         found.iter().any(|v| v.guarantee == Guarantee::I10
-            && v.expected.contains("an unsent edit behind a hold of a mount")
+            && v.expected
+                .contains("an unsent edit behind a hold of a mount")
             && v.path.as_deref() == Some("n5/b")),
         "{}",
         all_found(&wrong)
@@ -19523,12 +19620,16 @@ fault "Desk" online
 settle
 "#;
     passes_text(text);
-    let wrong = run(&Scenario::parse(text).expect("the scenario"), Mutant::HoldsUnsentEdits);
+    let wrong = run(
+        &Scenario::parse(text).expect("the scenario"),
+        Mutant::HoldsUnsentEdits,
+    );
     assert!(
         check_trace(&wrong, &CheckConfig::plan_defaults())
             .iter()
             .any(|v| v.guarantee == Guarantee::I10
-                && v.expected.contains("an unsent edit behind a hold of a mount")
+                && v.expected
+                    .contains("an unsent edit behind a hold of a mount")
                 && v.path.as_deref() == Some("n5/n2")),
         "{}",
         all_found(&wrong)
@@ -19568,7 +19669,8 @@ settle
     let found = check_trace(&wrong, &CheckConfig::plan_defaults());
     assert!(
         found.iter().any(|v| v.guarantee == Guarantee::I10
-            && v.expected.contains("a listing reason the documents give, true of this item")),
+            && v.expected
+                .contains("a listing reason the documents give, true of this item")),
         "{}",
         all_found(&wrong)
     );
@@ -19584,7 +19686,14 @@ fn review7_note_a_row_as_copy_listed_read_only_edit_is_untrue() {
     let mut wrong = run(&sc, Mutant::None);
     let mut changed = false;
     for step in &mut wrong.steps {
-        for why in step.after.devices.get_mut("Desk").expect("the device").listed.values_mut() {
+        for why in step
+            .after
+            .devices
+            .get_mut("Desk")
+            .expect("the device")
+            .listed
+            .values_mut()
+        {
             if why == "read_only_create" {
                 *why = "read_only_edit".to_string();
                 changed = true;
@@ -19612,8 +19721,14 @@ fn left_and_listed_no_trash(text: &str) -> Trace {
     let mut t = run(&sc, Mutant::None);
     let gone = (1..t.steps.len())
         .find(|i| {
-            t.steps[i - 1].after.devices["Lap"].tree.hash_at("d1/f3.txt").is_some()
-                && t.steps[*i].after.devices["Lap"].tree.hash_at("d1/f3.txt").is_none()
+            t.steps[i - 1].after.devices["Lap"]
+                .tree
+                .hash_at("d1/f3.txt")
+                .is_some()
+                && t.steps[*i].after.devices["Lap"]
+                    .tree
+                    .hash_at("d1/f3.txt")
+                    .is_none()
         })
         .expect("the file taken off the disk");
     let was = t.steps[gone - 1].after.devices["Lap"].clone();
@@ -19621,8 +19736,10 @@ fn left_and_listed_no_trash(text: &str) -> Trace {
         let d = step.after.devices.get_mut("Lap").expect("the device");
         d.tree = was.tree.clone();
         d.synced = was.synced.clone();
-        d.listed
-            .insert(ListedAt::Device("d1/f3.txt".to_string()), "no_trash".to_string());
+        d.listed.insert(
+            ListedAt::Device("d1/f3.txt".to_string()),
+            "no_trash".to_string(),
+        );
     }
     t
 }
@@ -19674,3 +19791,187 @@ fn sim_20819_companion_no_trash_with_a_trash_or_for_a_trashed_entry_is_untrue() 
     assert!(reported(&t, Guarantee::I10, UNTRUE), "{}", all_found(&t));
 }
 
+/// The seventh review's note 7: `check_rights` took the mount from the
+/// path a write recorded, not from the entry it names, and asked nothing
+/// of a file a move replaces. A replace of an entry that lies in a
+/// share without the right to update, recorded under a path in home, and
+/// a move from home onto a file in a share without the right to delete,
+/// are reported.
+#[test]
+fn review7_note_7_rights_are_judged_at_the_entry_and_at_a_replaced_file() {
+    use hearth_sync_model::trace::{Request, RequestKind, WriteOp};
+    let text = r#"hearth-sync-scenario 2
+seed 77
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web create "Team/x" c1
+web create "Team/y" c2
+settle
+"Desk" edit "Team/x" c9
+settle
+"Desk" rename "Team/x" "Team/z"
+settle
+"#;
+    passes_text(text);
+    let sc = Scenario::parse(text).expect("the scenario");
+    let rights = |t: &mut Trace, perms: u8| {
+        t.start
+            .server
+            .mounts
+            .get_mut("Team")
+            .expect("the mount")
+            .perms = perms;
+        for step in &mut t.steps {
+            step.after
+                .server
+                .mounts
+                .get_mut("Team")
+                .expect("the mount")
+                .perms = perms;
+        }
+    };
+    let found = |t: &Trace, need: &str| {
+        check_trace(t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| {
+                v.guarantee == Guarantee::Runner
+                    && v.expected
+                        .contains("a write its mount's rights do not allow")
+                    && v.found.contains(need)
+            })
+    };
+    // The replace, recorded under a path in home.
+    let mut wrong = run(&sc, Mutant::None);
+    rights(&mut wrong, 5);
+    let mut changed = false;
+    for step in &mut wrong.steps {
+        if let Event::Engine {
+            action:
+                EngineAction::Request(Request {
+                    kind: RequestKind::Write(w),
+                    ..
+                }),
+            ..
+        } = &mut step.event
+            && matches!(w.op, WriteOp::Replace)
+        {
+            w.path = "x".to_string();
+            changed = true;
+        }
+    }
+    assert!(changed);
+    assert!(
+        found(&wrong, "Replace carried out without the right to update"),
+        "{}",
+        all_found(&wrong)
+    );
+    // The move, made to come from home and land on the file `Team/y`,
+    // with the right to delete taken from the share.
+    let mut wrong = run(&sc, Mutant::None);
+    rights(&mut wrong, 7);
+    let mut changed = false;
+    for step in &mut wrong.steps {
+        if let Event::Engine {
+            action:
+                EngineAction::Request(Request {
+                    kind: RequestKind::Write(w),
+                    ..
+                }),
+            ..
+        } = &mut step.event
+            && let WriteOp::Move(to) = &mut w.op
+        {
+            *to = "Team/y".to_string();
+            w.entry = None;
+            w.path = "x".to_string();
+            changed = true;
+        }
+    }
+    assert!(changed);
+    assert!(
+        found(&wrong, "carried out without the right to delete"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Finding 3 once more, "close every by-content match": the second file
+/// of the edit's bytes is not moved but deleted by the person, and the
+/// engine keeps its row (it never sends the delete) while it holds the
+/// edit back. The row `d2/y` has the bytes, no file at its place, and
+/// lies in the folder the edited file came from; it is no upload of the
+/// edit. The link is by the run: the entry must be one this device made
+/// by a create of its own after the file got its content
+/// (`History::went_up_as`).
+#[test]
+fn review7_finding_3_a_deleted_files_row_is_no_new_upload_of_the_edit() {
+    let text = r#"hearth-sync-scenario 2
+seed 75
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web mkdir "d2"
+web create "d2/n2" c4
+web create "d2/y" c8
+web create "d2/keep" c40
+settle
+fault "Desk" offline
+"Desk" mkdir "n5"
+"Desk" rename "d2/n2" "n5/n2"
+"Desk" edit "n5/n2" c8
+"Desk" delete "d2/y"
+admin mount-move "Team" "n5"
+web delete "d2/n2"
+fault "Desk" online
+settle
+"#;
+    passes_text(text);
+    let mut wrong = run(
+        &Scenario::parse(text).expect("the scenario"),
+        Mutant::HoldsUnsentEdits,
+    );
+    let row = wrong
+        .steps
+        .iter()
+        .find_map(|s| {
+            let synced = &s.after.devices["Desk"].synced;
+            Some((synced.id_at("d2/y")?, synced.get("d2/y")?.clone()))
+        })
+        .expect("the second file's row");
+    // The delete is never sent: the row stays, and Hearth keeps the file.
+    let mut had = false;
+    for step in &mut wrong.steps {
+        let d = step.after.devices.get_mut("Desk").expect("the device");
+        had |= d.synced.id_at("d2/y").is_some();
+        if had && d.synced.id_at("d2/y").is_none() {
+            let synced = std::sync::Arc::make_mut(&mut d.synced);
+            synced.entries.insert("d2/y".to_string(), row.1.clone());
+            synced.ids.insert("d2/y".to_string(), row.0);
+        }
+        if had && step.after.server.tree.id_at("d2/y").is_none() {
+            let tree = std::sync::Arc::make_mut(&mut step.after.server.tree);
+            tree.entries.insert("d2/y".to_string(), row.1.clone());
+            tree.ids.insert("d2/y".to_string(), row.0);
+        }
+    }
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I10
+                && v.expected
+                    .contains("an unsent edit behind a hold of a mount")
+                && v.path.as_deref() == Some("n5/n2")),
+        "{}",
+        all_found(&wrong)
+    );
+    // And the row itself, a delete never sent, is not excused under I8
+    // as the entry the held file went up as.
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8 && v.path.as_deref() == Some("d2/y")),
+        "{}",
+        all_found(&wrong)
+    );
+}
