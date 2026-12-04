@@ -8,8 +8,10 @@ servers, and the phone app with its file providers.
 Status: early. The core (the engine's state machine, planner and
 executor), its state database and the reference model with its checkers
 exist. The core is tested against a fake disk and a fake Hearth; the
-simulator that runs it against the model is being built. There is no real
-file system or HTTP code yet, so it does not sync real folders yet.
+simulator that runs it against the model is being built. Of the real file
+system there is so far only the reading of one item's identity, with tests
+that hold real disks to what the engine assumes of it; there is no HTTP
+code yet, so it does not sync real folders yet.
 
 ## What it is built to do
 
@@ -86,8 +88,13 @@ kept with the server. `CONTRACT` names the version this code implements.
 - `crates/model`: the reference model and one checker per guarantee,
   with a seeded scenario generator, a plain-text scenario format and a
   shrinker (see Checking it). It depends on no other crate here.
-- `crates/fs`, `crates/remote`, `crates/sim`, `crates/cli`, `crates/ffi`
-  and `crates/desktop` are placeholders so far.
+- `crates/fs`: the reading of one item's kind, file number, birth time,
+  size and times on Linux, macOS and Windows, and tests that hold a real
+  disk on each to what the engine assumes of them (a second time, on
+  Linux, on a volume without birth times: set `HEARTH_FS_NOBIRTH_DIR` to
+  a folder on one). Nothing else of the file system yet.
+- `crates/remote`, `crates/sim`, `crates/cli`, `crates/ffi` and
+  `crates/desktop` are placeholders so far.
 - `docs/model.md`: the model's rules, the scenario format, open findings.
 - `docs/model-needs.md`: what a runner must observe for the checkers.
 - `docs/observation.md`: what checkers and the simulator can observe.

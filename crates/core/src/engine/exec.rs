@@ -2124,6 +2124,7 @@ impl<S: Store> Engine<S> {
                     Err(e) => return fail(Fail::fs(&e)),
                 };
                 t.new_file_id = Some(m.file_id);
+                self.runtime.entry(op.id).or_default().placed = Some((m.size, m.mtime_ns));
                 op.expect_hash = Some(got);
                 op.state = OpState::Verified;
                 Ok(Outcome::Continue(vec![
@@ -2189,6 +2190,19 @@ impl<S: Store> Engine<S> {
                 Ok(Outcome::Continue(vec![Write::PutOp(op)]))
             } else if at_temp.is_some() && at_temp == t.new_file_id {
                 op.state = OpState::Verified;
+                Ok(Outcome::Continue(vec![Write::PutOp(op)]))
+            } else if at_temp.is_some() && at_target.is_some() && op.target_name.is_none() {
+                // The exchange was made (the file it took out is under
+                // the temporary name) and the downloaded file is no
+                // longer at the target: the person removed it and put
+                // another there before this start. The file taken out is
+                // examined as after any exchange, and the picture of the
+                // target is written from a look at it
+                // (`downloaded_pictures`): the person's file, to be read.
+                // Planned again from here, the taken file could not be
+                // put back at a place that is taken, and the operation
+                // stayed listed until the person moved their file away.
+                op.state = OpState::Swapped;
                 Ok(Outcome::Continue(vec![Write::PutOp(op)]))
             } else {
                 fail(Fail::replan().rescan(rec.local.as_ref().and_then(|l| l.parent)))
@@ -2275,6 +2289,78 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// The local picture and the base for a download that is in place,
+    /// from a look at what stands at the target now. A step that
+    /// finishes a download, in the run that began it or after a start
+    /// from the journal, records Hearth's content as the device's only
+    /// for the file the engine itself put there:
+    ///
+    /// - in the run that wrote it, the file with the number the journal
+    ///   holds and the size and modification time the engine read just
+    ///   before it put the file in place (`OpRuntime::placed`);
+    /// - otherwise (after a start those are not known; or they differ)
+    ///   the file whose content, read now, is the content downloaded.
+    ///
+    /// Anything else there is the person's: a save into the file, or
+    /// another file made at the name, since the engine put its own in
+    /// place. Its picture is written without a hash, so it is read, and
+    /// the base says what both sides held (Hearth's content, which was
+    /// on the device for that moment): the rows then send the person's
+    /// content as an edit of it, or keep both where Hearth changed too.
+    ///
+    /// Before, the picture took the size and time from the disk and the
+    /// hash from the download, whatever stood there: a process killed
+    /// after Hearth's content was in place, and a save before the next
+    /// start, left the person's content recorded as synced with
+    /// Hearth's hash. Nothing was sent, and Hearth's next version
+    /// replaced it with no copy kept (I1, I2; the simulator's races
+    /// crash-replace-file-edit and -remake, 2026-12-05).
+    fn downloaded_pictures(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        rec: &NodeRecord,
+        parent: Option<NodeId>,
+        name: &LocalName,
+        target: &LocalPath,
+    ) -> EngineResult<FsResult<(LocalRow, SyncedRow)>> {
+        let mut l = match self.fresh_local(
+            env,
+            op.node,
+            parent,
+            name,
+            target,
+            Kind::File,
+            op.expect_hash,
+        ) {
+            Ok(l) => l,
+            Err(e) => return Ok(Err(e)),
+        };
+        let t = self.store.transfer(op.id)?;
+        // The two tests before the read only spare it (mutants DP2 and
+        // DP3 survive: the read alone gives the same answer): a download
+        // finished in the run that wrote it is not read twice, and a
+        // file of another size is not read at all.
+        let written = t.as_ref().and_then(|t| t.new_file_id) == Some(l.file_id)
+            && self.runtime.get(&op.id).and_then(|r| r.placed) == Some((l.size, l.mtime_ns));
+        let ours = written
+            || (t.as_ref().is_some_and(|t| t.total == l.size)
+                && match read_hash(self.outside(env)?, target, l.size, self.cfg.range_size) {
+                    Ok(h) => Some(h) == op.expect_hash,
+                    Err(e) => return Ok(Err(e)),
+                });
+        let mut s = Self::base_from(&l, Self::read_etag(op, rec));
+        if !ours {
+            l.hash = None;
+            // The base is Hearth's content, not this file: its size is
+            // that content's (read only where Hearth knows no hash of an
+            // entry, R19; no scene of this step has such an entry, and
+            // mutant DP5 survives).
+            s.size = t.map_or(s.size, |t| t.total);
+        }
+        Ok(Ok((l, s)))
+    }
+
     /// A new file is in place: record it on both pictures and the base.
     fn download_new_done(
         &mut self,
@@ -2292,19 +2378,11 @@ impl<S: Store> Engine<S> {
             return fail(Fail::fs(&e));
         }
         self.make_durable()?;
-        let l = match self.fresh_local(
-            env,
-            op.node,
-            op.target_parent,
-            &name,
-            target,
-            Kind::File,
-            op.expect_hash,
-        ) {
-            Ok(l) => l,
-            Err(e) => return fail(Fail::fs(&e)),
-        };
-        let s = Self::base_from(&l, Self::read_etag(op, rec));
+        let (l, s) =
+            match self.downloaded_pictures(env, op, rec, op.target_parent, &name, target)? {
+                Ok(x) => x,
+                Err(e) => return fail(Fail::fs(&e)),
+            };
         let mut done = Vec::new();
         if let Some(holder) = self.holder_giving_way(op)? {
             // E40: the device's file under the other spelling gives up its
@@ -2466,7 +2544,7 @@ impl<S: Store> Engine<S> {
         {
             return fail(Fail::fs(&e));
         }
-        match self.download_done_writes(env, &op, rec, &l, &target) {
+        match self.download_done_writes(env, &op, rec, &l, &target)? {
             Ok(w) => b.extend(w),
             Err(e) => return fail(Fail::fs(&e)),
         }
@@ -2485,22 +2563,17 @@ impl<S: Store> Engine<S> {
         rec: &NodeRecord,
         l: &LocalRow,
         target: &LocalPath,
-    ) -> FsResult<Batch> {
-        let new_l = self.fresh_local(
-            env,
-            op.node,
-            l.parent,
-            &l.name,
-            target,
-            Kind::File,
-            op.expect_hash,
-        )?;
-        let mut s = Self::base_from(&new_l, Self::read_etag(op, rec));
+    ) -> EngineResult<FsResult<Batch>> {
+        let (new_l, mut s) =
+            match self.downloaded_pictures(env, op, rec, l.parent, &l.name, target)? {
+                Ok(x) => x,
+                Err(e) => return Ok(Err(e)),
+            };
         if let Some(old) = &rec.synced {
             s.parent = old.parent;
             s.name.clone_from(&old.name);
         }
-        Ok(vec![Write::PutLocal(new_l), Write::PutSynced(s)])
+        Ok(Ok(vec![Write::PutLocal(new_l), Write::PutSynced(s)]))
     }
 
     /// The replaced file, examined and found to be the synced content (or
@@ -2533,7 +2606,7 @@ impl<S: Store> Engine<S> {
             if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
                 return fail(Fail::fs(&e));
             }
-            return match self.download_done_writes(env, &op, rec, &l, &target) {
+            return match self.download_done_writes(env, &op, rec, &l, &target)? {
                 Ok(mut w) => {
                     w.extend(approval);
                     Ok(Outcome::Done(w))
@@ -2572,7 +2645,7 @@ impl<S: Store> Engine<S> {
             Ok(_) => {
                 // Gone to the trash before a stop (the downloaded file is
                 // at the target since the swap).
-                return match self.download_done_writes(env, &op, rec, &l, &target) {
+                return match self.download_done_writes(env, &op, rec, &l, &target)? {
                     Ok(w) => Ok(Outcome::Done(w)),
                     Err(e) => fail(Fail::fs(&e)),
                 };
@@ -2580,7 +2653,7 @@ impl<S: Store> Engine<S> {
             Err(e) => return fail(Fail::fs(&e)),
         }
         match self.outside(env)?.fs.move_to_system_trash(&temp, &target) {
-            Ok(_place) => match self.download_done_writes(env, &op, rec, &l, &target) {
+            Ok(_place) => match self.download_done_writes(env, &op, rec, &l, &target)? {
                 Ok(w) => Ok(Outcome::Done(w)),
                 Err(e) => fail(Fail::fs(&e)),
             },
@@ -2629,7 +2702,7 @@ impl<S: Store> Engine<S> {
         if swapped && at_temp.is_none() {
             // The old file is no longer under the temporary name: it left
             // by the trash after all, and the new file stays.
-            return match self.download_done_writes(env, op, rec, &l, &target) {
+            return match self.download_done_writes(env, op, rec, &l, &target)? {
                 Ok(w) => Ok(Outcome::Done(w)),
                 Err(e) => fail(Fail::fs(&e)),
             };
@@ -2862,6 +2935,7 @@ impl<S: Store> Engine<S> {
                         self.runtime.insert(
                             op.id,
                             OpRuntime {
+                                placed: None,
                                 hasher: Some(crate::ids::ContentHasher::new()),
                                 next_chunk: 1,
                                 stored: s.chunks.into_iter().collect(),
@@ -2915,6 +2989,7 @@ impl<S: Store> Engine<S> {
                                 self.runtime.insert(
                                     op.id,
                                     OpRuntime {
+                                        placed: None,
                                         hasher: Some(crate::ids::ContentHasher::new()),
                                         next_chunk: 1,
                                         stored: s.chunks.into_iter().collect(),
@@ -4055,7 +4130,7 @@ impl<S: Store> Engine<S> {
             if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
                 return fail(Fail::fs(&e));
             }
-            let mut b = Self::delete_done_writes(op.node, rec, l);
+            let mut b = self.delete_done_writes(env, op.node, rec, l, path)?;
             if rec.remote.is_some() {
                 // With the node, `DelNode` takes the approval too.
                 b.extend(approval);
@@ -4179,11 +4254,19 @@ impl<S: Store> Engine<S> {
         let temp = layout::temp_for(op.id);
         match self.outside(env)?.fs.stat(&temp) {
             Ok(Some(_)) => {}
-            Ok(None) => return Ok(Outcome::Done(Self::delete_done_writes(op.node, rec, l))),
+            // It went to the trash before a stop cut the step off from
+            // its record.
+            Ok(None) => {
+                return Ok(Outcome::Done(
+                    self.delete_done_writes(env, op.node, rec, l, path)?,
+                ));
+            }
             Err(e) => return fail(Fail::fs(&e)),
         }
         match self.outside(env)?.fs.move_to_system_trash(&temp, path) {
-            Ok(_place) => Ok(Outcome::Done(Self::delete_done_writes(op.node, rec, l))),
+            Ok(_place) => Ok(Outcome::Done(
+                self.delete_done_writes(env, op.node, rec, l, path)?,
+            )),
             Err(e) => match Self::trash_refused(&e) {
                 None => fail(Fail::fs(&e)),
                 Some(listing) => {
@@ -4288,9 +4371,15 @@ impl<S: Store> Engine<S> {
         self.make_durable()?;
         if &place == path
             && synced.is_some()
-            && let Ok(fresh) =
+            && let Ok(mut fresh) =
                 self.fresh_local(env, op.node, l.parent, &l.name, path, Kind::File, synced)
         {
+            // Found back at its place after a stop, it may have been
+            // saved into since: the hash stands only for the size and
+            // time it was read from. (No scene stops a removal between
+            // the file's way back and its record with a save between;
+            // mutant DP8 survives.)
+            hash_only_for_what_it_was_read_from(l, &mut fresh);
             b.push(Write::PutLocal(fresh));
         } else if let Some(p) = l.parent {
             self.scan_queue.entry(p).or_insert(false);
@@ -4311,15 +4400,35 @@ impl<S: Store> Engine<S> {
     /// The pictures' change when a removal from the disk is done: the
     /// file's local picture and base go (the node with them when Hearth
     /// holds nothing of it), and its folder is planned again.
-    fn delete_done_writes(n: NodeId, rec: &NodeRecord, l: &LocalRow) -> Batch {
+    ///
+    /// With a look at the name the file left: the file is under the
+    /// temporary name or in the trash by now, so what stands at its name
+    /// is not it. The person put it there since the removal began
+    /// (across a stop: the read after the start took it for the file,
+    /// edited, under the very picture this record removes). The folder
+    /// is read again, so that item is found as the new one it is.
+    /// Without the read it stayed on the device with no picture: never
+    /// sent and not listed (the simulator's races
+    /// crash-to-computer-trash, 2026-12-05). One look per removal.
+    fn delete_done_writes(
+        &mut self,
+        env: &mut Env<'_>,
+        n: NodeId,
+        rec: &NodeRecord,
+        l: &LocalRow,
+        path: &LocalPath,
+    ) -> EngineResult<Batch> {
         let mut b = vec![Write::DelLocal(n), Write::DelSynced(n)];
         if rec.remote.is_none() {
             b.push(Write::DelNode(n));
         }
         if let Some(p) = l.parent {
             b.push(Write::MarkDirty(p));
+            if !matches!(self.outside(env)?.fs.stat(path), Ok(None)) {
+                self.scan_queue.entry(p).or_insert(false);
+            }
         }
-        b
+        Ok(b)
     }
 
     fn op_remove_local_folder(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {
