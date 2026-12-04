@@ -33,7 +33,8 @@ pub trait Clock {
     /// boots differ, and then `monotonic_ns` of one says nothing about the
     /// other. An empty answer means the host cannot tell: the guard then
     /// takes every reading as a new boot, which only ever lengthens a quiet
-    /// period.
+    /// period. The engine asks at every reading of its timeline, several
+    /// times a step: a host reads the id once, at its start, and keeps it.
     fn boot_id(&self) -> String;
 }
 

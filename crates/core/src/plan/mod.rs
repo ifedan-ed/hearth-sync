@@ -591,6 +591,21 @@ impl<'a> Planner<'a> {
                 )?
                 .is_none()
             {
+                // Only Hearth's move in: the base's place is outside this
+                // mount. A base inside it means the person moved the item
+                // out of the mount on the device (then removed the
+                // mount's folder): that is E58's cross-mount move, a copy
+                // at the new place. The device's picture becomes a node of
+                // its own, which goes up new in the mount it sits in; the
+                // mount's node keeps its entry and base and waits with the
+                // absent root, so nothing is deleted at the old place
+                // (review 2026-12-04, finding 1: the split read the
+                // person's move as Hearth's, and the file left home).
+                if let Some(s) = &rec.synced
+                    && self.base_mount(s)?.is_none_or(|bm| bm == rec.mount)
+                {
+                    return self.split_local(&rec);
+                }
                 // An item the person made inside a moved folder has no
                 // entry to split off: it only goes back to that mount.
                 let mut w = match self.split_remote(&rec)? {
@@ -2569,12 +2584,17 @@ impl<'a> Planner<'a> {
             && self.mounts.values().any(|m| m.root_node == rec.node)
             && self.local_place(&orec) == self.remote_place(&orec)?
         {
-            // E50's other half (seed 46119): a mount's root whose place
-            // an item of another mount holds, exactly, where Hearth has it
-            // too. That item has nowhere to go, and a mount's root never
-            // steps aside (5.2): waiting for it was waiting for ever,
-            // listed `Stuck` as a fault. The mount is the clash, listed,
-            // and looks again when the holder changes or goes.
+            // E50's other half: a mount's root whose place an item of
+            // another mount holds, exactly, where Hearth has it too. That
+            // item has nowhere to go, and a mount's root never steps aside
+            // (5.2): waiting for it is waiting for ever, listed `Stuck` as
+            // a fault. The mount is the clash, listed, and looks again when
+            // the holder changes or goes. Contract (o) section 4 never
+            // places a mount at a name a home entry holds, so this is met
+            // only while the device's picture of the holder is behind
+            // Hearth's (review 2026-12-04, finding 3); no reachable scene
+            // reaches it, and it is kept so that such a lag is a listing,
+            // not a fault.
             return Ok(self.clash(
                 rec.node,
                 o,

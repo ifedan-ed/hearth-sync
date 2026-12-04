@@ -834,6 +834,9 @@ facts: the engine looks for itself.
   to the host (`wake_at`, `until_ns`, `retry_at_ns`, an operation's
   `next_try`) are wall moments: the timer's delay from the clock's
   present reading.
+  The boot's id is asked for at every reading of the timeline, several
+  times a step: a host reads it once, at its start, and hands back the
+  kept value (on Linux, `/proc/sys/kernel/random/boot_id` read once).
 - `Random`: the system's random source (the root marker, backoff jitter).
 - `Scheduler`: `FirstReady`.
 
