@@ -1866,6 +1866,9 @@ fn seed_20841_an_unchanged_folder_moved_out_leaves_with_hearths_delete() {
     look_at_both(&mut w, &mut e);
     assert_empty(&listed(&e));
     assert!(!w.fs.exists(&["d6", "p5", "f15.txt"]));
+    // Taken away by the ordinary removal (3.7: examined first, removed
+    // where Hearth's trash keeps the content, else the computer's trash).
+    assert_nothing_lost(&w, &[b"g", b"c22"]);
     assert_eq!(
         w.fs.read_file(&["Club", "f4.txt"]).as_deref(),
         Some(&b"c22"[..])
@@ -1895,5 +1898,68 @@ fn seed_20841_an_edited_file_moved_out_of_a_read_only_share_that_hearth_deleted_
         Some(&b"g edited here"[..])
     );
     assert!(!w.fs.exists(&["Club", "f4.txt", "g"]));
+    assert_converged(&w, &e);
+}
+
+/// review-core7, finding 2 (the reviewer's scene): home's folder `Team`
+/// is renamed `Old` on the web, a share arrives at `Team`, and the web
+/// moves `h.txt`, which the device has edited, into the share. The
+/// renamed folder is on its way off the name, so it does not hold the
+/// share's place for good: the share syncs here, and the edit follows
+/// its entry into it. One file; nothing through the trash.
+#[test]
+fn rv7_a_share_arriving_where_a_renamed_home_folder_stood_takes_the_edit_moved_into_it() {
+    let (mut w, mut e) = synced(
+        47_070,
+        VolumeRules::LINUX,
+        &[(&["Team", "old.txt"], b"old"), (&["h.txt"], b"h synced")],
+    );
+    w.fs.write(&["h.txt"], b"h edited here");
+    w.remote.client_move(&["Team"], &["Old"]);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_move(&["h.txt"], &["Team", "h.txt"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["Team", "h.txt"]).as_deref(),
+        Some(&b"h edited here"[..]),
+        "the share syncs here: the edit follows its entry"
+    );
+    assert!(
+        w.remote.read_path(&["h.txt"]).is_none(),
+        "no second file in home"
+    );
+    assert_empty(&w.fs.trash);
+    assert_converged(&w, &e);
+}
+
+/// The same with the file unchanged on the device: it moves into the
+/// share on the disk; nothing goes through the trash or is read again.
+#[test]
+fn rv7_a_share_arriving_where_a_renamed_home_folder_stood_takes_the_file_moved_into_it() {
+    let (mut w, mut e) = synced(
+        47_071,
+        VolumeRules::LINUX,
+        &[(&["Team", "old.txt"], b"old"), (&["h.txt"], b"h synced")],
+    );
+    w.remote.client_move(&["Team"], &["Old"]);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_move(&["h.txt"], &["Team", "h.txt"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "h.txt"]).as_deref(),
+        Some(&b"h synced"[..])
+    );
+    assert_empty(&w.fs.trash);
+    assert_empty(&listed(&e));
     assert_converged(&w, &e);
 }

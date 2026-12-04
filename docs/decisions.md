@@ -2,6 +2,31 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: an item on its way off a name does not hold a mount's place (review-core7, finding 2)
+
+`Planner::place_holder` read any item with an entry or a base at a
+mount's exact name as holding the place for good, so the mount counted
+as one this device does not sync (ruling B.1). Home's `Team` renamed
+`Old` on the web, a share arriving at `Team`, and `h.txt` (edited on
+the device, unsent) moved into the share by the web: the edit went up
+as a second `h.txt` in home; unedited, the file went through the
+computer's trash and was downloaded again. A regression against
+967222a. Now the holder is "for good" only if it stays: Hearth has it
+at this very place. One Hearth moved, renamed or deleted is leaving the
+name (R42's reading of names: an item that is itself waiting to go does
+not hold one); the mount's items wait for it, and the mount syncs here
+once it is off. The edit lands on `Team/h.txt`, one file. Regressions,
+failing before:
+`rv7_a_share_arriving_where_a_renamed_home_folder_stood_takes_the_edit_moved_into_it`
+(the reviewer's) and `..._takes_the_file_moved_into_it` (nothing
+through the trash).
+
+On seed 20841's entry below: the unedited file that leaves by row D is
+taken away by the ordinary removal of 3.7 (examined first; removed
+where Hearth's trash keeps the content, else moved to the computer's
+trash), pinned by `assert_nothing_lost` in
+`seed_20841_an_unchanged_folder_moved_out_leaves_with_hearths_delete`.
+
 ## 2026-12-04: a move out of a mount is not undone for an entry Hearth deleted (the simulator's seed 20841)
 
 The scene. In a read-only share the web makes the folder `Club/f4.txt`

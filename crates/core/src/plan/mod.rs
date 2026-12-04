@@ -3869,7 +3869,22 @@ impl<'a> Planner<'a> {
             return Ok(None);
         }
         if hrec.remote.is_some() || hrec.synced.is_some() {
-            return Ok(Some(PlaceHeld::ForGood));
+            // An item with an entry or a base holds the place for good
+            // only if it stays there: Hearth has it at this very place.
+            // One that Hearth moved or renamed away, or deleted, is on
+            // its way off the name (as R42 says of names: an item that
+            // is itself waiting to go does not hold one), and the mount
+            // syncs here a moment later: the mount's items wait for it.
+            // Read as "for good", an edit Hearth had moved into a share
+            // arriving at a renamed folder's old name went up as a
+            // second file in home (review-core7, finding 2).
+            let stays =
+                hrec.remote.is_some() && self.remote_place(&hrec)? == self.local_place(&hrec);
+            return Ok(Some(if stays {
+                PlaceHeld::ForGood
+            } else {
+                PlaceHeld::NotYet(Some(h))
+            }));
         }
         Ok(match self.mount_place_taken(&hrec, root)? {
             Taken::Listed(_) => Some(PlaceHeld::ForGood),
