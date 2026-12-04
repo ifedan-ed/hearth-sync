@@ -2,6 +2,67 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-04 (late night): the simulator's first findings, the seventh review, the reading of the proof (sync-model, branch model-fix, not merged; HALF DONE, the proof of record not run)
+
+On top of the second round (a587e70). Rulings are quoted in
+docs/model.md, "The simulator's first full reading and the seventh
+review". Each change has a regression that fails without it; the
+reverts were run in a scratch copy of the tree with a build of its own
+(debug, the test machine), as in the entry below.
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| R52's risk follows the entry through its person's unsent rename (quick seeds 20869, 20511) | `outside_change`'s `moved()` | `sim_20869_a_backend_edit_downloaded_over_a_renamed_file_is_r52s_risk` |
+| R54 (question M22, closed by the owner 2026-12-04): the risk also where Hearth deletes or trashes the entry (quick seeds 20801, 20577) | `entry_gone` | `sim_20801_a_backend_edit_then_hearths_delete_is_r52s_risk` |
+| what was saved into a replaced root's folder leaves the counts at root-back (quick seed 20843) | the drop in `check_versions` | `sim_20843_what_was_saved_into_a_replaced_roots_folder_leaves_with_it` |
+| a row written while the root is away is judged by the disk as last seen (quick seed 20988) | `seen_before_the_root_left` | `sim_20988_a_row_written_while_the_root_is_away_records_what_was_read` |
+| `no_trash` true of every removal reported `deleted` (quick seed 20819) | the `reported_deleted` disjunct | `sim_20819_no_trash_is_true_of_a_removal_reported_deleted` |
+| review 7, finding 1: a moved item is followed only while it is the same item | the two stops in `rows_and_places_when_moved` | `review7_finding_1_a_new_file_at_an_old_place_inherits_no_entry` |
+| finding 2, stand-in: row B's folder at a mount's place is the person's | `kept_by_row_b` in `known` | both `review7_finding_2_*` |
+| finding 2, checker: the unedited rest may leave a listed folder | the filter in the untouched rule | `review7_finding_2_row_bs_folder_at_a_mounts_place_stays_listed_and_the_rest_leaves` |
+| finding 3: an upload is an entry the device made out of that file (`History::went_up_as`), in the rule | the call in `held_edits` | both `review7_finding_3_*` |
+| the same in I8's allowance | the call in `moved_into_held_folder` | `review7_finding_3_a_deleted_files_row_is_no_new_upload_of_the_edit` |
+| finding 4: `read_only_edit` behind a hold by the carrying row only | `!all.behind_a_mount_hold(path)` | `review7_finding_4_read_only_edit_behind_a_hold_is_judged_by_the_carrying_row` |
+| note (a): row A's copy is `read_only_create` | `!row_a_copy` | `review7_note_a_row_as_copy_listed_read_only_edit_is_untrue` |
+| note 7: rights at the entry's mount | the entry's path | `review7_note_7_rights_are_judged_at_the_entry_and_at_a_replaced_file` |
+| note 7: the right to delete of a move onto an item | that disjunct | the same test |
+| finding 5, stand-in: the edit's folder steps aside | the branch (name kept instead) | both `review7_finding_5_*` |
+| finding 5, checker: a row in the folder made aside | `in_the_folder_or_one_aside` | `review7_finding_5_the_edits_folder_steps_aside_where_hearths_file_may_not_move` |
+| a refused held edit stays listed after its row is gone | `refused_copies.extend(sent.refused)` | the same test |
+| the stand-in sends an edit before the moves | the preference | six `seed_*_of_the_reading_on_58d92bf_passes` (24, 3374, 5104, 7394, 9796, 14331) |
+| a move's target judged by its place too | `rights_at` | `seed_1048_of_the_reading_on_58d92bf_passes` |
+| a file made in a waiting mount's own folder is not point 4's | the exclusion in `made_in_a_moved_folder` | `seed_17438_a_file_made_in_a_waiting_mounts_own_folder_waits_with_it` |
+
+One filter (rows of entries other files stood for) was built for
+finding 3 and removed again: with `went_up_as` no regression failed
+without it. The second companion asked for seed 20988 is
+`sim_20988_companion_a_delete_sent_while_the_root_is_away_is_reported`.
+
+Three older companions changed their construction, not their scenario
+(`seed_16900_companion_*`, `seed_20574_companion_*`,
+`seed_53875_a_no_trash_rows_place_*`): the ruling on seed 20819 makes
+the listing they called untrue true; see docs/model.md.
+
+What ran:
+
+| What | Where | Commit | Result |
+| --- | --- | --- | --- |
+| the regression file, debug (`cargo test -p hearth-sync-model --locked --test regressions`) | the test machine | the tree of this entry's commit | 575 passed |
+| clippy, the model crate, all targets, warnings as errors; `cargo fmt --all --check` | the test machine | the same | clean |
+| the reverts above, each with its tests | the test machine, a scratch copy | as each change came | each fails as listed |
+| scenarios written by hand for each change (replay, every step printed) | the test machine | as each change came | 0 violations each at the end |
+| the whole proof as `.github/workflows/model-proof.yml`, as a reading | the test machine, four runs at a time, from a checkout frozen at 58d92bf | 58d92bf | stopped after ten spans of 27 (the head had moved on): spans 10000, 12000 and 18000 passed; red seeds 24, 1048, 3374, 5104, 6866, 7394, 9796, 14331, 16511 (the stand-in's own panics, and 6866 I10) and 17438 (I10); all ten are regressions now and pass. No determinism pair ran |
+
+Not run on this head: the release suites, the proof of record
+and its three determinism pairs. Spans 20000 to 52000 have not been
+read on any head of this round.
+
+Not built yet (the rulings are quoted in docs/model.md): the device
+side of point 3's conflict copy by the lead's decision (the seventh
+review's finding 6); the delete-and-recreate scene; the simulator's
+seed 43; the two cases of a waiting mount (seeds 21045, 21031); the
+three plan rulings; the rule on named pause crossings.
+
 ## 2026-12-04 (night): the ruling's second round and the sixth review (sync-model, branch model-fix, not merged; the whole proof started on this head, not finished)
 
 The lead's second round on "Holds keep names and moves, never unsent
@@ -76,7 +137,7 @@ The sixth review's finding 5 and notes, answered:
 Regressions (tests/regressions.rs, at the end; no older scenario
 changed, none removed), and the change each fails without. Shown by
 reverting one change at a time in a scratch copy of the tree with a
-build of its own (the build server, debug; the first eighteen against
+build of its own (the test machine, debug; the first eighteen against
 the round's tests, the last three against the whole file):
 
 | Change reverted | Tests that then fail |
@@ -111,17 +172,17 @@ of this entry change documents only):
 
 | What | Where | On | Result |
 | --- | --- | --- | --- |
-| `cargo test -p hearth-sync-model --release --locked --no-fail-fast --lib --test decision_table --test mutants --test regressions --test rulings --test replay` | the rented arm64 machine (`armrun cargo-bench`) | 58d92bf | lib 110, decision_table 92, mutants 56, regressions 544, replay 1, rulings 34: all passed |
-| the same | the rented x86 machine | 067ad89 (one commit earlier) | the same counts, all passed |
-| the same, the first run of the round | the rented x86 machine | ee247ee | regressions 536 passed, 6 failed: seeds 15829, 7137 (two) by the history's rows after a lost database; seeds 22805, 35107 (two) by the two faults of the merge the refusing Hearth found. All fixed after it |
-| the regression file, debug | the build server | the tree of 58d92bf | 544 passed |
-| clippy, the model crate, all targets, warnings as errors; `cargo fmt --all --check` | the build server | the tree of 58d92bf | clean |
-| 29 scenarios written by hand for the round (replay, every step printed) | the build server | the tree of 58d92bf | 0 violations each |
-| the reverts of the table above | the build server, a scratch copy with a build of its own | the trees of a4e67a1 to 067ad89, as each change came | each fails as listed |
-| the whole proof: seeds 0 to 53999 in spans of 2,000 with the coverage gate, and the three determinism pairs (500 seeds at 0, 17000 and 52000, twice each), the command and variables of `.github/workflows/model-proof.yml` | the project's own run machine (`syncrun cargo-bench`, four at a time, from a checkout frozen at 58d92bf) | 58d92bf | started; not finished when this was written. Results go into the next entry |
+| `cargo test -p hearth-sync-model --release --locked --no-fail-fast --lib --test decision_table --test mutants --test regressions --test rulings --test replay` | a test machine (arm64) | 58d92bf | lib 110, decision_table 92, mutants 56, regressions 544, replay 1, rulings 34: all passed |
+| the same | a test machine (x86) | 067ad89 (one commit earlier) | the same counts, all passed |
+| the same, the first run of the round | a test machine (x86) | ee247ee | regressions 536 passed, 6 failed: seeds 15829, 7137 (two) by the history's rows after a lost database; seeds 22805, 35107 (two) by the two faults of the merge the refusing Hearth found. All fixed after it |
+| the regression file, debug | the test machine | the tree of 58d92bf | 544 passed |
+| clippy, the model crate, all targets, warnings as errors; `cargo fmt --all --check` | the test machine | the tree of 58d92bf | clean |
+| 29 scenarios written by hand for the round (replay, every step printed) | the test machine | the tree of 58d92bf | 0 violations each |
+| the reverts of the table above | the test machine, a scratch copy with a build of its own | the trees of a4e67a1 to 067ad89, as each change came | each fails as listed |
+| the whole proof: seeds 0 to 53999 in spans of 2,000 with the coverage gate, and the three determinism pairs (500 seeds at 0, 17000 and 52000, twice each), the command and variables of `.github/workflows/model-proof.yml` | the test machine (four runs at a time, from a checkout frozen at 58d92bf) | 58d92bf | started; not finished when this was written. Results go into the next entry |
 
 Not run: clippy over the whole workspace (only the model crate
-changed). A span of the proof started on the rented x86 machine at
+changed). A span of the proof started on a test machine (x86) at
 ee247ee and at 067ad89 was stopped unfinished when the jobs moved.
 
 Not built, and what I believe may be wrong (docs/model.md, "What is
@@ -201,7 +262,7 @@ changed, none removed; `SEED_28211` also stays in seed 21272's family):
 
 Each fails without its change. Shown by reverting one change at a time
 in a scratch copy of the tree and running these tests there (on the
-build server, one focused run each, debug build):
+test machine, one focused run each, debug build):
 
 | Change reverted | Tests that then fail |
 | --- | --- |
@@ -222,12 +283,12 @@ What ran, where, at which commit:
 
 | What | Where | On | Result |
 | --- | --- | --- | --- |
-| clippy, the model crate, all targets, warnings as errors (`cargo clippy -p hearth-sync-model --all-targets --locked -- -D warnings`) | the build server, capped | 873ec56 | clean |
-| `cargo fmt --all --check` | the build server | 873ec56 | clean |
-| the 17 new regressions with seeds 14152, 21272 and 46119's (23 tests), debug | the build server, one focused run | the tree of 873ec56 | 23 passed |
-| the mutant's test `i10_keeps_an_unsent_edit_waiting_behind_a_mount` | the build server, focused; and in the suite run below | the tree of 873ec56 less the checker (fails, as it must); the earlier tree (passes) | as said |
-| 26 scenarios written by hand for the ruling (replay, every step printed) | the build server, one focused run | the tree of 873ec56 | 0 violations each |
-| the reverts of the table above, one focused run each | the build server, a scratch copy | the tree of 873ec56 | each fails as listed |
+| clippy, the model crate, all targets, warnings as errors (`cargo clippy -p hearth-sync-model --all-targets --locked -- -D warnings`) | the test machine, capped | 873ec56 | clean |
+| `cargo fmt --all --check` | the test machine | 873ec56 | clean |
+| the 17 new regressions with seeds 14152, 21272 and 46119's (23 tests), debug | the test machine, one focused run | the tree of 873ec56 | 23 passed |
+| the mutant's test `i10_keeps_an_unsent_edit_waiting_behind_a_mount` | the test machine, focused; and in the suite run below | the tree of 873ec56 less the checker (fails, as it must); the earlier tree (passes) | as said |
+| 26 scenarios written by hand for the ruling (replay, every step printed) | the test machine, one focused run | the tree of 873ec56 | 0 violations each |
+| the reverts of the table above, one focused run each | the test machine, a scratch copy | the tree of 873ec56 | each fails as listed |
 | lib, decision_table, mutants, regressions, rulings, release | the bench machine | an uncommitted tree between e33e0e5 and 53cd6dc, one refactor before this head (it still parted a file from its entry before the merge, a second path that 53cd6dc removed as redundant) | lib 110, decision_table 92, mutants 56, regressions 528, rulings 34: all passed |
 
 Not run on this head by me: the whole suites (lib, decision_table,
@@ -400,7 +461,7 @@ model's own, from the open seeds of the proof on 054f9a9". What the
 simulator must follow is in docs/model-needs.md. There is no trace
 format change.
 
-Replays: cargo through the build server's lane passes MODEL_REPLAY as
+Replays: cargo through the test machine's lane passes MODEL_REPLAY as
 `--config 'env.MODEL_REPLAY="../../.scratch/..."' --config
 'env.MODEL_REPLAY_TRACE="1"'` (the lane passes no MODEL_REPLAY itself).
 
@@ -458,9 +519,8 @@ with its fix; to be confirmed by replay):
 Shrunk texts in `.scratch/runs24/seeds/s<seed>.txt` (47204's was
 interleaved with the harness's output in the log and was repaired by
 hand); replay each with `MODEL_REPLAY=../../.scratch/runs24/seeds/s<seed>.txt
-MODEL_REPLAY_TRACE=1` on the bench machine (`the bench runner <worktree> ...
-cargo test -p hearth-sync-model --release --locked --test replay --
---nocapture`). Each to be fixed at the root with its regression; then
+MODEL_REPLAY_TRACE=1` on the bench machine (`cargo test -p hearth-sync-model --release --locked --test replay --
+--nocapture` there). Each to be fixed at the root with its regression; then
 the whole proof on the final head: `.scratch/runs25/proof.sh <head>`
 (it waits for the previous driver to end, drops proof15a, removes the
 worktree model-fix-proof15, then runs seeds 0 to 53999 one span at a
@@ -514,8 +574,7 @@ Proofs this round: on 308eabe, ee6c7cc, 4901640 and 2380c20 each
 stopped once it had found seeds (all fixed and in this table). The whole
 proof on 054f9a9 (code as at 4aa4a97: the commits since are docs only)
 runs on the bench machine, one span at a time in the kept target proof15a
-(`the bench runner`; the build server's lane, server-lane.sh, only
-when the bench machine refuses), driven by `.scratch/runs24/resume.sh` and
+(the test machine's lane only when the bench machine refuses), driven by `.scratch/runs24/resume.sh` and
 `spans4.sh` in this worktree, with the proof worktree
 ../hearth-sync-wt/model-fix-proof15 and results in
 `.scratch/runs24/done.txt`. Finished clean (exit 0, 40 of 40 cells):
@@ -533,10 +592,10 @@ one-row-per-path rule in `commit` (seed 36407); the seed passed on
 e31cc8b. The driver goes on with spans 24000 to 52000 and the
 determinism pairs, to find any other seed before the fix; after the fix
 the whole proof runs again. On an all-clean result: the "ready for the delta review" entry,
-then `the bench runner's drop of proof15a`, the proof worktree removed,
+then the kept target proof15a dropped, the proof worktree removed,
 and the lane's volume hearth-sync-target-model-proof15a removed if it
 was made; the earlier volumes hearth-sync-target-model-proof15a/-b on
-the build server are to be removed too.
+the test machine are to be removed too.
 
 Open: the lead's addition to MR2 (a pause that names a (side, mount)
 whose count the model shows empty is reported), for the round after this
@@ -1326,7 +1385,7 @@ container, under the load guard):
   `MODEL_FIRST_SEED` 0, 1000, and so on to 9000 (ten runs): 10,000
   scenarios, 2,266,442 steps checked, 43,173 settled points, 17,093 of
   them against the exact outcome, no violation and no panic. 83 to 122
-  seconds per thousand seeds on the loaded build server; the longest
+  seconds per thousand seeds on the loaded test machine; the longest
   run is 3,060 steps (seed 9509).
 - `cargo clippy -p hearth-sync-model --all-targets --locked -- -D
   warnings` with the pedantic lints on in the library and in every

@@ -431,6 +431,14 @@ fn made_in_a_moved_folder(
     hearth != nfc_path(path)
         && listings.in_waiting_mount(folder)
         && !listings.is_waiting_mount(folder)
+        // (Not in the mount's own folder, kept where the device knew it
+        // while the mount waits: what the person makes there is that
+        // folder's content and waits with it. Seed 17438 of the reading
+        // on 58d92bf: a folder the person made in a read-only share
+        // whose mount then moved onto a folder of theirs.)
+        && !folders_waiting_with_a_mount(facts.device)
+            .iter()
+            .any(|end| is_within(&nfc_path(path), &nfc_path(end)))
         && facts.device.synced.id_at(&hearth).is_none()
         && facts.server.tree.id_at(&hearth).is_none()
         && facts.history.rows_when_moved(device, path).is_empty()
@@ -2424,6 +2432,16 @@ fn unsynced_not_kept(
     out
 }
 
+/// Keeps, per device, its disk as last seen with the root there
+/// (`before` is the run before a step).
+fn note_last_seen<'t>(last_seen: &mut BTreeMap<&'t str, Shared>, before: &'t Snapshot) {
+    for (name, d) in &before.devices {
+        if d.root == RootState::Present {
+            last_seen.insert(name.as_str(), d.tree.clone());
+        }
+    }
+}
+
 /// I3 (sync.md 2, sync-api 8.1 and 17; 3.17, R27, R50): "every remote
 /// write, move and delete carries the etag it expects, and Hearth refuses
 /// on mismatch"; and, as a judge can check it, "every file content that
@@ -2454,19 +2472,13 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     // Per device, since the last settled point: the person's renames, in
     // order, and every (path, content) its disk held (the lead's rulings
     // MR27 and its sequel).
-    let mut windows: BTreeMap<&str, ItemWindow> = BTreeMap::new();
-    for name in trace.start.devices.keys() {
-        windows.insert(name.as_str(), ItemWindow::default());
-    }
-    // Per device, its disk as last seen with the root there.
+    let mut windows: BTreeMap<&str, ItemWindow> = (trace.start.devices.keys())
+        .map(|name| (name.as_str(), ItemWindow::default()))
+        .collect();
     let mut last_seen: BTreeMap<&str, Shared> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         held.note(&step.after);
-        for (name, d) in &trace.before(i).devices {
-            if d.root == RootState::Present {
-                last_seen.insert(name.as_str(), d.tree.clone());
-            }
-        }
+        note_last_seen(&mut last_seen, trace.before(i));
         match &step.event {
             Event::Settled => {
                 for w in windows.values_mut() {

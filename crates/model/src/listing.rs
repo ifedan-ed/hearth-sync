@@ -394,13 +394,13 @@ struct Rename {
 }
 
 impl History {
-    /// Takes note of one step of the run: its event, and the run before
-    /// and after it. A mount has left when Hearth had it before a step
-    /// and not after, whatever took it (a share withdrawn, or a restore
-    /// to a day before the share was given).
-    pub fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
-        self.seen += 1;
-        if !std::sync::Arc::ptr_eq(&before.server.tree, &after.server.tree) {
+    /// Notes the entries a step took from Hearth's current files in a way
+    /// Hearth reports as `deleted` (`reported_deleted`).
+    fn note_removals(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
+        if std::sync::Arc::ptr_eq(&before.server.tree, &after.server.tree) {
+            return;
+        }
+        {
             // (An entry that is back, by a restore, is no longer gone; a
             // mount that left took its entries with it, which is no
             // removal Hearth reports.)
@@ -421,6 +421,65 @@ impl History {
                 }
             }
         }
+    }
+
+    /// Notes what a step did to the items themselves: a person's act
+    /// that began, ended or wrote a device item, and a device's own
+    /// create of an entry on Hearth.
+    fn note_item_acts(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
+        match event {
+            Event::Person {
+                side: Side::Device(device),
+                act:
+                    act @ (Act::Create { path, .. }
+                    | Act::Mkdir { path }
+                    | Act::Delete { path }
+                    | Act::Retype { path, .. }
+                    | Act::Copy { to: path, .. }),
+                applied: true,
+            } => {
+                self.remade
+                    .push((device.clone(), nfc_path(path), self.seen));
+                if !matches!(act, Act::Mkdir { .. } | Act::Delete { .. }) {
+                    self.written
+                        .push((device.clone(), nfc_path(path), self.seen));
+                }
+            }
+            Event::Person {
+                side: Side::Device(device),
+                act: Act::Edit { path, .. },
+                applied: true,
+            } => {
+                self.written
+                    .push((device.clone(), nfc_path(path), self.seen));
+            }
+            Event::Engine {
+                device,
+                action:
+                    crate::trace::EngineAction::Request(crate::trace::Request {
+                        kind: crate::trace::RequestKind::Write(w),
+                        ..
+                    }),
+            } if matches!(w.op, crate::trace::WriteOp::CreateFile) => {
+                let path = nfc_path(&w.path);
+                if let Some(id) = after.server.tree.id_at(&path)
+                    && before.server.tree.id_at(&path) != Some(id)
+                {
+                    self.uploads.push((device.clone(), id, self.seen));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes note of one step of the run: its event, and the run before
+    /// and after it. A mount has left when Hearth had it before a step
+    /// and not after, whatever took it (a share withdrawn, or a restore
+    /// to a day before the share was given).
+    pub fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
+        self.seen += 1;
+        self.note_removals(event, before, after);
+        self.note_item_acts(event, before, after);
         self.note_mounts(before, after);
         // (The start before the first step is judged: seed 1375.)
         if self.seen == 1 {
@@ -487,46 +546,6 @@ impl History {
                     if d == device && is_within(file, &at) {
                         *n += 1;
                     }
-                }
-            }
-            Event::Person {
-                side: Side::Device(device),
-                act:
-                    act @ (Act::Create { path, .. }
-                    | Act::Mkdir { path }
-                    | Act::Delete { path }
-                    | Act::Retype { path, .. }
-                    | Act::Copy { to: path, .. }),
-                applied: true,
-            } => {
-                self.remade
-                    .push((device.clone(), nfc_path(path), self.seen));
-                if !matches!(act, Act::Mkdir { .. } | Act::Delete { .. }) {
-                    self.written
-                        .push((device.clone(), nfc_path(path), self.seen));
-                }
-            }
-            Event::Person {
-                side: Side::Device(device),
-                act: Act::Edit { path, .. },
-                applied: true,
-            } => {
-                self.written
-                    .push((device.clone(), nfc_path(path), self.seen));
-            }
-            Event::Engine {
-                device,
-                action:
-                    crate::trace::EngineAction::Request(crate::trace::Request {
-                        kind: crate::trace::RequestKind::Write(w),
-                        ..
-                    }),
-            } if matches!(w.op, crate::trace::WriteOp::CreateFile) => {
-                let path = nfc_path(&w.path);
-                if let Some(id) = after.server.tree.id_at(&path)
-                    && before.server.tree.id_at(&path) != Some(id)
-                {
-                    self.uploads.push((device.clone(), id, self.seen));
                 }
             }
             Event::Person {

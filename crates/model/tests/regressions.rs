@@ -19276,8 +19276,8 @@ fn sim_20801_companion_without_versions_the_removal_is_reported() {
         &Scenario::parse(&web_edit).expect("the scenario"),
         Mutant::None,
     );
-    assert!(check_i1(&t).is_empty());
-    assert!(outside_changes(&t).is_empty());
+    assert_eq!(check_i1(&t), Vec::new());
+    assert_eq!(outside_changes(&t), Vec::new());
 }
 
 /// The run of `SIM_20843` as a runner shows it: the person's acts in the
@@ -19748,7 +19748,7 @@ fn left_and_listed_no_trash(text: &str) -> Trace {
 /// restates the ruling on E69): "A removal Hearth reports as `deleted`
 /// goes to the computer's trash with no exception, because the marker
 /// does not say what Hearth kept; where the computer has no trash the
-/// file stays and is listed no_trash. That listing is true of every such
+/// file stays and is listed `no_trash`. That listing is true of every such
 /// removal, whether or not Hearth's versions happen to hold the content".
 /// The device's `c2` is also a version Hearth kept of the entry (the web
 /// wrote `c6` over it and `c2` again); a backend act then makes the file
@@ -19981,7 +19981,7 @@ settle
 /// mount then holds that folder's name, row B makes the file and its
 /// folder new items of the person's; the folder at the mount's place is
 /// then the case of the ruling of 2026-11-29: it stays on the device with
-/// what is in it, listed mount_place_taken, and nothing is sent, least of
+/// what is in it, listed `mount_place_taken`, and nothing is sent, least of
 /// all into the mount (I3). The unedited rest of the folder leaves by the
 /// ordinary rows." The stand-in uploaded the edit into the mount.
 const REVIEW7_FINDING_2: &str = r#"hearth-sync-scenario 2
@@ -20357,4 +20357,103 @@ fn review7_finding_5_companion_an_edit_held_or_put_aside_without_cause_is_report
         tree.ids.remove("S/d");
     });
     assert!(unsent(&wrong), "{}", all_found(&wrong));
+}
+
+/// The second companion of the simulator's seed 20988 (the lead: "I6 is
+/// untouched: nothing is removed, sent or read as a delete while the root
+/// is away"): in the same run, a delete on Hearth carried out at the step
+/// that wrote the row, the root away, is reported as before.
+#[test]
+fn sim_20988_companion_a_delete_sent_while_the_root_is_away_is_reported() {
+    use hearth_sync_model::trace::{Condition, Outcome, Request, RequestKind, Write, WriteOp};
+    let (mut t, commit) = committed_while_the_root_is_away("c0");
+    let (path, id) = t.steps[commit]
+        .after
+        .server
+        .tree
+        .ids
+        .iter()
+        .find(|(p, _)| t.steps[commit].after.server.tree.hash_at(p).is_some())
+        .map(|(p, id)| (p.clone(), *id))
+        .expect("a file of Hearth's");
+    let hash = t.steps[commit]
+        .after
+        .server
+        .tree
+        .hash_at(&path)
+        .expect("its content")
+        .clone();
+    t.steps[commit].event = Event::Engine {
+        device: "Lap".into(),
+        action: EngineAction::Request(Request {
+            kind: RequestKind::Write(Write {
+                op: WriteOp::DeleteFile,
+                path: path.clone(),
+                entry: Some(id),
+                condition: Some(Condition::Version(hash.clone())),
+                before: Some(hash),
+                epochs: None,
+            }),
+            outcome: Outcome::Done,
+        }),
+    };
+    assert!(
+        reported(
+            &t,
+            Guarantee::I6,
+            "no delete or move on Hearth while the root is"
+        ),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Seed 16511 of the reading on 58d92bf: an edit and a move into a share
+/// that may be added to and not changed, as seed 9796.
+#[test]
+fn seed_16511_of_the_reading_on_58d92bf_passes() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 16511
+device "Lap" ntfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=no kind=share
+mount "Club" trash=yes versions=no perms=5 at-start=yes kind=share
+mount "Team (2)" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team (2)/n2" c1
+fault "Lap" offline
+"Lap" edit "Team (2)/n2" c10
+"Lap" rename "Team (2)/n2" "Club/n4"
+settle
+"#,
+    );
+}
+
+/// Seed 17438 of the reading on 58d92bf (I10, a checker fault of the
+/// second round's point 4): a folder the person made in a read-only
+/// share, with a file in it, stays in the share's own folder on the
+/// device; the mount then moves onto a folder of the person's and waits.
+/// The rule for "a file the person made in a folder Hearth moved into a
+/// mount this device does not sync" took the file for one: its folder
+/// stands, through the waiting mount's pair, for a place in that mount.
+/// It is content of the mount's own folder and waits with it. (Point 4's
+/// companions hold as they were: `ruling_holds_point_4_*`.)
+#[test]
+fn seed_17438_a_file_made_in_a_waiting_mounts_own_folder_waits_with_it() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 17438
+device "Lap" fat +19800
+mount "Club" trash=yes versions=no perms=1 at-start=yes kind=team
+---
+web create "Club/n2" c1
+"Lap" retype "Club/n2" c10
+"Lap" create "Club/n2/n3" c13
+fault "Lap" offline
+"Lap" mkdir "n4"
+"Lap" create "n4/n5" c14
+admin mount-move "Club" "n4"
+settle
+"#,
+    );
 }
