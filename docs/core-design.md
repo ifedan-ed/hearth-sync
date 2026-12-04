@@ -305,7 +305,8 @@ A hold keeps names and moves, never unsent content.
   `last_place_of_a_held_edit`). The base stays at, or is recorded at,
   the place on Hearth, so what remains is the person's move, which
   waits with the folder under the folder's one listing. Without the
-  right to update, the file is listed itself and left as it is.
+  right to update, 3.5's permission row applies as anywhere: Hearth's
+  version comes back, the edit is kept as a conflict copy, listed.
 - A node with unsent content below folders not on Hearth and not held
   waits for the topmost of them, so that folder's listing wakes it.
 - A mount is not synced on this device when its folder was removed here

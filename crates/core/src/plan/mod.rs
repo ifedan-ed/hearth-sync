@@ -1349,14 +1349,7 @@ impl<'a> Planner<'a> {
             FileStep::DownloadNew => self.download_new(rec),
             FileStep::Upload => {
                 if !mount.perms.allows(Perms::UPDATE) {
-                    // Read-only: Hearth's version comes back; the edit is
-                    // kept beside it as a conflict copy by the replace (3.5).
-                    return Ok(match self.download(rec, None) {
-                        Decision::Op(op) => {
-                            Decision::Op(op.listing(ProblemKind::ReadOnly, READ_ONLY_EDIT))
-                        }
-                        other => other,
-                    });
+                    return Ok(self.read_only_edit(rec));
                 }
                 Ok(Self::upload_to_the_entry(rec, l_hash))
             }
@@ -1423,6 +1416,17 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// An edit of a file its mount gives no right to update (3.5's
+    /// permission rows): Hearth's version comes back at the name, the edit
+    /// is kept beside it as a conflict copy by the replace (3.5.1), and
+    /// the file is listed.
+    fn read_only_edit(&self, rec: &NodeRecord) -> Decision {
+        match self.download(rec, None) {
+            Decision::Op(op) => Decision::Op(op.listing(ProblemKind::ReadOnly, READ_ONLY_EDIT)),
+            other => other,
+        }
+    }
+
     /// An upload of the device's content onto the node's entry on Hearth,
     /// by its id and under the condition of the version last seen (I3):
     /// the entry's place plays no part in it.
@@ -1440,10 +1444,10 @@ impl<'a> Planner<'a> {
     ///
     /// - The entry is as the base has it (`MoveAndUpload`): an upload to
     ///   its id, with the version condition. Where its mount gives no
-    ///   right to update, that is the ordinary refused write, but nothing
-    ///   is brought down behind the hold: the file stays untouched where
-    ///   it is and is listed itself (B.3, I10), never left waiting
-    ///   unlisted behind the folder's listing.
+    ///   right to update, that is the ordinary refused write of 3.5's
+    ///   permission rows, as anywhere (`read_only_edit`; B.3): the file
+    ///   is listed itself, never left waiting unlisted behind the
+    ///   folder's listing.
     /// - The entry changed too (`AAtLocalPlace`): A. Hearth's version
     ///   comes down at the file's place on the device and the device's is
     ///   kept beside it as a conflict copy by the replace (3.5.1); that
@@ -1459,7 +1463,7 @@ impl<'a> Planner<'a> {
             return self.download(rec, None);
         }
         if !mount.perms.allows(Perms::UPDATE) {
-            return Decision::Problem(ProblemKind::ReadOnly, READ_ONLY_EDIT.into());
+            return self.read_only_edit(rec);
         }
         Self::upload_to_the_entry(rec, l_hash)
     }

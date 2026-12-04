@@ -29,9 +29,22 @@ Ruling B (seed 28211).
 2. The same where the entry's last synced folder is gone from Hearth
    altogether.
 3. Where the row that would carry the edit needs a right its mount does
-   not give (UPDATE or CREATE), that is the ordinary refused write: the
-   file stays untouched where it is and is listed itself with that row's
-   ordinary reason (I10); never an unlisted wait behind a hold's listing.
+   not give, the plan's permission rows of 3.5 apply exactly as written:
+   an edit of a read-only file has Hearth's version restored at the name
+   and the edit kept as a conflict copy beside it, listed; an edit of a
+   file Hearth deleted where there is no right to create stays on the
+   device untouched, listed `read_only_edit` (R9). In both the file or
+   its copy is listed itself; it is never an unlisted wait behind a
+   hold's listing.
+4. A file the person made (no Hearth entry yet) inside a folder Hearth
+   moved into a mount this device does not sync goes up as new in home
+   at its path, the folder made new in home as in point 1. It does not
+   wait for the mount.
+5. Where a folder of the last synced path must be made new in home and
+   Hearth has a file at that name, the plan's ordinary name-clash rule
+   for a new local folder applies; no special rule.
+6. A file in use behind a hold is the ordinary in-use row: listed
+   `in_use` itself by the usual rule.
 
 This replaces one point of the held-folder principle of 2026-12-03: a
 move into a held folder still waits with it, but an edit of the moved
@@ -79,14 +92,21 @@ What was wrong, and what the planner does now (`plan/mod.rs`):
   whether the item at the place is the person's own, the moved item
   waits for that item.
 - B.3: with the entry as the base has it and no right to update in its
-  mount, a file inside a held folder is listed itself, `read_only`, and
-  left as it is; nothing is brought down behind the hold. The right to
+  mount, a file inside a held folder takes 3.5's permission row as
+  anywhere (`read_only_edit`): Hearth's version comes back at the name,
+  the edit is kept as a conflict copy beside it, listed. The right to
   create is `upload_new`'s ordinary listing, unchanged.
+- B.4 to B.6 needed no code of their own: a file the person made in the
+  moved folder is a new file of the folder that stays in home, and goes
+  up when the folder is made again; a file at the folder's name on
+  Hearth meets the rule for a new local folder; a file that cannot be
+  read is listed `in_use` by the scanner before any row is asked.
 
 Scenes (`tests/held_folders.rs`): `ruling_14152_*` (two),
 `ruling_a_an_edit_inside_a_held_folder_of_an_entry_hearth_changed_is_a_conflict_copy_beside_it`,
 `ruling_a_an_edit_inside_a_held_folder_of_an_entry_hearth_deleted_goes_up_at_its_last_place`,
-`ruling_b2_*` (two), `ruling_28211_*`, `ruling_b3_*` (two); and
+`ruling_b2_*` (two), `ruling_28211_*`, `ruling_b3_*` (two),
+`ruling_b4_*`, `ruling_b5_*`, `ruling_b6_*`; and
 `held_a_an_edit_inside_a_mount_place_taken_folder_never_goes_into_the_mount`
 now expects the edit on Hearth's old place.
 
