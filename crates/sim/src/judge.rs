@@ -39,7 +39,7 @@ use hearth_sync_core::ids::{Hash, Kind};
 use hearth_sync_core::ignore::IgnoreRules;
 use hearth_sync_core::names::{ENGINE_DIR, LocalPath, TEMP_SUFFIX};
 use hearth_sync_core::observe::{NodeView, Observation, ProblemView};
-use hearth_sync_core::tree::ProblemKind;
+use hearth_sync_core::tree::{ProblemKind, Side as TreeSide};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::disk::{RootState, SimDisk};
@@ -2105,43 +2105,148 @@ pub fn paused_step(
     out
 }
 
-/// A mass-change pause must name something over the thresholds (R1: more
-/// than 50 files and more than a quarter). The numbers are the engine's
-/// own; the model counts them independently.
-#[must_use]
-pub fn pause_is_due(p: &PauseReason, cfg: &Config) -> Vec<Found> {
-    let PauseReason::MassChange(v) = p else {
-        return Vec::new();
-    };
-    let over = v.items.iter().any(|i| {
-        i.count > cfg.mass_change_count
-            && i.count.saturating_mul(1000) > i.total.saturating_mul(cfg.mass_change_per_mille)
+/// What the world itself counts for one crossing a mass-change pause
+/// names: the files of the mount removed or replaced on that side since
+/// the last confirmation (`Witness::mass`, less what that confirmation
+/// approved), and the synced files of the mount the plan could still
+/// remove or replace there, read from the disk and from Hearth and not
+/// from the engine's numbers. On Hearth's side: a synced file the device
+/// no longer has with its synced content (a delete or an edit to send).
+/// On the device's side: a synced file whose entry Hearth no longer has
+/// with that content. An upper bound: a file counted here need not be in
+/// the plan, so a crossing the world's count does not reach is none.
+/// Returns the count and the mount's size (the most synced files it had
+/// in the window).
+fn world_mass_count(
+    w: &Witness,
+    obs: &Observation,
+    disk: &SimDisk,
+    hearth: &Hearth,
+    mount: &str,
+    side: &'static str,
+) -> (u64, u64) {
+    let on_disk = person_view(disk);
+    let on_hearth = hearth.person_tree();
+    let synced: Vec<&NodeView> = obs
+        .nodes
+        .iter()
+        .filter(|n| n.mount.0 == mount && n.synced.as_ref().is_some_and(|s| s.kind == Kind::File))
+        .collect();
+    let pending = synced
+        .iter()
+        .filter(|n| {
+            let base = n.synced.as_ref().and_then(|s| s.hash);
+            if side == "hearth" {
+                let here = n
+                    .local_path
+                    .as_ref()
+                    .and_then(|l| on_disk.get(&l.display()));
+                here.copied().flatten() != base || base.is_none()
+            } else {
+                let entry = n.remote.as_ref().and_then(|r| r.id.0.parse::<u64>().ok());
+                let there = entry
+                    .and_then(|e| hearth.path_of(e))
+                    .and_then(|at| on_hearth.get(&at).copied().flatten());
+                there.map(|(hash, _)| hash) != base || base.is_none()
+            }
+        })
+        .count() as u64;
+    let (done, total) = w.mass.get(&(mount.to_owned(), side)).map_or((0, 0), |c| {
+        let fresh = c.fresh.len() as u64;
+        (
+            (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh,
+            c.total,
+        )
     });
-    // A count above the mount's own number of files counts some file more
-    // than once (R1 counts files; quick seed 101: one file counted 51
-    // times, one per pass).
-    if let Some(i) = v.items.iter().find(|i| i.count > i.total) {
-        return vec![found(
+    (done + pending, total.max(synced.len() as u64))
+}
+
+/// A mass-change pause names only crossings: every mount and side it
+/// names is over the thresholds (R1: more than 50 files and more than a
+/// quarter), by the engine's own numbers and by the world's own count
+/// (`world_mass_count`; the delta review of 2026-12-04, B3: the test
+/// asked that any named item be over, by the engine's numbers alone, so
+/// an engine that named every count above zero passed, and its
+/// confirmation restarted them all). Returns the findings, and the
+/// crossings the world agrees with, each with the files a confirmation
+/// approves there: what `Witness::mass_confirmed` restarts, and nothing
+/// else. With no observation of the engine (`obs` none: the observation
+/// failed) the world has no count, and the engine's numbers are judged
+/// alone.
+#[must_use]
+pub fn pause_is_due(
+    w: &Witness,
+    p: &PauseReason,
+    cfg: &Config,
+    obs: Option<&Observation>,
+    disk: &SimDisk,
+    hearth: &Hearth,
+) -> (Vec<Found>, Vec<(String, &'static str, u64)>) {
+    let PauseReason::MassChange(v) = p else {
+        return (Vec::new(), Vec::new());
+    };
+    let over = |count: u64, total: u64| {
+        count > cfg.mass_change_count
+            && count.saturating_mul(1000) > total.saturating_mul(cfg.mass_change_per_mille)
+    };
+    let mut out = Vec::new();
+    let mut agreed = Vec::new();
+    if v.items.is_empty() {
+        out.push(found(
             "pause",
             None,
-            format!(
-                "paused for a mass change counting {} files of a mount that has {}: {:?}",
-                i.count, i.total, i.examples
-            ),
-        )];
+            "paused for a mass change that names nothing".into(),
+        ));
     }
-    if over {
-        Vec::new()
-    } else {
-        vec![found(
-            "pause",
-            None,
-            format!(
-                "paused for a mass change with nothing over the thresholds: {:?}",
-                v.items
-            ),
-        )]
+    for i in &v.items {
+        let side = match i.side {
+            TreeSide::Local => "device",
+            TreeSide::Remote => "hearth",
+        };
+        // A count above the mount's own number of files counts some file
+        // more than once (R1 counts files; quick seed 101: one file
+        // counted 51 times, one per pass).
+        if i.count > i.total {
+            out.push(found(
+                "pause",
+                None,
+                format!(
+                    "paused for a mass change counting {} files of a mount that has {}: {:?}",
+                    i.count, i.total, i.examples
+                ),
+            ));
+            continue;
+        }
+        if !over(i.count, i.total) {
+            out.push(found(
+                "pause",
+                None,
+                format!(
+                    "paused for a mass change naming mount {} on {side}, which by its own numbers is not over the thresholds: {} of {}",
+                    i.mount.0, i.count, i.total
+                ),
+            ));
+            continue;
+        }
+        let Some(obs) = obs else {
+            agreed.push((i.mount.0.clone(), side, i.count));
+            continue;
+        };
+        let (count, total) = world_mass_count(w, obs, disk, hearth, &i.mount.0, side);
+        if over(count, total) {
+            agreed.push((i.mount.0.clone(), side, i.count.min(count)));
+        } else {
+            out.push(found(
+                "pause",
+                None,
+                format!(
+                    "paused for a mass change naming mount {} on {side} with {} of {}, where at most {count} of {total} files were or could be removed or replaced since the last confirmation",
+                    i.mount.0, i.count, i.total
+                ),
+            ));
+        }
     }
+    (out, agreed)
 }
 
 // ----- quiet ---------------------------------------------------------------------
@@ -5548,6 +5653,60 @@ mod tests {
             tree_differences(&d, &h, &obs(&[]), &ex),
             ["Team", "Team/both.txt", "Team/devices.txt"]
         );
+    }
+
+    /// R1W and MR2 (the delta review of 2026-12-04, B3): a pause names
+    /// only crossings. Home's 60 synced files are gone from Hearth, a
+    /// crossing by the world's own count; in the share 40 of 100 were
+    /// removed since the last confirmation and nothing more is to come.
+    /// A pause that names the share too is refused, by the engine's own
+    /// numbers where they are under the thresholds and by the world's
+    /// count where the engine's are not; and only home's count is the
+    /// confirmation's to restart.
+    #[test]
+    fn a_pause_names_only_what_the_worlds_count_finds_crossed() {
+        use hearth_sync_core::ids::MountId;
+        use hearth_sync_core::observe::{MassChangeItem, MassChangeView};
+        let names: Vec<String> = (0..60).map(|i| format!("M/f{i}.txt")).collect();
+        let synced: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        let o = obs(&synced);
+        let d = disk();
+        let h = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
+        let mut w = Witness::default();
+        w.mass.insert(
+            ("share:1".to_owned(), "device"),
+            MassCount {
+                items: (0..40).map(|i| format!("e{i}")).collect(),
+                total: 100,
+                ..MassCount::default()
+            },
+        );
+        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let item = |mount: &str, count, total| MassChangeItem {
+            mount: MountId(mount.to_owned()),
+            side: TreeSide::Local,
+            count,
+            total,
+            examples: Vec::new(),
+        };
+        let judge = |items: Vec<MassChangeItem>| {
+            let pause = PauseReason::MassChange(MassChangeView { token: 1, items });
+            let (found, agreed) = pause_is_due(&w, &pause, &cfg, Some(&o), &d, &h);
+            (found.len(), agreed)
+        };
+        let home = ("home".to_owned(), "device", 60);
+        assert_eq!(judge(vec![item("home", 60, 60)]), (0, vec![home.clone()]));
+        // The mutant's pause: the share's 40 named with it.
+        assert_eq!(
+            judge(vec![item("home", 60, 60), item("share:1", 40, 160)]),
+            (1, vec![home.clone()])
+        );
+        // Numbers over the thresholds that the world's count does not reach.
+        assert_eq!(
+            judge(vec![item("home", 60, 60), item("share:1", 60, 100)]),
+            (1, vec![home])
+        );
+        assert_eq!(judge(Vec::new()), (1, Vec::new()));
     }
 
     /// The lead's rulings on quick 21045 and 21031 together, as the engine
