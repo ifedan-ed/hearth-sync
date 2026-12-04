@@ -432,9 +432,19 @@ impl Witness {
     /// Hearth was restored or rebuilt: the device resyncs without history
     /// (R22), and its operations in flight are dropped, a swap of names
     /// among them (R53 point 6).
+    ///
+    /// What `MountRootMissing` stands on is kept through it (the lead's
+    /// ruling on quick 129, 2026-12-04): "A restore of Hearth ends
+    /// Hearth's history, not what the device knows of its own person's
+    /// acts: a mount listed `mount_root_missing` because the person removed
+    /// its folder stays so through a restore, and its folder is not made
+    /// again; it ends as docs/model-needs.md says (a lost database, or a
+    /// confirmed replaced root)."
     pub fn hearth_history_lost(&mut self) {
         self.swap_names_ordinary = true;
+        let removed = std::mem::take(&mut self.mounts_folder_removed);
         self.base_lost();
+        self.mounts_folder_removed = removed;
     }
 
     /// The person confirmed the folder found in the root's place as the
@@ -453,9 +463,10 @@ impl Witness {
     /// more, and plan 3.5's F has nothing to apply (quick seeds 20025,
     /// 20049, 20149, 20299, 20333: the folder came back, as R5 and I12
     /// say). What the person does from here on counts again.
-    /// So too the removals `MountRootMissing` stands on: without a base
-    /// the engine makes a mount's folder again (the lead's ruling after
-    /// E56).
+    /// So too the removals `MountRootMissing` stands on, where the
+    /// device's own record is gone (its database, its root): the engine
+    /// then makes a mount's folder again (the lead's ruling after E56).
+    /// A restore of Hearth alone keeps them (`hearth_history_lost`).
     ///
     /// And F's premise goes too: Hearth's entries this device held as
     /// synced at the last settled point (`settled_ids`). A removal the
@@ -5034,6 +5045,9 @@ mod tests {
             1,
             "the place the mount left"
         );
+        // A restore of Hearth ends nothing of it (quick 129).
+        w.hearth_history_lost();
+        assert_none(&listing_found_with(&w, &d, &h, "Moved", missing).0);
         w.root_accepted();
         assert_eq!(
             listing_found_with(&w, &d, &h, "Moved", missing).0.len(),
