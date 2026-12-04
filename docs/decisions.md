@@ -2,6 +2,104 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: a step finished from the journal looks at the item before it records it (data loss; the simulator's crash races)
+
+Three causes, one rule: a journaled step that is finished after a stop
+(or in a later step of the same run) writes a picture only from a look
+at what stands there now. All three go back to the engine's first
+commit (ac3884f).
+
+1. A download in place, its record not written (new file and
+   replacing): the picture took the size and time from the disk and the
+   hash from the download. A save into the file, or another file made
+   at the name, before the next start was recorded as synced with
+   Hearth's hash: nothing was sent, and Hearth's next version replaced
+   it with no copy kept. `Engine::downloaded_pictures` now decides: the
+   file is the engine's own where it has the number the journal holds
+   and the size and time read just before it was put in place (kept in
+   memory for the run that wrote it), or where its content, read now,
+   is the content downloaded (after a start; only a file of the
+   downloaded size is read). Anything else is the person's: its picture
+   is written without a hash and the base is Hearth's content, so the
+   rows send it as an edit of that, or keep both where Hearth changed
+   too. No journal column was added.
+2. The exchange made, and the downloaded file removed and another made
+   at the name before the start: the file taken out could not be put
+   back at a taken place, and the download stayed listed `refused`
+   until the person moved their file. The taken file is now examined as
+   after any exchange, and the target recorded by rule 1.
+3. A removal whose file is off its name (under the temporary name, or
+   in the computer's trash) while the person makes a file at the name:
+   the read after the start took it for the file, edited, under the
+   picture the removal's record then deleted. It stayed on the device,
+   never sent, not listed. The record now looks at the name and has the
+   folder read again when something stands there
+   (`Engine::delete_done_writes`).
+
+Every step the journal can finish, and what it looks at before it
+writes a picture:
+
+| step | found after a stop | the look |
+| --- | --- | --- |
+| download, new file | the file at the target with the journal's number | `downloaded_pictures` (rule 1) |
+| download, replacing | `Swapping`: where the new file is, by the journal's number; `Swapped`: the file taken out is examined by content; then the target | `downloaded_pictures`; the taken file by content (R24) |
+| download, undone (`Restoring`) | the old file back at its name | number, size and modification time of its picture, else the folder is read |
+| download, the taken file to the trash (`Trashing`) | then the target | `downloaded_pictures` |
+| upload | no local picture is written; the base is the bytes sent, and Hearth's answer | none needed |
+| local move | under the temporary name, at the target | the item's identity (`is_the_pictured_item_after_its_rename`); the hash only for the size and time it was read from |
+| step aside | not journaled: a rename made and not recorded is found by the read | the scanner |
+| removal of a file | `Swapping`: by the number, then the take's own look (`same_metadata`); `Swapped`: examined by content; done: the name is looked at | rule 3 |
+| removal, put back (`Restoring`) | the file back at its name | the hash only for the size and time it was read from |
+| folder made, folder removed | not journaled: `Exists`, or an identity look before the removal | the scanner |
+
+Regressions, tests/rv8_replay.rs: the process killed at every call of
+the disk a download makes, in turn (replacing and new), and the file
+saved into (other size, and the size of Hearth's content) or made
+again before the start; the same for a removal to the computer's trash
+in a share with neither trash nor versions, with a file made at the
+name. All four fail before. Mutants DP1, DP4, DP7 killed; DP2 and DP3
+(the two tests that only spare the read), DP5 (the base's size) and DP8
+(the hash rule on a removal put back) survive, with reasons at the
+code.
+
+## 2026-12-04 (night): a listing that only waits for another's name is no reason to list a third; rings of any length, across a stop; `Stuck` is no reason (review, second round, finding 3)
+
+7ac8e5f and d85b6ec excused one pair in one run of the engine. The
+rule, in `Planner::cannot_sync`:
+
+- An item listed `name_clash` against a holder waits for that holder's
+  name; whether it "cannot sync" is the holder's question, followed
+  along the chain (`listed_against`, the engine's `blocked_on`). A chain
+  that comes round has no reason in it: each waits for the next, and
+  the planner's cycle break makes the moves. A chain that ends at an
+  item listed for something of its own, or at one that is not listed
+  (it holds its name and stays), stands.
+- The chain is memory, and stays so: nothing is added to the problem
+  row or the database. A start plans every `name_clash` item again
+  (startup.rs), which writes its holder anew; until that plan has run
+  the item is in `Engine::clash_not_decided`, and an item that wants
+  its name waits for it instead of being listed. The plan's listing
+  wakes the waiter, which then finds the chain.
+- `Stuck` is a wait, not a reason: an item that wants a stuck item's
+  name waits too. Two items listed `Stuck` no longer turn into two
+  `name_clash` listings that hide the engine's fault word.
+
+Regressions, tests/held_folders.rs: `rv8_q4_names_turned_round_while_one_file_is_held`
+(three names and four, the held file at three places, with and without
+a stop), `rv8_q4_the_pair_across_a_restart`,
+`rv8_q4_two_items_listed_stuck_are_not_listed_name_clash_for_each_other`
+(all three fail before), and the other side,
+`rv8_q4_a_clash_that_stands_keeps_the_item_that_wants_its_name_listed_across_a_restart`.
+The simulator's seed 21351 is the same rule seen from the item with a
+reason of its own: a file the disk refuses, inside a ring of three
+names, had its `denied` listing replaced by a `name_clash` of the
+ring; it now stays `denied` while the disk refuses it
+(`seed_21351_a_file_the_disk_refuses_stays_listed_denied_inside_a_ring_of_names`,
+fails at 336da0f).
+Mutants CS1, CS2, CS3, CS5, CS6, CS8 killed; CS4 (a clash with no
+holder) and CS7 (a chain that comes round without the asker) survive,
+each with its reason at the code.
+
 ## 2026-12-04 (night): a move finished after a stop takes up only the item itself; a kind in the scanner's comparison (review, second round, N11 and N12)
 
 The looks that find an item after a stop inside a local move (the
