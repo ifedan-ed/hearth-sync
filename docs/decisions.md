@@ -2,6 +2,23 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): nothing below a listed folder that is not on Hearth is listed for its name (the simulator's seed 21411)
+
+Contract (p): a top folder Hearth refuses `e2ee_required` is listed
+once, and what it holds is held by that listing. A file in it renamed
+to a name longer than Hearth takes was listed `name_refused` beside
+it. Nothing below the folder was sent: the planner judged the name
+before it asked whether the folder the item goes into is on Hearth.
+The name is now judged where the item would be sent: in a folder that
+is not on Hearth the item waits for the folder like any other
+(`Planner::is_in_a_folder_not_on_hearth`; whatever the folder waits or
+is listed for, and whichever of the two is planned first), and the
+name is listed once the folder is made. Regressions
+`p_a_name_hearth_would_refuse_below_a_refused_top_folder_is_not_listed_on_its_own`
+(with and without a restart) and `..._below_a_folder_listed_for_its_name_...`
+(a folder whose own name is refused, made with the file in one look);
+both fail before with two listings. Mutant Y1.
+
 ## 2026-12-04 (night): one look before every step that renames, steps aside or removes on the disk; a hash only for what it was read from (review, second round, findings 1 and 2: data loss)
 
 Not of today's changes: both go back to the first commit of the engine

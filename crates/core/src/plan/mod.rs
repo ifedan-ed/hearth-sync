@@ -3783,6 +3783,16 @@ impl<'a> Planner<'a> {
         Ok(None)
     }
 
+    /// Whether the folder a place is in is not on Hearth: nothing can be
+    /// sent to the place yet, so the item there is not judged for
+    /// sending either.
+    fn is_in_a_folder_not_on_hearth(&self, place: &Place) -> StoreResult<bool> {
+        let Some(parent) = place.parent else {
+            return Ok(false);
+        };
+        Ok(self.store.node(parent)?.is_some_and(|p| p.remote.is_none()))
+    }
+
     /// Checks a place on Hearth for a node to be put at: the folder exists
     /// there, Hearth accepts the name, and the name is free or its holder
     /// will leave; otherwise Hearth keeps the name and the local item
@@ -3803,7 +3813,16 @@ impl<'a> Planner<'a> {
         ) {
             return Ok(Target::Instead(self.move_local(rec)?));
         }
-        if let Some(why) = remote_refusal(&l.name, self.name_bytes_max) {
+        // A name Hearth would refuse is listed where the item would be
+        // sent: in a folder that is not on Hearth yet nothing is sent,
+        // and the node waits for its folder like any other in it. A
+        // folder Hearth refuses is then listed once, and nothing below
+        // it on its own (contract (p), R6, 3.14: what a listed folder
+        // holds is held by that one listing), whichever of the two the
+        // planner comes to first.
+        if let Some(why) = remote_refusal(&l.name, self.name_bytes_max)
+            && !self.is_in_a_folder_not_on_hearth(place)?
+        {
             return Ok(Target::Instead(Decision::Problem(
                 ProblemKind::NameRefused,
                 format!("Hearth does not accept this name ({})", refusal_reason(why)),
