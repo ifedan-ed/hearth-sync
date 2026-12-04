@@ -1036,3 +1036,22 @@ fn a_left_shares_place_taken_by_a_file_and_then_a_folder_is_an_ordinary_folder_o
         "in home: the share is away"
     );
 }
+
+/// The same across a restart between the removal the device read and
+/// the share's return: what is known of the left share does not rest on
+/// the scans' memory, and the folder the person then made is theirs.
+#[test]
+fn a_folder_made_where_a_left_shares_folder_was_removed_is_the_persons_after_a_restart() {
+    let (mut w, mut e) = synced_share(20_659);
+    set_listed(&mut w, &mut e, false);
+    settle(&mut w, &mut e);
+    w.fs.remove(&["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.write(&["Team", "f8.txt"], b"c7");
+    w.remote.mount_mut("team:1").listed = true;
+    settle(&mut w, &mut e);
+    assert_the_returned_share_waits_whole(&w, &e);
+}

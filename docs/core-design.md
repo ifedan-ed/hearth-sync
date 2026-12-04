@@ -192,6 +192,14 @@ between two looks:
    as any `mount_root_missing`: they move their folder off the place
    and ask to sync the share again.
 
+4. For the folder a mount that left kept on the disk (below, "A
+   mount's folder gone from the disk"): made again under its number
+   with a file under a name the leftover had, it reads as the leftover
+   and is taken up by content when the mount returns. Where that file
+   differs from the share's, the person's content goes into the share
+   as a conflict copy: the one limit where content of the person's can
+   reach a share.
+
 In 1 and 2 what happens is what the person's own removals mean anyway. The
 other choice (empty reads as made again) would stop a share, listed,
 whenever the person empties its folder on such a volume, and the rule
@@ -231,7 +239,9 @@ note, or on a base with no picture. Two things end with it:
   is then theirs (E49: `mount_place_taken` with content, the mount's
   when empty), never the mount's folder (I3). On a volume without birth
   times that reuses the number, a folder made again with a file under a
-  name the leftover had reads as the leftover (limit).
+  name the leftover had reads as the leftover and is taken up by
+  content (limit 4 of "A folder's identity": the one limit where
+  content of the person's can reach a share, as a conflict copy).
 - The note ends when the mount comes back after leaving. A folder
   removed before the mount returned (while it was the person's own, R6,
   or before the mount left: E55) is not the returned mount's folder
@@ -488,6 +498,12 @@ A hold keeps names and moves, never unsent content.
   When a node's own listing ends, the nodes listed against its name
   decide again (`Engine::commit`). No two items are listed each for the
   other's listing (seed 20556).
+
+- A conflict copy the engine makes below a held folder for a file whose
+  entry is in another mount this device syncs is an item of that mount
+  (`Planner::mount_of_a_held_copys_entry`): it goes up beside the entry
+  under that mount's rights, or is listed `read_only_create` where it
+  is. Held content never waits behind a hold (A8).
 
 ### The guards around a pass (3.11)
 

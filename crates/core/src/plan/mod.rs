@@ -813,7 +813,33 @@ impl<'a> Planner<'a> {
         // folder there): what is new inside it goes with it, or it would
         // be created under the wrong mount's rights and its neighbours
         // moved across storages, which Hearth refuses.
+        //
+        // But for one: a conflict copy the engine made, in a folder held
+        // out of sync, of a file whose entry is in another mount (the
+        // person moved a share's file into the held folder; row A at the
+        // entry kept their content as the copy). Held content never
+        // waits behind a hold, and the copy belongs beside its entry: it
+        // is an item of the entry's mount, sent there under that mount's
+        // rights (`place_onto_hearth`), or listed `read_only_create`
+        // where it is when the mount gives no right to create (the
+        // lead's ruling on review-core7's A8). Its place on the device
+        // then reads as the person's move into the held folder, which
+        // waits with the folder, as its original's does.
+        let entrys_mount = if local_only {
+            self.mount_of_a_held_copys_entry(&rec)?
+        } else {
+            None
+        };
+        if let Some(to) = &entrys_mount
+            && *to != rec.mount
+        {
+            return Ok(Decision::Record(vec![
+                Write::PutNode(n, to.clone()),
+                Write::MarkDirty(n),
+            ]));
+        }
         if local_only
+            && entrys_mount.is_none()
             && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
             && let Some(prec) = self.store.node(p)?
             && prec.mount != rec.mount
@@ -1746,7 +1772,9 @@ impl<'a> Planner<'a> {
             name: here.name.clone(),
         });
         // Only within the node's own mount: a place in another one is
-        // E58's copy across mounts, not this step's to make.
+        // E58's copy across mounts, not this step's to make. (A held
+        // conflict copy whose entry is in another mount is passed to
+        // that mount before it comes here: `mount_of_a_held_copys_entry`.)
         if let Some(there) = there
             && there.parent != here.parent
             && let Some(parent) = there.parent
@@ -1758,6 +1786,23 @@ impl<'a> Planner<'a> {
             return Ok(Some((there, None)));
         }
         Ok(Some((here, None)))
+    }
+
+    /// For a conflict copy the engine made that waits in a folder held
+    /// out of sync: the mount its original's entry is in, when that mount
+    /// is one this device syncs. None for any other node.
+    fn mount_of_a_held_copys_entry(&self, rec: &NodeRecord) -> StoreResult<Option<MountId>> {
+        if !matches!(self.hold_above(rec)?, Some((_, true))) {
+            return Ok(None);
+        }
+        let Some(folder) = self.folder_of_the_original(rec)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .store
+            .node(folder)?
+            .map(|f| f.mount)
+            .filter(|m| self.mounts.get(m).is_some_and(|m| !m.has_left())))
     }
 
     /// For a conflict copy the engine made (3.5.1), the folder the entry

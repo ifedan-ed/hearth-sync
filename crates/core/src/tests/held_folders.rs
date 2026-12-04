@@ -1977,20 +1977,17 @@ fn rv7_a_share_arriving_where_a_renamed_home_folder_stood_takes_the_file_moved_i
     assert_converged(&w, &e);
 }
 
-/// review-core7, finding 4 (mutant A8): what a held edit sends is sent
-/// only inside the node's own mount. A file of a share this device syncs
-/// is moved into the held folder (the person's, in home) and edited; the
-/// web edits the share's entry too. Row A at the entry: Hearth's version
-/// comes down at the file's place, and the device's content is the
-/// conflict copy beside it, a new item of home's in the held folder. Its
-/// original's entry is in the share, another mount: the copy is not sent
-/// there under home's rights (a place in another mount is E58's copy,
-/// not this step's); it waits in the held folder under the folder's one
-/// listing and goes up with the folder when the hold ends.
-#[test]
-fn rv7_a8_a_held_conflict_copy_is_not_sent_into_another_mount() {
+/// A file of the share `Club` is moved into the held
+/// folder (the person's, in home) and edited; the web edits the share's
+/// entry too. Row A at the entry: Hearth's version comes down at the
+/// file's place, and the device's content is the conflict copy beside
+/// it, in the held folder.
+fn a_conflict_copy_of_a_shares_file_in_a_held_folder(
+    seed: u64,
+    then: Option<u32>,
+) -> (World, Engine<MemStore>, Held) {
     let held = Held::PlaceTaken;
-    let (mut w, mut e, _) = scene(47_080, held, &[]);
+    let (mut w, mut e, _) = scene(seed, held, &[]);
     w.remote
         .add_mount("club:1", "share", "club:1", "Club", "ada");
     w.remote.client_write(&["Club", "g.txt"], b"g");
@@ -1999,19 +1996,52 @@ fn rv7_a8_a_held_conflict_copy_is_not_sent_into_another_mount() {
     w.fs.rename(&["Club", "g.txt"], &[held.folder(), "g.txt"]);
     w.remote
         .client_write(&["Club", "g.txt"], b"g edited on the web");
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    // With `then`, the share's rights become those once the copy is on
+    // the disk (a share that gives no right to create from the start
+    // has the person's move out of it undone first, R18, and the copy
+    // is made in the share's own folder).
+    if let Some(perms) = then {
+        for _ in 0..BOUND {
+            if !conflict_copies(&w).is_empty() {
+                break;
+            }
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        assert_eq!(conflict_copies(&w).len(), 1, "the copy is made");
+        w.remote.mount_mut("club:1").perms = perms;
+    }
     look_at_both(&mut w, &mut e);
     look_at_both(&mut w, &mut e);
-    let club: Vec<String> = w
-        .remote
-        .files()
-        .into_keys()
-        .filter(|k| k.starts_with("Club/"))
-        .collect();
-    assert_eq!(club, vec!["Club/g.txt"], "nothing new in the share");
+    look_at_both(&mut w, &mut e);
+    (w, e, held)
+}
+
+/// review-core7, finding 4 (A8), as the lead ruled it: held content
+/// never waits behind a hold, and a conflict copy belongs beside its
+/// entry. The copy made in the held folder of a share's file is an item
+/// of the share: it is sent beside the entry in the share, under the
+/// share's rights, and stays in the held folder on the device (the
+/// person's move, which waits with the folder, as the file's own does).
+/// Nothing goes into the mount whose place the held folder stands at.
+/// Before, the copy waited in the held folder, unsent, for the hold's
+/// end.
+#[test]
+fn rv7_a8_a_held_conflict_copy_of_a_shares_file_goes_up_beside_its_entry_in_the_share() {
+    let (w, e, held) = a_conflict_copy_of_a_shares_file_in_a_held_folder(47_080, None);
+    let club = in_club(&w);
+    assert_eq!(club.len(), 2, "{club:?}");
     assert_eq!(
-        w.remote.read_path(&["Club", "g.txt"]).as_deref(),
+        club.get("Club/g.txt").map(Vec::as_slice),
         Some(&b"g edited on the web"[..])
     );
+    let (name, content) = club
+        .iter()
+        .find(|(k, _)| k.contains("(conflict"))
+        .unwrap_or_else(|| panic!("the copy is not in the share: {club:?}"));
+    assert!(name.starts_with("Club/g (conflict"), "{name}");
+    assert_eq!(content.as_slice(), b"g edited here");
     assert_eq!(
         w.fs.read_file(&[held.folder(), "g.txt"]).as_deref(),
         Some(&b"g edited on the web"[..])
@@ -2020,11 +2050,45 @@ fn rv7_a8_a_held_conflict_copy_is_not_sent_into_another_mount() {
     assert_eq!(copies.len(), 1, "{copies:?}");
     assert!(
         copies.keys().all(|k| k.starts_with("Team/")),
-        "the copy waits in the held folder: {copies:?}"
+        "the copy stays in the held folder on the device: {copies:?}"
     );
     assert_eq!(listed(&e), vec![(held.kind(), held.folder().to_owned())]);
     held.assert_nothing_in_the_mount(&w);
-    assert_nothing_lost(&w, &[b"g", b"g edited here", b"g edited on the web"]);
+    assert_nothing_lost(&w, &[b"g edited here", b"g edited on the web"]);
+}
+
+/// The same where the share gives no right to create: the copy stays
+/// where it is, listed `read_only_create`, and nothing new is in the
+/// share. It is never sent anywhere under home's rights (the guard of
+/// mutant A8).
+#[test]
+fn rv7_a8_a_held_conflict_copy_of_a_file_of_a_share_without_create_stays_listed() {
+    let (w, e, held) = a_conflict_copy_of_a_shares_file_in_a_held_folder(47_081, Some(27));
+    let club = in_club(&w);
+    assert_eq!(
+        club.keys().collect::<Vec<_>>(),
+        vec!["Club/g.txt"],
+        "nothing new in the share"
+    );
+    let copies = conflict_copies(&w);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(copies.keys().all(|k| k.starts_with("Team/")), "{copies:?}");
+    let problems = e.observe().expect("observable").problems;
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems.iter().any(|p| p.kind == ProblemKind::ReadOnly
+            && p.path.starts_with("Team/g (conflict")
+            && p.reason.starts_with("read_only_create")),
+        "{problems:?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.kind == held.kind() && p.path == held.folder()),
+        "{problems:?}"
+    );
+    held.assert_nothing_in_the_mount(&w);
+    assert_nothing_lost(&w, &[b"g edited here", b"g edited on the web"]);
 }
 
 /// The lead's ruling of 2026-12-04 (R42 with R10; the simulator's seed

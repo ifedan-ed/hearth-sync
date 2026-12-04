@@ -2,6 +2,33 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): a held conflict copy goes up beside its entry in the share (the lead's ruling on review-core7's A8)
+
+The person moves a file of a share into a folder held out of sync (their
+own folder at a mount's place) and edits it; the web edits the entry
+too. Row A at the entry brings Hearth's version down at the file's
+place and keeps the device's content as a conflict copy beside it, in
+the held folder. The copy was a new item of home's, waiting behind the
+hold. Ruled: holds never keep unsent content, with no exception for an
+entry in another mount; the copy belongs beside its entry, sent as an
+item of the share under the share's rights, and without the right to
+create there it stays where it is, listed `read_only_create`.
+
+Built by passing the copy's node to the entry's mount, nothing more:
+`Planner::mount_of_a_held_copys_entry` (a conflict copy the engine made,
+below a held folder, whose original's entry is in a mount this device
+syncs), read in `plan` before the step that gives a new item the mount
+of the folder it is in. The ordinary creation then sends it to the
+entry's folder (`place_onto_hearth`, within the node's own mount as
+ever) or lists it. Its place on the device reads as the person's move
+into the held folder, which waits with the folder, as the file's does.
+
+Regressions: `held_folders::rv7_a8_a_held_conflict_copy_of_a_shares_file_goes_up_beside_its_entry_in_the_share`
+and `..._of_a_file_of_a_share_without_create_stays_listed` (the right
+to create taken away once the copy is made: a share without it from
+the start has the person's move undone first, R18, and the copy is made
+in the share's own folder); both fail before.
+
 ## 2026-12-04 (night): a folder made where a left share's folder was removed is the person's own (I3; the ruling on E49)
 
 The fault (the simulator, on 6a9b89f): a share leaves and the device is
@@ -39,7 +66,9 @@ What follows, derived and not ruled: a folder the person makes at the
 place while the share is still away, and the device reads then, is an
 ordinary folder of home and goes up into home.
 
-Limit, on a volume without birth times that hands the number out again:
+Limit 4 (beside the three of the folder rule without birth times,
+below), on a volume without birth times that hands the number out again,
+and the one limit where content of the person's can reach a share:
 a folder made again under the leftover's number with a file under a
 name the leftover had reads as the leftover (the rule of "A folder's
 identity"), and is taken up by content: that file meets the share's
@@ -216,18 +245,9 @@ Known, not changed (the lead's confirmations; no code):
   leaves as note 3's file does); the order is not relied on, and the
   code says so.
 
-Ruled, not built:
-
-- A conflict copy the engine makes in a held folder of home for a file
-  of a share this device syncs belongs beside its entry in the share,
-  sent as an item of the share's mount under the share's rights; without
-  CREATE there it stays where it is, listed `read_only_create` (the
-  lead, 2026-12-04: "holds never keep unsent content" and B.3 make no
-  exception for an entry in another mount). Today the copy waits in the
-  held folder under the hold's listing and goes up with the folder when
-  the hold ends; `rv7_a8_a_held_conflict_copy_is_not_sent_into_another_mount`
-  pins the guard (home's node is never sent into the share under home's
-  rights), not the intended end.
+Ruled, and built since (the entry "a held conflict copy goes up beside
+its entry in the share" above): a conflict copy the engine makes in a
+held folder of home for a file of a share this device syncs.
 
 ## 2026-12-04: a conflict marker is only what the engine wrote in full (review-core7, finding 3)
 
