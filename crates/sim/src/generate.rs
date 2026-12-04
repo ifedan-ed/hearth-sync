@@ -357,6 +357,113 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
     out.extend(rights_scenarios());
     out.extend(restore_scenarios());
     out.extend(late_answer_scenarios());
+    out.extend(full_disk_scenarios());
+    out.extend(clock_scenarios());
+    out
+}
+
+/// The disk full at each write of an operation that changes the disk
+/// (the lead, 2026-12-05: the half-done local operations by another door
+/// than a crash): `races/full-<operation>-<n>`, the n-th write after the
+/// fault is armed refused for lack of space. The operations: Hearth's
+/// new content coming down, a new file coming down, the conflict copy
+/// made where both sides edited, Hearth's rename, and a removal to the
+/// computer's trash. The ranges end where the operation's writes do.
+fn full_disk_scenarios() -> Vec<(String, Scenario)> {
+    const BARE: &str = "mount \"Team\" trash=no versions=no perms=31 at-start=yes kind=share\n";
+    let both_edit = "fault \"Lap\" offline\n\"Lap\" edit \"D/f.txt\" c2\nweb edit \"D/f.txt\" c3\nfault \"Lap\" online\n";
+    let families: [(&str, &str, &str, &str, u32); 5] = [
+        (
+            "replace-file",
+            "",
+            "",
+            "web edit \"D/big.bin\" c11\n",
+            FULL_WRITES[0],
+        ),
+        (
+            "new-file",
+            "",
+            "",
+            "web create \"D/new.bin\" c28\n",
+            FULL_WRITES[1],
+        ),
+        ("conflict-copy", "", "", both_edit, FULL_WRITES[2]),
+        (
+            "move-file",
+            "",
+            "",
+            "web rename \"D/f.txt\" \"D/g.txt\"\n",
+            FULL_WRITES[3],
+        ),
+        (
+            "to-computer-trash",
+            BARE,
+            "web create \"Team/f.txt\" c1\n",
+            "web delete \"Team/f.txt\"\n",
+            FULL_WRITES[4],
+        ),
+    ];
+    let mut out = Vec::new();
+    for (word, mount, synced, act, writes) in families {
+        for n in 1..=writes {
+            let text = format!(
+                "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{mount}---\nweb mkdir \"D\"\nweb create \"D/f.txt\" c1\nweb create \"D/big.bin\" c28\n{synced}settle\nfault \"Lap\" disk-full {n}\n{act}settle\n",
+                crate::scenario::HEADER
+            );
+            out.push((
+                format!("races/full-{word}-{n:02}"),
+                Scenario::parse(&text).expect("the full-disk scenarios parse"),
+            ));
+        }
+    }
+    out
+}
+
+/// The writes each family of `full_disk_scenarios` is cut at, found by
+/// running each with more.
+const FULL_WRITES: [u32; 5] = [11, 8, 5, 1, 2];
+
+/// The device's clock stepping between two conflict copies of one file
+/// (the lead, 2026-12-05): `races/clock-<skew>[-taken]`. Both sides edit
+/// the file twice, with the device's clock moved by the skew (seconds)
+/// between the two conflicts, so that the second copy's time falls
+/// before, on or after the first's; in the `-taken` scenes the person
+/// has a file of their own under a conflict copy's name of that hour.
+/// The copy's name carries the file's time in the device's time zone
+/// (3.5.1); one copy per losing version is I9's. The time zone itself
+/// is fixed per device in a scenario and does not change here.
+fn clock_scenarios() -> Vec<(String, Scenario)> {
+    let both = |mine: u32, theirs: u32| {
+        format!(
+            "fault \"Lap\" offline\n\"Lap\" edit \"D/f.txt\" c{mine}\nweb edit \"D/f.txt\" c{theirs}\nfault \"Lap\" online\nsettle\n"
+        )
+    };
+    let mut out = Vec::new();
+    for skew in [-86_400, -7200, -3600, -1, 1, 3600, 86_400] {
+        for taken in [false, true] {
+            let own = if taken {
+                "\"Lap\" create \"D/f (conflict Lap, 2026-11-25 14.03.23).txt\" c9\nsettle\n"
+            } else {
+                ""
+            };
+            let text = format!(
+                "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\nweb mkdir \"D\"\nweb create \"D/f.txt\" c1\nsettle\n{own}{}fault \"Lap\" skew {skew}\n{}{}",
+                crate::scenario::HEADER,
+                both(2, 3),
+                both(4, 5),
+                both(6, 7)
+            );
+            let word = if skew < 0 {
+                format!("back-{}", -skew)
+            } else {
+                format!("on-{skew}")
+            };
+            out.push((
+                format!("races/clock-{word}{}", if taken { "-taken" } else { "" }),
+                Scenario::parse(&text).expect("the clock scenarios parse"),
+            ));
+        }
+    }
     out
 }
 
