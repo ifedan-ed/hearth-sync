@@ -332,6 +332,17 @@ pub struct Witness {
     /// the world restarted on every answer, and made up for it by adding
     /// the ended window to every later pause's bound).
     mass_answered: BTreeMap<(String, &'static str), u64>,
+    /// The last of Hearth's refusals for a lock, a quota, an infection or
+    /// a scanner that is down that this device RECEIVED for a write at
+    /// each of Hearth's paths (NFC), with the owner whose quota the write
+    /// counted against and the device's time (ns) it came at; gone once a
+    /// write there is carried out. The reason of a listing is the refusal
+    /// the device last received for the item, true until its retry is
+    /// due (R46), whatever Hearth would answer meanwhile (the lead on
+    /// quick 21545, 2026-12-04).
+    refusals_received: BTreeMap<String, (Refusal, String, i64)>,
+    /// The device's time (ns) at its last judged step.
+    now_ns: i64,
     /// The device's history was lost at some point of the run: its
     /// database (a crash with the database deleted), or Hearth's (a
     /// restore, a rebuilt instance), after which the engine resyncs
@@ -626,6 +637,29 @@ impl Witness {
         self.known_mount_folders.contains(&item) || !self.person_folders.contains(&item)
     }
 
+    /// The device received this refusal for a write at Hearth's `path`.
+    pub fn refusal_received(&mut self, path: &str, refusal: Refusal, owner: String, now_ns: i64) {
+        self.refusals_received
+            .insert(path.nfc().collect(), (refusal, owner, now_ns));
+    }
+
+    /// Whether the last refusal the device received for a write at
+    /// `path`, at a folder above it or (a lock) below it, is one of
+    /// `kinds`; with the time it came at.
+    fn refusal_last_received(&self, path: &str, kinds: &[Refusal]) -> Option<i64> {
+        let path: String = path.nfc().collect();
+        self.refusals_received
+            .iter()
+            .filter(|(at, (r, _, _))| {
+                kinds.contains(r)
+                    && (path == **at
+                        || path.starts_with(&format!("{at}/"))
+                        || (*r == Refusal::Locked && at.starts_with(&format!("{path}/"))))
+            })
+            .map(|(_, (_, _, ns))| *ns)
+            .max()
+    }
+
     /// The device received an answer that tells of its mounts
     /// (`TOLD_BY`): these (ids) are the mounts present by it. A mount the
     /// device is told has left ends what the device held of it, the
@@ -843,6 +877,29 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
         w.told_mounts(mounts.iter().filter(|m| m.present).map(|m| m.id.clone()));
     }
     out.extend(deletes_only_where_told_present(w, f.requests, f.hearth_now));
+    // The refusals the device received in this step, and the writes that
+    // went through (`Witness::refusals_received`).
+    w.now_ns = f.now_ns;
+    for l in f.requests {
+        let Some(path) = &l.path else { continue };
+        match &l.outcome {
+            Outcome::Refused(_, code) => {
+                let refusal = match code.as_str() {
+                    "Locked" => Refusal::Locked,
+                    "Quota" => Refusal::Quota,
+                    "Infected" => Refusal::Infected,
+                    "ScanUnavailable" => Refusal::ScanUnavailable,
+                    _ => continue,
+                };
+                w.refusal_received(path, refusal, f.hearth_now.owner_at(path), f.now_ns);
+            }
+            Outcome::Done | Outcome::AnswerLost if l.write.is_some() => {
+                let nfc: String = path.nfc().collect();
+                w.refusals_received.remove(&nfc);
+            }
+            _ => {}
+        }
+    }
     w.person_removed
         .extend(f.replaced_meanwhile.iter().copied());
     let on_disk: BTreeSet<Hash> = f.after.iter().map(|x| x.hash).collect();
@@ -2904,7 +2961,52 @@ fn listings(
         }
     }
     out.extend(clashes_have_a_holder(f, tree));
+    out.extend(refused_items_are_retried(w, f));
     (out, ex)
+}
+
+/// R46, the other half of the lead's ruling on quick 21545: a listing
+/// for a refusal of Hearth's is true until the item's retry is due, "and
+/// the retry does come when due". An item listed for a lock, a quota or
+/// a scanner that is down whose last refusal the device received longer
+/// ago than twice the slow timer's period (`Config::problem_retry_s`: one
+/// period to come due, one for a timer that fires for all listed items
+/// at once) was not tried again: a finding. The time is the device's at
+/// its last step.
+fn refused_items_are_retried(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
+    let bound_ns = i64::try_from(f.cfg.problem_retry_s)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(2_000_000_000);
+    let mut out = Vec::new();
+    for p in &f.obs.problems {
+        let kinds: &[Refusal] = match p.kind {
+            ProblemKind::Locked => &[Refusal::Locked],
+            ProblemKind::Quota => &[Refusal::Quota],
+            ProblemKind::ScanUnavailable => &[Refusal::ScanUnavailable],
+            _ => continue,
+        };
+        let (l, r) = node_paths(p.node.and_then(|n| f.obs.node(n)));
+        let last = [Some(&p.path), l.as_ref(), r.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|path| w.refusal_last_received(path, kinds))
+            .max();
+        if let Some(at) = last
+            && w.now_ns.saturating_sub(at) > bound_ns
+        {
+            out.push(found(
+                "I10",
+                Some(p.path.clone()),
+                format!(
+                    "listed {:?} for a refusal received {} s ago and not tried again since (R46: the slow timer's retry, every {} s)",
+                    p.kind,
+                    (w.now_ns - at) / 1_000_000_000,
+                    f.cfg.problem_retry_s
+                ),
+            ));
+        }
+    }
+    out
 }
 
 /// The lead's rule on quick 20556 (2026-12-04): "a listing whose only
@@ -3413,12 +3515,15 @@ fn listing_untrue(
     // (R53 point 4: "every member listed with the refusal's code"), so
     // the places of the whole circle count.
     let circle = circle_places(node, f);
+    // The reason of a listing is the refusal the device last received
+    // for the item (the lead on quick 21545): not what Hearth would
+    // answer now, and not what stood at some moment since.
     let refusal_seen = |want: &[Refusal]| {
         [Some(&p.path), l.as_ref(), r.as_ref()]
             .into_iter()
             .flatten()
             .chain(circle.iter())
-            .any(|path| f.hearth.refusal_stood(path, want))
+            .any(|path| w.refusal_last_received(path, want).is_some())
     };
     let untrue = |ok: bool, why: &str| (!ok).then(|| why.to_owned());
     match p.kind {
@@ -3544,8 +3649,20 @@ fn listing_untrue(
         // fit now (review N3: any quota set made every such listing true).
         ProblemKind::Quota => {
             let size = node.and_then(|n| n.local.as_ref()).map_or(0, |x| x.size);
+            // R35: a 507 names the owner whose quota is used up, and that
+            // owner's other uploads wait: true from the 507 the device
+            // received for any upload of the same owner until its retry
+            // (the lead on quick 21301). Not for another owner's mount,
+            // and not without a 507 received.
+            let owner = f.hearth.owner_at(&any_path);
+            let owners_quota = w
+                .refusals_received
+                .values()
+                .any(|(r, o, _)| *r == Refusal::Quota && *o == owner);
             untrue(
-                refusal_seen(&[Refusal::Quota]) || f.hearth.quota_refuses(&any_path, size),
+                refusal_seen(&[Refusal::Quota])
+                    || owners_quota
+                    || f.hearth.quota_refuses(&any_path, size),
                 "no quota stands in the way",
             )
         }
@@ -5730,7 +5847,73 @@ mod tests {
             person_names: &names,
         };
         let tree = hearth.person_tree();
-        listings(w, &f, &tree)
+        listings(&met(w, hearth), &f, &tree)
+    }
+
+    /// The witness of a device that has met every refusal standing on
+    /// Hearth now (it wrote there and received each).
+    fn met(w: &Witness, hearth: &Hearth) -> Witness {
+        let mut w = w.clone();
+        for (path, refusal) in hearth.refusals_standing() {
+            let owner = hearth.owner_at(&path);
+            w.refusal_received(&path, refusal, owner, 0);
+        }
+        w
+    }
+
+    /// The lead's rulings on quick 21545 and 21301 (2026-12-04), each
+    /// both ways. A listing's reason is the refusal the device last
+    /// received for the item: a lock received stays the reason when
+    /// Hearth has changed its own since, and is none once the device
+    /// received another; a quota's 507 covers the same owner's other
+    /// uploads and nobody else's; and a refusal not tried again within
+    /// twice the slow timer's period is a finding.
+    #[test]
+    fn a_listings_reason_is_the_refusal_the_device_last_received() {
+        let h = with_share(31);
+        let d = disk();
+        let found =
+            |w: &Witness, path: &str, kind| listing_found_with(w, &d, &h, path, kind).0.len();
+        let me = h.owner_at("f");
+        let mut w = Witness::default();
+        assert_eq!(
+            found(&w, "d1/f8.txt", ProblemKind::Locked),
+            1,
+            "none received"
+        );
+        w.refusal_received("d1/f8.txt", Refusal::Locked, me.clone(), 0);
+        assert_eq!(found(&w, "d1/f8.txt", ProblemKind::Locked), 0);
+        w.refusal_received("d1/f8.txt", Refusal::ScanUnavailable, me.clone(), 0);
+        assert_eq!(
+            found(&w, "d1/f8.txt", ProblemKind::Locked),
+            1,
+            "another since"
+        );
+        assert_eq!(found(&w, "d1/f8.txt", ProblemKind::ScanUnavailable), 0);
+        // R35: the owner's other uploads wait with the 507.
+        let mut w = Witness::default();
+        assert_eq!(
+            found(&w, "d2/f5.txt", ProblemKind::Quota),
+            1,
+            "no 507 received"
+        );
+        w.refusal_received("d3/f4.txt", Refusal::Quota, me, 0);
+        assert_eq!(
+            found(&w, "d2/f5.txt", ProblemKind::Quota),
+            0,
+            "the same owner"
+        );
+        assert_eq!(found(&w, "Team/f", ProblemKind::Quota), 1, "another owner");
+        // The retry comes when due.
+        let hour = 3_600_000_000_000;
+        w.now_ns = hour;
+        assert_eq!(found(&w, "d3/f4.txt", ProblemKind::Quota), 0);
+        w.now_ns = 2 * hour + 1;
+        assert_eq!(
+            found(&w, "d3/f4.txt", ProblemKind::Quota),
+            1,
+            "not tried again"
+        );
     }
 
     /// The world's own rule on a mount's place (`mount_places_kept`, the
@@ -6901,6 +7084,7 @@ mod tests {
             person_names: &names,
         };
         let tree = h.person_tree();
+        let w = &met(w, h);
         let mut out = listings(w, &f, &tree).0;
         out.extend(transient_names_listed(w, &f, &tree));
         out
