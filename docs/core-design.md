@@ -222,6 +222,16 @@ The scans note a mount's folder gone in memory (`absent_roots`) and keep
 its pictures; the planner holds the mount (`mount_root_missing`) on that
 note, or on a base with no picture. Two things end with it:
 
+- A mount that left keeps its folder on the disk, and its row, so that
+  this very folder is taken up by content when the mount returns (R6).
+  The folder is known by its identity, as a synced mount's is. When a
+  scan finds it gone (removed, or another item at its place), nothing
+  is noted: the mount is forgotten durably (`note_root_absent`), and
+  its return is a mount arriving. A folder the person made at the place
+  is then theirs (E49: `mount_place_taken` with content, the mount's
+  when empty), never the mount's folder (I3). On a volume without birth
+  times that reuses the number, a folder made again with a file under a
+  name the leftover had reads as the leftover (limit).
 - The note ends when the mount comes back after leaving. A folder
   removed before the mount returned (while it was the person's own, R6,
   or before the mount left: E55) is not the returned mount's folder

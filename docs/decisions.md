@@ -2,6 +2,61 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): a folder made where a left share's folder was removed is the person's own (I3; the ruling on E49)
+
+The fault (the simulator, on 6a9b89f): a share leaves and the device is
+told; the person deletes the folder it left and makes a folder there
+with a file; the share arrives again. The engine took the new folder as
+the share's: the person's file went up into the share and the share's
+file came down into it. Two causes. The mount's row is kept in its
+"left" state so that the folder it left is recognised and taken up by
+content on return (R6), but nothing asked whether the folder at the
+place was that folder: the scan gave the left mount's root to any
+folder found at its place (rule 2 by the name, or the rule for a root
+with no picture), and the return looked only for a folder missing.
+
+The rule: only the folder the mount left is the one taken up again. It
+is known by its identity (number and birth time), as a synced mount's
+folder is.
+
+- `Engine::is_synced_mount_folder` counts a left mount's folder: rule 2
+  never gives its node to another folder at the name, and
+  `folder_known_here` reads it by the one rule of "A folder's identity".
+- `Engine::note_root_absent`: when a scan finds a left mount's folder
+  gone from the disk (removed, or another item at its place), the mount
+  is forgotten durably (its row deleted, its pictures dropped, its nodes
+  passed to home, where they end). Its return is then a mount arriving:
+  made where nothing stands; a folder of the person's with content at
+  its place is theirs, listed `mount_place_taken` (E49), nothing of it
+  sent into the share; an empty one is E49's empty folder, taken as the
+  mount's. A present mount's folder gone is noted as before
+  (`mount_root_missing`).
+- `Engine::forget_removed_folder_of_returned_mount`: on return, a folder
+  at the place that is not the one the mount left (read by nothing
+  since) is forgotten like a missing one.
+
+What follows, derived and not ruled: a folder the person makes at the
+place while the share is still away, and the device reads then, is an
+ordinary folder of home and goes up into home.
+
+Limit, on a volume without birth times that hands the number out again:
+a folder made again under the leftover's number with a file under a
+name the leftover had reads as the leftover (the rule of "A folder's
+identity"), and is taken up by content: that file meets the share's
+file, and where they differ the person's goes into the share as a
+conflict copy. Made again with only new names it is the person's, as
+above; made again empty it is E49's empty folder either way.
+
+Regressions (tests/mount_folder_remade.rs):
+`a_folder_made_where_a_left_shares_folder_was_removed_is_the_persons_when_it_returns`
+(with and without a look between, on a volume that reuses numbers and
+one that does not) and
+`a_folder_replacing_a_left_shares_folder_unseen_is_the_persons_when_it_returns`
+fail before;
+`an_empty_folder_made_where_a_left_shares_folder_was_removed_becomes_the_shares`,
+the leftover kept (taken up by content) and the leftover removed with
+nothing there (made) pass before and after.
+
 ## 2026-12-04 (night): a synced share kept at its old place is no hold for its own content (the lead's decision, R42/R10); a share away and back unseen (seed 20837 whole)
 
 - A share already synced on this device that Hearth moves to a place

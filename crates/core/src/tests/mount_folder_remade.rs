@@ -892,3 +892,113 @@ fn seed_20837_a_share_away_and_back_unseen_is_a_present_mounts_folder_made_again
     assert_the_mount_is_untouched(&w, &e, before);
     assert!(w.remote.read_path(&["Team", "mine.txt"]).is_none());
 }
+
+// ----- A left share's folder removed, and a folder made at its place -----
+
+/// What a share that returned must leave alone: the person's folder with
+/// its file, listed `mount_place_taken`; nothing of it in the share,
+/// nothing of the share in it.
+fn assert_the_returned_share_waits_whole(w: &World, e: &Engine<MemStore>) {
+    assert_eq!(
+        listed(e),
+        vec![(ProblemKind::MountPlaceTaken, "Team".to_owned())]
+    );
+    assert!(w.remote.read_path(&["Team", "f8.txt"]).is_none());
+    assert_eq!(
+        w.remote.read_path(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Team", "f8.txt"]).as_deref(),
+        Some(&b"c7"[..])
+    );
+    assert!(!w.fs.exists(&["Team", "theirs.txt"]));
+}
+
+/// The simulator's scene on 6a9b89f (I3; the ruling on E49): a share
+/// leaves, and the device is told; the person deletes the folder it left
+/// and makes a folder there with a file; the share arrives again. The
+/// folder made after the leftover was removed is not the leftover: it
+/// is the person's own with content at an arriving mount's place, listed
+/// `mount_place_taken`, and the share waits whole. Before, it was taken
+/// as the share's folder: the person's file went up into the share and
+/// the share's file came down into it. Whether the device looked at the
+/// disk between the removal and the new folder or not, and on a volume
+/// that hands the number out again or not.
+#[test]
+fn a_folder_made_where_a_left_shares_folder_was_removed_is_the_persons_when_it_returns() {
+    for (seed, reuse, looks) in [
+        (20_650, false, 0),
+        (20_651, true, 0),
+        (20_652, false, 1),
+        (20_653, true, 1),
+    ] {
+        let (mut w, mut e) = synced_share(seed);
+        if reuse {
+            w.fs.reuse_freed_ids();
+        }
+        set_listed(&mut w, &mut e, false);
+        settle(&mut w, &mut e);
+        w.fs.remove(&["Team"]);
+        if looks == 1 {
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            settle(&mut w, &mut e);
+        }
+        w.fs.mkdir_all(&["Team"]);
+        w.fs.write(&["Team", "f8.txt"], b"c7");
+        set_listed(&mut w, &mut e, true);
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        settle(&mut w, &mut e);
+        assert_the_returned_share_waits_whole(&w, &e);
+    }
+}
+
+/// The same when the device reads the new folder while the share is
+/// still away, with nothing seen between: it is not the folder the share
+/// left (another folder under the name, by its identity), so it is the
+/// person's.
+#[test]
+fn a_folder_replacing_a_left_shares_folder_unseen_is_the_persons_when_it_returns() {
+    for (seed, reuse) in [(20_654, false), (20_655, true)] {
+        let (mut w, mut e) = synced_share(seed);
+        if reuse {
+            w.fs.reuse_freed_ids();
+        }
+        set_listed(&mut w, &mut e, false);
+        settle(&mut w, &mut e);
+        w.fs.remove(&["Team"]);
+        w.fs.mkdir_all(&["Team"]);
+        w.fs.write(&["Team", "f8.txt"], b"c7");
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        for _ in 0..3 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        set_listed(&mut w, &mut e, true);
+        settle(&mut w, &mut e);
+        assert_the_returned_share_waits_whole(&w, &e);
+    }
+}
+
+/// Made again empty, the folder at the returning share's place is E49's
+/// empty folder: taken as the share's (removed by the removal that fails
+/// on a folder holding anything, and the share made), nothing listed.
+#[test]
+fn an_empty_folder_made_where_a_left_shares_folder_was_removed_becomes_the_shares() {
+    for (seed, looks) in [(20_656, 0), (20_657, 1)] {
+        let (mut w, mut e) = synced_share(seed);
+        set_listed(&mut w, &mut e, false);
+        settle(&mut w, &mut e);
+        w.fs.remove(&["Team"]);
+        if looks == 1 {
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            settle(&mut w, &mut e);
+        }
+        w.fs.mkdir_all(&["Team"]);
+        set_listed(&mut w, &mut e, true);
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        settle(&mut w, &mut e);
+        assert_the_share_is_made_again(&w, &e);
+    }
+}
