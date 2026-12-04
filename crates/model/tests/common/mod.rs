@@ -6424,7 +6424,8 @@ fn listed_once(listed: &mut BTreeMap<ListedAt, String>) {
             .filter(|(folder, _)| p != *folder && is_within(&p, folder))
             .map(|(_, place)| *place)
             .collect();
-        !around.is_empty() && !(why == "read_only_edit" && around.iter().all(|place| *place))
+        let kept = why == "read_only_edit" && around.iter().all(|place| *place);
+        !around.is_empty() && !kept
     };
     // (Hearth's end of an item waiting inside such a folder is covered by
     // the folder's listing too, R-E2EE-MOVE: "not listed on its own";
