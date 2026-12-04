@@ -509,9 +509,11 @@ impl<S: Store> Engine<S> {
         // every node the operation covers: its next change counts afresh
         // (E59). That is each member of a circle (`nodes_in_flight`), and
         // for a folder's delete on Hearth every item it took with it, by
-        // whose files it was counted (its result's `DelRemote`s); the
-        // folder's node alone left the files' items approved (review
-        // 2026-12-04, finding 2).
+        // whose files it was counted (its result's `DelRemote`s). A node
+        // the result forgets loses its items with it (`Write::DelNode`);
+        // one that stays (found on the disk again meanwhile) loses them
+        // here. The folder's node alone left the files' items approved
+        // (review 2026-12-04, finding 2).
         let mut covered = self.nodes_in_flight(std::slice::from_ref(op))?;
         if op.kind == OpKind::DeleteRemoteFolder {
             covered.extend(w.iter().filter_map(|x| match x {

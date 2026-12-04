@@ -2591,10 +2591,9 @@ impl<'a> Planner<'a> {
             // a fault. The mount is the clash, listed, and looks again when
             // the holder changes or goes. Contract (o) section 4 never
             // places a mount at a name a home entry holds, so this is met
-            // only while the device's picture of the holder is behind
-            // Hearth's (review 2026-12-04, finding 3); no reachable scene
-            // reaches it, and it is kept so that such a lag is a listing,
-            // not a fault.
+            // only with data from before (o), until Hearth moves the mount
+            // off the name at its start, or while the device's picture of
+            // the holder is behind Hearth's (review 2026-12-04, finding 3).
             return Ok(self.clash(
                 rec.node,
                 o,

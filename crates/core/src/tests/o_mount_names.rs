@@ -255,6 +255,83 @@ fn e50_a_mount_moved_off_a_home_name_syncs_both() {
     }
 }
 
+/// (o) at the test kit's own door (review 2026-12-04, finding 3): a mount
+/// that arrives at a name a home entry or another mount holds is placed
+/// under the first free numbered name, in the folder that holds it; at a
+/// free name, or in a folder Hearth does not have, it is placed as asked.
+#[test]
+fn o_a_mount_arriving_at_a_taken_name_takes_the_first_free_numbered_name() {
+    let (mut w, _e) = setup(1509, VolumeRules::LINUX);
+    w.remote.client_write(&["Team"], b"a file of home");
+    w.remote.client_write(&["in", "Club", "c.txt"], b"c");
+    let path = |w: &World, id: &str| {
+        let m = w.remote.mounts.iter().find(|m| m.id == id);
+        m.map(|m| m.path.clone())
+    };
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    assert_eq!(path(&w, "share:1").as_deref(), Some("Team (2)"));
+    w.remote
+        .add_mount("share:2", "share", "home:9", "Team", "ada");
+    assert_eq!(path(&w, "share:2").as_deref(), Some("Team (3)"));
+    w.remote
+        .add_mount("share:3", "share", "home:9", "in/Club", "ada");
+    assert_eq!(path(&w, "share:3").as_deref(), Some("in/Club (2)"));
+    w.remote
+        .add_mount("share:4", "share", "home:9", "team", "ada");
+    assert_eq!(
+        path(&w, "share:4").as_deref(),
+        Some("team"),
+        "another name, byte for byte (13)"
+    );
+    w.remote
+        .add_mount("share:5", "share", "home:9", "nowhere/Free", "ada");
+    assert_eq!(path(&w, "share:5").as_deref(), Some("nowhere/Free"));
+}
+
+/// E50's other half (found with the simulator's seed 46119), in a world
+/// Hearth can hold: data from before (o), the other way round. Home's
+/// folder `Team` is synced on the device, and a share is then found
+/// sitting at `Team` too. The share's root has no place on the device and
+/// home's folder, where Hearth keeps it, never leaves: the share is listed
+/// `name_clash`, never `Stuck` as a fault, and nothing of it comes down.
+/// At its start Hearth moves the share to `Team (2)`; the device brings it
+/// down there and lists nothing.
+#[test]
+fn e50_a_mount_found_on_a_synced_home_name_is_the_listed_clash_until_moved_off() {
+    let (mut w, mut e) = synced(
+        1508,
+        VolumeRules::LINUX,
+        &[(&["Team", "home.txt"], b"home's own")],
+    );
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.client_write(&["Team (2)", "a.txt"], b"a by ada");
+    // From before (o): the share sits on the home folder's name.
+    w.remote.mount_mut("share:1").path = "Team".into();
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e), vec![(ProblemKind::NameClash, "Team".into())]);
+    assert_eq!(
+        w.fs.user_files().keys().cloned().collect::<Vec<_>>(),
+        vec!["Team/home.txt".to_owned()],
+        "nothing of the share comes down into home's folder"
+    );
+    w.remote.move_mounts_off_taken_names();
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["Team (2)", "a.txt"]).as_deref(),
+        Some(&b"a by ada"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Team", "home.txt"]).as_deref(),
+        Some(&b"home's own"[..])
+    );
+}
+
 /// (o), the server's answers at Hearth 7a2af5b1: a move onto a mount's
 /// name, by parent and name, is 409 `exists` naming the mount's root (no
 /// longer 403 `mount_root`). The person renames their synced folder `Mine`

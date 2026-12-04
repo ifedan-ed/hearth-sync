@@ -2,6 +2,58 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: the delta review of 967222a (review-core6: findings 1 to 3, notes 4 to 6)
+
+- Finding 1 (blocking): the split for Hearth's move of an item into a
+  mount this device does not sync (`Planner::plan`, the `away` branch)
+  asked only where the item is on the disk, not who moved it. A file the
+  person moved out of a share into home, the share's folder then removed
+  before anything was sent, met the same test: Hearth's entry was split
+  off, the device's picture given to home with the share's base and no
+  entry, and the ordinary rows removed the file from home as "deleted on
+  Hearth". The branch is now taken only for Hearth's move in: the base's
+  place is outside the mount. A base inside it is the person's move out,
+  E58's cross-mount move: the device's picture becomes a node of its own
+  (`split_local`), new in the mount it sits in, and the mount's node
+  keeps its entry and base and waits with the absent root, so nothing is
+  deleted at the old place. Regressions: `tests/held_folders.rs`,
+  `rv6_*` (the reviewer's two scenes).
+- Finding 2: an approval's items were removed for the finished
+  operation's own node only. A folder's delete on Hearth is counted by
+  the files below it, so their items stayed approved after it was done.
+  `Engine::op_done` now removes the approved items of every node the
+  operation covers (its own, every member of a circle, every entry a
+  folder's delete took), and `Write::DelNode` takes the items an approval
+  carried for the node it forgets, in both stores (an item of a running
+  count stays: the denominator counts the files that left). The
+  invariant of `engine/plan_pass.rs` says so. No schema change: no
+  column is new. Regressions:
+  `e59_a_folder_delete_approved_and_done_leaves_no_approved_item`,
+  `e59_a_file_found_again_after_its_folders_approved_delete_carries_no_approval`
+  (a node that outlives the folder's delete), and the store contract's
+  `removing_a_node_cascades`.
+- Finding 3: the test kit's Hearth placed a mount anywhere; contract (o),
+  section 4, places a mount that arrives at a taken name under the first
+  free numbered name. `FakeRemote::add_mount` now does (`arriving_path`),
+  so no test builds a world Hearth cannot by that door. The ruling on
+  seed 46119 is held by the reviewer's scene, a case twin on a
+  case-insensitive volume
+  (`ruling_46119_an_unsent_edit_moved_into_a_share_held_off_by_a_case_twin_goes_up_in_home`).
+  The planner's branch for a mount's root whose exact place a staying
+  item holds (E50's other half) is met only with data from before (o),
+  or while the device's picture of the holder is behind Hearth's; it
+  keeps a scene of its own in such a world
+  (`e50_a_mount_found_on_a_synced_home_name_is_the_listed_clash_until_moved_off`).
+- Note 4: the held-folder tests read the listings as they are (`listed`);
+  the helper that folded two listings of one place into one is gone, so
+  a second listing of a place-taken folder fails every point's test.
+- Note 5: `Engine::placed_nodes` reads a node's picture only for a node
+  the scans hold as missing (the only ones its answer is used for); a
+  first sync reads none.
+- Note 6: `Clock::boot_id` is asked for at every reading of the timeline;
+  a host reads the id once and keeps it (env.rs; core-design, "What a
+  host must do").
+
 ## 2026-12-04: a mount held off by a name clash, and Hearth moves into it (the lead's ruling on seed 46119)
 
 The ruling: a mount waiting as `name_clash` is not synced on that device.
