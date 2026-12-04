@@ -1722,6 +1722,118 @@ The sixth review's findings:
   content of which one version is left, and that is I9's count.
 - Note 8: see docs/progress.md.
 
+### The simulator's first full reading and the seventh review (2026-12-04, night)
+
+After the second round the lead passed on findings of the simulator's
+first full reading against the model, each with a ruling where one was
+needed, and the first findings of the seventh review
+(docs/reviews/2026-12-04-model-fixes-2.md on review-model6).
+
+Quick seeds 20869 and 20511 (I1, a checker fault). A backend act replaced
+a synced content on a mount with versions; the person renamed the folder
+on the device before the device read the feed; the download of what the
+act wrote was put in place over the file under its new name, the move
+not yet sent. R52's accepted risk looked for the entry's file at the
+synced row's path, a listed item's place or Hearth's place of the entry.
+The file is that entry's still: `check::Removal::outside_change` follows
+the row it had when its person moved it (`History::rows_when_moved`).
+Regression `sim_20869_*`; the companion shows an unsynced content in
+that file, and another entry's content taken away at the same step,
+still reported.
+
+Quick seeds 20801 and 20577, question M22 (I1). The lead, provisional
+until the owner confirms: "R52's accepted risk is about the content, not
+the step that removes it. A synced content that an operator's backend
+act replaced on a mount with versions is at that risk from the act on:
+it may leave the device by the download of what the act wrote or of a
+later content of the same entry, or by Hearth's delete or trash of that
+same entry. In any other mount, and for any content the device had not
+synced, nothing changes: the removal is judged as usual." Built in the
+same rule (the entry is gone from Hearth's current files after the
+step). Regression `sim_20801_*`; companions: without versions the
+removal is reported, and with a web edit in place of the backend edit
+the content is a version and no accepted risk is recorded.
+
+Quick seed 20843 (I1 at the settled point). The lead: "What a person
+saves into the folder that stands in a missing root's place leaves with
+that folder when the original root comes back. It was never in the
+synced folder (I6: the engine is paused and must not read that folder as
+its root), so it is no content the engine owes anyone: the model's
+counts drop it at root-back." Built in `outcome::check_versions` (at
+`root-back`, the files the person made in the replacement folder leave
+the live counts). Regression `sim_20843_*`; the companion: a content of
+the real root missing after the root is back is reported.
+
+Quick seed 20988 (I3). The lead: "A synced row records what the engine
+observed: that the device's file and Hearth's entry both held the
+content when it read them. A root that goes away after the read does not
+make the observation untrue; the row may be written down while the root
+is away. For R27's 'both had it', the checker reads the device's disk as
+it was last seen while the root was present (as it already does at a
+restore). I6 is untouched: nothing is removed, sent or read as a delete
+while the root is away or replaced, and a row recorded for a root that
+turns out replaced is the root pause's matter." Built in
+`check::synced_without_both` (the disk as last seen with the root
+there, while the root is `Missing`). Regression `sim_20988_*`; the
+companion: a row for a content the file did not hold when last seen is
+reported.
+
+The stand-in does not make these runs (it reads the feed after every
+act, sends a move before it downloads, applies no act in a replaced
+root, and commits nothing while a root is away), so each regression
+builds the simulator's trace from the stand-in's by moving or changing
+steps, and says so.
+
+The seventh review:
+
+- Finding 1 (a false report): the way back from a file to the rows it
+  stood for went by path alone, and a new file at a path a synced file
+  once had inherited that file's entry. `History::rows_and_places_when_moved`
+  now follows the item only while it is the same item: it stops where
+  the item at that place was moved on, deleted, or made afterwards (the
+  history records creates, deletes and changes of kind for it).
+  `review7_finding_1_*`.
+- Finding 3 (an unsent edit that passed): "sent as new" took any synced
+  row with the edit's bytes, without a file at its place, in the folder
+  of an earlier place. A row whose entry another file of the disk stood
+  for at its person's move is that file's row and is not taken.
+  `review7_finding_3_*`.
+- Finding 4 (an untrue listing that passed): `read_only_edit` behind a
+  hold of a mount is true only by the rights of the row that would carry
+  the edit, never by the rights of the waiting mount the file stands in.
+  `review7_finding_4_*`.
+- Note (a): row A's copy kept local is `read_only_create`;
+  `read_only_edit` on a conflict copy where the person may update is
+  untrue. `review7_note_a_*`.
+
+Rulings of the lead that are not built yet (docs/progress.md has the
+state of each):
+
+- On the conflict copy of point 3: "On Hearth the copy goes up beside
+  the entry at the entry's Hearth place, where CREATE allows; Hearth's
+  version is restored at the file's device place. On the device both
+  files stay where the hold has them (inside the held folder), and both
+  moves wait with the folder under its one listing; nothing else is
+  listed once the copy is on Hearth. Where CREATE is refused too, the
+  copy stays on the device, listed." The model has the copy on Hearth as
+  ruled; on the device it has Hearth's version at the entry's own place
+  and the person's file, under its own name, as the copy.
+- On the seventh review's finding 2: "Where Hearth deleted the edited
+  file's folder and a mount then holds that folder's name, row B makes
+  the file and its folder new items of the person's; the folder at the
+  mount's place is then the case of the ruling of 2026-11-29: it stays
+  on the device with what is in it, listed mount_place_taken, and
+  nothing is sent, least of all into the mount (I3). The unedited rest
+  of the folder leaves by the ordinary rows. This is a listed wait of
+  items that have no entry on Hearth, which the person ends by renaming
+  the folder; it is not an unsent edit behind someone else's hold."
+- On a file moved into the person's folder at a mount's place and
+  edited there, whose entry the web deletes and replaces by a new file
+  at the same path: row B, then "Hearth's keeps the name, the device's
+  becomes exactly one conflict copy uploaded beside it; on the device
+  the file takes the copy's name once inside the held folder and its
+  move waits with the folder."
+
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
 Each with its seed and regression in tests/regressions.rs; each that
@@ -2317,9 +2429,18 @@ unsent content, without exception"), not covered:
 
 - Point 5 where the person may not move Hearth's file aside (no
   `DELETE` on it or no `CREATE` in its folder): the stand-in sends
-  nothing and `check_held_edits` reports the run. The ruling on seed
-  21452 gives the row (the folder under a conflict copy's name); it is
-  not built behind a hold, and no seed has shown it.
+  nothing. The ruling on seed 21452 gives the row (the folder under a
+  conflict copy's name); it is not built behind a hold, and the lead
+  accepted it as a named gap. A run that meets it is red in this one
+  way, whatever the engine did: I10 from `check::check_held_edits` at
+  the settled point, on the device's path of the held file, "expected an
+  unsent edit behind a hold of a mount sent to its entry, as a conflict
+  copy or as a new file at its last synced path, or the file listed
+  read_only_edit ...; found the file holds <content>, its entry <id> was
+  last synced at <path> with <content>, no synced row is the edit's, and
+  the file is not listed", where <path>'s folder is a name a file of
+  Hearth's holds in a mount without `DELETE`. The property run of the
+  stand-in fails the same way on such a seed. No seed has shown it.
 - An empty folder the person made in a folder Hearth moved into a
   waiting mount: point 4 speaks of files; the folder waits.
 - The conflict copy of point 3 is the person's file where the hold has

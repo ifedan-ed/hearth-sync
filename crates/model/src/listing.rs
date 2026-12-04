@@ -353,6 +353,11 @@ pub struct History {
     /// `no_trash`, seed 7525). A disk knows no ids, so this is the one
     /// link a judge has between a moved item and its row.
     renames: Vec<Rename>,
+    /// Where a person's act began or ended an item on a device's disk
+    /// (a create, a copy's target, a delete, a change of kind): (device,
+    /// path in NFC, the step's number). The item at that path afterwards
+    /// is another than the one before, whatever earlier renames led there.
+    remade: Vec<(String, String, usize)>,
 }
 
 /// One rename or move a person carried out on a device, with the synced
@@ -450,6 +455,19 @@ impl History {
                         *n += 1;
                     }
                 }
+            }
+            Event::Person {
+                side: Side::Device(device),
+                act:
+                    Act::Create { path, .. }
+                    | Act::Mkdir { path }
+                    | Act::Delete { path }
+                    | Act::Retype { path, .. }
+                    | Act::Copy { to: path, .. },
+                applied: true,
+            } => {
+                self.remade
+                    .push((device.clone(), nfc_path(path), self.seen));
             }
             Event::Person {
                 side: Side::Device(device),
@@ -815,8 +833,32 @@ impl History {
     ) -> Vec<(String, EntryId, Hash)> {
         let mut at = nfc_path(path);
         let mut out = Vec::new();
+        // The item is followed only as far as it is the same item: the
+        // file now at a path is not the one an earlier rename brought
+        // there if that one was since moved on, deleted, or the file was
+        // made there afterwards (the seventh review's finding 1: a new
+        // file at a path a synced file once had inherited that file's
+        // entry, and read as its unsent edit).
+        let mut until = usize::MAX;
         for r in self.renames.iter().rev() {
-            if r.device == device && is_within(&at, &r.to) {
+            if r.device != device {
+                continue;
+            }
+            if !is_within(&at, &r.to) {
+                if is_within(&at, &r.from) {
+                    break;
+                }
+                continue;
+            }
+            if self
+                .remade
+                .iter()
+                .any(|(d, p, t)| d == device && *t > r.at && *t < until && is_within(&at, p))
+            {
+                break;
+            }
+            until = r.at;
+            {
                 let below = &at[r.to.len()..];
                 let rel = below.strip_prefix('/').unwrap_or(below);
                 let before = format!("{}{below}", r.from);
@@ -1562,9 +1604,23 @@ fn device_listing_is_true(
         // give (the lead's ruling of 2026-12-04, point 3: "the ordinary
         // refused write: the file stays untouched where it is and is
         // listed itself with that row's ordinary reason").
+        // Behind a hold of a mount only that second rule counts: the
+        // place such a file stands for is in the mount that waits, where
+        // nothing is written whatever its rights, and the row that would
+        // carry the edit is elsewhere (the seventh review's finding 4: a
+        // read-only waiting mount made the listing "true" of an edit that
+        // home would have taken).
+        // And the conflict copy of row A where the person may update and
+        // not create is a new file kept local, `read_only_create` (the
+        // lead, 2026-12-04): no edit was refused there.
         Reason::ReadOnlyEdit => {
+            let row_a_copy = !lacks(&hearth_path, perms::UPDATE)
+                && crate::name::parse_conflict_name(name).is_some();
             !here.is_folder()
-                && ((lacks(&hearth_path, perms::CREATE) && not_hearths)
+                && ((!all.behind_a_mount_hold(path)
+                    && !row_a_copy
+                    && lacks(&hearth_path, perms::CREATE)
+                    && not_hearths)
                     || held_edits(path, facts)
                         .iter()
                         .any(|edit| edit.refused_by_rights(all, facts)))
@@ -1829,9 +1885,24 @@ pub fn held_edits(path: &str, facts: &Facts<'_>) -> Vec<HeldEdit> {
     });
     // A conflict copy beside one of them, or a new file at a place the
     // item had.
+    // (Never the row of an entry another file of the disk stood for when
+    // its person moved it: that row is that file's, whatever bytes it
+    // holds and wherever the file is now. The seventh review's finding 3:
+    // a second synced file of the edit's bytes, moved into the held
+    // folder too, left its row behind in the very folder, and the row
+    // read as the new upload.)
+    let others: BTreeSet<EntryId> = facts
+        .device
+        .tree
+        .entries
+        .keys()
+        .flat_map(|q| facts.history.rows_when_moved(facts.device_name, q))
+        .map(|(entry, _)| entry)
+        .collect();
     let places = facts.history.earlier_places(facts.device_name, path);
     let sent_as_new = synced.entries.iter().any(|(row, kind)| {
         kind.hash() == Some(content)
+            && synced.id_at(row).is_none_or(|entry| !others.contains(&entry))
             && (*row == nfc_path(path)
                 || facts.device.tree.hash_at(&all.to_device(row)) != Some(content))
             && (stood_for

@@ -19433,3 +19433,173 @@ fn sim_20988_companion_a_row_for_a_content_the_file_did_not_hold_is_reported() {
     );
 }
 
+// The seventh review (docs/reviews/2026-12-04-model-fixes-2.md on
+// review-model6), its findings 1, 3 and 4 and its note (a).
+
+/// Finding 1, a false report of the stand-in's own run: the rule followed
+/// a file back through its person's renames by path alone, so a new file
+/// made at a path a synced file once had inherited that file's entry and
+/// read as its unsent edit. Offline, `d2/a` goes into the person's new
+/// folder, is renamed on to `n5/b`, and a new `n5/a` is made; a mount
+/// then moves onto `n5`. `n5/a` is the person's own new file and waits
+/// with the folder; entry 6's file is `n5/b`, unedited. The same when the
+/// file is deleted in the folder and a new one made under its name.
+#[test]
+fn review7_finding_1_a_new_file_at_an_old_place_inherits_no_entry() {
+    let text = r#"hearth-sync-scenario 2
+seed 71
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web mkdir "d2"
+web create "d2/a" c1
+web create "d2/keep" c40
+settle
+fault "Desk" offline
+"Desk" mkdir "n5"
+"Desk" rename "d2/a" "n5/a"
+ACTS
+admin mount-move "Team" "n5"
+fault "Desk" online
+settle
+"#;
+    for acts in [
+        "\"Desk\" rename \"n5/a\" \"n5/b\"\n\"Desk\" create \"n5/a\" c7\n",
+        "\"Desk\" delete \"n5/a\"\n\"Desk\" create \"n5/a\" c7\n",
+    ] {
+        let text = text.replace("ACTS\n", acts);
+        passes_text(&text);
+        assert!(!hearth_at_the_end(&text).holds("c7"), "{acts}");
+    }
+    // Its companion: the file that is the entry's, edited under its new
+    // name and kept on the device, is still reported.
+    let edited = text.replace(
+        "ACTS\n",
+        "\"Desk\" rename \"n5/a\" \"n5/b\"\n\"Desk\" create \"n5/a\" c7\n\"Desk\" edit \"n5/b\" c8\n",
+    );
+    passes_text(&edited);
+    let wrong = run(&Scenario::parse(&edited).expect("the scenario"), Mutant::HoldsUnsentEdits);
+    let found = check_trace(&wrong, &CheckConfig::plan_defaults());
+    assert!(
+        found.iter().any(|v| v.guarantee == Guarantee::I10
+            && v.expected.contains("an unsent edit behind a hold of a mount")
+            && v.path.as_deref() == Some("n5/b")),
+        "{}",
+        all_found(&wrong)
+    );
+    assert!(
+        found.iter().all(|v| v.path.as_deref() != Some("n5/a")),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Finding 3, an unsent edit that passed: shape A of the sixth review
+/// with a second synced file `d2/x` of the edit's very bytes that the
+/// person moves into the folder too, and the web deletes `d2/n2`. The
+/// rule read the row `d2/x` (the content, no file at its place, the
+/// folder of the earlier place) as the new file the edit went up as. A
+/// row of an entry another file stood for is that file's.
+#[test]
+fn review7_finding_3_another_files_row_is_no_new_upload_of_the_edit() {
+    let text = r#"hearth-sync-scenario 2
+seed 73
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web mkdir "d2"
+web create "d2/n2" c4
+web create "d2/x" c8
+web create "d2/keep" c40
+settle
+fault "Desk" offline
+"Desk" mkdir "n5"
+"Desk" rename "d2/n2" "n5/n2"
+"Desk" edit "n5/n2" c8
+"Desk" rename "d2/x" "n5/x"
+admin mount-move "Team" "n5"
+web delete "d2/n2"
+fault "Desk" online
+settle
+"#;
+    passes_text(text);
+    let wrong = run(&Scenario::parse(text).expect("the scenario"), Mutant::HoldsUnsentEdits);
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I10
+                && v.expected.contains("an unsent edit behind a hold of a mount")
+                && v.path.as_deref() == Some("n5/n2")),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Finding 4, an untrue listing that passed: shape A with the waiting
+/// mount read-only and the web deleting `d2/n2`. The row that would carry
+/// the edit is a new file at `d2/n2` in home, where every right is given;
+/// an engine that keeps the edit and lists the file `read_only_edit` was
+/// accepted, because the place the file stands in lies in a mount
+/// without the right to create. Behind a hold only the rights of the row
+/// that would carry the edit count.
+#[test]
+fn review7_finding_4_read_only_edit_behind_a_hold_is_judged_by_the_carrying_row() {
+    let text = r#"hearth-sync-scenario 2
+seed 74
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=yes perms=1 at-start=yes kind=share
+---
+web mkdir "d2"
+web create "d2/n2" c4
+web create "d2/keep" c40
+settle
+fault "Desk" offline
+"Desk" mkdir "n5"
+"Desk" rename "d2/n2" "n5/n2"
+"Desk" edit "n5/n2" c8
+admin mount-move "Team" "n5"
+web delete "d2/n2"
+fault "Desk" online
+settle
+"#;
+    passes_text(text);
+    assert!(hearth_at_the_end(text).holds("c8"));
+    let wrong = held_and_listed(text, "Desk", "n5/n2", "read_only_edit");
+    let found = check_trace(&wrong, &CheckConfig::plan_defaults());
+    assert!(
+        found.iter().any(|v| v.guarantee == Guarantee::I10
+            && v.expected.contains("a listing reason the documents give, true of this item")),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// The review's note (a): row A's conflict copy kept local for want of
+/// the right to create is `read_only_create` (confirmed by the lead);
+/// listed `read_only_edit` it is untrue, no edit having been refused
+/// where the person may update.
+#[test]
+fn review7_note_a_row_as_copy_listed_read_only_edit_is_untrue() {
+    let sc = Scenario::parse(ROW_A_NO_CREATE).expect("the scenario");
+    let mut wrong = run(&sc, Mutant::None);
+    let mut changed = false;
+    for step in &mut wrong.steps {
+        for why in step.after.devices.get_mut("Desk").expect("the device").listed.values_mut() {
+            if why == "read_only_create" {
+                *why = "read_only_edit".to_string();
+                changed = true;
+            }
+        }
+    }
+    assert!(changed);
+    assert!(
+        reported(
+            &wrong,
+            Guarantee::I10,
+            "a listing reason the documents give, true of this item"
+        ),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
