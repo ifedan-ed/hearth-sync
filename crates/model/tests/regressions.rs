@@ -19603,3 +19603,74 @@ fn review7_note_a_row_as_copy_listed_read_only_edit_is_untrue() {
     );
 }
 
+/// The run of `text` in which device `Lap` does not take `d1/f3.txt` off
+/// its disk when Hearth's removal of the entry reaches it, but leaves the
+/// file and lists it `no_trash` (the engine of the simulator's quick seed
+/// 20819).
+fn left_and_listed_no_trash(text: &str) -> Trace {
+    let sc = Scenario::parse(text).expect("the scenario");
+    let mut t = run(&sc, Mutant::None);
+    let gone = (1..t.steps.len())
+        .find(|i| {
+            t.steps[i - 1].after.devices["Lap"].tree.hash_at("d1/f3.txt").is_some()
+                && t.steps[*i].after.devices["Lap"].tree.hash_at("d1/f3.txt").is_none()
+        })
+        .expect("the file taken off the disk");
+    let was = t.steps[gone - 1].after.devices["Lap"].clone();
+    for step in &mut t.steps[gone..] {
+        let d = step.after.devices.get_mut("Lap").expect("the device");
+        d.tree = was.tree.clone();
+        d.synced = was.synced.clone();
+        d.listed
+            .insert(ListedAt::Device("d1/f3.txt".to_string()), "no_trash".to_string());
+    }
+    t
+}
+
+/// The simulator's quick seed 20819 and the lead's ruling (2026-12-04; it
+/// restates the ruling on E69): "A removal Hearth reports as `deleted`
+/// goes to the computer's trash with no exception, because the marker
+/// does not say what Hearth kept; where the computer has no trash the
+/// file stays and is listed no_trash. That listing is true of every such
+/// removal, whether or not Hearth's versions happen to hold the content".
+/// The device's `c2` is also a version Hearth kept of the entry (the web
+/// wrote `c6` over it and `c2` again); a backend act then makes the file
+/// a folder. Before, the listing was called untrue for the version.
+const SIM_20819: &str = r#"hearth-sync-scenario 2
+seed 20819
+device "Lap" ext4 +0
+---
+web mkdir "d1"
+web create "d1/f3.txt" c2
+web edit "d1/f3.txt" c6
+web edit "d1/f3.txt" c2
+settle
+fault "Lap" no-trash
+REMOVAL
+settle
+"#;
+
+const UNTRUE: &str = "a listing reason the documents give, true of this item";
+
+#[test]
+fn sim_20819_no_trash_is_true_of_a_removal_reported_deleted() {
+    let text = SIM_20819.replace("REMOVAL", "admin backend-retype \"d1/f3.txt\" c7");
+    let t = left_and_listed_no_trash(&text);
+    assert!(!reported(&t, Guarantee::I10, UNTRUE), "{}", all_found(&t));
+}
+
+/// Its companions: `no_trash` on a computer that has a trash, and on a
+/// file whose removal Hearth reports `trashed` with the content kept (the
+/// web's delete), is still untrue.
+#[test]
+fn sim_20819_companion_no_trash_with_a_trash_or_for_a_trashed_entry_is_untrue() {
+    let with_trash = SIM_20819
+        .replace("fault \"Lap\" no-trash\n", "")
+        .replace("REMOVAL", "admin backend-retype \"d1/f3.txt\" c7");
+    let t = left_and_listed_no_trash(&with_trash);
+    assert!(reported(&t, Guarantee::I10, UNTRUE), "{}", all_found(&t));
+    let trashed = SIM_20819.replace("REMOVAL", "web delete \"d1/f3.txt\"");
+    let t = left_and_listed_no_trash(&trashed);
+    assert!(reported(&t, Guarantee::I10, UNTRUE), "{}", all_found(&t));
+}
+

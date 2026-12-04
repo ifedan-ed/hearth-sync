@@ -344,6 +344,11 @@ pub struct History {
     /// The devices whose computer has no trash for the root's volume
     /// (`fault <device> no-trash`; it lasts to the end of the run).
     no_trash: BTreeSet<String>,
+    /// The entries that left Hearth's current files with nothing added
+    /// to what Hearth's writes kept of them: a removal Hearth reports as
+    /// `deleted` (R37, R52: a backend act, a delete on a mount without a
+    /// trash), not `trashed`.
+    reported_deleted: BTreeSet<EntryId>,
     /// (device, from, to) of every rename or move a person carried out on
     /// a device, and of every move an engine made of a synced item there
     /// ([`History::note_engine_moves`]), in the run's order, paths in
@@ -388,6 +393,28 @@ impl History {
     /// to a day before the share was given).
     pub fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
         self.seen += 1;
+        if !std::sync::Arc::ptr_eq(&before.server.tree, &after.server.tree) {
+            // (An entry that is back, by a restore, is no longer gone; a
+            // mount that left took its entries with it, which is no
+            // removal Hearth reports.)
+            self.reported_deleted
+                .retain(|id| after.server.tree.path_of(*id).is_none());
+            // (`deleted`: by a backend act, behind Hearth's back, or on
+            // a mount without a trash. What Hearth kept cannot tell: a
+            // trashed content may have been a version already.)
+            let backend = matches!(event, Event::Admin(op) if crate::check::backend_act(op).is_some());
+            for (path, id) in &before.server.tree.ids {
+                let mount = before
+                    .server
+                    .mount_of(path)
+                    .filter(|(at, _)| after.server.mounts.contains_key(*at));
+                if mount.is_some_and(|(_, m)| backend || !m.trash)
+                    && after.server.tree.path_of(*id).is_none()
+                {
+                    self.reported_deleted.insert(*id);
+                }
+            }
+        }
         self.note_mounts(before, after);
         // (The start before the first step is judged: seed 1375.)
         if self.seen == 1 {
@@ -2011,7 +2038,13 @@ fn hearth_lets_it_go(id: crate::tree::EntryId, hash: &str, facts: &Facts<'_>) ->
         .path_of(id)
         .is_some_and(|p| facts.server.tree.hash_at(p).is_some_and(|h| h == hash));
     let kept = facts.server.kept.get(&id).is_some_and(|k| k.contains(hash));
-    !still && !kept
+    // The lead's ruling of 2026-12-04 (the simulator's quick seed 20819;
+    // it restates E69): "A removal Hearth reports as `deleted` goes to
+    // the computer's trash with no exception, because the marker does not
+    // say what Hearth kept ... whether or not Hearth's versions happen to
+    // hold the content: the device cannot know, and the checker does not
+    // ask."
+    !still && (!kept || facts.history.reported_deleted.contains(&id))
 }
 
 /// The lead's ruling of 2026-11-29 (`mount_place_taken`), with its
