@@ -3813,7 +3813,7 @@ impl<'a> Planner<'a> {
     /// sent, nothing of the mount is planned, and it is not made again,
     /// until the person asks to sync the share again, the database is lost,
     /// or a replaced root is confirmed (each drops the base).
-    fn root_absent(&self, mount: &MountRow) -> StoreResult<bool> {
+    pub(crate) fn root_absent(&self, mount: &MountRow) -> StoreResult<bool> {
         if mount.local_path.is_empty() {
             return Ok(false);
         }

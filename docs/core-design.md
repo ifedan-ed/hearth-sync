@@ -116,6 +116,92 @@ The planner runs only when every followed mount has answered `more:
 false`, no listing or departed entry waits (contract 6.6 rule 7), and no
 folder or file waits to be read.
 
+### A folder's identity
+
+A volume gives a freed file number to the next new item (ext4 does), so
+a folder deleted and made again can come back under the number it had.
+The number alone therefore never says "the same folder". A folder's
+identity is its number and its birth time, wherever the scanner
+recognises a folder by what the disk reports:
+
+- at its own place (3.4 rule 1, and the look before a folder is read as
+  itself): `Engine::folder_known_here`;
+- at a new place (rule 3, a move): `Engine::same_folder`;
+- when the store is asked whether a missing folder is held elsewhere:
+  `Engine::held_elsewhere`.
+
+With a birth time on both readings, the stored picture's and the disk's,
+the birth time decides alone: equal is the same folder, another is a
+new folder under a reused number. A folder at its own place that is not
+the known one is then read by the rules after rule 1: in home, rule 2
+keeps its node by the name (the folder stays on Hearth, what it held is
+deleted there and what is new in it is created: the person's change,
+exactly); a mount's folder this device synced is never taken by rule 2
+(E70), so the mount is listed `mount_root_missing`, the new folder is
+the person's own, listed `mount_place_taken`, and nothing is sent into
+or removed from the mount (the lead's ruling of 2026-12-02).
+
+A volume without birth times (or a picture stored before birth times
+were kept: either reading without one). One rule, no guess:
+
+- At a new place (rule 3) a folder is the known one only while one of
+  its known children is still inside it (E36). A folder with no known
+  child is never a move.
+- At its own place, a folder that is not a synced mount's folder is the
+  known one by its number. Rule 2 would keep its node by the name
+  anyway, so no answer could change what is synced, and no read is spent
+  on it.
+- At its own place, a synced mount's folder is the known one only while
+  one of its known children is still inside it; or when the tree knows
+  no child of it, where nothing on such a volume tells the two folders
+  apart and nothing of the mount can read as deleted. So on such a
+  volume a mount's folder synced empty, deleted and made again under its
+  number is the mount's folder, and what is put in it goes into the
+  mount; and a mount's folder whose known children are all gone at one
+  read, under its own number, is taken as made again
+  (`mount_root_missing`, `mount_place_taken`, nothing deleted on Hearth)
+  also when the person only emptied it. The second is the safe side of a
+  question the volume cannot answer: nothing of a mount is removed on
+  Hearth on evidence that fits a folder made again.
+
+A known child is an entry under a known child's number that is of its
+kind and, for a file, the known file by rule 3's own test (its size and
+mtime where there is no birth time): the number alone is no evidence,
+because the numbers of what the deleted folder held are freed with it
+and go to the next items made, which are often the first files put into
+the folder made again (`is_known_child`).
+
+The executor's looks before it moves or removes an item (the item at
+the place still has the picture's number) are not this question: they
+ask whether the place holds another item than the one planned for, and a
+folder made again at a home name is that name's node by rule 2. A
+mount's folder moved in that window arrives under the same number and a
+new birth time, and the read at its new place decides as above.
+
+Tests: `tests/mount_folder_remade.rs` (the simulator's seeds 20943 and
+20837), on the test kit's volume that reuses numbers
+(`FakeFs::reuse_freed_ids`), with and without birth times.
+
+### A mount's folder gone from the disk: what is remembered, and until when
+
+The scans note a mount's folder gone in memory (`absent_roots`) and keep
+its pictures; the planner holds the mount (`mount_root_missing`) on that
+note, or on a base with no picture. Two things end with it:
+
+- The note ends when the mount comes back after leaving. A folder
+  removed before the mount returned (while it was the person's own, R6,
+  or before the mount left: E55) is not the returned mount's folder
+  removed: the note and the pictures of a folder not on the disk go when
+  the same mount arrives again at its place
+  (`forget_removed_folder_of_returned_mount`, which also looks at the
+  disk for a deletion no read has seen yet), and the mount is made as
+  any arriving one (seed 20645).
+- A listing of an item of the mount ends with the folder: an item that
+  waits for its mount's removed folder is no longer on the disk, and the
+  planning pass takes its listing away; the folder's one listing covers
+  the mount. The pass marks what is listed of the mount for deciding
+  again when it lists the folder missing (seed 20823).
+
 ### Missing, not yet confirmed
 
 An item that a read of its folder does not find is not deleted on Hearth,
@@ -955,12 +1041,15 @@ answer `RootUnavailable`, not `NotFound`, whenever the root is gone;
 report links and special files as such; compare names as the volume
 does in `rename_noreplace`, `create` and `mkdir`; keep identities across
 `exchange`; refuse `remove_temp` and `move_to_system_trash` outside the
-temporary places. The fake's file ids are reused only when a test asks
-(`FakeFs::mkdir_reusing_id`, with a new birth time); a real volume reuses
-inode numbers after a delete, which the engine's move detection allows
-for: a file also compares size and time; a folder its birth time, or,
-where either reading has none, a known child still inside (3.4 rule 3,
-E36). The fake reports birth times unless `FakeFs::birth_times` is off. Its
+temporary places. The fake's file ids are reused only when a test asks: for
+one item (`FakeFs::mkdir_reusing_id`, `write_reusing_id`), or for the
+whole volume (`FakeFs::reuse_freed_ids`: what the person removes frees its
+numbers and the next new item takes the lowest, as ext4), always with a
+new birth time. A real volume reuses inode numbers after a delete, which
+the engine allows for wherever it recognises an item: a file also
+compares size and time; a folder its birth time, or, where either
+reading has none, the one rule of "A folder's identity" above (3.4 rules
+1 and 3, E36). The fake reports birth times unless `FakeFs::birth_times` is off. Its
 folders without write permission (`FakeFs::read_only`) refuse a change of
 their entries and answer `may_write_in` false; a real disk reads that
 from the folder's mode and ACL.
