@@ -354,98 +354,234 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
     out
 }
 
-/// A local operation cut by a crash at each of its disk calls, with a
-/// person's act before the restart (the lead, 2026-12-04: the window
-/// between the two renames of a local operation was found by reading
-/// the engine and had only scenes of the engine's own kit):
-/// `races/crash-<operation>-<kind>-<n>`, the process killed at the n-th
-/// disk call after the fault is armed, and then `fault after-crash`. The
-/// operations: Hearth's rename of a file, of a folder and of a share,
-/// Hearth's delete of a file, and Hearth's new content for a file (the
-/// swap). The ranges end where the operation's disk calls do (a crash
-/// that never comes is a finding in a named scenario).
+/// An operation cut by a crash, with a person's act before the restart
+/// (the lead, 2026-12-04: the window between the two renames of a local
+/// operation was found by reading the engine and had only scenes of the
+/// engine's own kit): `races/crash-<operation>-<kind>-<n>`, the process
+/// killed at the n-th disk call after the fault is armed (or, for an
+/// upload, at the n-th request: the cut that falls after Hearth took the
+/// file and before the device recorded it), and then `fault
+/// after-crash`. The operations: Hearth's rename of a file, of a folder
+/// and of a share; Hearth's delete of a file, also where it goes to the
+/// computer's trash (a share without trash); Hearth's new content for a
+/// file (the swap); a new file's download; a folder made; a share's
+/// folder made on arrival; the person's new file going up; the conflict
+/// copy made where both sides edited; and a mass change carried out
+/// after its approval (`crash-approved-<n>`: no act of the person's,
+/// the cut falls between the confirmation and its use). The ranges end
+/// where the operation's cuts do (a crash that never comes is a finding
+/// in a named scenario).
+#[allow(clippy::too_many_lines)] // one table of families, a row each
 fn crash_scenarios() -> Vec<(String, Scenario)> {
     use RaceKind::{Edit, Remake, RemakeFull};
     const FILE: [RaceKind; 2] = [Edit, Remake];
     const FOLDER: [RaceKind; 1] = [RemakeFull];
-    // The word, the mount line, what is synced, the act, the item's old
-    // and new place, the kinds, the disk calls cut.
-    #[allow(clippy::type_complexity)] // one table of scenes, read row by row
-    let families: [(&str, &str, &str, &str, &str, &str, &[RaceKind], u32); 5] = [
-        (
+    const SHARE: &str = "mount \"Team\" trash=yes versions=no perms=31 at-start=yes kind=share\n";
+    const BARE: &str = "mount \"Team\" trash=no versions=no perms=31 at-start=yes kind=share\n";
+    const LATER: &str = "mount \"Team\" trash=yes versions=no perms=31 at-start=no kind=share\n";
+    let both_edit = "fault \"Lap\" offline\n\"Lap\" edit \"D/f.txt\" c2\nweb edit \"D/f.txt\" c3\nfault \"Lap\" online\n";
+    let families = [
+        CrashFamily::new(
             "move-file",
             "",
             "web create \"D/f.txt\" c1\n",
             "web rename \"D/f.txt\" \"D/g.txt\"\n",
-            "D/f.txt",
-            "D/g.txt",
+            ("D/f.txt", "D/g.txt"),
             &FILE,
-            CRASH_CALLS[0],
+            4,
         ),
-        (
+        CrashFamily::new(
             "move-folder",
             "",
             "web mkdir \"D/sub\"\nweb create \"D/sub/f.txt\" c1\n",
             "web rename \"D/sub\" \"D/sub2\"\n",
-            "D/sub",
-            "D/sub2",
+            ("D/sub", "D/sub2"),
             &FOLDER,
-            CRASH_CALLS[1],
+            4,
         ),
-        (
+        CrashFamily::new(
             "move-mount",
-            "mount \"Team\" trash=yes versions=no perms=31 at-start=yes kind=share\n",
+            SHARE,
             "web create \"Team/plan.txt\" c1\nweb create \"Team/theirs.txt\" c2\n",
             "admin mount-move \"Team\" \"Crew\"\n",
-            "Team",
-            "Crew",
+            ("Team", "Crew"),
             &FOLDER,
-            CRASH_CALLS[2],
+            4,
         ),
-        (
+        CrashFamily::new(
             "delete-file",
             "",
             "web create \"D/f.txt\" c1\n",
             "web delete \"D/f.txt\"\n",
-            "D/f.txt",
-            "D/f.txt",
+            ("D/f.txt", "D/f.txt"),
             &FILE,
-            CRASH_CALLS[3],
+            11,
         ),
-        (
+        CrashFamily::new(
             "replace-file",
             "",
             "web create \"D/f.txt\" c1\n",
             "web edit \"D/f.txt\" c3\n",
-            "D/f.txt",
-            "D/f.txt",
+            ("D/f.txt", "D/f.txt"),
             &FILE,
-            CRASH_CALLS[4],
+            25,
         ),
+        CrashFamily::new(
+            "new-file",
+            "",
+            "",
+            "web create \"D/n.txt\" c1\n",
+            ("D/n.txt", "D/n.txt"),
+            &FILE,
+            22,
+        ),
+        CrashFamily::new(
+            "mkdir",
+            "",
+            "",
+            "web mkdir \"D/new\"\n",
+            ("D/new", "D/new"),
+            &FOLDER,
+            7,
+        ),
+        CrashFamily::new(
+            "mount-made",
+            LATER,
+            "",
+            "admin share-arrive \"Team\"\n",
+            ("Team", "Team"),
+            &FOLDER,
+            7,
+        ),
+        CrashFamily::new(
+            "to-computer-trash",
+            BARE,
+            "web create \"Team/f.txt\" c1\n",
+            "web delete \"Team/f.txt\"\n",
+            ("Team/f.txt", "Team/f.txt"),
+            &FILE,
+            11,
+        ),
+        CrashFamily::new(
+            "conflict-copy",
+            "",
+            "web create \"D/f.txt\" c1\n",
+            both_edit,
+            ("D/f.txt", "D/f.txt"),
+            &FILE,
+            30,
+        ),
+        CrashFamily {
+            cut: "kill-at-request",
+            ..CrashFamily::new(
+                "upload",
+                "",
+                "",
+                "\"Lap\" create \"D/u.txt\" c2\n",
+                ("D/u.txt", "D/u.txt"),
+                &FILE,
+                28,
+            )
+        },
     ];
     let mut out = Vec::new();
-    for (word, mount, synced, act, old, new, kinds, calls) in families {
-        for kind in kinds {
-            for n in 1..=calls {
+    for f in families {
+        for kind in f.kinds {
+            // A kill at the first request comes before the engine has
+            // read the folder: nothing of the upload is cut there.
+            let first = if f.cut == "kill-at-request" { 2 } else { 1 };
+            for n in first..=f.cuts {
+                let (old, new) = f.places;
                 let text = format!(
-                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{mount}---\nweb mkdir \"D\"\n{synced}settle\nfault \"Lap\" crash {n}\nfault \"Lap\" after-crash {} \"{old}\" \"{new}\"\n{act}settle\n",
+                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{}---\nweb mkdir \"D\"\n{}settle\nfault \"Lap\" {} {n}\nfault \"Lap\" after-crash {} \"{old}\" \"{new}\"\n{}settle\n",
                     crate::scenario::HEADER,
-                    kind.word()
+                    f.mount,
+                    f.synced,
+                    f.cut,
+                    kind.word(),
+                    f.act
                 );
                 out.push((
-                    format!("races/crash-{word}-{}-{n:02}", kind.word()),
+                    format!("races/crash-{}-{}-{n:02}", f.word, kind.word()),
                     Scenario::parse(&text).expect("the crash scenarios parse"),
                 ));
             }
         }
     }
+    out.extend(crash_approved_scenarios());
     out
 }
 
-/// The disk calls each family of `crash_scenarios` is cut at: as many as
-/// the operation makes before the device is quiet again, found by
-/// running each with more.
-const CRASH_CALLS: [u32; 5] = [4, 4, 4, 11, 25];
+/// A mass change's approval cut by a crash: 60 files deleted on the web,
+/// the pause, the person's "go on", and the process killed at the n-th
+/// disk call after it (`races/crash-approved-<n>`).
+fn crash_approved_scenarios() -> Vec<(String, Scenario)> {
+    use std::fmt::Write as _;
+    let (mut many, mut gone) = (String::new(), String::new());
+    for k in 0..60 {
+        let _ = writeln!(many, "web create \"D/m{k}.txt\" c{}", k + 100);
+        let _ = writeln!(gone, "web delete \"D/m{k}.txt\"");
+    }
+    (1..=APPROVED_CUTS)
+        .map(|n| {
+            let text = format!(
+                "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\nweb mkdir \"D\"\nweb create \"keep.txt\" c1\n{many}settle\n{gone}run 400\nfault \"Lap\" crash {n}\nconfirm \"Lap\"\nsettle\n",
+                crate::scenario::HEADER
+            );
+            (
+                format!("races/crash-approved-{n:02}"),
+                Scenario::parse(&text).expect("the crash scenarios parse"),
+            )
+        })
+        .collect()
+}
+
+/// One family of `crash_scenarios`.
+struct CrashFamily {
+    /// Its word in the scenes' names.
+    word: &'static str,
+    /// The scenario's mount line, or nothing.
+    mount: &'static str,
+    /// What is synced before the faults are armed.
+    synced: &'static str,
+    /// The act that makes the engine plan the operation.
+    act: &'static str,
+    /// The fault that kills the process: `crash` (the n-th disk call) or
+    /// `kill-at-request` (the n-th request).
+    cut: &'static str,
+    /// The item's old and new place, for `after-crash`.
+    places: (&'static str, &'static str),
+    /// What the person does after the crash.
+    kinds: &'static [RaceKind],
+    /// How many cuts the operation has.
+    cuts: u32,
+}
+
+impl CrashFamily {
+    fn new(
+        word: &'static str,
+        mount: &'static str,
+        synced: &'static str,
+        act: &'static str,
+        places: (&'static str, &'static str),
+        kinds: &'static [RaceKind],
+        cuts: u32,
+    ) -> CrashFamily {
+        CrashFamily {
+            word,
+            mount,
+            synced,
+            act,
+            cut: "crash",
+            places,
+            kinds,
+            cuts,
+        }
+    }
+}
+
+/// The disk calls a `crash-approved` scene is cut at.
+const APPROVED_CUTS: u32 = 30;
 
 /// The races on an operation that MAKES an item (the lead, 2026-12-04):
 /// the person puts a file or a folder at the planned name just before

@@ -435,6 +435,9 @@ struct Device {
     place_at_copy: Option<(bool, String, String)>,
     /// An armed `after-crash`: the kind, the two paths, the content.
     after_crash: Option<(RaceKind, String, String, String)>,
+    /// The process died with an `after-crash` armed: the person acts
+    /// before the device's next step.
+    after_crash_due: bool,
     /// What a race changed that the watcher has not told the engine yet.
     late_watch: Option<LateWatch>,
     /// A `then-scan` race whose change the engine was told of at once,
@@ -656,6 +659,7 @@ fn found(guarantee: &'static str, detail: String) -> Found {
 }
 
 impl<'r> World<'r> {
+    #[allow(clippy::too_many_lines)] // one device's fields, each set once
     fn new(sc: &Scenario, cfg: &RunConfig, recorder: &'r mut dyn Recorder) -> World<'r> {
         let time = WorldTime::new();
         let hearth = Rc::new(RefCell::new(Hearth::new(time.clone(), sc.seed, &sc.mounts)));
@@ -728,6 +732,7 @@ impl<'r> World<'r> {
                     place: None,
                     place_at_copy: None,
                     after_crash: None,
+                    after_crash_due: false,
                     then_scan: None,
                     person_moves: BTreeMap::new(),
                     moves_excused: false,
@@ -856,6 +861,9 @@ impl<'r> World<'r> {
         self.race_before_step(d);
         self.place_before_step(d);
         self.place_at_copy_before_step(d);
+        if std::mem::take(&mut self.devices[d].after_crash_due) {
+            self.after_crash_act(d);
+        }
         // A cut is judged in the step it ends (`SimDisk::files_before_cut`).
         self.devices[d].disk.forget_cut();
         let tick = self.tick;
@@ -1970,11 +1978,14 @@ impl<'r> World<'r> {
         // A database lost with the death (`crash-db-lost`) is lost by the
         // step, after the death is recorded.
         self.observe(d);
-        self.after_crash_act(d);
+        // The person's act of an armed `after-crash` comes before the
+        // device's next step, outside the step that died (a change made
+        // inside a step would be judged as the engine's own).
+        self.devices[d].after_crash_due = self.devices[d].after_crash.is_some();
     }
 
-    /// `Fault::AfterCrash`: the process of device `d` just died, and its
-    /// person acts on the item before the engine's next step. No watcher
+    /// `Fault::AfterCrash`: the process of device `d` died in its last
+    /// step, and its person acts on the item before this one. No watcher
     /// was running, so nobody tells the engine: its start finds what is
     /// there.
     fn after_crash_act(&mut self, d: usize) {

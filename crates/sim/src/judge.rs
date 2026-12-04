@@ -3898,11 +3898,17 @@ fn listing_untrue(
                     && key(kind, &m.path) == key(kind, &any_path)
                     && w.mounts_folder_removed.contains(&m.id)
             });
+            // A file of the person's at a mount's place is theirs as a
+            // folder with something in it is (the lead on
+            // races/place-mount-file, 2026-12-04: "mount_place_taken on
+            // the person's file, the share waits").
+            let a_file = matches!(local.get(&any_path), Some(Some(_)));
             untrue(
                 f.hearth.is_mount_path(&any_path)
-                    && ((matches!(local.get(&any_path), Some(None)) && holds)
+                    && (a_file
+                        || (matches!(local.get(&any_path), Some(None)) && holds)
                         || (removed && local.contains_key(&any_path))),
-                "no mount is at that path, or no folder of the person's with something in it stands there",
+                "no mount is at that path, or neither a file of the person's nor a folder of theirs with something in it stands there",
             )
         }
         ProblemKind::KeptForIgnored => {
@@ -6496,6 +6502,19 @@ mod tests {
         );
         assert!(!w.told_present("share:1"), "told that the share is away");
         assert!(w.told_present("home"));
+    }
+
+    /// The lead on races/place-mount-file (2026-12-04): a file of the
+    /// person's at a present mount's place is listed `mount_place_taken`;
+    /// with nothing there the listing is not so.
+    #[test]
+    fn a_persons_file_at_a_mounts_place_is_truly_listed() {
+        let h = with_share(31);
+        let mut d = disk();
+        let taken = ProblemKind::MountPlaceTaken;
+        assert_eq!(listing_found_on(&d, &h, "Team", taken).0.len(), 1);
+        d.person_write(&p("Team"), b"mine", 0).expect("written");
+        assert_none(&listing_found_on(&d, &h, "Team", taken).0);
     }
 
     /// The lead on the review's F4 (2026-12-04): the record of a mount's
