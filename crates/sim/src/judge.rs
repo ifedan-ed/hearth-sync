@@ -2632,6 +2632,17 @@ fn name_of(path: &str) -> &str {
 /// out (they cannot sync; the engine lists them).
 #[must_use]
 pub fn person_view(disk: &SimDisk) -> BTreeMap<String, Option<Hash>> {
+    // R14: the engine's names are told "as the volume compares names"
+    // (quick 21264: a person's `N5.HEARTHTMP` on a volume that folds
+    // case is an engine name, never synced; the bytes' own test took it
+    // for a real name).
+    let kind = disk.kind();
+    let engine_path = |p: &LocalPath| {
+        engine_path(p)
+            || p.0
+                .iter()
+                .any(|n| n.as_str().is_some_and(|n| engine_name(kind, n)))
+    };
     let mut out = BTreeMap::new();
     for f in disk.files() {
         if engine_path(&f.path) {
