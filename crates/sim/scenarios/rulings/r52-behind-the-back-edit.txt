@@ -1,0 +1,21 @@
+# R52, behind-the-back-edit (the accepted risk): on the home mount a
+# file's content is changed on the storage behind Hearth's back; the
+# device takes the new content and the old one leaves it with no copy
+# anywhere (it was never a version): allowed, not I1. The same act on a
+# mount without versions puts the old content in the computer's trash.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Ext" trash=no versions=no perms=31 at-start=yes
+---
+web create "f.txt" c1
+web create "Ext/g.txt" c3
+settle
+admin backend-edit "f.txt" c2
+admin backend-edit "Ext/g.txt" c4
+settle
+expect device "Lap" "f.txt" file c2
+expect device "Lap" "Ext/g.txt" file c4
+expect computer-trash "Lap" c3
+expect not-computer-trash "Lap" c1
+expect engine-folder-clean "Lap"

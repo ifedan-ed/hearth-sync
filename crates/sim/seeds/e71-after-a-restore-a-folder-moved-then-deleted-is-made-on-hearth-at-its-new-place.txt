@@ -1,0 +1,17 @@
+# found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20575, shrunk 3 acts):
+# Lap has synced the folders d1 and d2. Its person moves d1 into d2 and then deletes d2/d1; before Lap sends anything, Hearth is restored from a backup. Lap then makes a folder d2/d1 on Hearth, which it does not hold and never makes on its disk: Hearth and Lap differ at the settled point, nothing listed. The same with d1 renamed to d3 and deleted, or d1 moved into d2 without the delete, settles equal.
+# outcome: I8[World]+I8 equal after convergence[Model] @"d2/d1"
+# detail: on Hearth, not on the device
+# status: open
+hearth-sync-scenario 2
+seed 20575
+device "Lap" ext4 +3600
+device "Desk" ntfs -18000
+device "Phone-1" ext4 -18000
+---
+web mkdir "d1"
+web mkdir "d2"
+settle
+"Lap" rename "d1" "d2/d1"
+"Lap" delete "d2/d1"
+admin restore

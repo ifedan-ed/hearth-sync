@@ -1,0 +1,19 @@
+# found: on sim-fix with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 85, shrunk 259 -> 7 ops), as E31 in docs/sim-findings.md:
+# After Hearth is restored from its backup (d13/m0.txt back to c11), Desk pauses for a mass change counting d13/m0.txt 51 times in a mount of two files; confirmed, it pauses so again.
+# outcome: pause[World]
+# detail: paused for a mass change counting 51 files of a mount that has 2: ["d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt"]
+# status: fixed
+# fixed: passes with every judge on core-fix 14d1f06 (E23)
+hearth-sync-scenario 1
+seed 85
+device "Lap" ext4 +19800
+device "Desk" hfsplus +19800
+device "Phone-1" ntfs +19800
+---
+web mkdir "d13"
+web create "d13/m0.txt" c11
+web create "d13/m59.txt" c70
+settle
+web edit "d13/m0.txt" c71
+admin restore
+confirm "Desk"

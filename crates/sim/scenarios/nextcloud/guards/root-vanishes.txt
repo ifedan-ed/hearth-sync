@@ -1,0 +1,23 @@
+# testAllFilesDeletedKeep: the sync root unplugged is never read as deletions.
+# The watcher overflows while the root is gone, so the engine reads it then
+# (review N34).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "a" c1
+web mkdir "D"
+web create "D/b" c2
+settle
+fault "Lap" root-vanish
+fault "Lap" watcher-overflow
+run 40
+expect paused "Lap" root
+expect hearth "a" file c1
+expect hearth "D/b" file c2
+expect never-sent "Lap" delete-file
+expect never-sent "Lap" delete-folder
+web create "c" c3
+fault "Lap" root-back
+settle

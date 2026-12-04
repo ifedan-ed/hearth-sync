@@ -1,0 +1,1270 @@
+//! Random scenarios from a seed: the simulator's own generator, weighted
+//! toward the world-level faults the reference model's generator has no
+//! words for (power cuts, torn writes, store failures inside a commit,
+//! killed requests, throttling, duplicated requests, server errors, bit
+//! rot, files in use, watcher overflows and misses, a rebuilt instance,
+//! quota, files changed, removed or turned into folders behind Hearth's
+//! back, time passing, a device signed out, a restore without new epochs,
+//! a storage that is down, a share's top renamed by its owner, a file
+//! changing while it is read), mixed with people's changes on every side,
+//! the nasty names of docs/sync.md 7.7, names the default ignore rules
+//! match (so that items are made under, renamed into and renamed out of
+//! ignored names on every side: R21) and several mounts: a share, and
+//! in some runs a storage outside the primary store (`external` or
+//! `remote`, allowed by most devices' people, its far side renamed and
+//! scanned), with folders a device may read and not write.
+//!
+//! The model's generator (crates/model, `generate`) is the other source of
+//! scenarios; both write the same text format.
+//!
+//! Invariants:
+//!
+//! - The scenario for a seed depends on the seed and the settings alone:
+//!   the same seed gives the same scenario on every machine (I13).
+//! - The outside storage and the read-only places are drawn from a
+//!   stream of their own (`Gen::extra`): a seed that draws neither is the
+//!   scenario it was before they were added, so a seed's earlier class
+//!   still holds for it.
+//! - Whether a drawn database fault is a cut inside a write (`store-cut`)
+//!   or just after an unsynced commit (`db-cut`) comes from a stream of
+//!   its own too (`Gen::db_cut`): every other draw is as before, and a
+//!   seed that draws no database fault is the scenario it was.
+//! - A generated scenario ends every round with `settle`, confirms every
+//!   pause it provokes on purpose; the `settle` itself lifts what a
+//!   device or its network lost (docs/sim.md, "How a run goes", 4). The
+//!   operator's refusals and quota stand through it (review
+//!   N28): the listings they cause are judged at the settled point, each
+//!   by what stands then (judge.rs, `listing_untrue`).
+//! - Acts on paths that turn out not to exist are harmless: the runner
+//!   skips them and logs `applied false`.
+//! - A device's person never acts at or below `.hearthsync` at the
+//!   device's sync root: that is the engine's own folder there (plan 3.7:
+//!   hidden, never synced), and taking it away is the root marker's case
+//!   (plan 3.11), which the root faults meet. The web may use the name:
+//!   on Hearth it is an ordinary one, listed `engine_name` on the devices
+//!   (R14). The draws are made as before, so every other op of a seed
+//!   stays as it was.
+
+use std::collections::BTreeSet;
+
+use crate::rng::SimRng;
+use crate::scenario::{
+    Act, Admin, DeviceSpec, Fault, MountSpec, Op, RaceKind, RaceOrder, RefuseCode, Scenario, Side,
+    StorageKind,
+};
+use crate::volume::VolumeKind;
+
+/// The volumes a generated device's root is on: every kind but FAT (NFS,
+/// without birth times, among them: its runs are judged by the world and
+/// the engine only, as the model has no such volume yet).
+const ROOT_VOLUMES: [VolumeKind; 5] = [
+    VolumeKind::Ext4,
+    VolumeKind::Apfs,
+    VolumeKind::HfsPlus,
+    VolumeKind::Ntfs,
+    VolumeKind::Nfs,
+];
+
+/// The corpus file every layer reads (docs/sync.md 7.7).
+const CORPUS: &str = include_str!("../../core/corpus/nasty-names.txt");
+
+/// The corpus' names that are text (names of raw bytes cannot be written
+/// in a scenario; the core's own tests cover them).
+pub fn corpus_names() -> Vec<String> {
+    CORPUS
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .filter_map(|l| l.split('\t').next())
+        .filter_map(unescape)
+        .filter(|n| !n.contains('/') && !n.is_empty())
+        .collect()
+}
+
+fn unescape(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut cs = s.chars();
+    while let Some(c) = cs.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match cs.next()? {
+            '\\' => out.push('\\'),
+            't' => out.push('\t'),
+            'u' => {
+                cs.next()?;
+                let hex: String = cs.by_ref().take_while(|c| *c != '}').collect();
+                out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// The nasty-names corpus as scenarios: every name made on Hearth and
+/// synced to one device of each kind of volume; and every name made on
+/// each kind of volume and synced up. Names a side cannot hold are listed
+/// there, and block nothing else (I10).
+#[must_use]
+pub fn names_scenarios() -> Vec<(String, Scenario)> {
+    let names = corpus_names();
+    let dev = |v: VolumeKind| DeviceSpec {
+        name: format!("on-{}", v.code()),
+        volume: v,
+        utc_offset: 0,
+    };
+    let mut out = Vec::new();
+    let mut ops = vec![Op::Person {
+        side: Side::Web,
+        act: Act::Mkdir {
+            path: "names".into(),
+        },
+    }];
+    for (i, n) in names.iter().enumerate() {
+        ops.push(Op::Person {
+            side: Side::Web,
+            act: Act::Create {
+                path: format!("names/{n}"),
+                content: format!("c{}", 1000 + i),
+            },
+        });
+    }
+    ops.push(Op::Settle);
+    out.push((
+        "names/from-hearth-to-every-volume".to_owned(),
+        Scenario {
+            seed: 0,
+            devices: VolumeKind::ALL.iter().map(|v| dev(*v)).collect(),
+            mounts: Vec::new(),
+            ops,
+            // Every name is tried on every volume: one the volume or
+            // Hearth cannot hold is refused to the person too.
+            acts_may_fail: true,
+        },
+    ));
+    for v in VolumeKind::ALL {
+        let d = dev(v);
+        let mut ops = vec![Op::Settle];
+        for (i, n) in names.iter().enumerate() {
+            ops.push(Op::Person {
+                side: Side::Device(d.name.clone()),
+                act: Act::Create {
+                    path: n.clone(),
+                    content: format!("c{}", 2000 + i),
+                },
+            });
+        }
+        ops.push(Op::Settle);
+        out.push((
+            format!("names/from-{}-to-hearth", v.code()),
+            Scenario {
+                seed: 0,
+                devices: if v == VolumeKind::Ext4 {
+                    vec![d]
+                } else {
+                    vec![d, dev(VolumeKind::Ext4)]
+                },
+                mounts: Vec::new(),
+                ops,
+                acts_may_fail: true,
+            },
+        ));
+    }
+    out
+}
+
+/// The generator's settings.
+#[derive(Clone, Debug)]
+pub struct GenConfig {
+    /// At least this many devices...
+    pub min_devices: usize,
+    /// ...and at most this many (the plan's 7.3: two to five).
+    pub max_devices: usize,
+    /// At most this many rounds (each ends in `settle`).
+    pub max_rounds: usize,
+    /// At most this many acts and faults in a round.
+    pub max_ops: usize,
+    /// Percent of new names from the corpus.
+    pub corpus_percent: u64,
+    /// Percent of ops that are faults.
+    pub fault_percent: u64,
+    /// Percent of runs with a storage outside the primary store.
+    pub outside_percent: u64,
+    /// Percent of rounds that begin with a read-only place on a device.
+    pub read_only_percent: u64,
+}
+
+/// The scenarios the rulings ask for that are one scenario per point of
+/// a fault (plan 3.17, R24): the device killed at every disk call around
+/// the swap of a conflicting download (`window-crash`: after the restart
+/// the replaced, unsynced content must be at a real name again before
+/// any request), and the same with the state database lost before the
+/// restart (`window-double-fault`: the content is kept, in
+/// `.hearthsync/recovered/` and listed `recovered` where nothing else has
+/// it, and still there after a week: R52 keeps it for good). And R53's
+/// swap-killed: two synced folders swapped on the device, the process
+/// killed at each of the requests that carry the swap through on Hearth
+/// in turn (`r53-swap-killed-<n>`, half of them after Hearth acted, as
+/// the fault does), and the power cut at each disk call from the swap on
+/// (`r53-swap-cut-<n>`): after the restart the run settles as without the
+/// fault, and no transient name is left on Hearth (the judges' R15 and
+/// R53).
+///
+/// # Panics
+///
+/// When the text written here is not a scenario: a fault of this
+/// function, caught by the first test that lists the corpus.
+#[must_use]
+pub fn ruling_scenarios() -> Vec<(String, Scenario)> {
+    const CALLS: u32 = 24;
+    const SWAP_REQUESTS: u32 = 8;
+    const SWAP_CALLS: u32 = 12;
+    let text = |fault: &str, n: u32, tail: &str| {
+        format!(
+            "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\n\
+             web create \"f.txt\" c1\nsettle\nfault \"Lap\" offline\n\"Lap\" edit \"f.txt\" c3\n\
+             web edit \"f.txt\" c4\nrun 4\nfault \"Lap\" {fault} {n}\nfault \"Lap\" online\nsettle\n{tail}",
+            crate::scenario::HEADER
+        )
+    };
+    let parse = |t: String| Scenario::parse(&t).expect("the ruling scenarios parse");
+    let swap = |fault: &str, n: u32| {
+        format!(
+            "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\n\
+             web mkdir \"x\"\nweb mkdir \"y\"\nweb create \"x/in-x\" c1\nweb create \"y/in-y\" c2\nsettle\n\
+             fault \"Lap\" {fault} {n}\n\
+             \"Lap\" rename \"x\" \"t\"\nrun 0\n\"Lap\" rename \"y\" \"x\"\nrun 0\n\"Lap\" rename \"t\" \"y\"\nsettle\n\
+             expect hearth \"x/in-y\" file c2\nexpect hearth \"y/in-x\" file c1\nexpect hearth \"t\" absent\n\
+             expect never-sent \"Lap\" delete-folder\n",
+            crate::scenario::HEADER
+        )
+    };
+    let mut out = Vec::new();
+    // The swap's requests: the feed and the wait around it, its three
+    // moves, and the fetches by id after a restart.
+    for n in 1..=SWAP_REQUESTS {
+        out.push((
+            format!("rulings/r53-swap-killed-{n:02}"),
+            parse(swap("kill-at-request", n)),
+        ));
+    }
+    for n in 1..=SWAP_CALLS {
+        out.push((
+            format!("rulings/r53-swap-cut-{n:02}"),
+            parse(swap("power-cut", n)),
+        ));
+    }
+    for n in 1..=CALLS {
+        out.push((
+            format!("rulings/r24-window-crash-{n:02}"),
+            parse(text(
+                "crash",
+                n,
+                "expect hearth \"f.txt\" file c4\nexpect hearth-holds c3\nexpect device-holds \"Lap\" c3\n",
+            )),
+        ));
+        out.push((
+            format!("rulings/r24-window-double-fault-{n:02}"),
+            parse(text(
+                "crash-db-lost",
+                n,
+                "wait 700000\nsettle\nexpect hearth \"f.txt\" file c4\n",
+            )),
+        ));
+    }
+    out
+}
+
+/// The races' families (review N35, "each at every point where it can
+/// occur"): a person's change to the item of a transfer in flight at
+/// each of its steps in turn. A large new file goes up in a session
+/// (`races/upload-<kind>-<n>`: rename, move, edit, delete before the n-th
+/// step of its upload); a large file edited on the web comes down in
+/// ranges (`races/download-<kind>-<n>`: edit, rename, delete, remake
+/// before the n-th step of its download). One of them falls just before
+/// the step that finishes the session or swaps the file in, the narrowest
+/// point: what the end-to-end kill stage found (a base at the file's
+/// present place after an upload sent to the planned one) is met there.
+/// The ranges stay inside the steps such a transfer takes, so every race
+/// happens (`c28` is ten chunks up, `c11` seven ranges down).
+///
+/// # Panics
+///
+/// When a text written here does not parse: a fault of this function.
+#[must_use]
+pub fn race_scenarios() -> Vec<(String, Scenario)> {
+    const UPLOAD_STEPS: u32 = 12;
+    const DOWNLOAD_STEPS: u32 = 8;
+    // Each race in both orders: the watcher late, and the change scanned
+    // before the raced step (the kill stage's order).
+    const ORDERS: [(RaceOrder, &str); 2] =
+        [(RaceOrder::Late, ""), (RaceOrder::ThenScan, " then-scan")];
+    let suffix = |o: RaceOrder| match o {
+        RaceOrder::Late => "",
+        RaceOrder::ThenScan => "-then-scan",
+    };
+    let parse = |t: String| Scenario::parse(&t).expect("the race scenarios parse");
+    let head = |devices: &str| {
+        format!(
+            "{}\nseed 0\n{devices}---\nweb mkdir \"D\"\nsettle\n",
+            crate::scenario::HEADER
+        )
+    };
+    let mut out = Vec::new();
+    for kind in [
+        RaceKind::Rename,
+        RaceKind::Move,
+        RaceKind::Edit,
+        RaceKind::Delete,
+    ] {
+        for n in 1..=UPLOAD_STEPS {
+            for (order, word) in ORDERS {
+                let text = format!(
+                    "{}fault \"Lap\" race {} {n}{word}\nrun 0\n\"Lap\" create \"big.bin\" c28\nsettle\n",
+                    head("device \"Lap\" ext4 +0\ndevice \"Desk\" ntfs +3600\n"),
+                    kind.word()
+                );
+                let name = format!("races/upload-{}-{n:02}{}", kind.word(), suffix(order));
+                out.push((name, parse(text)));
+            }
+        }
+    }
+    for kind in [
+        RaceKind::Edit,
+        RaceKind::Rename,
+        RaceKind::Delete,
+        RaceKind::Remake,
+    ] {
+        for n in 1..=DOWNLOAD_STEPS {
+            for (order, word) in ORDERS {
+                let text = format!(
+                    "{}web create \"big.bin\" c28\nsettle\nfault \"Lap\" race {} {n}{word}\nrun 0\nweb edit \"big.bin\" c11\nsettle\n",
+                    head("device \"Lap\" ext4 +0\n"),
+                    kind.word()
+                );
+                let name = format!("races/download-{}-{n:02}{}", kind.word(), suffix(order));
+                out.push((name, parse(text)));
+            }
+        }
+    }
+    out
+}
+
+/// Every named scenario that is generated, not a file: the names corpus,
+/// the rulings' families and the races'.
+#[must_use]
+pub fn generated_named() -> Vec<(String, Scenario)> {
+    let mut all = names_scenarios();
+    all.extend(ruling_scenarios());
+    all.extend(race_scenarios());
+    all
+}
+
+impl GenConfig {
+    /// Small scenarios: fast, and readable when they fail.
+    #[must_use]
+    pub fn small() -> GenConfig {
+        GenConfig {
+            min_devices: 2,
+            max_devices: 5,
+            max_rounds: 3,
+            max_ops: 12,
+            corpus_percent: 25,
+            fault_percent: 30,
+            outside_percent: 15,
+            read_only_percent: 10,
+        }
+    }
+}
+
+struct Gen {
+    rng: SimRng,
+    /// The stream of the outside storage and the read-only places, apart
+    /// from `rng` (the module's invariants).
+    extra: SimRng,
+    /// The stream that picks `db-cut` or `store-cut` (the module's
+    /// invariants).
+    db_cut: SimRng,
+    cfg: GenConfig,
+    corpus: Vec<String>,
+    devices: Vec<String>,
+    /// The shares (the operator's acts on a mount take the first).
+    mounts: Vec<String>,
+    /// The outside storage's path, when the run has one.
+    outside: Option<String>,
+    /// Names the far side's renames give (`far1`, `far2`, ...), counted
+    /// apart from `next_name` so that the main stream's names stay.
+    next_far: u32,
+    /// Paths believed to exist (files and folders), by the generator's
+    /// rough idea; acts on missing paths are skipped by the runner.
+    files: BTreeSet<String>,
+    folders: BTreeSet<String>,
+    next_name: u32,
+    next_content: u32,
+    ops: Vec<Op>,
+}
+
+/// A scenario from a seed.
+#[must_use]
+pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
+    let mut g = Gen {
+        rng: SimRng::split(seed, "generate"),
+        extra: SimRng::split(seed, "generate:extra"),
+        db_cut: SimRng::split(seed, "generate:db-cut"),
+        cfg: cfg.clone(),
+        corpus: corpus_names(),
+        devices: Vec::new(),
+        mounts: Vec::new(),
+        outside: None,
+        next_far: 0,
+        files: BTreeSet::new(),
+        folders: BTreeSet::new(),
+        next_name: 0,
+        next_content: 0,
+        ops: Vec::new(),
+    };
+    let names = ["Lap", "Desk", "Work", "Old", "Tab"];
+    let n_dev = crate::index_of(g.rng.range(
+        cfg.min_devices.max(1) as u64,
+        cfg.max_devices.clamp(1, names.len()) as u64,
+    ));
+    let mut devices = Vec::new();
+    for name in names.iter().take(n_dev) {
+        // FAT is refused as a sync root by default (plan 3.7): no device
+        // of a generated run is one (review N17). The names corpus still
+        // syncs every name to FAT (`names_scenarios`).
+        let volume = *g.rng.pick(&ROOT_VOLUMES).unwrap_or(&VolumeKind::Ext4);
+        let utc_offset = *g
+            .rng
+            .pick(&[0i64, 3600, -18_000, 19_800, 46_800])
+            .unwrap_or(&0);
+        devices.push(DeviceSpec {
+            name: (*name).to_owned(),
+            volume,
+            utc_offset,
+        });
+        g.devices.push((*name).to_owned());
+    }
+    let mut mounts = Vec::new();
+    if g.rng.chance(35) {
+        let perms = *g.rng.pick(&[31u32, 31, 15, 7, 5, 1]).unwrap_or(&31);
+        let at_start = g.rng.chance(80);
+        mounts.push(MountSpec {
+            path: "Team".into(),
+            kind: StorageKind::Share,
+            trash: g.rng.chance(70),
+            versions: g.rng.chance(70),
+            perms,
+            at_start,
+        });
+        g.mounts.push("Team".into());
+        if at_start {
+            g.folders.insert("Team".into());
+        }
+    }
+    // Storage outside the primary store (sync-api.md 4, plan 4.3): no
+    // trash, no versions, moves across its edge a copy and a delete, its
+    // far side seen only at Hearth's scan. Hearth says to ask about it;
+    // most devices' people allow it after the first settle, some never.
+    if g.extra.chance(cfg.outside_percent) {
+        let kind = if g.extra.chance(50) {
+            StorageKind::External
+        } else {
+            StorageKind::Remote
+        };
+        mounts.push(MountSpec {
+            path: "Ext".into(),
+            kind,
+            trash: false,
+            versions: false,
+            perms: 31,
+            at_start: true,
+        });
+        g.outside = Some("Ext".into());
+        g.folders.insert("Ext".into());
+    }
+    // A few things on Hearth to start from.
+    for _ in 0..g.rng.range(0, 4) {
+        g.web_seed();
+    }
+    g.ops.push(Op::Settle);
+    if let Some(ext) = g.outside.clone() {
+        for d in g.devices.clone() {
+            if g.extra.chance(80) {
+                g.ops.push(Op::AllowMount {
+                    device: d,
+                    path: ext.clone(),
+                });
+            }
+        }
+    }
+    let rounds = g.rng.range(1, cfg.max_rounds.max(1) as u64);
+    for _ in 0..rounds {
+        g.round();
+        g.ops.push(Op::Settle);
+    }
+    Scenario {
+        seed,
+        devices,
+        mounts,
+        ops: g.ops,
+        acts_may_fail: false,
+    }
+}
+
+impl Gen {
+    fn name(&mut self) -> String {
+        if self.rng.chance(self.cfg.corpus_percent)
+            && let Some(n) = self.rng.pick(&self.corpus).cloned()
+        {
+            return n;
+        }
+        self.next_name += 1;
+        // R21: about one name in twelve is one the default ignore rules
+        // match or one of the engine's own, so that creations, and the
+        // renames that take a name from this same pool, go into and out
+        // of ignored names on the devices and on Hearth.
+        if self.rng.chance(8) {
+            let n = self.next_name;
+            return match self.rng.below(5) {
+                0 => format!("n{n}.tmp"),
+                1 => format!("~$n{n}.docx"),
+                2 => "Thumbs.db".to_owned(),
+                3 => ".DS_Store".to_owned(),
+                _ => format!("n{n}.hearthtmp"),
+            };
+        }
+        let ext = *self
+            .rng
+            .pick(&["txt", "pdf", "md", "jpg", ""])
+            .unwrap_or(&"");
+        if ext.is_empty() {
+            format!("n{}", self.next_name)
+        } else {
+            format!("n{}.{ext}", self.next_name)
+        }
+    }
+
+    fn content(&mut self) -> String {
+        if self.rng.chance(4) {
+            return "c0".into();
+        }
+        self.next_content += 1;
+        format!("c{}", self.next_content)
+    }
+
+    fn folder(&mut self) -> String {
+        let all: Vec<String> = std::iter::once(String::new())
+            .chain(self.folders.iter().cloned())
+            .collect();
+        self.rng.pick(&all).cloned().unwrap_or_default()
+    }
+
+    fn join(parent: &str, name: &str) -> String {
+        if parent.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{parent}/{name}")
+        }
+    }
+
+    fn side(&mut self) -> Side {
+        if self.rng.chance(30) {
+            Side::Web
+        } else {
+            Side::Device(self.rng.pick(&self.devices).cloned().unwrap_or_default())
+        }
+    }
+
+    /// A person's act, left out when it is a device's in the engine's
+    /// own folder (`in_engine_folder`; quick seeds 20172 and 20342 on
+    /// 2f0eff8 had a person retype that folder, or copy a file into it,
+    /// and the world's R52 judge took the file there for a copy the
+    /// engine kept).
+    fn person(&mut self, side: Side, act: Act) {
+        if matches!(side, Side::Device(_)) && act_paths(&act).iter().any(|p| in_engine_folder(p)) {
+            return;
+        }
+        self.ops.push(Op::Person { side, act });
+    }
+
+    fn web_seed(&mut self) {
+        let parent = self.folder();
+        let name = self.name();
+        let path = Gen::join(&parent, &name);
+        if self.rng.chance(40) {
+            self.person(Side::Web, Act::Mkdir { path: path.clone() });
+            self.folders.insert(path);
+        } else {
+            let content = self.content();
+            self.person(
+                Side::Web,
+                Act::Create {
+                    path: path.clone(),
+                    content,
+                },
+            );
+            self.files.insert(path);
+        }
+    }
+
+    fn any_file(&mut self) -> Option<String> {
+        let v: Vec<String> = self.files.iter().cloned().collect();
+        self.rng.pick(&v).cloned()
+    }
+
+    fn any_item(&mut self) -> Option<String> {
+        let v: Vec<String> = self
+            .files
+            .iter()
+            .chain(self.folders.iter())
+            .filter(|p| !self.mounts.contains(p) && self.outside.as_ref() != Some(*p))
+            .cloned()
+            .collect();
+        self.rng.pick(&v).cloned()
+    }
+
+    fn forget(&mut self, path: &str) {
+        let pre = format!("{path}/");
+        self.files.retain(|p| p != path && !p.starts_with(&pre));
+        self.folders.retain(|p| p != path && !p.starts_with(&pre));
+    }
+
+    fn round(&mut self) {
+        // Some devices start the round offline, so their changes meet the
+        // others' at once.
+        let offline: Vec<String> = self
+            .devices
+            .iter()
+            .filter(|_| self.rng.chance(20))
+            .cloned()
+            .collect();
+        for d in &offline {
+            self.ops.push(Op::Fault {
+                device: d.clone(),
+                fault: Fault::Offline,
+            });
+        }
+        self.read_only_place();
+        let n = self.rng.range(1, self.cfg.max_ops as u64);
+        for _ in 0..n {
+            if self.rng.chance(self.cfg.fault_percent) {
+                self.fault();
+            } else {
+                self.act();
+            }
+        }
+        self.far_side();
+        for d in offline {
+            self.ops.push(Op::Fault {
+                device: d,
+                fault: Fault::Online,
+            });
+        }
+    }
+
+    /// In some rounds, from the extra stream: a place on one device that
+    /// may be read and not written (`fault read-only`: a folder without
+    /// write permission, a volume mounted read-only; `Fs::may_write_in`
+    /// answers false there), for the round; the settle lifts it.
+    fn read_only_place(&mut self) {
+        if !self.extra.chance(self.cfg.read_only_percent) {
+            return;
+        }
+        let items: Vec<String> = self.files.iter().chain(&self.folders).cloned().collect();
+        let (Some(d), Some(p)) = (
+            self.extra.pick(&self.devices).cloned(),
+            self.extra.pick(&items).cloned(),
+        ) else {
+            return;
+        };
+        self.ops.push(Op::Fault {
+            device: d,
+            fault: Fault::ReadOnly(p),
+        });
+    }
+
+    /// At the end of a round of a run with an outside storage, from the
+    /// extra stream: an item in it renamed on its far side, behind
+    /// Hearth's back (sync-api.md 4), and sometimes Hearth's scan before
+    /// the settle (which scans as well), so that the devices meet the
+    /// far side's change in the middle of their work.
+    fn far_side(&mut self) {
+        let Some(ext) = self.outside.clone() else {
+            return;
+        };
+        let inside: Vec<String> = self
+            .files
+            .iter()
+            .chain(&self.folders)
+            .filter(|p| p.starts_with(&format!("{ext}/")))
+            .cloned()
+            .collect();
+        if self.extra.chance(30)
+            && let Some(from) = self.extra.pick(&inside).cloned()
+        {
+            self.next_far += 1;
+            let parent = from.rsplit_once('/').map_or("", |(a, _)| a);
+            let to = Gen::join(parent, &format!("far{}", self.next_far));
+            let was_folder = self.folders.contains(&from);
+            self.forget(&from);
+            if was_folder {
+                self.folders.insert(to.clone());
+            } else {
+                self.files.insert(to.clone());
+            }
+            self.ops.push(Op::Admin(Admin::BackendRename(from, to)));
+        }
+        if self.extra.chance(30) {
+            self.ops.push(Op::Admin(Admin::Scan));
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // one arm per kind of act a person can do; splitting it would scatter the weights
+    fn act(&mut self) {
+        let side = self.side();
+        match self.rng.below(14) {
+            0..=3 => {
+                let parent = self.folder();
+                let name = self.name();
+                let path = Gen::join(&parent, &name);
+                let content = self.content();
+                self.person(
+                    side,
+                    Act::Create {
+                        path: path.clone(),
+                        content,
+                    },
+                );
+                self.files.insert(path);
+            }
+            4..=6 => {
+                if let Some(path) = self.any_file() {
+                    let content = self.content();
+                    self.person(side, Act::Edit { path, content });
+                }
+            }
+            7 => {
+                // The same file changed on two sides.
+                if let Some(path) = self.any_file() {
+                    let (a, b) = (self.content(), self.content());
+                    let other = self.side();
+                    self.person(
+                        side,
+                        Act::Edit {
+                            path: path.clone(),
+                            content: a,
+                        },
+                    );
+                    if self.rng.chance(25) {
+                        self.person(other, Act::Delete { path });
+                    } else {
+                        self.person(other, Act::Edit { path, content: b });
+                    }
+                }
+            }
+            8 => {
+                let parent = self.folder();
+                let name = self.name();
+                let path = Gen::join(&parent, &name);
+                self.person(side, Act::Mkdir { path: path.clone() });
+                self.folders.insert(path);
+            }
+            9 => {
+                if let Some(path) = self.any_item() {
+                    self.person(side, Act::Delete { path: path.clone() });
+                    self.forget(&path);
+                }
+            }
+            10 | 11 => {
+                if let Some(from) = self.any_item() {
+                    let to = if self.rng.chance(30) {
+                        // Case-only rename.
+                        let (p, n) = from
+                            .rsplit_once('/')
+                            .map_or(("", from.as_str()), |(a, b)| (a, b));
+                        let flipped: String = n
+                            .chars()
+                            .map(|c| {
+                                if c.is_lowercase() {
+                                    c.to_uppercase().next().unwrap_or(c)
+                                } else {
+                                    c.to_lowercase().next().unwrap_or(c)
+                                }
+                            })
+                            .collect();
+                        Gen::join(p, &flipped)
+                    } else {
+                        let parent = self.folder();
+                        let name = self.name();
+                        Gen::join(&parent, &name)
+                    };
+                    if !to.starts_with(&format!("{from}/")) {
+                        let was_folder = self.folders.contains(&from);
+                        self.person(
+                            side,
+                            Act::Rename {
+                                from: from.clone(),
+                                to: to.clone(),
+                            },
+                        );
+                        self.forget(&from);
+                        if was_folder {
+                            self.folders.insert(to)
+                        } else {
+                            self.files.insert(to)
+                        };
+                    }
+                }
+            }
+            12 => {
+                if let Some(from) = self.any_file() {
+                    let parent = self.folder();
+                    let name = self.name();
+                    let to = Gen::join(&parent, &name);
+                    self.person(
+                        side,
+                        Act::Copy {
+                            from,
+                            to: to.clone(),
+                        },
+                    );
+                    self.files.insert(to);
+                }
+            }
+            _ => {
+                if let Some(path) = self.any_item() {
+                    let content = self.content();
+                    let was_folder = self.folders.contains(&path);
+                    self.person(
+                        side,
+                        Act::Retype {
+                            path: path.clone(),
+                            content,
+                        },
+                    );
+                    self.forget(&path);
+                    if was_folder {
+                        self.files.insert(path)
+                    } else {
+                        self.folders.insert(path)
+                    };
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // one arm per fault the generator draws
+    fn fault(&mut self) {
+        let Some(d) = self.rng.pick(&self.devices).cloned() else {
+            return;
+        };
+        let n = self.rng.small(1, 12);
+        let fault = match self.rng.below(35) {
+            0 | 1 => Fault::Drop(n),
+            2 => Fault::Stall(n),
+            3 | 4 => Fault::LoseAnswer(n),
+            5 | 6 => Fault::Crash(n * 3),
+            7 | 8 => Fault::PowerCut(n * 3),
+            // Half the database's faults cut the power just after a
+            // commit not yet durable, the window a cut at a disk call never
+            // meets while the engine keeps its boundary (`SimStore`).
+            9 if self.db_cut.chance(50) => Fault::DbCut(n),
+            9 => Fault::StoreCut(n),
+            // Half the deaths at a request are power cuts (review P8).
+            10 if self.rng.chance(50) => Fault::PowerCutAtRequest(n),
+            10 => Fault::KillAtRequest(n),
+            11 => Fault::Throttle(n),
+            12 => Fault::ServerError(n),
+            13 => Fault::Unavailable(n),
+            14 => Fault::Duplicate(n),
+            15 => Fault::Corrupt(self.rng.small(1, 3)),
+            16 => Fault::Bitrot(n),
+            17 => Fault::Skew(
+                *self
+                    .rng
+                    .pick(&[3600i64, -7200, 86_400 * 365 * 3, -86_400 * 30])
+                    .unwrap_or(&3600),
+            ),
+            18 => Fault::WatcherOverflow,
+            19 => Fault::WatcherMiss,
+            20 => {
+                // The root goes, or an empty folder without the marker
+                // takes its place, and it comes back. The watcher
+                // overflows meanwhile, so the engine reads the root while
+                // it is not there (I6; review N34).
+                let gone = if self.rng.below(2) == 0 {
+                    Fault::RootVanish
+                } else {
+                    Fault::RootReplaced
+                };
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: gone,
+                });
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: Fault::WatcherOverflow,
+                });
+                self.ops.push(Op::Run(self.rng.small(0, 20)));
+                Fault::RootBack
+            }
+            21 => Fault::DbDeleted,
+            22 => Fault::DiskFull(n),
+            23 => match self.any_item() {
+                Some(p) => Fault::Deny(p),
+                None => Fault::Drop(n),
+            },
+            24 => match self.any_file() {
+                Some(p) => Fault::InUse(p),
+                None => Fault::Drop(n),
+            },
+            25 => Fault::Draining(n),
+            26 => Fault::CorruptUpload(self.rng.small(1, 3)),
+            27 => match self.any_file() {
+                Some(p) => {
+                    let c = self.content();
+                    Fault::ChangeDuringRead(p, c)
+                }
+                None => Fault::Drop(n),
+            },
+            28 => {
+                // Hearth stops serving the device; then serves it again
+                // and the person connects again.
+                let how = self
+                    .rng
+                    .pick(&[
+                        Fault::SignedOut,
+                        Fault::Revoked,
+                        Fault::ClientRefused,
+                        Fault::AccountDisabled,
+                        Fault::ApiUnsupported,
+                    ])
+                    .cloned()
+                    .unwrap_or(Fault::SignedOut);
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: how,
+                });
+                self.ops.push(Op::Run(self.rng.small(5, 40)));
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: Fault::Served,
+                });
+                self.ops.push(Op::Confirm { device: d });
+                return;
+            }
+            29 => {
+                // Another volume answers at the root's path for a while.
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: Fault::VolumeChanged,
+                });
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: Fault::WatcherOverflow,
+                });
+                self.ops.push(Op::Run(self.rng.small(0, 20)));
+                Fault::RootBack
+            }
+            // N35: a person's change between an operation's planning and
+            // its step, of any kind, at one of the next few such steps.
+            31 | 32 => {
+                let kind = *self.rng.pick(&RaceKind::ALL).unwrap_or(&RaceKind::Edit);
+                let at = self.rng.small(1, 4);
+                let order = if self.rng.chance(50) {
+                    RaceOrder::ThenScan
+                } else {
+                    RaceOrder::Late
+                };
+                Fault::Race(kind, at, order)
+            }
+            // R1's quiet day on the machine's time on: a reboot whose time
+            // off is short, an hour, or more than a day.
+            33 => Fault::Reboot(*self.rng.pick(&[60u32, 3_600, 90_000]).unwrap_or(&60)),
+            // Plan 3.4 rule 3: the next item made takes the number of the
+            // one removed last, so only its birth time tells them apart.
+            34 => Fault::ReuseNumber,
+            _ => return self.admin(),
+        };
+        self.ops.push(Op::Fault { device: d, fault });
+    }
+
+    #[allow(clippy::too_many_lines)] // one arm per operator act
+    fn admin(&mut self) {
+        let a = match self.rng.below(19) {
+            0 => Admin::Restart,
+            // R37: removed, or of another kind, behind Hearth's back.
+            15 => match self.any_item() {
+                Some(p) => {
+                    self.forget(&p);
+                    Admin::BackendDelete(p)
+                }
+                None => Admin::Restart,
+            },
+            16 => match self.any_item() {
+                Some(p) => {
+                    let c = self.content();
+                    let was_folder = self.folders.contains(&p);
+                    self.forget(&p);
+                    if was_folder {
+                        self.files.insert(p.clone())
+                    } else {
+                        self.folders.insert(p.clone())
+                    };
+                    Admin::BackendRetype(p, c)
+                }
+                None => Admin::Restart,
+            },
+            // R31: a storage is down for a while, a share's or home's.
+            17 => {
+                let m = match self.mounts.first().cloned() {
+                    Some(m) if self.rng.chance(70) => m,
+                    _ => String::new(),
+                };
+                self.ops.push(Op::Admin(Admin::StorageDown(m.clone())));
+                self.ops.push(Op::Run(self.rng.small(1, 40)));
+                Admin::StorageUp(m)
+            }
+            // R30: the owner renames the shared folder's top.
+            18 => match self.mounts.first().cloned() {
+                Some(m) => {
+                    self.next_name += 1;
+                    Admin::ShareTopRename(m, format!("top{}", self.next_name))
+                }
+                None => Admin::Restart,
+            },
+            1 => Admin::CursorExpire,
+            2 => Admin::EmptyTrash,
+            3 => match self.any_item() {
+                Some(p) => Admin::Refuse(
+                    p,
+                    *self
+                        .rng
+                        .pick(&[
+                            RefuseCode::Locked,
+                            RefuseCode::Quota,
+                            RefuseCode::Virus,
+                            RefuseCode::Forbidden,
+                            RefuseCode::ScanUnavailable,
+                        ])
+                        .unwrap_or(&RefuseCode::Locked),
+                ),
+                None => Admin::Restart,
+            },
+            4 => match self.any_file() {
+                Some(p) => {
+                    let c = self.content();
+                    self.ops.push(Op::Admin(Admin::BackendChange(p, c)));
+                    Admin::HashAll
+                }
+                None => Admin::Restart,
+            },
+            5 => Admin::Quota(self.rng.range(2_000, 200_000)),
+            6 => match self.mounts.first().cloned() {
+                Some(m) => {
+                    let leave = self.rng.chance(50);
+                    if leave {
+                        Admin::ShareLeave(m)
+                    } else {
+                        Admin::ShareArrive(m)
+                    }
+                }
+                None => Admin::CursorExpire,
+            },
+            // A restore, or (contract (l), E30) one that lands between a
+            // device's plan of a write and its arrival: the device's
+            // epochs are then stale, and the write must be refused.
+            7 => {
+                if let Some(d) = self.rng.pick(&self.devices.clone()).cloned()
+                    && self.rng.chance(50)
+                {
+                    self.ops.push(Op::Fault {
+                        device: d,
+                        fault: Fault::RestoreUnderWrite,
+                    });
+                    // The restore comes with the device's next write: the
+                    // person's "go on" to the mass change it may bring,
+                    // as after any restore.
+                    for d in self.devices.clone() {
+                        self.ops.push(Op::Confirm { device: d });
+                    }
+                    return;
+                }
+                Admin::Restore
+            }
+            // A database put back by hand: found by the guard within its
+            // minute, or (review N10) in a way it never finds.
+            8 => {
+                if self.rng.below(3) == 0 {
+                    Admin::RestoreUnseen
+                } else {
+                    Admin::RestoreByHand
+                }
+            }
+            // Days pass: the holding time, an upload session's life, the
+            // slow timers (finding 22 of the review).
+            9 => Admin::Wait(
+                *self
+                    .rng
+                    .pick(&[3_700, 22_000, 90_000, 700_000, 2_700_000])
+                    .unwrap_or(&3_700),
+            ),
+            10 => match self.any_item() {
+                Some(p) => {
+                    self.files.remove(&p);
+                    self.folders.remove(&p);
+                    self.ops.push(Op::Person {
+                        side: Side::Web,
+                        act: Act::Delete { path: p.clone() },
+                    });
+                    self.ops.push(Op::Run(self.rng.small(0, 30)));
+                    self.ops.push(Op::Person {
+                        side: Side::Web,
+                        act: Act::Restore { path: p },
+                    });
+                    return;
+                }
+                None => Admin::Restart,
+            },
+            11 => match self.mounts.first().cloned() {
+                Some(m) => Admin::SharePerms(m, *self.rng.pick(&[1u32, 7, 15, 31]).unwrap_or(&1)),
+                None => Admin::Restart,
+            },
+            12 => {
+                self.ops.push(Op::Admin(Admin::Maintenance(true)));
+                self.ops.push(Op::Run(self.rng.small(1, 30)));
+                Admin::Maintenance(false)
+            }
+            13 => {
+                // A rebuilt, empty instance: every device pauses and asks.
+                self.ops.push(Op::Admin(Admin::NewInstanceEmpty));
+                for d in self.devices.clone() {
+                    self.ops.push(Op::Run(40));
+                    self.ops.push(Op::Confirm { device: d });
+                }
+                self.files.clear();
+                let keep: BTreeSet<String> = self.mounts.iter().cloned().collect();
+                self.folders.retain(|f| keep.contains(f));
+                return;
+            }
+            _ => {
+                // A rebuilt instance: every device pauses and asks.
+                self.ops.push(Op::Admin(Admin::NewInstance));
+                for d in self.devices.clone() {
+                    self.ops.push(Op::Run(40));
+                    self.ops.push(Op::Confirm { device: d });
+                }
+                return;
+            }
+        };
+        // A restore puts Hearth back by a day's work: every device may see
+        // that as a mass change and pause (R1; each pause is still judged
+        // due). The person's "go on" stands until the next settle
+        // (quick seeds 20, 119, 147 on sim-fix 0c6c53d ended unconfirmed).
+        let restore = matches!(a, Admin::Restore | Admin::RestoreUnseen);
+        self.ops.push(Op::Admin(a));
+        if restore {
+            for d in self.devices.clone() {
+                self.ops.push(Op::Confirm { device: d });
+            }
+        }
+    }
+}
+
+/// Every path an act names.
+fn act_paths(act: &Act) -> Vec<&str> {
+    match act {
+        Act::Create { path, .. }
+        | Act::Edit { path, .. }
+        | Act::Mkdir { path }
+        | Act::Delete { path }
+        | Act::Retype { path, .. }
+        | Act::Touch { path, .. }
+        | Act::Symlink { path, .. }
+        | Act::Restore { path } => vec![path.as_str()],
+        Act::Rename { from, to } | Act::Copy { from, to } => vec![from.as_str(), to.as_str()],
+    }
+}
+
+/// Whether a scenario path is at or below `.hearthsync` at a device's
+/// sync root, the engine's own folder there. Compared without case: on a
+/// volume that ignores case (APFS, HFS+, NTFS, as most roots are) a case
+/// flip of the name, which the generator's case-only renames make, is the
+/// same folder.
+fn in_engine_folder(path: &str) -> bool {
+    path.split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(hearth_sync_core::names::ENGINE_DIR))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_seed_same_scenario_and_text_round_trips() {
+        for seed in 0..50 {
+            let a = generate(seed, &GenConfig::small());
+            assert_eq!(a, generate(seed, &GenConfig::small()));
+            assert_eq!(Scenario::parse(&a.to_text()).unwrap(), a);
+        }
+        assert!(corpus_names().len() > 40);
+    }
+
+    /// A restore may make every device pause for a mass change (R1), so
+    /// every generated restore is followed by a `confirm` for each
+    /// device (quick seeds 20, 119, 147 on sim-fix 0c6c53d).
+    #[test]
+    fn every_generated_restore_is_confirmed_by_every_device() {
+        let mut restores = 0;
+        for seed in 0..400 {
+            let sc = generate(seed, &GenConfig::small());
+            for (i, op) in sc.ops.iter().enumerate() {
+                if !matches!(op, Op::Admin(Admin::Restore | Admin::RestoreUnseen)) {
+                    continue;
+                }
+                restores += 1;
+                let confirmed: Vec<&String> = sc.ops[i + 1..]
+                    .iter()
+                    .map_while(|o| match o {
+                        Op::Confirm { device } => Some(device),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(confirmed.len(), sc.devices.len(), "seed {seed}");
+            }
+        }
+        assert!(
+            restores > 0,
+            "no seed of 400 restores: the test tests nothing"
+        );
+    }
+
+    /// A device's person never acts in the engine's own folder at the
+    /// root, while the web does use the name (the corpus has it).
+    #[test]
+    fn no_device_act_is_in_the_engine_folder() {
+        let mut on_web = 0;
+        for seed in 0..400 {
+            let sc = generate(seed, &GenConfig::small());
+            for op in &sc.ops {
+                let Op::Person { side, act } = op else {
+                    continue;
+                };
+                let inside = act_paths(act).iter().any(|p| in_engine_folder(p));
+                match side {
+                    Side::Device(d) => assert!(!inside, "seed {seed}: {d} {act:?}"),
+                    Side::Web => on_web += usize::from(inside),
+                }
+            }
+        }
+        assert!(
+            on_web > 0,
+            "the web never used the name: the test tests nothing"
+        );
+        assert!(in_engine_folder(".HearthSync/n2"));
+        assert!(!in_engine_folder("d/.hearthsync"));
+    }
+}

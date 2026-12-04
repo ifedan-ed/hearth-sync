@@ -1,0 +1,16 @@
+# t7pl, testForbiddenMoves: edits, creates, deletes and moves in a read-only share.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+mount "Shared" trash=yes versions=yes perms=1 at-start=yes
+---
+web create "Shared/f" c1
+web mkdir "Shared/d"
+web create "Shared/d/g" c2
+settle
+"Lap" edit "Shared/f" c3
+"Lap" create "Shared/new" c4
+"Lap" delete "Shared/d/g"
+"Lap" rename "Shared/d" "Shared/e"
+settle

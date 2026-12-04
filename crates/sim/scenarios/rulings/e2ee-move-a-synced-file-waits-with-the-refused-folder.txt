@@ -1,0 +1,29 @@
+# The lead's ruling on R-E2EE-MOVE (quick seed 173): a synced file moved
+# on the device into a top folder Hearth refused e2ee_required waits
+# with the folder. Hearth's d2/f3.txt stays exactly as it is (not
+# deleted, not trashed, not brought back to d2, not listed on its own);
+# the folder's one e2ee_required listing covers it. Once the policy is
+# lifted the folder is made and the move is sent as an ordinary move that
+# keeps the entry.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "d2"
+web create "d2/f3.txt" c1
+settle
+admin e2ee-required on
+"Lap" mkdir "d12"
+"Lap" rename "d2/f3.txt" "d12/f3.txt"
+settle
+expect listed "Lap" "d12" E2eeRequired
+expect hearth "d2/f3.txt" file c1
+expect hearth "d12" absent
+expect device "Lap" "d12/f3.txt" file c1
+admin e2ee-required off
+settle
+expect hearth "d12/f3.txt" file c1
+expect hearth "d2/f3.txt" absent
+expect no-trash c1
+expect device "Lap" "d12/f3.txt" file c1
+expect lists-nothing "Lap"

@@ -1,0 +1,13 @@
+# testFolderWithFilesInError, testDirDownloadWithError: one refused file blocks nothing else.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "D"
+settle
+admin refuse "D/bad.txt" locked
+"Lap" create "D/bad.txt" c1
+"Lap" create "D/good.txt" c2
+"Lap" create "other.txt" c3
+settle

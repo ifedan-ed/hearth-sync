@@ -1,0 +1,10 @@
+# testNotDeleteMetaDataChange: every file id changed (a restored disk) is not a mass delete.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "a" c1
+web create "b" c2
+settle
+fault "Lap" db-deleted
+settle

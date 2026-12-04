@@ -1,0 +1,20 @@
+# The simulator's own fault (quick seed 20387 on 2f0eff8): the operator
+# sets a lock at a name nothing holds on Hearth, the name a device's
+# rename is about to give. The simulated Hearth refused the move to it
+# 423 `locked`; the contract's 9.5 gives 423 for "the entry, the
+# occupant, or for a folder anything below it", and a free name has no
+# occupant. The device listed its item `refused:locked`, which the model
+# called untrue. The move goes through.
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" offline
+"Lap" rename "f.txt" "g.txt"
+admin refuse "g.txt" locked
+fault "Lap" online
+settle
+expect hearth "g.txt" file c1
+expect device "Lap" "g.txt" file c1

@@ -1,0 +1,25 @@
+# The lead's ruling on R-E2EE-MOVE: a synced file moved into a refused
+# top folder, then the person deletes the folder while it waits: the
+# person's delete of what is in it, by the ordinary delete rows. Hearth's
+# d2/f3.txt goes to the trash, and nothing of d12 is made.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "d2"
+web create "d2/f3.txt" c1
+settle
+admin e2ee-required on
+"Lap" mkdir "d12"
+"Lap" rename "d2/f3.txt" "d12/f3.txt"
+settle
+expect listed "Lap" "d12" E2eeRequired
+expect hearth "d2/f3.txt" file c1
+expect hearth "d12" absent
+expect device "Lap" "d12/f3.txt" file c1
+"Lap" delete "d12"
+settle
+expect hearth "d2/f3.txt" absent
+expect trash c1
+expect hearth "d12" absent
+expect lists-nothing "Lap"

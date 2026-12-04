@@ -1,0 +1,16 @@
+# The simulator's own fault N2 (docs/reviews/2026-11-27-sim.md): in a
+# read-only share the person replaces Hearth's file by a folder of the
+# same name on the device. The engine lists Hearth's file as a name
+# clash; the judge looked for the other item by path text and, finding
+# only the same path, called the listing untrue. The other item is the
+# device's folder: told apart by its id, it is a clash. Cut down from
+# seed 101.
+hearth-sync-scenario 1
+seed 101
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=1 at-start=yes
+---
+web create "Team/f6.txt" c5
+settle
+"Lap" retype "Team/f6.txt" c6
+settle

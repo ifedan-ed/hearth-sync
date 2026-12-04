@@ -1,0 +1,19 @@
+# N35, the class the end-to-end kill stage found (fixed in core-fix
+# 8fabad3): a large new file goes up in a session of many chunks; the
+# person renames it after the session began and before it is finished.
+# The base must record the place the upload was sent to, so the next
+# plan sends the person's rename; a base at the file's present place
+# makes Hearth's older place look like a move made on Hearth, and the
+# person's rename is undone (I8, I7).
+hearth-sync-scenario 1
+seed 12
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+fault "Lap" race rename 4
+run 0
+"Lap" create "big.bin" c2
+settle
+expect device "Lap" "big.bin" absent
+expect device "Desk" "big.bin" absent

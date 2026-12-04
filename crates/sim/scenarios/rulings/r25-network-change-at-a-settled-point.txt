@@ -1,0 +1,11 @@
+# R25: when its host reports that the network changed, a settled device ends
+# its open wait and starts a new one, and nothing else.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "a.txt" c1
+settle
+fault "Lap" network-change
+run 6
+settle

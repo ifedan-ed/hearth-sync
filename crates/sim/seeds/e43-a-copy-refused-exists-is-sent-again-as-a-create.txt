@@ -1,0 +1,16 @@
+# found: on sim-fix bcdeee8 (core-fix 9bb3836), from quick seed 131, written by hand, as E43 in docs/sim-findings.md:
+# Two devices make x.txt with a content Hearth holds elsewhere; the second sends a server copy (409 exists), then a create with the bytes to the same name (409 exists again), with no read of Hearth between.
+# fixed: passes every judge on core-fix 95c2e73 (merged into sim-fix after f6def25).
+# outcome: pass
+# detail: create sent to a name Hearth had just answered 409 exists for, with no read of Hearth between (14: plan again)
+# status: fixed
+hearth-sync-scenario 1
+seed 1
+device "A" ext4 +0
+device "B" ext4 +0
+---
+web create "y.txt" c5
+settle
+"A" create "x.txt" c5
+"B" create "x.txt" c5
+settle

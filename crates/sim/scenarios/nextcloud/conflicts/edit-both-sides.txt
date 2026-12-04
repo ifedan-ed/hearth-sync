@@ -1,0 +1,13 @@
+# testNoUpload: both sides edit; Hearth's version keeps the name, the local one becomes a conflict copy.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "f.txt" c1
+settle
+fault "Lap" offline
+"Lap" edit "f.txt" c2
+web edit "f.txt" c3
+fault "Lap" online
+settle

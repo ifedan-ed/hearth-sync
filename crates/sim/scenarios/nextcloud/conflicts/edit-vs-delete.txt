@@ -1,0 +1,16 @@
+# An edit beats a delete on the other side, both ways.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "a" c1
+web create "b" c2
+settle
+fault "Lap" offline
+"Lap" edit "a" c3
+web delete "a"
+"Lap" delete "b"
+web edit "b" c4
+fault "Lap" online
+settle

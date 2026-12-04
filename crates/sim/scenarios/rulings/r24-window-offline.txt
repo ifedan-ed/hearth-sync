@@ -1,0 +1,21 @@
+# R24, window-offline: both sides edit a file; the device goes offline while
+# it takes Hearth's version. The replaced, unsynced content is back at a real
+# name (its conflict copy's) with no request in between: the swap window
+# waits for nothing, with or without a network.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" offline
+"Lap" edit "f.txt" c3
+web edit "f.txt" c4
+fault "Lap" online
+run 25
+fault "Lap" offline
+run 40
+expect device-holds "Lap" c3
+settle
+expect hearth-holds c3
+expect hearth "f.txt" file c4
