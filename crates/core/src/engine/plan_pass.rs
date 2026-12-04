@@ -291,6 +291,7 @@ impl<S: Store> Engine<S> {
                     }
                     match decision {
                         Decision::Clean => {
+                            self.changed_again.remove(&n);
                             writes.push(Write::ClearDirty(n));
                             if note.is_none() {
                                 cleared.push(n);

@@ -2,6 +2,76 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the limits of the folder rule without birth times, as they are (review, second round, finding 4)
+
+docs/core-design.md, "A folder's identity", now says all of what the
+reviewer's probes showed. Limit 2: the person's file replaces the
+mount's file for everyone, every other file they put in the folder
+made again goes into the mount as new, and the rest read as deleted.
+Limit 4: the conflict copy beside the share's file, and the folder's
+new files into the share; "the one limit" was not true. New, limit 5:
+a mount synced empty whose folder is made again with files sends them
+into the mount; on the disk it is the first file put into an empty
+mount, and no rule can tell them apart without a birth time. The two
+tests that pin other people's files deleted or replaced carry
+`accepted_limit` in their names, as the new pin does. Two scenes of the
+reviewer's for branches no test told (mutants S4 and S16):
+`without_birth_times_the_first_file_put_into_an_empty_share_goes_up`
+and `without_birth_times_a_shares_only_folder_renamed_is_a_rename`.
+
+## 2026-12-05: a file rewritten without end is listed `still_changing` (review, second round, finding 8)
+
+A program that rewrites a file again and again, each write between two
+steps of the engine, was never listed: every write was read whole and
+planned, and the look before the step turned it back when the next
+write had come. In 400 writes nothing was sent and nothing said why
+(I10). The engine now counts, per file, the reads of its folder that
+find it changed again before it is in sync
+(`Engine::changed_again`; a step turned back by the look is followed
+by such a read, so a refusal counts through it), and lists the file
+`still_changing` at `Config::hash_attempts` in a row, the bound the
+plan gives for a file that changes while it is read. The count ends
+with a plan that finds the file clean; the listing with the file's
+next step that is done. Nothing waits on the listing: when the program
+stops, the file syncs.
+
+On a real disk a write during the read of the file takes the older
+way to the same listing (`retry_hash`); the test kit writes only
+between steps, so its scenes show the count alone.
+
+Regressions, tests/rv8_looks.rs:
+`rv8_fix_a_file_rewritten_continuously_while_its_rename_is_to_follow`
+(1, 2, 3, 5, 8, 13 and 40 steps between writes; fails before at 1) and
+`rv8_fix_a_file_saved_many_times_with_each_save_synced_is_never_listed_still_changing`.
+Mutants SC1, SC2, SC4 killed.
+
+## 2026-12-05: a share's edited file moved below a hold, whose entry Hearth deleted, goes up in the share (review, second round, finding 5; the lead's ruling)
+
+Holds keep names and moves, never unsent content. The file was passed
+to the mount around the held folder (seed 20841's step) and waited
+behind the hold, unsent and unlisted. Below a hold it now stays an item
+of the mount it left, and row B sends it up new in its last synced
+folder there, under that mount's rights and with the name it has now;
+on the device it stays where the person put it (their move waits with
+the folder). Where the share gives no right to create it stays, listed
+`read_only`. The check in `place_onto_hearth` that the folder be in the
+node's own mount (mutant A8, never told by a scene) is removed: an item
+passed to the mount around it before the folder above came to be held
+is sent to its base's folder all the same, and the folder's mount
+decides the rights. Regression
+`rv8_q5_a_shares_edited_file_moved_below_a_hold_whose_entry_hearth_deleted`
+(with and without the right to create; the hold there first, and
+arriving after the file was passed on); fails before. Mutant HB1.
+
+Two answers without a change. The simulator's seed 21407: a folder
+Hearth deleted that the device keeps for a file it does not sync keeps
+its base row; the row is the last agreed place, history, not a claim
+about that path now (a file of Hearth's may stand there with a base of
+its own), and it is what tells the planner that the folder is not new.
+Seed 21253: R1's count is made from what the device knows when it
+plans; a planned overwrite of a file the device had not yet seen gone
+counts, the count errs toward asking and is not taken back.
+
 ## 2026-12-05: a step finished from the journal looks at the item before it records it (data loss; the simulator's crash races)
 
 Three causes, one rule: a journaled step that is finished after a stop
