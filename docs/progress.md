@@ -190,6 +190,127 @@ Not yet done (next):
    (plan_pass.rs:705, `map(..).unwrap_or_default()`): the engine's; the
    simulator's own (`--no-deps`) is clean.
 
+## 2026-12-04 (evening): the lead's ruling on seed 28211, holds keep no unsent content (sync-model, branch model-fix, not merged; the whole proof not run on this head)
+
+The lead ruled on seed 28211 and on the two questions the entry below
+left open: "Holds keep names and moves, never unsent content, without
+exception", in three points (docs/model.md has the text and how the
+model reads it; docs/model-needs.md what a runner must do and record).
+
+Built:
+
+- The checker has a rule of its own for it, `check::check_held_edits`
+  (I10), at every settled point: a file behind a hold of a mount whose
+  item has a synced row with another content is on Hearth with that
+  content, or listed `read_only_edit` itself, or kept back for a reason
+  of its own. `read_only_edit` is true of such a file exactly where the
+  row that would carry the edit lacks its right, and is the one listing
+  that stands inside a person's folder at a mount's place. Before, I1,
+  I7 and I8 were said to enforce the principle between them, and two
+  runs passed with the edit on the device only: seed 28211's (a pointer
+  into the mount excused it) and an edit whose folder Hearth had
+  deleted.
+- The stand-in's `send_held_edits` is the one path for every held edit,
+  no longer for files inside the held folder only (d596c61's narrowing,
+  the "keeps waiting" path, is gone). An entry inside a waiting mount
+  is never written: the edit goes up as new at its last synced path,
+  with the folders of that path made new where Hearth no longer has
+  them (points 1 and 2). A row the rights refuse sends nothing and
+  lists the file (point 3).
+- Three faults of the earlier fix (bc38c28), found by the regressions
+  asked for its two untested paths and by probes: the edit of a file in
+  a moved mount's own folder was written into the waiting mount (I3);
+  the conflict-copy path left the synced row on Hearth's content with
+  the file on the edit, so the next round sent the edit over Hearth's
+  change (I1, I3, I9); and the rights were read from a context without
+  mounts, so that every right was given and an edit was written into a
+  read-only share. No checker reports a write a mount's rights refuse
+  (a real Hearth answers 403): under "What is left".
+- A mutant, `HoldsUnsentEdits` (the reading before the ruling), with its
+  test in tests/mutants.rs.
+
+Regressions (tests/regressions.rs, at the end; no older scenario
+changed, none removed; `SEED_28211` also stays in seed 21272's family):
+
+| Regression | Companion |
+| --- | --- |
+| `seed_28211_an_edit_below_a_folder_moved_into_a_waiting_mount_goes_up_as_new` | `seed_28211_companion_the_edit_kept_on_the_device_or_lost_is_reported` |
+| `ruling_holds_point_1_what_is_unchanged_below_the_moved_folder_waits_as_before` | the same scenario's shape is 28211's |
+| `ruling_holds_point_1_an_edit_in_a_moved_mounts_own_folder_goes_up_as_new_in_home` | `ruling_holds_point_1_companion_the_edit_in_a_moved_mounts_folder_kept_or_lost_is_reported` |
+| `ruling_holds_point_1_an_edit_moved_into_the_persons_folder_goes_up_as_new_in_home` | `ruling_holds_point_1_companion_the_edit_in_the_persons_folder_kept_or_lost_is_reported` |
+| `ruling_holds_point_2_an_edit_whose_folder_is_gone_from_hearth_goes_up_in_folders_made_new` | `ruling_holds_point_2_companion_the_edit_kept_on_the_device_or_lost_is_reported` |
+| `ruling_holds_point_3_an_edit_the_rights_refuse_is_listed_on_the_file`, `..._the_file_is_listed_itself_inside_the_persons_folder`, `..._a_copy_or_a_new_file_without_the_right_to_create_is_listed` | `ruling_holds_point_3_companion_an_unlisted_wait_or_an_untrue_listing_is_reported` (and each of the three runs its own scenario with the mutant) |
+| `ruling_holds_an_edit_against_a_changed_entry_goes_up_as_a_conflict_copy` (the conflict-copy path) | `ruling_holds_companion_a_conflict_copy_not_made_or_its_file_gone_is_reported` (also I8's widened row rule: the copy's row with the held file gone is reported) |
+| `ruling_holds_an_edit_of_a_deleted_entry_goes_up_as_new_at_its_last_synced_path` (the new-upload path) | `ruling_holds_companion_a_new_upload_not_made_or_lost_is_reported` |
+
+Each fails without its change. Shown by reverting one change at a time
+in a scratch copy of the tree and running these tests there (on the
+build server, one focused run each, debug build):
+
+| Change reverted | Tests that then fail |
+| --- | --- |
+| held edits outside the held folder are sent (d596c61's narrowing put back) | `seed_28211_an_edit_...`, `point_1_what_is_unchanged_...` |
+| an entry inside a waiting mount is not written | the three of point 1 and `seed_28211_an_edit_...` |
+| the conflict-copy path (bc38c28's put back) | `..._goes_up_as_a_conflict_copy` and its companion |
+| the new-upload path (bc38c28's put back) | `..._goes_up_as_new_at_its_last_synced_path`, point 2, the three of point 1 beside 28211, point 3's create rows |
+| the mounts' rights read as they are now | the three of point 3 |
+| the disk's folder taken over as the new one in home | the three of point 1 |
+| the file that became the copy is no newcomer | the two of the conflict copy |
+| `read_only_edit` kept inside a folder listed once (stand-in) | `point_3_the_file_is_listed_itself_...` |
+| `check_held_edits` | every companion, the mutant's test, two of point 3 |
+| `read_only_edit` true of a held edit the rights refuse (checker) | the three of point 3 |
+| `read_only_edit` true inside a folder held whole (checker) | `point_3_the_file_is_listed_itself_...` |
+| I8's row of the entry a held edit went up as | the two of the conflict copy |
+
+What ran, where, at which commit:
+
+| What | Where | On | Result |
+| --- | --- | --- | --- |
+| clippy, the model crate, all targets, warnings as errors (`cargo clippy -p hearth-sync-model --all-targets --locked -- -D warnings`) | the build server, capped | 873ec56 | clean |
+| `cargo fmt --all --check` | the build server | 873ec56 | clean |
+| the 17 new regressions with seeds 14152, 21272 and 46119's (23 tests), debug | the build server, one focused run | the tree of 873ec56 | 23 passed |
+| the mutant's test `i10_keeps_an_unsent_edit_waiting_behind_a_mount` | the build server, focused; and in the suite run below | the tree of 873ec56 less the checker (fails, as it must); the earlier tree (passes) | as said |
+| 26 scenarios written by hand for the ruling (replay, every step printed) | the build server, one focused run | the tree of 873ec56 | 0 violations each |
+| the reverts of the table above, one focused run each | the build server, a scratch copy | the tree of 873ec56 | each fails as listed |
+| lib, decision_table, mutants, regressions, rulings, release | the bench machine | an uncommitted tree between e33e0e5 and 53cd6dc, one refactor before this head (it still parted a file from its entry before the merge, a second path that 53cd6dc removed as redundant) | lib 110, decision_table 92, mutants 56, regressions 528, rulings 34: all passed |
+
+Not run on this head by me: the whole suites (lib, decision_table,
+mutants, regressions, rulings, the saved-seed replays) in release. The
+bench machine was closed to heavy jobs before my run on 873ec56 got its
+turn; the lead runs them on the public mirror from the crates tree of
+873ec56 (its ci and model-proof runs), and their results are the lead's
+to record. Clippy over the whole workspace was not run (only the model
+crate changed). No property seed was run on this head, and the whole
+proof (seeds 0 to 53999) was not started.
+
+Not proven, and what I believe may be wrong:
+
+- How the ruling's rule behaves over random seeds is unknown until the
+  proof runs: `check_held_edits` is new and strict, and the stand-in's
+  `send_held_edits` has several branches no seed has yet walked.
+- Point 3 against the plan: 3.5's row for an edit of a read-only file
+  restores Hearth's version at the name and keeps the edit as a
+  conflict copy, listed. The ruling has the file "untouched where it
+  is", listed itself. I built the ruling's words (the file in place,
+  `read_only_edit`) for a file behind a hold, and left 3.5's row as it
+  is elsewhere. If the ruling meant 3.5's row carried out behind the
+  hold, the listing would be on the copy instead: for the lead.
+- "Exactly two cases" is built for holds of a mount only. A departed
+  share's folder (R6: "nothing in it is uploaded anywhere") and the
+  plan's other refusals (denied, in use, a refused name, no trash) keep
+  an edit on the device as before, each with its own listing.
+- "At the file's last synced path": where a file of Hearth's now holds
+  the name of a folder of that path, the stand-in sends nothing and the
+  checker reports the run. No rule says where the edit goes then.
+- A new file (no Hearth entry) made in a folder Hearth moved into a
+  waiting mount is not under the ruling's words and still waits.
+- A file in use behind a hold waits unlisted, as before.
+- No checker judges a write against its mount's rights (docs/model.md,
+  "What is left").
+
+Left as it was: scratch probes and the kept folder on the bench machine
+are removed; `CONTRACT` is not moved.
+
 ## 2026-12-04 (later): the fifth review's findings (sync-model, branch model-fix, not merged; the whole proof on this head to follow)
 
 The fifth review (docs/reviews/2026-12-04-model-delta.md on
