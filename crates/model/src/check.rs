@@ -2742,7 +2742,13 @@ fn held_back(d: Option<&DeviceView>, entry: EntryId) -> bool {
 ///
 /// - At a settled point (and at the run's start) each entry's one place
 ///   is its synced row's path: the disk equals the synced tree there,
-///   but for listed items, which the engine does not delete anyway.
+///   but for listed items, which the engine does not delete anyway, and
+///   for an item the person moved into a folder held whole (R-E2EE-MOVE;
+///   the lead's principle on seeds 29999 and 5539): its move waits with
+///   that folder, its row stays at Hearth's old place, and it keeps the
+///   places inside the folder it had before the settled point, while the
+///   disk holds them (seed 46152: the person's later delete of it there
+///   is theirs).
 /// - Every move on the disk, the person's renames and the engine's own
 ///   moves (a step whose one visible change is a move, as the runner
 ///   rule requires), takes the places within it along, once. A row the
@@ -2766,18 +2772,41 @@ struct EntryPlaces {
 }
 
 impl EntryPlaces {
-    /// Starts again from the synced rows of `at` (a settled point).
+    /// Starts again from the synced rows of `at` (a settled point),
+    /// keeping of the places before it those of a move that waits with a
+    /// folder held whole (see the invariants).
     fn restart(&mut self, at: &Snapshot) {
         self.renames.clear();
+        let before = std::mem::take(&mut self.places);
         self.places = at
             .devices
             .iter()
             .map(|(name, d)| {
+                let listings = Listings::of(d);
+                let was = before.get(name);
+                let on_disk: BTreeSet<String> = if listings.folders_held_whole().next().is_some() {
+                    d.tree.entries.keys().map(|p| nfc_path(p)).collect()
+                } else {
+                    BTreeSet::new()
+                };
                 let rows = d
                     .synced
                     .ids
                     .iter()
-                    .map(|(row, id)| (*id, BTreeSet::from([nfc_path(row)])))
+                    .map(|(row, id)| {
+                        let mut set = BTreeSet::from([nfc_path(row)]);
+                        if let Some(places) = was.and_then(|w| w.get(id)) {
+                            set.extend(
+                                places
+                                    .iter()
+                                    .filter(|p| {
+                                        on_disk.contains(*p) && listings.inside_folder_held_whole(p)
+                                    })
+                                    .cloned(),
+                            );
+                        }
+                        (*id, set)
+                    })
                     .collect();
                 (name.clone(), rows)
             })
@@ -4282,6 +4311,9 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                     }
                     continue;
                 }
+                if held_for_a_move_in(d, &listings, server, path, &hearth, kind) {
+                    continue;
+                }
                 if !same || !matched.insert(hearth.clone()) {
                     out.push(violation(
                         Guarantee::I8,
@@ -4405,6 +4437,27 @@ fn held_for_a_move_out(
     })
 }
 
+/// The same principle the other way (seed 27120: the web moved `d2/n2`
+/// into a mount waiting for Phone-1's folder at its place, and Lap then
+/// deleted `d2`): whether the device's folder at `path` (Hearth's place
+/// `hearth`) is a synced folder Hearth deleted, held on the device for an
+/// item in it that waits with an item of Hearth's listed once for all it
+/// holds ([`Listings::holds_a_move_into_a_held_item`]). It waits with
+/// that item, covered by its one listing, listed nothing of its own.
+fn held_for_a_move_in(
+    d: &DeviceView,
+    listings: &Listings<'_>,
+    server: &PathTree,
+    path: &str,
+    hearth: &str,
+    kind: &Kind,
+) -> bool {
+    kind.is_folder()
+        && server.get(hearth).is_none()
+        && d.synced.get(hearth).is_some_and(Kind::is_folder)
+        && listings.holds_a_move_into_a_held_item(path)
+}
+
 /// The lead's ruling R-E2EE-MOVE (2026-11-30; the simulator's seed
 /// `re2ee-a-synced-file-moved-into-a-refused-top-folder`): a synced item
 /// the person moved on the device into a top folder refused
@@ -4452,7 +4505,7 @@ fn moved_into_held_folder(
 /// a move into it waits with it as into any folder held out of sync (the
 /// lead's principle of 2026-12-02; seed 44307: the person moved `d6` into
 /// `Club`, and Hearth then moved `Club` onto the person's `n55`).
-fn folders_waiting_with_a_mount(d: &DeviceView) -> Vec<&str> {
+pub(crate) fn folders_waiting_with_a_mount(d: &DeviceView) -> Vec<&str> {
     d.listed
         .iter()
         .filter_map(|(at, why)| match at {
@@ -5485,17 +5538,38 @@ fn untrue_listings(step: usize, facts: &Facts<'_>) -> Vec<Violation> {
 /// that stays local is not part of that listed folder. Seen from
 /// outside: the entry, or a folder above it inside `listed`, now sits at
 /// a path the synced tree records and the device did not hold before,
-/// with the entry's content under it (seeds 1439, 1819).
-fn moved_back(b: &DeviceView, a: &DeviceView, listed: &str, p: &str, kind: &Kind) -> bool {
+/// with the entry's content under it (seeds 1439, 1819); or, where Hearth
+/// moved that row's entry meanwhile, at the place Hearth (`server`, before
+/// the step) has it, which is where R18 sends it and where row C (both
+/// moved: Hearth's place wins) puts it anyway (seed 47329: the synced
+/// `d1` moved into the person's own `Team/d10`, listed
+/// `read_only_create`, while the web renamed it `d14`).
+fn moved_back(
+    b: &DeviceView,
+    a: &DeviceView,
+    server: &PathTree,
+    listed: &str,
+    p: &str,
+    kind: &Kind,
+) -> bool {
     let mut moved = p;
     while moved != listed && is_within(moved, listed) {
         let below = &p[moved.len()..];
         let folder = b.tree.get(moved).is_some_and(Kind::is_folder);
         let back = b.synced.entries.iter().any(|(home, synced)| {
+            let hearths = b
+                .synced
+                .id_at(home)
+                .and_then(|id| server.path_of(id))
+                .map(|h| nfc_path(h));
+            let places = std::iter::once(home.clone()).chain(hearths);
             synced.is_folder() == folder
-                && !b.tree.entries.keys().any(|q| nfc_path(q) == *home)
-                && a.tree.entries.iter().any(|(q, k)| {
-                    nfc_path(q) == format!("{home}{}", nfc_path(below)) && k.same_content(kind)
+                && places.into_iter().any(|place| {
+                    !b.tree.entries.keys().any(|q| nfc_path(q) == place)
+                        && a.tree.entries.iter().any(|(q, k)| {
+                            nfc_path(q) == format!("{place}{}", nfc_path(below))
+                                && k.same_content(kind)
+                        })
                 })
         });
         if back {
@@ -5612,15 +5686,16 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                 }
                 let end = run_end.device(dev).unwrap_or(now);
                 let server = &trace.before(i).server.tree;
-                for (touched, kind) in touched_device_item(was, now, end, &listings, path, reason)
-                    .into_iter()
-                    .filter(|(touched, _)| {
-                        !(reason == Reason::E2eeRequired
-                            && *touched != path
-                            && waits_for_an_entry_hearth_deleted(
-                                dev, was, history, server, touched,
-                            ))
-                    })
+                for (touched, kind) in
+                    touched_device_item(was, now, end, server, &listings, path, reason)
+                        .into_iter()
+                        .filter(|(touched, _)| {
+                            !(reason == Reason::E2eeRequired
+                                && *touched != path
+                                && waits_for_an_entry_hearth_deleted(
+                                    dev, was, history, server, touched,
+                                ))
+                        })
                 {
                     out.push(violation(
                         Guarantee::I10,
@@ -5679,11 +5754,12 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
 /// item, and for a folder what is in it, unless the listing covers the
 /// item alone) that one engine step did not leave as they were: `was`
 /// is the device before the step, `now` after it, `end` at the end of
-/// this run of its engine.
+/// this run of its engine, `server` Hearth's tree before the step.
 fn touched_device_item<'a>(
     was: &'a DeviceView,
     now: &DeviceView,
     end: &DeviceView,
+    server: &PathTree,
     listings: &Listings<'_>,
     path: &str,
     reason: Reason<'_>,
@@ -5733,7 +5809,7 @@ fn touched_device_item<'a>(
                 named(&now.tree) || (swapping && !kind.is_folder() && named(&end.tree))
             } else {
                 now.tree.get(entry) == Some(*kind)
-                    || (entry.as_str() != path && moved_back(was, now, path, entry, kind))
+                    || (entry.as_str() != path && moved_back(was, now, server, path, entry, kind))
             };
             !kept
         })

@@ -251,7 +251,13 @@ pub fn apply_act(
             } else {
                 Kind::Folder
             };
-            tree.insert(fresh(), node.parent, &node.name, kind);
+            // The new item takes the person's own spelling, as a disk
+            // reads it: the old one is deleted and a new one made under
+            // the name the act gave (the simulator's MR-retype-spelling:
+            // on NTFS `retype "N1"` of the folder `n1` leaves the file
+            // `N1`, as a rename takes the disk's spelling).
+            let name = path.rsplit('/').next().unwrap_or(&node.name);
+            tree.insert(fresh(), node.parent, name, kind);
             true
         }
     }

@@ -16,6 +16,9 @@
 //!   its path (the lead's MR1, [`Items`]): a file replaced, moved, or
 //!   replaced under a new entry id and later removed in one window is
 //!   one file.
+//! - A count is judged at the engine step that adds to it, against the
+//!   synced tree its run began with: a step that removes or overwrites
+//!   nothing in a mount and side takes no count there past the line.
 //! - A confirmation counts only where a `mass_change` pause is shown when
 //!   it is given, and approves exactly the plan that was shown: each loss
 //!   it lets through is of an item the pause showed, due then, and
@@ -27,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::disk::{DiskChange, disk_change, disk_losses, hearth_losses};
 use super::{CheckConfig, Guarantee, Violation, violation};
 use crate::scenario::Side;
-use crate::trace::{Event, Snapshot, Trace};
+use crate::trace::{Crossing, Event, Snapshot, Trace};
 use crate::tree::{EntryId, Hash, PathTree, is_within, nfc_path, parent_path};
 
 /// The files deleted or overwritten, by side (`device`, `hearth`) and
@@ -69,6 +72,9 @@ pub struct Items {
     disk: BTreeMap<String, ItemNo>,
     /// Hearth's files followed, by their entry id now.
     hearth: BTreeMap<EntryId, ItemNo>,
+    /// Each item's path when a loss first named it (for a pause that names
+    /// its items, the lead's MR2).
+    first_paths: BTreeMap<ItemNo, String>,
 }
 
 impl Items {
@@ -156,7 +162,7 @@ impl Items {
             *next += 1;
             *next
         };
-        if loss.side == "hearth" {
+        let no = if loss.side == "hearth" {
             match hearth_before.id_at(&loss.path) {
                 Some(id) => *self.hearth.entry(id).or_insert_with(fresh),
                 // (An entry without an id: a runner that broke R50. It is
@@ -165,7 +171,17 @@ impl Items {
             }
         } else {
             *self.disk.entry(loss.path.clone()).or_insert_with(fresh)
-        }
+        };
+        self.first_paths
+            .entry(no)
+            .or_insert_with(|| loss.path.clone());
+        no
+    }
+
+    /// The path item `no` had when a loss first named it.
+    #[must_use]
+    pub fn path_of(&self, no: ItemNo) -> Option<&str> {
+        self.first_paths.get(&no).map(String::as_str)
     }
 }
 
@@ -597,21 +613,29 @@ fn elapsed(s: &Snapshot, device: &str) -> (bool, i64) {
 /// the approval of home's deletes). The approval runs until the settled
 /// point (the engines are at rest) or the device's next confirmation.
 ///
-/// A trace names no pause's mounts yet (docs/model-needs.md asks for
-/// them), so which mounts and sides the pause named is read from the
-/// counts: those that the count before the confirmation and the approved
-/// plan together take past both thresholds. Those restart from nothing
-/// at the confirmation; every other count runs on, with the approved
-/// plan's files in it. That is known only once the plan is done, so the
-/// steps an approval covers are judged when it ends ([`Approval::end`]),
-/// each at its own place in the run: the files counted afresh in a mount
-/// and side the pause named from the confirmation on, those of any other
-/// with the count before it and the approved files.
+/// Which mounts and sides the pause named is what the trace says
+/// (`DeviceView::pause_crossings`, the lead's MR2): a confirmation
+/// restarts exactly those counts, from the confirmation on, and every
+/// other count runs on, with the approved plan's files in it. Where a
+/// trace does not give them, they are read from the counts: those that
+/// the count before the confirmation and the approved plan together take
+/// past both thresholds (the lead, answering the model's question). Both
+/// are known only once the plan is done (the approved files go into the
+/// counts that run on), so the steps an approval covers are judged when
+/// it ends ([`Approval::end`]), each at its own place in the run: the
+/// files counted afresh in a mount and side the pause named from the
+/// confirmation on, those of any other with the count before it and the
+/// approved files.
 ///
 /// And the guard pauses for nothing else: a mass-change pause confirmed
 /// with no outside event between the pause and the end of its approval
-/// must name at least one mount and side so read; a pause not due is a
-/// finding. (Not judged where an outside event came between, another
+/// must name at least one mount and side so read (by the model's own
+/// counts also where the trace gives its crossings: a runner's items are
+/// not taken on trust); a pause not due is a finding, and so is a pause
+/// whose crossings name a mount and side where the model's own count
+/// holds nothing (the lead's addition to MR2: a confirmation must not
+/// restart a window the engine had no reason to name). A confirmation where no pause stands is a no-op: it
+/// restarts no count (the lead's ruling on R1's window). (Not judged where an outside event came between, another
 /// device's write among them: the plan the device paused on may then be
 /// gone.)
 #[must_use]
@@ -663,7 +687,8 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     continue;
                 }
                 add_losses(&mut g.counted, &losses);
-                g.judge(trace, i, start, device, cfg, &mut out);
+                let changed = losses.iter().map(|(l, _)| l.key()).collect();
+                g.judge(trace, i, start, device, &changed, cfg, &mut out);
             }
             // A confirmation answers a pause the device shows, and only
             // that: pressed where nothing waits, it lets nothing through
@@ -690,6 +715,7 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                 g.end_approval(trace, device, cfg, &mut out);
                 let owed = g.paused_at.take().is_some();
                 g.approval = Some(Approval {
+                    given: given_crossings(trace.before(i), device),
                     at: i,
                     owed,
                     counted_before: std::mem::take(&mut g.counted),
@@ -776,6 +802,10 @@ struct Guard {
 /// A confirmation's approved plan, while it runs (the lead's rulings R1W
 /// and MQ12).
 struct Approval {
+    /// The sides and mounts its pause named, from the trace (the lead's
+    /// MR2). `None` where the trace does not give them; they are then
+    /// read from the counts ([`Approval::named`]).
+    given: Option<BTreeSet<(&'static str, String)>>,
     /// The step of the confirmation: the snapshot before it is what the
     /// pause showed, and its synced tree the denominator the pause was
     /// judged against.
@@ -860,12 +890,18 @@ impl Approval {
         device: &str,
         cfg: &CheckConfig,
     ) -> BTreeSet<(&'static str, String)> {
-        let mut total = self.counted_before.clone();
-        add_counts(&mut total, &self.approved);
-        past_thresholds(trace.before(self.at), device, &total, cfg)
+        past_thresholds(trace.before(self.at), device, &self.total(), cfg)
             .into_iter()
             .map(|(side, mount, _, _)| (side, mount))
             .collect()
+    }
+
+    /// The model's own count of what the pause asked about: the count
+    /// before the confirmation with the approved plan's files.
+    fn total(&self) -> Counted {
+        let mut total = self.counted_before.clone();
+        add_counts(&mut total, &self.approved);
+        total
     }
 }
 
@@ -897,19 +933,31 @@ impl Guard {
     /// After engine step `i` of `device` outside an approval: one finding
     /// for the step that takes a count past the line, however many mounts
     /// and sides it takes there (a delete sent to Hearth leaves both sides
-    /// at once), against the synced tree before `run_start`.
+    /// at once), against the synced tree before `run_start`. Only the
+    /// counts the step itself added to (`changed`) are judged: R1's pause
+    /// comes before a removal, and a step that removes nothing there
+    /// passes no line, also where a later run's smaller synced tree makes
+    /// an old count look larger (seed 47204: 51 files of 204 deleted
+    /// unasked, within the line; the run after it, which removed nothing,
+    /// was judged against the 153 left).
+    // One more argument than clippy's default line: each is a distinct
+    // input of the judgement, and a struct for them would be used once.
+    #[allow(clippy::too_many_arguments)]
     fn judge(
         &mut self,
         trace: &Trace,
         i: usize,
         run_start: usize,
         device: &str,
+        changed: &BTreeSet<(&'static str, String)>,
         cfg: &CheckConfig,
         out: &mut Vec<Violation>,
     ) {
         let mut first = None;
         for (side, mount, n, total) in
             past_thresholds(trace.before(run_start), device, &self.counted, cfg)
+                .into_iter()
+                .filter(|(side, mount, _, _)| changed.contains(&(*side, mount.clone())))
         {
             if self.flagged.insert((side, mount.clone())) && first.is_none() {
                 first = Some(unasked(i, device, &mount, side, n, total, cfg));
@@ -986,8 +1034,18 @@ impl Guard {
         let Some(approval) = self.approval.take() else {
             return;
         };
-        let named = approval.named(trace, device, cfg);
-        if named.is_empty() && approval.owed {
+        // Whether the pause was due is the model's own count's to say (a
+        // runner's items are not taken on trust: an engine that counts
+        // across a quiet day names more than it may); which counts the
+        // confirmation restarts is what the pause named, where the trace
+        // says (MR2), else as read from the counts.
+        let counted_crossings = approval.named(trace, device, cfg);
+        let due = !counted_crossings.is_empty();
+        let named = match &approval.given {
+            Some(given) => given.clone(),
+            None => counted_crossings,
+        };
+        if !due && approval.owed {
             out.push(violation(
                 Guarantee::MassChange,
                 approval.at,
@@ -996,6 +1054,32 @@ impl Guard {
                 "a pause only before deleting or overwriting more than the guard lets go unasked (3.11)".into(),
                 "paused, and the count with what the confirmation let go stayed under that".into(),
             ));
+        }
+        // The lead's addition to MR2: a confirmation must not restart a
+        // window the engine had no reason to name. A pause that names a
+        // (side, mount) where the model's own count shows nothing counted,
+        // neither before the confirmation nor in the plan it let through,
+        // is reported (judged, like the due-ness above, only where no
+        // outside event came between: the plan may then be gone).
+        if approval.owed
+            && let Some(given) = &approval.given
+        {
+            let total = approval.total();
+            for (side, mount) in given {
+                let counted = total
+                    .get(&(*side, mount.clone()))
+                    .is_some_and(|files| !files.is_empty());
+                if !counted {
+                    out.push(violation(
+                        Guarantee::MassChange,
+                        approval.at,
+                        Some(device),
+                        Some(mount),
+                        "a pause names only the mounts and sides whose files it counted (3.11, MR2)".into(),
+                        format!("the pause named {side} of this mount, where nothing was counted"),
+                    ));
+                }
+            }
         }
         self.counted = approval.counted_before;
         for key in &named {
@@ -1012,7 +1096,13 @@ impl Guard {
                 }
             }
             add_counts(&mut self.counted, &step.afresh);
-            self.judge(trace, step.at, step.run_start, device, cfg, out);
+            let changed = step
+                .approved
+                .keys()
+                .chain(step.afresh.keys())
+                .cloned()
+                .collect();
+            self.judge(trace, step.at, step.run_start, device, &changed, cfg, out);
         }
     }
 }
@@ -1041,6 +1131,43 @@ fn unasked(
     )
 }
 
+/// The files of `mount` in `device`'s synced tree in `at`, at least one:
+/// the denominator of R1's quarter.
+fn synced_files_of(at: &Snapshot, device: &str, mount: &str) -> usize {
+    at.device(device)
+        .map_or(0, |d| {
+            d.synced
+                .entries
+                .iter()
+                .filter(|(p, k)| {
+                    !k.is_folder() && at.server.mount_of(p).map(|(m, _)| m.as_str()) == Some(mount)
+                })
+                .count()
+        })
+        .max(1)
+}
+
+/// The sides and mounts the pause `device` shows in `at` names, where the
+/// trace gives its crossings (the lead's MR2); `None` where it gives none.
+/// A side the trace names otherwise than `device` or `hearth` is the
+/// runner's slip and names nothing.
+fn given_crossings(at: &Snapshot, device: &str) -> Option<BTreeSet<(&'static str, String)>> {
+    let crossings: &[Crossing] = at.device(device)?.pause_crossings.as_ref()?;
+    Some(
+        crossings
+            .iter()
+            .filter_map(|c| {
+                let side = match c.side.as_str() {
+                    "device" => "device",
+                    "hearth" => "hearth",
+                    _ => return None,
+                };
+                Some((side, c.mount.clone()))
+            })
+            .collect(),
+    )
+}
+
 /// The (side, mount, files changed, synced files of the mount) of the
 /// counts that pass both of the guard's thresholds (3.11, R1), against
 /// the device's synced tree in `at`.
@@ -1050,23 +1177,11 @@ fn past_thresholds(
     counted: &Counted,
     cfg: &CheckConfig,
 ) -> Vec<(&'static str, String, usize, usize)> {
-    let synced = at.device(device).map(|d| &d.synced);
     counted
         .iter()
         .filter_map(|((side, mount), files)| {
             let n = files.len();
-            let total = synced
-                .map_or(0, |t| {
-                    t.entries
-                        .iter()
-                        .filter(|(p, k)| {
-                            !k.is_folder()
-                                && at.server.mount_of(p).map(|(m, _)| m.as_str())
-                                    == Some(mount.as_str())
-                        })
-                        .count()
-                })
-                .max(1);
+            let total = synced_files_of(at, device, mount);
             (n > cfg.mass_files && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0)
                 .then(|| (*side, mount.clone(), n, total))
         })

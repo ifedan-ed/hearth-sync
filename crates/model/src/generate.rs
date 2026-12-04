@@ -14,8 +14,9 @@
 //!   for ever: the only randomness is [`Rng`], and no map with a random
 //!   order is walked.
 //! - Every scenario ends in `settle`, and every `settle` is preceded by
-//!   every device's confirmation, as many times over as there are devices
-//!   (one device's confirmed plan may pause the next). The mass-change
+//!   every device's confirmation, twice as many times over as there are
+//!   devices and sides of mounts (one device's confirmed plan may pause
+//!   the next, and a pause names exactly its crossings, MR2). The mass-change
 //!   count runs across settled points until a confirmation (the lead's
 //!   ruling R1W), so any round may bring the pause: a few deletes or
 //!   edits added to what earlier rounds counted, beside the mass
@@ -847,7 +848,13 @@ impl Gen {
         for d in std::mem::take(&mut self.offline_now) {
             self.fault(&d, FaultOp::Online);
         }
-        for _ in 0..self.devices.len() {
+        // A pause names exactly its crossings (the lead's MR2), so a
+        // confirmed plan whose approved items take another side or mount
+        // past the line pauses once more: the person looks again for each
+        // side of each mount as well (seed 6630 of the proof on 4901640: a
+        // chain of three pauses on two devices).
+        let rounds = 2 * self.devices.len() * (1 + self.mounts.len());
+        for _ in 0..rounds {
             for d in self.devices.clone() {
                 self.ops.push(Op::Confirm { device: d });
             }
