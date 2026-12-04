@@ -496,6 +496,17 @@ impl Witness {
         }
     }
 
+    /// The person made a new folder (a new folder, or a file made a
+    /// folder): a new item of theirs whatever its number. A volume that
+    /// gives a freed number to the next new item (ext4) gives the folder
+    /// made after a mount's folder was deleted that folder's number, and
+    /// the number alone must not make it the mount's (quick 20837 on
+    /// 0a9c495, where the world's judge was silent for that reason).
+    pub fn person_new_folder(&mut self, item: u128) {
+        self.known_mount_folders.remove(&item);
+        self.person_folders.insert(item);
+    }
+
     /// Somebody other than this device's person (the web, another device)
     /// acted on the item at this path, or, with `None`, an operator acted
     /// (`e2ee_moves_kept` then judges nothing of this period).
@@ -4958,7 +4969,16 @@ mod tests {
         let mut d = disk();
         d.person_mkdir(&p("Team")).expect("made");
         d.person_write(&p("Team/f.txt"), b"f", 0).expect("written");
-        assert_none(&places_kept(&mut Witness::default(), &d, &h, &[]));
+        let mut engines = Witness::default();
+        assert_none(&places_kept(&mut engines, &d, &h, &[]));
+        // The person deleted it and made a folder anew, which took the
+        // freed number (ext4): theirs, by the making and not the number.
+        engines.person_new_folder(d.item_id(&p("Team")).expect("there"));
+        assert_eq!(
+            kinds(&places_kept(&mut engines.clone(), &d, &h, &[])),
+            ["I10"]
+        );
+        assert_none(&places_kept(&mut engines, &d, &h, &["Team"]));
         // The person's folder, empty at a settled point, then filled.
         let mut d = disk();
         d.person_mkdir(&p("Team")).expect("made");
