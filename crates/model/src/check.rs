@@ -5957,6 +5957,24 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                                     dev, was, history, server, touched,
                                 ))
                         })
+                        // The lead's ruling of 2026-12-04 (the seventh
+                        // review's finding 2), of a folder Hearth deleted
+                        // that row B keeps at a mount's place: "The
+                        // unedited rest of the folder leaves by the
+                        // ordinary rows." An item still at its synced
+                        // row, with the row's content, whose entry
+                        // Hearth no longer has, may be taken away.
+                        .filter(|(touched, kind)| {
+                            let row = nfc_path(touched);
+                            !(reason == Reason::MountPlaceTaken
+                                && *touched != path
+                                && now.tree.get(touched).is_none()
+                                && was.synced.get(&row).is_some_and(|r| r.same_content(kind))
+                                && was
+                                    .synced
+                                    .id_at(&row)
+                                    .is_some_and(|id| server.path_of(id).is_none()))
+                        })
                 {
                     out.push(violation(
                         Guarantee::I10,

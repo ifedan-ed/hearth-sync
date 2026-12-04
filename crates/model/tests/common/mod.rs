@@ -293,6 +293,11 @@ struct Dev {
     /// behind), until the merge has made each the mount's: never a folder
     /// that stands in a mount's place (`take_mount_places`).
     taken_back: BTreeSet<NodeId>,
+    /// The unedited rest of a folder Hearth deleted that row B keeps at a
+    /// mount's place (the lead's ruling on the seventh review's finding
+    /// 2): synced items Hearth deleted, which the folder's hold does not
+    /// keep; they leave "by the ordinary rows".
+    leaving: BTreeSet<NodeId>,
     /// Paths the device may not touch (a denied path).
     denied: BTreeSet<String>,
     /// Files the disk reports in use (3.10), by path in NFC, with how many
@@ -1787,9 +1792,46 @@ impl World {
             // `History::knows_mount`; seeds 9157 and 5688: Hearth took a
             // moved mount's top away, and the device's unchanged folder,
             // shut out as the person's, never went).
-            let known = d.base.has(folder)
-                || d.known_mounts.contains(&folder)
-                || (server.has(folder) && !d.after_db_loss);
+            // The lead's ruling of 2026-12-04 on the seventh review's
+            // finding 2: "Where Hearth deleted the edited file's folder
+            // and a mount then holds that folder's name, row B makes the
+            // file and its folder new items of the person's; the folder
+            // at the mount's place is then the case of the ruling of
+            // 2026-11-29". The items row B keeps: a file of the folder's
+            // synced rows that Hearth deleted and the person edited, and
+            // the folders above it up to the place.
+            let subtree = d.tree.subtree(folder);
+            let kept_by_row_b: BTreeSet<NodeId> =
+                if d.base.has(folder) && !server.has(folder) && !d.known_mounts.contains(&folder) {
+                    let edited: Vec<NodeId> = subtree
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        !server.has(*id)
+                            && subtree.contains(&d.base.get(*id).map_or(*id, |n| n.parent))
+                            && matches!(
+                                (d.base.get(*id), d.tree.get(*id)),
+                                (Some(was), Some(now))
+                                    if !now.kind.is_folder() && !was.kind.same_content(&now.kind)
+                            )
+                    })
+                    .collect();
+                    let mut kept = BTreeSet::new();
+                    for id in edited {
+                        let mut at = id;
+                        while kept.insert(at) && at != folder {
+                            at = d.tree.get(at).map_or(folder, |n| n.parent);
+                        }
+                    }
+                    kept.retain(|id| !server.has(*id));
+                    kept
+                } else {
+                    BTreeSet::new()
+                };
+            let known = !kept_by_row_b.contains(&folder)
+                && (d.base.has(folder)
+                    || d.known_mounts.contains(&folder)
+                    || (server.has(folder) && !d.after_db_loss));
             // (A listing standing at the place is no reason to pass a
             // folder over: it is about the folder it shut out. One the
             // person made again there, after deleting that one unseen, is
@@ -1818,14 +1860,37 @@ impl World {
                 // review's finding 2, shape A: under an id of its own the
                 // row read as the person's delete, which went to Hearth
                 // while the edit stayed here).
-                let (synced, inside): (BTreeSet<NodeId>, BTreeSet<NodeId>) = d
-                    .tree
-                    .subtree(folder)
-                    .into_iter()
-                    .partition(|id| d.base.has(*id));
+                // (What row B keeps of a folder Hearth deleted is new,
+                // under ids of its own; the unedited rest keeps its ids
+                // and leaves by the ordinary rows.)
+                let (synced, inside): (BTreeSet<NodeId>, BTreeSet<NodeId>) =
+                    subtree.into_iter().partition(|id| {
+                        // (A kept folder keeps its id, so that the rest
+                        // in it is not read as moved by the person.)
+                        d.base.has(*id)
+                            && !(kept_by_row_b.contains(id)
+                                && d.tree.get(*id).is_some_and(|n| !n.kind.is_folder()))
+                    });
                 let renumbered = renumber(&mut d.tree, &inside, &mut next);
                 d.local_only.extend(renumbered.values().copied());
-                d.local_only.extend(synced);
+                // ("The unedited rest of the folder leaves by the
+                // ordinary rows": what Hearth deleted of a folder row B
+                // keeps is not held with it.)
+                let leaves = |id: &NodeId| {
+                    !kept_by_row_b.is_empty() && !server.has(*id) && !kept_by_row_b.contains(id)
+                };
+                d.leaving
+                    .extend(synced.iter().copied().filter(|id| leaves(id)));
+                // (Nor are the kept folders shut out in this round: they
+                // stay by the hold of their place, in the merge's
+                // picture, so that what leaves has its folder there. Once
+                // their rows are gone the next round shuts the folder
+                // out whole, as any folder of the person's at the place.)
+                d.local_only.extend(
+                    synced
+                        .into_iter()
+                        .filter(|id| !leaves(id) && !kept_by_row_b.contains(id)),
+                );
                 d.listed.insert(at_key, "mount_place_taken".into());
             }
         }
@@ -3315,6 +3380,9 @@ impl World {
         // Each with the blocked path that covers it and the reason.
         let mut blocked_why: Vec<(NodeId, String, String)> = Vec::new();
         for id in ids {
+            if dev.leaving.contains(&id) {
+                continue;
+            }
             let paths: Vec<String> = [
                 self.server.path(id),
                 s.server.path(id),
@@ -6265,6 +6333,7 @@ impl Dev {
             edit_after_rename: None,
             local_only: BTreeSet::new(),
             taken_back: BTreeSet::new(),
+            leaving: BTreeSet::new(),
             departed: BTreeMap::new(),
             e2ee_refused: BTreeSet::new(),
             e2ee_retry: false,

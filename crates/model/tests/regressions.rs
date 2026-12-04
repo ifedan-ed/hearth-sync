@@ -19975,3 +19975,106 @@ settle
         all_found(&wrong)
     );
 }
+
+/// The seventh review's finding 2 and the lead's ruling on it
+/// (2026-12-04): "Where Hearth deleted the edited file's folder and a
+/// mount then holds that folder's name, row B makes the file and its
+/// folder new items of the person's; the folder at the mount's place is
+/// then the case of the ruling of 2026-11-29: it stays on the device with
+/// what is in it, listed mount_place_taken, and nothing is sent, least of
+/// all into the mount (I3). The unedited rest of the folder leaves by the
+/// ordinary rows." The stand-in uploaded the edit into the mount.
+const REVIEW7_FINDING_2: &str = r#"hearth-sync-scenario 2
+seed 72
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web mkdir "n5"
+web mkdir "n5/sub"
+web create "n5/sub/f" c1
+web create "n5/sub/g" c2
+web create "n5/h" c3
+web create "Team/t" c5
+settle
+fault "Desk" offline
+"Desk" edit "n5/sub/f" c9
+web delete "n5"
+admin mount-move "Team" "n5"
+fault "Desk" online
+settle
+"#;
+
+#[test]
+fn review7_finding_2_row_bs_folder_at_a_mounts_place_stays_listed_and_the_rest_leaves() {
+    passes_text(REVIEW7_FINDING_2);
+    let t = run(
+        &Scenario::parse(REVIEW7_FINDING_2).expect("the scenario"),
+        Mutant::None,
+    );
+    let end = &t.steps.last().expect("a step").after;
+    let desk = &end.devices["Desk"];
+    assert_eq!(
+        desk.listed
+            .get(&ListedAt::Device("n5".into()))
+            .map(String::as_str),
+        Some("mount_place_taken")
+    );
+    assert_eq!(
+        desk.tree.hash_at("n5/sub/f").map(String::as_str),
+        Some("c9")
+    );
+    assert!(desk.tree.get("n5/sub/g").is_none() && desk.tree.get("n5/h").is_none());
+    assert!(!end.server.tree.holds("c9"));
+    // The person ends the wait by renaming the folder: the edit goes up
+    // there and the mount takes its place.
+    let renamed = format!("{REVIEW7_FINDING_2}\"Desk\" rename \"n5\" \"mine\"\nsettle\n");
+    passes_text(&renamed);
+    let hearth = hearth_at_the_end(&renamed);
+    assert_eq!(hearth.hash_at("mine/sub/f").map(String::as_str), Some("c9"));
+}
+
+/// Its companions: an engine that sends the edit into the mount is
+/// reported (I3), and one that takes the edited file away with the
+/// unedited rest is reported: only an item still at its synced row with
+/// the row's content leaves a listed folder.
+#[test]
+fn review7_finding_2_companion_a_write_into_the_mount_or_the_edit_taken_away_is_reported() {
+    let sc = Scenario::parse(REVIEW7_FINDING_2).expect("the scenario");
+    let wrong = run(&sc, Mutant::MergesFolderIntoArrivingMount);
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I3 || v.guarantee == Guarantee::I10),
+        "{}",
+        all_found(&wrong)
+    );
+    let mut wrong = run(&sc, Mutant::None);
+    let gone = (1..wrong.steps.len())
+        .find(|i| {
+            wrong.steps[i - 1].after.devices["Desk"]
+                .tree
+                .get("n5/sub/g")
+                .is_some()
+                && wrong.steps[*i].after.devices["Desk"]
+                    .tree
+                    .get("n5/sub/g")
+                    .is_none()
+        })
+        .expect("the unedited file taken away");
+    for step in &mut wrong.steps[gone..] {
+        let d = step.after.devices.get_mut("Desk").expect("the device");
+        std::sync::Arc::make_mut(&mut d.tree)
+            .entries
+            .remove("n5/sub/f");
+    }
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I10
+                && v.expected
+                    .contains("listed item (mount_place_taken) left untouched")
+                && v.path.as_deref() == Some("n5/sub/f")),
+        "{}",
+        all_found(&wrong)
+    );
+}
