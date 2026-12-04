@@ -8,6 +8,8 @@
 name: model-proof
 
 on:
+  push:
+    branches: [proof-run]
   workflow_dispatch:
     inputs:
       first:
@@ -28,7 +30,7 @@ jobs:
       list: ${{ steps.list.outputs.list }}
     steps:
       - id: list
-        run: echo "list=$(seq -s, ${{ inputs.first }} 2000 ${{ inputs.last }} | sed 's/^/[/;s/$/]/')" >> "$GITHUB_OUTPUT"
+        run: echo "list=$(seq -s, ${{ inputs.first || '4000' }} 2000 ${{ inputs.last || '52000' }} | sed 's/^/[/;s/$/]/')" >> "$GITHUB_OUTPUT"
   span:
     needs: spans
     strategy:
