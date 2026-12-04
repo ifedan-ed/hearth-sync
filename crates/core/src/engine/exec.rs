@@ -1628,7 +1628,7 @@ impl<S: Store> Engine<S> {
         match (l.kind, &m.kind) {
             (Kind::File, crate::fs::EntryKind::File) => Ok(l.file_id == m.file_id
                 && match (l.birth_ns, m.birth_ns) {
-                    (Some(known), Some(found)) => known == found,
+                    (Some(known), Some(found)) => super::scan::same_birth(known, found),
                     _ => true,
                 }),
             (Kind::Folder, crate::fs::EntryKind::Folder) => self.folder_known_here(env, l, path, m),

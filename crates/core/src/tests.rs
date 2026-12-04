@@ -33,6 +33,7 @@ mod r53;
 mod recovery;
 mod rulings;
 mod rulings_r20_r41;
+mod rv8_birth;
 mod rv8_crash_looks;
 mod rv8_looks;
 mod rv8_mass;

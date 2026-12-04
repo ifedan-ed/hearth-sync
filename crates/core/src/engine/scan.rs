@@ -325,7 +325,7 @@ impl<S: Store> Engine<S> {
             return Ok(false);
         }
         if let (Some(known), Some(found)) = (l.birth_ns, meta.birth_ns) {
-            return Ok(known == found);
+            return Ok(same_birth(known, found));
         }
         if !self.is_synced_mount_folder(l.node)? {
             return Ok(true);
@@ -1140,7 +1140,7 @@ impl<S: Store> Engine<S> {
         meta: &Meta,
     ) -> EngineResult<bool> {
         match (l.birth_ns, meta.birth_ns) {
-            (Some(known), Some(found)) => Ok(known == found),
+            (Some(known), Some(found)) => Ok(same_birth(known, found)),
             _ => self.folder_still_holds_a_child(env, l.node, dir, meta),
         }
     }
@@ -1277,7 +1277,14 @@ impl<S: Store> Engine<S> {
             let pairs = match (l.kind, cl.kind) {
                 (Kind::File, Kind::File) => same_file(&l, (cl.birth_ns, cl.size, cl.mtime_ns)),
                 (Kind::Folder, Kind::Folder) if l.birth_ns.is_some() && cl.birth_ns.is_some() => {
-                    cl.birth_ns == l.birth_ns
+                    // `l` is the picture of the item that is missing,
+                    // `cl` the one a later read wrote. (No scene has a
+                    // read miss the pairing of a folder whose birth time
+                    // moved back, which is what this asks about; mutant
+                    // BT3 survives. The rule is the one of the reads.)
+                    l.birth_ns
+                        .zip(cl.birth_ns)
+                        .is_some_and(|(known, found)| same_birth(known, found))
                 }
                 (Kind::Folder, Kind::Folder) => {
                     let mut known = BTreeSet::new();
@@ -1754,10 +1761,32 @@ fn has_known_name(known: &[LocalRow], found: &DirEntry, rules: &VolumeRules) -> 
 /// a read finds it (`find_moved`), or another node's local picture when the
 /// store is asked whether a missing file is held elsewhere
 /// (`held_elsewhere`); both pair by this one rule.
+/// Whether an item found under a known item's number, with the birth
+/// time `found`, is that item and not another made under the number
+/// since: its birth time is the known one, or EARLIER.
+///
+/// A file system hands a freed number to a new item, which is born when
+/// it is made, so later than the item it replaces: only a later birth
+/// time says "made again". An earlier one is the same item whose birth
+/// time was moved: APFS sets it back to the modification time when that
+/// is set to before it (`touch -t`, `rsync -t`, archive tools; measured
+/// on a real volume, 2026-12-05). Read as another item, a share whose
+/// folder was touched so stopped, listed `mount_root_missing`, and a
+/// file touched and renamed went up as a new file. The picture takes
+/// the earlier value with the scanner's ordinary write, so a second
+/// move back is judged from it.
+///
+/// The limit (docs/core-design.md, limit 7): an item removed and made
+/// again under its number after the clock was set back past the old
+/// item's birth reads as the old one.
+pub(super) fn same_birth(known: i64, found: i64) -> bool {
+    found <= known
+}
+
 fn same_file(l: &LocalRow, found: (Option<i64>, u64, i64)) -> bool {
     let (birth_ns, size, mtime_ns) = found;
     match (l.birth_ns, birth_ns) {
-        (Some(known), Some(now)) => known == now,
+        (Some(known), Some(now)) => same_birth(known, now),
         _ => l.size == size && l.mtime_ns == mtime_ns,
     }
 }
