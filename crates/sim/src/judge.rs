@@ -2430,6 +2430,7 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     out.extend(untrue);
     out.extend(e2ee_moves_kept(w, f, &excused));
     out.extend(mount_places_kept(w, f));
+    out.extend(removed_mount_folders_stay_removed(w, f));
     mount_folders_held(w, f);
     out.extend(i8_trees_equal(f, &tree, &excused));
     out.extend(folder_deletes_keep_what_f_keeps(w, f));
@@ -2882,15 +2883,15 @@ fn mount_places_kept(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     let kind = f.disk.kind();
     let local = person_view(f.disk);
     let tree = f.hearth.person_tree();
-    let mounts: Vec<String> = f
+    let mounts: Vec<(String, bool)> = f
         .hearth
         .state
         .mounts
         .iter()
         .filter(|m| m.present && !m.path.is_empty() && m.kind != "home")
-        .map(|m| m.path.clone())
+        .map(|m| (m.path.clone(), w.mounts_folder_removed.contains(&m.id)))
         .collect();
-    for at in mounts {
+    for (at, removed) in mounts {
         let place = LocalPath::from_strs(&at.split('/').collect::<Vec<_>>());
         let Some(item) = f.disk.item_id(&place) else {
             continue;
@@ -2907,7 +2908,12 @@ fn mount_places_kept(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
             .iter()
             .filter(|(p, _)| *p != &at && within(p, &at))
             .collect();
-        if below.is_empty() {
+        // An empty folder of the person's becomes the root of a mount
+        // that arrives or moves there (E49), never of one whose folder
+        // the person removed: what the person puts at that place, "a
+        // file or a folder, full or empty, is theirs" (the ruling of
+        // 2026-12-02, point 2; the lead on quick 20837).
+        if below.is_empty() && !removed {
             w.known_mount_folders.insert(item);
             continue;
         }
@@ -2918,7 +2924,7 @@ fn mount_places_kept(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
             out.push(found(
                 "I10",
                 Some(at.clone()),
-                "a folder of the person's own at a mount's place, never known as the mount's and holding something, is not listed mount_place_taken (the lead's rulings on E49, E62)".to_owned(),
+                "a folder of the person's own at a mount's place, never known as the mount's and holding something (or put where the person removed the mount's folder), is not listed mount_place_taken (the lead's rulings on E49, E62 and of 2026-12-02)".to_owned(),
             ));
         }
         for (p, h) in below {
@@ -3001,6 +3007,56 @@ fn waiting_mount_paired(
             ),
         )
     })
+}
+
+/// The ruling of 2026-12-02 on a mount's folder the person deleted on the
+/// device, point 1, as the world's own rule (the delta review of
+/// 2026-12-04, N4: only the model and a scenario's `expect` lines held
+/// it): while the record of the removal stands (`Witness::
+/// mounts_folder_removed`: until a lost database or a confirmed replaced
+/// root, and through a restore of Hearth), a present mount this device
+/// syncs is listed `mount_root_missing` at its place on Hearth, and its
+/// folder is not made again: a folder at the place is one the person
+/// made or moved there. With the root away nothing is judged.
+fn removed_mount_folders_stay_removed(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
+    let mut out = Vec::new();
+    if f.disk.root_state() != RootState::Present {
+        return out;
+    }
+    let kind = f.disk.kind();
+    for m in &f.hearth.state.mounts {
+        let synced = !m.is_outside() || w.allowed_mounts.contains(&m.path);
+        if !m.present || !synced || !w.mounts_folder_removed.contains(&m.id) {
+            continue;
+        }
+        // The listing's place as its own test reads it: the item's place
+        // on Hearth, wherever Hearth has moved the mount since.
+        let listed = f.obs.problems.iter().any(|p| {
+            let at = node_paths(p.node.and_then(|n| f.obs.node(n))).1;
+            p.kind == ProblemKind::MountRootMissing
+                && key(kind, at.as_deref().unwrap_or(&p.path)) == key(kind, &m.path)
+        });
+        if !listed {
+            out.push(found(
+                "I10",
+                Some(m.path.clone()),
+                "the mount's folder was removed by this device's person, and the mount is not listed mount_root_missing (the lead's ruling of 2026-12-02, point 1)".to_owned(),
+            ));
+        }
+        let place = LocalPath::from_strs(&m.path.split('/').collect::<Vec<_>>());
+        if f.disk.is_folder(&place)
+            && f.disk
+                .item_id(&place)
+                .is_some_and(|item| !w.person_folders.contains(&item))
+        {
+            out.push(found(
+                "I10",
+                Some(m.path.clone()),
+                "the mount's folder, which this device's person removed, was made again on the device (the lead's ruling of 2026-12-02, point 1)".to_owned(),
+            ));
+        }
+    }
+    out
 }
 
 /// Records, at a settled point, the folder the device holds as each
@@ -3475,10 +3531,19 @@ fn listing_untrue(
             let holds = local
                 .keys()
                 .any(|path| path != &any_path && within(path, &any_path));
+            // Where the person removed the mount's folder, what they put
+            // at the place is theirs, "a file or a folder, full or empty"
+            // (the ruling of 2026-12-02, point 2; the lead on quick
+            // 20837): listed so beside the mount's own listing.
+            let removed = f.hearth.state.mounts.iter().any(|m| {
+                m.present
+                    && key(kind, &m.path) == key(kind, &any_path)
+                    && w.mounts_folder_removed.contains(&m.id)
+            });
             untrue(
                 f.hearth.is_mount_path(&any_path)
-                    && matches!(local.get(&any_path), Some(None))
-                    && holds,
+                    && ((matches!(local.get(&any_path), Some(None)) && holds)
+                        || (removed && local.contains_key(&any_path))),
                 "no mount is at that path, or no folder of the person's with something in it stands there",
             )
         }
@@ -5757,6 +5822,72 @@ mod tests {
             world_mass_count(&confirmed, &o, &d, &h, "share:1", "device").0,
             40
         );
+    }
+
+    /// The ruling of 2026-12-02 on a removed mount's folder, both points
+    /// (the delta review's N4; the lead on quick 20837): the mount is
+    /// listed `mount_root_missing` and its folder is not made again; what
+    /// the person puts at the place, empty too, is theirs, listed
+    /// `mount_place_taken` and never taken for the mount's.
+    #[test]
+    fn a_removed_mounts_folder_stays_removed_and_listed() {
+        let h = with_share(31);
+        let mut w = Witness::default();
+        w.mount_folder_removed(&mount_id(&h, "Team"));
+        let judged = |d: &SimDisk, w: &mut Witness, listed: &[ProblemKind]| {
+            let mut o = obs(&[]);
+            for kind in listed {
+                o.problems.push(ProblemView {
+                    node: None,
+                    path: "Team".to_owned(),
+                    kind: *kind,
+                    reason: String::new(),
+                    count: 1,
+                });
+            }
+            let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+            let names = BTreeSet::new();
+            let f = SettledFacts {
+                device: "Lap",
+                disk: d,
+                obs: &o,
+                cfg: &cfg,
+                hearth: &h,
+                person_names: &names,
+            };
+            let mut out = listings(w, &f, &h.person_tree()).0;
+            out.extend(mount_places_kept(w, &f));
+            out.extend(removed_mount_folders_stay_removed(w, &f));
+            out.len()
+        };
+        let missing = ProblemKind::MountRootMissing;
+        let taken = ProblemKind::MountPlaceTaken;
+        // Nothing at the place: listed, or a finding.
+        assert_eq!(judged(&disk(), &mut w, &[missing]), 0);
+        assert_eq!(judged(&disk(), &mut w, &[]), 1, "not listed");
+        // A folder the engine made there: made again.
+        let mut d = disk();
+        d.person_mkdir(&p("Team")).expect("made");
+        assert_eq!(judged(&d, &mut w, &[missing]), 1, "made again");
+        // The person's own empty folder there: both listings are so, and
+        // the folder is listed or a finding.
+        w.person_new_folder(d.item_id(&p("Team")).expect("there"));
+        assert_eq!(judged(&d, &mut w, &[missing, taken]), 0);
+        assert_eq!(
+            judged(&d, &mut w, &[missing]),
+            1,
+            "the person's folder unlisted"
+        );
+        assert_eq!(
+            judged(&d, &mut w, &[missing, taken]),
+            0,
+            "never taken for the mount's"
+        );
+        // Without a removal an empty folder of the person's is the
+        // mount's, and `mount_place_taken` on it is not so.
+        let mut plain = Witness::default();
+        plain.person_new_folder(d.item_id(&p("Team")).expect("there"));
+        assert_eq!(judged(&d, &mut plain, &[taken]), 1);
     }
 
     /// The lead's rulings on quick 21045 and 21031 together, as the engine

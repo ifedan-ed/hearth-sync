@@ -25,6 +25,53 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The readings on sim-final (2026-12-04; core-fix cfe0c13, model-fix 99026c6 at the last)
+
+Readings, not the final set: the lists of expected failures are not yet
+made again on these heads. Every seed that failed in the last reading
+(sim-final d6c6115), by what is seen:
+
+- A mount's folder nobody removed is listed both `mount_root_missing`
+  and `mount_place_taken`, and the mount stops syncing (the engine's,
+  new on core-fix cfe0c13): the named regression
+  `regressions/e61-a-trashed-file-on-a-mount-without-versions-goes-to-the-computers-trash`
+  (a device on a volume without birth times edits a file in a share,
+  the web deletes it), and quick 72, 124, 146, 20418, 20506, 20584,
+  20600, 20794, 20998, 20802 (an external mount: the web creates
+  "Ext/n1.txt", the device allows the mount, settles, deletes the file),
+  20471 and 20645.
+- Quick 20837, the whole seed (the engine's, by the lead's answer): a
+  share leaves, the person deletes its folder and makes a folder of
+  their own with a file at its name, the share arrives again: a plain
+  arrival at a taken place, but the device lists `mount_root_missing`
+  too. Its shrunk form (the person deletes a present share's folder and
+  makes an empty folder at its name: listed `mount_root_missing` and
+  `mount_place_taken`) is right by the ruling of 2026-12-02, point 2;
+  the world's judge was wrong there and is fixed
+  (`regressions/sim-an-empty-folder-made-where-the-person-removed-a-shares-folder-is-theirs`).
+- Quick 20556 (the engine's): a file the person's change of a folder
+  into a file took away stays listed `stuck`.
+- Quick 20925, 21177, 20983 (the engine's, fixed on a branch not yet
+  merged): Hearth's file never downloaded and unlisted; a file moved
+  into a folder the device cannot hold.
+- Quick 21031 and 21045 (the model's checker): a share whose new place
+  a folder of the person's holds waits at its old place, listed there,
+  and Hearth's item at that old name is listed `name_clash`; the
+  world's judge accepts what the engine lists, the model does not know
+  the ruling yet.
+- Quick 111, 20909, 21193 of the model's seeds were the simulator's own
+  (the count a pause is held to was too tight); fixed, they pass.
+
+Fixed by the heads merged since the first reading (they pass every
+judge): 43 and 21101 (a conflict copy of a conflict copy), 20461,
+20511, 20577, 20801, 20819, 20843, 20869, 20988 (the model's checker),
+20823, 20841, 20943, and 129.
+
+The mutation check on d6c6115: the unmutated engine NOT CAUGHT; all 22
+mutants CAUGHT AS MEANT, the new `pause-names-every-count` by its
+scenario `rulings/r1-a-pause-names-only-what-crossed`. To be run again
+on the final commit.
+
 ## On sim-fix 7cac721 and after (model-fix 98177ec, core-fix 41f686c)
 
 The lead's rulings of 2026-12-02 on a mount's folder removed or moved on

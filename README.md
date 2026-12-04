@@ -117,7 +117,9 @@ kept with the server. `CONTRACT` names the version this code implements.
   failure prints its seed, shrinks to a short scenario, is saved in
   `crates/sim/seeds/` and replays exactly (`hearth-sim replay <file>`
   takes a saved seed, a named scenario's file, or a generated scenario's
-  name). Named scenarios replicate the
+  name; `hearth-sim series A then B` runs several commands in one
+  build, and the mutation check can be shared out over machines, see
+  docs/sim.md). Named scenarios replicate the
   Nextcloud desktop client's test classes and known failures and state
   the outcomes the plan's rulings ask for; the nasty-names corpus runs
   on every kind of volume. Scenarios and seeds that fail for a known

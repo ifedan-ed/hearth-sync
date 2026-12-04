@@ -88,6 +88,7 @@ STARTUP = "crates/core/src/engine/startup.rs"
 OVERLAY = "crates/core/src/engine/overlay.rs"
 SWAP = "crates/core/src/engine/exec/swap.rs"
 PLAN_PASS = "crates/core/src/engine/plan_pass.rs"
+PLAN = "crates/core/src/plan/mod.rs"
 NOT_DURABLE = (
     "crates/core/src/engine/durable.rs",
     "        if self.durability.unsynced && !self.step_goes_ahead()? {\n            self.make_durable()?;\n        }\n        Ok(env)",
@@ -278,6 +279,22 @@ MUTANTS = {
         [(SWAP, "        if m.step == SwapStep::Make {\n            // A folder made is the person's",
                 "        if m.step == SwapStep::Make || m.step == SwapStep::Move {\n            // A folder made is the person's")],
     ),
+    "mount-root-missing-made-again": (
+        "a mount's folder the person removed on the device is made again (the ruling of 2026-12-02 on a deleted mount folder, point 1; the delta review of 2026-12-04, N4)",
+        ["I10"],
+        [(PLAN, "            (None, Some(_), Some(_)) => Ok(Decision::Problem(\n                ProblemKind::MountRootMissing,\n                \"the folder of this mount is missing on disk; nothing is changed\".into(),\n            )),",
+                "            (None, Some(_), Some(_)) => self.mkdir_local(rec),"),
+         (PLAN, "            return Ok(if n == mount.root_node {\n                Decision::Problem(\n                    ProblemKind::MountRootMissing,\n                    \"the folder of this mount is missing on disk; nothing is changed\".into(),\n                )\n            } else {",
+                "            return Ok(if n == mount.root_node {\n                self.mkdir_local(&rec)?\n            } else {")],
+    ),
+    "mount-root-missing-unlisted": (
+        "a mount whose folder the person removed on the device is left as it is and not listed (the same ruling, the listing's half)",
+        ["I10"],
+        [(PLAN, "            (None, Some(_), Some(_)) => Ok(Decision::Problem(\n                ProblemKind::MountRootMissing,\n                \"the folder of this mount is missing on disk; nothing is changed\".into(),\n            )),",
+                "            (None, Some(_), Some(_)) => Ok(Decision::Clean),"),
+         (PLAN, "            return Ok(if n == mount.root_node {\n                Decision::Problem(\n                    ProblemKind::MountRootMissing,\n                    \"the folder of this mount is missing on disk; nothing is changed\".into(),\n                )\n            } else {",
+                "            return Ok(if n == mount.root_node {\n                Decision::Clean\n            } else {")],
+    ),
     "pause-names-every-count": (
         "a mass-change pause names every count the device holds, also one under the thresholds, and its approval restarts it (R1W, MR2; the delta review of 2026-12-04, B3)",
         ["pause"],
@@ -320,6 +337,9 @@ REQUIRED = {
     # The delta review of 2026-12-04, B3: its scene, where a count under
     # the thresholds stands in another mount when a pause is due.
     "pause-names-every-count": ["rulings/r1-a-pause-names-only-what-crossed"],
+    # The ruling's own scenario: the person deletes a share's folder.
+    "mount-root-missing-made-again": ["rulings/mount-root-missing-a-deleted-shares-folder-is-never-sent"],
+    "mount-root-missing-unlisted": ["rulings/mount-root-missing-a-deleted-shares-folder-is-never-sent"],
     "base-at-current-place": [
         "races/rename-before-finish-answer-lost",
         re.compile(r"races/(upload|download)-[a-z]+-\d+-then-scan"),
