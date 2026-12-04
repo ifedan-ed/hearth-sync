@@ -685,10 +685,11 @@ fn excuse_all(may: &mut MayStay, counts: BTreeMap<Hash, usize>) {
 
 /// After a lost database: every file on `disk` whose content is not
 /// Hearth's at its path is kept (as a conflict copy, or uploaded again:
-/// I12, R13), so its content is live at least once, and that file may
-/// stay on Hearth whatever a person does to another file with the same
-/// content (seed 8451: the file that came back was a copy of one a
-/// person had renamed out of sync and then edited). "At its path" is as
+/// I12, R13), so its content is live at least once, and each file of it
+/// may stay on Hearth: the first by that life where the content had no
+/// other, each other one beside it (seed 8451: the file that came back
+/// was a copy of one a person had renamed out of sync, which retired it,
+/// and then edited, which retires nothing more). "At its path" is as
 /// the device compares names ([`name_key`]): a folder Hearth renamed in
 /// case only is the same folder to a device whose volume folds case, and
 /// what is in it is found there (seed 7797).
@@ -821,10 +822,16 @@ impl LostDisk {
         for (h, n) in differing(&still, hearth, self.volume) {
             let c = self.counted.entry(h.clone()).or_insert(0);
             if n > *c {
+                // A content no person had any more is live again in the
+                // disk's file, and that is its first file's allowance;
+                // each other file may stay beside it (seed 8451: Desk
+                // took `c4` out of sync and Lap lost its database; Lap's
+                // `c4` comes back once, not twice).
                 let e = live.entry(h.clone()).or_insert(0);
+                let raised = usize::from(*e == 0);
                 *e = (*e).max(1);
                 let allowed = may.get(&h).copied().unwrap_or(0);
-                excuse(may, &h, allowed + (n - *c));
+                excuse(may, &h, allowed + (n - *c) - raised);
                 *c = n;
             }
         }
