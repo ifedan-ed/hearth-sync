@@ -789,19 +789,35 @@ impl History {
     /// [`History::earlier_places`].
     #[must_use]
     pub fn rows_when_moved(&self, device: &str, path: &str) -> Vec<(EntryId, Hash)> {
+        self.rows_and_places_when_moved(device, path)
+            .into_iter()
+            .map(|(_, id, hash)| (id, hash))
+            .collect()
+    }
+
+    /// [`History::rows_when_moved`], each row with the place the item had
+    /// on the disk just before that move (in NFC): where it was last
+    /// synced as that entry.
+    #[must_use]
+    pub fn rows_and_places_when_moved(
+        &self,
+        device: &str,
+        path: &str,
+    ) -> Vec<(String, EntryId, Hash)> {
         let mut at = nfc_path(path);
         let mut out = Vec::new();
         for r in self.renames.iter().rev() {
             if r.device == device && is_within(&at, &r.to) {
                 let below = &at[r.to.len()..];
                 let rel = below.strip_prefix('/').unwrap_or(below);
+                let before = format!("{}{below}", r.from);
                 out.extend(
                     r.rows
                         .iter()
                         .filter(|(row, _, _)| row == rel)
-                        .map(|(_, id, hash)| (*id, hash.clone())),
+                        .map(|(_, id, hash)| (before.clone(), *id, hash.clone())),
                 );
-                at = format!("{}{below}", r.from);
+                at = before;
             }
         }
         out
@@ -1193,6 +1209,15 @@ impl<'a> Listings<'a> {
             .any(|(mount, r)| *r == Reason::MountPlaceTaken && is_within(hearth, mount))
     }
 
+    /// Whether Hearth's path `hearth` is the root of a mount this device
+    /// lists as waiting for a place.
+    #[must_use]
+    pub fn is_waiting_mount(&self, hearth: &str) -> bool {
+        self.hearth
+            .iter()
+            .any(|(mount, r)| *r == Reason::MountPlaceTaken && *mount == hearth)
+    }
+
     /// Whether the device item at `path` is kept back for a reason of its
     /// own, listed on it or on a folder above it, that is no hold of a
     /// mount: a denied path, a file in use, a name or path Hearth refuses,
@@ -1449,12 +1474,13 @@ pub fn is_true(at: &ListedAt, code: &str, facts: &Facts<'_>) -> bool {
         // separately (the lead), whatever reason of their own they would
         // have, a name Hearth refuses among them (the fourth review's
         // finding 4, probes D and E3).
-        // (But for the person's folder at a mount's place and a file's
-        // `read_only_edit` in it: the lead's ruling of 2026-12-04, point
-        // 3, "listed itself".)
+        // (But for the person's folder at a mount's place and, in it, a
+        // file's `read_only_edit` or `in_use`: the lead's ruling of
+        // 2026-12-04, points 3 and 6, "listed itself".)
         ListedAt::Device(path)
             if all.inside_folder_held_whole(path)
-                && !(reason == Reason::ReadOnlyEdit && all.inside_place_folders_only(path)) =>
+                && !(matches!(reason, Reason::ReadOnlyEdit | Reason::InUse)
+                    && all.inside_place_folders_only(path)) =>
         {
             false
         }
@@ -1686,27 +1712,38 @@ fn device_listing_is_true(
     }
 }
 
-/// An unsent edit behind a hold of a mount: a synced row of a file's
-/// item whose content is not the file's (see [`held_edits`]).
+/// An unsent edit behind a hold of a mount: a Hearth entry the file's
+/// item was synced as, with another content than the file holds (see
+/// [`held_edits`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeldEdit<'f> {
-    /// The synced row's path: the file's last synced path.
-    pub row: &'f str,
-    /// The Hearth entry the row stands for.
+pub struct HeldEdit {
+    /// The file's last synced path as that entry: the entry's synced
+    /// row where the device has one, else the place the item had on the
+    /// disk before its person moved it.
+    pub row: String,
+    /// The Hearth entry.
     pub entry: EntryId,
-    /// The content the row records.
-    pub synced: &'f Hash,
+    /// The content last synced: what the row recorded when the person
+    /// moved the item, or records now for an item never moved.
+    pub synced: Hash,
 }
 
-impl HeldEdit<'_> {
-    /// Whether the row that would carry this edit to Hearth needs a right
-    /// its mount does not give (the ruling's point 3). The rows are those
-    /// of the lead's ruling "Holds keep names and moves, never unsent
-    /// content": the edit of the entry where Hearth still holds the
-    /// synced content, in a place this device syncs (`UPDATE` there); a
-    /// conflict copy beside the entry where Hearth changed it (`CREATE`
-    /// there); a new file at the last synced path where the entry is
-    /// gone from Hearth or inside a mount that waits (`CREATE` there).
+impl HeldEdit {
+    /// Whether the plan's row for this edit leaves it on the device,
+    /// listed `read_only_edit` (the lead's ruling of 2026-12-04, point 3,
+    /// corrected: "the plan's permission rows of 3.5 apply exactly as
+    /// written", behind a hold as outside it):
+    ///
+    /// - Hearth still has the entry, in a place this device syncs. The
+    ///   edit of it needs `UPDATE`; with Hearth's content changed, or
+    ///   without that right, the edit is "kept as a conflict copy beside
+    ///   it", which needs `CREATE` there. Without `CREATE` the copy is
+    ///   "listed as not uploaded: read-only": the file behind the hold
+    ///   is that copy.
+    /// - The entry is gone from Hearth, or inside a mount that waits: the
+    ///   edit goes up as new at its last synced path, which needs
+    ///   `CREATE` there; "local edit of a file Hearth deleted, no right
+    ///   to create -> stays local, listed (R9)".
     fn refused_by_rights(&self, all: &Listings<'_>, facts: &Facts<'_>) -> bool {
         let lacks = |at: &str, bit: u8| {
             facts
@@ -1720,11 +1757,11 @@ impl HeldEdit<'_> {
             .path_of(self.entry)
             .filter(|at| !all.in_waiting_mount(at))
         {
-            Some(at) if facts.server.tree.hash_at(at) == Some(self.synced) => {
-                lacks(at, perms::UPDATE)
+            Some(at) => {
+                let changed = facts.server.tree.hash_at(at) != Some(&self.synced);
+                lacks(at, perms::CREATE) && (changed || lacks(at, perms::UPDATE))
             }
-            Some(at) => lacks(at, perms::CREATE),
-            None => lacks(self.row, perms::CREATE),
+            None => lacks(&self.row, perms::CREATE),
         }
     }
 }
@@ -1732,16 +1769,28 @@ impl HeldEdit<'_> {
 /// The lead's ruling of 2026-12-04 ("Holds keep names and moves, never
 /// unsent content, without exception"): the unsent edits the device file
 /// at `path` holds behind a hold of a mount
-/// ([`Listings::behind_a_mount_hold`]). An edit is unsent where a synced
-/// row of the file's item records another content than the file holds.
-/// The item's rows are found by Hearth's entries, never by content: the
-/// entry at the Hearth place the file stands for inside a waiting mount,
-/// and the rows the item stood for at each of its person's moves
-/// ([`History::rows_when_moved`]). A file the person made in such a
-/// folder has no row and holds no edit: it is the folder's own content,
-/// which waits with it.
+/// ([`Listings::behind_a_mount_hold`]).
+///
+/// The file's item is followed by Hearth's entries, never by content
+/// alone: the entries its synced rows named at each of its person's
+/// moves ([`History::rows_and_places_when_moved`]), and the entry at the
+/// Hearth place the file stands for inside a waiting mount. An edit is
+/// unsent where such an entry was last synced with another content than
+/// the file holds, unless the device has a synced row the edit went up
+/// as:
+///
+/// - the row of one of those entries, with the file's content (the edit
+///   of the entry); or
+/// - a row with the file's content that no file of the disk holds at its
+///   own place (so not the row of a second file with the very bytes),
+///   in the folder of one of those entries on Hearth (the conflict copy
+///   beside it) or of a place the item had (the new file at its last
+///   synced path).
+///
+/// A file the person made in a held folder has no row and holds no edit:
+/// it is the folder's own content, which waits with it.
 #[must_use]
-pub fn held_edits<'f>(path: &str, facts: &Facts<'f>) -> Vec<HeldEdit<'f>> {
+pub fn held_edits(path: &str, facts: &Facts<'_>) -> Vec<HeldEdit> {
     let all = Listings::of(facts.device);
     let Some(content) = facts.device.tree.hash_at(path) else {
         return Vec::new();
@@ -1749,22 +1798,49 @@ pub fn held_edits<'f>(path: &str, facts: &Facts<'f>) -> Vec<HeldEdit<'f>> {
     if !all.behind_a_mount_hold(path) {
         return Vec::new();
     }
-    let mut entries: BTreeSet<EntryId> = facts
+    let synced = &facts.device.synced;
+    // (last synced path, entry, content last synced)
+    let mut stood_for: Vec<(String, EntryId, Hash)> = facts
         .history
-        .rows_when_moved(facts.device_name, path)
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
+        .rows_and_places_when_moved(facts.device_name, path);
     let hearth = all.to_hearth(path);
-    if all.in_waiting_mount(&hearth) {
-        entries.extend(facts.server.tree.id_at(&hearth));
+    if all.in_waiting_mount(&hearth)
+        && let Some(entry) = facts.server.tree.id_at(&hearth)
+        && let Some(row) = synced.path_of(entry)
+        && let Some(hash) = synced.hash_at(row)
+        && stood_for.iter().all(|(_, id, _)| *id != entry)
+    {
+        stood_for.push((row.to_string(), entry, hash.clone()));
     }
-    entries
+    // The edit of one of the entries.
+    let sent_to_entry = stood_for.iter().any(|(_, entry, _)| {
+        synced
+            .path_of(*entry)
+            .is_some_and(|row| synced.hash_at(row) == Some(content))
+    });
+    // A conflict copy beside one of them, or a new file at a place the
+    // item had.
+    let places = facts.history.earlier_places(facts.device_name, path);
+    let sent_as_new = synced.entries.iter().any(|(row, kind)| {
+        kind.hash() == Some(content)
+            && (*row == nfc_path(path)
+                || facts.device.tree.hash_at(&all.to_device(row)) != Some(content))
+            && (stood_for
+                .iter()
+                .filter_map(|(_, entry, _)| facts.server.tree.path_of(*entry))
+                .any(|at| parent_path(at) == parent_path(row))
+                || places.iter().any(|p| parent_path(p) == parent_path(row)))
+    });
+    if sent_to_entry || sent_as_new || stood_for.is_empty() {
+        return Vec::new();
+    }
+    stood_for
         .into_iter()
-        .filter_map(|entry| {
-            let row = facts.device.synced.path_of(entry)?;
-            let synced = facts.device.synced.hash_at(row)?;
-            (synced != content).then_some(HeldEdit { row, entry, synced })
+        .filter(|(_, _, hash)| hash != content)
+        .map(|(place, entry, hash)| HeldEdit {
+            row: synced.path_of(entry).map_or(place, Clone::clone),
+            entry,
+            synced: hash,
         })
         .collect()
 }
