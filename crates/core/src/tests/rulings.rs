@@ -286,8 +286,10 @@ fn ruling_21101_a_moved_edit_against_an_edit_and_a_taken_name_makes_no_copy_of_a
         hearth
             .iter()
             .find(|(_, v)| v.as_slice() == content)
-            .map(|(k, _)| k.clone())
-            .unwrap_or_else(|| panic!("{content:?} is not on Hearth: {hearth:?}"))
+            .map_or_else(
+                || panic!("{content:?} is not on Hearth: {hearth:?}"),
+                |(k, _)| k.clone(),
+            )
     };
     let (copy, entry) = (name_of(b"c5"), name_of(b"c6"));
     assert!(copy.starts_with("d1/p6 (conflict "), "{hearth:?}");

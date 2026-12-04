@@ -239,20 +239,23 @@ Ruling C: finding 3 of the delta review, below.
 - Finding 2: an approval's items were removed for the finished
   operation's own node only. A folder's delete on Hearth is counted by
   the files below it, so their items stayed approved after it was done.
-  `Engine::op_done` now removes the approved items of every node the
-  operation covers (its own, every member of a circle, every entry a
-  folder's delete took), and `Write::DelNode` takes the items an approval
-  carried for the node it forgets, in both stores (an item of a running
+  `Write::DelNode` now takes the items an approval carried for the node
+  it forgets, in both stores: a folder's delete forgets the files it
+  took in its own result. `Engine::op_done` removes them for the
+  operation's node and every member of a circle (an item of a running
   count stays: the denominator counts the files that left). The
   invariant of `engine/plan_pass.rs` says so. No schema change: no
   column is new. Regressions:
   `e59_a_folder_delete_approved_and_done_leaves_no_approved_item`,
   `e59_a_file_found_again_after_its_folders_approved_delete_carries_no_approval`,
-  and the store contract's `removing_a_node_cascades`. Not proven by a
-  scene: `op_done`'s removal for the entries a folder's delete took
-  (the mutant without it passes every test; in both scenes the node is
-  forgotten, or its own upload ends its items). It is kept for a node
-  still there when the delete ends, by reading.
+  and the store contract's `removing_a_node_cascades`. A further
+  removal in `op_done`, for the entries a folder's delete took, was
+  drafted and taken out again: no test reached it (its mutant survived),
+  and a build that panics where a node outlives its folder's delete ran
+  the whole core suite and the properties at 20,000 cases without
+  meeting one. Staged by hand (the device learns of a file moved out
+  while the approved delete is under way), the planner sends the file's
+  move first and the delete takes nothing of it.
 - Finding 3: the test kit's Hearth placed a mount anywhere; contract (o),
   section 4, places a mount that arrives at a taken name under the first
   free numbered name. `FakeRemote::add_mount` now does (`arriving_path`),

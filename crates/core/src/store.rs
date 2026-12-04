@@ -253,8 +253,8 @@ pub enum Write {
     /// (`DelNode`), and any other change of the same file counts afresh
     /// (R1, E59).
     ApproveMassCounted(MountId, Side),
-    /// An operation that covered the node is done (its own, a circle's it
-    /// is a member of, a folder's delete on Hearth that took its entry):
+    /// An operation that covered the node is done (its own, or a circle's
+    /// it is a member of):
     /// the items an approval carried for it leave (`ApproveMassCounted`),
     /// in every mount and side.
     DelApprovedMassCounted(NodeId),

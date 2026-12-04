@@ -353,13 +353,13 @@ A hold keeps names and moves, never unsent content.
   not counted again; any other change of the item counts afresh, and so
   does any change once the operation that covers its node is done
   (`Write::DelApprovedMassCounted`, in the batch of every operation done,
-  for every node it covers: its own, each member of a circle, and for a
-  folder's delete on Hearth every entry it took, by whose files it was
-  counted; E59 and MQ12: sixty files replaced and approved, then
+  for every node it covers: its own and each member of a circle; E59
+  and MQ12: sixty files replaced and approved, then
   fifty-one of them removed, went with no question). A node that is
   forgotten takes the items an approval carried for it along
-  (`Write::DelNode`), so no approved item outlives its change or its
-  node; an item of a running count stays, for the denominator. Within one count a file is counted
+  (`Write::DelNode`: so do the files a folder's delete on Hearth was
+  counted by, which its result forgets), so no approved item outlives
+  its change or its node; an item of a running count stays, for the denominator. Within one count a file is counted
   once, whatever its changes (R1 counts files). So between two confirmations no more than the
   thresholds is removed or replaced. The pause comes before the plan's first
   removal (R1, R52): the first pass of a counting period that is cut at
