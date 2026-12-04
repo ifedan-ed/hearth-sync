@@ -282,6 +282,9 @@ pub fn check_mount_place_taken(trace: &Trace) -> Vec<Violation> {
                 history: &history,
             };
             for (_, mount) in taken_places(&facts) {
+                if from_the_mounts_own_folder(dev, &r.kind, mount, held, &before.server) {
+                    continue;
+                }
                 if let Some(p) = sent.iter().find(|p| is_within(&nfc_path(p), mount)) {
                     out.push(violation(
                         Guarantee::I3,
@@ -431,14 +434,6 @@ fn made_in_a_moved_folder(
     hearth != nfc_path(path)
         && listings.in_waiting_mount(folder)
         && !listings.is_waiting_mount(folder)
-        // (Not in the mount's own folder, kept where the device knew it
-        // while the mount waits: what the person makes there is that
-        // folder's content and waits with it. Seed 17438 of the reading
-        // on 58d92bf: a folder the person made in a read-only share
-        // whose mount then moved onto a folder of theirs.)
-        && !folders_waiting_with_a_mount(facts.device)
-            .iter()
-            .any(|end| is_within(&nfc_path(path), &nfc_path(end)))
         && facts.device.synced.id_at(&hearth).is_none()
         && facts.server.tree.id_at(&hearth).is_none()
         && facts.history.rows_when_moved(device, path).is_empty()
@@ -511,6 +506,69 @@ pub fn check_rights(trace: &Trace) -> Vec<Violation> {
         }
     }
     out
+}
+
+/// The lead's ruling of 2026-12-04 on seed 21045, case (b): a mount this
+/// device already syncs, which Hearth then moves to a place the person's
+/// folder holds, "keeps its old place on the device, listed `other_name`
+/// with Hearth's place, and its content syncs both ways by identity
+/// through that pair ... I3 is not touched: nothing of the person's
+/// folder ... enters the share." Whether the request `kind` of a device
+/// that held `held` is such a sync of the mount at `mount` (Hearth's
+/// path): the device has the mount's root as a synced row at another
+/// place, and the request names an entry the device has synced, or
+/// creates what the device holds in that folder of its own at the same
+/// place below it (an upload: with that content).
+fn from_the_mounts_own_folder(
+    device: &str,
+    kind: &RequestKind,
+    mount: &str,
+    held: &DeviceView,
+    server: &ServerView,
+) -> bool {
+    let Some(end) = server
+        .tree
+        .id_at(mount)
+        .and_then(|root| held.synced.path_of(root))
+        .filter(|end| end.as_str() != mount)
+    else {
+        return false;
+    };
+    // The device's place of Hearth's path `p` in the mount.
+    let here = |p: &str| {
+        let p = nfc_path(p);
+        is_within(&p, mount).then(|| format!("{end}{}", &p[mount.len()..]))
+    };
+    let known = |entry: EntryId| held.synced.path_of(entry).is_some();
+    // The device's item in that folder which a create at Hearth's path
+    // `p` sends: the one at the same place, or, for a conflict copy made
+    // on Hearth first (3.7), the file beside it that the copy is of.
+    let source = |p: &str| {
+        let q = here(p)?;
+        if held.tree.get(&q).is_some() {
+            return Some(q);
+        }
+        let folder = parent_path(&q).to_string();
+        held.tree
+            .entries
+            .keys()
+            .find(|other| {
+                parent_path(other) == folder
+                    && crate::name::is_conflict_copy_of(base_name(&q), base_name(other), device)
+            })
+            .cloned()
+    };
+    match kind {
+        RequestKind::Upload { path, entry, hash } => match entry {
+            Some(entry) => known(*entry),
+            None => source(path).is_some_and(|q| held.tree.hash_at(&q) == Some(hash)),
+        },
+        RequestKind::Write(w) => match w.entry {
+            Some(entry) => known(entry),
+            None => source(&w.path).is_some(),
+        },
+        _ => false,
+    }
 }
 
 /// The device's folders that take a present mount's place
@@ -4728,8 +4786,7 @@ fn moved_into_held_folder(
     server: &PathTree,
     row: &str,
 ) -> bool {
-    let mut folders: Vec<&str> = listings.folders_held_whole().collect();
-    folders.extend(folders_waiting_with_a_mount(d));
+    let folders: Vec<&str> = listings.folders_held_whole().collect();
     let entry = d.synced.id_at(row);
     let content = d.synced.hash_at(row);
     let took_a_new_entry = |q: &str, kind: &Kind| {
@@ -4769,30 +4826,6 @@ fn moved_into_held_folder(
                     })
                     || took_a_new_entry(q, kind))
         })
-}
-
-/// The device's folders that are the device end of a mount waiting at a
-/// place the person's folder holds (probe B: listed `other_name:<place>`,
-/// Hearth's root at that place `mount_place_taken`): what is in such a
-/// folder waits with the mount, held by the one listing of its root, and
-/// a move into it waits with it as into any folder held out of sync (the
-/// lead's principle of 2026-12-02; seed 44307: the person moved `d6` into
-/// `Club`, and Hearth then moved `Club` onto the person's `n55`).
-pub(crate) fn folders_waiting_with_a_mount(d: &DeviceView) -> Vec<&str> {
-    d.listed
-        .iter()
-        .filter_map(|(at, why)| match at {
-            ListedAt::Device(p) => {
-                let place = why.strip_prefix("other_name:")?;
-                (d.listed
-                    .get(&ListedAt::Hearth(place.to_string()))
-                    .map(String::as_str)
-                    == Some("mount_place_taken"))
-                .then_some(p.as_str())
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 /// The lead's ruling E35: one listing per item names the item and its
@@ -5391,12 +5424,23 @@ fn listed_gone_while_present(
     ) else {
         return Vec::new();
     };
+    let volume = trace.scenario.device(dev).map(|s| s.volume);
     a.listed
         .iter()
         .filter(|(at, code)| {
             Reason::parse(code) == Reason::NoLongerShared && b.listed.get(*at) != Some(*code)
         })
-        .filter(|(at, _)| !history.has_left(&nfc_path(at.path())))
+        // (By the place a mount left from, or, for a folder the person
+        // moved before the device was told, by the folder: the listing
+        // is on the folder where the disk has it.)
+        .filter(|(at, _)| {
+            !history.has_left(&nfc_path(at.path()))
+                && volume.is_none_or(|volume| {
+                    history
+                        .departed_folder(dev, at.path(), &trace.steps[i].after.server, volume)
+                        .is_none()
+                })
+        })
         .map(|(at, code)| {
             violation(
                 Guarantee::I10,

@@ -13777,10 +13777,18 @@ fn seed_14152_a_held_move_sends_its_edit_to_the_entry() {
     let sc = Scenario::parse(SEED_14152).expect("the scenario");
     let t = run(&sc, Mutant::None);
     let end = &t.steps.last().expect("a step").after;
+    // The lead's decision of 2026-12-04 (R42/R10, case (b) of the ruling on
+    // seed 21045) replaces the hold rulings' application to this scene,
+    // whose scenario is unchanged: `Team` is a mount Desk syncs, kept at
+    // its old place while the person's `n5` holds its new one, and in a
+    // synced mount's own folder nothing is held.
+    // The move into the share is sent with its edit (before: the move
+    // waited and the edit went to the entry at `d2/n2`, rulings A and B.1).
     assert_eq!(
-        end.server.tree.hash_at("d2/n2").map(String::as_str),
+        end.server.tree.hash_at("n5/d11/n2").map(String::as_str),
         Some("c8")
     );
+    assert_eq!(end.server.tree.get("d2"), None);
     assert!(
         !end.server.tree.holds("c4"),
         "{:?}",
@@ -13796,7 +13804,9 @@ fn seed_14152_companion_an_edit_kept_on_the_device_is_reported() {
     let sc = Scenario::parse(SEED_14152).expect("the scenario");
     let wrong = last_settled_changed(&sc, |s| {
         s.server.tree = edited(&s.server.tree, |t| {
-            if let Some(k) = t.entries.get_mut("d2/n2") {
+            // (The entry is at `n5/d11/n2` by the decision of 2026-12-04
+            // on case (b): the move into the synced share is sent.)
+            if let Some(k) = t.entries.get_mut("n5/d11/n2") {
                 *k = Kind::File {
                     hash: "c4".into(),
                     mtime: k.mtime(),
@@ -15184,18 +15194,26 @@ fn seed_10299_the_waiting_mounts_folder_waits_whole() {
 
 #[test]
 fn seed_10299_companion_a_file_in_the_waiting_folder_listed_is_reported() {
+    // The lead's decision of 2026-12-04 (R42/R10, case (b) of the ruling
+    // on seed 21045) turns this companion round, the scenario unchanged:
+    // `Club` is a mount Lap syncs, kept at its old place, and the file
+    // the person made in it at the name of Hearth's is the ordinary
+    // permission row, listed `read_only_create` (before: it waited whole
+    // with the mount, and that listing was the fault). The file left
+    // unlisted, as the frozen share had it, is reported.
     let wrong = last_settled_changed(&Scenario::parse(SEED_10299).expect("the scenario"), |s| {
-        s.devices.get_mut("Lap").expect("device").listed.insert(
-            hearth_sync_model::trace::ListedAt::Device("Club/n2".into()),
-            "read_only_create".into(),
+        let listed = &mut s.devices.get_mut("Lap").expect("device").listed;
+        assert_eq!(
+            listed
+                .remove(&hearth_sync_model::trace::ListedAt::Device(
+                    "Club/n2".into()
+                ))
+                .as_deref(),
+            Some("read_only_create")
         );
     });
     assert!(
-        reported(
-            &wrong,
-            Guarantee::I10,
-            "a listing reason the documents give"
-        ),
+        reported(&wrong, Guarantee::I8, "Hearth to hold this"),
         "{}",
         all_found(&wrong)
     );
@@ -17510,6 +17528,34 @@ fn held_edit_reported(text: &str) {
     );
 }
 
+/// The run of `text` by the sync that freezes a mount it syncs, with all
+/// in its folder at the old place, while the person's folder holds the
+/// mount's new place (the stand-in's mutant `HoldsUnsentEdits`, as the
+/// model read these scenes before the lead's decision of 2026-12-04 on
+/// case (b) of seed 21045) is reported: content owed, I8.
+fn frozen_share_reported(text: &str) {
+    let sc = Scenario::parse(text).expect("the scenario");
+    let wrong = run(&sc, Mutant::HoldsUnsentEdits);
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8),
+        "{}",
+        all_found(&wrong)
+    );
+    // (And not as an edit behind a hold: in a synced mount's own folder
+    // nothing is held, so the hold rulings' rule has nothing to say.)
+    assert!(
+        !reported(
+            &wrong,
+            Guarantee::I10,
+            "an unsent edit behind a hold of a mount"
+        ),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
 /// The unbroken run of `text` with the content `h` taken off Hearth and
 /// every disk at the last settled point is reported as I1.
 fn lost_edit_reported(text: &str, h: &str) {
@@ -17643,8 +17689,15 @@ fn ruling_holds_point_1_an_edit_in_a_moved_mounts_own_folder_goes_up_as_new_in_h
         .find(|s| matches!(s.event, Event::Settled) && s.after.server.tree.holds("c9"))
         .map(|s| &s.after.server.tree)
         .expect("the edit on Hearth at a settled point");
-    assert_eq!(waiting.hash_at("Team/x").map(String::as_str), Some("c9"));
-    assert_eq!(waiting.hash_at("n5/x").map(String::as_str), Some("c1"));
+    // The lead's decision of 2026-12-04 (R42/R10, case (b) of the ruling on
+    // seed 21045) replaces the hold rulings' application to this scene,
+    // whose scenario is unchanged: `Team` is a mount Desk syncs, kept at
+    // its old place while the person's `n5` holds its new one, and in a
+    // synced mount's own folder nothing is held.
+    // The edit goes to its entry in the share and nothing is made new in
+    // home (before, by point 1: new at `Team/x` in home, `n5/x` left).
+    assert_eq!(waiting.hash_at("n5/x").map(String::as_str), Some("c9"));
+    assert_eq!(waiting.get("Team"), None);
     let end = hearth_at_the_end(RULING_HOLDS_MOVED_MOUNT);
     assert_eq!(end.hash_counts().get("c9"), Some(&1));
     passes_text(RULING_HOLDS_MOVED_MOUNT);
@@ -17652,7 +17705,9 @@ fn ruling_holds_point_1_an_edit_in_a_moved_mounts_own_folder_goes_up_as_new_in_h
 
 #[test]
 fn ruling_holds_point_1_companion_the_edit_in_a_moved_mounts_folder_kept_or_lost_is_reported() {
-    held_edit_reported(RULING_HOLDS_MOVED_MOUNT);
+    // (Case (b), the decision of 2026-12-04: the kept edit is content
+    // the frozen share owes, no longer an edit behind a hold.)
+    frozen_share_reported(RULING_HOLDS_MOVED_MOUNT);
     lost_edit_reported(RULING_HOLDS_MOVED_MOUNT, "c9");
 }
 
@@ -17752,7 +17807,16 @@ fn ruling_holds_point_2_an_edit_whose_folder_is_gone_from_hearth_goes_up_in_fold
         .find(|s| matches!(s.event, Event::Settled) && s.after.server.tree.holds("c8"))
         .map(|s| &s.after.server.tree)
         .expect("the edit on Hearth at a settled point");
-    assert_eq!(waiting.hash_at("d2/n2").map(String::as_str), Some("c8"));
+    // The lead's decision of 2026-12-04 (R42/R10, case (b) of the ruling on
+    // seed 21045) replaces the hold rulings' application to this scene,
+    // whose scenario is unchanged: `Team` is a mount Desk syncs, kept at
+    // its old place while the person's `n5` holds its new one, and in a
+    // synced mount's own folder nothing is held.
+    // The folder the person moved into the share goes up there with the
+    // edited file, Hearth's delete of it losing to the edit (before, by
+    // point 2: folders made new in home for it).
+    assert_eq!(waiting.hash_at("n5/d11/n2").map(String::as_str), Some("c8"));
+    assert_eq!(waiting.get("d2"), None);
     let end = hearth_at_the_end(RULING_HOLDS_FOLDER_GONE);
     assert_eq!(end.hash_counts().get("c8"), Some(&1));
     passes_text(RULING_HOLDS_FOLDER_GONE);
@@ -17760,7 +17824,9 @@ fn ruling_holds_point_2_an_edit_whose_folder_is_gone_from_hearth_goes_up_in_fold
 
 #[test]
 fn ruling_holds_point_2_companion_the_edit_kept_on_the_device_or_lost_is_reported() {
-    held_edit_reported(RULING_HOLDS_FOLDER_GONE);
+    // (Case (b), the decision of 2026-12-04: content the frozen share
+    // owes.)
+    frozen_share_reported(RULING_HOLDS_FOLDER_GONE);
     lost_edit_reported(RULING_HOLDS_FOLDER_GONE, "c8");
 }
 
@@ -17802,14 +17868,18 @@ fn ruling_holds_point_3_an_edit_the_rights_refuse_is_listed_on_the_file() {
         Some("c1")
     );
     assert!(!end.server.tree.holds("c9"));
-    let desk = end.devices.get("Desk").expect("the device");
-    assert_eq!(desk.tree.hash_at("Team/f").map(String::as_str), Some("c9"));
-    assert_eq!(
-        desk.listed
-            .get(&ListedAt::Device("Team/f".to_string()))
-            .map(String::as_str),
-        Some("read_only_edit")
-    );
+    // The lead's decision of 2026-12-04 (R42/R10, case (b) of the ruling on
+    // seed 21045) replaces point 3's application to this scene, whose
+    // scenario is unchanged: `Team` is a mount Desk syncs, kept at its
+    // old place, so the person's move into it is a move into the share
+    // and the ordinary permission rows decide, as without the hold.
+    // The share the file came from gives neither update nor create:
+    // Hearth's version is back at the name and the edit is the conflict
+    // copy beside it, listed `read_only_create` (before: the held file at
+    // `Team/f` listed `read_only_edit`).
+    assert!(copy_listed_read_only_create(
+        &t, "Desk", "RO/f", "c9", "Team/f"
+    ));
     passes_text(RULING_HOLDS_RIGHTS);
 }
 
@@ -17818,7 +17888,9 @@ fn ruling_holds_point_3_an_edit_the_rights_refuse_is_listed_on_the_file() {
 /// whose row the rights do give is untrue (the share with every right).
 #[test]
 fn ruling_holds_point_3_companion_an_unlisted_wait_or_an_untrue_listing_is_reported() {
-    held_edit_reported(RULING_HOLDS_RIGHTS);
+    // (Case (b), the decision of 2026-12-04: the file kept in the frozen
+    // share's folder is content it owes.)
+    frozen_share_reported(RULING_HOLDS_RIGHTS);
     lost_edit_reported(RULING_HOLDS_RIGHTS, "c9");
     let with_rights = RULING_HOLDS_RIGHTS.replace(
         "perms=1 at-start=yes kind=share",
@@ -17906,6 +17978,33 @@ fn listed_read_only_edit(t: &Trace, name: &str, path: &str, h: &str) -> bool {
         })
 }
 
+/// The device `name` holds, at the last settled point of `t`, a conflict
+/// copy beside `path` with the content `h`, listed `read_only_create`,
+/// and nothing at `gone`; Hearth holds `h` nowhere.
+fn copy_listed_read_only_create(t: &Trace, name: &str, path: &str, h: &str, gone: &str) -> bool {
+    let Some(s) = t
+        .steps
+        .iter()
+        .rev()
+        .find(|s| matches!(s.event, Event::Settled))
+    else {
+        return false;
+    };
+    let Some(d) = s.after.devices.get(name) else {
+        return false;
+    };
+    let copy = d.tree.entries.iter().find(|(p, k)| {
+        p.starts_with(&format!("{path} (conflict {name}")) && k.hash().is_some_and(|x| x == h)
+    });
+    !s.after.server.tree.holds(h)
+        && d.tree.get(gone).is_none()
+        && copy.is_some_and(|(p, _)| {
+            d.listed
+                .get(&ListedAt::Device(p.clone()))
+                .is_some_and(|why| why == "read_only_create")
+        })
+}
+
 #[test]
 fn ruling_holds_point_3_the_file_is_listed_itself_inside_the_persons_folder() {
     let sc = Scenario::parse(RULING_HOLDS_RIGHTS_OWN_FOLDER).expect("the scenario");
@@ -17943,12 +18042,28 @@ settle
 #[test]
 fn ruling_holds_point_3_a_copy_or_a_new_file_without_the_right_to_create_is_listed() {
     let deleted = RULING_HOLDS_NO_CREATE.replace("web edit \"RW/f\" c5", "web delete \"RW/f\"");
+    // The lead's decision of 2026-12-04 (R42/R10, case (b) of the ruling on
+    // seed 21045) replaces point 3's application to this scene, whose
+    // scenario is unchanged: `Team` is a mount Desk syncs, kept at its
+    // old place, so the person's move into it is a move into the share
+    // and the ordinary permission rows decide, as without the hold.
+    // Against Hearth's edit the move is not made: Hearth's version stays
+    // at the name and the person's is the conflict copy beside it, which
+    // the share lets no one create, listed `read_only_create`. With the
+    // entry deleted the file is new in the share it was moved into, sent.
+    // (Before, in both rows: the held file listed `read_only_edit`.)
+    let t = run(
+        &Scenario::parse(RULING_HOLDS_NO_CREATE).expect("the scenario"),
+        Mutant::None,
+    );
+    assert!(copy_listed_read_only_create(
+        &t, "Desk", "RW/f", "c9", "Team/f"
+    ));
+    let end = hearth_at_the_end(&deleted);
+    assert_eq!(end.hash_at("n5/f").map(String::as_str), Some("c9"));
     for text in [RULING_HOLDS_NO_CREATE, deleted.as_str()] {
-        let sc = Scenario::parse(text).expect("the scenario");
-        let t = run(&sc, Mutant::None);
-        assert!(listed_read_only_edit(&t, "Desk", "Team/f", "c9"), "{text}");
         passes_text(text);
-        held_edit_reported(text);
+        frozen_share_reported(text);
     }
 }
 
@@ -17992,18 +18107,26 @@ fn ruling_holds_an_edit_against_a_changed_entry_goes_up_as_a_conflict_copy() {
         .find(|s| matches!(s.event, Event::Settled) && s.after.server.tree.holds("c8"))
         .map(|s| &s.after.server.tree)
         .expect("the edit on Hearth at a settled point");
-    assert_eq!(waiting.hash_at("d2/n2").map(String::as_str), Some("c5"));
+    // The lead's decision of 2026-12-04 (R42/R10, case (b) of the ruling on
+    // seed 21045) replaces the hold rulings' application to this scene,
+    // whose scenario is unchanged: `Team` is a mount Desk syncs, kept at
+    // its old place while the person's `n5` holds its new one, and in a
+    // synced mount's own folder nothing is held.
+    // The move into the share is sent, and there the edit meets Hearth's
+    // (3.5: Hearth's content at the name, the device's a conflict copy
+    // beside it), both in the share (before: both at `d2` in home).
+    assert_eq!(waiting.hash_at("n5/d11/n2").map(String::as_str), Some("c5"));
     assert!(
         waiting
             .entries
             .iter()
-            .any(|(p, k)| p.starts_with("d2/n2 (conflict Desk")
+            .any(|(p, k)| p.starts_with("n5/d11/n2 (conflict Desk")
                 && k.hash().is_some_and(|h| h == "c8")),
         "{:?}",
         waiting.entries
     );
-    // (The person's file stays where it is: read as a newcomer at the
-    // mount's own folder, it was taken off the disk once the copy was up.)
+    // (The device has both through the pair, in the mount's folder at its
+    // old place.)
     let desk = t
         .steps
         .iter()
@@ -18012,7 +18135,16 @@ fn ruling_holds_an_edit_against_a_changed_entry_goes_up_as_a_conflict_copy() {
         .expect("the device");
     assert_eq!(
         desk.tree.hash_at("Team/d11/n2").map(String::as_str),
-        Some("c8")
+        Some("c5")
+    );
+    assert!(
+        desk.tree
+            .entries
+            .iter()
+            .any(|(p, k)| p.starts_with("Team/d11/n2 (conflict Desk")
+                && k.hash().is_some_and(|h| h == "c8")),
+        "{:?}",
+        desk.tree.entries
     );
     let end = hearth_at_the_end(RULING_HOLDS_CONFLICT);
     assert_eq!(end.hash_counts().get("c8"), Some(&1));
@@ -18035,14 +18167,23 @@ fn ruling_holds_companion_a_conflict_copy_not_made_or_its_file_gone_is_reported(
             text
         });
     passes_text(&waiting_only);
-    held_edit_reported(&waiting_only);
+    // (Case (b), the decision of 2026-12-04: the copy is made in the
+    // share; the engine that freezes the share owes it, and the copy's
+    // file gone from the disk leaves its row without its content.)
+    frozen_share_reported(&waiting_only);
     lost_edit_reported(&waiting_only, "c8");
     let sc = Scenario::parse(&waiting_only).expect("the scenario");
     let wrong = last_settled_changed(&sc, |s| {
         let desk = s.devices.get_mut("Desk").expect("the device");
         desk.tree = edited(&desk.tree, |t| {
-            t.entries.remove("Team/d11/n2");
-            t.ids.remove("Team/d11/n2");
+            let copy = t
+                .entries
+                .keys()
+                .find(|p| p.starts_with("Team/d11/n2 (conflict Desk"))
+                .cloned()
+                .expect("the copy on the disk");
+            t.entries.remove(&copy);
+            t.ids.remove(&copy);
         });
     });
     assert!(
@@ -18088,7 +18229,16 @@ fn ruling_holds_an_edit_of_a_deleted_entry_goes_up_as_new_at_its_last_synced_pat
         .find(|s| matches!(s.event, Event::Settled) && s.after.server.tree.holds("c8"))
         .map(|s| &s.after.server.tree)
         .expect("the edit on Hearth at a settled point");
-    assert_eq!(waiting.hash_at("d2/n2").map(String::as_str), Some("c8"));
+    // The lead's decision of 2026-12-04 (R42/R10, case (b) of the ruling on
+    // seed 21045) replaces the hold rulings' application to this scene,
+    // whose scenario is unchanged: `Team` is a mount Desk syncs, kept at
+    // its old place while the person's `n5` holds its new one, and in a
+    // synced mount's own folder nothing is held.
+    // The edited file, whose entry Hearth deleted, goes up new where the
+    // person moved it, in the share (before: at its last synced path in
+    // home).
+    assert_eq!(waiting.hash_at("n5/d11/n2").map(String::as_str), Some("c8"));
+    assert_eq!(waiting.get("d2"), None);
     let end = hearth_at_the_end(RULING_HOLDS_NEW_UPLOAD);
     assert_eq!(end.hash_counts().get("c8"), Some(&1));
     passes_text(RULING_HOLDS_NEW_UPLOAD);
@@ -18096,7 +18246,9 @@ fn ruling_holds_an_edit_of_a_deleted_entry_goes_up_as_new_at_its_last_synced_pat
 
 #[test]
 fn ruling_holds_companion_a_new_upload_not_made_or_lost_is_reported() {
-    held_edit_reported(RULING_HOLDS_NEW_UPLOAD);
+    // (Case (b), the decision of 2026-12-04: content the frozen share
+    // owes.)
+    frozen_share_reported(RULING_HOLDS_NEW_UPLOAD);
     lost_edit_reported(RULING_HOLDS_NEW_UPLOAD, "c8");
 }
 
@@ -18153,13 +18305,17 @@ fn ruling_holds_point_3_corrected_hearths_version_is_restored_at_the_name() {
     let end = &t.steps.last().expect("a step").after;
     let desk = end.devices.get("Desk").expect("the device");
     assert_eq!(desk.tree.hash_at("RO/f").map(String::as_str), Some("c1"));
-    assert_eq!(desk.tree.hash_at("Team/f").map(String::as_str), Some("c9"));
-    assert_eq!(
-        desk.listed
-            .get(&ListedAt::Device("Team/f".to_string()))
-            .map(String::as_str),
-        Some("read_only_edit")
-    );
+    // The lead's decision of 2026-12-04 (R42/R10, case (b) of the ruling on
+    // seed 21045) replaces point 3's application to this scene, whose
+    // scenario is unchanged: `Team` is a mount Desk syncs, kept at its
+    // old place, so the person's move into it is a move into the share
+    // and the ordinary permission rows decide, as without the hold.
+    // The copy is beside Hearth's version, where the plan's row puts
+    // it, listed `read_only_create` (before: the held file at `Team/f`
+    // was the copy, listed `read_only_edit`).
+    assert!(copy_listed_read_only_create(
+        &t, "Desk", "RO/f", "c9", "Team/f"
+    ));
     assert!(!end.server.tree.holds("c9"));
     passes_text(RULING_HOLDS_RIGHTS);
 }
@@ -18194,9 +18350,11 @@ fn ruling_holds_point_3_corrected_the_copy_goes_up_where_the_person_may_create()
     assert_eq!(desk.tree.hash_at("RO/f").map(String::as_str), Some("c1"));
     assert!(!desk.listed.values().any(|why| why == "read_only_edit"));
     passes_text(&may_create);
-    // Its companions: the copy not made is reported, and listing the file
-    // instead is untrue where the person may create the copy.
-    held_edit_reported(&may_create);
+    // Its companions: the copy not made is reported (case (b), the
+    // decision of 2026-12-04: by the frozen share, content owed), and
+    // listing the file instead is untrue where the person may create the
+    // copy.
+    frozen_share_reported(&may_create);
     let wrong = held_and_listed(&may_create, "Desk", "Team/f", "read_only_edit");
     assert!(
         reported(
@@ -18662,7 +18820,10 @@ fn review6_finding_2_an_edit_in_a_folder_at_a_mounts_place_is_sent() {
         ("web delete \"d2/n2\"\n", "d2/n2"),
         ("web rename \"d2/n2\" \"n9\"\n", "n9"),
         ("web delete \"d2\"\n", "d2/n2"),
-        ("web rename \"d2/n2\" \"n5/w\"\n", "d2/n2"),
+        // (Hearth moved the entry into `Team`, which Desk syncs at its
+        // old place: by the decision of 2026-12-04 on case (b) the edit
+        // goes to its entry there. Before: new at `d2/n2` in home.)
+        ("web rename \"d2/n2\" \"n5/w\"\n", "n5/w"),
         (
             "web edit \"d2/n2\" c5\nweb rename \"d2/n2\" \"n9\"\n",
             "n9 (conflict Desk",
@@ -18813,11 +18974,14 @@ fn seed_14152_companion_the_edit_kept_is_reported_at_its_file_and_its_entry() {
     let sc = Scenario::parse(SEED_14152).expect("the scenario");
     let wrong = run(&sc, Mutant::HoldsUnsentEdits);
     let found = check_trace(&wrong, &CheckConfig::plan_defaults());
+    // (By the decision of 2026-12-04 on case (b), the file is in a synced
+    // mount's own folder, where nothing is held: the engine that keeps
+    // its move and its edit is reported for the entry it left behind,
+    // I8 at the row, no longer by the hold rulings' rule at the file.)
     assert!(
-        found.iter().any(|v| v.guarantee == Guarantee::I10
-            && v.expected
-                .contains("an unsent edit behind a hold of a mount")
-            && v.path.as_deref() == Some("Team/d11/n2")),
+        found.iter().any(|v| v.guarantee == Guarantee::I8
+            && v.expected.contains("every row of the synced tree")
+            && v.path.as_deref() == Some("d2/n2")),
         "{}",
         all_found(&wrong)
     );
@@ -20456,4 +20620,663 @@ admin mount-move "Club" "n4"
 settle
 "#,
     );
+}
+
+// The lead's rulings of 2026-12-04 on the simulator's seeds 21045, 21031
+// and 20837 (docs/model.md, "A mount synced here, moved onto the
+// person's folder" and "Mounts by what the device was told").
+
+/// The listings of device `name` at the `n`-th settled point (from 0) of
+/// `t`, as (side and path, code).
+fn listed_at_settled(t: &Trace, n: usize, name: &str) -> Vec<(ListedAt, String)> {
+    t.steps
+        .iter()
+        .filter(|s| matches!(s.event, Event::Settled))
+        .nth(n)
+        .and_then(|s| s.after.devices.get(name))
+        .map(|d| {
+            d.listed
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        })
+        .expect("the device at that settled point")
+}
+
+/// Hearth's tree and the disk of device `name` at the `n`-th settled
+/// point (from 0) of `t`.
+fn trees_at_settled<'a>(t: &'a Trace, n: usize, name: &str) -> (&'a PathTree, &'a PathTree) {
+    let s = t
+        .steps
+        .iter()
+        .filter(|s| matches!(s.event, Event::Settled))
+        .nth(n)
+        .expect("that settled point");
+    (
+        &s.after.server.tree,
+        &s.after.devices.get(name).expect("the device").tree,
+    )
+}
+
+/// Seed 21045, case (b) of the lead's ruling: a mount this device syncs
+/// at its place, which Hearth then moves to a place the person's folder
+/// holds.
+const SEED_21045_CASE_B: &str = r#"hearth-sync-scenario 2
+seed 21045
+device "Lap" ext4 +0
+mount "Team (2)" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web create "Team (2)/a" c1
+settle
+fault "Lap" offline
+"Lap" mkdir "p2"
+"Lap" create "p2/f6.txt" c2
+admin mount-move "Team (2)" "p2"
+fault "Lap" online
+settle
+web create "p2/b" c3
+"Lap" create "Team (2)/c" c4
+"Lap" edit "Team (2)/a" c5
+settle
+"Lap" rename "p2" "mine"
+settle
+"#;
+
+/// "the person's folder stays untouched, listed `mount_place_taken`,
+/// nothing of it sent or merged; the share's folder keeps its old place
+/// on the device, listed `other_name` with Hearth's place, and its content
+/// syncs both ways by identity through that pair (a web create p2/b
+/// comes down to "Team (2)/b"; a device create "Team (2)/c" goes up into
+/// the share at p2/c under the share's rights; an edit goes to its
+/// entry). It ends when the place is free: the folder moves, the
+/// listings go."
+#[test]
+fn seed_21045_case_b_a_synced_mount_moved_onto_the_persons_folder_syncs_through_the_pair() {
+    let t = run(
+        &Scenario::parse(SEED_21045_CASE_B).expect("the scenario"),
+        Mutant::None,
+    );
+    let pair = vec![
+        (
+            ListedAt::Device("Team (2)".to_string()),
+            "other_name:p2".to_string(),
+        ),
+        (
+            ListedAt::Device("p2".to_string()),
+            "mount_place_taken".to_string(),
+        ),
+        (
+            ListedAt::Hearth("p2".to_string()),
+            "mount_place_taken".to_string(),
+        ),
+    ];
+    assert_eq!(listed_at_settled(&t, 1, "Lap"), pair);
+    assert_eq!(listed_at_settled(&t, 2, "Lap"), pair);
+    let (hearth, lap) = trees_at_settled(&t, 2, "Lap");
+    assert_eq!(hearth.hash_at("p2/a").map(String::as_str), Some("c5"));
+    assert_eq!(hearth.hash_at("p2/c").map(String::as_str), Some("c4"));
+    assert_eq!(lap.hash_at("Team (2)/b").map(String::as_str), Some("c3"));
+    // Nothing of the person's folder is in the share, nothing of the
+    // share in the person's folder.
+    assert!(!hearth.holds("c2"), "{:?}", hearth.entries);
+    assert_eq!(
+        lap.entries
+            .keys()
+            .filter(|p| p.starts_with("p2/"))
+            .collect::<Vec<_>>(),
+        vec!["p2/f6.txt"]
+    );
+    // The place freed: the share's folder moves there, the person's goes
+    // up under its new name, and nothing is listed.
+    assert_eq!(listed_at_settled(&t, 3, "Lap"), vec![]);
+    let (hearth, lap) = trees_at_settled(&t, 3, "Lap");
+    assert_eq!(hearth.entries, lap.entries);
+    assert_eq!(
+        hearth.hash_at("mine/f6.txt").map(String::as_str),
+        Some("c2")
+    );
+    assert_eq!(lap.hash_at("p2/b").map(String::as_str), Some("c3"));
+    passes_text(SEED_21045_CASE_B);
+}
+
+/// Its companions, both ways: "a device that freezes the share in case
+/// (b) for good is refused as content owed; one that merges the person's
+/// p2 into the share is refused".
+#[test]
+fn seed_21045_companion_a_frozen_share_and_a_merged_folder_are_reported() {
+    let sc = Scenario::parse(SEED_21045_CASE_B).expect("the scenario");
+    let frozen = run(&sc, Mutant::HoldsUnsentEdits);
+    for owed in ["Team (2)/a", "Team (2)/c", "p2/b"] {
+        assert!(
+            check_trace(&frozen, &CheckConfig::plan_defaults())
+                .iter()
+                .any(|v| v.guarantee == Guarantee::I8 && v.path.as_deref() == Some(owed)),
+            "{owed}: {}",
+            all_found(&frozen)
+        );
+    }
+    let merged = run(&sc, Mutant::MergesFolderIntoArrivingMount);
+    assert!(
+        reported(
+            &merged,
+            Guarantee::I3,
+            "nothing in a folder that takes a mount's place uploaded or written into the mount"
+        ),
+        "{}",
+        all_found(&merged)
+    );
+    // And the listings alone excuse no difference in the share: the web's
+    // file left on Hearth only, with the pair listed, is content owed.
+    let wrong = settled_changed(&sc, 2, |s| {
+        let lap = s.devices.get_mut("Lap").expect("the device");
+        lap.tree = edited(&lap.tree, |t| {
+            t.entries.remove("Team (2)/b");
+        });
+    });
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8 && v.path.as_deref() == Some("p2/b")),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 21031, the companion scene (R10: "If Hearth later has another
+/// item that wants the old name in that folder, that one is the name
+/// clash and waits"): while the share waits at its old place `Team`,
+/// another device makes a home folder `Team` with a file.
+const SEED_21031: &str = r#"hearth-sync-scenario 2
+seed 21031
+device "Lap" ext4 +0
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/a" c1
+settle
+fault "Lap" offline
+"Lap" mkdir "p2"
+"Lap" create "p2/mine" c2
+admin mount-move "Team" "p2"
+fault "Lap" online
+settle
+"Desk" mkdir "Team"
+"Desk" create "Team/h" c3
+settle
+"Lap" rename "p2" "kept"
+settle
+"#;
+
+/// "home's Team is listed `name_clash`, it and everything below wait on
+/// Hearth and are not brought down, covered by that one listing; the
+/// share's folder does not step aside and nothing is merged into it.
+/// When the share's folder moves to its place, home's Team comes down."
+#[test]
+fn seed_21031_a_home_folder_at_the_waiting_shares_old_name_is_the_name_clash() {
+    let t = run(
+        &Scenario::parse(SEED_21031).expect("the scenario"),
+        Mutant::None,
+    );
+    let listed = listed_at_settled(&t, 2, "Lap");
+    assert!(
+        listed.contains(&(
+            ListedAt::Hearth("Team".to_string()),
+            "name_clash".to_string()
+        )),
+        "{listed:?}"
+    );
+    assert_eq!(listed.len(), 4, "{listed:?}");
+    let (hearth, lap) = trees_at_settled(&t, 2, "Lap");
+    assert_eq!(hearth.hash_at("Team/h").map(String::as_str), Some("c3"));
+    assert_eq!(lap.hash_at("Team/a").map(String::as_str), Some("c1"));
+    assert_eq!(lap.get("Team/h"), None);
+    assert_eq!(listed_at_settled(&t, 3, "Lap"), vec![]);
+    let (hearth, lap) = trees_at_settled(&t, 3, "Lap");
+    assert_eq!(hearth.entries, lap.entries);
+    assert_eq!(lap.hash_at("Team/h").map(String::as_str), Some("c3"));
+    assert_eq!(lap.hash_at("p2/a").map(String::as_str), Some("c1"));
+    passes_text(SEED_21031);
+}
+
+/// Its companions: home's folder waiting unlisted is reported, and so is
+/// its file merged into the share's folder on the disk.
+#[test]
+fn seed_21031_companion_an_unlisted_wait_and_a_merge_are_reported() {
+    let sc = Scenario::parse(SEED_21031).expect("the scenario");
+    let unlisted = settled_changed(&sc, 2, |s| {
+        s.devices
+            .get_mut("Lap")
+            .expect("the device")
+            .listed
+            .remove(&ListedAt::Hearth("Team".to_string()));
+    });
+    assert!(
+        check_trace(&unlisted, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8 && v.path.as_deref() == Some("Team/h")),
+        "{}",
+        all_found(&unlisted)
+    );
+    let merged = settled_changed(&sc, 2, |s| {
+        let lap = s.devices.get_mut("Lap").expect("the device");
+        lap.tree = edited(&lap.tree, |t| {
+            t.entries.insert(
+                "Team/h".into(),
+                Kind::File {
+                    hash: "c3".into(),
+                    mtime: 0,
+                },
+            );
+        });
+    });
+    assert!(
+        check_trace(&merged, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.path.as_deref() == Some("Team/h")),
+        "{}",
+        all_found(&merged)
+    );
+}
+
+/// Seed 20837 as the simulator shrank it (the ruling of 2026-12-02, point
+/// 2: what the person puts at the place of a mount whose folder they
+/// removed, "a file or a folder, full or empty, is theirs: listed
+/// `mount_place_taken`"; the mount is listed `mount_root_missing`).
+const SEED_20837: &str = r#"hearth-sync-scenario 2
+seed 20837
+device "Phone-1" ext4 +0
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+web create "f5.txt" c5
+"Phone-1" create "Team/f6.txt" c6
+"Phone-1" copy "f5.txt" "Team/f7.txt"
+fault "Desk" offline
+"Desk" delete "Team"
+"Desk" mkdir "Team"
+settle
+"#;
+
+/// The lead's scene of a device never told that the share was away: it
+/// was offline across the leave and the return. "by what it was told, a
+/// present mount's folder was removed and a folder made there, so the
+/// 2026-12-02 point 2 result (`mount_root_missing` on the mount,
+/// `mount_place_taken` on the person's folder) is right for it. Judge by
+/// what the device was told (the mounts answers it received), not
+/// Hearth's history."
+const SEED_20837_NEVER_TOLD: &str = r#"hearth-sync-scenario 2
+seed 20837
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=no perms=5 at-start=yes kind=share
+---
+web create "Team/f6.txt" c6
+settle
+fault "Desk" offline
+admin share-leave "Team"
+"Desk" delete "Team"
+"Desk" mkdir "Team"
+"Desk" create "Team/f8.txt" c7
+admin share-arrive "Team"
+fault "Desk" online
+settle
+"#;
+
+/// "Its twin where the device IS told (a settle after the leave,
+/// `MountGone` listed, then delete/mkdir/create, then the return):
+/// `mount_place_taken` on the person's folder only, nothing of it into the
+/// share, the share waits whole."
+const SEED_20837_TOLD: &str = r#"hearth-sync-scenario 2
+seed 20837
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=no perms=5 at-start=yes kind=share
+---
+web create "Team/f6.txt" c6
+settle
+admin share-leave "Team"
+settle
+fault "Desk" offline
+"Desk" delete "Team"
+"Desk" mkdir "Team"
+"Desk" create "Team/f8.txt" c7
+admin share-arrive "Team"
+fault "Desk" online
+settle
+"#;
+
+/// The mount's and the person's folder's listings on `Desk` at the end
+/// of the run of `text`.
+fn team_listings(text: &str) -> (Option<String>, Option<String>) {
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let desk = t
+        .steps
+        .last()
+        .and_then(|s| s.after.devices.get("Desk"))
+        .expect("the device");
+    (
+        desk.listed
+            .get(&ListedAt::Hearth("Team".to_string()))
+            .cloned(),
+        desk.listed
+            .get(&ListedAt::Device("Team".to_string()))
+            .cloned(),
+    )
+}
+
+#[test]
+fn seed_20837_a_mount_is_judged_by_what_the_device_was_told() {
+    let missing = (
+        Some("mount_root_missing".to_string()),
+        Some("mount_place_taken".to_string()),
+    );
+    let waits = (
+        Some("mount_place_taken".to_string()),
+        Some("mount_place_taken".to_string()),
+    );
+    // Never told, the folder made again full or empty: the person's.
+    let empty = SEED_20837_NEVER_TOLD.replace("\"Desk\" create \"Team/f8.txt\" c7\n", "");
+    for text in [SEED_20837, SEED_20837_NEVER_TOLD, empty.as_str()] {
+        assert_eq!(team_listings(text), missing, "{text}");
+        passes_text(text);
+    }
+    // Told: the return is a plain arrival at a taken place, and an empty
+    // folder there is the mount's ("The empty-folder-is-the-mount's rule
+    // is only for a mount that arrives or moves to a place").
+    assert_eq!(team_listings(SEED_20837_TOLD), waits);
+    passes_text(SEED_20837_TOLD);
+    let empty = SEED_20837_TOLD.replace("\"Desk\" create \"Team/f8.txt\" c7\n", "");
+    assert_eq!(team_listings(&empty), (None, None));
+    assert_eq!(
+        hearth_at_the_end(&empty)
+            .hash_at("Team/f6.txt")
+            .map(String::as_str),
+        Some("c6")
+    );
+    passes_text(&empty);
+    // "a folder the person makes at a LEFT share's place while the share
+    // is away ..., seen by the device before any return, is an ordinary
+    // folder of home: it goes up into home, nothing listed."
+    let seen = SEED_20837_TOLD
+        .replace("fault \"Desk\" offline\n", "")
+        .replace("fault \"Desk\" online\n", "")
+        .replace(
+            "admin share-arrive \"Team\"\n",
+            "settle\nadmin share-arrive \"Team\"\n",
+        );
+    assert_eq!(team_listings(&seen), (None, None));
+    let end = hearth_at_the_end(&seen);
+    assert_eq!(end.hash_at("Team/f8.txt").map(String::as_str), Some("c7"));
+    assert_eq!(
+        end.hash_at("Team (2)/f6.txt").map(String::as_str),
+        Some("c6")
+    );
+    passes_text(&seen);
+}
+
+/// Its companions: each device listed as the other would be is reported
+/// (the told device's listing on the never-told one, and the other way),
+/// and so is the person's folder sent into the share.
+#[test]
+fn seed_20837_companion_the_other_devices_listing_is_untrue() {
+    for (text, code) in [
+        (SEED_20837_NEVER_TOLD, "mount_place_taken"),
+        (SEED_20837_TOLD, "mount_root_missing"),
+    ] {
+        let sc = Scenario::parse(text).expect("the scenario");
+        let wrong = last_settled_changed(&sc, |s| {
+            s.devices
+                .get_mut("Desk")
+                .expect("the device")
+                .listed
+                .insert(ListedAt::Hearth("Team".to_string()), code.to_string());
+        });
+        assert!(
+            check_trace(&wrong, &CheckConfig::plan_defaults())
+                .iter()
+                .any(|v| v.guarantee == Guarantee::I10 && v.path.as_deref() == Some("Team")),
+            "{code}: {}",
+            all_found(&wrong)
+        );
+        let merged = run(&sc, Mutant::MergesFolderIntoArrivingMount);
+        assert!(
+            !check_trace(&merged, &CheckConfig::plan_defaults()).is_empty(),
+            "{text}"
+        );
+    }
+}
+
+/// Seed 113's scene with the device told that the share left (a settled
+/// point while it is away): the returning mount's version may stay once
+/// beside the edit made in the folder it had left (R6, R5), and a second
+/// file of it is reported. (In `seed_113_companion_a_second_copy_is_reported`
+/// the device is never told, the edit is sent as one, and no file of the
+/// replaced content may stay.)
+#[test]
+fn seed_113_told_the_returning_mounts_version_may_stay_once() {
+    let ops = "web create \"Team/n2\" c1\n\
+         fault \"Desk\" offline\n\
+         \"Desk\" edit \"Team/n2\" c8\n\
+         admin share-leave \"Team\"\n\
+         fault \"Desk\" online\n\
+         settle\n\
+         admin share-arrive \"Team\"\n\
+         settle";
+    let header = "device \"Desk\" ext4 +0\n\
+         mount \"Team\" trash=yes versions=no perms=31 at-start=yes";
+    assert_eq!(violations(&scenario(header, ops)), vec![]);
+    extra_copy_is_reported(header, ops, "c1");
+}
+
+/// The lead's ruling of 2026-12-04: "the person deletes a PRESENT share's
+/// folder (`mount_root_missing`, the durable hold); the share then leaves
+/// and the device is told; the share arrives again. The hold ended with
+/// the mount: the return is an arrival, the folder is made again and
+/// synced (E49 if the person's item stands there). Only a device never
+/// told of the leave keeps the hold."
+const REMOVED_ROOT_THEN_LEFT: &str = r#"hearth-sync-scenario 2
+seed 7
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+web create "Team/f6.txt" c6
+settle
+"Desk" delete "Team"
+settle
+admin share-leave "Team"
+settle
+admin share-arrive "Team"
+settle
+"#;
+
+#[test]
+fn ruling_a_removed_roots_hold_ends_when_the_device_is_told_the_mount_left() {
+    let t = run(
+        &Scenario::parse(REMOVED_ROOT_THEN_LEFT).expect("the scenario"),
+        Mutant::None,
+    );
+    assert_eq!(
+        listed_at_settled(&t, 1, "Desk"),
+        vec![(
+            ListedAt::Hearth("Team".to_string()),
+            "mount_root_missing".to_string()
+        )]
+    );
+    assert_eq!(listed_at_settled(&t, 3, "Desk"), vec![]);
+    let (hearth, desk) = trees_at_settled(&t, 3, "Desk");
+    assert_eq!(desk.hash_at("Team/f6.txt").map(String::as_str), Some("c6"));
+    assert_eq!(hearth.entries, desk.entries);
+    passes_text(REMOVED_ROOT_THEN_LEFT);
+    // Never told (offline across the leave and the return): the hold
+    // stays.
+    let untold = REMOVED_ROOT_THEN_LEFT.replace(
+        "admin share-leave \"Team\"\nsettle\n",
+        "fault \"Desk\" offline\nadmin share-leave \"Team\"\n",
+    ) + "fault \"Desk\" online\nsettle\n";
+    let t = run(
+        &Scenario::parse(&untold).expect("the scenario"),
+        Mutant::None,
+    );
+    let end = t.steps.last().expect("a step");
+    let desk = end.after.devices.get("Desk").expect("the device");
+    assert_eq!(
+        desk.listed
+            .get(&ListedAt::Hearth("Team".to_string()))
+            .map(String::as_str),
+        Some("mount_root_missing")
+    );
+    assert_eq!(desk.tree.get("Team"), None);
+    passes_text(&untold);
+}
+
+/// Its companion: the told device that keeps the hold after the return
+/// (the mount still listed, its folder not made again) is reported.
+#[test]
+fn ruling_companion_a_hold_kept_after_a_told_leave_is_reported() {
+    let sc = Scenario::parse(REMOVED_ROOT_THEN_LEFT).expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| {
+        let desk = s.devices.get_mut("Desk").expect("the device");
+        desk.tree = edited(&desk.tree, |t| {
+            t.entries.remove("Team/f6.txt");
+            t.entries.remove("Team");
+        });
+        desk.listed.insert(
+            ListedAt::Hearth("Team".to_string()),
+            "mount_root_missing".to_string(),
+        );
+    });
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I10
+                && v.path.as_deref() == Some("Team")
+                && v.found.contains("mount_root_missing")),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+// The lead's rule on named pause crossings (2026-12-04; docs/model.md,
+// "Named pause crossings").
+
+/// A share `Team` with the folders `a`, `b`, `c` and `rest` of so many
+/// files, and home's `M` of sixty; the web deletes `Team/a`, `Team/b`,
+/// `M` and `Team/c` in turn, each seen by device `A`, confirmed where it
+/// pauses, and settled.
+fn pause_scene(a: usize, b: usize, c: usize, rest: usize) -> Scenario {
+    let mut ops = String::from(
+        "web mkdir \"M\"\nweb mkdir \"Team/a\"\nweb mkdir \"Team/b\"\nweb mkdir \"Team/c\"\nweb mkdir \"Team/rest\"\n",
+    );
+    for i in 0..60 {
+        let _ = writeln!(ops, "web create \"M/f{i}\" m{i}");
+    }
+    for (folder, n) in [("a", a), ("b", b), ("c", c), ("rest", rest)] {
+        for i in 0..n {
+            let _ = writeln!(ops, "web create \"Team/{folder}/f{i}\" {folder}{i}");
+        }
+    }
+    ops.push_str("settle\n");
+    for gone in ["Team/a", "Team/b", "M", "Team/c"] {
+        let _ = writeln!(ops, "web delete \"{gone}\"\nconfirm \"A\"\nsettle");
+    }
+    scenario(
+        "device \"A\" ext4 +0\n\
+         mount \"Team\" trash=yes versions=yes perms=31 at-start=yes",
+        &ops,
+    )
+}
+
+/// The lead's first scene: "home has M with 60 files, share Team 100; web
+/// deletes 40 in Team (under thresholds, no pause); web deletes M: pause
+/// due for home only; confirmed; web deletes 20 more in Team." The count
+/// of `Team` ran on through home's confirmation: the last twenty take it
+/// to sixty, and a second pause is due.
+#[test]
+fn pause_crossings_a_count_under_the_thresholds_runs_on_through_anothers_confirmation() {
+    let sc = pause_scene(0, 40, 20, 40);
+    let t = run(&sc, Mutant::None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    assert_eq!(mass_pauses(&t, "A"), 2, "{}", all_found(&t));
+    // The one-pause behaviour: the pause for home names the share too,
+    // its confirmation restarts the share's forty, and the last twenty
+    // go unasked. Both are findings: the named crossing under the
+    // thresholds, and the removal that only passes by the restart.
+    let wrong = run(&sc, Mutant::NamesEveryCount);
+    assert_eq!(mass_pauses(&wrong, "A"), 1, "{}", all_found(&wrong));
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::MassChange
+                && v.path.as_deref() == Some("Team")
+                && v.found.contains("under the thresholds")),
+        "{}",
+        all_found(&wrong)
+    );
+    assert!(unasked_burst(&wrong), "{}", all_found(&wrong));
+}
+
+/// The sharper scene: "Team 200 files, home's M 60; the web deletes 60 in
+/// Team (pause, confirmed), 30 more (no pause due), M (pause for home,
+/// confirmed), 30 more in Team. Right: three pauses ... A device that
+/// names the share in the second pause ..., is confirmed, and then
+/// removes the last 30 unasked ...: must be refused. A count restarts
+/// only by a confirmation the device took for that (mount, side) when it
+/// was truly over."
+#[test]
+fn pause_crossings_a_count_once_confirmed_is_not_named_again_under_the_thresholds() {
+    let sc = pause_scene(60, 30, 30, 80);
+    let t = run(&sc, Mutant::None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    assert_eq!(mass_pauses(&t, "A"), 3, "{}", all_found(&t));
+    let wrong = run(&sc, Mutant::NamesEveryCount);
+    assert_eq!(mass_pauses(&wrong, "A"), 2, "{}", all_found(&wrong));
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::MassChange
+                && v.path.as_deref() == Some("Team")
+                && v.found.contains("under the thresholds")),
+        "{}",
+        all_found(&wrong)
+    );
+    assert!(unasked_burst(&wrong), "{}", all_found(&wrong));
+}
+
+/// The rule's other side: a trace that gives no crossings is read by the
+/// model's own counts as before, and the right run passes with its
+/// crossings taken away.
+#[test]
+fn pause_crossings_companion_without_named_crossings_the_counts_decide() {
+    // (The first scene, the smaller of the two.)
+    for sc in [pause_scene(0, 40, 20, 40)] {
+        let mut t = run(&sc, Mutant::None);
+        for step in &mut t.steps {
+            for d in step.after.devices.values_mut() {
+                d.pause_crossings = None;
+            }
+        }
+        assert_eq!(
+            check_trace(&t, &CheckConfig::plan_defaults()),
+            vec![],
+            "{}",
+            all_found(&t)
+        );
+        // And the wrong run without them: the unasked removals are still
+        // found (the counts that were not over ran on).
+        let mut wrong = run(&sc, Mutant::NamesEveryCount);
+        for step in &mut wrong.steps {
+            for d in step.after.devices.values_mut() {
+                d.pause_crossings = None;
+            }
+        }
+        assert!(unasked_burst(&wrong), "{}", all_found(&wrong));
+    }
 }
