@@ -314,7 +314,7 @@ impl<S: Store> Engine<S> {
     /// A folder the disk will not list is taken as the known one: nothing
     /// inside it is read, so nothing of it reads as deleted or new, and the
     /// read that succeeds decides.
-    fn folder_known_here(
+    pub(super) fn folder_known_here(
         &mut self,
         env: &mut Env<'_>,
         l: &LocalRow,
