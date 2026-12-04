@@ -450,6 +450,29 @@ fn file_condition(c: Option<&Condition>) -> Option<FileCondition> {
     }
 }
 
+/// A picture written after the engine's own rename carries a hash only
+/// for the size and modification time the hash was read from: where the
+/// file at the new name differs in either from the picture the step was
+/// planned on, the picture is written without a hash, so the file is
+/// read and its content synced. With the old hash, the next read of the
+/// folder found the metadata equal and kept it, and the content on the
+/// disk was never seen (review of 2026-12-04, second round, finding 1).
+///
+/// The second half of one rule, beside the look before the rename
+/// (`is_the_pictured_item`): a save can fall between that look and the
+/// rename, and a rename finished after a refusal or a crash runs with
+/// no look at all
+/// (`rv8_q3_a_save_into_the_file_between_the_two_renames_of_a_case_only_rename`).
+/// After a step aside the kit cannot act between the look and the
+/// rename, so no scene needs it there alone (mutant X4 survives).
+fn hash_only_for_what_it_was_read_from(planned: &LocalRow, written: &mut LocalRow) {
+    if written.kind == Kind::File
+        && (written.size != planned.size || written.mtime_ns != planned.mtime_ns)
+    {
+        written.hash = None;
+    }
+}
+
 impl<S: Store> Engine<S> {
     /// One step of one runnable operation, chosen by the scheduler
     /// (`choose_op`, with the holds that keep an operation back now: a
@@ -1542,6 +1565,75 @@ impl<S: Store> Engine<S> {
 
     fn mount_of(&self, rec: &NodeRecord) -> EngineResult<Option<crate::tree::MountRow>> {
         Ok(self.store.mounts()?.into_iter().find(|m| m.id == rec.mount))
+    }
+
+    /// Whether what stands at `path` (read as `m`) is the item the picture
+    /// `l` knows, by the test the scanner uses: a file by the metadata it
+    /// compares (3.3: number, size, times), a folder by its identity
+    /// (number and birth time; without birth times the one rule of
+    /// `folder_known_here`). The one look of every step that renames,
+    /// steps aside or removes an item on the disk: an operation runs only
+    /// on the item its plan was made for. Anything else there (the file
+    /// edited since, another file or folder under the number a volume
+    /// hands out again) is the scanner's to read and the planner's to
+    /// decide.
+    ///
+    /// By the number alone, a file saved in place just before the
+    /// engine's own rename of it was recorded at its new name with the
+    /// hash of the content before the save, and Hearth's next version
+    /// replaced it as unedited (I1, I2); and a share's folder the person
+    /// removed and made again was renamed as the share's, its files sent
+    /// into the share and the share's deleted on Hearth (I3). Review of
+    /// 2026-12-04, second round, findings 1 and 2.
+    fn is_the_pictured_item(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        path: &LocalPath,
+        m: &crate::fs::Meta,
+    ) -> EngineResult<bool> {
+        match (l.kind, &m.kind) {
+            (Kind::File, crate::fs::EntryKind::File) => Ok(l.same_metadata(m)),
+            (Kind::Folder, crate::fs::EntryKind::Folder) => self.folder_known_here(env, l, path, m),
+            _ => Ok(false),
+        }
+    }
+
+    /// The same question for an item the engine's own rename has moved
+    /// and whose record a stop cut off (a local move finished after a
+    /// crash): the rename moved the change time, so a file is known by
+    /// its number and, where the volume keeps one, its birth time (what
+    /// it holds now is bound by `hash_only_for_what_it_was_read_from`);
+    /// a folder by its identity, as everywhere. By the number alone, a
+    /// folder made again under the number between the rename and the
+    /// start that finishes it had its number and birth time stored as
+    /// the known folder's: for a share's folder, the person's files
+    /// sent into the share and the share's deleted (review of
+    /// 2026-12-04, second round, N11).
+    ///
+    /// Two parts no scene tells alone, kept because the rule is one:
+    /// a file's birth time (mutant NA5: a file made again under the
+    /// number differs in size or time, so its picture is written
+    /// without a hash and it is read either way), and the use where
+    /// the read after a start already put the item's picture at the
+    /// target (NA3: that read took the item by the scanner's identity
+    /// before this step ran).
+    fn is_the_pictured_item_after_its_rename(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        path: &LocalPath,
+        m: &crate::fs::Meta,
+    ) -> EngineResult<bool> {
+        match (l.kind, &m.kind) {
+            (Kind::File, crate::fs::EntryKind::File) => Ok(l.file_id == m.file_id
+                && match (l.birth_ns, m.birth_ns) {
+                    (Some(known), Some(found)) => known == found,
+                    _ => true,
+                }),
+            (Kind::Folder, crate::fs::EntryKind::Folder) => self.folder_known_here(env, l, path, m),
+            _ => Ok(false),
+        }
     }
 
     /// The local picture of an item at a path, from a fresh `stat`. Every
@@ -3497,11 +3589,12 @@ impl<S: Store> Engine<S> {
         };
         let finish = |me: &mut Self, env: &mut Env<'_>| -> EngineResult<Outcome> {
             me.make_durable()?;
-            let new_l =
+            let mut new_l =
                 match me.fresh_local(env, op.node, op.target_parent, &name, &to, l.kind, l.hash) {
                     Ok(x) => x,
                     Err(e) => return fail(Fail::fs(&e)),
                 };
+            hash_only_for_what_it_was_read_from(&l, &mut new_l);
             let mut b = vec![Write::PutLocal(new_l.clone())];
             if let Some(mut s) = rec.synced.clone() {
                 s.parent = new_l.parent;
@@ -3533,21 +3626,25 @@ impl<S: Store> Engine<S> {
             // A two-step rename after a crash: where is the item now?
             let beside = self.store.transfer(op.id)?.and_then(|t| t.aside);
             if let Some(b) = beside
-                && self.outside(env)?.fs.stat(&b).ok().flatten().is_some()
+                && let Some(m) = self.outside(env)?.fs.stat(&b).ok().flatten()
             {
+                // Under the temporary name, something that is not the
+                // item (the person removed it there and put another):
+                // left where it is, and the folder is read.
+                if !self.is_the_pictured_item_after_its_rename(env, &l, &b, &m)? {
+                    return fail(Fail::replan().rescan(op.target_parent));
+                }
                 return match self.outside(env)?.fs.rename_noreplace(&b, &to) {
                     Ok(()) => finish(self, env),
                     Err(e) => fail(Fail::fs(&e).rescan(op.target_parent)),
                 };
             }
-            if self
-                .outside(env)?
-                .fs
-                .stat(&to)
-                .ok()
-                .flatten()
-                .is_some_and(|m| m.file_id == l.file_id)
+            if let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
+                && self.is_the_pictured_item_after_its_rename(env, &l, &to, &m)?
             {
+                // The second rename was made before the crash; the
+                // picture `finish` writes says what is known of the
+                // item's content now.
                 return finish(self, env);
             }
         }
@@ -3557,13 +3654,8 @@ impl<S: Store> Engine<S> {
         // left to do. Whatever Hearth did since is the next plan's, from
         // the place the item is really at.
         if from == to
-            && self
-                .outside(env)?
-                .fs
-                .stat(&to)
-                .ok()
-                .flatten()
-                .is_some_and(|m| m.file_id == l.file_id)
+            && let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
+            && self.is_the_pictured_item_after_its_rename(env, &l, &to, &m)?
         {
             return finish(self, env);
         }
@@ -3575,7 +3667,7 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         }
         match self.outside(env)?.fs.stat(&from) {
-            Ok(Some(m)) if m.file_id == l.file_id => {}
+            Ok(Some(m)) if self.is_the_pictured_item(env, &l, &from, &m)? => {}
             Ok(_) => return fail(Fail::replan().rescan(l.parent)),
             Err(e) => return fail(Fail::fs(&e)),
         }
@@ -4240,6 +4332,21 @@ impl<S: Store> Engine<S> {
         if !self.store.local_children(op.node)?.is_empty() {
             return fail(Fail::replan());
         }
+        // Only the folder the plan was made for is removed: another made
+        // at its place since, empty or not, is read first. The end is the
+        // same without this look where the folder is home's (mutant X5
+        // survives): the removal fails on a folder that holds anything,
+        // and an empty one made again at the name is the same node by
+        // rule 2, which Hearth's deletion removes all the same.
+        if let Some(l) = rec.local.clone() {
+            match self.outside(env)?.fs.stat(&path) {
+                Ok(Some(m)) if !self.is_the_pictured_item(env, &l, &path, &m)? => {
+                    return fail(Fail::replan().rescan(l.parent));
+                }
+                Ok(_) => {}
+                Err(e) => return fail(Fail::fs(&e)),
+            }
+        }
         match self.outside(env)?.fs.remove_empty_dir(&path) {
             Ok(()) | Err(FsError::NotFound) => {
                 // The removal is durable before the node is forgotten (the
@@ -4428,8 +4535,14 @@ impl<S: Store> Engine<S> {
         let Some(dir) = path.parent() else {
             return fail(Fail::replan());
         };
+        // The one look (`is_the_pictured_item`). Where the copy is
+        // uploaded next, the upload reads the file and stops on content
+        // that is not the picture's; where it never is (a share that
+        // gives no right to create), nothing reads it again, and a save
+        // of equal size with the old time put back would leave the copy
+        // recorded with the hash of the content before it.
         match self.outside(env)?.fs.stat(&path) {
-            Ok(Some(m)) if m.file_id == l.file_id => {}
+            Ok(Some(m)) if self.is_the_pictured_item(env, &l, &path, &m)? => {}
             Ok(_) => return fail(Fail::replan().rescan(Some(parent))),
             Err(e) => return fail(Fail::fs(&e)),
         }
@@ -4456,15 +4569,20 @@ impl<S: Store> Engine<S> {
             nl.ctime_ns = m.ctime_ns;
             nl.mtime_ns = m.mtime_ns;
             nl.file_id = m.file_id;
+            if l.kind == Kind::File {
+                nl.size = m.size;
+            }
         }
+        hash_only_for_what_it_was_read_from(&l, &mut nl);
         let cid = self.alloc_conflict();
+        let copy_hash = nl.hash;
         Ok(Outcome::Done(vec![
             Write::PutLocal(nl),
             Write::PutConflict(ConflictRow {
                 id: cid,
                 node: op.node,
                 copy: op.node,
-                hash: l.hash,
+                hash: copy_hash,
                 name,
                 at_ns: env.clock.now_ns(),
             }),

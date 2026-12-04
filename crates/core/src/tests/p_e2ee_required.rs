@@ -244,3 +244,73 @@ fn re2ee_an_edit_while_waiting_leaves_the_old_place() {
     assert!(w.remote.id_at(&["a", "f.txt"]).is_none());
     assert_converged(&w, &e);
 }
+
+/// Listed once, also when a name below would be refused (the
+/// simulator's seed 21411): a file in the refused folder renamed to a
+/// name longer than Hearth takes. Nothing below the folder is sent, so
+/// nothing below it is judged or listed on its own; the name is listed
+/// when the folder is on Hearth and the file would go up. Before, the
+/// planner refused the name before it asked whether the folder was
+/// there, and the device listed both. With and without a restart.
+#[test]
+fn p_a_name_hearth_would_refuse_below_a_refused_top_folder_is_not_listed_on_its_own() {
+    for restart in [false, true] {
+        let (mut w, mut e) = setup(1611, VolumeRules::LINUX);
+        w.remote.e2ee_required = true;
+        w.fs.mkdir_all(&["d6"]);
+        w.fs.write(&["d6", "f7.txt"], b"c4");
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        let long = "a".repeat(251);
+        w.fs.rename(&["d6", "f7.txt"], &["d6", long.as_str()]);
+        if restart {
+            e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX))
+                .expect("valid settings");
+        }
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        let listed = |e: &Engine<MemStore>| -> Vec<(ProblemKind, String)> {
+            let problems = e.observe().expect("observable").problems;
+            problems.into_iter().map(|p| (p.kind, p.path)).collect()
+        };
+        assert_eq!(
+            listed(&e),
+            vec![(ProblemKind::E2eeRequired, "d6".to_owned())],
+            "restart {restart}"
+        );
+        assert!(w.remote.files().is_empty(), "nothing below it was sent");
+        // The policy lifted: the folder is made, and the name is refused
+        // now that the file would be sent.
+        w.remote.set_e2ee_policy("off", true);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(
+            listed(&e),
+            vec![(ProblemKind::NameRefused, format!("d6/{long}"))],
+            "restart {restart}"
+        );
+        assert!(w.remote.id_at(&["d6"]).is_some());
+        assert_eq!(
+            w.fs.read_file(&["d6", long.as_str()]).as_deref(),
+            Some(&b"c4"[..])
+        );
+    }
+}
+
+/// The same below a folder listed for another reason: a folder whose
+/// own name Hearth refuses, holding a file with such a name. One
+/// listing, the folder's; the file is not judged while its folder is
+/// not on Hearth.
+#[test]
+fn p_a_name_hearth_would_refuse_below_a_folder_listed_for_its_name_is_not_listed_on_its_own() {
+    let (mut w, mut e) = setup(1612, VolumeRules::LINUX);
+    let long = "a".repeat(251);
+    w.fs.mkdir_all(&[long.as_str()]);
+    w.fs.write(&[long.as_str(), long.as_str()], b"c4");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    let problems = e.observe().expect("observable").problems;
+    let listed: Vec<_> = problems.into_iter().map(|p| (p.kind, p.path)).collect();
+    assert_eq!(listed, vec![(ProblemKind::NameRefused, long.clone())]);
+    assert!(w.remote.files().is_empty());
+}
