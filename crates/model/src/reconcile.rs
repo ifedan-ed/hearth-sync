@@ -1180,10 +1180,15 @@ pub fn reconcile(
                 device: node,
                 place_from: Pick::Local,
                 local: Change::Create,
-                // A copy of a refused edit is a new file: it goes to Hearth
-                // when the person may create there, else it stays here,
-                // "not uploaded: read-only" (3.5 Permissions).
-                device_only: reason == CopyReason::ReadOnly && !may_create,
+                // A conflict copy is a new file: it goes to Hearth when
+                // the person may create there (sync-api 5.2: a create
+                // needs that right on the target mount), else it stays
+                // here: the copy of a refused edit "not uploaded:
+                // read-only", the copy of row A as any "local create in
+                // a read-only folder -> stays local, listed" (3.5
+                // Permissions; a share with the right to update and
+                // none to create: before, row A's copy was sent there).
+                device_only: !may_create,
                 server_only: false,
             },
         );
@@ -1194,8 +1199,12 @@ pub fn reconcile(
             from: id,
             reason,
         });
-        if reason == CopyReason::ReadOnly && !may_create {
-            out.listed.insert(copy_id, Listing::ReadOnlyEdit);
+        if !may_create {
+            let why = match reason {
+                CopyReason::ReadOnly => Listing::ReadOnlyEdit,
+                CopyReason::BothEdited | CopyReason::NameTaken => Listing::ReadOnlyCreate,
+            };
+            out.listed.insert(copy_id, why);
         }
     }
     // Name them in id order, each against the names already taken.

@@ -229,6 +229,7 @@ pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_moves_between_mounts(trace));
     out.extend(check_mount_place_taken(trace));
     out.extend(check_held_edits(trace));
+    out.extend(check_rights(trace));
     out.extend(check_e2ee_refusals(trace));
     out.extend(check_mount_moves(trace));
     out.extend(check_mount_roots(trace));
@@ -338,18 +339,22 @@ pub fn check_mount_place_taken(trace: &Trace) -> Vec<Violation> {
 /// the file under 3, or contract (p)'s `e2ee_required` folder."
 ///
 /// I10, at every settled point, for every file of a device behind a hold
-/// of a mount that holds an unsent edit ([`crate::listing::held_edits`]):
-/// Hearth holds the file's content, or the file itself is listed
-/// `read_only_edit` (whether that is true is [`check_i10`]'s business),
-/// or the file is kept back for a reason of its own that is no hold of a
-/// mount (a denied path, a file in use, a name or path Hearth refuses:
-/// then nothing can be read from it or sent for it, hold or no hold).
+/// of a mount that holds an unsent edit ([`crate::listing::held_edits`],
+/// which follows the file's item by Hearth's entries and finds the row
+/// the edit went up as; a second file with the very bytes is no such
+/// row): the file itself is listed `read_only_edit` (whether that is
+/// true is [`check_i10`]'s business), or it is kept back for a reason of
+/// its own that is no hold of a mount (a denied path, a file in use, a
+/// name or path Hearth refuses: each listed on it by its own rule, the
+/// ruling's point 6 for `in_use`).
 ///
-/// That Hearth holds the content is asked of the whole tree, by content:
-/// where a second file holds the very bytes this rule passes an edit it
-/// should report, and I1 still answers for the bytes. What the hold may
-/// keep on Hearth meanwhile (the content the edit replaced, inside the
-/// waiting mount) is counted with the versions (`outcome`).
+/// And the ruling's point 4: "a file the person made, with no Hearth
+/// entry yet, inside a folder Hearth moved into a mount this device does
+/// not sync goes up as new in home at its path, the folder made new as
+/// in point 1. It does not wait." A file of the disk that was never
+/// synced, in a folder that points into a waiting mount (below its
+/// root: the mount's own folder where the device knew it is the mount,
+/// and what the person makes in it waits with the mount), is reported.
 #[must_use]
 pub fn check_held_edits(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -376,11 +381,7 @@ pub fn check_held_edits(trace: &Trace) -> Vec<Violation> {
             let listings = Listings::of(d);
             for (path, kind) in &d.tree.entries {
                 let Some(content) = kind.hash() else { continue };
-                if outside_sync(&d.tree, path, spec.volume)
-                    || step.after.server.tree.holds(content)
-                    || listings.kept_back_for_itself(path)
-                    || history.is_in_use(name, &nfc_path(path))
-                {
+                if outside_sync(&d.tree, path, spec.volume) || listings.kept_back_for_itself(path) {
                     continue;
                 }
                 if let Some(edit) = crate::listing::held_edits(path, &facts).first() {
@@ -391,12 +392,102 @@ pub fn check_held_edits(trace: &Trace) -> Vec<Violation> {
                         Some(path),
                         "an unsent edit behind a hold of a mount sent to its entry, as a conflict copy or as a new file at its last synced path, or the file listed read_only_edit (the lead's ruling, 2026-12-04: holds keep names and moves, never unsent content)".into(),
                         format!(
-                            "the file holds {content}, its synced row {:?} holds {}, Hearth holds {content} nowhere, and the file is not listed",
-                            edit.row, edit.synced
+                            "the file holds {content}, its entry {} was last synced at {:?} with {}, no synced row is the edit's, and the file is not listed",
+                            edit.entry, edit.row, edit.synced
+                        ),
+                    ));
+                }
+                if made_in_a_moved_folder(name, path, &listings, &facts) {
+                    out.push(violation(
+                        Guarantee::I10,
+                        i,
+                        Some(name),
+                        Some(path),
+                        "a file the person made in a folder Hearth moved into a mount this device does not sync sent as new in home at its path (the lead's ruling, 2026-12-04, point 4)".into(),
+                        format!(
+                            "the file holds {content}, was never synced, and waits in a folder that stands for {:?}",
+                            parent_path(&listings.to_hearth(path))
                         ),
                     ));
                 }
             }
+        }
+    }
+    out
+}
+
+/// Whether the device file at `path` is one its person made (no synced
+/// row at the place it stands for, and none it ever stood for) in a
+/// folder that stands, through a pointer, for a place below the root of
+/// a mount that waits for a place: the ruling's point 4.
+fn made_in_a_moved_folder(
+    device: &str,
+    path: &str,
+    listings: &Listings<'_>,
+    facts: &Facts<'_>,
+) -> bool {
+    let hearth = listings.to_hearth(path);
+    let folder = parent_path(&hearth);
+    hearth != nfc_path(path)
+        && listings.in_waiting_mount(folder)
+        && !listings.is_waiting_mount(folder)
+        && facts.device.synced.id_at(&hearth).is_none()
+        && facts.server.tree.id_at(&hearth).is_none()
+        && facts.history.rows_when_moved(device, path).is_empty()
+}
+
+/// Sync-api 5.2, "What each operation needs": Hearth refuses a write its
+/// mount's rights do not allow (403 `no_permission`, section 14) and
+/// changes nothing. A write the trace records as carried out without
+/// the right is the runner's Hearth at fault, or a trace that does not
+/// say what happened: replace needs 2 (update); create a file or folder
+/// 4 (create) on the target mount; delete 8 (delete); a move 8 on the
+/// source's mount and 4 on the target's. Judged on Hearth as it was when
+/// the write arrived.
+#[must_use]
+pub fn check_rights(trace: &Trace) -> Vec<Violation> {
+    use crate::reconcile::perms;
+    let mut out = Vec::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        let Event::Engine {
+            device,
+            action: EngineAction::Request(Request {
+                kind: RequestKind::Write(w),
+                outcome: Outcome::Done | Outcome::AnswerLost,
+            }),
+        } = &step.event
+        else {
+            continue;
+        };
+        let server = &trace.before(i).server;
+        let lacks = |at: &str, bit: u8| {
+            server
+                .mount_of(at)
+                .is_some_and(|(_, m)| m.perms & bit == 0)
+        };
+        let missing = match &w.op {
+            WriteOp::Replace => lacks(&w.path, perms::UPDATE).then_some("update"),
+            WriteOp::CreateFile | WriteOp::Mkdir => lacks(&w.path, perms::CREATE).then_some("create"),
+            WriteOp::DeleteFile | WriteOp::DeleteFolder => {
+                lacks(&w.path, perms::DELETE).then_some("delete")
+            }
+            WriteOp::Move(to) => {
+                if lacks(&w.path, perms::DELETE) {
+                    Some("delete")
+                } else {
+                    lacks(to, perms::CREATE).then_some("create")
+                }
+            }
+        };
+        if let Some(need) = missing {
+            out.push(violation(
+                Guarantee::Runner,
+                i,
+                Some(device),
+                Some(&w.path),
+                "a write its mount's rights do not allow refused 403 no_permission, nothing changed (sync-api 5.2)".into(),
+                format!("{:?} carried out without the right to {need}", w.op),
+            ));
         }
     }
     out
@@ -4573,9 +4664,7 @@ fn moved_into_held_folder(
         content.is_some()
             && kind.hash() == content
             && !stood_for.is_empty()
-            && stood_for
-                .iter()
-                .all(|(id, _)| d.synced.path_of(*id).is_none())
+            && d.tree.hash_at(&listings.to_device(row)) != content
             && (stood_for
                 .iter()
                 .filter_map(|(id, _)| server.path_of(*id))
