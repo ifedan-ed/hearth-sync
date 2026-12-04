@@ -459,6 +459,13 @@ A hold keeps names and moves, never unsent content.
   a folder holding something that stays), passes to the mount around
   it with its node and goes up new there (seed 20841).
 
+- A holder's listing stops a node that wants its name only when the
+  holder is listed for a reason of its own (`Planner::cannot_sync`): a
+  holder listed `name_clash` against that very node is waiting for it.
+  When a node's own listing ends, the nodes listed against its name
+  decide again (`Engine::commit`). No two items are listed each for the
+  other's listing (seed 20556).
+
 ### The guards around a pass (3.11)
 
 - The root guard. The root marker and the volume are checked at every

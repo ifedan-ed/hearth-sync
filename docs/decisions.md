@@ -2,6 +2,41 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): no two items are listed each for the other's listing (the lead's rule; the simulator's seed 20556)
+
+The scene, whole: the web (another device) edits `n1.pdf/n3.pdf` while
+the person deletes the folder `n1.pdf` and makes a file of that name.
+By E38's ruling the folder Hearth kept stays a folder on both sides with
+the file it kept, and the person's file becomes the conflict copy
+beside it. In the simulator's run the person's new file could not be
+taken at the first look (in the kit: held by a program, `in_use`), so
+the folder, which needs the name on the device, was listed `name_clash`
+against it: rightly, while the file cannot move. When the file was
+free, it was listed `name_clash` in turn, because the holder of its
+name on Hearth, the folder, "cannot sync": each listed for the other
+for good, and `n1.pdf/n3.pdf` `Stuck` behind them.
+
+The rule: a listing whose only reason is another item's listing ends
+when that item's own reason ends; no pair may hold each other up.
+
+- `Planner::cannot_sync`: the holder of a name counts as an item that
+  cannot sync only when it is listed for a reason of its own. One
+  listed `name_clash` against the very node that asks (it waits for
+  that node's name; the engine's `blocked_on`, handed to the planner as
+  `listed_against`) is not one. Used wherever a holder's listing decides
+  (`check_local_target`, `check_remote_target`).
+- `Engine::commit`: when a node's own listing ends
+  (`Write::DelProblem`), the nodes listed as clashing with its name
+  decide again. Before, they looked again only when the holder changed
+  or went.
+
+Regression: `held_folders::seed_20556_two_items_are_never_listed_each_for_the_others_listing`
+(the file unreadable, and held open, at the first look; both fail
+before). Limits: `blocked_on` is the engine's memory, so after a restart
+a pair already listed against each other from before this fix is not
+told apart until one of them changes; and a ring of three or more
+listings is not looked for (no scene makes one).
+
 ## 2026-12-04 (night): a mount's folder without a birth time is the known one unless everything in it is new (the lead's ruling; the simulator's regression e61)
 
 The fault, a regression of the merged mount branch: on a volume without

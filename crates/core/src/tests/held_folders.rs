@@ -2341,3 +2341,52 @@ fn rv7_a9_an_edit_moved_into_a_held_folder_by_a_move_the_rights_refuse() {
         vec![(ProblemKind::ReadOnly, "Club/New".to_owned())]
     );
 }
+
+/// The simulator's seed 20556 (the lead's rule: a listing whose only
+/// reason is another item's listing ends when that item's own reason
+/// ends; no pair may hold each other up). The web edits `n1.pdf/n3.pdf`
+/// while the person deletes the folder `n1.pdf` and makes a file of that
+/// name, which a program holds at the first look. The folder Hearth kept
+/// is listed `name_clash` against the file while the file cannot move.
+/// When the file is free, E38's ruling takes its course: the folder
+/// stays a folder on both sides with the file Hearth kept, the person's
+/// file is the conflict copy beside it, and nothing is listed. Before,
+/// the file was then listed `name_clash` against the listed folder, each
+/// for the other for good, with `n1.pdf/n3.pdf` `Stuck` behind them.
+#[test]
+fn seed_20556_two_items_are_never_listed_each_for_the_others_listing() {
+    for (seed, read_refused) in [(20_556, true), (20_557, false)] {
+        let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &[(&["n1.pdf", "n3.pdf"], b"c1")]);
+        w.remote.client_write(&["n1.pdf", "n3.pdf"], b"c0");
+        w.fs.remove(&["n1.pdf"]);
+        w.fs.write(&["n1.pdf"], b"c5");
+        let held = crate::names::LocalPath::from_strs(&["n1.pdf"]);
+        if read_refused {
+            w.fs.locked.push(held);
+        } else {
+            w.fs.in_use.push(held);
+        }
+        look_at_both(&mut w, &mut e);
+        assert!(
+            !listed(&e).iter().any(|(k, _)| *k == ProblemKind::Stuck),
+            "{:?}",
+            listed(&e)
+        );
+        w.fs.locked.clear();
+        w.fs.in_use.clear();
+        let period = i64::try_from(e.config().problem_retry_s).expect("small");
+        w.clock.advance(period * 1_000_000_000 + 1);
+        look_at_both(&mut w, &mut e);
+        look_at_both(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_eq!(
+            w.remote.read_path(&["n1.pdf", "n3.pdf"]).as_deref(),
+            Some(&b"c0"[..]),
+            "read refused {read_refused}"
+        );
+        let copies = conflict_copies(&w);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(copies.values().next().map(Vec::as_slice), Some(&b"c5"[..]));
+        assert_converged(&w, &e);
+    }
+}

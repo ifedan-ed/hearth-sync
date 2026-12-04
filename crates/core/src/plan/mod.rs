@@ -337,6 +337,10 @@ pub struct Planner<'a> {
     /// under the volume's rules (the scanner's): an ignored item holds its
     /// name like any other (R42).
     pub ignored_names: &'a BTreeMap<NodeId, BTreeMap<NameKey, String>>,
+    /// The nodes listed `name_clash` against each node that holds their
+    /// name (the engine's `blocked_on`, as of the pass's start), for
+    /// `Planner::cannot_sync`. Empty where the caller gives none.
+    pub listed_against: BTreeMap<NodeId, BTreeSet<NodeId>>,
     /// Nodes with an operation in flight, and those given one in this
     /// pass.
     in_flight: RefCell<BTreeSet<NodeId>>,
@@ -456,6 +460,7 @@ impl<'a> Planner<'a> {
             unconfirmed,
             ignore,
             ignored_names,
+            listed_against: BTreeMap::new(),
             in_flight: RefCell::new(in_flight),
             split_deletes,
             name_bytes_max,
@@ -531,6 +536,27 @@ impl<'a> Planner<'a> {
     /// the engine's note of them (`Engine::split_off`).
     pub fn take_split_off(&self) -> BTreeSet<NodeId> {
         std::mem::take(&mut self.split_off.borrow_mut())
+    }
+
+    /// Whether the holder `o` of a name `me` wants is listed as an item
+    /// that cannot sync, for a reason of its own. A listing whose only
+    /// reason is another item's listing ends when that item's own reason
+    /// ends, so no pair may hold each other up: a holder listed
+    /// `name_clash` against `me` itself (it waits for `me`'s name) is
+    /// not one that cannot sync. Counted as one, the person's new file
+    /// at a deleted folder's name, in use at the first look, and the
+    /// folder Hearth kept were each listed for the other for good, with
+    /// Hearth's file below the folder `Stuck` behind them (the
+    /// simulator's seed 20556).
+    fn cannot_sync(&self, o: NodeId, me: NodeId) -> bool {
+        match self.problems.get(&o) {
+            None => false,
+            Some(ProblemKind::NameClash) => !self
+                .listed_against
+                .get(&me)
+                .is_some_and(|waiting| waiting.contains(&o)),
+            Some(_) => true,
+        }
     }
 
     /// A name clash with the node that holds the name: listed, and looked
@@ -3071,7 +3097,7 @@ impl<'a> Planner<'a> {
             && orec.remote.is_none()
             && orec.synced.is_some()
             && orec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder)
-            && !self.problems.contains_key(&o)
+            && !self.cannot_sync(o, rec.node)
             && o_name.as_deref() == Some(place.name.as_str())
             && self.local_child_survives(o)? == Some(true)
         {
@@ -3086,7 +3112,7 @@ impl<'a> Planner<'a> {
         // then the clash below, listed with it.
         if me_remote_only
             && orec.synced.is_some()
-            && !self.problems.contains_key(&o)
+            && !self.cannot_sync(o, rec.node)
             && o_name.as_deref() == Some(place.name.as_str())
             && view::base_place(&orec).as_ref() != Some(place)
         {
@@ -3096,7 +3122,7 @@ impl<'a> Planner<'a> {
             }
             return Ok(Target::Wait(Some(o)));
         }
-        if self.problems.contains_key(&o) {
+        if self.cannot_sync(o, rec.node) {
             // Its holder cannot move (it is listed): this one cannot either.
             return Ok(self.clash(
                 rec.node,
@@ -3922,6 +3948,7 @@ impl<'a> Planner<'a> {
                 .problems
                 .get(&o)
                 .is_some_and(|k| !k.retried_by_slow_timer())
+                && self.cannot_sync(o, rec.node)
             {
                 return Ok(self.clash(
                     rec.node,
