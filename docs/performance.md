@@ -41,6 +41,18 @@ isolated: the round adds per-pass reads (a mount's root picture for
 `root_absent`, E68's marker before each folder made) that a database in
 memory does not price, but nothing written and no flush.
 
+Third run, the gap at 50 in flight settled: 967222a against b520032, on
+disk, 50 in flight, seven pairs alternating on the bench machine, each
+started with its load under 6. Ms a file:
+
+| | 1 | 2 | 3 | 4 | 5 | 6 | 7 | median |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| b520032 | 5.48 | 6.01 | 7.88 | 6.31 | 6.48 | 4.68 | 10.11 | 6.31 |
+| 967222a | 5.67 | 6.27 | 4.53 | 5.36 | 6.27 | 4.50 | 5.59 | 5.59 |
+
+6,052 flushes and 25,117 steps in every run of both. There is no gap:
+the one above was the machine's load.
+
 ## 2026-12-03: the round after b520032 (core-fix, a089e9d): not measured
 
 The comparison asked for (b520032 against a089e9d, `engine_first_sync`,
