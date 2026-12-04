@@ -95,6 +95,17 @@ on the final commit.
   tree rules), and a share's folder removed at its old place after
   Hearth moved the share.
 
+### The crash scenes: 2026-12-05 (found on core-fix 336da0f, gone on 22971fd)
+
+- A download cut by a crash after Hearth's content was put in place:
+  the person changed the file before the restart, and the restart
+  recorded Hearth's content as synced. The person's content was never
+  sent and nothing was listed (`races/crash-replace-file-*-20` to `-23`,
+  `races/crash-new-file-*-20` to `-22`).
+- A file's removal to the computer's trash cut by a crash: the person
+  made a new file at the name before the restart; it was never sent and
+  not listed (`races/crash-to-computer-trash-*-10`, `-11`).
+
 ## On sim-fix 7cac721 and after (model-fix 98177ec, core-fix 41f686c)
 
 The lead's rulings of 2026-12-02 on a mount's folder removed or moved on
