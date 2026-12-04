@@ -32,6 +32,8 @@ Done, one commit each with its regression (all in crates/core):
   (`Planner::cannot_sync`; the record of who is listed for whom is one
   holder per listed node, kept until that node is planned again; a
   listing's end wakes the nodes listed against it).
+- Seed 20556 as it ran: a folder that stays wakes the file parked on
+  it (E48's twin). This, not the pair's record, was the run's cause.
 - A folder made where a left share's folder was removed is the
   person's own (I3): a left mount whose folder is gone is forgotten.
 - Seed 20645: what is listed of a mount's folder is decided again
@@ -58,12 +60,12 @@ Not covered by a scene: seed 43 (by reading only); the last synced
 folder gone on both sides; an empty folder at a moved mount's place
 when the mount's folder cannot move; a ring of three listings; a pair
 listed for each other from before a restart (the record is memory).
-What listed the person's file first in the simulator's own run of
-20556 is not known from its log.
 
-The test kit could not make seed 20556's first state by an upload cut
-short (about 5,000 worlds tried, none ended listed); the scene uses a
-file a program holds at the first look, which gives the same pair.
+
+Seed 20556's own run is rebuilt in the kit (an upload session open
+at the retype, another device's edit before the engine hears of it):
+the kit needed nothing new. The earlier scene (a file a program holds
+at the first look) stays as another way into the same pair.
 
 ## 2026-12-04: a mount's folder made again under its freed number, and two faults beside it (core-fix-mount, on core-fix 444a9a6)
 
