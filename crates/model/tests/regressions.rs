@@ -17254,3 +17254,49 @@ settle
 fn seed_13874_a_file_taken_out_of_sync_stays_retired_once_across_a_settle() {
     passes_text(SEED_13874);
 }
+
+/// Seed 26185 (I7 reported wrongly, of the proof on 869f05e, span 26000;
+/// seed 49519 the same). A checker fault, from seed 42299's fix: the
+/// person's edit of `d2/n2`, renamed to `d2/cache.tmp` (a delete for
+/// sync) and on to `d2/n4`, was still taken for a content made under
+/// the name outside sync, so the rename back into sync made no new
+/// version. Fixed: a rename out of sync takes the record of what the
+/// person made there with it, as the delete for sync it is.
+const SEED_26185: &str = r#"hearth-sync-scenario 2
+seed 26185
+device "My:PC|with a name over thirty characters" ntfs +0
+---
+web mkdir "d2"
+web create "d2/n2" c4
+"My:PC|with a name over thirty characters" edit "d2/n2" c6
+"My:PC|with a name over thirty characters" rename "d2/n2" "d2/cache.tmp"
+"My:PC|with a name over thirty characters" rename "d2/cache.tmp" "d2/n4"
+settle
+"#;
+
+#[test]
+fn seed_26185_an_edit_renamed_out_of_sync_and_back_is_a_new_version() {
+    passes_text(SEED_26185);
+}
+
+/// Its companion: that version is live, and losing it from Hearth and
+/// the disk is reported.
+#[test]
+fn seed_26185_companion_the_version_renamed_back_is_live() {
+    let wrong = last_settled_changed(&Scenario::parse(SEED_26185).expect("the scenario"), |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.remove("d2/n4");
+            t.ids.remove("d2/n4");
+        });
+        for d in s.devices.values_mut() {
+            d.tree = edited(&d.tree, |t| {
+                t.entries.remove("d2/n4");
+            });
+        }
+    });
+    assert!(
+        reported(&wrong, Guarantee::I1, "c6"),
+        "{}",
+        all_found(&wrong)
+    );
+}

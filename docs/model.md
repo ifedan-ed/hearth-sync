@@ -1361,6 +1361,8 @@ narrowed a rule has its companion.
   What the person made follows their renames: a later file under the
   old name is another one (seed 42299: the synced file renamed out of
   sync to where a copy had been made, and back out, is a new version).
+  A rename out of sync ends that record, as the delete for sync it is:
+  renamed back in, the person's file is a new version (seed 26185).
 - A folder of the person's at a mount's place, let go when the mount
   leaves, holds versions of the person's own, except a synced file the
   person moved into it: that is the same file, which the engine moves

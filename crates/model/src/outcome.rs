@@ -1725,10 +1725,16 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     // to `n1`, and the synced file renamed to `cache.tmp`
                     // and back out to `n4` was taken for the copy, made
                     // there, and so for no new version).
+                    // A rename that takes them out of sync retired them
+                    // (R21 part 2): they are no longer made there, and a
+                    // rename back into sync is a creation (seed 26185: an
+                    // edit renamed to `cache.tmp` and on to `n4`).
                     if let Some(m) = made_at.get_mut(d) {
                         let (from_n, to_n) = (nfc_path(from), nfc_path(to));
+                        let out = taken_out_to.is_some();
                         *m = std::mem::take(m)
                             .into_iter()
+                            .filter(|(p, _)| !(out && is_within(p, &from_n)))
                             .map(|(p, h)| {
                                 if is_within(&p, &from_n) {
                                     (format!("{to_n}{}", &p[from_n.len()..]), h)
