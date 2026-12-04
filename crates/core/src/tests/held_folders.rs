@@ -1758,3 +1758,142 @@ fn seed_21031_a_file_of_the_persons_where_a_share_is_moved_to_is_listed() {
         Some(&b"theirs"[..])
     );
 }
+
+/// A device that synced `d6` and, in the read-only share `Club`, the
+/// folder `Club/f4.txt` holding `g` (the simulator's seed 20841).
+fn a_folder_in_a_read_only_share(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.client_mkdir(&["d6"]);
+    w.remote.client_write(&["Club", "f4.txt", "g"], b"g");
+    w.remote.mount_mut("club:1").perms = 1;
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// The web turns the folder into a file (a delete and a create, 3.5).
+fn the_web_makes_the_folder_a_file(w: &mut World) {
+    w.remote.client_delete(&["Club", "f4.txt"]);
+    w.remote.client_write(&["Club", "f4.txt"], b"c22");
+}
+
+/// The simulator's seed 20841: in a read-only share the web makes the
+/// folder `Club/f4.txt` a file while the person puts a file into that
+/// folder and moves the folder out of the share. Hearth deleted the
+/// folder, and it holds something of the person's: it stays where the
+/// person put it and is made on Hearth there, in home, with the new file;
+/// the unedited file Hearth deleted with the folder leaves (row D);
+/// Hearth's new file comes down at its name. Nothing is listed. Before,
+/// the move was undone into the share (R18) for an entry Hearth no longer
+/// has: the folder waited for a name Hearth's file held, listed `Stuck`,
+/// and the new file was listed `read_only_create` outside the share.
+#[test]
+fn seed_20841_a_folder_moved_out_of_a_read_only_share_that_hearth_made_a_file() {
+    let (mut w, mut e) = a_folder_in_a_read_only_share(20_841);
+    w.fs.write(&["Club", "f4.txt", "p3"], b"c18");
+    the_web_makes_the_folder_a_file(&mut w);
+    w.fs.mkdir_all(&["d6", "p5"]);
+    w.fs.rename(&["Club", "f4.txt"], &["d6", "p5", "f15.txt"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote
+            .read_path(&["d6", "p5", "f15.txt", "p3"])
+            .as_deref(),
+        Some(&b"c18"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Club", "f4.txt"]).as_deref(),
+        Some(&b"c22"[..])
+    );
+    assert!(
+        !w.fs.exists(&["d6", "p5", "f15.txt", "g"]),
+        "row D: {:?} {:?}",
+        w.fs.user_files().keys().collect::<Vec<_>>(),
+        w.remote.files().keys().collect::<Vec<_>>()
+    );
+    assert_converged(&w, &e);
+}
+
+/// The same where the device first sees the web's file while the folder
+/// still holds the name with the person's new file in it: the file is
+/// listed `name_clash` (the share lets nothing step aside), and the
+/// listing goes when the person moves the folder off the name. Before,
+/// nothing woke the file, which stayed listed and never came down.
+#[test]
+fn seed_20841_the_clash_of_hearths_file_ends_when_the_folder_leaves_the_name() {
+    let (mut w, mut e) = a_folder_in_a_read_only_share(20_842);
+    w.fs.write(&["Club", "f4.txt", "p3"], b"c18");
+    the_web_makes_the_folder_a_file(&mut w);
+    look_at_both(&mut w, &mut e);
+    assert!(
+        listed(&e).contains(&(ProblemKind::NameClash, "Club/f4.txt".to_owned())),
+        "{:?}",
+        listed(&e)
+    );
+    w.fs.mkdir_all(&["d6", "p5"]);
+    w.fs.rename(&["Club", "f4.txt"], &["d6", "p5", "f15.txt"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote
+            .read_path(&["d6", "p5", "f15.txt", "p3"])
+            .as_deref(),
+        Some(&b"c18"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Club", "f4.txt"]).as_deref(),
+        Some(&b"c22"[..])
+    );
+    assert_converged(&w, &e);
+}
+
+/// The same with nothing of the person's in the folder: Hearth's delete
+/// is applied where the folder now stands (row D), not after a move back
+/// into the share; Hearth's file comes down. Nothing is listed or sent.
+#[test]
+fn seed_20841_an_unchanged_folder_moved_out_leaves_with_hearths_delete() {
+    let (mut w, mut e) = a_folder_in_a_read_only_share(20_843);
+    let from = w.remote.log.len();
+    the_web_makes_the_folder_a_file(&mut w);
+    w.fs.mkdir_all(&["d6", "p5"]);
+    w.fs.rename(&["Club", "f4.txt"], &["d6", "p5", "f15.txt"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert!(!w.fs.exists(&["d6", "p5", "f15.txt"]));
+    assert_eq!(
+        w.fs.read_file(&["Club", "f4.txt"]).as_deref(),
+        Some(&b"c22"[..])
+    );
+    assert_eq!(
+        writes_since(&w, from),
+        vec!["make_folder", "read"],
+        "d6/p5 made, Hearth's file read"
+    );
+    assert_converged(&w, &e);
+}
+
+/// The same for a file: edited, moved out of the read-only share, and
+/// deleted on Hearth. Row B: the edit goes up as a new file where the
+/// person put it, in home. Nothing is listed, nothing goes back.
+#[test]
+fn seed_20841_an_edited_file_moved_out_of_a_read_only_share_that_hearth_deleted_goes_up_new() {
+    let (mut w, mut e) = a_folder_in_a_read_only_share(20_844);
+    w.fs.write(&["Club", "f4.txt", "g"], b"g edited here");
+    w.remote.client_delete(&["Club", "f4.txt", "g"]);
+    w.fs.rename(&["Club", "f4.txt", "g"], &["d6", "g"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["d6", "g"]).as_deref(),
+        Some(&b"g edited here"[..])
+    );
+    assert!(!w.fs.exists(&["Club", "f4.txt", "g"]));
+    assert_converged(&w, &e);
+}

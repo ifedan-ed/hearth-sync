@@ -2,6 +2,53 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: a move out of a mount is not undone for an entry Hearth deleted (the simulator's seed 20841)
+
+The scene. In a read-only share the web makes the folder `Club/f4.txt`
+a file while the person puts a file into that folder and moves the
+folder out of the share, to `d6/p5/f15.txt`. The device ended with the
+folder listed `Stuck`, the person's file in it listed
+`read_only_create` (outside the share), and Hearth's file `name_clash`.
+
+The outcome, from the plan's rows. A retype is a delete of the base
+node plus a create at the same name (3.5). Hearth deleted the folder;
+the device moved it and put something new in it. A folder Hearth
+deleted that holds something of the person's stays and is made again on
+Hearth (F), where the person put it: in home, with the new file. The
+unedited files Hearth deleted with it leave (row D). Hearth's new file
+comes down at its name, which nothing holds any more. Nothing is
+listed.
+
+Two faults, each fixed where it was:
+
+- The undo. A move out of a mount without the right to delete is undone
+  on the device (R18), so that the entry's synced place is never the one
+  it left. That was applied to an entry Hearth no longer has: the folder
+  went back for a name Hearth's new file held, and each waited for the
+  other. Now, in the planner's cross-mount step, an item whose entry
+  Hearth deleted is neither undone nor copied: one that leaves by the
+  rows leaves by them where it stands (row D), and one that stays
+  (edited, or holding something that stays:
+  `Planner::local_child_survives`) passes to the mount around it
+  (`Write::PutNode`) and goes up new there by the ordinary rows. The
+  node keeps its identity, so what is unedited inside a kept folder is
+  still at its base's place in it and leaves by row D; given a new node,
+  those files read as moved out of a deleted folder (R8) and went up
+  again.
+- The stale listing. Where the device saw Hearth's file while the
+  folder still held the name, the file was listed `name_clash` (the
+  share lets nothing step aside: `Planner::aside_on_hearth`) with
+  nothing to wake it when the folder left the name. It now looks again
+  when the folder changes or goes, as every other clash does.
+
+Regressions, all failing on the planner before:
+`seed_20841_a_folder_moved_out_of_a_read_only_share_that_hearth_made_a_file`,
+`seed_20841_the_clash_of_hearths_file_ends_when_the_folder_leaves_the_name`,
+`seed_20841_an_unchanged_folder_moved_out_leaves_with_hearths_delete`,
+`seed_20841_an_edited_file_moved_out_of_a_read_only_share_that_hearth_deleted_goes_up_new`.
+The seed's scene was also run at 196 points of the engine's progress
+between the three changes; all end as above.
+
 ## 2026-12-04: a mount moved onto the person's folder (the simulator's seeds 21031 and 21045; the ruling on a mount at a deleted folder's name; E49, E62, I3)
 
 The fault. Hearth moves a share the device already syncs (its folder

@@ -799,18 +799,50 @@ impl<'a> Planner<'a> {
             && self.local_place(&rec) != view::base_place(&rec)
             && self.base_mount(s)?.is_none_or(|bm| bm == rec.mount)
         {
-            // Out of a mount without the right to delete, or into one
-            // without the right to create: undone on the device (R18),
-            // so the file's synced place is never the one it left.
-            let into = self.mounts.get(&prec.mount);
-            if !mount.perms.allows(Perms::DELETE)
-                || into.is_none_or(|m| !m.perms.allows(Perms::CREATE))
-            {
-                return self.undo_move(&rec);
-            }
-            let outside = |m: &MountRow| matches!(m.kind, MountKind::External | MountKind::Remote);
-            if outside(mount) || into.is_some_and(outside) {
-                return self.split_local(&rec);
+            // Hearth no longer has the entry (it deleted it; a retype is
+            // a delete and a create, 3.5): there is nothing to move, to
+            // undo or to copy. An item that leaves by the rows leaves by
+            // them (row D; a folder that keeps nothing). One that stays
+            // (edited, or holding something that stays) is the person's
+            // item where it stands: the node passes to the mount around
+            // it and goes up new there by the ordinary rows (row B; a
+            // kept folder is made again, and the unedited rest of it,
+            // still at its base's place in it, leaves). Undone into the
+            // mount it left, a folder went back for a name Hearth's new
+            // file held, each waited for the other, listed `Stuck`, and
+            // what the person made in it was listed `read_only_create`
+            // outside the read-only share (the simulator's seed 20841).
+            let gone = if rec.remote.is_none() {
+                match self.local_child_survives(n)? {
+                    Some(true) => {
+                        let mut w =
+                            vec![Write::PutNode(n, prec.mount.clone()), Write::MarkDirty(n)];
+                        for c in self.store.local_children(n)? {
+                            w.push(Write::MarkDirty(c));
+                        }
+                        return Ok(Decision::Record(w));
+                    }
+                    Some(false) => true,
+                    None => return Ok(Decision::NotReady),
+                }
+            } else {
+                false
+            };
+            if !gone {
+                // Out of a mount without the right to delete, or into one
+                // without the right to create: undone on the device (R18),
+                // so the file's synced place is never the one it left.
+                let into = self.mounts.get(&prec.mount);
+                if !mount.perms.allows(Perms::DELETE)
+                    || into.is_none_or(|m| !m.perms.allows(Perms::CREATE))
+                {
+                    return self.undo_move(&rec);
+                }
+                let outside =
+                    |m: &MountRow| matches!(m.kind, MountKind::External | MountKind::Remote);
+                if outside(mount) || into.is_some_and(outside) {
+                    return self.split_local(&rec);
+                }
             }
         }
         match &rec.synced {
@@ -2855,7 +2887,7 @@ impl<'a> Planner<'a> {
             && o_name.as_deref() == Some(place.name.as_str())
             && self.local_child_survives(o)? == Some(true)
         {
-            return Ok(Target::Instead(self.aside_on_hearth(rec)));
+            return Ok(Target::Instead(self.aside_on_hearth(rec, o)));
         }
         // R51, the other half: this entry of Hearth's is not in the base,
         // and the person moved a synced node onto exactly its name here.
@@ -2872,7 +2904,7 @@ impl<'a> Planner<'a> {
         {
             let o_folder = orec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
             if o_folder && rec.remote.as_ref().is_some_and(|r| r.kind == Kind::File) {
-                return Ok(Target::Instead(self.aside_on_hearth(rec)));
+                return Ok(Target::Instead(self.aside_on_hearth(rec, o)));
             }
             return Ok(Target::Wait(Some(o)));
         }
@@ -4088,7 +4120,9 @@ impl<'a> Planner<'a> {
             (Kind::File, Kind::Folder) => {
                 Ok(aside(local, PlannedOp::new(OpKind::ConflictAsideLocal)))
             }
-            (Kind::Folder, Kind::File) if remote.node == me => Ok(self.aside_on_hearth(remote)),
+            (Kind::Folder, Kind::File) if remote.node == me => {
+                Ok(self.aside_on_hearth(remote, local.node))
+            }
             (Kind::Folder, Kind::File) => Ok(Decision::Wait(Some(remote.node))),
         }
     }
@@ -4096,8 +4130,10 @@ impl<'a> Planner<'a> {
     /// Hearth's file steps aside for a folder of its name on the device:
     /// its own entry is renamed to a conflict copy's name on Hearth (R11),
     /// with its condition. Listed instead where the mount allows no such
-    /// rename.
-    fn aside_on_hearth(&self, remote: &NodeRecord) -> Decision {
+    /// rename, and looked at again when the folder (`holder`) changes or
+    /// goes: listed without that, the file stayed `name_clash` after the
+    /// person moved the folder off the name (the simulator's seed 20841).
+    fn aside_on_hearth(&self, remote: &NodeRecord, holder: NodeId) -> Decision {
         let Some(r) = &remote.remote else {
             return Decision::Wait(None);
         };
@@ -4105,6 +4141,7 @@ impl<'a> Planner<'a> {
             return Decision::Wait(None);
         };
         if !m.perms.allows(Perms::DELETE | Perms::CREATE) {
+            self.blockers.borrow_mut().insert(remote.node, holder);
             return Decision::Problem(
                 ProblemKind::NameClash,
                 "a file on Hearth has this folder's name, in a read-only folder".into(),

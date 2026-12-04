@@ -332,6 +332,12 @@ A hold keeps names and moves, never unsent content.
   what is made in it meanwhile survives) and the mount's folder moves
   there (seeds 21031 and 21045).
 
+- A move across mounts that the rights refuse is undone on the device
+  (R18) only while Hearth has the entry. Where Hearth deleted it, the
+  item leaves by the rows where it stands, or, if it stays (edited, or
+  a folder holding something that stays), passes to the mount around
+  it with its node and goes up new there (seed 20841).
+
 ### The guards around a pass (3.11)
 
 - The root guard. The root marker and the volume are checked at every
