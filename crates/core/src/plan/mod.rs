@@ -1167,7 +1167,9 @@ impl<'a> Planner<'a> {
         // again, and the move is followed. Hearth's own next change of
         // the item plans it as ever. A move the person made too is left to
         // the ordinary rows. (Seed 20983: the file waited for the folder,
-        // unlisted, at a place where Hearth has nothing.)
+        // unlisted, at a place where Hearth has nothing.) The test of the
+        // two folders only spares the walk for the common item, whose
+        // folder on Hearth is its folder here.
         if let Some(parent) = p.parent
             && p.parent != lp.parent
             && view::base_place(rec).as_ref() == Some(&lp)
@@ -2635,13 +2637,15 @@ impl<'a> Planner<'a> {
     /// file parked on it).
     ///
     /// This cannot repeat without a new change: it holds only while the
-    /// holder is neither in flight nor already to be planned, and only
-    /// when the holder's decision would now be a step or a record, after
-    /// which it is no longer the listed holder of the name. A holder whose
-    /// decision would be its listing again is left as it is.
+    /// holder is not already to be planned (else the entry, planned before
+    /// it in every pass, would ask again for ever), and only when the
+    /// holder's decision would now be the pairing's step or record, after
+    /// which it is no longer the listed holder of the name. A holder in
+    /// flight pairs as "wait" (`pair`), one not hashed never comes this
+    /// far (`check_local_target`), and one whose decision would be its
+    /// listing again is left as it is.
     fn stale_read_only_holder(&self, holder: &NodeRecord) -> StoreResult<bool> {
         if self.problems.get(&holder.node) != Some(&ProblemKind::ReadOnly)
-            || self.busy(holder.node)
             || self.is_dirty(holder.node)?
         {
             return Ok(false);
@@ -2649,10 +2653,7 @@ impl<'a> Planner<'a> {
         let Some((place, _)) = self.place_onto_hearth(holder)? else {
             return Ok(false);
         };
-        Ok(matches!(
-            self.pairs_in_read_only(holder, &place)?,
-            Some(Decision::Op(_) | Decision::Record(_))
-        ))
+        Ok(self.pairs_in_read_only(holder, &place)?.is_some())
     }
 
     /// Whether `n` is marked dirty: a pass will plan it without anything
@@ -2849,21 +2850,21 @@ impl<'a> Planner<'a> {
             ));
         }
         if o_local_only && me_remote_only {
-            // The holder is a file the disk will not let the engine read
-            // (listed `denied` or `in_use`, E22): whether the two are one
-            // item cannot be told, and the holder can neither be adopted
-            // nor step aside. This entry is the clash, listed, and looks
-            // again when the holder is read or goes. Paired instead, it
-            // answered "not ready" for a hash that is the holder's to
-            // bring and marks only the holder dirty: it was unlisted
-            // meanwhile, and never planned again once the holder was read
-            // and had stepped aside (seed 20925: Hearth's file was never
-            // downloaded).
-            if self.problems.contains_key(&o)
-                && orec
-                    .local
-                    .as_ref()
-                    .is_some_and(|l| l.kind == Kind::File && l.hash.is_none())
+            // The holder is a file with no hash. A pass runs only when no
+            // file waits to be read, so it is one the disk will not let
+            // the engine read, listed for it (`denied`, `in_use`, still
+            // being written; E22): whether the two are one item cannot be
+            // told, and the holder can neither be adopted nor step aside.
+            // This entry is the clash, listed, and looks again when the
+            // holder is read or goes. Paired instead, it answered "not
+            // ready" for a hash that is the holder's to bring and marks
+            // only the holder dirty: it was unlisted meanwhile, and never
+            // planned again once the holder was read and had stepped
+            // aside (seed 20925: Hearth's file was never downloaded).
+            if orec
+                .local
+                .as_ref()
+                .is_some_and(|l| l.kind == Kind::File && l.hash.is_none())
             {
                 return Ok(self.clash(
                     rec.node,
@@ -2908,18 +2909,17 @@ impl<'a> Planner<'a> {
                     ),
                 ));
             }
-            let paired = self.pair(&orec, rec, rec.node)?;
-            // The holder is to step aside by its own decision, but it
-            // decided before this entry arrived: a creation in a folder
-            // the device may not add to, listed `read_only_create`, which
-            // nothing of its own plans again. It decides again first, now
-            // paired with this entry (`pairs_in_read_only`, E66; seed
-            // 21177: it held the name for good, and this entry was never
-            // downloaded nor listed).
-            if paired == Decision::Wait(Some(o)) && self.stale_read_only_holder(&orec)? {
+            // The holder decided before this entry arrived: a creation
+            // in a folder the device may not add to, listed
+            // `read_only_create`, which nothing of its own plans again.
+            // It decides again first, now paired with this entry
+            // (`pairs_in_read_only`, E66; seed 21177: it held the name for
+            // good, and this entry, waiting for it to step aside, was
+            // never downloaded nor listed).
+            if self.stale_read_only_holder(&orec)? {
                 return Ok(Target::Instead(Decision::Record(vec![Write::MarkDirty(o)])));
             }
-            return Ok(Target::Instead(paired));
+            return Ok(Target::Instead(self.pair(&orec, rec, rec.node)?));
         }
         // A folder that stayed on the device only because Hearth deleted it
         // while it held what sync does not take: ignored files (3.14,

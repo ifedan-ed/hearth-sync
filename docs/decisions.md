@@ -50,7 +50,11 @@ Regressions (`tests/unconverged.rs`):
 `seed_20983_a_file_moved_into_a_folder_the_device_cannot_hold_waits_listed`
 (with an edit each way and the folder's rename),
 `seed_20983_a_file_moved_below_a_folder_the_device_cannot_hold_waits_listed`,
-`seed_20983_the_waiting_file_restarted_moved_back_or_deleted`, and the
+`seed_20983_the_waiting_file_restarted_moved_back_or_deleted`,
+`seed_20983_the_waiting_file_follows_when_its_folder_is_merged_with_one_here`
+(the blocker's wake),
+`seed_20983_the_waiting_file_renamed_on_the_device_loses_and_sends_nothing`
+(the open point below: only that nothing is lost or sent), and the
 limit, which passes before and after,
 `seed_20983_a_move_into_a_folder_kept_under_its_old_name_is_followed`.
 
@@ -78,17 +82,19 @@ listed.
 The fix. The entry that finds such a holder has it planned again
 before it waits (`Planner::stale_read_only_holder`, in
 `check_local_target`; the way E48's folder wakes the file parked on
-it): only when the pairing answers "wait for the holder", the holder is
-listed `read_only_create`, is neither in flight nor already to be
-planned (`is_dirty`), and its own decision would now be a step or a
-record. So it cannot repeat without a new change: once planned the
-holder steps aside, and a holder whose decision would be its listing
-again is left alone.
+it): only when the holder is
+listed `read_only_create`, is not already to be planned (`is_dirty`:
+an entry planned before the holder in every pass would otherwise ask
+again for ever), and its own decision would now be the pairing. So it
+cannot repeat without a new change: once planned the holder pairs, and
+a holder whose decision would be its listing again is left alone.
 
 Regressions (`tests/unconverged.rs`):
 `seed_21177_hearths_file_takes_the_name_a_listed_read_only_creation_held`
 (ext4, APFS and NTFS rules),
 `seed_21177_a_listed_read_only_creation_met_by_an_equal_file_or_a_folder`,
+`seed_21177_an_entry_known_first_and_renamed_onto_a_listed_creation`
+(the entry planned before the holder),
 and the limit, which passes before and after,
 `seed_21177_a_listed_creation_in_another_spelling_stays_e40s`.
 
@@ -108,8 +114,9 @@ listed, before or after.
 
 The rule. "Not ready" is the answer of the node whose own hash is
 missing, never of another. An entry of Hearth's whose name on the
-device is held by the device's own file that the disk will not let the
-engine read (listed `denied`, `in_use` or still being written) is the
+device is held by the device's own file with no hash (a pass runs only
+when no file waits to be read, so it is one the disk will not let the
+engine read: listed `denied`, `in_use` or still being written) is the
 name clash of that moment: listed `name_clash` with the holder
 (`Planner::check_local_target`, before any pairing), so it is planned
 again when the holder is read or goes, as every clash is

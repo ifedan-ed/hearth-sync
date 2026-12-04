@@ -384,6 +384,49 @@ fn seed_21177_a_listed_creation_in_another_spelling_stays_e40s() {
     }
 }
 
+/// Seed 21177 with Hearth's entry known to the device before the
+/// creation: it stands under a name the volume cannot hold (listed), the
+/// person makes a file in the share (listed `read_only_create`), and the
+/// web renames the entry onto that file's name. The entry is planned
+/// before the file in every pass; it asks for the file to be planned
+/// again once, not in every pass for ever (`Planner::is_dirty`).
+#[test]
+fn seed_21177_an_entry_known_first_and_renamed_onto_a_listed_creation() {
+    let (mut w, mut e) = team_without_create(21181, VolumeRules::WINDOWS);
+    w.remote.client_write(&["Team", "n?.txt"], b"c12");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.fs.write(&["Team", "n.txt"], b"c11");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        listed(&e)
+            .into_iter()
+            .map(|(k, _, _)| k)
+            .collect::<Vec<_>>(),
+        vec![ProblemKind::NameNotHoldable, ProblemKind::ReadOnly]
+    );
+    w.remote
+        .client_move(&["Team", "n?.txt"], &["Team", "n.txt"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "n.txt"]).as_deref(),
+        Some(&b"c12"[..]),
+        "Hearth's file at the name\n{}",
+        shown(&w, &e)
+    );
+    let copies = conflict_copies(&w);
+    assert_eq!(copies.values().collect::<Vec<_>>(), vec![&b"c11".to_vec()]);
+    let l = listed(&e);
+    assert!(
+        l.len() == 1 && l[0].0 == ProblemKind::ReadOnly && copies.contains_key(&l[0].1),
+        "{l:?}"
+    );
+    assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
+    assert_quiet(&mut w, &mut e, "known first");
+}
+
 // ----- seed 20983 -----
 
 /// A device whose volume cannot hold `what?` (Windows' names), with
@@ -576,4 +619,71 @@ fn seed_20983_a_move_into_a_folder_kept_under_its_old_name_is_followed() {
     );
     assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
     assert_quiet(&mut w, &mut e, "kept under its old name");
+}
+
+/// The open point of seed 20983 (docs/decisions.md; no rule is built):
+/// the person renames the waiting file on the device. What is held here
+/// is only what must hold whatever is ruled: nothing is lost, nothing is
+/// sent to the entry Hearth moved, the file is left as the person named
+/// it, and the engine settles with its store consistent.
+#[test]
+fn seed_20983_the_waiting_file_renamed_on_the_device_loses_and_sends_nothing() {
+    let (mut w, mut e) = seed_20983_scene(20988);
+    w.remote.client_move(&["f8.txt"], &["what?", "f8.txt"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.fs.rename(&["f8.txt"], &["g8.txt"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["g8.txt"]).as_deref(), Some(&b"c5"[..]));
+    assert_eq!(
+        w.remote.files().into_iter().collect::<Vec<_>>(),
+        vec![("what?/f8.txt".to_owned(), b"c5".to_vec())],
+        "Hearth as it was"
+    );
+    assert_empty(&w.remote.busy_requests_since(from));
+    assert_empty(&check_consistency(e.store()).expect("readable"));
+    let obs = e.observe().expect("ok");
+    let node = obs
+        .nodes
+        .iter()
+        .find(|n| n.local_path == Some(LocalPath::from_strs(&["g8.txt"])))
+        .expect("the file's node");
+    assert_eq!(
+        node.synced.as_ref().map(|s| s.name.as_str()),
+        Some("f8.txt"),
+        "the base still says what both sides held"
+    );
+}
+
+/// Seed 20983 where the folder comes to the device by a merge, not by
+/// being made: in a share without the right to create, the waiting file's
+/// folder on Hearth (`what?`) is renamed to `what`, a name the person's
+/// own empty folder holds here. The two folders become one, which wakes
+/// no entry below Hearth's folder by itself: the waiting file is planned
+/// again as that folder's blocked item (`Engine::blocked_on`) and follows.
+#[test]
+fn seed_20983_the_waiting_file_follows_when_its_folder_is_merged_with_one_here() {
+    let (mut w, mut e) = team_without_create(20989, VolumeRules::WINDOWS);
+    w.remote.client_mkdir(&["Team", "what?"]);
+    w.remote
+        .client_move(&["Team", "kept.txt"], &["Team", "what?", "kept.txt"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team", "kept.txt"]), "{}", shown(&w, &e));
+    w.fs.mkdir_all(&["Team", "what"]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    w.remote.client_move(&["Team", "what?"], &["Team", "what"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "what", "kept.txt"]).as_deref(),
+        Some(&b"kept"[..]),
+        "the file followed into the merged folder\n{}",
+        shown(&w, &e)
+    );
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
 }
