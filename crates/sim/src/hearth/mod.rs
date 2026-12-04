@@ -598,9 +598,11 @@ pub struct Hearth {
     revoked: BTreeMap<String, u32>,
     /// Bytes the account may hold (none: unlimited).
     pub quota: Option<u64>,
-    /// The paths mounts left from (`set_share_present`): a departed
-    /// mount's place stays one after it comes back elsewhere (Q3).
-    left_from: BTreeSet<String>,
+    /// The paths mounts left from (`set_share_present`), each with the
+    /// mounts (`MountDef::id`) that left from it: a departed mount's
+    /// place stays one after it comes back elsewhere (Q3), and when
+    /// another mount is placed there (`is_departed_mount_path`).
+    left_from: BTreeMap<String, BTreeSet<String>>,
     /// The person's organisation requires new top folders end to end
     /// encrypted (contract (p)): a plain folder made directly in home's
     /// root through this API is 403 `e2ee_required`. A setting of the
@@ -836,7 +838,7 @@ impl Hearth {
             refused_since: BTreeSet::new(),
             revoked: BTreeMap::new(),
             quota: None,
-            left_from: BTreeSet::new(),
+            left_from: BTreeMap::new(),
             e2ee: E2eePolicy::Off,
             service: Service::Up,
             gone_for_good: Vec::new(),
@@ -1798,15 +1800,28 @@ impl Hearth {
     /// Whether `path` is where a share sat that has left the person's
     /// tree (R6: what a device lists as `no_longer_shared` is that
     /// folder, not what is below it).
+    ///
+    /// The place stays a departed mount's until a mount that left from
+    /// it is there again. Another mount placed there meanwhile ends
+    /// nothing (quick 20883 on 0a9c495: the share "Team (2)" left, and
+    /// the share "Team", arriving while the person had a folder "Team",
+    /// was placed at "Team (2)"; the device's folder there is still the
+    /// departed share's, which the arriving one waits behind).
     #[must_use]
     pub fn is_departed_mount_path(&self, path: &str) -> bool {
-        !self.is_mount_path(path)
-            && (self
-                .state
-                .mounts
-                .iter()
-                .any(|m| !m.present && !m.path.is_empty() && m.path == path)
-                || self.left_from.contains(path))
+        let left = self.left_from.get(path);
+        let back = self
+            .state
+            .mounts
+            .iter()
+            .any(|m| m.present && m.path == path && left.is_none_or(|ids| ids.contains(&m.id)));
+        !back
+            && (left.is_some()
+                || self
+                    .state
+                    .mounts
+                    .iter()
+                    .any(|m| !m.present && !m.path.is_empty() && m.path == path))
     }
 
     /// The rights bits of the present mount a path of the person's tree
@@ -1847,7 +1862,11 @@ impl Hearth {
             // Where it left from: the device's folder there stays a
             // departed mount's, also once the mount is back at another
             // place (the lead's ruling Q3).
-            self.left_from.insert(self.state.mounts[i].path.clone());
+            let m = &self.state.mounts[i];
+            self.left_from
+                .entry(m.path.clone())
+                .or_default()
+                .insert(m.id.clone());
         }
         if present && let Some(free) = self.free_place(path) {
             self.state.mounts[i].path = free;

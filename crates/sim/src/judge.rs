@@ -5328,6 +5328,33 @@ mod tests {
             listing_found(&h, "Other", ProblemKind::MountGone).0.len(),
             1
         );
+        // The share itself back at its place ends it.
+        assert!(h.set_share_present("Team", true));
+        assert_eq!(
+            listing_found(&h, "Team", ProblemKind::MountGone).0.len(),
+            1,
+            "back"
+        );
+    }
+
+    /// Quick 20883 on 0a9c495: another share placed where one left from
+    /// ends nothing. "Team (2)" leaves; "Team", arriving while the person
+    /// has a folder "Team", is placed at "Team (2)"; the device's folder
+    /// there is still the departed share's.
+    #[test]
+    fn a_departed_mounts_place_stays_one_when_another_mount_is_placed_there() {
+        let share = |name| crate::scenario::MountSpec::share(name, 31, true, true);
+        let mut h = Hearth::new(
+            crate::clock::WorldTime::new(),
+            1,
+            &[share("Team"), share("Team (2)")],
+        );
+        assert!(h.set_share_present("Team", false));
+        assert!(h.set_share_present("Team (2)", false));
+        assert!(h.web_mkdir("Team"));
+        assert!(h.set_share_present("Team", true));
+        assert!(h.is_mount_path("Team (2)"), "placed at the free name");
+        assert_none(&listing_found(&h, "Team (2)", ProblemKind::MountGone).0);
     }
 
     /// The plan's 3.13 for a mount Hearth said to ask about (4, `prompt:
