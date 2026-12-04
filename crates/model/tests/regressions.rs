@@ -17215,3 +17215,42 @@ fn seed_40177_companion_the_file_in_the_folder_let_go_is_live() {
         all_found(&wrong)
     );
 }
+
+/// Seed 13874 (I7 reported wrongly, of the proof on ac6f675, span 12000).
+/// The fault of seed 7352 across a settled point: Lap renamed the web's
+/// `n16` to `.~lock.report.odt#` (a delete for sync) and, after the
+/// settle, copied it to `n18` and made the original a folder. The record
+/// of what a rename took out lasted only to the settled point, so the
+/// type change retired `c73` a second time while the copy was live.
+/// Fixed: that record lasts until the file comes back into sync.
+const SEED_13874: &str = r#"hearth-sync-scenario 2
+seed 13874
+device "Lap" ntfs +46800
+---
+web mkdir "d11"
+web mkdir "d11/n2"
+web mkdir "d11/n2/n3"
+web mkdir "d11/n2/n3/n4"
+web mkdir "d11/n2/n3/n4/n5"
+web mkdir "d11/n2/n3/n4/n5/n6"
+web mkdir "d11/n2/n3/n4/n5/n6/n7"
+web mkdir "d11/n2/n3/n4/n5/n6/n7/n8"
+web mkdir "d11/n2/n3/n4/n5/n6/n7/n8/n9"
+web mkdir "d11/n2/n3/n4/n5/n6/n7/n8/n9/n10"
+web mkdir "d11/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11"
+web mkdir "d11/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12"
+web mkdir "d11/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13"
+web mkdir "d11/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14"
+web rename "d11" "d12"
+web create "d12/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n16" c73
+"Lap" rename "d12/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n16" "d12/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/.~lock.report.odt#"
+settle
+"Lap" copy "d12/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/.~lock.report.odt#" "d12/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n18"
+"Lap" retype "d12/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/.~lock.report.odt#" c80
+settle
+"#;
+
+#[test]
+fn seed_13874_a_file_taken_out_of_sync_stays_retired_once_across_a_settle() {
+    passes_text(SEED_13874);
+}

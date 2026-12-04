@@ -1177,6 +1177,12 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // never saw the first half of is a move (seed 4783), and gives back
     // what the first half retired.
     let mut taken_out: BTreeMap<String, Vec<(String, Hash, Place)>> = BTreeMap::new();
+    // Per device, across settled points: the files its person's renames
+    // took out of sync, by the path (NFC) they went to and their content,
+    // retired then once and for all. A later replace or delete of such a
+    // file out there retires nothing more; renamed back into sync it is
+    // a creation, and the record goes.
+    let mut retired_out: BTreeMap<String, Vec<(String, Hash)>> = BTreeMap::new();
     // The files each device's person moved out of a departed share's
     // folder, by (device, the path it had there, NFC; content): each goes
     // up once as a file of its own (R6, seeds 12827 and 51322).
@@ -1449,10 +1455,11 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // retires nothing more (seed 7352: the synced `n4` renamed
                 // to `Thumbs.db` and then edited; the edit read as a
                 // second delete of `c3`, while a copy of `c3` the person
-                // had made was live at `n2`).
+                // had made was live at `n2`; seed 13874: also after a
+                // settled point between the two).
                 if let Side::Device(d) = &side
-                    && taken_out.get(d).is_some_and(|out| {
-                        out.iter().any(|(went, h, _)| {
+                    && retired_out.get(d).is_some_and(|out| {
+                        out.iter().any(|(went, h)| {
                             *h == file.hash && is_within(&nfc_path(&file.path), went)
                         })
                     })
@@ -1503,6 +1510,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 if retired.insert((h.clone(), place.clone())) {
                     retire(&mut live, &h);
                     if let (Side::Device(d), Some(to)) = (&side, &taken_out_to) {
+                        retired_out
+                            .entry(d.clone())
+                            .or_default()
+                            .push((to.clone(), h.clone()));
                         taken_out.entry(d.clone()).or_default().push((
                             to.clone(),
                             h.clone(),
@@ -1677,6 +1688,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                                     .any(|(q, kk)| nfc_path(q) == *row && kk.hash() == Some(h))
                         })
                     };
+                    // What comes back into sync is no longer out there.
+                    if let Some(out) = retired_out.get_mut(d) {
+                        out.retain(|(went, _)| !is_within(went, &from_n));
+                    }
                     // (Such a move unseen was no delete for sync either: what
                     // the rename in retired is live again.)
                     if let Some(out) = taken_out.get_mut(d) {

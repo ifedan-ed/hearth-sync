@@ -1351,6 +1351,8 @@ narrowed a rule has its companion.
   out there afterwards retires nothing more (seed 7352, and 13874 and
   47002 the same: a checker fault in `outcome::check_outcome`; the copy
   the person had made of it and brought into sync is a live version).
+  That holds across settled points, until the file comes back into
+  sync (seed 13874).
   A lost database's disk file that gives such a content life again is
   that life's one file on Hearth, not one more beside it (seed 8451's
   companion: Lap's `c4` comes back once). What a lost database's disk
