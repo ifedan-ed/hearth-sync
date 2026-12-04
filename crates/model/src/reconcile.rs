@@ -870,7 +870,12 @@ pub fn reconcile(
                 out.listed.insert(*id, Listing::MountRoot);
             }
         } else if d.local.moves() && d.place_from == Pick::Local && !d.device_only {
-            let target_perms = folder_perms(local, d.server.parent, ctx);
+            // (By the place too: the folder a share left behind and
+            // takes back has an id of its own on the device until the
+            // merge makes it the mount's; seed 1048: a home folder moved
+            // into it was sent into a read-only share.)
+            let target_perms = folder_perms(local, d.server.parent, ctx)
+                & rights_at(local.path(d.server.parent), remote, ctx);
             let source_holds = source_perms & perms::DELETE == 0 && remote.has(*id);
             if source_holds || target_perms & perms::CREATE == 0 {
                 let back = remote.get(*id).or(base.get(*id));
@@ -1716,12 +1721,19 @@ fn folder_perms(tree: &IdTree, folder: NodeId, ctx: &DeviceContext) -> u8 {
 /// companion shape: read by ids alone, the new file was uploaded into a
 /// read-only share, which Hearth refuses, sync-api 5.2).
 fn place_perms(tree: &IdTree, folder: NodeId, ctx: &DeviceContext) -> u8 {
-    let Some(path) = tree.path(folder) else {
+    rights_at(tree.path(folder), tree, ctx)
+}
+
+/// The rights at `path` (a folder's, by names from the top) by the
+/// mounts' roots as `roots` has them: the nearest mount at that path or
+/// above it; every right where there is none, or no path.
+fn rights_at(path: Option<Vec<String>>, roots: &IdTree, ctx: &DeviceContext) -> u8 {
+    let Some(path) = path else {
         return perms::ALL;
     };
     ctx.mounts
         .iter()
-        .filter_map(|m| tree.path(m.root).map(|root| (root, m.perms)))
+        .filter_map(|m| roots.path(m.root).map(|root| (root, m.perms)))
         .filter(|(root, _)| {
             root.len() <= path.len() && root.iter().zip(&path).all(|(a, b)| nfc(a) == nfc(b))
         })

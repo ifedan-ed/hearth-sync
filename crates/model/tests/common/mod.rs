@@ -5200,9 +5200,21 @@ impl World {
                 false
             };
             let takes = |change: &Change| self.can_take(change, &s.server, goes_whole);
+            // And an edit goes before the moves, where Hearth takes it
+            // now: its entry, or a folder above it, may be on its way
+            // into a mount that gives no right to update (seeds 9796,
+            // 5104, 7394, 14331, 24, 3374: a folder moved into a share
+            // that may be added to and not changed, a file in it edited;
+            // sent after the move, the edit was refused, and the round
+            // had planned it as sent).
             let next = pending
                 .iter()
-                .position(|(_, _, change)| below_a_move(change) && takes(change))
+                .position(|(_, _, change)| matches!(change, Change::Content(..)) && takes(change))
+                .or_else(|| {
+                    pending
+                        .iter()
+                        .position(|(_, _, change)| below_a_move(change) && takes(change))
+                })
                 .or_else(|| pending.iter().position(|(_, _, change)| takes(change)));
             let Some(next) = next else {
                 asides += 1;

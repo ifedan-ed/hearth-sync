@@ -20078,3 +20078,193 @@ fn review7_finding_2_companion_a_write_into_the_mount_or_the_edit_taken_away_is_
         all_found(&wrong)
     );
 }
+
+// The reading of the proof on 58d92bf (2026-12-04): seeds the round's
+// refusing Hearth (sync-api 5.2) made fail in the stand-in itself.
+
+/// Seed 24: an edit and a move into a share that may be added to and not
+/// changed: the stand-in sent the move first, and Hearth then refused the
+/// edit it had planned ("could not send a write it planned"). The edit
+/// goes first, while its entry is where the right to update is.
+#[test]
+fn seed_24_of_the_reading_on_58d92bf_passes() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 24
+device "Lap" hfsplus +19800
+mount "Club" trash=yes versions=no perms=5 at-start=yes kind=share
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "d2/n3" c1
+web create "d1/n4" c5
+web copy "d2/n3" "n5"
+"Lap" retype "n5" c6
+fault "Lap" offline
+"Lap" rename "d1" "n5/d1"
+"Lap" edit "n5/d1/n4" c15
+"Lap" rename "n5/d1/n4" "Club/n7"
+settle
+"#,
+    );
+}
+
+/// Seed 1048: a home folder moved into the folder a read-only share left
+/// behind and took back: that folder has an id of its own on the device
+/// until the merge makes it the mount's, the move's target was judged by
+/// ids alone, and the stand-in planned a move Hearth refuses. The target
+/// is judged by its place too (`reconcile::rights_at`), and the move is
+/// undone (R18).
+#[test]
+fn seed_1048_of_the_reading_on_58d92bf_passes() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 1048
+device "My:PC|with a name over thirty characters" apfs +3600
+mount "Team" trash=yes versions=no perms=1 at-start=yes kind=team
+---
+web mkdir "d2"
+fault "My:PC|with a name over thirty characters" offline
+"My:PC|with a name over thirty characters" rename "d2" "Team/d2"
+admin share-leave "Team"
+admin share-arrive "Team"
+settle
+"#,
+    );
+}
+
+/// Seed 3374: an edit and a move into a share that may be added to and not
+/// changed: the stand-in sent the move first, and Hearth then refused the
+/// edit it had planned ("could not send a write it planned"). The edit
+/// goes first, while its entry is where the right to update is.
+#[test]
+fn seed_3374_of_the_reading_on_58d92bf_passes() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 3374
+device "Lap" ext4 +3600
+mount "Team" trash=yes versions=no perms=31 at-start=no kind=share
+mount "Club" trash=no versions=yes perms=5 at-start=yes kind=team
+---
+web mkdir "d1"
+web mkdir "d2"
+"Lap" mkdir "Club/d6"
+"Lap" create "d2/n5" c8
+fault "Lap" offline
+web rename "d1" "Club/d6/d10"
+"Lap" edit "d2/n5" c13
+"Lap" rename "d2/n5" "d1/n7"
+settle
+"#,
+    );
+}
+
+/// Seed 5104: an edit and a move into a share that may be added to and not
+/// changed: the stand-in sent the move first, and Hearth then refused the
+/// edit it had planned ("could not send a write it planned"). The edit
+/// goes first, while its entry is where the right to update is.
+#[test]
+fn seed_5104_of_the_reading_on_58d92bf_passes() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 5104
+device "Phone-1" apfs +46800
+mount "Club" trash=yes versions=no perms=5 at-start=yes kind=team
+---
+web mkdir "d1"
+web create "d1/n2" c2
+fault "Phone-1" offline
+"Phone-1" rename "d1" "Club/d1"
+"Phone-1" edit "Club/d1/n2" c10
+settle
+"#,
+    );
+}
+
+/// Seed 6866: red in the reading on 58d92bf (I10), green since the seventh
+/// review's fixes; kept as it was found.
+#[test]
+fn seed_6866_of_the_reading_on_58d92bf_passes() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 6866
+device "Lap" ext4 +46800
+mount "Team" trash=yes versions=no perms=31 at-start=yes kind=team
+mount "Club" trash=no versions=yes perms=1 at-start=no kind=share
+---
+web create "Team/n2" c1
+"Lap" rename "Team/n2" "Team/n3"
+"Lap" delete "Team"
+"Lap" mkdir "Team"
+"Lap" create "Team/n3" c10
+settle
+"#,
+    );
+}
+
+/// Seed 7394: an edit and a move into a share that may be added to and not
+/// changed: the stand-in sent the move first, and Hearth then refused the
+/// edit it had planned ("could not send a write it planned"). The edit
+/// goes first, while its entry is where the right to update is.
+#[test]
+fn seed_7394_of_the_reading_on_58d92bf_passes() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 7394
+device "Desk" ntfs +0
+mount "Club" trash=no versions=yes perms=5 at-start=yes kind=share
+---
+web mkdir "d1"
+"Desk" retype "d1" c3
+fault "Desk" offline
+"Desk" edit "d1" c11
+"Desk" rename "d1" "Club/n3"
+settle
+"#,
+    );
+}
+
+/// Seed 9796: an edit and a move into a share that may be added to and not
+/// changed: the stand-in sent the move first, and Hearth then refused the
+/// edit it had planned ("could not send a write it planned"). The edit
+/// goes first, while its entry is where the right to update is.
+#[test]
+fn seed_9796_of_the_reading_on_58d92bf_passes() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 9796
+device "Phone-1" apfs +3600
+mount "Team" trash=yes versions=yes perms=5 at-start=yes kind=share
+---
+web mkdir "d1"
+web create "d1/n2" c3
+fault "Phone-1" offline
+"Phone-1" rename "d1" "Team/d1"
+"Phone-1" edit "Team/d1/n2" c8
+settle
+"#,
+    );
+}
+
+/// Seed 14331: an edit and a move into a share that may be added to and not
+/// changed: the stand-in sent the move first, and Hearth then refused the
+/// edit it had planned ("could not send a write it planned"). The edit
+/// goes first, while its entry is where the right to update is.
+#[test]
+fn seed_14331_of_the_reading_on_58d92bf_passes() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 14331
+device "Lap" ntfs +19800
+mount "Team" trash=yes versions=yes perms=5 at-start=yes kind=share
+mount "Club" trash=yes versions=yes perms=5 at-start=yes kind=share
+---
+web mkdir "d1"
+web create "d1/n2" c1
+fault "Lap" offline
+"Lap" edit "d1/n2" c7
+"Lap" rename "d1" "Club/d1"
+settle
+"#,
+    );
+}
