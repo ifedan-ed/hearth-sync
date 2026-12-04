@@ -754,6 +754,7 @@ words, which the model does not know:
     fault "<device>" race edit|rename|move|delete|remake|remake-full <n> [then-scan]
     fault "<device>" place file|folder "<path>" <n>
     fault "<device>" place-at-copy file|folder "<path>"
+    fault "<device>" after-crash edit|remake|remake-full "<old>" "<new>"
                                             at the n-th step that starts with an
                                             operation in flight on an item of
                                             the disk, the person changes that
@@ -831,8 +832,13 @@ flight. `fault "<device>" place-at-copy file|folder "<path>"` does the
 same at the name the conflict copy of the file at that path is about to
 get (`races/place-conflict-copy-*`): the engine chooses that name in
 the step that makes the copy, so the runner works it out from the plan
-(3.5.1) and the device's picture of the file. `remake-full`, `place`
-and `place-at-copy` are for named scenarios; the
+(3.5.1) and the device's picture of the file. `races/crash-<operation>-
+<kind>-<n>` cuts a local operation by a crash at each of its disk calls
+(`fault crash <n>`) and has the person act on the item before the
+restart's first step (`fault after-crash`: the item is at its old
+place, at its new one, or at neither, between the operation's two
+renames); no watcher tells the engine of it. `remake-full`, `place`,
+`place-at-copy` and `after-crash` are for named scenarios; the
 generator draws neither, so a seed's run is what it was.
 The content a race saves is `c90000` for the scenario's first race,
 `c90001` for its second, and so on (`scenario::race_content`).

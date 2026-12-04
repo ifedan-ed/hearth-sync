@@ -433,6 +433,8 @@ struct Device {
     /// An armed `place-at-copy`: whether a folder, the path of the file
     /// whose conflict copy is about to be made, and the content.
     place_at_copy: Option<(bool, String, String)>,
+    /// An armed `after-crash`: the kind, the two paths, the content.
+    after_crash: Option<(RaceKind, String, String, String)>,
     /// What a race changed that the watcher has not told the engine yet.
     late_watch: Option<LateWatch>,
     /// A `then-scan` race whose change the engine was told of at once,
@@ -725,6 +727,7 @@ impl<'r> World<'r> {
                     race: None,
                     place: None,
                     place_at_copy: None,
+                    after_crash: None,
                     then_scan: None,
                     person_moves: BTreeMap::new(),
                     moves_excused: false,
@@ -1967,6 +1970,68 @@ impl<'r> World<'r> {
         // A database lost with the death (`crash-db-lost`) is lost by the
         // step, after the death is recorded.
         self.observe(d);
+        self.after_crash_act(d);
+    }
+
+    /// `Fault::AfterCrash`: the process of device `d` just died, and its
+    /// person acts on the item before the engine's next step. No watcher
+    /// was running, so nobody tells the engine: its start finds what is
+    /// there.
+    fn after_crash_act(&mut self, d: usize) {
+        let Some((kind, old, new, content)) = self.devices[d].after_crash.take() else {
+            return;
+        };
+        let disk = &self.devices[d].disk;
+        let there = [&old, &new].into_iter().find(|p| disk.exists(&lp(p)));
+        let mut acts = Vec::new();
+        match (kind, there) {
+            (RaceKind::Edit, Some(at)) if disk.content(&lp(at)).is_some() => {
+                acts.push(Act::Edit {
+                    path: at.clone(),
+                    content,
+                });
+            }
+            (RaceKind::Edit | RaceKind::Remake, at) => {
+                acts.extend(at.map(|p| Act::Delete { path: p.clone() }));
+                acts.push(Act::Create {
+                    path: old.clone(),
+                    content,
+                });
+            }
+            (_, at) => {
+                acts.extend(at.map(|p| Act::Delete { path: p.clone() }));
+                acts.push(Act::Mkdir { path: old.clone() });
+                acts.push(Act::Create {
+                    path: format!("{old}/private.txt"),
+                    content,
+                });
+            }
+        }
+        let name = self.devices[d].spec.name.clone();
+        let mut applied = false;
+        for act in &acts {
+            let op_line = op_text(&Op::Person {
+                side: Side::Device(name.clone()),
+                act: act.clone(),
+            });
+            let done = self.person_on_device(d, act);
+            self.log(format!(
+                "  after the crash, before the restart's first step: {op_line} (applied {})",
+                done.is_some()
+            ));
+            self.record(SimEvent::Person {
+                side: Side::Device(name.clone()),
+                act: act.clone(),
+                applied: done.is_some(),
+            });
+            if done.is_some() {
+                applied = true;
+                self.person_names.extend(judge::person_file_name(act));
+            }
+        }
+        if applied {
+            *self.devices[d].fired.entry("after-crash").or_default() += 1;
+        }
     }
 
     /// The state database of device `d` is gone: a new engine on an empty
@@ -3367,6 +3432,11 @@ impl<'r> World<'r> {
                 let content = race_content(self.races_armed);
                 self.races_armed += 1;
                 self.devices[d].race = Some((*kind, (*n).max(1), content, *order));
+            }
+            Fault::AfterCrash(kind, old, new) => {
+                let content = race_content(self.races_armed);
+                self.races_armed += 1;
+                self.devices[d].after_crash = Some((*kind, old.clone(), new.clone(), content));
             }
             Fault::PlaceAtCopy(folder, path) => {
                 let content = race_content(self.races_armed);

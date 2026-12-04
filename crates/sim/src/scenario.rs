@@ -512,6 +512,20 @@ pub enum Fault {
     /// runner works it out as the engine will (the plan's 3.5.1 name,
     /// from the device's picture of the file). Named scenarios only.
     PlaceAtCopy(bool, String),
+    /// `after-crash edit|remake|remake-full "<old>" "<new>"`: when the
+    /// device's process next dies, its person acts on the item before
+    /// the engine's first step after the restart, with no word from a
+    /// watcher (none was running). The item is where the death left it:
+    /// at the first of the two paths that is there, or at neither (in
+    /// one of the engine's own places, between the two renames of a
+    /// local operation). `edit` saves new content into the file, or
+    /// makes the file at `<old>` when it is at neither path; `remake`
+    /// deletes the file if it is there and makes a new one at `<old>`;
+    /// `remake-full` does so with a folder, which then holds
+    /// `private.txt`. The content is the race's (`race_content`). With
+    /// `fault crash <n>` it cuts a local operation at each of its disk
+    /// calls (`races/crash-*`). Named scenarios only.
+    AfterCrash(RaceKind, String, String),
 }
 
 /// What a person does to the item of an operation in flight
@@ -641,6 +655,7 @@ impl Fault {
             Fault::Race(_, _, RaceOrder::ThenScan) => "race-then-scan",
             Fault::Place(..) => "place",
             Fault::PlaceAtCopy(..) => "place-at-copy",
+            Fault::AfterCrash(..) => "after-crash",
             _ => return None,
         })
     }
@@ -1209,6 +1224,16 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["change-during-read", p, c] => {
                     Fault::ChangeDuringRead((*p).to_owned(), content_token(c)?)
                 }
+                ["after-crash", k, old, new] => {
+                    let kind = RaceKind::parse(k)?;
+                    if !matches!(
+                        kind,
+                        RaceKind::Edit | RaceKind::Remake | RaceKind::RemakeFull
+                    ) {
+                        return Err(format!("after-crash does not take {k:?}"));
+                    }
+                    Fault::AfterCrash(kind, (*old).to_owned(), (*new).to_owned())
+                }
                 ["place-at-copy", "file", p] => Fault::PlaceAtCopy(false, (*p).to_owned()),
                 ["place-at-copy", "folder", p] => Fault::PlaceAtCopy(true, (*p).to_owned()),
                 ["place", "file", p, n] => Fault::Place(false, (*p).to_owned(), num(n)?),
@@ -1386,6 +1411,12 @@ pub fn op_text(op: &Op) -> String {
                 Fault::ChangeDuringRead(p, c) => {
                     format!("fault {d} change-during-read {} {c}", quote(p))
                 }
+                Fault::AfterCrash(k, old, new) => format!(
+                    "fault {d} after-crash {} {} {}",
+                    k.word(),
+                    quote(old),
+                    quote(new)
+                ),
                 Fault::PlaceAtCopy(folder, p) => format!(
                     "fault {d} place-at-copy {} {}",
                     if *folder { "folder" } else { "file" },
