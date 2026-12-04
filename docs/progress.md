@@ -2,6 +2,54 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-04: a mount's folder made again under its freed number, and two faults beside it (core-fix-mount, on core-fix 444a9a6)
+
+Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin). A
+second author's branch, for the main author to merge into core-fix; not
+merged here. docs/decisions.md has each point in full.
+
+- Seeds 20943, 20837, 20471 (I3): a folder at its own place was known by
+  its file number alone. On a volume that reuses numbers a mount's
+  folder deleted and made again was taken for the mount's: Hearth's
+  files of the mount deleted, the person's new files created in it. A
+  folder's identity is now its number and its birth time at every look
+  (`Engine::folder_known_here` for rule 1 and the look before a read).
+  Without birth times: one rule, docs/core-design.md, "A folder's
+  identity".
+- Found with it: the known-child test (E36's, and the new rule's) took a
+  child's number alone, which a volume frees with the folder
+  (`is_known_child`).
+- Seed 20645 (I8, I10): a share that left, whose folder the person then
+  deleted, was listed `mount_root_missing` when it arrived again and
+  never made (`forget_removed_folder_of_returned_mount`).
+- Seed 20823 (I10): a listing inside a mount stayed after the person
+  removed the mount's folder with the listed item (`engine/plan_pass.rs`).
+- The test kit: a volume that reuses numbers (`FakeFs::reuse_freed_ids`:
+  the person's removals free numbers, the next new item takes the
+  lowest, with a new birth time).
+- Regressions: `tests/mount_folder_remade.rs`, 19 scenes. Failing before
+  each change and passing after: the two scenes of 20943, 20837, the
+  restart scene, the two scenes without birth times; the three of 20645;
+  the two of 20823. The other eight are neighbours that passed before
+  and must stay (a file at the mount's place, a volume that does not
+  reuse numbers, home folders on the three kinds of volume, a mount's
+  folder not made again, a left share's folder still on the disk, a
+  listing while the folder is there, a listing when the folder is made
+  again).
+
+Public types: none changed. For the owner of `crates/sim`: nothing to
+change; `FakeFs::reuse_freed_ids` is the test kit's only new door.
+`Planner::root_absent` is `pub(crate)` now (no other line of
+plan/mod.rs changed).
+
+Open, for the lead (decisions.md says each): the two stated consequences
+of the rule without birth times; and that "the share left and came
+back" ends the hold of a folder deleted while the share was present,
+read from E55 and R6. Not done: a replay of the seeds on the simulator
+with this core (the simulator is not this branch's to run); the
+executor's looks before a move or removal on the disk still compare the
+number alone (decisions.md says why that is not this fault).
+
 ## 2026-12-04: ready for the delta review (core-fix, after b520032; code head: this commit)
 
 Built against the contract at Hearth 904d7d83 (contract (s), the

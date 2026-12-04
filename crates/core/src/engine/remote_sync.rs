@@ -405,6 +405,9 @@ impl<S: Store> Engine<S> {
                 row.selected = info.prompt != "ask";
                 batch.push(Write::Reselect(row.root_node));
                 self.resync_untrusted(env, &mut row, &mut batch)?;
+                // Its folder removed from the disk before it came back was
+                // not this mount's folder removed: it is made again.
+                self.forget_removed_folder_of_returned_mount(env, row.root_node, &mut batch)?;
             } else if same && row.epoch != info.epoch {
                 // Hearth was restored (6.8, R22 part 2). A listing under
                 // way starts again, as a resync without the base.

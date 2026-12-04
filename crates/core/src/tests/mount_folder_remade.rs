@@ -1,0 +1,541 @@
+//! A folder made again under the number of the folder it replaced (the
+//! simulator's seeds 20943, 20837 and 20471 on core-fix 50b5342, I3).
+//!
+//! A volume gives a freed file number to the next new item (ext4). The
+//! person deletes the folder of a mount and makes a folder of the same
+//! name: the new folder has the old one's number and a new birth time. The
+//! scanner knew a folder at its own place by the number alone (3.4 rule 1,
+//! and the look before a folder is read as itself), took the new folder
+//! for the mount's, and so deleted on Hearth what the mount held and sent
+//! what the person put in the new folder into the mount. A folder's
+//! identity is its number and its birth time (`Engine::folder_known_here`).
+//! By the lead's ruling of 2026-12-02 (docs/decisions.md, 2026-12-03) the
+//! mount is then listed `mount_root_missing`, the person's folder
+//! `mount_place_taken`, and nothing is sent into or removed from the mount.
+//!
+//! The scenes run on the test kit's volume that reuses numbers
+//! (`FakeFs::reuse_freed_ids`), and each asserts that the number was in fact
+//! given again, so a scene never passes for a volume that did not reuse.
+
+use super::*;
+use crate::engine::Event;
+use crate::names::LocalPath;
+use crate::tree::ProblemKind;
+
+/// What the engine lists, as (kind, path).
+fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
+    e.observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect()
+}
+
+/// How the test volume numbers a folder made after a delete.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Volume {
+    /// A freed number is given again, with birth times (ext4).
+    Reuses,
+    /// No number is given twice.
+    NeverReuses,
+    /// A freed number is given again and the volume keeps no birth times.
+    ReusesNoBirth,
+}
+
+/// A device that synced the mount `Team` of `kind` (two files of other
+/// people's in it), on a volume of the given kind.
+fn synced_mount(seed: u64, kind: &str, perms: u32, volume: Volume) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    if volume != Volume::NeverReuses {
+        w.fs.reuse_freed_ids();
+    }
+    w.fs.birth_times = volume != Volume::ReusesNoBirth;
+    w.remote.add_mount("team:1", kind, "team:1", "Team", "ada");
+    w.remote.mount_mut("team:1").perms = perms;
+    w.remote.client_write(&["Team", "f3.txt"], b"c3");
+    w.remote.client_write(&["Team", "f8.txt"], b"c128");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team", "f8.txt"]));
+    (w, e)
+}
+
+/// The person deletes the mount's folder and makes a folder of its name.
+/// Returns whether the new folder has the old one's number.
+fn delete_and_make_again(w: &mut World) -> bool {
+    let old = w.fs.file_id_at(&["Team"]);
+    w.fs.remove(&["Team"]);
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.file_id_at(&["Team"]) == old
+}
+
+/// Nothing of the mount left Hearth, nothing was sent since `before`, and
+/// both listings of the ruling are there.
+fn assert_the_mount_is_untouched(w: &World, e: &Engine<MemStore>, before: usize) {
+    // Every request of the fake Hearth that changes its files.
+    const WRITES: [&str; 8] = [
+        "create_file",
+        "replace_content",
+        "make_folder",
+        "move",
+        "copy",
+        "delete_file",
+        "delete_folder",
+        "upload_start",
+    ];
+    let sent = &w.remote.log[before..];
+    assert!(
+        !sent.iter().any(|r| WRITES.contains(&r.as_str())),
+        "{sent:?}"
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "f3.txt"]).as_deref(),
+        Some(&b"c3"[..]),
+        "{sent:?}"
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "f8.txt"]).as_deref(),
+        Some(&b"c128"[..]),
+        "{sent:?}"
+    );
+    let l = listed(e);
+    assert!(
+        l.contains(&(ProblemKind::MountRootMissing, "Team".into())),
+        "{l:?}"
+    );
+    assert!(
+        l.contains(&(ProblemKind::MountPlaceTaken, "Team".into())),
+        "{l:?}"
+    );
+}
+
+/// Scene A (seed 20943): a team folder with a trash and every right. The
+/// folder made again is empty; taken for the mount's, the files of other
+/// people in it read as deleted and were deleted on Hearth. `hint_inside`
+/// also tells the folder itself, as a watcher does for the folder made
+/// (the scanner's other look at a folder's number).
+fn scene_a(seed: u64, volume: Volume, hint_inside: bool) {
+    let (mut w, mut e) = synced_mount(seed, "team", 31, volume);
+    let reused = delete_and_make_again(&mut w);
+    assert_eq!(reused, volume != Volume::NeverReuses);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    if hint_inside {
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    }
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_the_mount_is_untouched(&w, &e, before);
+    assert!(!w.fs.exists(&["Team", "f8.txt"]), "nothing comes down");
+}
+
+#[test]
+fn seed_20943_a_team_folder_made_again_under_its_freed_number_deletes_nothing_on_hearth() {
+    scene_a(20_943, Volume::Reuses, false);
+}
+
+#[test]
+fn seed_20943_the_same_when_the_new_folder_itself_is_told() {
+    scene_a(20_944, Volume::Reuses, true);
+}
+
+/// Scene B (seeds 20837 and 20471): a share without the right to delete.
+/// What the person puts into the folder made again was created in the
+/// share.
+fn scene_b(seed: u64, volume: Volume) {
+    let (mut w, mut e) = synced_mount(seed, "share", 5, volume);
+    let reused = delete_and_make_again(&mut w);
+    assert_eq!(reused, volume != Volume::NeverReuses);
+    w.fs.write(&["Team", "mine.txt"], b"c7");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_the_mount_is_untouched(&w, &e, before);
+    assert!(w.remote.read_path(&["Team", "mine.txt"]).is_none());
+    assert_eq!(
+        w.fs.read_file(&["Team", "mine.txt"]).as_deref(),
+        Some(&b"c7"[..])
+    );
+}
+
+#[test]
+fn seed_20837_what_is_put_into_a_shares_folder_made_again_is_not_sent_into_the_share() {
+    scene_b(20_837, Volume::Reuses);
+}
+
+/// The neighbour: a volume that never gives a number twice reaches the
+/// same end (E70's rule 2 guard), so the two volumes do not differ.
+#[test]
+fn a_mounts_folder_made_again_on_a_volume_that_does_not_reuse_numbers_is_the_same() {
+    scene_a(20_945, Volume::NeverReuses, true);
+    scene_b(20_946, Volume::NeverReuses);
+}
+
+/// The neighbour: a file made at the mount's place takes the folder's freed
+/// number. It is the person's, and nothing is sent.
+#[test]
+fn a_file_made_at_a_mounts_place_under_the_folders_freed_number_is_the_persons() {
+    let (mut w, mut e) = synced_mount(20_947, "team", 31, Volume::Reuses);
+    let old = w.fs.file_id_at(&["Team"]);
+    w.fs.remove(&["Team"]);
+    w.fs.write(&["Team"], b"mine");
+    assert_eq!(w.fs.file_id_at(&["Team"]), old, "the number was reused");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_the_mount_is_untouched(&w, &e, before);
+    assert_eq!(w.fs.read_file(&["Team"]).as_deref(), Some(&b"mine"[..]));
+}
+
+/// The neighbour: the folder is deleted and made again while the engine is
+/// not running. The start's scan compares with the identity read from the
+/// store, and the hold lasts through a second start.
+#[test]
+fn a_mounts_folder_made_again_while_the_engine_was_stopped_is_told_from_the_stored_identity() {
+    let (mut w, e) = synced_mount(20_948, "team", 31, Volume::Reuses);
+    let store = e.into_store();
+    assert!(delete_and_make_again(&mut w), "the number was reused");
+    w.fs.write(&["Team", "mine.txt"], b"c7");
+    let before = w.remote.log.len();
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_the_mount_is_untouched(&w, &e, before);
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_the_mount_is_untouched(&w, &e, before);
+    assert!(w.remote.read_path(&["Team", "mine.txt"]).is_none());
+}
+
+/// The neighbour in home: a folder with children deleted and made again
+/// with a new child, under the folder's freed number. In home the name
+/// keeps the folder's node (3.4 rule 2), so what goes to Hearth is exactly
+/// the person's change, as on a volume that does not reuse numbers: the
+/// old children are deleted, the new one is created, the folder stays, and
+/// nothing else is touched.
+fn home_scene(seed: u64, volume: Volume) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    if volume != Volume::NeverReuses {
+        w.fs.reuse_freed_ids();
+    }
+    w.fs.birth_times = volume != Volume::ReusesNoBirth;
+    w.remote.client_write(&["d", "a.txt"], b"a");
+    w.remote.client_write(&["d", "sub", "b.txt"], b"b");
+    w.remote.client_write(&["other.txt"], b"other");
+    settle(&mut w, &mut e);
+    let old = w.fs.file_id_at(&["d"]);
+    w.fs.remove(&["d"]);
+    w.fs.mkdir_all(&["d"]);
+    assert_eq!(
+        w.fs.file_id_at(&["d"]) == old,
+        volume != Volume::NeverReuses
+    );
+    w.fs.write(&["d", "new.txt"], b"new");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    settle(&mut w, &mut e);
+    assert!(w.remote.read_path(&["d", "a.txt"]).is_none());
+    assert!(w.remote.read_path(&["d", "sub", "b.txt"]).is_none());
+    assert!(w.remote.read_path(&["d", "sub"]).is_none());
+    assert_eq!(
+        w.remote.read_path(&["d", "new.txt"]).as_deref(),
+        Some(&b"new"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["other.txt"]).as_deref(),
+        Some(&b"other"[..])
+    );
+    assert!(!w.fs.exists(&["d", "a.txt"]), "nothing comes back down");
+    assert!(!w.fs.exists(&["d", "sub"]));
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+}
+
+#[test]
+fn a_home_folder_with_children_made_again_under_its_freed_number_is_a_delete_and_a_create() {
+    home_scene(20_949, Volume::Reuses);
+}
+
+#[test]
+fn a_home_folder_with_children_made_again_is_the_same_on_every_volume() {
+    home_scene(20_950, Volume::NeverReuses);
+    home_scene(20_951, Volume::ReusesNoBirth);
+}
+
+/// A volume without birth times (the one rule of docs/core-design.md, "A
+/// folder's identity"): a synced mount's folder under its known number is
+/// the known one only while a known child is still inside it. Made again
+/// empty, or with only new items, it is the person's.
+#[test]
+fn without_birth_times_a_mounts_folder_made_again_holds_no_known_child_and_is_the_persons() {
+    scene_a(20_952, Volume::ReusesNoBirth, false);
+    scene_a(20_953, Volume::ReusesNoBirth, true);
+    scene_b(20_954, Volume::ReusesNoBirth);
+}
+
+/// The other half of that rule: while a known child is inside, the folder
+/// is the mount's, and the person's ordinary changes in it sync (one file
+/// deleted, one made), with or without birth times.
+#[test]
+fn a_mounts_folder_that_was_not_made_again_syncs_the_persons_changes_in_it() {
+    for (seed, volume) in [(20_955, Volume::Reuses), (20_956, Volume::ReusesNoBirth)] {
+        let (mut w, mut e) = synced_mount(seed, "team", 31, volume);
+        w.fs.remove(&["Team", "f3.txt"]);
+        w.fs.write(&["Team", "mine.txt"], b"c7");
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        settle(&mut w, &mut e);
+        assert!(w.remote.read_path(&["Team", "f3.txt"]).is_none());
+        assert_eq!(
+            w.remote.read_path(&["Team", "mine.txt"]).as_deref(),
+            Some(&b"c7"[..])
+        );
+        assert!(w.remote.read_path(&["Team", "f8.txt"]).is_some());
+        assert_empty(&listed(&e));
+        assert_converged(&w, &e);
+    }
+}
+
+/// The stated limit of the rule without birth times: a mount's folder that
+/// was synced empty and made again under its number cannot be told from
+/// the folder left alone, and is the mount's. Nothing of the mount can read
+/// as deleted (it held nothing); with birth times the same scene is the
+/// person's folder.
+#[test]
+fn without_birth_times_an_empty_mounts_folder_made_again_is_the_mounts_and_with_them_is_not() {
+    for (seed, volume) in [(20_957, Volume::ReusesNoBirth), (20_958, Volume::Reuses)] {
+        let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+        w.fs.reuse_freed_ids();
+        w.fs.birth_times = volume == Volume::Reuses;
+        w.remote
+            .add_mount("team:1", "team", "team:1", "Team", "ada");
+        settle(&mut w, &mut e);
+        assert!(w.fs.exists(&["Team"]));
+        assert!(delete_and_make_again(&mut w), "the number was reused");
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        settle(&mut w, &mut e);
+        let l = listed(&e);
+        if volume == Volume::Reuses {
+            assert!(
+                l.contains(&(ProblemKind::MountRootMissing, "Team".into())),
+                "{l:?}"
+            );
+        } else {
+            assert_empty(&l);
+        }
+    }
+}
+
+// ----- Seed 20645: a share that left, its folder deleted, arrives again -----
+
+/// A device that synced the share `Team` (one file of the share's in it).
+fn synced_share(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team", "theirs.txt"]));
+    (w, e)
+}
+
+/// The share leaves Hearth's list for this person, or comes back to it.
+fn set_listed(w: &mut World, e: &mut Engine<MemStore>, listed: bool) {
+    w.remote.mount_mut("team:1").listed = listed;
+    e.notify(Event::RemoteHint);
+}
+
+/// The arrived share is on the disk with its file, synced, nothing listed.
+fn assert_the_share_is_made_again(w: &World, e: &Engine<MemStore>) {
+    assert_empty(&listed(e));
+    assert_eq!(
+        w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert!(w.remote.read_path(&["Team", "theirs.txt"]).is_some());
+    assert_converged(w, e);
+}
+
+/// Seed 20645 (I8, I10): the share leaves; the person deletes its folder,
+/// which is then a folder of their own (R6); the share arrives again. The
+/// person removed no present mount's folder, so the share is made on the
+/// disk. Before, the scans' note of the folder gone outlived the mount's
+/// absence, and the arrived share was listed `mount_root_missing` and never
+/// made.
+#[test]
+fn seed_20645_a_share_that_arrives_again_after_its_left_folder_was_deleted_is_made() {
+    let (mut w, mut e) = synced_share(20_645);
+    set_listed(&mut w, &mut e, false);
+    settle(&mut w, &mut e);
+    w.fs.remove(&["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    set_listed(&mut w, &mut e, true);
+    settle(&mut w, &mut e);
+    assert_the_share_is_made_again(&w, &e);
+}
+
+/// The same when no read saw the folder gone before the share came back:
+/// the deletion and the arrival reach the engine together.
+#[test]
+fn seed_20645_the_same_when_the_deletion_is_read_only_after_the_share_is_back() {
+    let (mut w, mut e) = synced_share(20_646);
+    set_listed(&mut w, &mut e, false);
+    settle(&mut w, &mut e);
+    w.fs.remove(&["Team"]);
+    set_listed(&mut w, &mut e, true);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_the_share_is_made_again(&w, &e);
+}
+
+/// The neighbour: the folder is deleted while the share is present (listed
+/// `mount_root_missing`), then the share leaves and arrives again. The hold
+/// ends with the mount (E55: nothing of a mount that left stays listed, and
+/// the hold no longer applies to it), and the mount that comes back is a
+/// root without history (R6, R5), so it is made on the disk like any
+/// arriving share.
+#[test]
+fn a_share_whose_folder_was_deleted_while_present_is_made_after_it_left_and_arrived_again() {
+    let (mut w, mut e) = synced_share(20_647);
+    w.fs.remove(&["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(listed(&e).contains(&(ProblemKind::MountRootMissing, "Team".into())));
+    set_listed(&mut w, &mut e, false);
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    set_listed(&mut w, &mut e, true);
+    settle(&mut w, &mut e);
+    assert_the_share_is_made_again(&w, &e);
+}
+
+/// What must not change: a left share's folder still on the disk when the
+/// share comes back keeps what the person put in it, synced by content
+/// (R6): nothing of the folder is forgotten or made anew.
+#[test]
+fn a_left_shares_folder_still_on_the_disk_is_synced_by_content_when_the_share_returns() {
+    let (mut w, mut e) = synced_share(20_648);
+    set_listed(&mut w, &mut e, false);
+    settle(&mut w, &mut e);
+    w.fs.write(&["Team", "mine.txt"], b"mine");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    set_listed(&mut w, &mut e, true);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["Team", "mine.txt"]).as_deref(),
+        Some(&b"mine"[..])
+    );
+    assert_the_share_is_made_again(&w, &e);
+}
+
+// ----- Seed 20823: a listing inside a mount whose folder the person removed -----
+
+/// A device that synced the read-only share `Club`, whose person edited a
+/// file in it: Hearth's version is back at the name and the edit is kept
+/// as a conflict copy beside it, listed as not uploaded (read-only).
+/// With `moved`, Hearth then moves the share to `Club d6` and the device
+/// follows, the listing with it. Returns the share's place.
+fn read_only_share_with_a_listed_conflict_copy(
+    seed: u64,
+    moved: bool,
+) -> (World, Engine<MemStore>, &'static str) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.fs.reuse_freed_ids();
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.mount_mut("club:1").perms = 1;
+    w.remote.client_write(&["Club", "f3.txt"], b"c2");
+    settle(&mut w, &mut e);
+    w.fs.write(&["Club", "f3.txt"], b"c4");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Club"])));
+    settle(&mut w, &mut e);
+    let mut place = "Club";
+    if moved {
+        w.remote.mount_mut("club:1").path = "Club d6".into();
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        place = "Club d6";
+    }
+    let l = listed(&e);
+    assert!(
+        l.len() == 1
+            && l[0].0 == ProblemKind::ReadOnly
+            && l[0].1.starts_with(&format!("{place}/f3 (conflict")),
+        "{l:?}"
+    );
+    (w, e, place)
+}
+
+/// Seed 20823 (I10): the person deletes the whole folder of the share,
+/// the listed conflict copy with it. The mount is listed
+/// `mount_root_missing`, and the copy's listing ends with the copy: before,
+/// it stayed for ever, for a file no longer on the disk. I1 owes nothing
+/// here: the copy held the person's unsent edit, and the person deleted it
+/// themselves. Nothing of the share is removed on Hearth.
+fn seed_20823_scene(seed: u64, moved: bool) {
+    let (mut w, mut e, place) = read_only_share_with_a_listed_conflict_copy(seed, moved);
+    w.fs.remove(&[place]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountRootMissing, place.to_owned())]
+    );
+    assert_eq!(
+        w.remote.read_path(&[place, "f3.txt"]).as_deref(),
+        Some(&b"c2"[..])
+    );
+    // It stays so through a start.
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountRootMissing, place.to_owned())]
+    );
+}
+
+#[test]
+fn seed_20823_a_listing_inside_a_shares_folder_ends_when_the_person_removes_the_folder() {
+    seed_20823_scene(20_823, false);
+}
+
+#[test]
+fn seed_20823_the_same_after_hearth_moved_the_share() {
+    seed_20823_scene(20_824, true);
+}
+
+/// The neighbour: the folder is deleted and made again (under its freed
+/// number). The copy's listing ends as well; the mount's and the new
+/// folder's listings are the only ones.
+#[test]
+fn a_listing_inside_a_shares_folder_ends_when_the_folder_is_made_again() {
+    let (mut w, mut e, _) = read_only_share_with_a_listed_conflict_copy(20_825, false);
+    let old = w.fs.file_id_at(&["Club"]);
+    w.fs.remove(&["Club"]);
+    w.fs.mkdir_all(&["Club"]);
+    assert_eq!(w.fs.file_id_at(&["Club"]), old, "the number was reused");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    let mut l = listed(&e);
+    l.sort();
+    let mut want = vec![
+        (ProblemKind::MountRootMissing, "Club".to_owned()),
+        (ProblemKind::MountPlaceTaken, "Club".to_owned()),
+    ];
+    want.sort();
+    assert_eq!(l, want);
+}
+
+/// What must not change: while the folder is on the disk, the conflict
+/// copy stays listed, pass after pass.
+#[test]
+fn a_listing_inside_a_shares_folder_stays_while_the_folder_is_there() {
+    let (mut w, mut e, _) = read_only_share_with_a_listed_conflict_copy(20_826, false);
+    w.remote.client_write(&["Club", "more.txt"], b"more");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let l = listed(&e);
+    assert!(l.len() == 1 && l[0].0 == ProblemKind::ReadOnly, "{l:?}");
+}

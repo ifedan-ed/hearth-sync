@@ -307,6 +307,23 @@ impl<S: Store> Engine<S> {
                             {
                                 cleared.push(n);
                             }
+                            // An item that waits for its mount's folder,
+                            // which the person removed from the disk, went
+                            // with that folder: its own listing ends, and
+                            // the folder's one listing (`mount_root_missing`)
+                            // stands for the mount (I10; the simulator's
+                            // seed 20823, E55's rule for a mount that left).
+                            // If the folder comes back, the item is decided
+                            // again and listed again when its reason holds.
+                            else if listed.contains_key(&n)
+                                && let Some(rec) = self.store.node(n)?
+                                && let Some(m) = mounts.get(&rec.mount)
+                                && on == Some(m.root_node)
+                                && !m.has_left()
+                                && planner.root_absent(m)?
+                            {
+                                cleared.push(n);
+                            }
                         }
                         Decision::Record(w) => {
                             // A change of the store alone: applied before
@@ -317,6 +334,24 @@ impl<S: Store> Engine<S> {
                         }
                         Decision::Problem(k, why) => {
                             writes.push(Write::ClearDirty(n));
+                            // A mount's folder found removed: what is
+                            // listed of the mount below it is decided
+                            // again, so that its listing ends with it (the
+                            // wait above). Nothing else would wake an item
+                            // whose own rows did not change.
+                            if k == ProblemKind::MountRootMissing
+                                && let Some(root) = self.store.node(n)?
+                            {
+                                for other in listed.keys().filter(|o| **o != n) {
+                                    if self
+                                        .store
+                                        .node(*other)?
+                                        .is_some_and(|r| r.mount == root.mount)
+                                    {
+                                        writes.push(Write::MarkDirty(*other));
+                                    }
+                                }
+                            }
                             problems.push((n, k, why));
                         }
                         Decision::Op(op) => {
