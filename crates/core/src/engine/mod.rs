@@ -1492,7 +1492,7 @@ impl<S: Store> Engine<S> {
             let Write::PutLocal(l) = w else {
                 continue;
             };
-            if !self.missing.contains(&l.node) {
+            if !self.missing.contains_key(&l.node) {
                 continue;
             }
             let reparented_only =
