@@ -2692,6 +2692,11 @@ struct Excused {
     /// this one: the old place of a synced item the device moved into a
     /// refused top folder, which Hearth keeps as it is while it waits.
     hearth_entry: Vec<(String, u64)>,
+    /// Hearth's paths (volume keys) of listed items that only Hearth has,
+    /// each excused with all below it: left out on Hearth's side by
+    /// Hearth's own path, whatever pair the folders above are compared
+    /// through.
+    hearth_only: BTreeSet<String>,
 }
 
 /// The two paths of a listed node: on the device and on Hearth.
@@ -2788,6 +2793,12 @@ fn listings(
                     }
                 };
                 set.extend(mine);
+                // An item only Hearth has, listed with all below it: also
+                // by Hearth's own path, for where a folder above it is
+                // compared through a pair (`i8_trees_equal`).
+                if let (None, Some(r), Below::Everything) = (&l, &r, excused_below(listed_kind)) {
+                    ex.hearth_only.insert(key(kind, r));
+                }
                 if listed_kind == ProblemKind::MountPlaceTaken {
                     out.extend(waiting_mount_paired(w, f, &p.path, &mut ex));
                 }
@@ -3921,7 +3932,15 @@ fn i8_trees_equal(
         }
     }
     for (k, (p, h, _)) in &remote {
-        if covered(&ex.paths, k) || ex.exact.contains(k) || ignored(p, h.is_none()) {
+        // A listing names Hearth's item by Hearth's path also where the
+        // item is compared through a pair at another device path (quick
+        // 21375: a file with a name the volume cannot hold, in a folder
+        // the device holds under its old name).
+        if covered(&ex.paths, k)
+            || ex.exact.contains(k)
+            || covered(&ex.hearth_only, &key(kind, p))
+            || ignored(p, h.is_none())
+        {
             continue;
         }
         match local.get(k) {
