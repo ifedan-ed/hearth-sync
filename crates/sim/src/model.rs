@@ -101,6 +101,7 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         | Fault::WatcherMiss
         | Fault::Race(..)
         | Fault::Place(..)
+        | Fault::PlaceAtCopy(..)
         | Fault::Reboot(_)
         | Fault::ReuseNumber => Vec::new(),
         other => vec![other.clone()],
@@ -432,7 +433,7 @@ impl Names {
         for op in &sc.ops {
             match op {
                 Op::Fault {
-                    fault: Fault::Race(..) | Fault::Place(..),
+                    fault: Fault::Race(..) | Fault::Place(..) | Fault::PlaceAtCopy(..),
                     ..
                 } => {
                     add(&race_content(races));

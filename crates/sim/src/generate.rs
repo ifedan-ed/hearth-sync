@@ -361,9 +361,9 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
 /// small new file (`download`), a large new file at each step of its
 /// download (`download-big`, the landing among them), Hearth's rename
 /// arriving at its new name (`rename`), and a share's folder made when
-/// the share arrives (`mount`). A conflict copy's creation is not here:
-/// its name is chosen by the engine in the step that makes it, so a
-/// scenario cannot name the place beforehand.
+/// the share arrives (`mount`), and a conflict copy's creation
+/// (`conflict-copy`, by `fault place-at-copy`: the engine chooses that
+/// name in the step that makes it, so the runner works it out).
 fn place_scenarios() -> Vec<(String, Scenario)> {
     // As `race_scenarios`: the ranges a large file comes down in.
     const BIG_STEPS: u32 = 8;
@@ -519,6 +519,18 @@ fn local_race_scenarios() -> Vec<(String, Scenario)> {
                 ));
             }
         }
+    }
+    // The conflict copy's creation: both sides edited the file, and the
+    // person puts an item at the name the copy is about to get.
+    for what in ["file", "folder"] {
+        let text = format!(
+            "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\nweb mkdir \"D\"\nweb create \"D/f.txt\" c1\nsettle\nfault \"Lap\" offline\n\"Lap\" edit \"D/f.txt\" c2\nweb edit \"D/f.txt\" c3\nfault \"Lap\" place-at-copy {what} \"D/f.txt\"\nfault \"Lap\" online\nsettle\n",
+            crate::scenario::HEADER
+        );
+        out.push((
+            format!("races/place-conflict-copy-{what}"),
+            Scenario::parse(&text).expect("the place scenarios parse"),
+        ));
     }
     out
 }
