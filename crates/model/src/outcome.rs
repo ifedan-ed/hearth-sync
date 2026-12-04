@@ -819,6 +819,17 @@ impl LostDisk {
                 .entries
                 .retain(|p, k| now.get(p).is_some_and(|here| here.same_content(k)));
         }
+        // What the disk holds outside sync the engine neither keeps nor
+        // sends again: it is the person's file there, seen as such, and
+        // gives no content life again (seed 17279: Lap renamed `d1` to
+        // `Thumbs.db`, a delete for sync, lost its database, and then
+        // deleted `Thumbs.db/n2`).
+        if let Some(volume) = self.volume {
+            let disk = self.disk.as_ref();
+            still
+                .entries
+                .retain(|p, _| !crate::check::outside_sync(disk, p, volume));
+        }
         for (h, n) in differing(&still, hearth, self.volume) {
             let c = self.counted.entry(h.clone()).or_insert(0);
             if n > *c {
@@ -1667,6 +1678,25 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         .entry(d.clone())
                         .or_default()
                         .renamed(volume, from, to);
+                    // What the person made goes where the rename takes
+                    // it: a later file under the old name is another one
+                    // (seed 42299: a copy made as `cache.tmp` was renamed
+                    // to `n1`, and the synced file renamed to `cache.tmp`
+                    // and back out to `n4` was taken for the copy, made
+                    // there, and so for no new version).
+                    if let Some(m) = made_at.get_mut(d) {
+                        let (from_n, to_n) = (nfc_path(from), nfc_path(to));
+                        *m = std::mem::take(m)
+                            .into_iter()
+                            .map(|(p, h)| {
+                                if is_within(&p, &from_n) {
+                                    (format!("{to_n}{}", &p[from_n.len()..]), h)
+                                } else {
+                                    (p, h)
+                                }
+                            })
+                            .collect();
+                    }
                 }
                 made.entry(d.clone()).or_default().note(&act);
             }

@@ -1353,7 +1353,12 @@ narrowed a rule has its companion.
   the person had made of it and brought into sync is a live version).
   A lost database's disk file that gives such a content life again is
   that life's one file on Hearth, not one more beside it (seed 8451's
-  companion: Lap's `c4` comes back once).
+  companion: Lap's `c4` comes back once). What a lost database's disk
+  holds outside sync gives no content life again: the engine neither
+  keeps nor sends it, and it is the person's file there (seed 17279).
+  What the person made follows their renames: a later file under the
+  old name is another one (seed 42299: the synced file renamed out of
+  sync to where a copy had been made, and back out, is a new version).
 - Where another person deletes or replaces the same file while a device
   holds it out of sync, that act stands. The device's rename back out,
   unseen by its engine, gives the file no life again (seed 17864: a
