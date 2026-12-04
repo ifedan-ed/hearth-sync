@@ -514,12 +514,45 @@ Rules of the judging that the review of 2026-11-27 asked for:
   name, listed `NameClash`, is left out on Hearth's side alone, by its
   entry. A folder's delete is the person's through the settled record
   only while the entry is still inside the folder the person took away
-  on Hearth (R8's survivor is not). A mass-change pause names only
-  crossings: every named mount and side must be over the thresholds by
-  the engine's numbers and by the world's own count (removed or replaced
-  there since the last confirmation, plus the synced files that could
-  still be, read from the disk and from Hearth), and a confirmation
-  restarts only the counts the world agrees with.
+  on Hearth (R8's survivor is not), and the engine's own row counts only
+  for an entry the world has no settled record of. A mass-change pause
+  names only crossings: every named mount and side must be over the
+  thresholds by the engine's numbers and by the world's own count
+  (removed or replaced there since the last confirmation the engine
+  took, less what that confirmation approved, plus the synced files that
+  could still be, read from the disk and from Hearth). A confirmation
+  restarts only the counts the world agrees with, and only once the
+  engine acts on it: at the first file it then removes or replaces
+  there. An engine that asks again for the same mount and side first did
+  not take the approval, and the count stands.
+- The world's rules on mounts by what the device was told (the lead,
+  2026-12-04). A device is told of its mounts by every answer to
+  `mounts`, `changes`, `tree` or `wait` it received. A present mount (as
+  told) whose folder the device's person removed is listed
+  `mount_root_missing` and its folder is not made again, until the
+  device is told the mount left, its database is lost or a replaced
+  root is confirmed; what the person puts at that place, a file or a
+  folder, full or empty, is theirs and listed `mount_place_taken` (an
+  empty folder becomes the root only of a mount that arrives or moves
+  there). The folder is looked for where the device holds it, also
+  after Hearth moved the mount. No delete goes to Hearth inside a mount
+  that had left by the last answer the device received.
+- The world's rules on listings added on 2026-12-04. `name_not_holdable`
+  is true also of an item held at another place than Hearth's whose
+  folder above on Hearth the volume cannot hold. `kept_for_ignored` is
+  true also where Hearth holds in the folder a name the device cannot
+  hold, an engine name or the second of a name clash. Of the items at a
+  name where `name_clash` listings stand, one at least is not itself
+  listed `name_clash`: no pair holds each other up. A listing for a
+  lock, a quota, an infection, a scanner that is down or another
+  refusal is true when it is the last such refusal the device received
+  for the item, until a write there goes through; a quota listing also
+  from a 507 the device received for another upload of the same owner
+  (R35); and one older than twice the slow timer's period with no new
+  request is a finding (R46). An engine name is told as the volume
+  compares names (`.hearthsync` at the root, `*.hearthtmp` anywhere).
+  An item only Hearth has, listed with all below it, is left out by
+  Hearth's own path also below a folder compared through a pair.
 - The model's adapter keeps, of two bases at one path, the row of the
   node that is leaving: the one whose entry left Hearth, or whose item
   left the device (quick 21099: a file made a folder while its delete
@@ -718,7 +751,8 @@ words, which the model does not know:
                                             mount Hearth said to ask about
     fault "<device>" crash-db-lost <n>      killed at the n-th disk call, the
                                             database lost before the restart
-    fault "<device>" race edit|rename|move|delete|remake <n> [then-scan]
+    fault "<device>" race edit|rename|move|delete|remake|remake-full <n> [then-scan]
+    fault "<device>" place file|folder "<path>" <n>
                                             at the n-th step that starts with an
                                             operation in flight on an item of
                                             the disk, the person changes that
@@ -780,6 +814,20 @@ of the two families comes in both orders (`races/upload-<kind>-<n>` and
 `races/upload-<kind>-<n>-then-scan`, the same for downloads), and
 tools/mutants.py requires `base-at-current-place` to be caught by one of
 the `-then-scan` ones, besides `races/rename-before-finish-answer-lost`.
+Two more families race the engine's local operations (2026-12-04, after
+the engine's re-review found two data-loss paths in that window which
+no seed had met). `races/local-<operation>-<kind>[-then-scan]`: the
+person changes the item of Hearth's rename of a file or a folder, of a
+share's move, of Hearth's delete of a file or an empty folder, or of a
+conflict copy's rename, before the operation's step; `race remake-full`
+is a remake whose new folder holds a file of the person's
+(`private.txt`). `races/place-<operation>-<file|folder>[-<n>]`: `fault
+"<device>" place file|folder "<path>" <n>` puts a file or an empty
+folder of the person's at the name an operation is about to make an
+item at (a folder made, a download landing, a rename arriving, a
+share's folder made), before the n-th step with that operation in
+flight. `remake-full` and `place` are for named scenarios; the
+generator draws neither, so a seed's run is what it was.
 The content a race saves is `c90000` for the scenario's first race,
 `c90001` for its second, and so on (`scenario::race_content`).
 

@@ -2,6 +2,77 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-04 (night): races on local operations, the second review answered; still not the final set (sim-final, the simulator's author)
+
+Branch sim-final, with core-fix 6702f9e and model-fix c38ebc7 merged.
+Readings only; the lists of expected failures are not made again yet
+(the second review's F1), and the last full reading was on fd54aa4.
+
+Done:
+
+- Two named families that race the engine's local operations, asked by
+  the lead after the engine's re-review found two data-loss paths
+  between an operation's planning and its execution. The race fault
+  could always place a person's change there; the named scenes raced
+  transfers only, and a generated race seldom falls on a local
+  operation. `races/local-*` (57 scenes, 5b8988d, the ruled ends as
+  expect lines) and `races/place-*` (24 scenes, 1fa90c0, the new word
+  `fault place`). On core-fix 7ac8e5f six local scenes failed by the
+  world (an edit inside a local rename recorded with the old hash; a
+  remade folder taken for a share's, and for a home folder Hearth
+  renamed); on 6702f9e none does. One place scene fails by the world on
+  6702f9e (a file at an arriving share's place: listed `stuck`); with
+  the engine's author.
+- The fresh range 21200 to 21599 (on 58460fd): 14 failing seeds. Three
+  were the simulator's (bb35224 with 788480a, 7e8b7c6, 6b0647a), two
+  were rulings on listings (dbd0346), two the engine's (21411, 21463,
+  the second gone on 6702f9e), seven the model checker's alone.
+- The second review (review-sim4 b3c8b93, docs/reviews/
+  2026-12-04-sim-fixes.md), finding by finding:
+  - F1 (the lists): open, with the final set. AGENTS.md no longer says
+    the lists name their heads.
+  - F2: 0eedcd1. A confirmation restarts the world's count only when
+    the engine took it; the ended window is no longer added. Mutant
+    `pause-names-raised` with the reviewer's scene required.
+  - F3: d4976d1. The engine's row counts for a folder's delete only for
+    an entry with no settled record.
+  - F4 and N1: 4e98b11. The record of a removed mount's folder ends
+    when the device is told the mount left (the lead's ruling); no
+    delete goes into a mount the device was told had left.
+  - F5: 2a43af0. Among the items at a clashing name one holds it.
+    Mutant `clash-parked-as-a-pair`.
+  - F6: this entry, docs/sim.md (the pause's count, the rules on
+    mounts and listings, the two race families) and AGENTS.md.
+  - N2: acted on in 3bf7301 (a removed mount's folder is looked for
+    where the device holds it, not at Hearth's place).
+  - N3, N5: nothing to change, as the review says.
+  - N4: the test's comment said more than the code; corrected.
+- Every commit since fad37cd that changes what a judge accepts, for the
+  reviewer: 3bf7301, bb35224, 788480a, 7e8b7c6, 6b0647a, e2c1234 (a
+  device is told of its mounts by the answers to mounts, changes, tree
+  and wait, as the model reads it), 0eedcd1, d4976d1, 4e98b11, 2a43af0,
+  dbd0346. Each names its ruling and its failing-first test in its
+  message.
+
+Half done, or not done:
+
+- The mutation check: 26 mutants now. Running on 2a43af0 as this is
+  written; not run on any commit after it (dbd0346 changes a judge).
+  The whole check comes again on the final commit.
+- No full reading (named, the three quick ranges, the fresh range,
+  determinism, archive) on the head; the last was on fd54aa4.
+- Scenes waiting outside the corpus for the model, in the author's
+  worktree (.work/pending): the never-told case of quick 20837, quick
+  21301's (an owner's other uploads wait with a 507), quick 20983's.
+- A race on a conflict copy's creation (the engine chooses that name in
+  the step that makes it) is not built.
+- The named set is red on the head by six scenes: five local races on a
+  share's move (the model checker's alone) and `races/place-mount-file`
+  (the engine's). None is on an expected list.
+
+Next: the mutation check's result, the conflict copy's race, a full
+reading on the head, then the final set on the heads of record.
+
 ## 2026-12-04 (late): the first readings on the merged heads, the delta review answered; not the final set (sim-final, the simulator's author)
 
 Branch sim-final. Merged: core-fix cfe0c13 and model-fix 99026c6 (the
@@ -26,8 +97,8 @@ lead's word: f400ceb (a removed mount's folder stays removed and
 listed; what the person puts there is theirs), b30969d (the removal is
 judged against the mount as the device last knew it), f6284a3 (a file
 Hearth moved into a folder the volume cannot hold is truly listed at
-its synced place). The mutation check on f400ceb: 24 of 24 caught as
-meant, the unmutated engine not caught. One scene waits outside the
+its synced place). The mutation check on f400ceb, with the two new
+mutants: 24 of 24 caught as meant, the unmutated engine not caught. One scene waits outside the
 corpus for the model (.work/pending in the author's worktree, the
 never-told case of quick 20837).
 
@@ -122,8 +193,8 @@ Half done, next:
   by a run.
 - The single commits between caf2be9 and d6c6115 were not built one by
   one; d6c6115 and 57a5f88 were.
-- The two new mutants have not been run yet: with the next mutation
-  check.
+- The two new mutants were run with the check on f400ceb (above), both
+  caught by the world.
 
 
 

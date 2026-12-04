@@ -72,6 +72,29 @@ mutants CAUGHT AS MEANT, the new `pause-names-every-count` by its
 scenario `rulings/r1-a-pause-names-only-what-crossed`. To be run again
 on the final commit.
 
+### After the readings: 2026-12-04, night (core-fix 6702f9e, model-fix c38ebc7)
+
+- The races on local operations (`races/local-*`, `races/place-*`).
+  Found on core-fix 7ac8e5f and gone on 6702f9e: an edit of a file
+  between the planning of a local rename and its step was recorded with
+  the old content's hash and never sent; a folder deleted and made
+  again in that window was taken for the folder Hearth had moved (a
+  share's: its place and files went with the person's new folder).
+  Still there on 6702f9e: a file the person puts at the place of a
+  share that is arriving is listed `stuck` and the share is not synced
+  (`races/place-mount-file`; ruled: `mount_place_taken`).
+- The fresh range 21200 to 21599, the engine's: quick 21411 (below a top
+  folder refused `e2ee_required`, a file with a name Hearth refuses is
+  listed on its own; contract (p): the folder is listed once).
+- The model checker's alone: 20471, 20645, 20837, 20983, 21031, 21045
+  on d9009f4 (not read again on c38ebc7 yet); 21253, 21285, 21351,
+  21407, 21465, 21481, 21581 and 21463 of the fresh range; 21301 after
+  the world's rule on an owner's 507; five `races/local-move-mount-*`
+  scenes.
+- The simulator's, fixed: 21264, 21320, 21375 (the world's listing and
+  tree rules), and a share's folder removed at its old place after
+  Hearth moved the share.
+
 ## On sim-fix 7cac721 and after (model-fix 98177ec, core-fix 41f686c)
 
 The lead's rulings of 2026-12-02 on a mount's folder removed or moved on
