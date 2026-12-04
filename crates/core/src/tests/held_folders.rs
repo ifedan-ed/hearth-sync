@@ -1963,3 +1963,53 @@ fn rv7_a_share_arriving_where_a_renamed_home_folder_stood_takes_the_file_moved_i
     assert_empty(&listed(&e));
     assert_converged(&w, &e);
 }
+
+/// review-core7, finding 4 (mutant A8): what a held edit sends is sent
+/// only inside the node's own mount. A file of a share this device syncs
+/// is moved into the held folder (the person's, in home) and edited; the
+/// web edits the share's entry too. Row A at the entry: Hearth's version
+/// comes down at the file's place, and the device's content is the
+/// conflict copy beside it, a new item of home's in the held folder. Its
+/// original's entry is in the share, another mount: the copy is not sent
+/// there under home's rights (a place in another mount is E58's copy,
+/// not this step's); it waits in the held folder under the folder's one
+/// listing and goes up with the folder when the hold ends.
+#[test]
+fn rv7_a8_a_held_conflict_copy_is_not_sent_into_another_mount() {
+    let held = Held::PlaceTaken;
+    let (mut w, mut e, _) = scene(47_080, held, &[]);
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.client_write(&["Club", "g.txt"], b"g");
+    look_at_both(&mut w, &mut e);
+    w.fs.write(&["Club", "g.txt"], b"g edited here");
+    w.fs.rename(&["Club", "g.txt"], &[held.folder(), "g.txt"]);
+    w.remote
+        .client_write(&["Club", "g.txt"], b"g edited on the web");
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    let club: Vec<String> = w
+        .remote
+        .files()
+        .into_keys()
+        .filter(|k| k.starts_with("Club/"))
+        .collect();
+    assert_eq!(club, vec!["Club/g.txt"], "nothing new in the share");
+    assert_eq!(
+        w.remote.read_path(&["Club", "g.txt"]).as_deref(),
+        Some(&b"g edited on the web"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&[held.folder(), "g.txt"]).as_deref(),
+        Some(&b"g edited on the web"[..])
+    );
+    let copies = conflict_copies(&w);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(
+        copies.keys().all(|k| k.starts_with("Team/")),
+        "the copy waits in the held folder: {copies:?}"
+    );
+    assert_eq!(listed(&e), vec![(held.kind(), held.folder().to_owned())]);
+    held.assert_nothing_in_the_mount(&w);
+    assert_nothing_lost(&w, &[b"g", b"g edited here", b"g edited on the web"]);
+}
