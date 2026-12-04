@@ -342,6 +342,12 @@ pub struct Engine<S: Store> {
     /// mismatches are: a restart costs one more try.
     in_use: BTreeMap<NodeId, u32>,
     hash_tries: BTreeMap<NodeId, u32>,
+    /// How many times in a row a read of its folder found a file
+    /// changed again before it was in sync (a step turned back by the
+    /// look at the file is followed by such a read). Ended by a plan
+    /// that finds the file clean, which follows every step of its that
+    /// is done (`Engine::changed_again`).
+    changed_again: BTreeMap<NodeId, u32>,
     absent_roots: BTreeSet<NodeId>,
     /// Transfers whose bytes did not hash to what they should, per node:
     /// what was being moved and how often in a row (`exec::Mismatch`).
@@ -495,6 +501,7 @@ impl<S: Store> Engine<S> {
             refused_reads: BTreeSet::new(),
             in_use: BTreeMap::new(),
             hash_tries: BTreeMap::new(),
+            changed_again: BTreeMap::new(),
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
             refused: BTreeMap::new(),
@@ -859,6 +866,7 @@ impl<S: Store> Engine<S> {
         self.refused_reads.clear();
         self.in_use.clear();
         self.hash_tries.clear();
+        self.changed_again.clear();
         self.pause = None;
         self.stage = Stage::Root;
         Ok(())
@@ -1007,6 +1015,7 @@ impl<S: Store> Engine<S> {
         self.refused_reads.remove(&n);
         self.in_use.remove(&n);
         self.hash_tries.remove(&n);
+        self.changed_again.remove(&n);
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);
         self.ignored_names.remove(&n);
@@ -1330,6 +1339,45 @@ impl<S: Store> Engine<S> {
     }
 
     /// Removes a node's problem, if it has one.
+    /// Notes that a file was found changed again before anything of it
+    /// was synced, and says whether that is now as many times in a row
+    /// as a file is read while it changes (`Config::hash_attempts`):
+    /// then it is listed `still_changing`, so that a file a program
+    /// rewrites without end is on the list while nothing of it goes up
+    /// (I10). Each write between two steps of the engine is read whole
+    /// and planned, and the look before the step turns it back when the
+    /// next write has come: without the count nothing was sent and
+    /// nothing was listed, for as long as the program wrote (review of
+    /// 2026-12-04, second round, finding 8). The listing ends with the
+    /// file's next step that is done.
+    ///
+    /// The test kit writes only between two steps of the engine, so
+    /// there the count is what lists such a file. On a real disk a
+    /// write during the read of the file is the other way to the same
+    /// listing (`retry_hash`).
+    fn changed_again(&mut self, n: NodeId) -> bool {
+        let count = self.changed_again.entry(n).or_insert(0);
+        *count = count.saturating_add(1);
+        *count >= self.cfg.hash_attempts
+    }
+
+    /// Whether a file is counted as one that keeps changing.
+    fn keeps_changing(&self, n: NodeId) -> bool {
+        self.changed_again
+            .get(&n)
+            .is_some_and(|c| *c >= self.cfg.hash_attempts)
+    }
+
+    /// The listing of a file that keeps changing.
+    fn still_changing(&mut self, n: NodeId, now: i64) -> EngineResult<Write> {
+        self.problem_write(
+            Subject::Node(n),
+            ProblemKind::StillChanging,
+            "still being written: not uploaded until it settles".into(),
+            now,
+        )
+    }
+
     fn clear_problem(&mut self, n: NodeId, batch: &mut Batch) {
         if self.with_problem.remove(&n) {
             batch.push(Write::DelProblem(Subject::Node(n)));
