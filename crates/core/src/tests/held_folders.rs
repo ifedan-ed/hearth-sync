@@ -1358,3 +1358,60 @@ fn ruling_b6_a_file_in_use_inside_a_held_folder_is_listed_in_use_itself() {
         assert_nothing_lost(&w, &[b"f", b"f edited here"]);
     }
 }
+
+/// Ruling A below the held folder: the person moves `a/f.txt` into a new
+/// folder inside a top folder Hearth refuses (`e2ee_required`) and edits
+/// it. Whether the top folder was refused and listed before the move
+/// (`true`) or all of it is found in one look, the refusal coming after
+/// the file was first planned (`false`: the file waits for the topmost
+/// folder not on Hearth, so that folder's listing wakes it), the edit goes
+/// onto its entry at `a/f.txt` and only the move waits, under the top
+/// folder's one listing.
+#[test]
+fn ruling_a_an_edit_moved_below_a_refused_folder_goes_onto_its_entry() {
+    for (seed, listed_first) in [(14_159, true), (14_160, false)] {
+        let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &[(&["a", "f.txt"], b"f")]);
+        let id = w.remote.id_at(&["a", "f.txt"]).expect("synced");
+        w.remote.e2ee_required = true;
+        if listed_first {
+            w.fs.mkdir_all(&["Plain"]);
+            w.fs.write(&["Plain", "mine.txt"], b"mine");
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            settle(&mut w, &mut e);
+            assert_eq!(
+                listed(&e),
+                vec![(ProblemKind::E2eeRequired, "Plain".to_owned())]
+            );
+        }
+        w.fs.mkdir_all(&["Plain", "sub"]);
+        w.fs.rename(&["a", "f.txt"], &["Plain", "sub", "f.txt"]);
+        w.fs.write(&["Plain", "sub", "f.txt"], b"f edited here");
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["a"])));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Plain"])));
+        settle(&mut w, &mut e);
+        look_at_both(&mut w, &mut e);
+        assert_eq!(
+            w.remote.id_at(&["a", "f.txt"]).as_ref(),
+            Some(&id),
+            "{listed_first}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["a", "f.txt"]).as_deref(),
+            Some(&b"f edited here"[..]),
+            "{listed_first}: {:?}",
+            listed(&e)
+        );
+        assert_eq!(
+            w.fs.read_file(&["Plain", "sub", "f.txt"]).as_deref(),
+            Some(&b"f edited here"[..]),
+            "{listed_first}"
+        );
+        assert_eq!(
+            listed(&e),
+            vec![(ProblemKind::E2eeRequired, "Plain".to_owned())],
+            "{listed_first}"
+        );
+        assert_nothing_lost(&w, &[b"f", b"f edited here"]);
+    }
+}
