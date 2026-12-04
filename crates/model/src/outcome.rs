@@ -64,30 +64,25 @@ use crate::scenario::{Act, AdminOp, FaultOp, Side};
 use crate::trace::{Event, ListedAt, RootState, Shared, Snapshot, Trace};
 use crate::tree::{Hash, IdTree, Kind, NodeId, PathTree, is_within, nfc_path};
 
-/// The folders device `d` keeps local and lists so, in NFC: refused
-/// `e2ee_required` (contract (p)) or shut out at a mount's place (the
-/// lead's `mount_place_taken`). What its person changed inside one is not
-/// sent while it is listed.
-fn local_folders_held(d: &crate::trace::DeviceView) -> Vec<String> {
-    let mut out: Vec<String> = d
-        .listed
+/// The folders device `d` keeps local and lists so, in NFC, with whether
+/// the hold keeps content too: refused `e2ee_required` (contract (p): the
+/// move into it waits, and an edit after the move with it) holds all that
+/// its person changed inside it; one shut out at a mount's place (the
+/// lead's `mount_place_taken`) holds names and moves, never unsent
+/// content (the lead's ruling on seed 14152, "Holds keep names and moves,
+/// never unsent content"): there only a delete waits, and an edit is sent.
+/// The mount's own folder waiting at its old place while the mount waits
+/// for the person's folder (probe B) holds nothing of the content either,
+/// by the same ruling (seed 14152's acceptance is withdrawn).
+fn local_folders_held(d: &crate::trace::DeviceView) -> Vec<(String, bool)> {
+    d.listed
         .iter()
-        .filter(|(_, why)| *why == "e2ee_required" || *why == "mount_place_taken")
-        .filter_map(|(at, _)| match at {
-            ListedAt::Device(p) => Some(nfc_path(p)),
+        .filter_map(|(at, why)| match at {
+            ListedAt::Device(p) if why == "e2ee_required" => Some((nfc_path(p), true)),
+            ListedAt::Device(p) if why == "mount_place_taken" => Some((nfc_path(p), false)),
             _ => None,
         })
-        .collect();
-    // And a mount's own folder waiting at its old place while the mount
-    // waits for the person's folder at its new one (probe B): a move into
-    // it waits with it, by the lead's principle (seed 14152: an edit of
-    // the file moved in stayed unsent, and Hearth kept the old content).
-    out.extend(
-        crate::check::folders_waiting_with_a_mount(d)
-            .into_iter()
-            .map(nfc_path),
-    );
-    out
+        .collect()
 }
 
 /// Runs the settled-outcome checks over a trace.
@@ -2158,7 +2153,17 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     .devices
                     .values()
                     .flat_map(|d| {
-                        let held = local_folders_held(d);
+                        // (And the mount's own folder waiting at its old
+                        // place, probe B: what is new in it waits with it.)
+                        let held: Vec<String> = local_folders_held(d)
+                            .into_iter()
+                            .map(|(p, _)| p)
+                            .chain(
+                                crate::check::folders_waiting_with_a_mount(d)
+                                    .into_iter()
+                                    .map(nfc_path),
+                            )
+                            .collect();
                         d.tree
                             .entries
                             .iter()
@@ -2322,11 +2327,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             // mount's place) waits with the folder while it is listed so
             // (contract (p): the person's move into it waits, and an edit
             // after the move with it; seeds 8010, 6480, 3272).
-            let held: Vec<String> = step
-                .after
-                .device(device)
-                .map_or_else(Vec::new, local_folders_held);
-            pending.extend(changes.under(&held));
+            // (A folder at a mount's place holds only a delete: the
+            // edit, its file still on the disk, is sent.)
+            if let Some(d) = step.after.device(device) {
+                let (all, deletes): (Vec<_>, Vec<_>) =
+                    local_folders_held(d).into_iter().partition(|(_, content)| *content);
+                let all: Vec<String> = all.into_iter().map(|(p, _)| p).collect();
+                let deletes: Vec<String> = deletes.into_iter().map(|(p, _)| p).collect();
+                pending.extend(changes.under(&all));
+                pending.extend(
+                    changes
+                        .under(&deletes)
+                        .filter(|(i, _)| !crate::listing::has_file(&d.tree, &changes.files[*i].1)),
+                );
+            }
             // And a change of a file Hearth has inside a mount that waits
             // for such a folder at its place: that mount is not synced on
             // this device while it waits, and nothing is written into it
@@ -2348,13 +2362,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             // the device writes nothing into it (I10; R21 part 3), so the
             // person's delete there waits (seed 37817: Desk made `d1` a
             // file while Lap moved it into `F5.TXT`, which waits on Desk).
+            // So does a mount whose folder the person removed (the lead's
+            // ruling on seeds 9157, 9276, 14315: "its content stays on
+            // Hearth in the share"; the fifth review's probe 5: an edit of
+            // a file Hearth moved into it went up as new in home, and the
+            // old content rightly stayed in the share).
             let waiting_on_hearth: Vec<String> =
                 step.after.device(device).map_or_else(Vec::new, |d| {
                     d.listed
                         .iter()
                         .filter_map(|(at, why)| match at {
                             ListedAt::Hearth(p)
-                                if why == "name_clash" || why.starts_with("device_refused:") =>
+                                if why == "name_clash"
+                                    || why == "mount_root_missing"
+                                    || why.starts_with("device_refused:") =>
                             {
                                 Some(nfc_path(p))
                             }

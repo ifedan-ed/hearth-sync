@@ -13720,12 +13720,15 @@ fn seeds_9157_9276_14315_a_folder_moved_into_a_removed_mount_has_left_sync() {
     );
 }
 
-/// Seed 14152 of the proof on 2380c20 (I7; a checker fault in `outcome`).
-/// Offline, Desk edited `d2/n2`, moved `d2` into `Team`, and made `n5`;
-/// Hearth moved `Team` onto `n5` (probe B: Desk's `Team` is the waiting
-/// end). The move into the waiting end waits with it, the edit with it,
-/// and Hearth keeps the old content: the outcome now holds that folder as
-/// it holds one listed `mount_place_taken` (`local_folders_held`).
+/// Seed 14152 of the proof on 2380c20. Offline, Desk edited `d2/n2`,
+/// moved `d2` into `Team`, and made `n5`; Hearth moved `Team` onto `n5`
+/// (probe B: Desk's `Team` is the waiting end). Read first (2026-12-02)
+/// by the held-folder principle: the edit waited with the folder. The
+/// lead's ruling of 2026-12-04 replaces that reading: "Holds keep names
+/// and moves, never unsent content (14152, 46119)". The move of `d2`
+/// into `Team` waits, listed as before; the edit `c8` goes up as an edit
+/// of the entry it was synced from, `d2/n2`, whose content on Hearth is
+/// still the synced `c4`.
 const SEED_14152: &str = r#"hearth-sync-scenario 2
 seed 14152
 device "Desk" ext4 -18000
@@ -13744,8 +13747,35 @@ settle
 "#;
 
 #[test]
-fn seed_14152_an_edit_in_a_waiting_mount_folder_waits() {
+fn seed_14152_a_held_move_sends_its_edit_to_the_entry() {
+    let sc = Scenario::parse(SEED_14152).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let end = &t.steps.last().expect("a step").after;
+    assert_eq!(end.server.tree.hash_at("d2/n2").map(String::as_str), Some("c8"));
+    assert!(!end.server.tree.holds("c4"), "{:?}", end.server.tree.entries);
     passes_text(SEED_14152);
+}
+
+/// Its companion: the run that keeps `c8` on the device only, Hearth's
+/// entry left at `c4` (the hold of the reading withdrawn), is reported.
+#[test]
+fn seed_14152_companion_an_edit_kept_on_the_device_is_reported() {
+    let sc = Scenario::parse(SEED_14152).expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            if let Some(k) = t.entries.get_mut("d2/n2") {
+                *k = Kind::File {
+                    hash: "c4".into(),
+                    mtime: k.mtime(),
+                };
+            }
+        });
+    });
+    assert!(
+        !check_trace(&wrong, &CheckConfig::plan_defaults()).is_empty(),
+        "{}",
+        all_found(&wrong)
+    );
 }
 
 /// Seed 6630 of the proof on 4901640 (the runner rule, 3.11; the stand-in
@@ -17255,6 +17285,51 @@ fn seed_13874_a_file_taken_out_of_sync_stays_retired_once_across_a_settle() {
     passes_text(SEED_13874);
 }
 
+/// Every file of content `h` taken off Hearth and every disk.
+fn without_content(s: &mut Snapshot, h: &str) {
+    let gone = |t: &mut PathTree| {
+        let paths: Vec<String> = t
+            .entries
+            .iter()
+            .filter(|(_, k)| k.hash().is_some_and(|x| x == h))
+            .map(|(p, _)| p.clone())
+            .collect();
+        for p in paths {
+            t.entries.remove(&p);
+            t.ids.remove(&p);
+        }
+    };
+    s.server.tree = edited(&s.server.tree, gone);
+    for d in s.devices.values_mut() {
+        d.tree = edited(&d.tree, gone);
+    }
+}
+
+/// Seed 13874's companion (the fifth review's probe 6): the copy the
+/// person brought back into sync after the settle is live, so losing
+/// `c73` from Hearth and every disk is reported. The record of what a
+/// rename took out of sync excuses the retired file only, never the copy.
+const SEED_13874_COMPANION: &str = r#"hearth-sync-scenario 2
+seed 6
+device "Lap" ntfs +0
+---
+web create "n16" c73
+settle
+"Lap" rename "n16" ".~lock.report.odt#"
+settle
+"Lap" copy ".~lock.report.odt#" "n18"
+"Lap" retype ".~lock.report.odt#" c80
+settle
+"#;
+
+#[test]
+fn seed_13874_companion_the_copy_brought_into_sync_is_live() {
+    passes_text(SEED_13874_COMPANION);
+    let sc = Scenario::parse(SEED_13874_COMPANION).expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| without_content(s, "c73"));
+    assert!(reported(&wrong, Guarantee::I1, "c73"), "{}", all_found(&wrong));
+}
+
 /// Seed 26185 (I7 reported wrongly, of the proof on 869f05e, span 26000;
 /// seed 49519 the same). A checker fault, from seed 42299's fix: the
 /// person's edit of `d2/n2`, renamed to `d2/cache.tmp` (a delete for
@@ -17299,4 +17374,66 @@ fn seed_26185_companion_the_version_renamed_back_is_live() {
         "{}",
         all_found(&wrong)
     );
+}
+
+/// The lead's ruling on a removed mount's folder (seeds 9157, 9276,
+/// 14315), its third sentence, from the fifth review's probe 5 (finding
+/// 1, blocking): offline, Lap edited `d1/n1` after it had removed
+/// `Team`'s folder, and the web moved the file into `Team`. The edit goes
+/// up as new in home, and Hearth's moved file stays in the share. The
+/// checker reported `c1` at `Team/n2` (I7: "a person replaced it after
+/// seeing it"), its allowance for content below an item waiting on
+/// Hearth knowing `name_clash` and `device_refused:` only. Fixed: a mount
+/// listed `mount_root_missing` is such an item too.
+const RULING_REMOVED_MOUNT_EDIT: &str = r#"hearth-sync-scenario 2
+seed 5
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web mkdir "d1"
+web create "d1/n1" c1
+settle
+"Lap" delete "Team"
+settle
+fault "Lap" offline
+"Lap" edit "d1/n1" c9
+web rename "d1/n1" "Team/n2"
+fault "Lap" online
+settle
+"#;
+
+#[test]
+fn ruling_removed_mount_an_edit_of_a_file_moved_into_it_goes_up_as_new() {
+    let sc = Scenario::parse(RULING_REMOVED_MOUNT_EDIT).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let end = &t.steps.last().expect("a step").after;
+    assert_eq!(end.server.tree.hash_at("d1/n1").map(String::as_str), Some("c9"));
+    assert_eq!(end.server.tree.hash_at("Team/n2").map(String::as_str), Some("c1"));
+    passes_text(RULING_REMOVED_MOUNT_EDIT);
+}
+
+/// Its companion: the edit left on the device only, unsent, is reported,
+/// unlisted or under a listing of either kind.
+#[test]
+fn ruling_removed_mount_companion_the_edit_left_unsent_is_reported() {
+    let sc = Scenario::parse(RULING_REMOVED_MOUNT_EDIT).expect("the scenario");
+    for listing in [None, Some("other_name:Team/n2"), Some("name_clash")] {
+        let wrong = last_settled_changed(&sc, |s| {
+            s.server.tree = edited(&s.server.tree, |t| {
+                t.entries.remove("d1/n1");
+                t.ids.remove("d1/n1");
+            });
+            if let Some(why) = listing {
+                let lap = s.devices.get_mut("Lap").expect("the device");
+                lap.listed.insert(ListedAt::Device("d1/n1".to_string()), why.to_string());
+            }
+        });
+        assert!(
+            !check_trace(&wrong, &CheckConfig::plan_defaults()).is_empty(),
+            "{listing:?}"
+        );
+    }
+    // And the edit lost everywhere is I1.
+    let wrong = last_settled_changed(&sc, |s| without_content(s, "c9"));
+    assert!(reported(&wrong, Guarantee::I1, "c9"), "{}", all_found(&wrong));
 }

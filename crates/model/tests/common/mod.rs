@@ -2282,6 +2282,8 @@ impl World {
         let mut listed: BTreeMap<ListedAt, String> = BTreeMap::new();
         let mut held_whole = BTreeSet::new();
         let mut kept_back = self.hold_back(&dev, &mut s, &mut listed, &mut held_whole);
+        // (`hold_back` may give a held edit a new entry: `send_held_edits`.)
+        self.next_id = self.next_id.max(s.server.next_id());
         self.refused_in_use(name, &dev, &listed);
         // The merge's listings, by the paths the items have once what is
         // kept back is kept back (a conflict copy that is not made is not
@@ -3374,6 +3376,7 @@ impl World {
             }
             blocked_why.push((id, root.clone(), reason.clone()));
         }
+        self.send_held_edits(dev, s, &blocked_why);
         Self::newcomers_at_waiting_ends(dev, s, listed, &waiting_ends);
         self.newcomers_wait_on_hearth(dev, s, listed, &blocked_nodes);
         // What waits with a folder held whole covers the folders held
@@ -3706,6 +3709,135 @@ impl World {
                     listed.insert(ListedAt::Hearth(h), format!("other_name:{d}"));
                 }
                 listed.insert(ListedAt::Device(d), "name_clash".into());
+            }
+        }
+    }
+
+    /// The lead's ruling on seed 14152 (2026-12-04): "Holds keep names
+    /// and moves, never unsent content (14152, 46119)". A file of Hearth's
+    /// held at a mount's place (`mount_place_taken`: the person's folder
+    /// the mount arrived on, or the mount's own folder waiting where the
+    /// device knew it, probe B) keeps its place and the person's move,
+    /// but its unsent edit is sent as the ordinary row would send it:
+    ///
+    /// - Hearth's entry unchanged (its content the synced one): the edit
+    ///   of that entry, wherever Hearth holds it now. The synced row
+    ///   takes the new content and keeps its old place, so the move still
+    ///   waits and the edit is not sent twice.
+    /// - Hearth's entry changed meanwhile: a conflict copy of the edit
+    ///   beside it (3.5.1), and the synced row takes Hearth's content, so
+    ///   Hearth's change waits with the hold as the move does.
+    /// - Hearth's entry gone: the edit goes up as new in home at the
+    ///   entry's last synced place, under a conflict copy's name if that
+    ///   place is taken.
+    ///
+    /// Where the right the row needs is missing, or the last synced place
+    /// has no folder on Hearth any more, the edit keeps waiting with the
+    /// hold (docs/model.md says so, an open question for the lead).
+    #[allow(clippy::too_many_lines)]
+    fn send_held_edits(&self, dev: &Dev, s: &mut Settled, held: &[(NodeId, String, String)]) {
+        let mut next = self
+            .next_id
+            .max(s.server.next_id())
+            .max(s.device.next_id())
+            .max(s.base.next_id());
+        // The rights at `id` on Hearth: the mount rule of the nearest
+        // mount root above it, every right in home.
+        let rights = |tree: &IdTree, id: NodeId| -> u8 {
+            let mut up = Some(id);
+            while let Some(at) = up.filter(|at| *at != ROOT) {
+                if let Some(rule) = dev.ctx.mounts.iter().find(|m| m.root == at) {
+                    return rule.perms;
+                }
+                up = tree.get(at).map(|n| n.parent);
+            }
+            perms::ALL
+        };
+        for (id, _, reason) in held {
+            if reason != "mount_place_taken" {
+                continue;
+            }
+            let (Some(here), Some(synced)) = (dev.tree.get(*id), dev.base.get(*id)) else {
+                continue;
+            };
+            if here.kind.is_folder() || synced.kind.is_folder() || here.kind.same_content(&synced.kind)
+            {
+                continue;
+            }
+            let stamp = Stamp::local(here.kind.mtime(), dev.ctx.utc_offset_secs);
+            let free_name = |tree: &IdTree, parent: NodeId, name: &str| -> String {
+                if tree.child_named(parent, name).is_none() {
+                    return name.to_string();
+                }
+                (1..=u32::MAX)
+                    .map(|i| conflict_name(name, &dev.ctx.device, stamp, i, 250))
+                    .find(|c| tree.child_named(parent, c).is_none())
+                    .unwrap_or_default()
+            };
+            match self.server.get(*id).cloned() {
+                Some(entry) if entry.kind.same_content(&synced.kind) => {
+                    if rights(&self.server, *id) & perms::UPDATE == 0 {
+                        continue;
+                    }
+                    s.server.nodes.insert(
+                        *id,
+                        Node {
+                            kind: here.kind.clone(),
+                            ..entry
+                        },
+                    );
+                    s.base.nodes.insert(
+                        *id,
+                        Node {
+                            kind: here.kind.clone(),
+                            ..synced.clone()
+                        },
+                    );
+                }
+                Some(entry) => {
+                    if rights(&self.server, entry.parent) & perms::CREATE == 0 {
+                        continue;
+                    }
+                    let name = free_name(&s.server, entry.parent, &entry.name);
+                    s.server.nodes.insert(
+                        next,
+                        Node {
+                            parent: entry.parent,
+                            name,
+                            kind: here.kind.clone(),
+                        },
+                    );
+                    next += 1;
+                    s.base.nodes.insert(
+                        *id,
+                        Node {
+                            kind: entry.kind.clone(),
+                            ..synced.clone()
+                        },
+                    );
+                }
+                None => {
+                    let parent = synced.parent;
+                    if (parent != ROOT && !s.server.has(parent))
+                        || rights(&self.server, parent) & perms::CREATE == 0
+                    {
+                        continue;
+                    }
+                    let name = free_name(&s.server, parent, &synced.name);
+                    s.server.nodes.insert(
+                        next,
+                        Node {
+                            parent,
+                            name,
+                            kind: here.kind.clone(),
+                        },
+                    );
+                    next += 1;
+                    // The device's file stands for no entry of Hearth's
+                    // any more: it waits with the hold as the person's
+                    // own, its content sent.
+                    s.base.nodes.remove(id);
+                }
             }
         }
     }

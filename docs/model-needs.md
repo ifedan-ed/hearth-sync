@@ -485,3 +485,19 @@ extension split for files only, from the last dot when it is not the
 first character; the minute in the server's local time), and a second
 clash refused 409 `exists` with nothing changed. Today such a name is
 reported by the I10 rule on invented names (R15).
+
+## The lead's ruling of 2026-12-04: holds keep names and moves, never unsent content
+
+No trace format change. A runner must follow it (docs/model.md, "Holds
+keep names and moves, never unsent content (14152, 46119)"):
+
+- An unsent edit of a file held at a mount's place (in the person's
+  folder listed `mount_place_taken`, or in the mount's own folder
+  waiting where the device knew it) goes up as an edit of the Hearth
+  entry it was synced from, wherever Hearth holds it now, with the
+  contract's condition on the synced version. The move stays held and
+  listed as before.
+- If that entry changed on Hearth meanwhile, a conflict copy beside it;
+  if it was deleted, or moved into a mount this device does not sync,
+  an upload as new in home at its last synced place.
+- A delete inside such a folder still waits with it.

@@ -1267,6 +1267,15 @@ the plan it let through) is a finding at the confirmation, judged where
 the pause is owed its due (no outside event between). Unit test
 `check::tests::mr2_a_pause_that_names_an_empty_window_is_reported`.
 
+Why only there (the fifth review's note 6): an outside event between
+the pause and its confirmation (a web act, another device's round) can
+empty a window the pause rightly named when it was shown; the model's
+count at the confirmation then shows nothing, and the engine named it
+for a reason the model no longer sees. Judged always, the addition
+would report a correct engine. Restarting a window the count shows
+empty changes nothing in the model's count, so nothing is lost by the
+narrower judgement but the report itself.
+
 ### R1's window and an idle confirm (2026-12-02)
 
 The lead: "A confirm act with no pause standing is a no-op and restarts
@@ -1340,6 +1349,58 @@ that waits with a folder held whole is listed nothing). Regressions
 the delete go; a `holds_listed` on Hearth's `d1` reported) and
 `seed_5539_*` (with the companion: the mount moved off its place, the
 move goes within home).
+
+### Holds keep names and moves, never unsent content (14152, 46119) (2026-12-04; the fifth review's finding 2)
+
+The lead, on the fifth review's finding 2 (seed 14152 read on
+2026-12-02 by the held-folder principle, before the principle of seed
+46119): "A hold may hold names and moves, never content."
+
+- "Desk's edit c8 goes up as an edit of the Hearth entry it was synced
+  from: d2/n2, where Hearth still holds the base c4. It is sent with the
+  contract's condition on that version. Only the move of d2 into Team
+  stays held, and listed as now. Nothing new appears on Hearth: no home
+  folder Team, and no new name."
+- "If that entry changed or went away on Hearth meanwhile, the edit
+  takes the ordinary row instead. A change gives a conflict copy beside
+  the entry. A delete or move gives an upload as new in home at the
+  entry's last synced place, the way 46119 went new because Hearth had
+  moved its base." So 46119 and 14152 are one rule: the content goes to
+  its Hearth entry if that entry is unchanged, otherwise it is kept as
+  new or as a conflict copy; it never waits on the device.
+- "No exception for the folder listed mount_place_taken. An unsent edit
+  of a file inside it follows the same rule: an edit of its Hearth entry
+  wherever Hearth holds it now, or new or a conflict copy if that entry
+  changed or went away. The folder itself stays listed and waiting."
+
+The held-folder principle (seeds 29999, 5539) still decides what stays
+listed and waiting; it never holds back unsent content.
+
+Built in the checker (`outcome::local_folders_held`: a folder at a
+mount's place holds only a person's delete, and the mount's own folder
+waiting at its old place, probe B, holds no change at all; the record of
+seed 14152's acceptance, `folders_waiting_with_a_mount` there, is
+withdrawn) and in the stand-in (`send_held_edits`, at the end of
+`hold_back`). A move of the entry within what this device syncs is
+"wherever Hearth holds it now"; a move into a mount not synced here is
+46119's, which `hold_back` already sends as new.
+
+Open, for the lead: where the row needs a right the mount does not give
+(an edit of a mount's entry without `UPDATE`, a copy or a new file
+without `CREATE`), or the entry's last synced folder is gone from Hearth
+too, the contract gives the edit no way up; the stand-in keeps it
+waiting with the hold there. Contract (p)'s `e2ee_required` folder is
+not under this ruling: the contract has an edit after the move into it
+wait with it.
+
+The ruling is enforced through I1, I7 and I8 rather than a rule of its
+own (the fifth review's note 7, said of 46119): an engine that keeps
+the edit on the device only leaves the old content on Hearth with no
+allowance (I7), and the content nowhere else (I1). A later listing code
+that could be true of such a file must be checked against this ruling.
+Regressions `seed_14152_a_held_move_sends_its_edit_to_the_entry` and
+its companion (`c8` kept on the device only, Hearth's entry at `c4`:
+reported).
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
@@ -1508,8 +1569,9 @@ server was overloaded; 0 to 6000, 10000 and 12000 clean):
   (the lead's ruling above, "A removed mount's folder and what Hearth
   moves into it"; seeds 9157, 9276, 14315).
 - A move into a probe B waiting mount folder waits with it in the
-  settled outcome too: an edit made there stays unsent, and Hearth keeps
-  the old content (seed 14152; `local_folders_held`).
+  settled outcome too (seed 14152). The reading that an edit made there
+  stays unsent is withdrawn by the lead's ruling of 2026-12-04 ("Holds
+  keep names and moves, never unsent content", above).
 
 From the proof on 054f9a9 (spans 22000, 26000, 40000 and 42000), each with its regression:
 
@@ -1922,6 +1984,13 @@ on the branch review-model-2) that blocked or had to be fixed soon are
 fixed at the root, each with its test; the proof on one head is recorded
 there. What the model does not cover is said here, so that nobody takes
 the gap for strength.
+
+From the fifth review (2026-12-04), note 5: two excuses decide that a
+file is the synced file itself by its content alone (`a_move_unseen`,
+seed 4783's rule; `moved_in`, seed 40177's). Where a second file holds
+the very bytes, a version the person made can go uncounted. No content
+can end nowhere through them. They should follow the synced row's entry
+where the trace names one (R50).
 
 Of that review's notes these remain:
 

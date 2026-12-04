@@ -2,6 +2,44 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-04 (later): the fifth review's findings (sync-model, branch model-fix, not merged; the whole proof on this head to follow)
+
+The fifth review (docs/reviews/2026-12-04-model-delta.md on
+review-model5, f854075) judged feaf097..0489620: 1 blocking, 3 must
+fix, 5 notes.
+
+| Finding | Fix |
+| --- | --- |
+| 1, blocking: a correct run of the ruling on a removed mount's folder reported I7 | `check_versions`: content below an item listed `mount_root_missing` may stay on Hearth as below one listed `name_clash` or `device_refused:` (the ruling's "its content stays on Hearth in the share"). Regression `ruling_removed_mount_an_edit_of_a_file_moved_into_it_goes_up_as_new` (the review's probe 5) and its companion (the edit left unsent, unlisted or listed either way, and the edit lost everywhere: reported) |
+| 2: seed 14152's acceptance against the principle of 46119 | the lead's ruling of 2026-12-04, "Holds keep names and moves, never unsent content (14152, 46119)", in docs/model.md and docs/model-needs.md. Checker: `local_folders_held` holds content only for `e2ee_required` (contract (p)); a folder at a mount's place holds a delete only; the probe B waiting end none. Stand-in: `send_held_edits` sends the held edit to its entry, as a conflict copy, or as new at its last synced place. Regression `seed_14152_a_held_move_sends_its_edit_to_the_entry` and its companion (`c8` kept on the device only: reported) |
+| 3: seed 13874's narrowing had no companion | `seed_13874_companion_the_copy_brought_into_sync_is_live` (the review's probe 6) |
+| 4: the proof's mirror commits | recorded in the entry below, with the check that the trees differ from d1222ef and e8850fa in comments only |
+
+The notes:
+
+- 5 (two "same file" tests by content, `a_move_unseen` and `moved_in`):
+  kept as they are for now. Both can only under-count versions where a
+  second file holds the very bytes, never hide content that ends
+  nowhere, as the review found. Following by entry where the trace
+  names one (R50) is the better rule; it is under "What is left" in
+  docs/model.md.
+- 6 (MR2's addition judged only where the pause is owed its due): the
+  reason is now written beside the ruling in docs/model.md. An outside
+  event between the pause and its confirmation can empty a window the
+  pause rightly named, so judging it always would report a correct
+  engine.
+- 7 (46119 enforced through I1, I8 and I10): the sentence is in
+  docs/model.md under the new ruling, which covers 46119 as well.
+- 8 (64-bit digests): accepted as they are. They are enough to catch
+  nondeterminism. The whole-trace comparison the review prepared
+  (`review5_whole_traces_to_files`) remains open.
+- 9: recorded. Probes 5 and 6 are now regressions here. Probes 1 to 4
+  stay in the review's file.
+
+Open from the review: the revert spot-checks of the regressions, and
+the review's own determinism runs on the bench machine, were not run by the
+review and are not run here either.
+
 ## 2026-12-04: the whole proof clean on d1222ef, sharded (sync-model, branch model-fix, not merged; ready for the delta review)
 
 Continued from 9fc6d37, against the same plan and contract (Hearth
@@ -35,6 +73,25 @@ The proof, GitHub run 47311002077 on d1222ef's crates (proof-run
 00ec26a): 27 spans, seeds 0 to 53999, every cell required, all clean,
 and the determinism pairs at 0, 17000 and 52000 byte for byte the same
 (500 lines each):
+
+How the mirror's commit was matched to d1222ef (the fifth review's
+finding 4). The public mirror's filter rewrites the owner's first name
+in comments as "Maintainer", so its commits are not Forgejo's. Mirror
+commit 00ec26a153cd3d2dda8fe02cc75da9bccbf56169 has `crates/model` tree
+125141a against d1222ef's 14d6438; its `cli`, `core`, `desktop`, `ffi`,
+`fs`, `remote`, `sim` and `store` trees are identical to d1222ef's, and
+it has main's `crates/chunk` besides, which the model does not use.
+Compared blob by blob (`gh api
+repos/ifedan-ed/hearth-sync/git/trees/<sha>?recursive=1` against `git
+ls-tree -r d1222ef:crates/model`), six files differ: src/check/guard.rs,
+src/check/tests.rs, src/scenario.rs, src/trace.rs, tests/mutants.rs and
+tests/regressions.rs, each in comment lines only (the rewritten name;
+`diff` of the fetched file against `git show d1222ef:<path>`). The CI
+run 47331518838 ran on mirror commit
+01981ede95199351845c5581adcf1e1943da88c3, `crates/model` tree f30da35
+against e8850fa's 6ebcc12: the same six files, the same way, and the
+other crates' trees identical. Cargo.toml, Cargo.lock and
+rust-toolchain.toml are the same on both sides.
 
 | First seed | sha256 of the digests |
 | --- | --- |
