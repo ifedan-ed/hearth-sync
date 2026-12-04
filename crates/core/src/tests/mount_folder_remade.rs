@@ -138,6 +138,23 @@ fn seed_20943_the_same_when_the_new_folder_itself_is_told() {
     scene_a(20_944, Volume::Reuses, true);
 }
 
+/// Only the folder made again is told, never the folder above it: the
+/// scanner's look before it reads a folder as itself must see that the
+/// folder at the place is not the known one, and leave it to the read of
+/// the folder above. Read as the mount's folder, the mount's files in it
+/// read as missing and were deleted on Hearth after the quiet period.
+#[test]
+fn seed_20943_the_same_when_only_the_new_folder_is_told() {
+    for (seed, volume) in [(20_959, Volume::Reuses), (20_960, Volume::ReusesNoBirth)] {
+        let (mut w, mut e) = synced_mount(seed, "team", 31, volume);
+        assert!(delete_and_make_again(&mut w), "the number was reused");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        let before = w.remote.log.len();
+        settle(&mut w, &mut e);
+        assert_the_mount_is_untouched(&w, &e, before);
+    }
+}
+
 /// Scene B (seeds 20837 and 20471): a share without the right to delete.
 /// What the person puts into the folder made again was created in the
 /// share.
@@ -293,6 +310,66 @@ fn a_mounts_folder_that_was_not_made_again_syncs_the_persons_changes_in_it() {
         assert_empty(&listed(&e));
         assert_converged(&w, &e);
     }
+}
+
+/// Without birth times a folder child is a known child by its kind and
+/// number: a mount's folder that holds only a folder is the mount's while
+/// that folder is inside, and what the person adds goes into the mount.
+#[test]
+fn without_birth_times_a_mounts_folder_known_by_a_folder_inside_it_stays_the_mounts() {
+    let (mut w, mut e) = setup(20_961, VolumeRules::LINUX);
+    w.fs.reuse_freed_ids();
+    w.fs.birth_times = false;
+    w.remote
+        .add_mount("team:1", "team", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "sub", "x.txt"], b"x");
+    settle(&mut w, &mut e);
+    w.fs.write(&["Team", "mine.txt"], b"c7");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["Team", "mine.txt"]).as_deref(),
+        Some(&b"c7"[..])
+    );
+    assert_converged(&w, &e);
+}
+
+/// Without birth times, a mount's folder the disk will not list is taken
+/// as the known one: nothing inside it is read, so nothing of it reads as
+/// deleted or new, and the mount is not listed as removed for a refusal.
+/// The read that succeeds decides.
+#[test]
+fn without_birth_times_a_mounts_folder_that_cannot_be_listed_is_not_taken_as_made_again() {
+    let (mut w, mut e) = synced_mount(20_962, "team", 31, Volume::ReusesNoBirth);
+    w.fs.denied.push(LocalPath::from_strs(&["Team"]));
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    let l = listed(&e);
+    assert!(
+        !l.iter().any(|(k, _)| matches!(
+            k,
+            ProblemKind::MountRootMissing | ProblemKind::MountPlaceTaken
+        )),
+        "{l:?}"
+    );
+    assert!(w.remote.read_path(&["Team", "f8.txt"]).is_some());
+    w.fs.denied.clear();
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert!(
+        !w.remote.log[before..]
+            .iter()
+            .any(|r| r.starts_with("delete")),
+        "{:?}",
+        &w.remote.log[before..]
+    );
+    assert_converged(&w, &e);
 }
 
 /// The stated limit of the rule without birth times: a mount's folder that

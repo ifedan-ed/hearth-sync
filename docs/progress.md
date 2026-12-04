@@ -27,7 +27,7 @@ merged here. docs/decisions.md has each point in full.
 - The test kit: a volume that reuses numbers (`FakeFs::reuse_freed_ids`:
   the person's removals free numbers, the next new item takes the
   lowest, with a new birth time).
-- Regressions: `tests/mount_folder_remade.rs`, 19 scenes. Failing before
+- Regressions: `tests/mount_folder_remade.rs`, 22 scenes. Failing before
   each change and passing after: the two scenes of 20943, 20837, the
   restart scene, the two scenes without birth times; the three of 20645;
   the two of 20823. The other eight are neighbours that passed before

@@ -319,7 +319,6 @@ impl<S: Store> Engine<S> {
                                 && let Some(rec) = self.store.node(n)?
                                 && let Some(m) = mounts.get(&rec.mount)
                                 && on == Some(m.root_node)
-                                && !m.has_left()
                                 && planner.root_absent(m)?
                             {
                                 cleared.push(n);
