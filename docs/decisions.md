@@ -2,6 +2,38 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): a listing that only waits for another's name is no reason to list a third; rings of any length, across a stop; `Stuck` is no reason (review, second round, finding 3)
+
+7ac8e5f and d85b6ec excused one pair in one run of the engine. The
+rule, in `Planner::cannot_sync`:
+
+- An item listed `name_clash` against a holder waits for that holder's
+  name; whether it "cannot sync" is the holder's question, followed
+  along the chain (`listed_against`, the engine's `blocked_on`). A chain
+  that comes round has no reason in it: each waits for the next, and
+  the planner's cycle break makes the moves. A chain that ends at an
+  item listed for something of its own, or at one that is not listed
+  (it holds its name and stays), stands.
+- The chain is memory, and stays so: nothing is added to the problem
+  row or the database. A start plans every `name_clash` item again
+  (startup.rs), which writes its holder anew; until that plan has run
+  the item is in `Engine::clash_not_decided`, and an item that wants
+  its name waits for it instead of being listed. The plan's listing
+  wakes the waiter, which then finds the chain.
+- `Stuck` is a wait, not a reason: an item that wants a stuck item's
+  name waits too. Two items listed `Stuck` no longer turn into two
+  `name_clash` listings that hide the engine's fault word.
+
+Regressions, tests/held_folders.rs: `rv8_q4_names_turned_round_while_one_file_is_held`
+(three names and four, the held file at three places, with and without
+a stop), `rv8_q4_the_pair_across_a_restart`,
+`rv8_q4_two_items_listed_stuck_are_not_listed_name_clash_for_each_other`
+(all three fail before), and the other side,
+`rv8_q4_a_clash_that_stands_keeps_the_item_that_wants_its_name_listed_across_a_restart`.
+Mutants CS1, CS2, CS3, CS5, CS6, CS8 killed; CS4 (a clash with no
+holder) and CS7 (a chain that comes round without the asker) survive,
+each with its reason at the code.
+
 ## 2026-12-04 (night): a move finished after a stop takes up only the item itself; a kind in the scanner's comparison (review, second round, N11 and N12)
 
 The looks that find an item after a stop inside a local move (the
