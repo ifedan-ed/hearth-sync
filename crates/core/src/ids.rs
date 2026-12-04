@@ -40,9 +40,10 @@ impl fmt::Display for OpId {
     }
 }
 
-/// The id of one entry of the holding area ("Removed by sync").
+/// The id of one file kept in `.hearthsync/recovered/` (what a crash and a
+/// lost database left in the temporary places: R17, R24 (e), R52).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct HeldId(pub u64);
+pub struct RecoveredId(pub u64);
 
 /// The id of one recorded conflict copy (for I9's count and the client's
 /// list of open conflicts).
@@ -109,6 +110,16 @@ pub struct FileId {
     pub id: u128,
 }
 
+impl FileId {
+    /// The identity a base records for a file that is no longer on the
+    /// disk when the base is made: the device's own write to Hearth whose
+    /// answer is settled after the person removed the file (contract 8.5).
+    /// No decision reads a base's identity (the local picture's is the
+    /// one the scanner matches), so it is a record that there was none,
+    /// never compared with a real file's.
+    pub const NOT_ON_DISK: FileId = FileId { volume: 0, id: 0 };
+}
+
 /// File or folder. Hearth never changes the kind of an id (sync-api.md 5);
 /// on disk a name can change kind, which the scanner turns into a new
 /// node (docs/sync.md 3.5, "retype").
@@ -130,6 +141,7 @@ pub struct HashParseError(pub String);
 
 impl Hash {
     /// The hash of a byte string in memory.
+    #[must_use]
     pub fn of(bytes: &[u8]) -> Hash {
         let mut h = ContentHasher::new();
         h.update(bytes);
@@ -140,6 +152,11 @@ impl Hash {
     /// digits. Anything else is refused: a hash that is not exactly in
     /// this form must never be trusted as one (the server answers 422 to
     /// the same thing, sync-api.md 1.5).
+    ///
+    /// # Errors
+    ///
+    /// `HashParseError` for any text that is not exactly `sha256:` and 64
+    /// lower-case hex digits.
     pub fn parse(s: &str) -> Result<Hash, HashParseError> {
         let hex = s
             .strip_prefix("sha256:")
@@ -157,6 +174,7 @@ impl Hash {
     }
 
     /// The 64 lower-case hex digits without the prefix.
+    #[must_use]
     pub fn hex(&self) -> String {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let mut s = String::with_capacity(64);
@@ -197,6 +215,7 @@ pub struct ContentHasher(Sha256);
 
 impl ContentHasher {
     /// A hasher with nothing fed yet.
+    #[must_use]
     pub fn new() -> Self {
         ContentHasher(Sha256::new())
     }
@@ -207,6 +226,7 @@ impl ContentHasher {
     }
 
     /// The hash of everything fed.
+    #[must_use]
     pub fn finish(self) -> Hash {
         Hash(self.0.finalize().into())
     }
@@ -229,6 +249,7 @@ impl Perms {
     pub const SHARE: u32 = 16;
 
     /// Whether every bit of `bits` is granted.
+    #[must_use]
     pub fn allows(self, bits: u32) -> bool {
         self.0 & bits == bits
     }

@@ -10,7 +10,7 @@ use crate::fs::Fs;
 use crate::remote::Remote;
 
 /// The clock. Read only for the uses docs/sync.md 3.15 allows: backoff
-/// timers, the holding area's days, the name of a conflict copy, the
+/// timers, the dates of recovered files, the name of a conflict copy, the
 /// mtime written for a file Hearth dated zero. No decision about what to
 /// sync reads it.
 pub trait Clock {
@@ -19,6 +19,23 @@ pub trait Clock {
     /// The local time zone's offset from UTC in seconds at a moment (for
     /// conflict copies' names, which use local time).
     fn utc_offset_s(&self, at_ns: i64) -> i32;
+    /// Elapsed time since this boot of the machine, in nanoseconds: a clock
+    /// that never goes back, that no person or time service sets, and that
+    /// counts time asleep (`CLOCK_BOOTTIME` on Linux, `mach_continuous_time`
+    /// on macOS, `QueryUnbiasedInterruptTimePrecise`'s biased twin on
+    /// Windows). The mass-change guard measures its quiet period on it
+    /// alone (R1, Maintainer 2026-11-28), so a clock that is skewed or jumps
+    /// never ends a count early.
+    fn monotonic_ns(&self) -> u64;
+    /// What names this boot of the machine (Linux's
+    /// `/proc/sys/kernel/random/boot_id`, or the boot time where the system
+    /// gives no id). Two readings in one boot are equal; readings of two
+    /// boots differ, and then `monotonic_ns` of one says nothing about the
+    /// other. An empty answer means the host cannot tell: the guard then
+    /// takes every reading as a new boot, which only ever lengthens a quiet
+    /// period. The engine asks at every reading of its timeline, several
+    /// times a step: a host reads the id once, at its start, and keeps it.
+    fn boot_id(&self) -> String;
 }
 
 /// Randomness: the root marker's id and backoff jitter.
