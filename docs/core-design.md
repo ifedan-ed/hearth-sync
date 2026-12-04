@@ -285,6 +285,40 @@ the same transaction. Parked nodes are not read by later passes, so a
 first sync of a million files does not plan the waiting ones again after
 every completed download.
 
+### Holds, and mounts this device does not sync (the rulings of 2026-12-04)
+
+A hold keeps names and moves, never unsent content.
+
+- A folder is held out of sync when it is on the device, not on Hearth,
+  and listed for a reason the slow timer does not try again (refused
+  `e2ee_required`, the person's own folder at a mount's place, a name
+  Hearth refuses). `Planner::hold_above` gives, for a node, the topmost
+  folder above it that Hearth does not have, and whether it is held.
+- A file the person moved into such a folder and edited takes its
+  content step first, at the entry it was synced from, wherever Hearth
+  holds that entry (`content_at_the_entry`): an upload to the entry's id
+  under its version condition; where Hearth changed the entry too, the
+  ordinary download with a conflict copy, and the copy goes up beside
+  the entry; where Hearth deleted the entry, a new upload at the last
+  synced place and name, the folder of that place made again on Hearth
+  when Hearth deleted it too (`place_onto_hearth`,
+  `last_place_of_a_held_edit`). The base stays at, or is recorded at,
+  the place on Hearth, so what remains is the person's move, which
+  waits with the folder under the folder's one listing. Without the
+  right to update, the file is listed itself and left as it is.
+- A node with unsent content below folders not on Hearth and not held
+  waits for the topmost of them, so that folder's listing wakes it.
+- A mount is not synced on this device when its folder was removed here
+  (`root_absent`), when its root is held off by a name clash
+  (`root_held_off`), or when it waits for a place the person's own item
+  holds (`place_holder`). An item Hearth moves into such a mount is
+  split (the `away` branch of `Planner::plan`): Hearth's entry becomes a
+  node of the mount, which waits with it, and the device's picture stays
+  in the mount around it on the disk, where the ordinary rows take it:
+  unchanged it leaves the device, edited it goes up as new at its last
+  synced path, its folder made new there under the same name. Nothing
+  is written into the mount.
+
 ### The guards around a pass (3.11)
 
 - The root guard. The root marker and the volume are checked at every
