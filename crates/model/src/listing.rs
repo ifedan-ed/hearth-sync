@@ -20,6 +20,11 @@
 //!   reason is false.
 //! - A transient listing is always true and explains nothing: at a
 //!   settled point an item still listed so has not converged.
+//! - A hold of a mount (a folder at a mount's place, a mount that waits
+//!   for a place) holds names and moves, never unsent content (the
+//!   lead's ruling of 2026-12-04): [`held_edits`] names the edits that
+//!   would wait behind one, and the only listing that is true of such a
+//!   file is its own `read_only_edit`.
 //! - Every function is pure: it reads a snapshot and the run's history,
 //!   and changes nothing.
 
@@ -979,6 +984,15 @@ impl History {
                     .any(|(p, c)| c == code && is_within(p, path)))
     }
 
+    /// Whether the disk of `device` reports the file at `path` (NFC) in
+    /// use by another program (3.10): nothing is read from it or put into
+    /// it while it does, however often the engine has tried.
+    #[must_use]
+    pub fn is_in_use(&self, device: &str, path: &str) -> bool {
+        self.in_use
+            .contains_key(&(device.to_string(), path.to_string()))
+    }
+
     /// Whether `device`'s disk reports the file at `path` (NFC) in use, and
     /// the engine was refused at it for that twice since (3.10: "listed
     /// 'in use' after two failures in a row for that reason"; before that
@@ -1122,6 +1136,82 @@ impl<'a> Listings<'a> {
         self.folders_held_whole().any(|folder| {
             let folder = nfc_path(folder);
             path != folder && is_within(&path, &folder)
+        })
+    }
+
+    /// Whether the device item at `path` lies inside a folder listed once
+    /// for everything in it, each such folder around it being the
+    /// person's own at a mount's place (`mount_place_taken`): there, and
+    /// only there, a file may carry a listing of its own, the
+    /// `read_only_edit` of an unsent edit the rights refuse (the lead's
+    /// ruling of 2026-12-04, point 3: "listed itself ... never an unlisted
+    /// wait behind a hold's listing").
+    #[must_use]
+    pub fn inside_place_folders_only(&self, path: &str) -> bool {
+        let path = nfc_path(path);
+        let mut around = self
+            .device
+            .iter()
+            .filter(|(folder, r)| {
+                matches!(
+                    r,
+                    Reason::E2eeRequired | Reason::NoLongerShared | Reason::MountPlaceTaken
+                ) && {
+                    let folder = nfc_path(folder);
+                    path != folder && is_within(&path, &folder)
+                }
+            })
+            .map(|(_, r)| *r)
+            .peekable();
+        around.peek().is_some() && around.all(|r| r == Reason::MountPlaceTaken)
+    }
+
+    /// Whether the device item at `path` is behind a hold of a mount:
+    /// inside the person's folder at a mount's place (listed
+    /// `mount_place_taken` on the device), or standing, through a pair or
+    /// by its own path, for a place inside a mount that waits for one
+    /// (listed `mount_place_taken` on Hearth's side).
+    #[must_use]
+    pub fn behind_a_mount_hold(&self, path: &str) -> bool {
+        let here = nfc_path(path);
+        let hearth = self.to_hearth(path);
+        self.device.iter().any(|(folder, r)| {
+            *r == Reason::MountPlaceTaken && {
+                let folder = nfc_path(folder);
+                here != folder && is_within(&here, &folder)
+            }
+        }) || self.in_waiting_mount(&hearth)
+    }
+
+    /// Whether Hearth's path `hearth` lies at or inside a mount this
+    /// device lists as waiting for a place (`mount_place_taken` on
+    /// Hearth's side).
+    #[must_use]
+    pub fn in_waiting_mount(&self, hearth: &str) -> bool {
+        self.hearth
+            .iter()
+            .any(|(mount, r)| *r == Reason::MountPlaceTaken && is_within(hearth, mount))
+    }
+
+    /// Whether the device item at `path` is kept back for a reason of its
+    /// own, listed on it or on a folder above it, that is no hold of a
+    /// mount: a denied path, a file in use, a name or path Hearth refuses,
+    /// a missing right, a missing trash.
+    #[must_use]
+    pub fn kept_back_for_itself(&self, path: &str) -> bool {
+        self.device.iter().any(|(listed, r)| {
+            is_within(path, listed)
+                && matches!(
+                    r,
+                    Reason::NameRefused(_)
+                        | Reason::ReadOnlyEdit
+                        | Reason::ReadOnlyCreate
+                        | Reason::ReadOnlyMove
+                        | Reason::Denied
+                        | Reason::InUse
+                        | Reason::Refused(_)
+                        | Reason::NoTrash
+                )
         })
     }
 
@@ -1359,7 +1449,15 @@ pub fn is_true(at: &ListedAt, code: &str, facts: &Facts<'_>) -> bool {
         // separately (the lead), whatever reason of their own they would
         // have, a name Hearth refuses among them (the fourth review's
         // finding 4, probes D and E3).
-        ListedAt::Device(path) if all.inside_folder_held_whole(path) => false,
+        // (But for the person's folder at a mount's place and a file's
+        // `read_only_edit` in it: the lead's ruling of 2026-12-04, point
+        // 3, "listed itself".)
+        ListedAt::Device(path)
+            if all.inside_folder_held_whole(path)
+                && !(reason == Reason::ReadOnlyEdit && all.inside_place_folders_only(path)) =>
+        {
+            false
+        }
         ListedAt::Device(path) => device_listing_is_true(path, reason, &all, facts),
         ListedAt::Hearth(path) => hearth_listing_is_true(path, reason, &all, facts),
         // R24 (e): the double fault, a crash inside the swap's window
@@ -1424,8 +1522,17 @@ fn device_listing_is_true(
         // may not create (3.5 Permissions): the conflict copy of a
         // refused edit, a new file, an edit of a file Hearth deleted
         // (R9). With the right to create it would be on Hearth.
+        // Or the file holds an unsent edit behind a hold of a mount, and
+        // the row that would carry it needs a right its mount does not
+        // give (the lead's ruling of 2026-12-04, point 3: "the ordinary
+        // refused write: the file stays untouched where it is and is
+        // listed itself with that row's ordinary reason").
         Reason::ReadOnlyEdit => {
-            !here.is_folder() && lacks(&hearth_path, perms::CREATE) && not_hearths
+            !here.is_folder()
+                && ((lacks(&hearth_path, perms::CREATE) && not_hearths)
+                    || held_edits(path, facts)
+                        .iter()
+                        .any(|edit| edit.refused_by_rights(all, facts)))
         }
         Reason::ReadOnlyCreate => lacks(&hearth_path, perms::CREATE) && not_hearths,
         // R18: the move stays only when it cannot be undone: Hearth still
@@ -1577,6 +1684,89 @@ fn device_listing_is_true(
         | Reason::Transient
         | Reason::Unknown => false,
     }
+}
+
+/// An unsent edit behind a hold of a mount: a synced row of a file's
+/// item whose content is not the file's (see [`held_edits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldEdit<'f> {
+    /// The synced row's path: the file's last synced path.
+    pub row: &'f str,
+    /// The Hearth entry the row stands for.
+    pub entry: EntryId,
+    /// The content the row records.
+    pub synced: &'f Hash,
+}
+
+impl HeldEdit<'_> {
+    /// Whether the row that would carry this edit to Hearth needs a right
+    /// its mount does not give (the ruling's point 3). The rows are those
+    /// of the lead's ruling "Holds keep names and moves, never unsent
+    /// content": the edit of the entry where Hearth still holds the
+    /// synced content, in a place this device syncs (`UPDATE` there); a
+    /// conflict copy beside the entry where Hearth changed it (`CREATE`
+    /// there); a new file at the last synced path where the entry is
+    /// gone from Hearth or inside a mount that waits (`CREATE` there).
+    fn refused_by_rights(&self, all: &Listings<'_>, facts: &Facts<'_>) -> bool {
+        let lacks = |at: &str, bit: u8| {
+            facts
+                .server
+                .mount_of(at)
+                .is_some_and(|(_, m)| m.perms & bit == 0)
+        };
+        match facts
+            .server
+            .tree
+            .path_of(self.entry)
+            .filter(|at| !all.in_waiting_mount(at))
+        {
+            Some(at) if facts.server.tree.hash_at(at) == Some(self.synced) => {
+                lacks(at, perms::UPDATE)
+            }
+            Some(at) => lacks(at, perms::CREATE),
+            None => lacks(self.row, perms::CREATE),
+        }
+    }
+}
+
+/// The lead's ruling of 2026-12-04 ("Holds keep names and moves, never
+/// unsent content, without exception"): the unsent edits the device file
+/// at `path` holds behind a hold of a mount
+/// ([`Listings::behind_a_mount_hold`]). An edit is unsent where a synced
+/// row of the file's item records another content than the file holds.
+/// The item's rows are found by Hearth's entries, never by content: the
+/// entry at the Hearth place the file stands for inside a waiting mount,
+/// and the rows the item stood for at each of its person's moves
+/// ([`History::rows_when_moved`]). A file the person made in such a
+/// folder has no row and holds no edit: it is the folder's own content,
+/// which waits with it.
+#[must_use]
+pub fn held_edits<'f>(path: &str, facts: &Facts<'f>) -> Vec<HeldEdit<'f>> {
+    let all = Listings::of(facts.device);
+    let Some(content) = facts.device.tree.hash_at(path) else {
+        return Vec::new();
+    };
+    if !all.behind_a_mount_hold(path) {
+        return Vec::new();
+    }
+    let mut entries: BTreeSet<EntryId> = facts
+        .history
+        .rows_when_moved(facts.device_name, path)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let hearth = all.to_hearth(path);
+    if all.in_waiting_mount(&hearth) {
+        entries.extend(facts.server.tree.id_at(&hearth));
+    }
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            let row = facts.device.synced.path_of(entry)?;
+            let synced = facts.device.synced.hash_at(row)?;
+            (synced != content).then_some(HeldEdit { row, entry, synced })
+        })
+        .collect()
 }
 
 /// sync.md 3.7 and 3.17, R52: "Where the computer has no trash for that
