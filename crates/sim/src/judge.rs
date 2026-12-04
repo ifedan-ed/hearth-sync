@@ -2637,11 +2637,15 @@ pub fn person_view(disk: &SimDisk) -> BTreeMap<String, Option<Hash>> {
     // case is an engine name, never synced; the bytes' own test took it
     // for a real name).
     let kind = disk.kind();
+    // `.hearthsync` is the engine's at the root only; a `*.hearthtmp`
+    // name in any folder.
+    let suffix = kind.key(TEMP_SUFFIX.as_bytes());
     let engine_path = |p: &LocalPath| {
         engine_path(p)
             || p.0
-                .iter()
-                .any(|n| n.as_str().is_some_and(|n| engine_name(kind, n)))
+                .first()
+                .is_some_and(|n| kind.key(&n.0) == kind.key(ENGINE_DIR.as_bytes()))
+            || p.0.iter().any(|n| kind.key(&n.0).ends_with(&suffix))
     };
     let mut out = BTreeMap::new();
     for f in disk.files() {
