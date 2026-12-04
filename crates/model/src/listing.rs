@@ -325,9 +325,11 @@ pub struct History {
     /// Per device, the mounts (by identity) it was last told are present
     /// (the lead on seed 20837, 2026-12-04: "Judge by what the device was
     /// told (the mounts answers it received), not Hearth's history"): the
-    /// run's start, then Hearth's mounts at each answer the device
-    /// received that carries the mounts or their tag (sync-api 4, 6.3,
-    /// 6.4, 6.7: the mounts, changes, tree and wait answers). A share that
+    /// run's start, then Hearth's mounts at each mounts answer the device
+    /// received (sync-api 4; the lead on seed 20645: "only the `mounts`
+    /// answer tells a device that a mount left (it alone says WHICH); a
+    /// changes, tree or wait answer whose tag changed only says that
+    /// something changed"). A share that
     /// left and came back between two such answers was, to the device,
     /// there all along.
     told_mounts: std::collections::BTreeMap<String, BTreeSet<String>>,
@@ -372,6 +374,10 @@ pub struct History {
     /// `deleted` (R37, R52: a backend act, a delete on a mount without a
     /// trash), not `trashed`.
     reported_deleted: BTreeSet<EntryId>,
+    /// The entries that left Hearth's current files by a delete on a
+    /// mount with a trash and without versions (reported `trashed`; the
+    /// lead's E61).
+    trashed_unversioned: BTreeSet<EntryId>,
     /// (device, from, to) of every rename or move a person carried out on
     /// a device, and of every move an engine made of a synced item there
     /// ([`History::note_engine_moves`]), in the run's order, paths in
@@ -429,6 +435,7 @@ impl History {
             // removal Hearth reports.)
             let live: BTreeSet<EntryId> = after.server.tree.ids.values().copied().collect();
             self.reported_deleted.retain(|id| !live.contains(id));
+            self.trashed_unversioned.retain(|id| !live.contains(id));
             // (`deleted`: by a backend act, behind Hearth's back, or on
             // a mount without a trash. What Hearth kept cannot tell: a
             // trashed content may have been a version already.)
@@ -441,6 +448,8 @@ impl History {
                     .filter(|(at, _)| after.server.mounts.contains_key(*at));
                 if mount.is_some_and(|(_, m)| backend || !m.trash) && !live.contains(id) {
                     self.reported_deleted.insert(*id);
+                } else if mount.is_some_and(|(_, m)| m.trash && !m.versions) && !live.contains(id) {
+                    self.trashed_unversioned.insert(*id);
                 }
             }
         }
@@ -688,7 +697,7 @@ impl History {
     }
 
     /// The answers' part of `told_mounts` and `told_gone`: a device is
-    /// told of its mounts by each answer that carries them or their tag.
+    /// told of its mounts by each mounts answer it receives.
     /// A mount it is told is gone takes its `mount_root_missing` with it
     /// (the lead, 2026-12-04: "The hold ended with the mount: the return
     /// is an arrival, the folder is made again and synced ... Only a
@@ -698,11 +707,7 @@ impl History {
             device,
             action:
                 crate::trace::EngineAction::Request(crate::trace::Request {
-                    kind:
-                        RequestKind::Mounts
-                        | RequestKind::Changes
-                        | RequestKind::Tree
-                        | RequestKind::Wait,
+                    kind: RequestKind::Mounts,
                     outcome: crate::trace::Outcome::Done,
                 }),
         } = event
@@ -1697,6 +1702,15 @@ impl<'a> Listings<'a> {
         }
     }
 
+    /// Whether the device lists a folder kept for the ignored files in
+    /// it (3.14).
+    #[must_use]
+    pub fn keeps_a_folder_for_ignored(&self) -> bool {
+        self.device
+            .iter()
+            .any(|(_, r)| *r == Reason::KeptForIgnored)
+    }
+
     /// The lead's ruling of 2026-12-04 on seed 21045, case (b): whether
     /// the listing `reason` of Hearth's item at `listed` is that of a
     /// mount this device goes on syncing in its folder at its old place
@@ -2351,7 +2365,20 @@ fn hearth_lets_it_go(id: crate::tree::EntryId, hash: &str, facts: &Facts<'_>) ->
     // say what Hearth kept ... whether or not Hearth's versions happen to
     // hold the content: the device cannot know, and the checker does not
     // ask."
-    !still && (!kept || facts.history.reported_deleted.contains(&id))
+    // And E61 (the lead, 2026-12-02 and on the simulator's seed 21481):
+    // "A `trashed` removal on a mount that keeps no versions also goes to
+    // the computer's trash, unless ... a current file on Hearth holds the
+    // exact content": the trash may hold a newer content of the entry and
+    // nothing of the device's, and the device cannot tell. So there too
+    // the listing is true whatever Hearth's trash holds.
+    let trashed_blind = facts.history.trashed_unversioned.contains(&id)
+        && !facts
+            .server
+            .tree
+            .entries
+            .values()
+            .any(|k| k.hash().is_some_and(|h| h == hash));
+    !still && (!kept || facts.history.reported_deleted.contains(&id) || trashed_blind)
 }
 
 /// The lead's ruling of 2026-11-29 (`mount_place_taken`), with its

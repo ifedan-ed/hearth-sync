@@ -155,7 +155,7 @@ world per step.
 | `devices[name].online` | Whether the device has network. |
 | `devices[name].paused` | `None`, or why the engine waits for the person (`mass_change`, `root`, `instance`). |
 | `devices[name].on_time` | How long the device's machine has been on, in microseconds from any fixed start: its monotonic clock, sleep included, added up over its boots (time it was off never counts; no wall-clock skew or jump changes it). R1's quiet day is measured on it (Maintainer's option (b): a count of a mount and side ends after at least 86,400 s of it with no counted removal or overwrite there). `None` until the runner has it: the model then measures on `time`, as for a device that never reboots. A runner that reboots a device gives it in every snapshot. |
-| `devices[name].pause_crossings` | For a `mass_change` pause, while it stands, the crossings it names (the lead's MR2, from the engine's `PauseReason::MassChange` items): a list of `Crossing { side, mount, items }`, `side` being `device` or `hearth`, `mount` the mount's path on Hearth (`""` for home), `items` the engine's examples of what it counted there (at most ten paths a crossing, not every item), by the path on the disk where it lost its content on the device's side and by the entry's path then on Hearth's; the model judges side and mount only and never the items. An empty list while no `mass_change` pause stands; `None` where a runner does not report it, and then the model reads the crossings from its own counts. A confirmation of the pause restarts the counts it names that were over the thresholds; every other count of the device runs on (R1W). Whether the pause was due the model judges by its own counts (a runner's items are not taken on trust), and a crossing that names a (side, mount) whose own count by the model's numbers, the count before the confirmation with the plan it let through, is not past both thresholds is not restarted (outside event or not), and is reported (the lead, 2026-12-04: "a pause may name only a (mount, side) whose own count by the model's numbers is over the thresholds at that moment; a confirmation restarts only the counts that were over"; judged where no outside event came between the pause and the end of its approval; the numbers an engine writes into a crossing are not read). A confirmation where no pause stands is a no-op and restarts nothing (the lead's ruling on R1's window). |
+| `devices[name].pause_crossings` | For a `mass_change` pause, while it stands, the crossings it names (the lead's MR2, from the engine's `PauseReason::MassChange` items): a list of `Crossing { side, mount, items }`, `side` being `device` or `hearth`, `mount` the mount's path on Hearth (`""` for home), `items` the engine's examples of what it counted there (at most ten paths a crossing, not every item), by the path on the disk where it lost its content on the device's side and by the entry's path then on Hearth's; the model judges side and mount only and never the items. An empty list while no `mass_change` pause stands; `None` where a runner does not report it, and then the model reads the crossings from its own counts. A confirmation of the pause restarts the counts it names that were over the thresholds; every other count of the device runs on (R1W). Whether the pause was due the model judges by its own counts (a runner's items are not taken on trust), and a crossing that names a (side, mount) whose own count by the model's numbers, the count before the confirmation with the plan it let through, is not past both thresholds, nor was by the plan the pause showed (read from the device's `local_view` and synced tree against Hearth at the step the pause appears: a runner's `local_view` must be the engine's last look, not the disk), is not restarted (outside event or not), and is reported (the lead, 2026-12-04: "a pause may name only a (mount, side) whose own count by the model's numbers is over the thresholds at that moment; a confirmation restarts only the counts that were over"; judged where no outside event came between the pause and the end of its approval; the numbers an engine writes into a crossing are not read). A confirmation where no pause stands is a no-op and restarts nothing (the lead's ruling on R1's window). |
 
 ## Requests
 
@@ -383,11 +383,13 @@ other does not is a bug in one of the two checkers.
 ## Mounts by what the device was told (the lead, 2026-12-04, seed 20837)
 
 "Judge by what the device was told (the mounts answers it received),
-not Hearth's history." The model takes a device as told of its mounts
-at every request of its own of kind `Mounts`, `Changes`, `Tree` or
-`Wait` whose outcome is `Done`: each of those answers carries the
-mounts or their tag (sync-api 4, 6.3, 6.4, 6.7). A runner records each
-such request as a step of that device, as it does every request. Until
+not Hearth's history." And on seed 20645: "only the `mounts` answer
+tells a device that a mount left (it alone says WHICH); a changes, tree
+or wait answer whose tag changed only says that something changed." The
+model takes a device as told of its mounts at every request of its own
+of kind `Mounts` whose outcome is `Done` (sync-api 4), and at no other.
+A runner records each such request as a step of that device, as it does
+every request. Until
 a device is told that a mount left, the folder it knows as the mount's
 is a present mount's folder to it: its person's removal of that folder
 is `mount_root_missing`, a move of it `mount_root`, and a share that is

@@ -352,6 +352,9 @@ struct Dev {
     /// The shares that left since this device's last mounts answer: it
     /// does not know yet (the lead on seed 20837).
     untold_leaves: Vec<UntoldLeave>,
+    /// The present mounts (name and place) as this device last read
+    /// them; `None` until its first round, which starts from the run's.
+    mounts_read: Option<Vec<(String, String)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -2214,8 +2217,21 @@ impl World {
             .devs
             .get_mut(name)
             .map_or_default(|d| std::mem::take(&mut d.untold_leaves));
-        if !untold.is_empty() {
+        // (So is any other change of the mounts since the device last
+        // read them: an arrival, a return, a move. The mounts answer
+        // alone tells which, the lead on seed 20645.)
+        let now: Vec<(String, String)> = self
+            .mounts
+            .iter()
+            .filter(|m| m.present)
+            .map(|m| (m.name.clone(), m.path.clone()))
+            .collect();
+        let read_before = self.devs.get(name).and_then(|d| d.mounts_read.clone());
+        if !untold.is_empty() || read_before.as_ref().is_some_and(|read| *read != now) {
             self.request(name, RequestKind::Mounts, Outcome::Done);
+        }
+        if let Some(d) = self.devs.get_mut(name) {
+            d.mounts_read = Some(now);
         }
         for left in untold {
             self.share_left_on(name, &left.mount, left.root, &left.path);
@@ -6490,6 +6506,7 @@ impl Dev {
             known_mounts: BTreeSet::new(),
             roots_missing: BTreeSet::new(),
             untold_leaves: Vec::new(),
+            mounts_read: None,
         }
     }
 

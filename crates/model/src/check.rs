@@ -4531,6 +4531,28 @@ fn synced_as_held(
         .any(|p| d.synced.get(p).is_some_and(|s| s.same_content(kind)))
 }
 
+/// The lead's ruling on the simulator's seed 21407: "a folder the device
+/// keeps only for what it does not sync, after Hearth deleted its entry,
+/// keeps its synced row at the last agreed place; that row is history,
+/// not a claim that the path holds a folder now." Whether the synced row
+/// at `hearth` is such a one: a folder's, of an entry Hearth no longer
+/// has, while the device lists a folder `kept_for_ignored`. A trace's
+/// synced tree holds one row a path, so the row of the item the device
+/// holds there (Hearth's file, downloaded to the name) cannot show
+/// beside it, and I8 does not ask for it.
+fn row_of_a_kept_folder(
+    d: &crate::trace::DeviceView,
+    listings: &Listings<'_>,
+    server: &PathTree,
+    hearth: &str,
+) -> bool {
+    d.synced.get(hearth).is_some_and(Kind::is_folder)
+        && d.synced
+            .id_at(hearth)
+            .is_some_and(|id| server.path_of(id).is_none())
+        && listings.keeps_a_folder_for_ignored()
+}
+
 /// I8 (sync.md 2): "After convergence, for every synced path, local
 /// content hash, remote content hash and synced-tree hash are equal;
 /// names are equal as byte strings in NFC."
@@ -4624,7 +4646,8 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                     ));
                     continue;
                 }
-                let recorded = synced_as_held(d, &listings, path, &hearth, kind);
+                let recorded = synced_as_held(d, &listings, path, &hearth, kind)
+                    || row_of_a_kept_folder(d, &listings, server, &hearth);
                 if !recorded {
                     out.push(violation(
                         Guarantee::I8,
