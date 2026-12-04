@@ -1234,3 +1234,46 @@ fn without_birth_times_a_shares_only_folder_renamed_is_a_rename() {
     assert!(w.remote.id_at(&["Team", "sub"]).is_none());
     assert_converged(&w, &e);
 }
+
+/// The folder rule knows a share that arrived after the device had
+/// read its folders (the roots of the mounts are kept between reads,
+/// and a batch that writes a mount ends what is kept): without birth
+/// times, the folder of such a share, removed and made again with new
+/// names, is the person's, and nothing of it goes into the share.
+#[test]
+fn without_birth_times_a_share_that_arrived_later_is_known_as_a_mounts_folder() {
+    let (mut w, mut e) = setup(61_060, VolumeRules::LINUX);
+    w.fs.reuse_freed_ids();
+    w.fs.birth_times = false;
+    w.remote.client_write(&["d", "home.txt"], b"home");
+    settle(&mut w, &mut e);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team", "theirs.txt"]));
+    let old = w.fs.file_id_at(&["Team"]);
+    w.fs.remove(&["Team"]);
+    w.fs.mkdir_all(&["Team"]);
+    assert_eq!(w.fs.file_id_at(&["Team"]), old, "the number was reused");
+    w.fs.write(&["Team", "private.txt"], b"private");
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..]),
+        "{:?}",
+        listed(&e)
+    );
+    assert!(w.remote.read_path(&["Team", "private.txt"]).is_none());
+    assert!(
+        listed(&e).contains(&(ProblemKind::MountRootMissing, "Team".to_owned())),
+        "{:?}",
+        listed(&e)
+    );
+}
