@@ -1280,9 +1280,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // the mount's identity; and the folders mounts left, by place.
     let mut away: BTreeMap<String, Live> = BTreeMap::new();
     let mut departed: Departed = Departed::new();
-    // The shares away that some device has been told are gone (an answer
-    // that carries the mounts or their tag, sync-api 4, 6.3, 6.4, 6.7,
-    // received since the share left): only such a share left a folder
+    // The shares away that some device has been told are gone (a mounts
+    // answer, sync-api 4, received since the share left: it alone says
+    // which mount left): only such a share left a folder
     // behind anywhere (the lead on seed 20837, 2026-12-04: "Judge by what
     // the device was told ... not Hearth's history").
     // Each as (device, mount).
@@ -1358,11 +1358,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             device,
             action:
                 crate::trace::EngineAction::Request(crate::trace::Request {
-                    kind:
-                        crate::trace::RequestKind::Mounts
-                        | crate::trace::RequestKind::Changes
-                        | crate::trace::RequestKind::Tree
-                        | crate::trace::RequestKind::Wait,
+                    kind: crate::trace::RequestKind::Mounts,
                     outcome: crate::trace::Outcome::Done,
                 }),
         } = &step.event

@@ -383,11 +383,13 @@ other does not is a bug in one of the two checkers.
 ## Mounts by what the device was told (the lead, 2026-12-04, seed 20837)
 
 "Judge by what the device was told (the mounts answers it received),
-not Hearth's history." The model takes a device as told of its mounts
-at every request of its own of kind `Mounts`, `Changes`, `Tree` or
-`Wait` whose outcome is `Done`: each of those answers carries the
-mounts or their tag (sync-api 4, 6.3, 6.4, 6.7). A runner records each
-such request as a step of that device, as it does every request. Until
+not Hearth's history." And on seed 20645: "only the `mounts` answer
+tells a device that a mount left (it alone says WHICH); a changes, tree
+or wait answer whose tag changed only says that something changed." The
+model takes a device as told of its mounts at every request of its own
+of kind `Mounts` whose outcome is `Done` (sync-api 4), and at no other.
+A runner records each such request as a step of that device, as it does
+every request. Until
 a device is told that a mount left, the folder it knows as the mount's
 is a present mount's folder to it: its person's removal of that folder
 is `mount_root_missing`, a move of it `mount_root`, and a share that is

@@ -2030,9 +2030,12 @@ of it into the share; an empty one is taken as the mount's)."
 The model judged by Hearth's history, and its stand-in acted on a
 share's leaving the moment it happened. Now:
 
-- A device is told at each answer that carries the mounts or their tag
-  (sync-api 4, 6.3, 6.4, 6.7: the `Mounts`, `Changes`, `Tree` and
-  `Wait` requests answered; docs/model-needs.md). The stand-in keeps a
+- A device is told by a mounts answer and by no other (the lead on
+  seed 20645: "only the `mounts` answer tells a device that a mount
+  left (it alone says WHICH); a changes, tree or wait answer whose tag
+  changed only says that something changed"; the first build took any
+  answer that carries the tag): a `Mounts` request answered `Done`
+  (sync-api 4; docs/model-needs.md). The stand-in keeps a
   leave from a device until its next round, and drops it where the
   share is back at its place before that.
 - `History::told_mounts`: a folder stays known as a mount's, and its
@@ -2198,6 +2201,21 @@ while the device's synced row records another content
 and its companion (a second file of it is reported). The same scene
 with a web person's edit in the backend edit's place is not changed:
 that person saw `c6` and replaced it, and Hearth's versions hold it.
+
+### `no_trash` on a `trashed` removal without versions (the simulator's seed 21481; 2026-12-05)
+
+A checker's fault against E61 ("R52 widened", above): "A `trashed`
+removal on a mount that keeps no versions also goes to the computer's
+trash, unless ... a current file on Hearth holds the exact content".
+The truth of `no_trash` asked whether Hearth's writes had kept the
+content of the entry, which a device cannot know on such a mount (the
+trash may hold a newer content), and called the listing untrue where
+they had. It is now true of every removal from a mount with a trash and
+without versions unless one of Hearth's current files holds the
+content (`History::trashed_unversioned`). The stand-in's own way, the
+copy removed where Hearth's trash holds it, passes as before.
+`sim_21481_no_trash_is_true_of_a_trashed_removal_on_a_mount_without_versions`
+and its companion (with versions the listing is untrue).
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 

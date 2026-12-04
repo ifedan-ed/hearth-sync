@@ -21941,3 +21941,117 @@ fn sim_21465_companion_a_second_copy_is_reported() {
         all_found(&t)
     );
 }
+
+/// The simulator's seed 21481, its shape (E61): a file is deleted on
+/// Hearth in a share with a trash and no versions; the device, whose
+/// computer has no trash, keeps its copy and lists it `no_trash`. Built
+/// from the stand-in's run (which removes the copy, Hearth's trash
+/// holding the content: also right): cut before the device takes the
+/// file away, the listing made instead.
+fn a_trashed_removal_listed_no_trash(versions: &str) -> Trace {
+    let text = format!(
+        "hearth-sync-scenario 2\nseed 21481\ndevice \"Desk\" fat +46800\n\
+         mount \"Team (2)\" trash=yes versions={versions} perms=31 at-start=yes kind=share\n---\n\
+         web create \"Team (2)/f7.txt\" c5\nsettle\nfault \"Desk\" no-trash\n\
+         fault \"Desk\" offline\nweb delete \"Team (2)/f7.txt\"\nfault \"Desk\" online\nsettle\n"
+    );
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let taken = t
+        .steps
+        .iter()
+        .position(|s| {
+            s.after.devices["Desk"].online
+                && s.after.server.tree.get("Team (2)/f7.txt").is_none()
+                && s.after.devices["Desk"]
+                    .tree
+                    .get("Team (2)/f7.txt")
+                    .is_none()
+        })
+        .expect("the copy taken away");
+    let mut steps: Vec<hearth_sync_model::trace::Step> = t.steps[..taken].to_vec();
+    let mut listed = steps.last().expect("a step").clone();
+    listed.event = Event::Engine {
+        device: "Desk".into(),
+        action: EngineAction::Note("commit".into()),
+    };
+    listed
+        .after
+        .devices
+        .get_mut("Desk")
+        .expect("the device")
+        .listed
+        .insert(
+            ListedAt::Device("Team (2)/f7.txt".to_string()),
+            "no_trash".to_string(),
+        );
+    let mut settled = listed.clone();
+    settled.event = Event::Settled;
+    steps.push(listed);
+    steps.push(settled);
+    Trace { steps, ..t }
+}
+
+#[test]
+fn sim_21481_no_trash_is_true_of_a_trashed_removal_on_a_mount_without_versions() {
+    let t = a_trashed_removal_listed_no_trash("no");
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: on a mount that keeps versions the trashed file's
+/// content is Hearth's to keep, and the listing is untrue.
+#[test]
+fn sim_21481_companion_with_versions_the_listing_is_untrue() {
+    let t = a_trashed_removal_listed_no_trash("yes");
+    assert!(
+        reported(
+            &t,
+            Guarantee::I10,
+            "a listing reason the documents give, true of this item"
+        ),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The lead on the simulator's seed 20645: "only the `mounts` answer
+/// tells a device that a mount left (it alone says WHICH); a changes,
+/// tree or wait answer whose tag changed only says that something
+/// changed." `SEED_20837_NEVER_TOLD` with a changes answer received
+/// while the share is away: the device is still never told, and its
+/// listings (the mount's root missing, the person's folder at the place)
+/// are true. With a mounts answer in that place it is told, and the
+/// same listings are untrue.
+#[test]
+fn seed_20645_only_a_mounts_answer_tells_a_device_that_a_mount_left() {
+    let sc = Scenario::parse(SEED_20837_NEVER_TOLD).expect("the scenario");
+    for (kind, told) in [
+        (hearth_sync_model::trace::RequestKind::Changes, false),
+        (hearth_sync_model::trace::RequestKind::Wait, false),
+        (hearth_sync_model::trace::RequestKind::Mounts, true),
+    ] {
+        let mut t = run(&sc, Mutant::None);
+        let left = t
+            .steps
+            .iter()
+            .position(|s| matches!(s.event, Event::Admin(_)))
+            .expect("the share's leaving");
+        let mut answer = t.steps[left].clone();
+        answer.event = Event::Engine {
+            device: "Desk".into(),
+            action: EngineAction::Request(hearth_sync_model::trace::Request {
+                kind,
+                outcome: hearth_sync_model::trace::Outcome::Done,
+            }),
+        };
+        t.steps.insert(left + 1, answer);
+        let untrue = check_trace(&t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I10 && v.path.as_deref() == Some("Team"));
+        assert_eq!(untrue, told, "{}", all_found(&t));
+    }
+}
