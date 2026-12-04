@@ -53,11 +53,27 @@ equal size with the old time put back), the file made again under its
 number, the share's folder made again (fail before); a folder made
 under a file's number, a home folder made again before its removal,
 and a save just before a step aside (guards: the last two pass before).
-Mutants: X1, X6, X7, X8 killed. X2 and X4 (the second half alone), X3
-(the look before a step aside) and X5 (before a folder's removal)
-survive, each with its reason at the code: the look covers the second
-half wherever the kit can act; an upload reads the copy after a step
+Also an ordinary folder of home made again before the engine's move of
+it (the simulator's races local-move-folder-remake: by rule 2 of the
+scanner the folder made again at the name is the folder Hearth renamed,
+so it ends at the new name with the person's file, the old file's
+deletion gone to Hearth, as when the person's act is seen first; the
+lead's ruling of 2026-12-04), and a save into
+the file between the two renames of a case-only rename, where the
+second half works alone (no look runs when a rename is finished after
+a refusal or a crash).
+Mutants: X1, X2, X6, X7, X8 killed. X4 (the second half after a step
+aside), X3 (the look before a step aside) and X5 (before a folder's
+removal) survive, each with its reason at the code: the kit cannot act
+between a look and its rename; an upload reads the copy after a step
 aside; an empty folder made again is the same node by rule 2.
+
+The steps that make an item were read for the same question and are
+unchanged: a folder is made with a call that fails where anything
+stands at the name, a new file's download lands by a rename that never
+replaces, and a download onto a known file looks by the scanner's
+metadata, exchanges the two files in one call and examines the one it
+took out before anything else runs.
 
 ## 2026-12-04 (night): a folder that stays wakes the file that waits for it to go (seed 20556 as it ran; E48's twin)
 
@@ -191,12 +207,15 @@ ordinary folder of home and goes up into home.
 
 Limit 4 (beside the three of the folder rule without birth times,
 below), on a volume without birth times that hands the number out again,
-and the one limit where content of the person's can reach a share:
+and with limit 2 one of the two where content of the person's can reach
+a share (worded anew on 2026-12-04, night: it said "the one limit" and
+left the new files out):
 a folder made again under the leftover's number with a file under a
 name the leftover had reads as the leftover (the rule of "A folder's
 identity"), and is taken up by content: that file meets the share's
 file, and where they differ the person's goes into the share as a
-conflict copy. Made again with only new names it is the person's, as
+conflict copy; every other file the person put in the folder goes into
+the share as new. Made again with only new names it is the person's, as
 above; made again empty it is E49's empty folder either way.
 
 Regressions (tests/mount_folder_remade.rs):

@@ -58,7 +58,7 @@ the list but those below. Survivors, each with its reason at the code:
 | A8 | the same-mount check in `place_onto_hearth` | needs an item passed to the mount around it that then stands below a hold |
 | AB3, AB5 | either half of `is_a_held_copy_beside_an_entry` | the two together are killed |
 | BK2 | forgetting a listed node's holder as it is planned | needs a later `name_clash` by another route |
-| X2, X4 | the hash rule after a rename alone | the look before the rename covers it wherever the kit can act |
+| X4 | the hash rule after a step aside alone | the kit cannot act between the look and the rename |
 | X3 | the look before a step aside | an upload reads the copy next and stops on other content |
 | X5 | the look before a folder's removal | an empty folder made again is the same node by rule 2 |
 | L2 | waking the nodes listed against an item when its own listing ends | the scenes end the same since the record is kept; reason at the code |

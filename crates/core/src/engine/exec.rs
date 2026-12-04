@@ -458,13 +458,13 @@ fn file_condition(c: Option<&Condition>) -> Option<FileCondition> {
 /// folder found the metadata equal and kept it, and the content on the
 /// disk was never seen (review of 2026-12-04, second round, finding 1).
 ///
-/// The second half of one rule: the look before the rename
-/// (`is_the_pictured_item`) already stops a step on a file changed
-/// since its plan, so in the test kit, where nothing can happen between
-/// that look and the rename, no scene needs this half alone (mutants X2
-/// and X4 survive; with the look off too, the scenes fail). On a real
-/// disk a save can fall between the two, and after a crash the rename
-/// is finished with no look at all.
+/// The second half of one rule, beside the look before the rename
+/// (`is_the_pictured_item`): a save can fall between that look and the
+/// rename, and a rename finished after a refusal or a crash runs with
+/// no look at all
+/// (`rv8_q3_a_save_into_the_file_between_the_two_renames_of_a_case_only_rename`).
+/// After a step aside the kit cannot act between the look and the
+/// rename, so no scene needs it there alone (mutant X4 survives).
 fn hash_only_for_what_it_was_read_from(planned: &LocalRow, written: &mut LocalRow) {
     if written.kind == Kind::File
         && (written.size != planned.size || written.mtime_ns != planned.mtime_ns)
