@@ -817,29 +817,18 @@ impl<'a> Planner<'a> {
         // But for one: a conflict copy the engine made, in a folder held
         // out of sync, of a file whose entry is in another mount (the
         // person moved a share's file into the held folder; row A at the
-        // entry kept their content as the copy). Held content never
-        // waits behind a hold, and the copy belongs beside its entry: it
-        // is an item of the entry's mount, sent there under that mount's
-        // rights (`place_onto_hearth`), or listed `read_only_create`
-        // where it is when the mount gives no right to create (the
-        // lead's ruling on review-core7's A8). Its place on the device
-        // then reads as the person's move into the held folder, which
-        // waits with the folder, as its original's does.
-        let entrys_mount = if local_only {
-            self.mount_of_a_held_copys_entry(&rec)?
-        } else {
-            None
-        };
-        if let Some(to) = &entrys_mount
-            && *to != rec.mount
-        {
-            return Ok(Decision::Record(vec![
-                Write::PutNode(n, to.clone()),
-                Write::MarkDirty(n),
-            ]));
-        }
+        // entry kept their content as the copy). The copy's node is made
+        // in the entry's mount, and there it stays: held content never
+        // waits behind a hold, and the copy belongs beside its entry. It
+        // is sent there under that mount's rights (`place_onto_hearth`),
+        // or listed `read_only_create` where it is when the mount gives
+        // no right to create (the lead's ruling on review-core7's A8).
+        // Its place on the device then reads as the person's move into
+        // the held folder, which waits with the folder, as its
+        // original's does. Given home's mount here, it waited behind the
+        // hold, unsent.
         if local_only
-            && entrys_mount.is_none()
+            && !self.is_a_held_copy_in_its_entrys_mount(&rec)?
             && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
             && let Some(prec) = self.store.node(p)?
             && prec.mount != rec.mount
@@ -1772,9 +1761,14 @@ impl<'a> Planner<'a> {
             name: here.name.clone(),
         });
         // Only within the node's own mount: a place in another one is
-        // E58's copy across mounts, not this step's to make. (A held
-        // conflict copy whose entry is in another mount is passed to
-        // that mount before it comes here: `mount_of_a_held_copys_entry`.)
+        // E58's copy across mounts, not this step's to make. A held
+        // conflict copy is a node of its entry's mount when it comes
+        // here (`is_a_held_copy_in_its_entrys_mount`), so this holds for
+        // it. No scene reaches the other answer since then (mutant A8
+        // survives): it needs an item with a base passed to the mount
+        // around it (seed 20841's step) that then stands below a hold.
+        // The check is the safe side: without it such an item would be
+        // sent into the mount it left under the rights of the other.
         if let Some(there) = there
             && there.parent != here.parent
             && let Some(parent) = there.parent
@@ -1788,21 +1782,22 @@ impl<'a> Planner<'a> {
         Ok(Some((here, None)))
     }
 
-    /// For a conflict copy the engine made that waits in a folder held
-    /// out of sync: the mount its original's entry is in, when that mount
-    /// is one this device syncs. None for any other node.
-    fn mount_of_a_held_copys_entry(&self, rec: &NodeRecord) -> StoreResult<Option<MountId>> {
+    /// Whether `rec` is a conflict copy the engine made that waits in a
+    /// folder held out of sync and is a node of the mount its original's
+    /// entry is in (as the engine makes it). Only below a hold: a copy
+    /// made in a folder that is on Hearth is an item of that folder's
+    /// mount and goes up there, beside the file the person moved.
+    fn is_a_held_copy_in_its_entrys_mount(&self, rec: &NodeRecord) -> StoreResult<bool> {
         if !matches!(self.hold_above(rec)?, Some((_, true))) {
-            return Ok(None);
+            return Ok(false);
         }
         let Some(folder) = self.folder_of_the_original(rec)? else {
-            return Ok(None);
+            return Ok(false);
         };
         Ok(self
             .store
             .node(folder)?
-            .map(|f| f.mount)
-            .filter(|m| self.mounts.get(m).is_some_and(|m| !m.has_left())))
+            .is_some_and(|f| f.mount == rec.mount))
     }
 
     /// For a conflict copy the engine made (3.5.1), the folder the entry

@@ -2620,3 +2620,38 @@ fn a_synced_read_only_share_kept_at_its_old_place_refuses_by_the_permission_rows
     );
     assert_eq!(w.remote.files().len(), 2, "nothing reached the share");
 }
+
+/// The neighbour that must stay: the same file of the share moved into
+/// a folder of home that is on Hearth. No hold: the file moves into home
+/// by its entry, and the copy made beside it is an item of home's, sent
+/// into that folder. Nothing new is in the share.
+#[test]
+fn rv7_a8_a_conflict_copy_in_a_folder_on_hearth_goes_up_there() {
+    let (mut w, mut e) = synced(47_083, VolumeRules::LINUX, &[(&["a", "f.txt"], b"f")]);
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.client_write(&["Club", "g.txt"], b"g");
+    look_at_both(&mut w, &mut e);
+    w.fs.write(&["Club", "g.txt"], b"g edited here");
+    w.fs.rename(&["Club", "g.txt"], &["a", "g.txt"]);
+    w.remote
+        .client_write(&["Club", "g.txt"], b"g edited on the web");
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_empty(&in_club(&w));
+    let in_a: BTreeMap<String, Vec<u8>> = w
+        .remote
+        .files()
+        .into_iter()
+        .filter(|(k, _)| k.starts_with("a/g"))
+        .collect();
+    assert_eq!(in_a.len(), 2, "{in_a:?}");
+    assert!(
+        in_a.iter()
+            .any(|(k, v)| k.starts_with("a/g (conflict") && v == b"g edited here"),
+        "{in_a:?}"
+    );
+    assert_converged(&w, &e);
+}
