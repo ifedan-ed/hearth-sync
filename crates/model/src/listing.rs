@@ -1702,6 +1702,15 @@ impl<'a> Listings<'a> {
         }
     }
 
+    /// Whether the device lists a folder kept for the ignored files in
+    /// it (3.14).
+    #[must_use]
+    pub fn keeps_a_folder_for_ignored(&self) -> bool {
+        self.device
+            .iter()
+            .any(|(_, r)| *r == Reason::KeptForIgnored)
+    }
+
     /// The lead's ruling of 2026-12-04 on seed 21045, case (b): whether
     /// the listing `reason` of Hearth's item at `listed` is that of a
     /// mount this device goes on syncing in its folder at its old place

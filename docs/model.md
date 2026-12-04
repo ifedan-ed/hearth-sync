@@ -2217,6 +2217,40 @@ copy removed where Hearth's trash holds it, passes as before.
 `sim_21481_no_trash_is_true_of_a_trashed_removal_on_a_mount_without_versions`
 and its companion (with versions the listing is untrue).
 
+### A pause is judged by the plan it showed; a kept folder's row (the simulator's seeds 21253 and 21407; 2026-12-05)
+
+On seed 21253 the lead: "R1's count is made from what the device KNOWS
+when it plans: a planned overwrite of a file the device had not yet
+seen its person delete counts toward the pause, and the count is not
+taken back when the look finds the path empty. The pause errs toward
+asking. So "51 of 62" there is a true crossing and its confirmation
+restarts the count; count by the device's knowledge at planning (its
+last look), not by the disk's truth." The rule on named crossings had
+counted only what was carried out. Whether a named count was over is
+now judged also by the plan the pause showed (`guard::plan_shown`, read
+at the step the pause appears: on the disk, each synced file the
+device's last look, its `local_view`, still holds as synced whose entry
+Hearth changed or no longer has; on Hearth the mirror), added to the
+count before it. What an engine removed unasked is counted from the
+disk and from Hearth as before. Regressions:
+`pause_crossings_a_pause_is_judged_by_the_plan_it_showed` (the
+simulator's own scene: fifty-one deletes asked about, five taken back
+by the person's edits while the pause asked, five more deleted after)
+and `sim_21253_a_planned_overwrite_of_a_file_found_gone_counts_toward_the_pause`
+(the pause put into the stand-in's run; with fifty planned it is
+reported as not due).
+
+On seed 21407: "a folder the device keeps only for what it does not
+sync, after Hearth deleted its entry, keeps its synced row at the last
+agreed place; that row is history, not a claim that the path holds a
+folder now." A trace's synced tree holds one row a path, so that row
+hides the row of Hearth's file downloaded to the name; I8 no longer
+asks for the file's row where the row there is a folder's whose entry
+Hearth no longer has and the device lists a folder `kept_for_ignored`
+(`check::row_of_a_kept_folder`).
+`sim_21407_a_kept_folders_row_at_its_old_place_is_history` and its
+companion (without a kept folder the row is reported).
+
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
 Each with its seed and regression in tests/regressions.rs; each that

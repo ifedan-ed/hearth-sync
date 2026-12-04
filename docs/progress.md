@@ -38,6 +38,23 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: a pause judged by the plan it showed; seed 21407 (sync-model, branch model-fix, not merged)
+
+On top of 73e7fbe; docs/model.md, "A pause is judged by the plan it
+showed; a kept folder's row".
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| a named count is over also by the plan the pause showed | `by_plan` | `pause_crossings_a_pause_is_judged_by_the_plan_it_showed` |
+| a kept folder's stale row does not stand for its old place | `row_of_a_kept_folder` | `sim_21407_a_kept_folders_row_at_its_old_place_is_history` |
+
+`sim_21253_*` passes by the first change (a second mechanism, counting
+at the download onto the empty path, was built, found unneeded on the
+engine's trace of seed 21253 and taken out again). On the engine's
+traces (the simulator's replay with this tree): its scene
+`sim-a-confirmed-pause-restarts-the-count-it-names`, seeds 21253 and
+21407 pass.
+
 ## 2026-12-05: told by the mounts answer alone; seed 21481 (sync-model, branch model-fix, not merged)
 
 On top of 6238383.
