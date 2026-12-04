@@ -2,6 +2,35 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): a folder that stays wakes the file that waits for it to go (seed 20556 as it ran; E48's twin)
+
+The simulator's run, rebuilt in the kit from its acts: the person edits
+`n1.pdf/n3.pdf`, and while its upload session is open another device
+replaces the file on Hearth; the person then removes the folder `n1.pdf`
+and makes a file of that name. The cause was neither a program holding
+the file nor the volume (it is the same with birth times): the engine
+first read the folder as leaving, and the new file parked on it,
+waiting for Hearth's name to be free. When Hearth's edit of `n3.pdf`
+was read, the folder stayed (3.5, F) and waited for its name on the
+device, which the file holds. Nothing woke the file. The two waited for
+each other, the wait was listed `Stuck` (the engine's fault word) on
+both and on `n3.pdf`, and their next pass turned the two into
+`name_clash` each for the other, since each then found the other
+listed.
+
+The fix is at the first step, as E48 has it for the other direction:
+a node that wants a name on the device held by a node parked on it
+marks that node for deciding again (`Planner::check_local_target`). The
+file then finds the folder staying and steps aside as a conflict copy
+(E38): the folder with Hearth's `n3.pdf` on both sides, the person's
+file beside it under the copy's name, nothing listed. Regression:
+`held_folders::seed_20556_a_folder_that_stays_wakes_the_file_waiting_for_it_to_go`
+(with and without birth times; fails before). The two earlier changes
+for this seed stand (a pair listed for each other does end, and the
+record is kept), but they were not this run's cause, and what the
+entry below says of a program holding the file is one more way into
+the same pair, not the simulator's.
+
 ## 2026-12-04 (night): what is listed of a mount's folder is decided again after a mounts answer (seed 20645)
 
 The ruling of 2026-12-02, point 1: a mount whose folder the person

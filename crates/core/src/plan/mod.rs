@@ -3214,6 +3214,22 @@ impl<'a> Planner<'a> {
             ));
         }
         if o_name.as_deref() == Some(place.name.as_str()) {
+            // E48's twin (the simulator's seed 20556): the holder may
+            // have decided while this node was leaving Hearth's name (a
+            // folder the person removed, and made a file at its name),
+            // and waits for it to go. Since then something below the
+            // folder stayed (Hearth's edit of a file in it), so the
+            // folder stays, comes back to the device and wants the name
+            // the holder has. Nothing in the holder's own rows changed
+            // to wake it, and each waited for the other for good, listed
+            // `Stuck` and then `name_clash` each for the other. The
+            // holder decides again first: it finds this node staying
+            // and steps aside (E38). This fires only while the holder
+            // is parked on this node; once woken it is dirty, so it
+            // cannot repeat without a new change.
+            if self.store.waiters_on(rec.node)?.contains(&o) {
+                return Ok(Target::Instead(Decision::Record(vec![Write::MarkDirty(o)])));
+            }
             // The holder has exactly this name: it leaves, steps aside or
             // pairs by its own decision; unless the two (or more) wait for
             // each other's places (Hearth swapped them).
