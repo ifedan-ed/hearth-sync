@@ -2654,6 +2654,18 @@ fn rv7_a8_a_conflict_copy_in_a_folder_on_hearth_goes_up_there() {
     w.fs.rename(&["Club", "g.txt"], &["a", "g.txt"]);
     w.remote
         .client_write(&["Club", "g.txt"], b"g edited on the web");
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    // The share's right to create ends once the copy is on the disk:
+    // the copy is home's, and goes up under home's rights all the same.
+    for _ in 0..BOUND {
+        if !conflict_copies(&w).is_empty() {
+            break;
+        }
+        let _ = e.step(&mut w.env()).expect("no store failure");
+    }
+    assert_eq!(conflict_copies(&w).len(), 1, "the copy is made");
+    w.remote.mount_mut("club:1").perms = 27;
     look_at_both(&mut w, &mut e);
     look_at_both(&mut w, &mut e);
     look_at_both(&mut w, &mut e);

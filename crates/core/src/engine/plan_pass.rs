@@ -266,6 +266,16 @@ impl<S: Store> Engine<S> {
                         continue;
                     }
                     let decision = planner.plan(n)?;
+                    // Decided afresh: what an earlier pass recorded of
+                    // this node being listed against a holder ends here,
+                    // and is recorded again after the pass if it still
+                    // is (`take_blockers`). Kept, a node later listed
+                    // `name_clash` for a reason of its own would still
+                    // read as listed for its old holder alone
+                    // (`Planner::cannot_sync`). No scene tells the
+                    // difference: it needs that later listing to come
+                    // by another route than a holder's.
+                    self.blocked_on.remove(&n);
                     // R10, R42: a name this device cannot hold, or that
                     // another item here holds, is listed while everything
                     // else about the item syncs.
@@ -407,22 +417,7 @@ impl<S: Store> Engine<S> {
                 }
                 self.mass_counted_ahead = true;
             }
-            // Who is listed against whom, as this pass decided it: a
-            // node listed anew is recorded against its holder of now
-            // alone, and one whose listing ended against none.
-            let blockers = planner.take_blockers();
-            let decided: BTreeSet<NodeId> = blockers
-                .keys()
-                .copied()
-                .chain(cleared.iter().copied())
-                .collect();
-            self.blocked_on.retain(|_, listed| {
-                listed.retain(|n| !decided.contains(n));
-                !listed.is_empty()
-            });
-            for (n, holder) in blockers {
-                self.blocked_on.entry(holder).or_default().insert(n);
-            }
+            self.blocked_on.extend(planner.take_blockers());
             self.split_off.extend(planner.take_split_off());
         }
         if next_node.get() != self.ids.node {

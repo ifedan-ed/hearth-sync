@@ -503,7 +503,7 @@ A hold keeps names and moves, never unsent content.
 
 - A conflict copy the engine makes below a held folder for a file whose
   entry is in another mount this device syncs is an item of that mount
-  (`Planner::is_a_held_copy_in_its_entrys_mount`): it goes up beside the entry
+  (`Planner::is_a_held_copy_beside_an_entry`): it goes up beside the entry
   under that mount's rights, or is listed `read_only_create` where it
   is. Held content never waits behind a hold (A8).
 

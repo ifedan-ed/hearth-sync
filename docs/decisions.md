@@ -49,9 +49,8 @@ Built with less than passing a node: the engine makes the copy's node
 in the entry's mount already, and it was the planner's step "a new item
 belongs to the mount of the folder it is in" that gave it to home. That
 step now leaves such a copy alone
-(`Planner::is_a_held_copy_in_its_entrys_mount`: a conflict copy the
-engine made, below a held folder, a node of the mount its original's
-entry is in). The ordinary creation then sends it to the entry's folder
+(`Planner::is_a_held_copy_beside_an_entry`: a conflict copy the
+engine made, of a file that has an entry, below a held folder). The ordinary creation then sends it to the entry's folder
 (`place_onto_hearth`, within the node's own mount as ever) or lists it.
 Its place on the device reads as the person's move into the held
 folder, which waits with the folder, as the file's does. A copy made in

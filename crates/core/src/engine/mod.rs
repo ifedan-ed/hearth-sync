@@ -366,10 +366,10 @@ pub struct Engine<S: Store> {
     ignored_names: BTreeMap<NodeId, BTreeMap<crate::names::NameKey, String>>,
     // Planning and operations.
     with_problem: BTreeSet<NodeId>,
-    /// Nodes listed as a name clash, by the node that holds the name: when
-    /// the holder changes or goes, they are planned again at once (rebuilt
-    /// at a start, when every listed node is planned again).
-    blocked_on: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    /// Nodes listed as a name clash, each with the node that holds the
+    /// name: when the holder changes or goes, they are planned again at
+    /// once (rebuilt at a start, when every listed node is planned again).
+    blocked_on: BTreeMap<NodeId, NodeId>,
     refused_moves: BTreeSet<NodeId>,
     orphan_temps_pending: bool,
     /// Items found under one of the engine's moving names that no node or
@@ -986,10 +986,7 @@ impl<S: Store> Engine<S> {
     /// stopped with `dirty mark on missing nN` (the simulator's E20).
     fn forget_node(&mut self, n: NodeId) {
         self.blocked_on.remove(&n);
-        self.blocked_on.retain(|_, listed| {
-            listed.remove(&n);
-            !listed.is_empty()
-        });
+        self.blocked_on.retain(|_, holder| *holder != n);
         self.scan_queue.remove(&n);
         self.missing.remove(&n);
         self.hash_queue.remove(&n);
@@ -1092,17 +1089,21 @@ impl<S: Store> Engine<S> {
             // would then wake each other for ever.
             //
             // The record stays until the listed node is decided again
-            // (`plan_pass` then takes it out, or writes it anew): the
+            // (`plan_pass` takes it out as it plans the node, and writes it
+            // anew if the node is listed against a holder again): the
             // pass that decides the two must still know which of them
             // is listed for the other. Taken out here, a holder that
             // changed (the person's file, free again and saved once
             // more) was decided as if the node listed against it could
             // not sync for a reason of its own, and the two were listed
             // each for the other for good (the simulator's seed 20556).
-            if changed.contains(t)
-                && let Some(listed) = self.blocked_on.get(t)
-            {
-                ws.extend(listed.iter().copied());
+            if changed.contains(t) {
+                ws.extend(
+                    self.blocked_on
+                        .iter()
+                        .filter(|(_, holder)| *holder == t)
+                        .map(|(listed, _)| *listed),
+                );
             }
             for w in ws {
                 // A node listed and taken off the dirty set by this very
