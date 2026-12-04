@@ -2890,15 +2890,31 @@ fn listing_untrue(
         // The mount the item is in lacks a right; without a node, the
         // mount Hearth has at the listed path (review N3: a listing with
         // no node was always true).
+        // And true only of an item that is there, on the device or on
+        // Hearth at one of the listing's paths (the lead's
+        // word on quick 20823, 2026-12-04: the person deleted a share's
+        // folder with a conflict copy listed `read_only_create` in it,
+        // and the listing of the file that was gone stayed).
         ProblemKind::ReadOnly => {
             let perms = match node {
                 Some(n) => f.hearth.mount(&n.mount.0).map(|m| m.perms),
                 None => f.hearth.perms_at(&any_path),
             };
-            untrue(
-                perms.is_some_and(|p| p & FULL_RIGHTS != FULL_RIGHTS),
-                "the mount gives every right",
-            )
+            let there = [Some(&p.path), l.as_ref(), r.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|x| {
+                    let nfc: String = x.nfc().collect();
+                    local.contains_key(x) || tree.contains_key(&nfc)
+                });
+            if there {
+                untrue(
+                    perms.is_some_and(|p| p & FULL_RIGHTS != FULL_RIGHTS),
+                    "the mount gives every right",
+                )
+            } else {
+                Some("no such item is on the device or on Hearth".to_owned())
+            }
         }
         ProblemKind::Locked => untrue(refusal_seen(&[Refusal::Locked]), "nothing is locked there"),
         // A refusal for quota stood there, or the item's bytes would not
@@ -5452,15 +5468,21 @@ mod tests {
     #[test]
     fn read_only_is_true_only_where_a_right_is_missing() {
         let h = with_share(1);
-        assert_none(&listing_found(&h, "Team/new", ProblemKind::ReadOnly).0);
+        let mut d = disk();
+        for folder in ["Team", "mine", "Team/d"] {
+            d.person_mkdir(&p(folder)).expect("made");
+        }
+        d.person_write(&p("Team/new"), b"n", 0).expect("written");
+        d.person_write(&p("mine/new"), b"n", 0).expect("written");
+        let read_only = ProblemKind::ReadOnly;
+        assert_none(&listing_found_on(&d, &h, "Team/new", read_only).0);
         // Without a node the listing used to be true anywhere.
-        assert_eq!(
-            listing_found(&h, "mine/new", ProblemKind::ReadOnly).0.len(),
-            1
-        );
+        assert_eq!(listing_found_on(&d, &h, "mine/new", read_only).0.len(), 1);
+        // And of an item that is nowhere it is not true (quick 20823).
+        assert_eq!(listing_found_on(&d, &h, "Team/gone", read_only).0.len(), 1);
         // A true one excuses what the device has below it, and never
         // what Hearth has there (a download it still owes).
-        let (_, ex) = listing_found(&h, "Team/d", ProblemKind::ReadOnly);
+        let (_, ex) = listing_found_on(&d, &h, "Team/d", read_only);
         assert!(ex.exact.contains("Team/d") && ex.device_only_below.contains("Team/d"));
         assert!(!covered(&ex.paths, "Team/d/x"));
     }
