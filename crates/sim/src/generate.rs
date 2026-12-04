@@ -419,9 +419,10 @@ fn local_race_scenarios() -> Vec<(String, Scenario)> {
         for kind in kinds {
             for (tail, suffix) in [("", ""), (" then-scan", "-then-scan")] {
                 let text = format!(
-                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{mount}---\nweb mkdir \"D\"\n{synced}settle\nfault \"Lap\" race {} 1{tail}\n{act}settle\n",
+                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{mount}---\nweb mkdir \"D\"\n{synced}settle\nfault \"Lap\" race {} 1{tail}\n{act}settle\n{}",
                     crate::scenario::HEADER,
-                    kind.word()
+                    kind.word(),
+                    local_race_end(word, *kind)
                 );
                 let name = format!("races/local-{word}-{}{suffix}", kind.word());
                 // Three scenes cannot happen in the `then-scan` order: the
@@ -445,6 +446,38 @@ fn local_race_scenarios() -> Vec<(String, Scenario)> {
         }
     }
     out
+}
+
+/// The ends the lead ruled for the local races the engine once lost
+/// (2026-12-04), as `expect` lines; the same in both orders. Every other
+/// scene is held by the judges alone.
+fn local_race_end(word: &str, kind: RaceKind) -> &'static str {
+    match (word, kind) {
+        // The rename and the edit both land on the entry.
+        ("move-file", RaceKind::Edit) => {
+            "expect hearth \"D/g.txt\" file c90000\nexpect device \"Lap\" \"D/g.txt\" file c90000\nexpect hearth \"D/f.txt\" absent\n"
+        }
+        // Plan 3.4 rule 2: a home folder made again at a known folder's
+        // name keeps the node, so the person's new folder is the one
+        // Hearth renamed, and their delete of the old file goes to Hearth:
+        // as in the serial order "the person remakes, Hearth renames".
+        ("move-folder", RaceKind::Remake) => {
+            "expect hearth \"D/sub2\" folder\nexpect hearth \"D/sub2/f.txt\" absent\nexpect hearth \"D/sub\" absent\nexpect device \"Lap\" \"D/sub\" absent\n"
+        }
+        ("move-folder", RaceKind::RemakeFull) => {
+            "expect hearth \"D/sub2/private.txt\" file c90000\nexpect device \"Lap\" \"D/sub2/private.txt\" file c90000\nexpect hearth \"D/sub2/f.txt\" absent\nexpect hearth \"D/sub\" absent\nexpect device \"Lap\" \"D/sub\" absent\n"
+        }
+        // The ruling of 2026-12-02: the share is listed
+        // mount_root_missing, nothing goes into it and nothing is deleted
+        // in it; the person's folder stays theirs.
+        ("move-mount", RaceKind::Delete | RaceKind::Remake) => {
+            "expect hearth \"Crew/plan.txt\" file c1\nexpect hearth \"Crew/theirs.txt\" file c2\nexpect never-sent \"Lap\" delete-file\nexpect never-sent \"Lap\" delete-folder\n"
+        }
+        ("move-mount", RaceKind::RemakeFull) => {
+            "expect hearth \"Crew/plan.txt\" file c1\nexpect hearth \"Crew/theirs.txt\" file c2\nexpect hearth \"Crew/private.txt\" absent\nexpect never-sent \"Lap\" delete-file\nexpect never-sent \"Lap\" delete-folder\n"
+        }
+        _ => "",
+    }
 }
 
 /// Every named scenario that is generated, not a file: the names corpus,
