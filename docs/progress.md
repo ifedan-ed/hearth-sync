@@ -38,6 +38,22 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: seed 21465 (sync-model, branch model-fix, not merged)
+
+On top of 3f639c7; docs/model.md, "An upload whose answer was lost,
+replaced by a backend edit". Reverted: the allowance
+(`unknowingly_sent`); fails without it:
+`sim_21465_a_conflict_copy_of_an_upload_a_backend_edit_replaced_may_stay`.
+Debug, the test machine, at this commit: lib 110, mutants 57, rulings
+34, regressions 598, all passed; clippy and fmt clean.
+
+Classed on the engine's traces and reported to the lead as not the
+checker's: seeds 21253 (the model counts fifty overwrites where the
+pause names fifty-one), 21351 (a denied file's listing replaced by a
+pointer), 21407 (the synced tree records a folder where the device
+holds Hearth's file) and 21481 (`no_trash` on a removal Hearth reports
+`trashed`).
+
 ## 2026-12-05: a departed folder watched from the telling answer (sync-model, branch model-fix, not merged)
 
 On top of f888e42; docs/model.md, "A departed folder is watched from
