@@ -1381,7 +1381,9 @@ impl<'a> Planner<'a> {
                     // listing, if it comes, wakes this file to decide
                     // again. Parked on a folder between, it slept through
                     // that listing, its edit held unlisted behind it.
-                    Some((top, false)) => Ok(Self::wait_at(rec, top, self.move_remote(rec, mount)?)),
+                    Some((top, false)) => {
+                        Ok(Self::wait_at(rec, top, self.move_remote(rec, mount)?))
+                    }
                     None => self.move_remote(rec, mount),
                 }
             }

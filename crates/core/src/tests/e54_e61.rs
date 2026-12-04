@@ -235,7 +235,10 @@ fn e59_a_folder_delete_approved_and_done_leaves_no_approved_item() {
     e.approve_mass_change(v.token);
     assert!(run_to_question(&mut w, &mut e).is_none(), "approved once");
     assert_converged(&w, &e);
-    assert!(w.remote.read_path(&["d", "f000.txt"]).is_none(), "the folder went");
+    assert!(
+        w.remote.read_path(&["d", "f000.txt"]).is_none(),
+        "the folder went"
+    );
     assert_eq!(approved_items(&e), vec![], "no approval left behind");
 }
 
@@ -270,7 +273,10 @@ fn e59_a_file_found_again_after_its_folders_approved_delete_carries_no_approval(
         Some(&b"f000.txt"[..]),
         "the moved file is on Hearth where the person put it"
     );
-    assert!(w.remote.read_path(&["d", "f001.txt"]).is_none(), "the folder went");
+    assert!(
+        w.remote.read_path(&["d", "f001.txt"]).is_none(),
+        "the folder went"
+    );
     assert_eq!(approved_items(&e), vec![], "no approval left behind");
 }
 

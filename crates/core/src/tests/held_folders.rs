@@ -129,10 +129,7 @@ impl Held {
         e.notify(Event::FolderChanged(LocalPath::root()));
         e.notify(Event::RemoteHint);
         settle(w, e);
-        assert_eq!(
-            listed(e),
-            vec![(self.kind(), self.folder().to_owned())]
-        );
+        assert_eq!(listed(e), vec![(self.kind(), self.folder().to_owned())]);
         self.assert_nothing_in_the_mount(w);
         assert!(w.remote.read_path(&[self.folder(), "mine.txt"]).is_none());
     }
@@ -828,7 +825,11 @@ fn ruling_14152_an_edit_inside_a_held_folder_goes_onto_its_entry() {
         settle(&mut w, &mut e);
         e.notify(Event::RemoteHint);
         settle(&mut w, &mut e);
-        assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(&id), "{held:?}");
+        assert_eq!(
+            w.remote.id_at(&["a", "f.txt"]).as_ref(),
+            Some(&id),
+            "{held:?}"
+        );
         assert_eq!(
             w.remote.read_path(&["a", "f.txt"]).as_deref(),
             Some(&b"f edited here"[..]),
@@ -874,8 +875,7 @@ fn see_the_move_and_hearth(w: &mut World, e: &mut Engine<MemStore>, held: Held) 
 /// held folder. Only the moves stay held; the folder's listing is the
 /// only one.
 #[test]
-fn ruling_a_an_edit_inside_a_held_folder_of_an_entry_hearth_changed_is_a_conflict_copy_beside_it()
-{
+fn ruling_a_an_edit_inside_a_held_folder_of_an_entry_hearth_changed_is_a_conflict_copy_beside_it() {
     for (seed, held) in [(14_155, Held::E2eeRequired), (14_156, Held::PlaceTaken)] {
         let (mut w, mut e, id) = an_edit_moved_into_the_hold(seed, held);
         w.remote.client_write(&["b", "c", "g.txt"], b"g by the web");
@@ -1160,7 +1160,11 @@ fn ruling_b3_an_edit_inside_a_held_folder_that_may_not_be_sent_is_listed_itself(
             "{held:?}: listed itself: {after_the_row:?}"
         );
         look_at_both(&mut w, &mut e);
-        assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(&id), "{held:?}");
+        assert_eq!(
+            w.remote.id_at(&["a", "f.txt"]).as_ref(),
+            Some(&id),
+            "{held:?}"
+        );
         assert_eq!(
             w.remote.read_path(&["a", "f.txt"]).as_deref(),
             Some(&b"f"[..]),
@@ -1171,13 +1175,12 @@ fn ruling_b3_an_edit_inside_a_held_folder_that_may_not_be_sent_is_listed_itself(
             Some(&b"f"[..]),
             "{held:?}: Hearth's version is restored at the name"
         );
-        let copies: Vec<String> = w
-            .fs
-            .user_files()
-            .into_iter()
-            .filter(|(_, v)| v == b"f edited here")
-            .map(|(k, _)| k)
-            .collect();
+        let copies: Vec<String> =
+            w.fs.user_files()
+                .into_iter()
+                .filter(|(_, v)| v == b"f edited here")
+                .map(|(k, _)| k)
+                .collect();
         assert_eq!(copies.len(), 1, "{held:?}: {copies:?}");
         assert!(
             copies[0].starts_with(&format!("{}/f (conflict ", held.folder())),
@@ -1240,7 +1243,13 @@ fn ruling_b4_a_file_made_in_a_folder_moved_into_a_share_waiting_for_a_place_goes
     );
     assert_nothing_lost(
         &w,
-        &[b"n3 synced", b"n3 edited here", b"kept", b"mine", b"made here"],
+        &[
+            b"n3 synced",
+            b"n3 edited here",
+            b"kept",
+            b"mine",
+            b"made here",
+        ],
     );
 }
 
@@ -1287,7 +1296,13 @@ fn ruling_b5_a_file_at_the_name_of_the_folder_to_make_again_meets_the_ordinary_c
     );
     assert_nothing_lost(
         &w,
-        &[b"n3 synced", b"n3 edited here", b"kept", b"mine", b"the web's file"],
+        &[
+            b"n3 synced",
+            b"n3 edited here",
+            b"kept",
+            b"mine",
+            b"the web's file",
+        ],
     );
 }
 
@@ -1302,8 +1317,7 @@ fn ruling_b6_a_file_in_use_inside_a_held_folder_is_listed_in_use_itself() {
         let (mut w, mut e, id) = scene(seed, held, &[]);
         w.fs.rename(&["a", "f.txt"], &[held.folder(), "f.txt"]);
         w.fs.write(&[held.folder(), "f.txt"], b"f edited here");
-        w.fs
-            .locked
+        w.fs.locked
             .push(LocalPath::from_strs(&[held.folder(), "f.txt"]));
         e.notify(Event::FolderChanged(LocalPath::from_strs(&["a"])));
         e.notify(Event::FolderChanged(LocalPath::from_strs(&[held.folder()])));
@@ -1327,7 +1341,11 @@ fn ruling_b6_a_file_in_use_inside_a_held_folder_is_listed_in_use_itself() {
         e.notify(Event::FolderChanged(LocalPath::from_strs(&[held.folder()])));
         settle(&mut w, &mut e);
         look_at_both(&mut w, &mut e);
-        assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(&id), "{held:?}");
+        assert_eq!(
+            w.remote.id_at(&["a", "f.txt"]).as_ref(),
+            Some(&id),
+            "{held:?}"
+        );
         assert_eq!(
             w.remote.read_path(&["a", "f.txt"]).as_deref(),
             Some(&b"f edited here"[..]),
