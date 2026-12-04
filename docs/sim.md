@@ -805,6 +805,11 @@ scenarios.
     ci/cargo.sh run -p hearth-sync-sim --features model --release -- determinism --count 50 --model
     tools/mutants.py                         the mutation check
 
+`hearth-sim series <command> then <command> ...` runs several of these
+in one process, each as if given alone (its own options; `--model` on
+each that wants it), every one whatever the ones before found, and fails
+if any failed: for a machine where each run waits its turn.
+
 A readiness claim runs the quick set twice: seeds 0 to 199 against its
 list, and a fresh range of at least 400 that the branch was never run on
 (`quick --model --first <n> --count 400`), with every failure classed
