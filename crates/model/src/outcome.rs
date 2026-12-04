@@ -1249,11 +1249,37 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             m.iter().any(|(p, made)| made == h && is_within(p, &place))
                         })
                     };
+                    // (Nor a synced file the person moved into the folder:
+                    // its row still names the content at a place the disk
+                    // holds it at no more, and it is the same file, which
+                    // its engine moves on Hearth; seed 40177: `n1/n2`
+                    // moved into `Club`, made where the share's folder had
+                    // been, and the share left. One such row stands for
+                    // one file.)
+                    let mut moved_in: BTreeMap<&Hash, usize> = BTreeMap::new();
+                    for (row, k) in &b.synced.entries {
+                        if let Some(h) = k.hash()
+                            && !is_within(row, &place)
+                            && !b
+                                .tree
+                                .entries
+                                .iter()
+                                .any(|(q, kk)| nfc_path(q) == *row && kk.hash() == Some(h))
+                        {
+                            *moved_in.entry(h).or_insert(0) += 1;
+                        }
+                    }
                     for (q, k) in &a.tree.entries {
                         if let Some(h) = k.hash()
                             && is_within(&nfc_path(q), &place)
                             && !made_in_the_folder(h)
                         {
+                            if let Some(n) = moved_in.get_mut(h)
+                                && *n > 0
+                            {
+                                *n -= 1;
+                                continue;
+                            }
                             *live.entry(h.clone()).or_insert(0) += 1;
                         }
                     }

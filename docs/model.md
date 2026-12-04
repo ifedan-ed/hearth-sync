@@ -1359,6 +1359,10 @@ narrowed a rule has its companion.
   What the person made follows their renames: a later file under the
   old name is another one (seed 42299: the synced file renamed out of
   sync to where a copy had been made, and back out, is a new version).
+- A folder of the person's at a mount's place, let go when the mount
+  leaves, holds versions of the person's own, except a synced file the
+  person moved into it: that is the same file, which the engine moves
+  on Hearth (seed 40177, generated whole).
 - Where another person deletes or replaces the same file while a device
   holds it out of sync, that act stands. The device's rename back out,
   unseen by its engine, gives the file no life again (seed 17864: a
