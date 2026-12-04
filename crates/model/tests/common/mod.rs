@@ -1810,9 +1810,22 @@ impl World {
                 // root's (`forget_identities` keeps an id Hearth has at
                 // that very place), and the merge must not read the
                 // shut-out folder as the mount's root gone.
-                let inside = d.tree.subtree(folder);
+                // An item of Hearth's the person moved into the folder
+                // before the device met the mount keeps its id, as one
+                // moved in afterwards does: its synced row is its entry's,
+                // the move waits with the folder, and an edit of it is
+                // sent (the lead's ruling of 2026-12-04; the sixth
+                // review's finding 2, shape A: under an id of its own the
+                // row read as the person's delete, which went to Hearth
+                // while the edit stayed here).
+                let (synced, inside): (BTreeSet<NodeId>, BTreeSet<NodeId>) = d
+                    .tree
+                    .subtree(folder)
+                    .into_iter()
+                    .partition(|id| d.base.has(*id));
                 let renumbered = renumber(&mut d.tree, &inside, &mut next);
                 d.local_only.extend(renumbered.values().copied());
+                d.local_only.extend(synced);
                 d.listed.insert(at_key, "mount_place_taken".into());
             }
         }
@@ -2315,17 +2328,26 @@ impl World {
         // entry it stood for (`aliases`); if the round stops, the next
         // one finds the file edited against a row whose entry Hearth
         // does not have, and sends it as new again.
+        // (What is shut out with the person's folder is known by id: the
+        // file is shut out under its new one, and the entry it stood for,
+        // which may come down at its own place, is not.)
         if !became.is_empty() {
             dev.tree.renumber(&became);
             dev.base.renumber(&became);
             for (old, new) in &became {
                 dev.aliases.insert(*new, *old);
+                if dev.local_only.remove(old) {
+                    dev.local_only.insert(*new);
+                }
             }
             if let Some(d) = self.devs.get_mut(name) {
                 d.tree.renumber(&became);
                 d.base.renumber(&became);
                 for (old, new) in &became {
                     d.aliases.insert(*new, *old);
+                    if d.local_only.remove(old) {
+                        d.local_only.insert(*new);
+                    }
                 }
             }
         }
