@@ -626,10 +626,17 @@ impl Witness {
         self.known_mount_folders.contains(&item) || !self.person_folders.contains(&item)
     }
 
-    /// The device received an answer to `mounts`: these (ids) are the
-    /// mounts present by it.
+    /// The device received an answer that tells of its mounts
+    /// (`TOLD_BY`): these (ids) are the mounts present by it. A mount the
+    /// device is told has left ends what the device held of it, the
+    /// record of its removed folder too (the lead, 2026-12-04, on the
+    /// review's F4: "the hold ended with the mount, the return is an
+    /// arrival"; R6: a mount that returns is synced as in R5). Only a
+    /// device never told of the leave keeps the hold.
     pub fn told_mounts(&mut self, present: impl IntoIterator<Item = String>) {
         self.told_present = present.into_iter().collect();
+        let told = &self.told_present;
+        self.mounts_folder_removed.retain(|m| told.contains(m));
     }
 
     /// Whether the mount was present by the last answer to `mounts` the
@@ -835,6 +842,7 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
         let mounts = &f.hearth_now.state.mounts;
         w.told_mounts(mounts.iter().filter(|m| m.present).map(|m| m.id.clone()));
     }
+    out.extend(deletes_only_where_told_present(w, f.requests, f.hearth_now));
     w.person_removed
         .extend(f.replaced_meanwhile.iter().copied());
     let on_disk: BTreeSet<Hash> = f.after.iter().map(|x| x.hash).collect();
@@ -3151,6 +3159,46 @@ fn removed_mount_folders_stay_removed(w: &Witness, f: &SettledFacts<'_>) -> Vec<
                 "I10",
                 Some(m.path.clone()),
                 "the mount's folder, which this device's person removed, was made again on the device (the lead's ruling of 2026-12-02, point 1)".to_owned(),
+            ));
+        }
+    }
+    out
+}
+
+/// R6 as a rule of the world's own (the review of 2026-12-04, N1): a
+/// device deletes nothing on Hearth inside a mount that, by the last
+/// answer it received, had left. A mount back at its place unseen is one
+/// the device holds nothing of: it is synced "as in R5", which deletes
+/// nothing; what the person did to the leftover folder meanwhile is no
+/// delete in the share. Hearth's place of the mount is read as the step
+/// left it; home is always present.
+fn deletes_only_where_told_present(
+    w: &Witness,
+    requests: &[Logged],
+    hearth: &Hearth,
+) -> Vec<Found> {
+    let mut out = Vec::new();
+    for l in requests {
+        if !matches!(
+            l.write,
+            Some(WriteFacts::DeleteFile | WriteFacts::DeleteFolder)
+        ) || !matches!(l.outcome, Outcome::Done | Outcome::AnswerLost)
+        {
+            continue;
+        }
+        let Some(path) = &l.path else { continue };
+        let nfc: String = path.nfc().collect();
+        let unseen = hearth.state.mounts.iter().any(|m| {
+            m.present && !m.path.is_empty() && within(&nfc, &m.path) && !w.told_present(&m.id)
+        });
+        if unseen {
+            out.push(found(
+                "I3",
+                Some(path.clone()),
+                format!(
+                    "{} deleted on Hearth inside a mount that had left by the last answer this device received (R6: a mount that returns is synced as in R5)",
+                    l.name
+                ),
             ));
         }
     }
@@ -6142,6 +6190,32 @@ mod tests {
         );
         assert!(!w.told_present("share:1"), "told that the share is away");
         assert!(w.told_present("home"));
+    }
+
+    /// The lead on the review's F4 (2026-12-04): the record of a mount's
+    /// removed folder ends when the device is told the mount left; and
+    /// the review's N1: a device that was told so deletes nothing in the
+    /// mount until an answer names it present again.
+    #[test]
+    fn a_mount_the_device_is_told_has_left_ends_its_hold_and_takes_no_deletes() {
+        let h = with_share(31);
+        let team = mount_id(&h, "Team");
+        let mut w = Witness::default();
+        w.told_mounts([team.clone()]);
+        w.mount_folder_removed(&team);
+        w.told_mounts([team.clone()]);
+        assert!(w.mounts_folder_removed.contains(&team), "still present");
+        let delete = request("delete", WriteFacts::DeleteFile, "Team/f", b"x");
+        let home = request("delete", WriteFacts::DeleteFile, "f", b"x");
+        let asked = [delete, home];
+        assert_none(&deletes_only_where_told_present(&w, &asked, &h));
+        w.told_mounts([]);
+        assert!(!w.mounts_folder_removed.contains(&team), "told it left");
+        // The share is back on Hearth, unseen by the device.
+        let found = deletes_only_where_told_present(&w, &asked, &h);
+        assert_eq!(kinds(&found), ["I3"]);
+        w.told_mounts([team]);
+        assert_none(&deletes_only_where_told_present(&w, &asked, &h));
     }
 
     /// The ruling of 2026-12-02 on a removed mount's folder, both points
