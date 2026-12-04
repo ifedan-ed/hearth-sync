@@ -14,6 +14,11 @@ it. Where the mount gives no CREATE either, the folder stays on the
 device, listed `read_only_create`. Nothing the rights refuse is sent;
 Hearth's file is never moved.
 
+21452 without CREATE: the folder cannot step aside onto Hearth, so it
+stays on the device untouched at its name, listed itself with what is in
+it; Hearth's file is untouched, listed as waiting for its name, and is
+not brought down while the folder holds it.
+
 The engine did this already; nothing changed. Pinned by two scenes
 (`tests/held_folders.rs`, `ruling_21452_*`). What the second shows,
 exactly: with no CREATE nothing is sent and nothing is brought down; the
@@ -123,7 +128,11 @@ What was wrong, and what the planner does now (`plan/mod.rs`):
   and the edit is kept as a conflict copy beside it. The copy is a new
   file: with the right to create it goes up beside the entry and nothing
   is left to list; without it, it is listed `read_only_create` itself.
-  The right to create is `upload_new`'s ordinary listing, unchanged.
+  The lead's sentence: "A conflict copy made by the read-only edit row
+  syncs as an ordinary file (I9): where the mount gives CREATE it goes
+  up beside the entry and nothing stays listed; it is listed 'not
+  uploaded: read-only' only where it cannot go up." The right to create
+  is `upload_new`'s ordinary listing, unchanged.
 - B.4 to B.6 needed no code of their own: a file the person made in the
   moved folder is a new file of the folder that stays in home, and goes
   up when the folder is made again; a file at the folder's name on
