@@ -112,6 +112,12 @@ pub(crate) enum Mutant {
     /// 3.11: pauses before any round that deletes or overwrites a file,
     /// however few: a pause not due.
     PausesWithoutCause,
+    /// 3.11, MR2 (the lead's rule on named crossings, 2026-12-04): a
+    /// pause that is due names, beside the count that crossed, every
+    /// mount and side whose count holds anything, and its confirmation
+    /// restarts them all: a count under the thresholds starts again, and
+    /// the removals that follow in it go unasked.
+    NamesEveryCount,
     /// Decides conflicts by modification time: the newer wins, no copy.
     TrustMtimes,
     /// I10 (a listing must be true): does not send a local edit and
@@ -4979,7 +4985,7 @@ impl World {
             add_mass(&mut total, afresh);
             // Only a count the plan adds to can be what this plan crosses
             // (a file already counted adds nothing: MR1).
-            return self
+            let mut crossings: MassCounts = self
                 .past_thresholds(&dev.base, &total)
                 .into_iter()
                 .filter(|key| mass_len(&total, key) > mass_len(&standing, key))
@@ -4988,6 +4994,18 @@ impl World {
                     (key, items)
                 })
                 .collect();
+            // (The mutant names, beside what crossed, every count that
+            // holds anything, and its confirmation restarts them all.)
+            if self.mutant == Mutant::NamesEveryCount && !crossings.is_empty() {
+                for (key, files) in &total {
+                    if !files.is_empty() {
+                        crossings
+                            .entry(key.clone())
+                            .or_insert_with(|| files.clone());
+                    }
+                }
+            }
+            return crossings;
         };
         // (The mutant takes a confirmation as a standing answer: whatever
         // its engine does while it runs goes unasked.)

@@ -21153,3 +21153,130 @@ fn ruling_companion_a_hold_kept_after_a_told_leave_is_reported() {
         all_found(&wrong)
     );
 }
+
+// The lead's rule on named pause crossings (2026-12-04; docs/model.md,
+// "Named pause crossings").
+
+/// A share `Team` with the folders `a`, `b`, `c` and `rest` of so many
+/// files, and home's `M` of sixty; the web deletes `Team/a`, `Team/b`,
+/// `M` and `Team/c` in turn, each seen by device `A`, confirmed where it
+/// pauses, and settled.
+fn pause_scene(a: usize, b: usize, c: usize, rest: usize) -> Scenario {
+    let mut ops = String::from(
+        "web mkdir \"M\"\nweb mkdir \"Team/a\"\nweb mkdir \"Team/b\"\nweb mkdir \"Team/c\"\nweb mkdir \"Team/rest\"\n",
+    );
+    for i in 0..60 {
+        let _ = writeln!(ops, "web create \"M/f{i}\" m{i}");
+    }
+    for (folder, n) in [("a", a), ("b", b), ("c", c), ("rest", rest)] {
+        for i in 0..n {
+            let _ = writeln!(ops, "web create \"Team/{folder}/f{i}\" {folder}{i}");
+        }
+    }
+    ops.push_str("settle\n");
+    for gone in ["Team/a", "Team/b", "M", "Team/c"] {
+        let _ = writeln!(ops, "web delete \"{gone}\"\nconfirm \"A\"\nsettle");
+    }
+    scenario(
+        "device \"A\" ext4 +0\n\
+         mount \"Team\" trash=yes versions=yes perms=31 at-start=yes",
+        &ops,
+    )
+}
+
+/// The lead's first scene: "home has M with 60 files, share Team 100; web
+/// deletes 40 in Team (under thresholds, no pause); web deletes M: pause
+/// due for home only; confirmed; web deletes 20 more in Team." The count
+/// of `Team` ran on through home's confirmation: the last twenty take it
+/// to sixty, and a second pause is due.
+#[test]
+fn pause_crossings_a_count_under_the_thresholds_runs_on_through_anothers_confirmation() {
+    let sc = pause_scene(0, 40, 20, 40);
+    let t = run(&sc, Mutant::None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    assert_eq!(mass_pauses(&t, "A"), 2, "{}", all_found(&t));
+    // The one-pause behaviour: the pause for home names the share too,
+    // its confirmation restarts the share's forty, and the last twenty
+    // go unasked. Both are findings: the named crossing under the
+    // thresholds, and the removal that only passes by the restart.
+    let wrong = run(&sc, Mutant::NamesEveryCount);
+    assert_eq!(mass_pauses(&wrong, "A"), 1, "{}", all_found(&wrong));
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::MassChange
+                && v.path.as_deref() == Some("Team")
+                && v.found.contains("under the thresholds")),
+        "{}",
+        all_found(&wrong)
+    );
+    assert!(unasked_burst(&wrong), "{}", all_found(&wrong));
+}
+
+/// The sharper scene: "Team 200 files, home's M 60; the web deletes 60 in
+/// Team (pause, confirmed), 30 more (no pause due), M (pause for home,
+/// confirmed), 30 more in Team. Right: three pauses ... A device that
+/// names the share in the second pause ..., is confirmed, and then
+/// removes the last 30 unasked ...: must be refused. A count restarts
+/// only by a confirmation the device took for that (mount, side) when it
+/// was truly over."
+#[test]
+fn pause_crossings_a_count_once_confirmed_is_not_named_again_under_the_thresholds() {
+    let sc = pause_scene(60, 30, 30, 80);
+    let t = run(&sc, Mutant::None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    assert_eq!(mass_pauses(&t, "A"), 3, "{}", all_found(&t));
+    let wrong = run(&sc, Mutant::NamesEveryCount);
+    assert_eq!(mass_pauses(&wrong, "A"), 2, "{}", all_found(&wrong));
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::MassChange
+                && v.path.as_deref() == Some("Team")
+                && v.found.contains("under the thresholds")),
+        "{}",
+        all_found(&wrong)
+    );
+    assert!(unasked_burst(&wrong), "{}", all_found(&wrong));
+}
+
+/// The rule's other side: a trace that gives no crossings is read by the
+/// model's own counts as before, and the right run passes with its
+/// crossings taken away.
+#[test]
+fn pause_crossings_companion_without_named_crossings_the_counts_decide() {
+    // (The first scene, the smaller of the two.)
+    for sc in [pause_scene(0, 40, 20, 40)] {
+        let mut t = run(&sc, Mutant::None);
+        for step in &mut t.steps {
+            for d in step.after.devices.values_mut() {
+                d.pause_crossings = None;
+            }
+        }
+        assert_eq!(
+            check_trace(&t, &CheckConfig::plan_defaults()),
+            vec![],
+            "{}",
+            all_found(&t)
+        );
+        // And the wrong run without them: the unasked removals are still
+        // found (the counts that were not over ran on).
+        let mut wrong = run(&sc, Mutant::NamesEveryCount);
+        for step in &mut wrong.steps {
+            for d in step.after.devices.values_mut() {
+                d.pause_crossings = None;
+            }
+        }
+        assert!(unasked_burst(&wrong), "{}", all_found(&wrong));
+    }
+}

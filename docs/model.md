@@ -1896,11 +1896,6 @@ state of each):
   the name the file has on the device now", and "while a file is unread
   ..., Hearth's different entry at its name is a listed name_clash
   beside the file's own listing").
-- On named pause crossings: "a pause may name only a (mount, side)
-  whose own count by the model's numbers is over the thresholds at that
-  moment; a confirmation restarts only the counts that were over; a
-  named crossing under the thresholds is a finding, and so is a removal
-  later that only passes because such a count was restarted."
 - The simulator's seed 43: a conflict copy of a conflict copy passes
   I9; not looked into yet.
 
@@ -2073,6 +2068,47 @@ reported; the merged folder is reported); `seed_113_companion_*` keeps
 its scenario, in which the device is never told: no file of the
 replaced content may stay, and the added one is I7's; the allowance is
 pinned by `seed_113_told_the_returning_mounts_version_may_stay_once`.
+
+### Named pause crossings (2026-12-04)
+
+The lead, on a finding of the simulator's review: "a pause may name
+only a (mount, side) whose own count by the model's numbers is over the
+thresholds at that moment; a confirmation restarts only the counts that
+were over; a named crossing under the thresholds is a finding, and so
+is a removal later that only passes because such a count was restarted.
+`items` stay examples." And sharper: "a (mount, side) that had one
+confirmed crossing may not be named again in a later pause while its
+own count since that confirmation is under the thresholds, even with
+numbers written at or over them ... A count restarts only by a
+confirmation the device took for that (mount, side) when it was truly
+over."
+
+Before, the model restarted every count a pause named and reported a
+named count only where its own count held nothing. Now
+(`check::guard`, `Guard::end_approval`): of the crossings a trace
+gives, those the model's own count (the count before the confirmation
+with the approved plan's files) has past both thresholds restart; every
+other count runs on, so a removal that would pass only by the restart
+is found where the count crosses; and each named crossing that is not
+over is a finding of its own. Judged where no outside event came
+between the pause and the end of its approval, as the pause's due-ness
+is: elsewhere the plan the device paused on may be gone, the model
+cannot say what was over, and the trace's crossings are taken as given.
+The numbers a device writes into a crossing are never read.
+
+Regressions, both scenes of the lead both ways:
+`pause_crossings_a_count_under_the_thresholds_runs_on_through_anothers_confirmation`
+(Team 100, 40 deleted unasked, home's M of 60 confirmed, 20 more: two
+pauses; the device that names the share in home's pause and lets the
+twenty go is reported twice, for the named crossing and for the unasked
+removals) and
+`pause_crossings_a_count_once_confirmed_is_not_named_again_under_the_thresholds`
+(Team 200, 60 confirmed, 30, home's M confirmed, 30 more: three pauses;
+the two-pause device is reported the same way); the companion
+`pause_crossings_companion_without_named_crossings_the_counts_decide`
+(a trace without crossings is read by the counts, right and wrong run).
+The mutant is `NamesEveryCount` (tests/mutants.rs,
+`naming_a_count_under_the_thresholds_is_caught`).
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 

@@ -632,9 +632,14 @@ fn elapsed(s: &Snapshot, device: &str) -> (bool, i64) {
 /// must name at least one mount and side so read (by the model's own
 /// counts also where the trace gives its crossings: a runner's items are
 /// not taken on trust); a pause not due is a finding, and so is a pause
-/// whose crossings name a mount and side where the model's own count
-/// holds nothing (the lead's addition to MR2: a confirmation must not
-/// restart a window the engine had no reason to name). A confirmation where no pause stands is a no-op: it
+/// whose crossings name a mount and side whose own count, by the model's
+/// numbers, is not past both thresholds (the lead, 2026-12-04: "a pause
+/// may name only a (mount, side) whose own count by the model's numbers
+/// is over the thresholds at that moment; a confirmation restarts only
+/// the counts that were over; a named crossing under the thresholds is a
+/// finding, and so is a removal later that only passes because such a
+/// count was restarted"). The confirmation restarts, of the crossings
+/// the trace gives, those that were over; the others run on. A confirmation where no pause stands is a no-op: it
 /// restarts no count (the lead's ruling on R1's window). (Not judged where an outside event came between, another
 /// device's write among them: the plan the device paused on may then be
 /// gone.)
@@ -1041,9 +1046,24 @@ impl Guard {
         // says (MR2), else as read from the counts.
         let counted_crossings = approval.named(trace, device, cfg);
         let due = !counted_crossings.is_empty();
-        let named = match &approval.given {
+        // The lead's rule on named crossings (2026-12-04): "a pause may
+        // name only a (mount, side) whose own count by the model's
+        // numbers is over the thresholds at that moment; a confirmation
+        // restarts only the counts that were over". So of the crossings
+        // the trace gives, those the model's count has past both
+        // thresholds restart; any other count runs on, and "a removal
+        // later that only passes because such a count was restarted" is
+        // found where the count that ran on crosses. (Where an outside
+        // event came between the pause and the end of its approval the
+        // plan the device paused on may be gone, and the model cannot
+        // say what was over: the trace's crossings are then taken as
+        // given, as the pause's due-ness is not judged.)
+        let named: BTreeSet<(&'static str, String)> = match &approval.given {
+            Some(given) if approval.owed => {
+                given.intersection(&counted_crossings).cloned().collect()
+            }
             Some(given) => given.clone(),
-            None => counted_crossings,
+            None => counted_crossings.clone(),
         };
         if !due && approval.owed {
             out.push(violation(
@@ -1055,30 +1075,33 @@ impl Guard {
                 "paused, and the count with what the confirmation let go stayed under that".into(),
             ));
         }
-        // The lead's addition to MR2: a confirmation must not restart a
-        // window the engine had no reason to name. A pause that names a
-        // (side, mount) where the model's own count shows nothing counted,
-        // neither before the confirmation nor in the plan it let through,
-        // is reported (judged, like the due-ness above, only where no
-        // outside event came between: the plan may then be gone).
+        // "a named crossing under the thresholds is a finding" (the same
+        // rule; before it, the lead's addition to MR2 reported only a
+        // named count that held nothing). Judged, like the due-ness
+        // above, only where no outside event came between: the plan may
+        // then be gone.
         if approval.owed
             && let Some(given) = &approval.given
         {
             let total = approval.total();
-            for (side, mount) in given {
-                let counted = total
-                    .get(&(*side, mount.clone()))
-                    .is_some_and(|files| !files.is_empty());
-                if !counted {
-                    out.push(violation(
-                        Guarantee::MassChange,
-                        approval.at,
-                        Some(device),
-                        Some(mount),
-                        "a pause names only the mounts and sides whose files it counted (3.11, MR2)".into(),
-                        format!("the pause named {side} of this mount, where nothing was counted"),
-                    ));
-                }
+            for (side, mount) in given.difference(&counted_crossings) {
+                let n = total.get(&(*side, mount.clone())).map_or(0, BTreeSet::len);
+                let found = if n == 0 {
+                    format!("the pause named {side} of this mount, where nothing was counted")
+                } else {
+                    format!(
+                        "the pause named {side} of this mount, where {n} files of {} synced were counted: under the thresholds",
+                        synced_files_of(trace.before(approval.at), device, mount)
+                    )
+                };
+                out.push(violation(
+                    Guarantee::MassChange,
+                    approval.at,
+                    Some(device),
+                    Some(mount),
+                    "a pause names only the mounts and sides whose own count is past both thresholds (3.11, MR2)".into(),
+                    found,
+                ));
             }
         }
         self.counted = approval.counted_before;

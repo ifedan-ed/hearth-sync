@@ -38,6 +38,23 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05 (early): named pause crossings (sync-model, branch model-fix, not merged)
+
+On top of 72f7051. The rule is quoted in docs/model.md, "Named pause
+crossings".
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| a confirmation restarts only the named counts that were over | the intersection in `Guard::end_approval` | both `pause_crossings_a_count_*` |
+| a named crossing under the thresholds is a finding | the finding narrowed back to an empty count | both `pause_crossings_a_count_*` |
+
+The mutant `NamesEveryCount` and its test
+`naming_a_count_under_the_thresholds_is_caught` (tests/mutants.rs). The
+suites and lints run at this commit are in the entry above's commands;
+counts: lib 110, mutants 57, rulings 34, decision_table 92, replay 1,
+regressions 587, and `--test properties` with its default seeds: 2
+passed, 0 failed (debug, the test machine).
+
 ## 2026-12-04 (late night): the simulator's first findings, the seventh review, the reading of the proof (sync-model, branch model-fix, not merged; HALF DONE, the proof of record not run)
 
 On top of the second round (a587e70). Rulings are quoted in
