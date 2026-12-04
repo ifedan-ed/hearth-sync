@@ -1,0 +1,406 @@
+# The review of 2026-12-04, F2 (its scene). Home has M with 60 files, the
+# share Team 200. The web deletes 60 in Team: pause, confirm. 30 more in
+# Team: no pause. The web deletes M: pause, confirm. 30 more in Team: the
+# third pause. An engine that names the share again at the second pause
+# with numbers raised over the thresholds gets its count restarted and
+# removes 68 of 148 files there unasked; the world's own count refuses
+# that pause (mutant pause-names-raised).
+hearth-sync-scenario 2
+seed 1
+device "Lap" ext4 +0
+mount "Team" kind=share trash=yes versions=yes perms=31 at-start=yes
+---
+web mkdir "M"
+web mkdir "Team/T"
+web create "M/f0.txt" c1
+web create "M/f1.txt" c2
+web create "M/f2.txt" c3
+web create "M/f3.txt" c4
+web create "M/f4.txt" c5
+web create "M/f5.txt" c6
+web create "M/f6.txt" c7
+web create "M/f7.txt" c8
+web create "M/f8.txt" c9
+web create "M/f9.txt" c10
+web create "M/f10.txt" c11
+web create "M/f11.txt" c12
+web create "M/f12.txt" c13
+web create "M/f13.txt" c14
+web create "M/f14.txt" c15
+web create "M/f15.txt" c16
+web create "M/f16.txt" c17
+web create "M/f17.txt" c18
+web create "M/f18.txt" c19
+web create "M/f19.txt" c20
+web create "M/f20.txt" c21
+web create "M/f21.txt" c22
+web create "M/f22.txt" c23
+web create "M/f23.txt" c24
+web create "M/f24.txt" c25
+web create "M/f25.txt" c26
+web create "M/f26.txt" c27
+web create "M/f27.txt" c28
+web create "M/f28.txt" c29
+web create "M/f29.txt" c30
+web create "M/f30.txt" c31
+web create "M/f31.txt" c32
+web create "M/f32.txt" c33
+web create "M/f33.txt" c34
+web create "M/f34.txt" c35
+web create "M/f35.txt" c36
+web create "M/f36.txt" c37
+web create "M/f37.txt" c38
+web create "M/f38.txt" c39
+web create "M/f39.txt" c40
+web create "M/f40.txt" c41
+web create "M/f41.txt" c42
+web create "M/f42.txt" c43
+web create "M/f43.txt" c44
+web create "M/f44.txt" c45
+web create "M/f45.txt" c46
+web create "M/f46.txt" c47
+web create "M/f47.txt" c48
+web create "M/f48.txt" c49
+web create "M/f49.txt" c50
+web create "M/f50.txt" c51
+web create "M/f51.txt" c52
+web create "M/f52.txt" c53
+web create "M/f53.txt" c54
+web create "M/f54.txt" c55
+web create "M/f55.txt" c56
+web create "M/f56.txt" c57
+web create "M/f57.txt" c58
+web create "M/f58.txt" c59
+web create "M/f59.txt" c60
+web create "Team/T/g0.txt" c100
+web create "Team/T/g1.txt" c101
+web create "Team/T/g2.txt" c102
+web create "Team/T/g3.txt" c103
+web create "Team/T/g4.txt" c104
+web create "Team/T/g5.txt" c105
+web create "Team/T/g6.txt" c106
+web create "Team/T/g7.txt" c107
+web create "Team/T/g8.txt" c108
+web create "Team/T/g9.txt" c109
+web create "Team/T/g10.txt" c110
+web create "Team/T/g11.txt" c111
+web create "Team/T/g12.txt" c112
+web create "Team/T/g13.txt" c113
+web create "Team/T/g14.txt" c114
+web create "Team/T/g15.txt" c115
+web create "Team/T/g16.txt" c116
+web create "Team/T/g17.txt" c117
+web create "Team/T/g18.txt" c118
+web create "Team/T/g19.txt" c119
+web create "Team/T/g20.txt" c120
+web create "Team/T/g21.txt" c121
+web create "Team/T/g22.txt" c122
+web create "Team/T/g23.txt" c123
+web create "Team/T/g24.txt" c124
+web create "Team/T/g25.txt" c125
+web create "Team/T/g26.txt" c126
+web create "Team/T/g27.txt" c127
+web create "Team/T/g28.txt" c128
+web create "Team/T/g29.txt" c129
+web create "Team/T/g30.txt" c130
+web create "Team/T/g31.txt" c131
+web create "Team/T/g32.txt" c132
+web create "Team/T/g33.txt" c133
+web create "Team/T/g34.txt" c134
+web create "Team/T/g35.txt" c135
+web create "Team/T/g36.txt" c136
+web create "Team/T/g37.txt" c137
+web create "Team/T/g38.txt" c138
+web create "Team/T/g39.txt" c139
+web create "Team/T/g40.txt" c140
+web create "Team/T/g41.txt" c141
+web create "Team/T/g42.txt" c142
+web create "Team/T/g43.txt" c143
+web create "Team/T/g44.txt" c144
+web create "Team/T/g45.txt" c145
+web create "Team/T/g46.txt" c146
+web create "Team/T/g47.txt" c147
+web create "Team/T/g48.txt" c148
+web create "Team/T/g49.txt" c149
+web create "Team/T/g50.txt" c150
+web create "Team/T/g51.txt" c151
+web create "Team/T/g52.txt" c152
+web create "Team/T/g53.txt" c153
+web create "Team/T/g54.txt" c154
+web create "Team/T/g55.txt" c155
+web create "Team/T/g56.txt" c156
+web create "Team/T/g57.txt" c157
+web create "Team/T/g58.txt" c158
+web create "Team/T/g59.txt" c159
+web create "Team/T/g60.txt" c160
+web create "Team/T/g61.txt" c161
+web create "Team/T/g62.txt" c162
+web create "Team/T/g63.txt" c163
+web create "Team/T/g64.txt" c164
+web create "Team/T/g65.txt" c165
+web create "Team/T/g66.txt" c166
+web create "Team/T/g67.txt" c167
+web create "Team/T/g68.txt" c168
+web create "Team/T/g69.txt" c169
+web create "Team/T/g70.txt" c170
+web create "Team/T/g71.txt" c171
+web create "Team/T/g72.txt" c172
+web create "Team/T/g73.txt" c173
+web create "Team/T/g74.txt" c174
+web create "Team/T/g75.txt" c175
+web create "Team/T/g76.txt" c176
+web create "Team/T/g77.txt" c177
+web create "Team/T/g78.txt" c178
+web create "Team/T/g79.txt" c179
+web create "Team/T/g80.txt" c180
+web create "Team/T/g81.txt" c181
+web create "Team/T/g82.txt" c182
+web create "Team/T/g83.txt" c183
+web create "Team/T/g84.txt" c184
+web create "Team/T/g85.txt" c185
+web create "Team/T/g86.txt" c186
+web create "Team/T/g87.txt" c187
+web create "Team/T/g88.txt" c188
+web create "Team/T/g89.txt" c189
+web create "Team/T/g90.txt" c190
+web create "Team/T/g91.txt" c191
+web create "Team/T/g92.txt" c192
+web create "Team/T/g93.txt" c193
+web create "Team/T/g94.txt" c194
+web create "Team/T/g95.txt" c195
+web create "Team/T/g96.txt" c196
+web create "Team/T/g97.txt" c197
+web create "Team/T/g98.txt" c198
+web create "Team/T/g99.txt" c199
+web create "Team/T/g100.txt" c200
+web create "Team/T/g101.txt" c201
+web create "Team/T/g102.txt" c202
+web create "Team/T/g103.txt" c203
+web create "Team/T/g104.txt" c204
+web create "Team/T/g105.txt" c205
+web create "Team/T/g106.txt" c206
+web create "Team/T/g107.txt" c207
+web create "Team/T/g108.txt" c208
+web create "Team/T/g109.txt" c209
+web create "Team/T/g110.txt" c210
+web create "Team/T/g111.txt" c211
+web create "Team/T/g112.txt" c212
+web create "Team/T/g113.txt" c213
+web create "Team/T/g114.txt" c214
+web create "Team/T/g115.txt" c215
+web create "Team/T/g116.txt" c216
+web create "Team/T/g117.txt" c217
+web create "Team/T/g118.txt" c218
+web create "Team/T/g119.txt" c219
+web create "Team/T/g120.txt" c220
+web create "Team/T/g121.txt" c221
+web create "Team/T/g122.txt" c222
+web create "Team/T/g123.txt" c223
+web create "Team/T/g124.txt" c224
+web create "Team/T/g125.txt" c225
+web create "Team/T/g126.txt" c226
+web create "Team/T/g127.txt" c227
+web create "Team/T/g128.txt" c228
+web create "Team/T/g129.txt" c229
+web create "Team/T/g130.txt" c230
+web create "Team/T/g131.txt" c231
+web create "Team/T/g132.txt" c232
+web create "Team/T/g133.txt" c233
+web create "Team/T/g134.txt" c234
+web create "Team/T/g135.txt" c235
+web create "Team/T/g136.txt" c236
+web create "Team/T/g137.txt" c237
+web create "Team/T/g138.txt" c238
+web create "Team/T/g139.txt" c239
+web create "Team/T/g140.txt" c240
+web create "Team/T/g141.txt" c241
+web create "Team/T/g142.txt" c242
+web create "Team/T/g143.txt" c243
+web create "Team/T/g144.txt" c244
+web create "Team/T/g145.txt" c245
+web create "Team/T/g146.txt" c246
+web create "Team/T/g147.txt" c247
+web create "Team/T/g148.txt" c248
+web create "Team/T/g149.txt" c249
+web create "Team/T/g150.txt" c250
+web create "Team/T/g151.txt" c251
+web create "Team/T/g152.txt" c252
+web create "Team/T/g153.txt" c253
+web create "Team/T/g154.txt" c254
+web create "Team/T/g155.txt" c255
+web create "Team/T/g156.txt" c256
+web create "Team/T/g157.txt" c257
+web create "Team/T/g158.txt" c258
+web create "Team/T/g159.txt" c259
+web create "Team/T/g160.txt" c260
+web create "Team/T/g161.txt" c261
+web create "Team/T/g162.txt" c262
+web create "Team/T/g163.txt" c263
+web create "Team/T/g164.txt" c264
+web create "Team/T/g165.txt" c265
+web create "Team/T/g166.txt" c266
+web create "Team/T/g167.txt" c267
+web create "Team/T/g168.txt" c268
+web create "Team/T/g169.txt" c269
+web create "Team/T/g170.txt" c270
+web create "Team/T/g171.txt" c271
+web create "Team/T/g172.txt" c272
+web create "Team/T/g173.txt" c273
+web create "Team/T/g174.txt" c274
+web create "Team/T/g175.txt" c275
+web create "Team/T/g176.txt" c276
+web create "Team/T/g177.txt" c277
+web create "Team/T/g178.txt" c278
+web create "Team/T/g179.txt" c279
+web create "Team/T/g180.txt" c280
+web create "Team/T/g181.txt" c281
+web create "Team/T/g182.txt" c282
+web create "Team/T/g183.txt" c283
+web create "Team/T/g184.txt" c284
+web create "Team/T/g185.txt" c285
+web create "Team/T/g186.txt" c286
+web create "Team/T/g187.txt" c287
+web create "Team/T/g188.txt" c288
+web create "Team/T/g189.txt" c289
+web create "Team/T/g190.txt" c290
+web create "Team/T/g191.txt" c291
+web create "Team/T/g192.txt" c292
+web create "Team/T/g193.txt" c293
+web create "Team/T/g194.txt" c294
+web create "Team/T/g195.txt" c295
+web create "Team/T/g196.txt" c296
+web create "Team/T/g197.txt" c297
+web create "Team/T/g198.txt" c298
+web create "Team/T/g199.txt" c299
+settle
+web delete "Team/T/g0.txt"
+web delete "Team/T/g1.txt"
+web delete "Team/T/g2.txt"
+web delete "Team/T/g3.txt"
+web delete "Team/T/g4.txt"
+web delete "Team/T/g5.txt"
+web delete "Team/T/g6.txt"
+web delete "Team/T/g7.txt"
+web delete "Team/T/g8.txt"
+web delete "Team/T/g9.txt"
+web delete "Team/T/g10.txt"
+web delete "Team/T/g11.txt"
+web delete "Team/T/g12.txt"
+web delete "Team/T/g13.txt"
+web delete "Team/T/g14.txt"
+web delete "Team/T/g15.txt"
+web delete "Team/T/g16.txt"
+web delete "Team/T/g17.txt"
+web delete "Team/T/g18.txt"
+web delete "Team/T/g19.txt"
+web delete "Team/T/g20.txt"
+web delete "Team/T/g21.txt"
+web delete "Team/T/g22.txt"
+web delete "Team/T/g23.txt"
+web delete "Team/T/g24.txt"
+web delete "Team/T/g25.txt"
+web delete "Team/T/g26.txt"
+web delete "Team/T/g27.txt"
+web delete "Team/T/g28.txt"
+web delete "Team/T/g29.txt"
+web delete "Team/T/g30.txt"
+web delete "Team/T/g31.txt"
+web delete "Team/T/g32.txt"
+web delete "Team/T/g33.txt"
+web delete "Team/T/g34.txt"
+web delete "Team/T/g35.txt"
+web delete "Team/T/g36.txt"
+web delete "Team/T/g37.txt"
+web delete "Team/T/g38.txt"
+web delete "Team/T/g39.txt"
+web delete "Team/T/g40.txt"
+web delete "Team/T/g41.txt"
+web delete "Team/T/g42.txt"
+web delete "Team/T/g43.txt"
+web delete "Team/T/g44.txt"
+web delete "Team/T/g45.txt"
+web delete "Team/T/g46.txt"
+web delete "Team/T/g47.txt"
+web delete "Team/T/g48.txt"
+web delete "Team/T/g49.txt"
+web delete "Team/T/g50.txt"
+web delete "Team/T/g51.txt"
+web delete "Team/T/g52.txt"
+web delete "Team/T/g53.txt"
+web delete "Team/T/g54.txt"
+web delete "Team/T/g55.txt"
+web delete "Team/T/g56.txt"
+web delete "Team/T/g57.txt"
+web delete "Team/T/g58.txt"
+web delete "Team/T/g59.txt"
+run 300
+confirm "Lap"
+settle
+web delete "Team/T/g60.txt"
+web delete "Team/T/g61.txt"
+web delete "Team/T/g62.txt"
+web delete "Team/T/g63.txt"
+web delete "Team/T/g64.txt"
+web delete "Team/T/g65.txt"
+web delete "Team/T/g66.txt"
+web delete "Team/T/g67.txt"
+web delete "Team/T/g68.txt"
+web delete "Team/T/g69.txt"
+web delete "Team/T/g70.txt"
+web delete "Team/T/g71.txt"
+web delete "Team/T/g72.txt"
+web delete "Team/T/g73.txt"
+web delete "Team/T/g74.txt"
+web delete "Team/T/g75.txt"
+web delete "Team/T/g76.txt"
+web delete "Team/T/g77.txt"
+web delete "Team/T/g78.txt"
+web delete "Team/T/g79.txt"
+web delete "Team/T/g80.txt"
+web delete "Team/T/g81.txt"
+web delete "Team/T/g82.txt"
+web delete "Team/T/g83.txt"
+web delete "Team/T/g84.txt"
+web delete "Team/T/g85.txt"
+web delete "Team/T/g86.txt"
+web delete "Team/T/g87.txt"
+web delete "Team/T/g88.txt"
+web delete "Team/T/g89.txt"
+settle
+web delete "M"
+run 300
+confirm "Lap"
+settle
+web delete "Team/T/g90.txt"
+web delete "Team/T/g91.txt"
+web delete "Team/T/g92.txt"
+web delete "Team/T/g93.txt"
+web delete "Team/T/g94.txt"
+web delete "Team/T/g95.txt"
+web delete "Team/T/g96.txt"
+web delete "Team/T/g97.txt"
+web delete "Team/T/g98.txt"
+web delete "Team/T/g99.txt"
+web delete "Team/T/g100.txt"
+web delete "Team/T/g101.txt"
+web delete "Team/T/g102.txt"
+web delete "Team/T/g103.txt"
+web delete "Team/T/g104.txt"
+web delete "Team/T/g105.txt"
+web delete "Team/T/g106.txt"
+web delete "Team/T/g107.txt"
+web delete "Team/T/g108.txt"
+web delete "Team/T/g109.txt"
+web delete "Team/T/g110.txt"
+web delete "Team/T/g111.txt"
+web delete "Team/T/g112.txt"
+web delete "Team/T/g113.txt"
+web delete "Team/T/g114.txt"
+web delete "Team/T/g115.txt"
+web delete "Team/T/g116.txt"
+web delete "Team/T/g117.txt"
+web delete "Team/T/g118.txt"
+web delete "Team/T/g119.txt"
+run 300
+confirm "Lap"
+settle

@@ -961,6 +961,9 @@ impl<'r> World<'r> {
             Ok(StepOutcome::Paused(p)) => {
                 if dev.paused.is_none() {
                     newly_paused = Some(p.clone());
+                    // A confirmation not yet acted on approved nothing
+                    // where the engine asks again.
+                    dev.witness.mass_asked(p);
                 }
                 dev.paused = Some(p.clone());
                 // A mass change says what it counted, for whoever reads

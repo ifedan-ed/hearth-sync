@@ -319,6 +319,30 @@ MUTANTS = {
                      "        }\n"
                      "        let asked = items")],
     ),
+    "pause-names-raised": (
+        "as pause-names-every-count, with the named count raised to just over the thresholds (51 of 51): an engine whose stored count is wrong, which only the world's own count refuses (the review of 2026-12-04, F2)",
+        ["pause"],
+        [(PLAN_PASS, "                asked: Vec::new(),\n            });\n        }\n        let asked = items",
+                     "                asked: Vec::new(),\n            });\n        }\n"
+                     "        for (key, r) in &stored {\n"
+                     "            if !ended.contains(key)\n"
+                     "                && r.count > 0\n"
+                     "                && !items.iter().any(|i| i.mount == r.mount && i.side == r.side)\n"
+                     "            {\n"
+                     "                items.push(MassChangeItem {\n"
+                     "                    mount: r.mount.clone(),\n"
+                     "                    side: r.side,\n"
+                     "                    count: r.count.max(51),\n"
+                     "                    total: r.count.max(51),\n"
+                     "                    examples: r.examples.clone(),\n"
+                     "                });\n"
+                     "                if !rows.iter().any(|x| x.mount == r.mount && x.side == r.side) {\n"
+                     "                    rows.push(r.clone());\n"
+                     "                }\n"
+                     "            }\n"
+                     "        }\n"
+                     "        let asked = items")],
+    ),
 }
 
 # Scenarios that must be among a mutant's catches as meant (by one of its
@@ -337,6 +361,9 @@ REQUIRED = {
     # The delta review of 2026-12-04, B3: its scene, where a count under
     # the thresholds stands in another mount when a pause is due.
     "pause-names-every-count": ["rulings/r1-a-pause-names-only-what-crossed"],
+    # The reviewer's scene: the share's count confirmed once, then named
+    # again under the thresholds beside home's crossing.
+    "pause-names-raised": ["rulings/r1-a-confirmed-window-is-not-named-again-under-the-thresholds"],
     # The ruling's own scenario: the person deletes a share's folder.
     "mount-root-missing-made-again": ["rulings/mount-root-missing-a-deleted-shares-folder-is-never-sent"],
     "mount-root-missing-unlisted": ["rulings/mount-root-missing-a-deleted-shares-folder-is-never-sent"],

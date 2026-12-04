@@ -321,6 +321,17 @@ pub struct Witness {
     /// files the mount had meanwhile, and whether the crossing was found
     /// already (`mass_change_window`).
     mass: BTreeMap<(String, &'static str), MassCount>,
+    /// The crossings the person said "go on" to, each with the files it
+    /// approved, that the engine has not acted on yet. A confirmation
+    /// starts a count again only when the engine took it: at the first
+    /// file it then removes or replaces there (`mass_restart_answered`).
+    /// An engine that asks again for the same mount and side before that
+    /// did not take the approval (`Engine::approve_mass_change` approves
+    /// one plan by its token; a plan that changed meanwhile is not it),
+    /// and the count stands (`mass_asked`; the review of 2026-12-04, F2:
+    /// the world restarted on every answer, and made up for it by adding
+    /// the ended window to every later pause's bound).
+    mass_answered: BTreeMap<(String, &'static str), u64>,
     /// The device's history was lost at some point of the run: its
     /// database (a crash with the database deleted), or Hearth's (a
     /// restore, a rebuilt instance), after which the engine resyncs
@@ -350,11 +361,6 @@ struct MassCount {
     /// The device's time on (ns) at the last removal or replace counted
     /// here: a window ends after a quiet day of it (`QUIET_DAY_NS`).
     last_ns: Option<i64>,
-    /// The files removed or replaced in the window the last confirmation
-    /// ended. Only for the upper bound a pause's numbers are held to
-    /// (`world_mass_count`): an engine whose plan changed under the
-    /// confirmation asks again with the count it had, those files in it.
-    before: u64,
 }
 
 /// R1 as the owner chose it (option (b), "fewer questions"): a mount and
@@ -437,21 +443,45 @@ impl Witness {
 
     /// The person confirmed a mass change whose crossings are these
     /// (mount, side, files): the count of each crossing it answers starts
-    /// again, with the files it approved, and no other count does (the
-    /// lead's ruling R1W: a settled point ends nothing either).
+    /// again, with the files it approved, once the engine acts on it
+    /// (`mass_answered`), and no other count does (the lead's ruling R1W:
+    /// a settled point ends nothing either).
     pub fn mass_confirmed(&mut self, approved: &[(String, &'static str, u64)]) {
         self.changed_since_confirmed.clear();
         for (mount, side, n) in approved {
-            let key = (mount.clone(), *side);
-            let before = self.mass.get(&key).map_or(0, |c| c.items.len() as u64);
+            self.mass_answered.insert((mount.clone(), *side), *n);
+        }
+    }
+
+    /// The engine removes or replaces a file of this mount on this side:
+    /// a confirmation waiting there was taken, and its count starts
+    /// again with the files the confirmation approved.
+    fn mass_restart_answered(&mut self, key: &(String, &'static str)) {
+        if let Some(approved) = self.mass_answered.remove(key) {
             self.mass.insert(
-                key,
+                key.clone(),
                 MassCount {
-                    approved: *n,
-                    before,
+                    approved,
                     ..MassCount::default()
                 },
             );
+        }
+    }
+
+    /// The engine pauses for a mass change: a confirmation still waiting
+    /// for a mount and side this pause names approved nothing there (the
+    /// engine asks again before it removed anything), and that count
+    /// stands as it was.
+    pub fn mass_asked(&mut self, p: &PauseReason) {
+        let PauseReason::MassChange(v) = p else {
+            return;
+        };
+        for i in &v.items {
+            let side = match i.side {
+                TreeSide::Local => "device",
+                TreeSide::Remote => "hearth",
+            };
+            self.mass_answered.remove(&(i.mount.0.clone(), side));
         }
     }
 
@@ -519,6 +549,7 @@ impl Witness {
     /// which every count of R1 starts.
     pub fn mass_first_start(&mut self) {
         self.mass.clear();
+        self.mass_answered.clear();
     }
 
     /// A person (on this device, or on the web) changed the content or
@@ -1365,6 +1396,7 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
             .iter()
             .any(|c| within(&nfc, c) || within(c, &nfc));
         let total = synced_files(&mount);
+        w.mass_restart_answered(&(mount.clone(), side));
         let c = w.mass.entry((mount.clone(), side)).or_default();
         if c.last_ns
             .is_some_and(|last| f.now_ns - last >= QUIET_DAY_NS)
@@ -2171,13 +2203,14 @@ pub fn paused_step(
 /// synced file the device no longer has with its synced content (a delete
 /// or an edit to send). On the device's side: a synced file whose entry
 /// Hearth no longer has with that content. An upper bound: a file counted
-/// here need not be in the plan, what the last confirmation approved is
-/// not taken off, and the files removed in the window that confirmation
-/// ended are counted too (a plan that changed under the confirmation
-/// asks again with the count it had: quick 111 of the model's seeds on
-/// d6c6115, 10 carried out before the first pause, 43 still to come,
-/// named as 53 at the second). So a crossing the world's count does not reach
-/// is none. Returns the files removed or replaced so far, those that
+/// here need not be in the plan. What the last confirmation the engine
+/// took approved is taken off, as R1's own count takes it off; a
+/// confirmation the engine did not take restarted nothing (quick 111 of
+/// the model's seeds on d6c6115: 10 carried out before the first pause,
+/// 43 still to come, the plan changed under the confirmation and the
+/// engine asked again naming 53). So a crossing the world's count does
+/// not reach is none. Returns the files removed or replaced so far and
+/// not approved, those that
 /// still could be, and the mount's size (the most synced files it had in
 /// the window).
 fn world_mass_count(
@@ -2214,10 +2247,11 @@ fn world_mass_count(
             }
         })
         .count() as u64;
-    let (done, total) = w
-        .mass
-        .get(&(mount.to_owned(), side))
-        .map_or((0, 0), |c| (c.items.len() as u64 + c.before, c.total));
+    let (done, total) = w.mass.get(&(mount.to_owned(), side)).map_or((0, 0), |c| {
+        let fresh = c.fresh.len() as u64;
+        let done = (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh;
+        (done, c.total)
+    });
     (done, pending, total.max(synced.len() as u64))
 }
 
@@ -2296,8 +2330,12 @@ pub fn pause_is_due(
         let (done, pending, total) = world_mass_count(w, obs, disk, hearth, &i.mount.0, side);
         let count = done + pending;
         if over(count, total) {
-            // The confirmation approves what is still to come, no more.
-            agreed.push((i.mount.0.clone(), side, i.count.min(pending)));
+            // The confirmation approves what is still to come, no more:
+            // the engine's count less what it removed already in this
+            // window (R1 lets the first files go before it asks), and no
+            // more than could still be removed.
+            let to_come = i.count.saturating_sub(done).min(pending);
+            agreed.push((i.mount.0.clone(), side, to_come));
         } else {
             out.push(found(
                 "pause",
@@ -5920,17 +5958,74 @@ mod tests {
             (1, vec![home])
         );
         assert_eq!(judge(Vec::new()), (1, Vec::new()));
-        // A confirmation keeps how many files the window it ends had
-        // removed: the bound a later pause's numbers are held to counts
-        // them (a plan changed under the confirmation asks again with
-        // the count it had).
+        // A confirmation the engine did not take restarts nothing: it
+        // asks again, and the count it had stands (quick 111).
         let mut confirmed = Witness::default();
         let share = ("share:1".to_owned(), "device");
         confirmed.mass.insert(share.clone(), w.mass[&share].clone());
         confirmed.mass_confirmed(&[("share:1".to_owned(), "device", 20)]);
+        let again = PauseReason::MassChange(MassChangeView {
+            token: 2,
+            items: vec![item("share:1", 60, 100)],
+        });
+        confirmed.mass_asked(&again);
+        confirmed.mass_restart_answered(&share);
         assert_eq!(
             world_mass_count(&confirmed, &o, &d, &h, "share:1", "device").0,
             40
+        );
+    }
+
+    /// The review of 2026-12-04, F2 (its probe): the share's count was
+    /// confirmed once (60 files, carried out), and 30 files were removed
+    /// there since: under the thresholds. A pause for home that names
+    /// the share too, with numbers raised over the thresholds, is no
+    /// crossing of the share's, and its confirmation must not restart
+    /// the share's count.
+    #[test]
+    fn a_window_confirmed_once_is_not_named_again_under_the_thresholds() {
+        use hearth_sync_core::ids::MountId;
+        use hearth_sync_core::observe::{MassChangeItem, MassChangeView};
+        let names: Vec<String> = (0..60).map(|i| format!("M/f{i}.txt")).collect();
+        let synced: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        let o = obs(&synced);
+        let d = disk();
+        let h = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
+        let mut w = Witness::default();
+        let share = ("share:1".to_owned(), "device");
+        w.mass.insert(
+            share.clone(),
+            MassCount {
+                items: (0..60).map(|i| format!("e{i}")).collect(),
+                total: 200,
+                ..MassCount::default()
+            },
+        );
+        // The crossing confirmed, all 60 approved; the engine took it and
+        // carried them out, and removed 30 more since with no pause.
+        w.mass_confirmed(&[("share:1".to_owned(), "device", 60)]);
+        w.mass_restart_answered(&share);
+        if let Some(c) = w.mass.get_mut(&share) {
+            c.items = (0..60).chain(100..130).map(|i| format!("e{i}")).collect();
+            c.total = 200;
+        }
+        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let item = |mount: &str, count, total| MassChangeItem {
+            mount: MountId(mount.to_owned()),
+            side: TreeSide::Local,
+            count,
+            total,
+            examples: Vec::new(),
+        };
+        let pause = PauseReason::MassChange(MassChangeView {
+            token: 1,
+            items: vec![item("home", 60, 60), item("share:1", 51, 51)],
+        });
+        let (found, agreed) = pause_is_due(&w, &pause, &cfg, Some(&o), &d, &h);
+        assert_eq!(
+            (found.len(), agreed),
+            (1, vec![("home".to_owned(), "device", 60)]),
+            "the share's 30 since its confirmation are no crossing"
         );
     }
 
