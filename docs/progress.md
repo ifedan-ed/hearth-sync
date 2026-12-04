@@ -18,7 +18,8 @@ Done:
   it should build from `identity` (or the tests be pointed at it), so
   that what is tested is what the engine reads. That crate there
   forbids `unsafe`; the Windows file id here needs one small block.
-- `crates/fs/tests/real_disk_identity.rs`: twelve scenes, each run on
+- `crates/fs/tests/real_disk_identity.rs`: twelve scenes (fourteen
+  after the corrections below), each run on
   the build directory's volume (with birth times) and, on Linux, on a
   volume without (`HEARTH_FS_NOBIRTH_DIR`). The list and the rule each
   leans on are in the file.
@@ -43,14 +44,33 @@ a comment; docs/core-design.md, limit 6). No rule changed. With
 origin/core-fix merged, the fs crate's tests, clippy and the format
 check pass on the test machine.
 
+The run on GitHub's three systems (726af2f): it compiled and passed
+clippy on all three. Linux, 24 of 24, the ext2 volume without birth
+times among them (the number came back in 200 of 200 lives there).
+macOS: one failure, the predicted one: APFS moved a file's birth time
+to a modification time set before it. Windows: two failures, both my
+assertion of tunnelling: a remade file and the file a save by
+replacement leaves had a new creation time.
+
+The corrections, by the lead's ruling: Windows asserts the number only
+and prints whether the creation time was tunnelled; the macOS scene
+asserts what is true (number unchanged, birth time never later) and
+ext4 and NTFS that nothing moves, over two sets back and one forward;
+two new scenes, `a_birth_time_moves_by_no_other_act` (permissions, an
+attribute, a write, children, a later modification time, a rename) and
+`a_number_handed_out_again_over_two_thousand_lives` (asserted never on
+APFS); every scene prints what it read before it asserts. 28 of 28 on
+the test machine; macOS and Windows wait for the next run.
+
 Open:
 
-- Unproven until the run on GitHub: everything on macOS and Windows
-  (written from the systems' documentation, never compiled), and the
-  scenes without birth times on Linux.
-- Expected to fail on macOS if APFS does what HFS+ did:
-  `a_modification_time_set_back_keeps_the_birth_time` (a modification
-  time set before the birth time moves the birth time back).
+- For the engine author, through the lead: on APFS a birth time is not
+  stable (docs/core-design.md, "A folder's identity", the list after
+  the tests). `fs::Meta::birth_ns` still says "it never changes for one
+  item"; no engine code or comment was changed for it here.
+- Unproven until the next run: the corrected and the new scenes on
+  macOS and Windows (the `xattr` tool, the second stream, the read-only
+  attribute on a folder).
 
 For the client layer (the owner of `crates/fs`):
 

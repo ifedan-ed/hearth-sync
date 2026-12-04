@@ -320,6 +320,65 @@ fn unmake(path: &Path, is_folder: bool) {
     }
 }
 
+/// Changes an item's permissions and puts them back: the owner's execute
+/// bit on Linux and macOS (`chmod`), the read-only attribute on Windows.
+fn change_permissions(path: &Path) {
+    let was = fs::metadata(path).unwrap().permissions();
+    let mut other = was.clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        other.set_mode(was.mode() ^ 0o100);
+    }
+    #[cfg(windows)]
+    other.set_readonly(true);
+    fs::set_permissions(path, other).unwrap();
+    fs::set_permissions(path, was).unwrap();
+}
+
+/// Sets an extended attribute on an item, as a tagging or download tool
+/// does; false where the volume takes none. Linux: `setxattr` in the
+/// `user` namespace. macOS: the system's `xattr` tool (std has no call).
+/// Windows: a second data stream of a file, the nearest thing it has;
+/// nothing for a folder.
+fn set_attribute(path: &Path, is_folder: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = is_folder;
+        match rustix::fs::setxattr(
+            path,
+            "user.hearth.test",
+            b"1",
+            rustix::fs::XattrFlags::empty(),
+        ) {
+            Ok(()) => true,
+            Err(rustix::io::Errno::OPNOTSUPP) => false,
+            Err(e) => panic!("setxattr on {}: {e}", path.display()),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = is_folder;
+        let done = std::process::Command::new("/usr/bin/xattr")
+            .args(["-w", "org.hearth.test", "1"])
+            .arg(path)
+            .status()
+            .expect("running /usr/bin/xattr");
+        assert!(done.success(), "xattr -w on {}", path.display());
+        true
+    }
+    #[cfg(windows)]
+    {
+        if is_folder {
+            return false;
+        }
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":hearth.test");
+        fs::write(&stream, b"1").unwrap();
+        true
+    }
+}
+
 // ---------------------------------------------------------------------
 // The scenes. Each runs on a volume with birth times and, on Linux, on
 // one without (the list at the end of the file).
@@ -427,37 +486,207 @@ fn an_items_number_and_birth_time_never_change_while_it_lives(v: &Volume) {
     assert_eq!(identity::read(&folder).unwrap(), None);
 }
 
-/// Setting an item's modification time, also to a time before it was
-/// made, leaves its number and birth time alone.
+/// Setting an item's modification time to a time before it was made, as
+/// `touch -d`, `rsync -t`, `cp -p` and archive tools do to files and
+/// folders that exist, and the engine's own `Fs::set_meta` to a download:
+/// what becomes of the birth time. Set back twice (to 2001, then to
+/// 1999), then forward (to 2010). Every value read is logged before
+/// anything is asserted.
 ///
-/// Rule: the same as above (`fs::Meta::birth_ns`: "it never changes for
-/// one item"). `touch -d`, `rsync -t`, `cp -p` and archive tools set old
-/// times on files and folders that exist, and the engine's own
-/// `Fs::set_meta` gives a download Hearth's modification time. A system
-/// that moves the birth time back with it (HFS+ did, to keep "made" at or
-/// before "modified") makes the folder another folder to
-/// `Engine::folder_known_here`.
-fn a_modification_time_set_back_keeps_the_birth_time(v: &Volume) {
-    // 2001-01-01, long before anything here was made.
-    let old_ns: i64 = 978_307_200 * 1_000_000_000;
+/// Rule: `fs::Meta::birth_ns` ("it never changes for one item"), which
+/// `Engine::folder_known_here`, `Engine::same_folder` and `same_file`
+/// (scan.rs) lean on: "with a birth time on both readings it decides
+/// alone".
+///
+/// Asserted for each system:
+///
+/// - Linux (ext4) and Windows (NTFS): the number and the birth time are
+///   unchanged by all three.
+/// - macOS (APFS): the rule's assumption does not hold. Measured on
+///   CI's runner (2026-12-05): a modification time set before the birth
+///   time moves the birth time back to it, as HFS+ did. What is true,
+///   and what a rule can stand on, is asserted: the number is unchanged,
+///   and the birth time is never later than it was.
+fn a_modification_time_set_back_and_the_birth_time(v: &Volume) {
+    const YEAR_2001: i64 = 978_307_200 * 1_000_000_000;
+    const YEAR_1999: i64 = 915_148_800 * 1_000_000_000;
+    const YEAR_2010: i64 = 1_262_304_000 * 1_000_000_000;
     let folder = v.path("touched");
     let file = folder.join("touched.txt");
     fs::create_dir(&folder).unwrap();
     fs::write(&file, b"content").unwrap();
-    for path in [&file, &folder] {
-        let before = v.who(path);
-        set_mtime(path, old_ns);
+    for (what, path) in [("a file", &file), ("a folder", &folder)] {
+        let made = v.who(path);
+        let mut seen = vec![("as made", made)];
+        for (label, to) in [
+            ("set to 2001", YEAR_2001),
+            ("set to 1999", YEAR_1999),
+            ("set to 2010", YEAR_2010),
+        ] {
+            set_mtime(path, to);
+            assert_eq!(v.look(path).mtime_ns, to, "the time {label} on {what}");
+            seen.push((label, v.who(path)));
+        }
+        let births: Vec<String> = seen
+            .iter()
+            .map(|(label, who)| format!("{label}: {:?}", who.birth))
+            .collect();
+        say(&format!(
+            "{what}, its modification time set back, {:?}: birth time {}",
+            v.births,
+            births.join("; ")
+        ));
+        for pair in seen.windows(2) {
+            let ((_, before), (label, after)) = (pair[0], pair[1]);
+            assert_eq!(
+                after.number, before.number,
+                "the number of {what} after its modification time was {label}"
+            );
+            if cfg!(target_os = "macos") {
+                assert!(
+                    after.birth <= before.birth,
+                    "APFS: the birth time of {what} moved forward when its modification time \
+                     was {label}: {:?} after {:?}",
+                    after.birth,
+                    before.birth
+                );
+            } else {
+                assert_eq!(
+                    after.birth, before.birth,
+                    "the birth time of {what} moved when its modification time was {label}"
+                );
+            }
+        }
+    }
+}
+
+/// A birth time moves by no other act on the item: a change of its
+/// permissions, an extended attribute (on Windows a second stream), a
+/// write, a rename, children added, and a modification time set later
+/// than the birth time. Each act is logged with what was read after it,
+/// then all are asserted. (The one act that does move it, on APFS, is
+/// the scene above.)
+///
+/// Rule: as above, `fs::Meta::birth_ns` and the identity rules of
+/// scan.rs; a rule that is to stand on APFS's birth time, with the
+/// exception above, needs every other act to leave it alone.
+fn a_birth_time_moves_by_no_other_act(v: &Volume) {
+    let folder = v.path("acted on");
+    let file = folder.join("acted on.txt");
+    fs::create_dir(&folder).unwrap();
+    fs::write(&file, b"content").unwrap();
+    let hour_ns: i64 = 3600 * 1_000_000_000;
+    let mut wrong = Vec::new();
+    for (what, start, is_folder) in [("a file", &file, false), ("a folder", &folder, true)] {
+        let mut path = start.clone();
+        let made = v.who(&path);
+        let mut log = vec![format!("as made: {:?}", made.birth)];
+        let mut check = |act: &str, path: &Path| {
+            let now = v.who(path);
+            log.push(format!("{act}: {:?}", now.birth));
+            if now != made {
+                wrong.push(format!("{what}, {act}: {now:?}, made as {made:?}"));
+            }
+        };
+        v.clock_step();
+
+        change_permissions(&path);
+        check("permissions changed and put back", &path);
+
+        if set_attribute(&path, is_folder) {
+            check("an attribute set", &path);
+        } else {
+            say(&format!(
+                "NOT RUN: an attribute set on {what}, {:?}: this volume takes none",
+                v.births
+            ));
+        }
+
+        if is_folder {
+            fs::write(path.join("child.txt"), b"child").unwrap();
+            fs::create_dir(path.join("child")).unwrap();
+            check("children added", &path);
+        } else {
+            append(&path, b" and more");
+            check("written into", &path);
+        }
+
+        set_mtime(&path, now_ns() + hour_ns);
+        check("modification time set an hour ahead", &path);
+
+        // The folder is renamed last of the two, so the file's path
+        // (inside it) holds while the file is acted on.
+        let renamed = path.with_file_name(if is_folder { "renamed" } else { "renamed.txt" });
+        fs::rename(&path, &renamed).unwrap();
+        path = renamed;
+        check("renamed", &path);
+
+        say(&format!(
+            "{what}, acts that must not move a birth time, {:?}: {}",
+            v.births,
+            log.join("; ")
+        ));
+    }
+    assert!(
+        wrong.is_empty(),
+        "an act moved an item's number or birth time: {}",
+        wrong.join(" | ")
+    );
+}
+
+/// Over two thousand lives of a file and of a folder under one name,
+/// with the folder that holds them removed and made again every hundred
+/// lives: how often a number is handed out a second time. Counted and
+/// logged for every system.
+///
+/// Rule: none of the engine's yet. On APFS the birth time moves (the
+/// scene above the last), so a rule there would have to stand on the
+/// number alone, and can only if APFS never hands one out again.
+///
+/// Asserted for each system:
+///
+/// - macOS (APFS): no number is ever seen twice.
+/// - Linux (ext4, ext2): numbers come back (the count is logged); the
+///   engine's rule already assumes so.
+/// - Windows (NTFS): logged, not asserted here; what the rule needs
+///   there is asserted where an item is made again at its name.
+fn a_number_handed_out_again_over_two_thousand_lives(v: &Volume) {
+    const LIVES: usize = 2000;
+    let holder = v.path("holder");
+    fs::create_dir(&holder).unwrap();
+    let mut seen = BTreeSet::new();
+    let mut again = 0;
+    let mut holders = 1;
+    let mut note = |m: Meta| {
+        if !seen.insert(m.file_id) {
+            again += 1;
+        }
+    };
+    note(v.look(&holder));
+    for life in 1..=LIVES {
+        for is_folder in [false, true] {
+            let path = holder.join(if is_folder { "lives" } else { "lives.txt" });
+            make(&path, is_folder);
+            note(v.look(&path));
+            unmake(&path, is_folder);
+        }
+        if life % 100 == 0 {
+            fs::remove_dir(&holder).unwrap();
+            fs::create_dir(&holder).unwrap();
+            note(v.look(&holder));
+            holders += 1;
+        }
+    }
+    let made = 2 * LIVES + holders;
+    say(&format!(
+        "{made} items made one after another at three names ({LIVES} files, {LIVES} folders, \
+         their folder {holders} times), {:?}: a number seen before was handed out {again} times",
+        v.births
+    ));
+    if cfg!(target_os = "macos") {
         assert_eq!(
-            v.look(path).mtime_ns,
-            old_ns,
-            "the time set on {}",
-            path.display()
-        );
-        assert_eq!(
-            v.who(path),
-            before,
-            "{} after its modification time was set to 2001",
-            path.display()
+            again, 0,
+            "APFS handed out a number it had handed out before, {again} times in {made} items"
         );
     }
 }
@@ -500,6 +729,12 @@ fn a_rename_keeps_the_number_and_birth_time_and_a_copy_has_its_own(v: &Volume) {
     }
     let system_copy = here.join("letter system copy.txt");
     fs::copy(&file, &system_copy).unwrap();
+    // On APFS this call clones the file (`fclonefileat`).
+    say(&format!(
+        "a copy by the system's copy call, {:?}: the original {the_file:?}; the copy {:?}",
+        v.births,
+        v.who(&system_copy)
+    ));
     assert_ne!(
         v.who(&system_copy).number,
         the_file.number,
@@ -551,16 +786,16 @@ fn a_rename_keeps_the_number_and_birth_time_and_a_copy_has_its_own(v: &Volume) {
 /// changes a child's number, and `is_known_child` because a save in place
 /// changes its size and time.
 ///
-/// The birth time at the name after a replacement differs by system and
-/// is asserted for each:
+/// The birth time at the name after a replacement:
 ///
 /// - Linux, macOS: the new file's own birth time (it is the item now at
-///   the name).
-/// - Windows: the replaced file's creation time. NTFS keeps the creation
-///   time of a name removed from a folder for 15 seconds and gives it to
-///   the next file to take that name ("tunnelling", made for exactly this
-///   save), so on Windows a birth time follows the name, not the item,
-///   and only the number says that the item is another.
+///   the name), asserted.
+/// - Windows: logged, not asserted. NTFS may give the next file to take
+///   a name the creation time of the file that had it within the last 15
+///   seconds ("tunnelling"), depending on the volume and on the calls a
+///   program saves with; CI's runner gave the new file's own time. The
+///   rule needs neither answer: the number at the name is another, and
+///   that is asserted on every system.
 fn a_save_by_replacement_gives_the_name_another_item_and_a_save_in_place_keeps_it(v: &Volume) {
     let target = v.path("report.txt");
     fs::write(&target, b"first draft").unwrap();
@@ -576,16 +811,21 @@ fn a_save_by_replacement_gives_the_name_another_item_and_a_save_in_place_keeps_i
     assert_ne!(new.number, old.number, "two files that both exist");
     fs::rename(&temp, &target).unwrap();
     let at_name = v.who(&target);
+    say(&format!(
+        "a save by replacement, {:?}: the old file {old:?}; the new file {new:?}; at the name \
+         after the rename {at_name:?}{}",
+        v.births,
+        if at_name.birth.is_some() && at_name.birth == old.birth {
+            " (the old file's birth time: tunnelled)"
+        } else {
+            ""
+        }
+    ));
     assert_eq!(
         at_name.number, new.number,
         "the name does not hold the file that was renamed onto it"
     );
-    if cfg!(windows) {
-        assert_eq!(
-            at_name.birth, old.birth,
-            "Windows: the replaced file's creation time was expected at the name (tunnelling)"
-        );
-    } else {
+    if !cfg!(windows) {
         assert_eq!(
             at_name.birth, new.birth,
             "the name does not carry the birth time of the file renamed onto it"
@@ -625,8 +865,9 @@ fn a_save_by_replacement_gives_the_name_another_item_and_a_save_in_place_keeps_i
 /// times. Where the volume keeps birth times, the number and the birth
 /// time together are the pair the item had only while the volume's
 /// clock has not stepped since the first was made; once it has, never.
-/// How often the number alone comes back, and the pair within one step,
-/// is counted and logged, never relied on.
+/// How often the number alone comes back, the pair within one step, and
+/// the old birth time under another number, is counted and logged
+/// before anything is asserted.
 ///
 /// Rule: `Engine::folder_known_here` (scan.rs): "a volume hands a freed
 /// number to the next new item (ext4), so a folder deleted and made
@@ -640,17 +881,16 @@ fn a_save_by_replacement_gives_the_name_another_item_and_a_save_in_place_keeps_i
 ///
 /// Asserted for each system:
 ///
-/// - Linux (ext4): the number may come back. With it the birth time is
-///   the old one only if the volume's clock, read just before the
-///   delete, had not stepped past the first item's birth time; a pair
-///   that comes back after a step fails.
+/// - Every system with birth times: a pair that comes back after the
+///   volume's clock, read just before the delete, had stepped past the
+///   first item's birth time fails.
+/// - Linux (ext4): the number may come back, and with it the pair
+///   within one step.
 /// - macOS (APFS): the number is never handed out again.
-/// - Windows (NTFS): the number is never the same (a record handed out
-///   again carries a new sequence number), and the birth time is the
-///   same: the creation time of the deleted name is given to the item
-///   that takes the name within 15 seconds (tunnelling). On Windows the
-///   birth time alone therefore does not tell the two apart; the number
-///   does.
+/// - Windows (NTFS): the number is never the same. Whether the remade
+///   item carries the old creation time (tunnelling) is logged and not
+///   asserted: it depends on the volume and the calls, and the rule
+///   compares the number first.
 /// - A volume without birth times: nothing to assert of a pair; the
 ///   count shows that the number comes back, which is why the engine has
 ///   its other rule there.
@@ -659,7 +899,12 @@ fn an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step(v: &Vo
         let path = v.path(if is_folder { "remade" } else { "remade.txt" });
         make(&path, is_folder);
         let mut was = v.who(&path);
-        let (mut reused, mut pairs) = (0, 0);
+        // Lives that came back under the old number; with the old pair;
+        // with the old pair after a clock step (the first such life is
+        // kept for the message); with the old birth time under another
+        // number.
+        let (mut reused, mut pairs, mut tunnelled) = (0, 0, 0);
+        let mut pairs_after_a_step = Vec::new();
         for life in 1..=REMAKES {
             // Whether this life has outlived a step of the clock its
             // birth time was read from.
@@ -669,39 +914,40 @@ fn an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step(v: &Vo
             let is = v.who(&path);
             if is.number == was.number {
                 reused += 1;
+            } else if is.birth.is_some() && is.birth == was.birth {
+                tunnelled += 1;
             }
             if is == was && v.births == Births::Kept {
-                assert!(
-                    !stepped,
-                    "{what} made again (life {life}) has the number and the birth time it had, \
-                     though the volume's clock had stepped since it was first made: the engine \
-                     would take it for the item it knew ({is:?})"
-                );
                 pairs += 1;
-            }
-            if cfg!(any(target_os = "macos", windows)) {
-                assert_ne!(
-                    is.number, was.number,
-                    "{what} made again got the number it had (life {life}); APFS and NTFS \
-                     were expected never to hand one out again"
-                );
-            }
-            if cfg!(windows) {
-                assert_eq!(
-                    is.birth, was.birth,
-                    "Windows: {what} made again under its name within 15 seconds was expected \
-                     to carry the old creation time (tunnelling) (life {life})"
-                );
+                if stepped {
+                    pairs_after_a_step.push(format!("life {life}: {is:?}"));
+                }
             }
             was = is;
         }
+        unmake(&path, is_folder);
         say(&format!(
             "{what} deleted and made again at once, {REMAKES} times, {:?}: the old number \
              came back {reused} times; the old number and birth time together {pairs} times, \
-             each within one step of the volume's clock",
-            v.births
+             {} of them after a step of the volume's clock; the old birth time under another \
+             number {tunnelled} times",
+            v.births,
+            pairs_after_a_step.len()
         ));
-        unmake(&path, is_folder);
+        assert!(
+            pairs_after_a_step.is_empty(),
+            "{what} made again has the number and the birth time it had, though the volume's \
+             clock had stepped since it was first made: the engine would take it for the item \
+             it knew ({})",
+            pairs_after_a_step.join("; ")
+        );
+        if cfg!(any(target_os = "macos", windows)) {
+            assert_eq!(
+                reused, 0,
+                "{what} made again got the number it had, {reused} times in {REMAKES}; APFS \
+                 and NTFS were expected never to hand one out again"
+            );
+        }
     }
 }
 
@@ -710,9 +956,9 @@ fn an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step(v: &Vo
 /// at once, never has the pair it had. This is what the engine's rule
 /// needs of a birth time (limit 6): an item it has known for longer
 /// than a step cannot be met again as a remade one. On Linux and macOS
-/// the remade item is born later. (Windows gives the old creation time
-/// to the name for 15 seconds; its answer is asserted in the scene
-/// above, and here only that the number is another.)
+/// the remade item is born later. (Windows may give the old creation
+/// time to the name for 15 seconds; there only the number is asserted
+/// to be another.)
 ///
 /// Rule: as above, `Engine::folder_known_here` and `same_file`.
 fn an_item_that_lived_a_clock_step_is_never_the_pair_it_was_when_made_again(v: &Volume) {
@@ -1068,7 +1314,9 @@ macro_rules! on_real_disks {
 on_real_disks! {
     a_birth_time_is_reported_only_where_the_volume_keeps_one,
     an_items_number_and_birth_time_never_change_while_it_lives,
-    a_modification_time_set_back_keeps_the_birth_time,
+    a_modification_time_set_back_and_the_birth_time,
+    a_birth_time_moves_by_no_other_act,
+    a_number_handed_out_again_over_two_thousand_lives,
     a_rename_keeps_the_number_and_birth_time_and_a_copy_has_its_own,
     a_save_by_replacement_gives_the_name_another_item_and_a_save_in_place_keeps_it,
     an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step,

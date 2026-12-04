@@ -249,15 +249,32 @@ APFS, NTFS), and on Linux a second time on a volume without birth times
 (an ext2 image the workflow mounts and names in `HEARTH_FS_NOBIRTH_DIR`;
 unset, those tests print that they did not run). Each test names the
 rule above that leans on it: a birth time is reported only where the
-volume keeps one and never moves while the item lives (writes, renames,
-children, a modification time set back); a rename keeps number and birth
-time and a copy has its own; a save by replacement puts another number
-at the name and a save in place shows in size or time; a case-only
-rename in two steps keeps the identity; a file and a folder at one name
-are never confused; no two items share a number. Where the systems
-differ the answer of each is asserted (Windows gives a name deleted
-within 15 seconds its old creation time back, so there the number, not
-the birth time, tells a remade item apart).
+volume keeps one; a rename keeps number and birth time and a copy has
+its own number; a save by replacement puts another number at the name
+and a save in place shows in size or time; a case-only rename in two
+steps keeps the identity; a file and a folder at one name are never
+confused; no two items share a number. Where the systems differ the
+answer of each is asserted, and what a system answers is printed before
+it is judged.
+
+What the real disks answered that this section does not yet say (the
+run of 2026-12-05; the facts are held by the tests, the rule is not
+changed here):
+
+- APFS moves a birth time. A modification time set before an item's
+  birth time (`touch -t`, `rsync -t`, an archive tool, on a file or a
+  folder that exists) moves the birth time back to it; the number
+  stays. So on macOS "the birth time decides alone" reads a share's
+  folder so touched as another folder
+  (`a_modification_time_set_back_and_the_birth_time`: asserted there
+  that the number is unchanged and the birth time never later; on ext4
+  and NTFS that it does not move). No other act moved it
+  (`a_birth_time_moves_by_no_other_act`), and APFS handed no number out
+  a second time (`a_number_handed_out_again_over_two_thousand_lives`).
+- Windows: an item made again at its name, and the file a save by
+  replacement leaves there, had a new creation time on CI's volume, not
+  the old item's (NTFS's tunnelling did not show). Neither answer is
+  relied on: the tests assert that the number is another.
 
 Limit 6, on a volume with birth times (measured on ext4; the others
 above are of volumes without): an item made again under its number has
@@ -274,7 +291,8 @@ hold ext4 to exactly this: the pair comes back only while the volume's
 clock has not stepped since the first was made, and never after
 (`an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step`,
 `an_item_that_lived_a_clock_step_is_never_the_pair_it_was_when_made_again`).
-APFS never hands a number out again, and NTFS never the same number.
+APFS handed no number out again in the tests' runs; for NTFS the tests
+assert the same of an item made again at its name.
 
 ### A mount's folder gone from the disk: what is remembered, and until when
 
