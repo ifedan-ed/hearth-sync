@@ -219,10 +219,67 @@ impl<S: Store> Engine<S> {
     /// Whether `n` is the folder of a mount (not the sync root) that this
     /// device holds as synced: it has a base. Such a folder is known by
     /// its identity alone, never by its name (E70; `folder_known_here`).
+    ///
+    /// The folder a mount that left kept on the disk (R6) is known the
+    /// same way, though its base went with the mount: only that very
+    /// folder is taken up by content when the mount returns. One made
+    /// at its place after it was removed is the person's own (E49).
     fn is_synced_mount_folder(&self, n: NodeId) -> EngineResult<bool> {
-        Ok(Some(n) != self.root
-            && self.is_mount_root(n)?
-            && self.store.node(n)?.is_some_and(|r| r.synced.is_some()))
+        if Some(n) == self.root {
+            return Ok(false);
+        }
+        let Some(mount) = self.store.mounts()?.into_iter().find(|m| m.root_node == n) else {
+            return Ok(false);
+        };
+        Ok(mount.has_left() || self.store.node(n)?.is_some_and(|r| r.synced.is_some()))
+    }
+
+    /// Notes a mount's folder gone from the disk (`absent_roots`): the
+    /// mount is left alone and nothing is deleted (I6 for mounts).
+    ///
+    /// For a mount that left (R6) there is nothing to hold: the folder
+    /// was the person's to remove, and with it the last of the mount on
+    /// this device is gone. The mount is forgotten, durably: when it
+    /// returns it is a mount arriving, made where nothing stands, and a
+    /// folder the person made at its place meanwhile is theirs (E49:
+    /// listed `mount_place_taken` with content, nothing of it sent into
+    /// the share). Kept in its left state, the returning share took the
+    /// person's new folder for its own, sent their files into the share
+    /// and brought the share's down into it (I3).
+    fn note_root_absent(&mut self, root: NodeId, batch: &mut Vec<Write>) -> EngineResult<()> {
+        let mounts = self.store.mounts()?;
+        let left = mounts.iter().find(|m| m.root_node == root && m.has_left());
+        let home = mounts.iter().find(|m| Some(m.root_node) == self.root);
+        let (Some(left), Some(home)) = (left, home) else {
+            // A present mount's folder; or no home mount, which no scan
+            // runs without (the sync root is its folder).
+            self.absent_roots.insert(root);
+            batch.push(Write::MarkDirty(root));
+            return Ok(());
+        };
+        for n in self.store.mount_nodes(&left.id)? {
+            batch.push(Write::PutNode(n, home.id.clone()));
+            batch.push(Write::MarkDirty(n));
+        }
+        // The pictures of the folder and of what was in it go with it:
+        // nothing of them is on the disk, and nothing of them is held
+        // from Hearth since the mount left, so the nodes end.
+        let mut removed = BTreeSet::new();
+        let mut all = true;
+        for c in self.store.local_children(root)? {
+            all &= self.remove_local_subtree(c, batch, &mut removed)?;
+        }
+        // A mount's folder inside it keeps its picture (its own mount
+        // decides it), and then so does this one, above it.
+        if all && self.store.node(root)?.is_some_and(|r| r.local.is_some()) {
+            batch.push(Write::DelLocal(root));
+        }
+        self.absent_roots.remove(&root);
+        batch.push(Write::Reselect(root));
+        batch.push(Write::DelProblem(Subject::Node(root)));
+        self.with_problem.remove(&root);
+        batch.push(Write::DelMount(left.id.clone()));
+        Ok(())
     }
 
     /// Whether the folder found at its own place (`path`, read as `meta`)
@@ -742,8 +799,7 @@ impl<S: Store> Engine<S> {
                     if all {
                         batch.push(Write::DelLocal(x));
                     }
-                    batch.push(Write::MarkDirty(x));
-                    self.absent_roots.insert(x);
+                    self.note_root_absent(x, &mut batch)?;
                     seen.insert(x);
                 }
                 continue;
@@ -955,10 +1011,7 @@ impl<S: Store> Engine<S> {
         for c in existing {
             if !seen.contains(&c) {
                 if self.is_mount_root(c)? {
-                    // A mount's folder gone from disk: its mount is left
-                    // alone, nothing is deleted (I6 for mounts).
-                    self.absent_roots.insert(c);
-                    batch.push(Write::MarkDirty(c));
+                    self.note_root_absent(c, &mut batch)?;
                 } else {
                     self.note_missing(c, now);
                 }
@@ -1270,7 +1323,20 @@ impl<S: Store> Engine<S> {
     ) -> EngineResult<()> {
         let mut gone = self.absent_roots.remove(&root);
         if !gone && let Some(p) = view::local_path(&self.store, root)? {
-            gone = matches!(self.outside(env)?.fs.stat(&p), Ok(None));
+            // Gone, or another folder than the one the mount left here
+            // (made at its place after that one was removed, and not
+            // read since): that one is the person's own, found as new.
+            gone = match self.outside(env)?.fs.stat(&p) {
+                Ok(None) => true,
+                Ok(Some(meta)) => match self.store.node(root)?.and_then(|r| r.local) {
+                    Some(l) => {
+                        meta.kind != EntryKind::Folder
+                            || !self.folder_known_here(env, &l, &p, &meta)?
+                    }
+                    None => false,
+                },
+                Err(_) => false,
+            };
         }
         if !gone {
             return Ok(());
@@ -1300,8 +1366,7 @@ impl<S: Store> Engine<S> {
             return Ok(true);
         }
         if self.is_mount_root(n)? {
-            self.absent_roots.insert(n);
-            batch.push(Write::MarkDirty(n));
+            self.note_root_absent(n, batch)?;
             return Ok(false);
         }
         let mut all = true;
