@@ -2,6 +2,36 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): a move finished after a stop takes up only the item itself; a kind in the scanner's comparison (review, second round, N11 and N12)
+
+The looks that find an item after a stop inside a local move (the
+second rename of a two-step rename not made, or made and not recorded)
+knew it by its number alone. For a file the hash rule bound what was
+recorded; for a folder nothing did: a share's folder removed and made
+again under the number, between the rename and the step that finishes
+it, was recorded as the share's folder (the mechanism of finding 2, in
+a narrower window). The same identity now holds there
+(`Engine::is_the_pictured_item_after_its_rename`: the engine's rename
+moved the change time, so a file is known by number and birth time, a
+folder as everywhere), under the temporary name as at the target; what
+is not the item is left where it stands and the folder is read. Also
+from the first commit of the engine (ac3884f).
+
+`LocalRow::same_metadata` compares the kind: a folder under a file's
+number is never the file.
+
+Regressions, tests/rv8_crash_looks.rs:
+`rv8_n11_a_shares_folder_made_again_inside_a_two_step_rename_cut_by_a_stop`
+(the cut before and after the second rename, on a volume that folds
+case and on one that does not, the person acting before a start or
+before the step's next try; fails before: the share held only the
+person's file), `rv8_n11_same_metadata_never_takes_a_folder_for_a_file`,
+and for the look before a step aside
+`rv8_n12_a_save_just_before_the_step_aside_never_leaves_the_copy_a_hash_of_older_content`
+(the copy's picture and record at the moment it is made). Mutants: NA1,
+NA2, NA4 and X3 killed (X3 survived before this scene). NA3 and NA5
+survive with their reasons at the code, as X4 and X5 do.
+
 ## 2026-12-04 (night): a file of the person's at an arriving mount's place is listed, and the mount waits (the simulator's race place-mount-file)
 
 A share arrives and a file of the person's stands at its place on the

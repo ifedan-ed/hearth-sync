@@ -59,7 +59,8 @@ the list but those below. Survivors, each with its reason at the code:
 | AB3, AB5 | either half of `is_a_held_copy_beside_an_entry` | the two together are killed |
 | BK2 | forgetting a listed node's holder as it is planned | needs a later `name_clash` by another route |
 | X4 | the hash rule after a step aside alone | the kit cannot act between the look and the rename |
-| X3 | the look before a step aside | an upload reads the copy next and stops on other content |
+| NA3 | the identity look where the read after a start put the picture at the target | that read took the item by the scanner's identity already |
+| NA5 | a file's birth time in the look after the engine's rename | a file made again differs in size or time and is written unhashed either way |
 | X5 | the look before a folder's removal | an empty folder made again is the same node by rule 2 |
 | L2 | waking the nodes listed against an item when its own listing ends | the scenes end the same since the record is kept; reason at the code |
 
