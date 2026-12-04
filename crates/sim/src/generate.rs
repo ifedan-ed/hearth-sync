@@ -351,6 +351,64 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
     out.extend(local_race_scenarios());
     out.extend(place_scenarios());
     out.extend(crash_scenarios());
+    out.extend(pair_scenarios());
+    out
+}
+
+/// Two operations on a folder and on a file in it in flight together
+/// (the lead, 2026-12-04: a folder's rename with a child's download
+/// landing): `races/pair-<first>-<second>-<k>`, the second act coming
+/// after the engine had `k` steps on the first (none to eight, so the
+/// second falls on every point of a transfer of several steps). The
+/// file's side: Hearth's new content coming down in ranges, a new file
+/// coming down, the person's new file going up, Hearth's delete of a
+/// file. The folder's side: Hearth renames it, Hearth deletes it, the
+/// person renames it; and Hearth's rename of the folder first with the
+/// file's new content after it.
+fn pair_scenarios() -> Vec<(String, Scenario)> {
+    const STEPS: u32 = 8;
+    let down = "web edit \"D/sub/big.bin\" c11\n";
+    let new_down = "web create \"D/sub/new.bin\" c28\n";
+    let up = "\"Lap\" create \"D/sub/up.bin\" c28\n";
+    let gone = "web delete \"D/sub/f.txt\"\n";
+    let renamed = "web rename \"D/sub\" \"D/sub2\"\n";
+    let deleted = "web delete \"D/sub\"\n";
+    let moved_here = "\"Lap\" rename \"D/sub\" \"D/sub2\"\n";
+    let pairs = [
+        ("download-renamed", down, renamed),
+        ("download-deleted", down, deleted),
+        ("download-moved-here", down, moved_here),
+        ("new-download-renamed", new_down, renamed),
+        ("new-download-moved-here", new_down, moved_here),
+        ("upload-renamed", up, renamed),
+        ("upload-deleted", up, deleted),
+        ("upload-moved-here", up, moved_here),
+        ("delete-renamed", gone, renamed),
+        ("delete-moved-here", gone, moved_here),
+        (
+            "renamed-download",
+            renamed,
+            "web edit \"D/sub2/big.bin\" c11\n",
+        ),
+    ];
+    let mut out = Vec::new();
+    for (word, first, second) in pairs {
+        for k in 0..=STEPS {
+            let between = if k == 0 {
+                String::new()
+            } else {
+                format!("run {k}\n")
+            };
+            let text = format!(
+                "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\nweb mkdir \"D\"\nweb mkdir \"D/sub\"\nweb create \"D/sub/big.bin\" c28\nweb create \"D/sub/f.txt\" c1\nsettle\n{first}{between}{second}settle\n",
+                crate::scenario::HEADER
+            );
+            out.push((
+                format!("races/pair-{word}-{k}"),
+                Scenario::parse(&text).expect("the pair scenarios parse"),
+            ));
+        }
+    }
     out
 }
 
