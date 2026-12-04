@@ -189,6 +189,149 @@ Not yet done (next):
 6. Clippy with dependencies fails in crates/core on core-fix b0e8897
    (plan_pass.rs:705, `map(..).unwrap_or_default()`): the engine's; the
    simulator's own (`--no-deps`) is clean.
+## 2026-12-04 (night): the ruling's second round and the sixth review (sync-model, branch model-fix, not merged; the whole proof started on this head, not finished)
+
+The lead's second round on "Holds keep names and moves, never unsent
+content" and the sixth review's standing findings
+(docs/reviews/2026-12-04-model-fixes.md on review-model6). The rulings
+are quoted in docs/model.md, "The ruling's second round"; what a runner
+must do is in docs/model-needs.md.
+
+Built:
+
+- Point 3 by the plan's permission rows: Hearth's version comes down at
+  its name; the edit is a conflict copy, uploaded beside the entry where
+  the mount gives the right to create, else on the device only and
+  listed `read_only_edit` itself. The copy is the person's file where
+  the hold has it.
+- Point 4: a file the person made in a folder Hearth moved into a mount
+  this device does not sync goes up as new in home.
+- Point 5: a file of Hearth's that holds the name of a folder to be made
+  steps aside (the plan's row "file and folder").
+- Point 6: a file in use behind a hold is listed `in_use` itself; the
+  checker no longer excuses an unlisted one.
+- `check_held_edits` follows entries, never content.
+- Rights: the stand-in's Hearth refuses a write its mount's rights deny,
+  and `check::check_rights` reports one recorded as carried out. That
+  found four faults: row A's conflict copy uploaded without the right to
+  create (now local, listed `read_only_create`); a child renamed inside
+  a share after its folder was moved in (order of the stand-in's
+  moves); a file uploaded into a read-only share that came back (the
+  rights of a create are read by its place too); and the row "file and
+  folder" moving Hearth's file aside without the right to delete, on
+  which the lead ruled (seed 21452: the folder steps aside under a
+  conflict copy's name).
+- The sixth review: finding 2's shape A (a synced file moved into the
+  person's folder keeps its id and entry); finding 3 (the allowances for
+  what waits on Hearth follow the entry); finding 4 (companions pin
+  guarantee, text and path); note 6 (the path in NFC).
+- `.gitattributes` at the root keeps the chunk crate's copied test data
+  byte for byte (that crate is not on this branch; no other hash-pinned
+  copied data was found outside crates/core, which this author does not
+  open).
+
+The sixth review's finding 5 and notes, answered:
+
+- The record of the commits before this round: bc38c28 does not compile
+  (E0597 in outcome.rs, fixed in d596c61); no test named in its entry
+  can have run on it. d596c61 narrowed `send_held_edits` to files inside
+  the held folder; that narrowing went with 53cd6dc. A bisect over this
+  branch must skip bc38c28.
+- The mirror record: beside the six files of crates/model that differ in
+  comment lines, `.github/workflows/model-proof.yml` differs on the
+  mirror's `proof-run` commit (a `push` trigger for that branch, and
+  default first and last seeds of 0 and 52000). That file sets the span
+  the proof ran.
+- docs/model.md no longer says "which `hold_back` already sends as new",
+  and "A folder at a new mount's place" (2026-11-29) says what the
+  ruling of 2026-12-04 narrows.
+- Note 6: fixed, with `review6_note_6_an_edit_under_a_decomposed_name_is_no_delete`.
+- Note 8 (`held_files` holds by folder, by content): not changed. A
+  narrowing to files whose synced row does not hold their content was
+  built and taken out again: no regression failed without it, and no
+  trace was found in which the wider set lets a wrong run pass. It keeps
+  an allowance alive, it gives none; what it keeps too long is under
+  "What is left" in docs/model.md as before (allowances by content).
+- Finding 3's wrong run with the very bytes in the waiting item is
+  reported as I9, not I7: the content is rightly on Hearth in the
+  waiting item's file, so "gone" cannot be asked of it; two files hold a
+  content of which one version is left, which is I9's count. With other
+  bytes in the waiting item the same run is I7's.
+- Note 10 (the bench machine named in older entries of this file and in
+  older commit messages): the older entries below are left as written.
+
+Regressions (tests/regressions.rs, at the end; no older scenario
+changed, none removed), and the change each fails without. Shown by
+reverting one change at a time in a scratch copy of the tree with a
+build of its own (the build server, debug; the first eighteen against
+the round's tests, the last three against the whole file):
+
+| Change reverted | Tests that then fail |
+| --- | --- |
+| Hearth's version restored, the file kept as the copy | `ruling_holds_point_3_corrected_hearths_version_is_restored_at_the_name` |
+| the copy uploaded where the person may create | `..._point_3_corrected_the_copy_goes_up_where_the_person_may_create` |
+| `read_only_edit` true only where no row may send (checker) | the same |
+| the device-only copy stays listed in later rounds | four of point 3 |
+| point 4 in the stand-in | `..._point_4_a_new_file_...`, its companion |
+| point 4 in the checker | `..._point_4_companion_a_new_file_left_waiting_is_reported` |
+| point 5 | `..._point_5_a_file_holding_the_folders_name_steps_aside` |
+| `in_use` before the hold (stand-in) | `..._point_6_a_file_in_use_...`, its companion |
+| `in_use` kept inside a folder listed once (stand-in) | the same two |
+| `in_use` true inside a folder held whole (checker) | `..._point_6_a_file_in_use_behind_a_hold_is_listed_in_use` |
+| the checker excuses a file in use | `..._point_6_companion_...` |
+| held edits by entry | `ruling_holds_companion_a_second_file_with_the_same_bytes_hides_no_unsent_edit` |
+| the content at the person's move kept (rows gone) | `review6_finding_2_...`, point 5 |
+| `check_rights` | `rights_companion_a_write_carried_out_without_the_right_is_reported` |
+| row A's copy local without the right to create | `row_a_conflict_copy_stays_local_...`, one of point 3 |
+| a child's move before its folder's | `ruling_holds_an_edit_against_a_changed_entry_goes_up_as_a_conflict_copy` |
+| shape A: a synced item keeps its id | `review6_finding_2_an_edit_in_a_folder_at_a_mounts_place_is_sent` |
+| the shut-out mark follows a file's new id | the same |
+| finding 3: the allowance by entry | `review6_finding_3_a_deleted_file_brought_back_is_reported_whatever_waits_on_hearth` |
+| I8's row of a new entry judged at its place | `review6_finding_2_...`, one of point 3 |
+| note 6 | `review6_note_6_...` |
+| a create's rights read by its place | `a_create_in_a_read_only_share_that_came_back_stays_local`, seed 35107's two |
+| the folder steps aside (seed 21452's ruling) | `seed_21452_ruling_...`, `seed_22805_...` |
+| the history forgets move-time rows with the database | `seed_15829_...`, seed 7137's two |
+
+What ran, where, at which commit (the code of 58d92bf; later commits
+of this entry change documents only):
+
+| What | Where | On | Result |
+| --- | --- | --- | --- |
+| `cargo test -p hearth-sync-model --release --locked --no-fail-fast --lib --test decision_table --test mutants --test regressions --test rulings --test replay` | the rented arm64 machine (`armrun cargo-bench`) | 58d92bf | lib 110, decision_table 92, mutants 56, regressions 544, replay 1, rulings 34: all passed |
+| the same | the rented x86 machine | 067ad89 (one commit earlier) | the same counts, all passed |
+| the same, the first run of the round | the rented x86 machine | ee247ee | regressions 536 passed, 6 failed: seeds 15829, 7137 (two) by the history's rows after a lost database; seeds 22805, 35107 (two) by the two faults of the merge the refusing Hearth found. All fixed after it |
+| the regression file, debug | the build server | the tree of 58d92bf | 544 passed |
+| clippy, the model crate, all targets, warnings as errors; `cargo fmt --all --check` | the build server | the tree of 58d92bf | clean |
+| 29 scenarios written by hand for the round (replay, every step printed) | the build server | the tree of 58d92bf | 0 violations each |
+| the reverts of the table above | the build server, a scratch copy with a build of its own | the trees of a4e67a1 to 067ad89, as each change came | each fails as listed |
+| the whole proof: seeds 0 to 53999 in spans of 2,000 with the coverage gate, and the three determinism pairs (500 seeds at 0, 17000 and 52000, twice each), the command and variables of `.github/workflows/model-proof.yml` | the project's own run machine (`syncrun cargo-bench`, four at a time, from a checkout frozen at 58d92bf) | 58d92bf | started; not finished when this was written. Results go into the next entry |
+
+Not run: clippy over the whole workspace (only the model crate
+changed). A span of the proof started on the rented x86 machine at
+ee247ee and at 067ad89 was stopped unfinished when the jobs moved.
+
+Not built, and what I believe may be wrong (docs/model.md, "What is
+left", has the list):
+
+- The conflict copy of point 3 is the person's file where the hold has
+  it. The plan says "beside it"; moving the file there would undo the
+  move the hold keeps. A runner that does the plan's words literally is
+  reported by I10. For the lead.
+- Row A's copy without the right to create is listed `read_only_create`
+  by this author's reading of "local create in a read-only folder"; no
+  row names that copy.
+- Point 5, and the ruling on seed 21452, where the last synced path of a
+  held edit lies in a share whose rights do not let Hearth's file be
+  moved aside: the stand-in sends nothing and the checker reports it.
+- An empty new folder in a folder Hearth moved into a waiting mount
+  waits (point 4 speaks of files).
+- The generator never gives a mount the right to update without the
+  right to create, nor delete without create: those rows have written
+  regressions only.
+- The folder that steps aside in seed 21452's ruling gets a conflict
+  name with the time 1970-01-01, a folder having none (as the row
+  "folder and folder" already did).
 
 ## 2026-12-04 (evening): the lead's ruling on seed 28211, holds keep no unsent content (sync-model, branch model-fix, not merged; the whole proof not run on this head)
 

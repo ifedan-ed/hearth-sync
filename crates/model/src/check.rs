@@ -451,23 +451,23 @@ pub fn check_rights(trace: &Trace) -> Vec<Violation> {
     for (i, step) in trace.steps.iter().enumerate() {
         let Event::Engine {
             device,
-            action: EngineAction::Request(Request {
-                kind: RequestKind::Write(w),
-                outcome: Outcome::Done | Outcome::AnswerLost,
-            }),
+            action:
+                EngineAction::Request(Request {
+                    kind: RequestKind::Write(w),
+                    outcome: Outcome::Done | Outcome::AnswerLost,
+                }),
         } = &step.event
         else {
             continue;
         };
         let server = &trace.before(i).server;
-        let lacks = |at: &str, bit: u8| {
-            server
-                .mount_of(at)
-                .is_some_and(|(_, m)| m.perms & bit == 0)
-        };
+        let lacks =
+            |at: &str, bit: u8| server.mount_of(at).is_some_and(|(_, m)| m.perms & bit == 0);
         let missing = match &w.op {
             WriteOp::Replace => lacks(&w.path, perms::UPDATE).then_some("update"),
-            WriteOp::CreateFile | WriteOp::Mkdir => lacks(&w.path, perms::CREATE).then_some("create"),
+            WriteOp::CreateFile | WriteOp::Mkdir => {
+                lacks(&w.path, perms::CREATE).then_some("create")
+            }
             WriteOp::DeleteFile | WriteOp::DeleteFolder => {
                 lacks(&w.path, perms::DELETE).then_some("delete")
             }
@@ -1761,6 +1761,9 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
     // Per device, the content of a program's write set to fire under a
     // temporary name (`fault <device> edit-after-rename`), until it does.
     let mut program_writes: BTreeMap<String, Hash> = BTreeMap::new();
+    // The persons' renames so far, for the entry a renamed file stands
+    // for while its move is unsent.
+    let mut history = History::default();
     for (i, step) in trace.steps.iter().enumerate() {
         let before = trace.before(i);
         match &step.event {
@@ -1815,6 +1818,7 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
                 removable: &removable,
                 has_trash: !without_trash.contains(dev),
                 by_program: by_program.as_ref(),
+                history: &history,
             };
             let judged = judged.left_the_device();
             out.extend(judged.violations);
@@ -1839,6 +1843,7 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
             }
         }
         ever.note(&step.after);
+        history.note(&step.event, before, &step.after);
     }
     (out, accepted)
 }
@@ -1919,6 +1924,8 @@ struct Removal<'a> {
     /// The content a program's write overwrote at this step, if it fired
     /// here ([`overwritten_by_program`]).
     by_program: Option<&'a Hash>,
+    /// The run before this step.
+    history: &'a History,
 }
 
 impl Removal<'_> {
@@ -2066,16 +2073,39 @@ impl Removal<'_> {
             // Hearth has the entry now, when the device moved it there in
             // the same round before its row was written (seed 3342).
             let place = hearth_after.path_of(*id);
+            // Or where its person renamed it to, the move not yet sent:
+            // the file is that entry's still, by the row it had when it
+            // was moved (the simulator's quick seeds 20869 and 20511: the
+            // download was put in place under the folder's new name
+            // before the folder's move went up).
             let at_entry = |q: &str| {
+                let moved = || {
+                    self.history
+                        .rows_when_moved(self.device, q)
+                        .iter()
+                        .any(|(entry, _)| entry == id)
+                };
                 let q = nfc_path(q);
-                q == **row || listings.to_hearth(&q) == **row || place.is_some_and(|p| *p == q)
+                q == **row
+                    || listings.to_hearth(&q) == **row
+                    || place.is_some_and(|p| *p == q)
+                    || moved()
             };
+            // Or the entry left Hearth's current files (the lead's
+            // ruling on M22, 2026-12-04, provisional until the owner
+            // confirms: "R52's accepted risk is about the content, not
+            // the step that removes it ... it may leave the device by
+            // the download of what the act wrote or of a later content
+            // of the same entry, or by Hearth's delete or trash of that
+            // same entry"; the simulator's quick seeds 20801, 20577).
+            let entry_gone = place.is_none();
             let written = self.backend.get(id)?.iter().any(|(old, _)| {
                 old == h
-                    && a.tree
-                        .entries
-                        .iter()
-                        .any(|(q, k)| k.hash().is_some_and(|now| now != h) && at_entry(q))
+                    && (entry_gone
+                        || a.tree
+                            .entries
+                            .iter()
+                            .any(|(q, k)| k.hash().is_some_and(|now| now != h) && at_entry(q)))
             });
             (versions && written).then_some(*id)
         })
@@ -2415,8 +2445,15 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     for name in trace.start.devices.keys() {
         windows.insert(name.as_str(), ItemWindow::default());
     }
+    // Per device, its disk as last seen with the root there.
+    let mut last_seen: BTreeMap<&str, Shared> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         held.note(&step.after);
+        for (name, d) in &trace.before(i).devices {
+            if d.root == RootState::Present {
+                last_seen.insert(name.as_str(), d.tree.clone());
+            }
+        }
         match &step.event {
             Event::Settled => {
                 for w in windows.values_mut() {
@@ -2465,6 +2502,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             &step.after,
             &held,
             windows.get(dev),
+            last_seen.get(dev),
         ));
         let (hearth_before, hearth_after) = (&before.server.tree, &step.after.server.tree);
         // (What Hearth's writes kept of each entry changes with them
@@ -3329,6 +3367,7 @@ fn synced_without_both(
     after: &Snapshot,
     held: &EverHeld<'_>,
     window: Option<&ItemWindow>,
+    last_seen: Option<&Shared>,
 ) -> Vec<Violation> {
     let (Some(b), Some(a)) = (before.device(dev), after.device(dev)) else {
         return Vec::new();
@@ -3387,8 +3426,17 @@ fn synced_without_both(
         // delete is the person's new change, judged at the next settled
         // point; an older content of the file is no such read.
         let in_window = window.is_some_and(|w| w.last_read(&places, id) == Some(hash));
+        // Or, while the root is away, the disk as it was last seen with
+        // the root there (the lead's ruling of 2026-12-04, the
+        // simulator's quick seed 20988: "A synced row records what the
+        // engine observed ... A root that goes away after the read does
+        // not make the observation untrue; the row may be written down
+        // while the root is away").
+        let seen_before_the_root_left =
+            b.root == RootState::Missing && last_seen.is_some_and(|disk| holds(disk));
         let file_has = holds(&a.tree)
             || holds(&b.tree)
+            || seen_before_the_root_left
             || in_window
             || uploaded.is_some_and(|(entry, h, p)| h == hash && (entry == Some(id) || p == path));
         if !(hearth_had && file_has) {

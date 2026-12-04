@@ -916,7 +916,10 @@ pub fn reconcile(
     for (id, d) in &mut decided {
         if d.local == Change::Create
             && d.place_from == Pick::Local
-            && folder_perms(&placed, d.server.parent, ctx) & perms::CREATE == 0
+            && (folder_perms(&placed, d.server.parent, ctx)
+                & place_perms(&placed, d.server.parent, ctx)
+                & perms::CREATE
+                == 0)
         {
             d.device_only = true;
             out.listed.insert(*id, Listing::ReadOnlyCreate);
@@ -1704,6 +1707,28 @@ fn folder_perms(tree: &IdTree, folder: NodeId, ctx: &DeviceContext) -> u8 {
     perms::ALL
 }
 
+/// The rights at the place `folder` has in `tree`, by its path: those of
+/// the nearest mount whose root is at that path or above it. A folder
+/// the device has under an id of its own at a mount's place, or below
+/// it, is one folder with Hearth's by the row "folder and folder" (a
+/// share that came back takes the folder it left behind, R6), and what
+/// the person made in it is a create in that mount (seed 35107's
+/// companion shape: read by ids alone, the new file was uploaded into a
+/// read-only share, which Hearth refuses, sync-api 5.2).
+fn place_perms(tree: &IdTree, folder: NodeId, ctx: &DeviceContext) -> u8 {
+    let Some(path) = tree.path(folder) else {
+        return perms::ALL;
+    };
+    ctx.mounts
+        .iter()
+        .filter_map(|m| tree.path(m.root).map(|root| (root, m.perms)))
+        .filter(|(root, _)| {
+            root.len() <= path.len() && root.iter().zip(&path).all(|(a, b)| nfc(a) == nfc(b))
+        })
+        .max_by_key(|(root, _)| root.len())
+        .map_or(perms::ALL, |(_, rights)| rights)
+}
+
 /// Sets a flag on everything below a flagged node, following the given
 /// side's parents, until nothing changes.
 fn propagate_flag(
@@ -2045,6 +2070,26 @@ fn resolve_server_clashes(
         }
         if folders.len() == 1 {
             // file and folder: the folder keeps the name.
+            // Unless Hearth holds the file there and the mount's rights
+            // refuse moving it aside (sync-api 5.2: a move needs the
+            // right to delete at its source and to create at its
+            // target). The lead's ruling of 2026-12-04 on seed 21452:
+            // "the read-only delete row applies: the file is downloaded
+            // again and keeps its name. The person's new folder then
+            // meets the name-clash rule: the version committed on Hearth
+            // keeps the name and the local one steps aside." It needs
+            // only the right to create; without that the folder is a
+            // create kept local already and never comes here.
+            let mut placed = IdTree::new();
+            for (id, d) in decided.iter() {
+                placed.nodes.insert(*id, d.server.clone());
+            }
+            let rights = folder_perms(&placed, parent, ctx) & place_perms(&placed, parent, ctx);
+            let may_move = rights & perms::DELETE != 0 && rights & perms::CREATE != 0;
+            if !may_move && files.iter().any(on_hearth) && !remote.has(folders[0]) {
+                rename_to_copy(decided, folders[0], &wanted, ctx, out);
+                continue;
+            }
             for f in files {
                 rename_to_copy(decided, f, &wanted, ctx, out);
             }
