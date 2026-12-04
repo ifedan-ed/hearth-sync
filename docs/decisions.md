@@ -2,6 +2,23 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the limits of the folder rule without birth times, as they are (review, second round, finding 4)
+
+docs/core-design.md, "A folder's identity", now says all of what the
+reviewer's probes showed. Limit 2: the person's file replaces the
+mount's file for everyone, every other file they put in the folder
+made again goes into the mount as new, and the rest read as deleted.
+Limit 4: the conflict copy beside the share's file, and the folder's
+new files into the share; "the one limit" was not true. New, limit 5:
+a mount synced empty whose folder is made again with files sends them
+into the mount; on the disk it is the first file put into an empty
+mount, and no rule can tell them apart without a birth time. The two
+tests that pin other people's files deleted or replaced carry
+`accepted_limit` in their names, as the new pin does. Two scenes of the
+reviewer's for branches no test told (mutants S4 and S16):
+`without_birth_times_the_first_file_put_into_an_empty_share_goes_up`
+and `without_birth_times_a_shares_only_folder_renamed_is_a_rename`.
+
 ## 2026-12-05: a file rewritten without end is listed `still_changing` (review, second round, finding 8)
 
 A program that rewrites a file again and again, each write between two

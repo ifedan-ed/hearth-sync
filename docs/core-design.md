@@ -165,7 +165,7 @@ were kept: either reading without one). One rule, no guess:
   gone or held as missing, so it is not found at its own place under
   its number.
 
-Limits of that rule, both only on a volume that keeps no birth times
+Limits of that rule, all only on a volume that keeps no birth times
 and hands a freed number out again (NFS exports and some FUSE and
 network file systems; not ext4, APFS, NTFS or HFS+ as the scanner reads
 them), and only when the mount's folder is deleted and made again
@@ -210,7 +210,16 @@ between two looks:
    folder the person put there goes into the share as new. Nothing of
    the share is deleted.
 
-Limits 2 and 4 are the two where content of the person's reaches a
+5. A mount synced empty has no known child, so its folder made again
+   with files is, on the disk, the first files put into an empty mount:
+   they go into the mount
+   (`accepted_limit_without_birth_times_an_empty_shares_folder_made_again_with_a_file_sends_it`).
+   Nothing on such a volume tells the two apart: the folder has the
+   same number, no birth time, and nothing in it that the tree knew.
+   A rule that refused it would refuse the first file anyone puts into
+   an empty share.
+
+Limits 2, 4 and 5 are those where content of the person's reaches a
 share they did not put it in; limit 2 also replaces and deletes there.
 In 1 and 2 the deletions are what the person's own removals mean anyway. The
 other choice (empty reads as made again) would stop a share, listed,
