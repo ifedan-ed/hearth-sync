@@ -2369,7 +2369,7 @@ impl<'r> World<'r> {
         // before the move (`Witness::mount_folders`), also where no
         // settled point saw it at its place.
         if let Act::Rename { from, .. } = act {
-            for (mount, item) in self.mount_folders_at_or_below(d, from) {
+            for (mount, item) in self.mount_folders_at_or_below(d, from, false) {
                 self.devices[d].witness.mount_folder_held(&mount, item);
             }
         }
@@ -2487,7 +2487,9 @@ impl<'r> World<'r> {
         let (Act::Delete { path: gone } | Act::Retype { path: gone, .. }) = act else {
             return Vec::new();
         };
-        self.mount_folders_at_or_below(d, gone)
+        // Of a mount present as the device last knew it: what it was
+        // told, not Hearth's history (the lead on quick 20837).
+        self.mount_folders_at_or_below(d, gone, true)
             .into_iter()
             .map(|(mount, _)| mount)
             .collect()
@@ -2496,7 +2498,14 @@ impl<'r> World<'r> {
     /// The present mounts (ids) whose place is `path` or below it and
     /// whose folder stands there on device `d` as the mount's own
     /// (`Witness::is_mount_folder`), each with that folder's disk item.
-    fn mount_folders_at_or_below(&self, d: usize, path: &str) -> Vec<(String, u128)> {
+    /// Present on Hearth now, or, with `as_told`, by the last answer to
+    /// `mounts` the device received (`Witness::told_present`).
+    fn mount_folders_at_or_below(
+        &self,
+        d: usize,
+        path: &str,
+        as_told: bool,
+    ) -> Vec<(String, u128)> {
         let dev = &self.devices[d];
         let path: String = path.nfc().collect();
         self.hearth
@@ -2504,7 +2513,14 @@ impl<'r> World<'r> {
             .state
             .mounts
             .iter()
-            .filter(|m| m.present && !m.path.is_empty() && judge::within(&m.path, &path))
+            .filter(|m| {
+                let present = if as_told {
+                    dev.witness.told_present(&m.id)
+                } else {
+                    m.present
+                };
+                present && !m.path.is_empty() && judge::within(&m.path, &path)
+            })
             .filter_map(|m| {
                 let place = lp(&m.path);
                 let item = dev.disk.item_id(&place)?;
@@ -2803,7 +2819,7 @@ impl<'r> World<'r> {
         for d in 0..self.devices.len() {
             for place in places.iter().filter(|p| !p.is_empty()) {
                 // The mount at exactly this place: nothing below it.
-                for (mount, item) in self.mount_folders_at_or_below(d, place) {
+                for (mount, item) in self.mount_folders_at_or_below(d, place, false) {
                     if self
                         .hearth
                         .borrow()

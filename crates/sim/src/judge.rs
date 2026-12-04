@@ -271,6 +271,13 @@ pub struct Witness {
     /// `mount_places_kept` (`history_lost`).
     person_folders: BTreeSet<u128>,
     known_mount_folders: BTreeSet<u128>,
+    /// The mounts (ids) present by the last answer to `mounts` this
+    /// device received: the mount as the device last knew it. A removal
+    /// of a mount's folder is judged against this, not against Hearth's
+    /// history (the lead on quick 20837, 2026-12-04: a device offline
+    /// across a share's leave and return was never told it was away, so
+    /// the folder its person removed was a present mount's).
+    told_present: BTreeSet<String>,
     /// The folder (disk item) this device held as each mount's own, by
     /// the mount's id: the one that stood at the mount's place, the
     /// mount's and not the person's (`is_mount_folder`), at a settled
@@ -588,6 +595,19 @@ impl Witness {
         self.known_mount_folders.contains(&item) || !self.person_folders.contains(&item)
     }
 
+    /// The device received an answer to `mounts`: these (ids) are the
+    /// mounts present by it.
+    pub fn told_mounts(&mut self, present: impl IntoIterator<Item = String>) {
+        self.told_present = present.into_iter().collect();
+    }
+
+    /// Whether the mount was present by the last answer to `mounts` the
+    /// device received.
+    #[must_use]
+    pub fn told_present(&self, mount: &str) -> bool {
+        self.told_present.contains(mount)
+    }
+
     /// The device holds this folder (disk item) as the mount's own
     /// (`mount_folders`): it stands at the mount's place and is the
     /// mount's, or the person is moving it from there.
@@ -775,6 +795,15 @@ pub struct StepFacts<'a> {
 pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     let mut out = Vec::new();
     w.folders_now(f.disk);
+    // What the device was told of its mounts in this step (Hearth does
+    // not change inside a device's step). A lost answer tells nothing.
+    if f.requests
+        .iter()
+        .any(|l| l.name == "mounts" && matches!(l.outcome, Outcome::Done))
+    {
+        let mounts = &f.hearth_now.state.mounts;
+        w.told_mounts(mounts.iter().filter(|m| m.present).map(|m| m.id.clone()));
+    }
     w.person_removed
         .extend(f.replaced_meanwhile.iter().copied());
     let on_disk: BTreeSet<Hash> = f.after.iter().map(|x| x.hash).collect();
@@ -5822,6 +5851,45 @@ mod tests {
             world_mass_count(&confirmed, &o, &d, &h, "share:1", "device").0,
             40
         );
+    }
+
+    /// The lead on quick 20837 (2026-12-04): which mounts are present is
+    /// what the last answer to `mounts` the device received said. A
+    /// device that was never told of a share's leave still knows it as
+    /// present; one that was told does not; a lost answer tells nothing.
+    #[test]
+    fn a_mount_is_present_to_a_device_by_the_last_answer_it_received() {
+        let d = disk();
+        let before = d.files();
+        let mut asked = request("mounts", WriteFacts::DeleteFolder, "", b"");
+        asked.write = None;
+        asked.removed.clear();
+        let mut w = Witness::default();
+        // `judged` runs the step against a Hearth with home alone.
+        w.told_mounts(["share:1".to_owned()]);
+        let mut lost = asked.clone();
+        lost.outcome = Outcome::AnswerLost;
+        judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[]),
+            &[lost],
+            RootState::Present,
+            &[],
+        );
+        assert!(w.told_present("share:1"), "a lost answer tells nothing");
+        judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[]),
+            &[asked],
+            RootState::Present,
+            &[],
+        );
+        assert!(!w.told_present("share:1"), "told that the share is away");
+        assert!(w.told_present("home"));
     }
 
     /// The ruling of 2026-12-02 on a removed mount's folder, both points
