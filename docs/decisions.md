@@ -208,6 +208,7 @@ the device's name (a conflict copy beside its entry), so none aims at a
 name a step aside cannot change. Regression: the reviewer's scene,
 `held_folders::rv7_q3_a_held_edit_whose_entry_was_deleted_and_replaced_by_a_new_file`
 (fails before as `Settled::Unbounded`).
+
 ## 2026-12-04: a folder is known by its number and its birth time, also at its own place (seeds 20943, 20837, 20471); a returned mount's folder (20645); listings below a removed mount folder (20823)
 
 - The fault (I3). A volume gives a freed file number to the next new
