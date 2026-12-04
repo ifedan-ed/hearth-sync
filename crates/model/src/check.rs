@@ -335,7 +335,7 @@ pub fn check_mount_place_taken(trace: &Trace) -> Vec<Violation> {
 /// same: to its entry, as a conflict copy beside it, or as a new file at
 /// its last synced path. "So at a settled point an unsent edit that
 /// exists on a device only is accepted in exactly two cases: listed on
-/// the file under 3, or contract (p)'s e2ee_required folder."
+/// the file under 3, or contract (p)'s `e2ee_required` folder."
 ///
 /// I10, at every settled point, for every file of a device behind a hold
 /// of a mount that holds an unsent edit ([`crate::listing::held_edits`]):
