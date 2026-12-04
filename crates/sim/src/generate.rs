@@ -352,6 +352,111 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
     out.extend(place_scenarios());
     out.extend(crash_scenarios());
     out.extend(pair_scenarios());
+    out.extend(two_device_scenarios());
+    out
+}
+
+/// Two devices of one person on the same item, one of them cut by a
+/// crash (the lead, 2026-12-05): Lap and Desk both change one synced
+/// file or folder while offline; Lap comes online first and has `k`
+/// engine steps; then Desk comes online and its process is killed at
+/// its n-th disk call, without and with an act of its person before the
+/// restart (`-act`): `races/two-<Lap's act>-<Desk's act>-<k>-<n>[-act]`.
+/// Two engines decide on one item here, each from its own picture, and
+/// one of them twice.
+fn two_device_scenarios() -> Vec<(String, Scenario)> {
+    let f = "D/f.txt";
+    // The word, Lap's act, Desk's act, and the person's act on Desk
+    // after the crash with the item's two places there.
+    // and how many disk calls Desk makes before it is quiet.
+    let pairs: [(&str, &str, &str, &str, u32); 8] = [
+        (
+            "edit-edit",
+            "\"Lap\" edit \"D/f.txt\" c2\n",
+            "\"Desk\" edit \"D/f.txt\" c3\n",
+            "edit \"D/f.txt\" \"D/f.txt\"",
+            12,
+        ),
+        (
+            "edit-rename",
+            "\"Lap\" edit \"D/f.txt\" c2\n",
+            "\"Desk\" rename \"D/f.txt\" \"D/g.txt\"\n",
+            "edit \"D/g.txt\" \"D/f.txt\"",
+            12,
+        ),
+        (
+            "rename-edit",
+            "\"Lap\" rename \"D/f.txt\" \"D/h.txt\"\n",
+            "\"Desk\" edit \"D/f.txt\" c3\n",
+            "edit \"D/f.txt\" \"D/h.txt\"",
+            7,
+        ),
+        (
+            "delete-edit",
+            "\"Lap\" delete \"D/f.txt\"\n",
+            "\"Desk\" edit \"D/f.txt\" c3\n",
+            "edit \"D/f.txt\" \"D/f.txt\"",
+            2,
+        ),
+        (
+            "edit-delete",
+            "\"Lap\" edit \"D/f.txt\" c2\n",
+            "\"Desk\" delete \"D/f.txt\"\n",
+            "remake \"D/f.txt\" \"D/f.txt\"",
+            12,
+        ),
+        (
+            "rename-rename",
+            "\"Lap\" rename \"D/f.txt\" \"D/h.txt\"\n",
+            "\"Desk\" rename \"D/f.txt\" \"D/g.txt\"\n",
+            "edit \"D/g.txt\" \"D/h.txt\"",
+            8,
+        ),
+        (
+            "folder-rename-rename",
+            "\"Lap\" rename \"D/sub\" \"D/a\"\n",
+            "\"Desk\" rename \"D/sub\" \"D/b\"\n",
+            "remake-full \"D/b\" \"D/a\"",
+            8,
+        ),
+        (
+            "folder-delete-edit",
+            "\"Lap\" delete \"D/sub\"\n",
+            "\"Desk\" edit \"D/sub/in.txt\" c3\n",
+            "edit \"D/sub/in.txt\" \"D/sub/in.txt\"",
+            2,
+        ),
+    ];
+    let mut out = Vec::new();
+    for (word, laps, desks, after, cuts) in pairs {
+        for k in [0, 3] {
+            for n in 1..=cuts {
+                for act in [false, true] {
+                    let between = if k == 0 {
+                        String::new()
+                    } else {
+                        format!("run {k}\n")
+                    };
+                    let persons = if act {
+                        format!("fault \"Desk\" after-crash 1 {after}\n")
+                    } else {
+                        String::new()
+                    };
+                    let text = format!(
+                        "{}\nseed 0\ndevice \"Lap\" ext4 +0\ndevice \"Desk\" ntfs +3600\n---\nweb mkdir \"D\"\nweb create \"{f}\" c1\nweb mkdir \"D/sub\"\nweb create \"D/sub/in.txt\" c4\nsettle\nfault \"Lap\" offline\nfault \"Desk\" offline\n{laps}{desks}fault \"Lap\" online\n{between}{persons}fault \"Desk\" crash {n}\nfault \"Desk\" online\nsettle\n",
+                        crate::scenario::HEADER
+                    );
+                    out.push((
+                        format!(
+                            "races/two-{word}-{k}-{n:02}{}",
+                            if act { "-act" } else { "" }
+                        ),
+                        Scenario::parse(&text).expect("the two-device scenarios parse"),
+                    ));
+                }
+            }
+        }
+    }
     out
 }
 
@@ -538,7 +643,7 @@ fn crash_scenarios() -> Vec<(String, Scenario)> {
                 "\"Lap\" create \"D/u.txt\" c2\n",
                 ("D/u.txt", "D/u.txt"),
                 &FILE,
-                28,
+                27,
             )
         },
     ];
@@ -551,12 +656,12 @@ fn crash_scenarios() -> Vec<(String, Scenario)> {
             for n in first..=f.cuts {
                 let (old, new) = f.places;
                 let text = format!(
-                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{}---\nweb mkdir \"D\"\n{}settle\nfault \"Lap\" {} {n}\nfault \"Lap\" after-crash 1 {} \"{old}\" \"{new}\"\n{}settle\n",
+                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{}---\nweb mkdir \"D\"\n{}settle\nfault \"Lap\" after-crash 1 {} \"{old}\" \"{new}\"\nfault \"Lap\" {} {n}\n{}settle\n",
                     crate::scenario::HEADER,
                     f.mount,
                     f.synced,
-                    f.cut,
                     kind.word(),
+                    f.cut,
                     f.act
                 );
                 out.push((
@@ -577,7 +682,7 @@ fn crash_scenarios() -> Vec<(String, Scenario)> {
             for n in 1..=f.cuts {
                 for k in 1..=RECRASH_CALLS {
                     let text = format!(
-                        "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{}---\nweb mkdir \"D\"\n{}settle\nfault \"Lap\" crash {n}\nfault \"Lap\" crash {}\nfault \"Lap\" after-crash 2 {kind} \"{old}\" \"{new}\"\n{}settle\n",
+                        "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{}---\nweb mkdir \"D\"\n{}settle\nfault \"Lap\" after-crash 2 {kind} \"{old}\" \"{new}\"\nfault \"Lap\" crash {n}\nfault \"Lap\" crash {}\n{}settle\n",
                         crate::scenario::HEADER,
                         f.mount,
                         f.synced,
