@@ -2,6 +2,33 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: a share's edited file moved below a hold, whose entry Hearth deleted, goes up in the share (review, second round, finding 5; the lead's ruling)
+
+Holds keep names and moves, never unsent content. The file was passed
+to the mount around the held folder (seed 20841's step) and waited
+behind the hold, unsent and unlisted. Below a hold it now stays an item
+of the mount it left, and row B sends it up new in its last synced
+folder there, under that mount's rights and with the name it has now;
+on the device it stays where the person put it (their move waits with
+the folder). Where the share gives no right to create it stays, listed
+`read_only`. The check in `place_onto_hearth` that the folder be in the
+node's own mount (mutant A8, never told by a scene) is removed: an item
+passed to the mount around it before the folder above came to be held
+is sent to its base's folder all the same, and the folder's mount
+decides the rights. Regression
+`rv8_q5_a_shares_edited_file_moved_below_a_hold_whose_entry_hearth_deleted`
+(with and without the right to create; the hold there first, and
+arriving after the file was passed on); fails before. Mutant HB1.
+
+Two answers without a change. The simulator's seed 21407: a folder
+Hearth deleted that the device keeps for a file it does not sync keeps
+its base row; the row is the last agreed place, history, not a claim
+about that path now (a file of Hearth's may stand there with a base of
+its own), and it is what tells the planner that the folder is not new.
+Seed 21253: R1's count is made from what the device knows when it
+plans; a planned overwrite of a file the device had not yet seen gone
+counts, the count errs toward asking and is not taken back.
+
 ## 2026-12-05: a step finished from the journal looks at the item before it records it (data loss; the simulator's crash races)
 
 Three causes, one rule: a journaled step that is finished after a stop

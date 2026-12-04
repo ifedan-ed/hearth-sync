@@ -55,7 +55,6 @@ the list but those below. Survivors, each with its reason at the code:
 | A9 | `sendable` for a held edit | equivalent where reached |
 | A7b | `last_place_of_a_held_edit`'s second answer | reached by no scene; reason at the code |
 | F1c | the order of two base mounts | the order is not relied on |
-| A8 | the same-mount check in `place_onto_hearth` | needs an item passed to the mount around it that then stands below a hold |
 | AB3, AB5 | either half of `is_a_held_copy_beside_an_entry` | the two together are killed |
 | BK2 | forgetting a listed node's holder as it is planned | needs a later `name_clash` by another route |
 | X4 | the hash rule after a step aside alone | the kit cannot act between the look and the rename |

@@ -521,6 +521,18 @@ A hold keeps names and moves, never unsent content.
   for the next one's listing, in one run or across a stop (seed 20556;
   review of 2026-12-04, second round, finding 3).
 
+- A folder Hearth deleted that the device keeps for what it does not
+  sync (`kept_for_ignored`) keeps its base row: the last agreed place,
+  history, and what tells the planner the folder is not new. It is no
+  claim about that path now; a file of Hearth's may stand there with a
+  base of its own (seed 21407).
+
+- An item with a base whose entry Hearth deleted, standing below a
+  folder held out of sync, stays an item of the mount it left and goes
+  up new in its last synced folder there, under that mount's rights; a
+  hold never keeps unsent content (finding 5 of the second review of
+  2026-12-04).
+
 - A conflict copy the engine makes below a held folder for a file whose
   entry is in another mount this device syncs is an item of that mount
   (`Planner::is_a_held_copy_beside_an_entry`): it goes up beside the entry
