@@ -1801,33 +1801,7 @@ impl World {
             // synced rows that Hearth deleted and the person edited, and
             // the folders above it up to the place.
             let subtree = d.tree.subtree(folder);
-            let kept_by_row_b: BTreeSet<NodeId> =
-                if d.base.has(folder) && !server.has(folder) && !d.known_mounts.contains(&folder) {
-                    let edited: Vec<NodeId> = subtree
-                    .iter()
-                    .copied()
-                    .filter(|id| {
-                        !server.has(*id)
-                            && subtree.contains(&d.base.get(*id).map_or(*id, |n| n.parent))
-                            && matches!(
-                                (d.base.get(*id), d.tree.get(*id)),
-                                (Some(was), Some(now))
-                                    if !now.kind.is_folder() && !was.kind.same_content(&now.kind)
-                            )
-                    })
-                    .collect();
-                    let mut kept = BTreeSet::new();
-                    for id in edited {
-                        let mut at = id;
-                        while kept.insert(at) && at != folder {
-                            at = d.tree.get(at).map_or(folder, |n| n.parent);
-                        }
-                    }
-                    kept.retain(|id| !server.has(*id));
-                    kept
-                } else {
-                    BTreeSet::new()
-                };
+            let kept_by_row_b = kept_by_row_b(d, server, folder, &subtree);
             let known = !kept_by_row_b.contains(&folder)
                 && (d.base.has(folder)
                     || d.known_mounts.contains(&folder)
@@ -1847,50 +1821,7 @@ impl World {
                         &tree, &at, &place, &hearth, volume,
                     ))
             {
-                // The person's folder, with ids of its own: after a lost
-                // database the disk's folder may still carry the mount's
-                // root's (`forget_identities` keeps an id Hearth has at
-                // that very place), and the merge must not read the
-                // shut-out folder as the mount's root gone.
-                // An item of Hearth's the person moved into the folder
-                // before the device met the mount keeps its id, as one
-                // moved in afterwards does: its synced row is its entry's,
-                // the move waits with the folder, and an edit of it is
-                // sent (the lead's ruling of 2026-12-04; the sixth
-                // review's finding 2, shape A: under an id of its own the
-                // row read as the person's delete, which went to Hearth
-                // while the edit stayed here).
-                // (What row B keeps of a folder Hearth deleted is new,
-                // under ids of its own; the unedited rest keeps its ids
-                // and leaves by the ordinary rows.)
-                let (synced, inside): (BTreeSet<NodeId>, BTreeSet<NodeId>) =
-                    subtree.into_iter().partition(|id| {
-                        // (A kept folder keeps its id, so that the rest
-                        // in it is not read as moved by the person.)
-                        d.base.has(*id)
-                            && !(kept_by_row_b.contains(id)
-                                && d.tree.get(*id).is_some_and(|n| !n.kind.is_folder()))
-                    });
-                let renumbered = renumber(&mut d.tree, &inside, &mut next);
-                d.local_only.extend(renumbered.values().copied());
-                // ("The unedited rest of the folder leaves by the
-                // ordinary rows": what Hearth deleted of a folder row B
-                // keeps is not held with it.)
-                let leaves = |id: &NodeId| {
-                    !kept_by_row_b.is_empty() && !server.has(*id) && !kept_by_row_b.contains(id)
-                };
-                d.leaving
-                    .extend(synced.iter().copied().filter(|id| leaves(id)));
-                // (Nor are the kept folders shut out in this round: they
-                // stay by the hold of their place, in the merge's
-                // picture, so that what leaves has its folder there. Once
-                // their rows are gone the next round shuts the folder
-                // out whole, as any folder of the person's at the place.)
-                d.local_only.extend(
-                    synced
-                        .into_iter()
-                        .filter(|id| !leaves(id) && !kept_by_row_b.contains(id)),
-                );
+                shut_out_at_a_place(d, server, subtree, &kept_by_row_b, &mut next);
                 d.listed.insert(at_key, "mount_place_taken".into());
             }
         }
@@ -3764,6 +3695,12 @@ impl World {
             }
         }
         refused_copies.extend(sent.copies);
+        // (So does the file that stays for R9 once its row is gone with
+        // the folder Hearth deleted: it waits here, listed, as long as
+        // the hold has it. The plain shape of the seventh review's
+        // finding 5: listed in the round that met the delete, and in
+        // none after it.)
+        refused_copies.extend(sent.refused);
         // What holds its name on the device this round: the kept-back
         // items and the folders kept for them.
         blocked_nodes.extend(kept_folders);
@@ -4172,6 +4109,9 @@ impl World {
                     // path and steps aside for it: (its id, its new name).
                     let mut aside: Vec<(NodeId, String)> = Vec::new();
                     let mut name_kept = false;
+                    // The folders made under a conflict copy's name
+                    // because Hearth's file keeps theirs.
+                    let mut stepped_aside: Vec<NodeId> = Vec::new();
                     // The folders of the disk that take a folder made new:
                     // (the id the disk has it under, the new entry's).
                     let mut taken_over: BTreeMap<NodeId, NodeId> = BTreeMap::new();
@@ -4205,8 +4145,32 @@ impl World {
                             let may_move = rights(&s.server, file) & perms::DELETE != 0
                                 && rights(&s.server, parent) & perms::CREATE != 0;
                             let Some(node) = s.server.get(file).filter(|_| may_move) else {
-                                name_kept = true;
-                                break;
+                                // The lead's ruling on seed 21452, built
+                                // behind a hold too (the seventh review's
+                                // finding 5): "the version committed on
+                                // Hearth keeps the name and the local one
+                                // steps aside ... made on Hearth under
+                                // that name with what is in it (it needs
+                                // only CREATE). Where the mount gives no
+                                // CREATE either, the folder stays on the
+                                // device". Hearth's file is never moved.
+                                if rights(&s.server, parent) & perms::CREATE == 0 {
+                                    name_kept = true;
+                                    break;
+                                }
+                                made.push((
+                                    next,
+                                    Node {
+                                        parent,
+                                        name: copy_name(s, parent, &name, stamp),
+                                        kind: Kind::Folder,
+                                    },
+                                ));
+                                stepped_aside.push(next);
+                                parent = next;
+                                next += 1;
+                                by_rows = false;
+                                continue;
                             };
                             let stamp = Stamp::local(node.kind.mtime(), dev.ctx.utc_offset_secs);
                             aside.push((file, copy_name(s, parent, &name, stamp)));
@@ -4247,10 +4211,13 @@ impl World {
                         ));
                         parent = new;
                     }
-                    // Hearth's file may not be moved aside: the edit stays
-                    // as it is (the checker reports it; no seed has shown
-                    // it).
+                    // Hearth's file may not be moved aside and nothing
+                    // may be created beside it: the edit stays local,
+                    // listed, as below.
                     if name_kept {
+                        if synced.is_some() {
+                            out.refused.push(*id);
+                        }
                         continue;
                     }
                     let first_new = made.first().map_or(parent, |(_, n)| n.parent);
@@ -4270,6 +4237,16 @@ impl World {
                         }
                     }
                     for (folder, node) in &made {
+                        // (A folder that stepped aside is new on both
+                        // sides: the device makes it too, empty, where
+                        // it has the folder above; the file's move into
+                        // it waits with the hold.)
+                        if stepped_aside.contains(folder)
+                            && (node.parent == ROOT || s.device.has(node.parent))
+                        {
+                            s.device.nodes.insert(*folder, node.clone());
+                            s.base.nodes.insert(*folder, node.clone());
+                        }
                         if let Some(row) = dev.base.get(*folder) {
                             s.base.nodes.insert(*folder, row.clone());
                         }
@@ -6425,6 +6402,101 @@ fn folder_at_place(tree: &IdTree, place: &str) -> Option<NodeId> {
             .map(|(id, _)| *id)?;
     }
     (at != ROOT && tree.get(at).is_some_and(|n| n.kind.is_folder())).then_some(at)
+}
+
+/// Shuts the person's folder at a mount's place out of sync on device
+/// `d` (`take_mount_places`): `subtree` is the folder with all in it,
+/// `kept_by_row_b` what row B keeps of it where Hearth deleted it.
+fn shut_out_at_a_place(
+    d: &mut Dev,
+    server: &IdTree,
+    subtree: BTreeSet<NodeId>,
+    kept_by_row_b: &BTreeSet<NodeId>,
+    next: &mut NodeId,
+) {
+    // The person's folder, with ids of its own: after a lost
+    // database the disk's folder may still carry the mount's
+    // root's (`forget_identities` keeps an id Hearth has at
+    // that very place), and the merge must not read the
+    // shut-out folder as the mount's root gone.
+    // An item of Hearth's the person moved into the folder
+    // before the device met the mount keeps its id, as one
+    // moved in afterwards does: its synced row is its entry's,
+    // the move waits with the folder, and an edit of it is
+    // sent (the lead's ruling of 2026-12-04; the sixth
+    // review's finding 2, shape A: under an id of its own the
+    // row read as the person's delete, which went to Hearth
+    // while the edit stayed here).
+    // (What row B keeps of a folder Hearth deleted is new,
+    // under ids of its own; the unedited rest keeps its ids
+    // and leaves by the ordinary rows.)
+    let (synced, inside): (BTreeSet<NodeId>, BTreeSet<NodeId>) =
+        subtree.into_iter().partition(|id| {
+            // (A kept folder keeps its id, so that the rest
+            // in it is not read as moved by the person.)
+            d.base.has(*id)
+                && !(kept_by_row_b.contains(id)
+                    && d.tree.get(*id).is_some_and(|n| !n.kind.is_folder()))
+        });
+    let renumbered = renumber(&mut d.tree, &inside, next);
+    d.local_only.extend(renumbered.values().copied());
+    // ("The unedited rest of the folder leaves by the
+    // ordinary rows": what Hearth deleted of a folder row B
+    // keeps is not held with it.)
+    let leaves =
+        |id: &NodeId| !kept_by_row_b.is_empty() && !server.has(*id) && !kept_by_row_b.contains(id);
+    d.leaving
+        .extend(synced.iter().copied().filter(|id| leaves(id)));
+    // (Nor are the kept folders shut out in this round: they
+    // stay by the hold of their place, in the merge's
+    // picture, so that what leaves has its folder there. Once
+    // their rows are gone the next round shuts the folder
+    // out whole, as any folder of the person's at the place.)
+    d.local_only.extend(
+        synced
+            .into_iter()
+            .filter(|id| !leaves(id) && !kept_by_row_b.contains(id)),
+    );
+}
+
+/// The lead's ruling of 2026-12-04 on the seventh review's finding 2
+/// ("row B makes the file and its folder new items of the person's"):
+/// the items row B keeps of `folder`, a synced folder of device `d` that
+/// Hearth (`server`) deleted and that is no mount's own. A file of the
+/// folder's synced rows that Hearth deleted and the person edited, and
+/// the folders above it up to `folder`. `subtree` is the folder with all
+/// in it on the disk.
+fn kept_by_row_b(
+    d: &Dev,
+    server: &IdTree,
+    folder: NodeId,
+    subtree: &BTreeSet<NodeId>,
+) -> BTreeSet<NodeId> {
+    if !d.base.has(folder) || server.has(folder) || d.known_mounts.contains(&folder) {
+        return BTreeSet::new();
+    }
+    let edited: Vec<NodeId> = subtree
+        .iter()
+        .copied()
+        .filter(|id| {
+            !server.has(*id)
+                && subtree.contains(&d.base.get(*id).map_or(*id, |n| n.parent))
+                && matches!(
+                    (d.base.get(*id), d.tree.get(*id)),
+                    (Some(was), Some(now))
+                        if !now.kind.is_folder() && !was.kind.same_content(&now.kind)
+                )
+        })
+        .collect();
+    let mut kept = BTreeSet::new();
+    for id in edited {
+        let mut at = id;
+        while kept.insert(at) && at != folder {
+            at = d.tree.get(at).map_or(folder, |n| n.parent);
+        }
+    }
+    kept.retain(|id| !server.has(*id));
+    kept
 }
 
 /// Gives the nodes `ids` of `tree` new ids from `next`, keeping the tree's

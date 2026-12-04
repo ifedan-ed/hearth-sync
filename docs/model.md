@@ -1832,6 +1832,39 @@ content Hearth kept after a backend delete, which this ruling makes
 true; their scenarios are unchanged and the untrue listing is now built
 from Hearth still having the entry with the content.
 
+- Finding 2, by the lead's ruling: "Where Hearth deleted the edited
+  file's folder and a mount then holds that folder's name, row B makes
+  the file and its folder new items of the person's; the folder at the
+  mount's place is then the case of the ruling of 2026-11-29: it stays
+  on the device with what is in it, listed mount_place_taken, and
+  nothing is sent, least of all into the mount (I3). The unedited rest
+  of the folder leaves by the ordinary rows. This is a listed wait of
+  items that have no entry on Hearth, which the person ends by renaming
+  the folder; it is not an unsent edit behind someone else's hold." The
+  stand-in (`take_mount_places`) makes the edited files of such a
+  folder the person's own and lists the folder; the unedited rest is
+  taken away in the same round, which the untouched rule of a listed
+  folder allows for an item still at its synced row, with the row's
+  content, whose entry Hearth no longer has. `review7_finding_2_*`.
+- Finding 5, by the lead ("Build it now, by the 21452 ruling as it
+  stands outside a hold"): where a file of Hearth's keeps a folder's
+  name of the edit's last synced path and may not be moved, the folder
+  is made under a conflict copy's name beside it (it needs only
+  `CREATE`), on Hearth and, empty, on the device, and the edit goes up
+  in it; without `CREATE` the edit stays, listed `read_only_edit`, for
+  as long as the hold has it. The rule takes a row in such a folder as
+  the edit's only where a file of Hearth's holds the folder's name
+  (`listing::in_the_folder_or_one_aside`). `review7_finding_5_*`.
+
+The reading of the proof on 58d92bf showed eight seeds red in the
+stand-in itself, all from the round's Hearth that refuses what the
+rights do not allow: an edit sent after the move that took its entry
+into a share that may not be changed (seeds 24, 3374, 5104, 7394, 9796,
+14331: the stand-in now sends an edit before the moves), and a move
+into the folder a read-only share left behind and took back, judged by
+ids alone (seed 1048: `reconcile::rights_at`). Seed 6866 is green since
+the review's fixes. `seed_*_of_the_reading_on_58d92bf_passes`.
+
 Rulings of the lead that are not built yet (docs/progress.md has the
 state of each):
 
@@ -1844,21 +1877,48 @@ state of each):
   copy stays on the device, listed." The model has the copy on Hearth as
   ruled; on the device it has Hearth's version at the entry's own place
   and the person's file, under its own name, as the copy.
-- On the seventh review's finding 2: "Where Hearth deleted the edited
-  file's folder and a mount then holds that folder's name, row B makes
-  the file and its folder new items of the person's; the folder at the
-  mount's place is then the case of the ruling of 2026-11-29: it stays
-  on the device with what is in it, listed mount_place_taken, and
-  nothing is sent, least of all into the mount (I3). The unedited rest
-  of the folder leaves by the ordinary rows. This is a listed wait of
-  items that have no entry on Hearth, which the person ends by renaming
-  the folder; it is not an unsent edit behind someone else's hold."
 - On a file moved into the person's folder at a mount's place and
   edited there, whose entry the web deletes and replaces by a new file
   at the same path: row B, then "Hearth's keeps the name, the device's
   becomes exactly one conflict copy uploaded beside it; on the device
   the file takes the copy's name once inside the held folder and its
   move waits with the folder."
+- On a mount that waits (seed 21045), two cases: "(a) A mount whose
+  folder never came to this device (it arrives, or returns, at a place
+  the person's item holds): as you have it. Not synced here, waits
+  whole, never merged item by item, nothing written into it. (b) A
+  mount ALREADY synced on this device at its place, which Hearth then
+  moves to a place the person's item holds: this is R42's case with R10
+  ... the person's folder stays untouched, listed mount_place_taken,
+  nothing of it sent or merged; the share's folder keeps its old place
+  on the device, listed other_name with Hearth's place, and its content
+  syncs both ways by identity through that pair ... It ends when the
+  place is free: the folder moves, the listings go." The model has case
+  (a)'s wait for both; under it an engine that follows (b) is reported.
+  With it, seed 21031: "home's Team is listed name_clash, it and
+  everything below wait on Hearth and are not brought down, covered by
+  that one listing; the share's folder does not step aside and nothing
+  is merged into it."
+- Three rulings from the plan: a file listed `read_only_create` whose
+  name Hearth then holds ("equal content is one item; different,
+  Hearth's file comes down at the name and the device's becomes a
+  conflict copy, listed read_only_create, nothing sent. Another
+  spelling: the device's item is never touched"); a file Hearth moves
+  into a folder the device cannot hold by name ("the file stays at its
+  synced place, listed other_name with Hearth's place; content and
+  delete sync by identity; the move is followed when the folder can be
+  held"); and the wording of rows A and B.1 behind a hold ("an unsent
+  edit whose entry is gone goes up new in its last synced FOLDER under
+  the name the file has on the device now", and "while a file is unread
+  ..., Hearth's different entry at its name is a listed name_clash
+  beside the file's own listing").
+- On named pause crossings: "a pause may name only a (mount, side)
+  whose own count by the model's numbers is over the thresholds at that
+  moment; a confirmation restarts only the counts that were over; a
+  named crossing under the thresholds is a finding, and so is a removal
+  later that only passes because such a count was restarted."
+- The simulator's seed 43: a conflict copy of a conflict copy passes
+  I9; not looked into yet.
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
@@ -2453,20 +2513,8 @@ where the trace names one (R50).
 Of the lead's ruling of 2026-12-04 ("Holds keep names and moves, never
 unsent content, without exception"), not covered:
 
-- Point 5 where the person may not move Hearth's file aside (no
-  `DELETE` on it or no `CREATE` in its folder): the stand-in sends
-  nothing. The ruling on seed 21452 gives the row (the folder under a
-  conflict copy's name); it is not built behind a hold, and the lead
-  accepted it as a named gap. A run that meets it is red in this one
-  way, whatever the engine did: I10 from `check::check_held_edits` at
-  the settled point, on the device's path of the held file, "expected an
-  unsent edit behind a hold of a mount sent to its entry, as a conflict
-  copy or as a new file at its last synced path, or the file listed
-  read_only_edit ...; found the file holds <content>, its entry <id> was
-  last synced at <path> with <content>, no synced row is the edit's, and
-  the file is not listed", where <path>'s folder is a name a file of
-  Hearth's holds in a mount without `DELETE`. The property run of the
-  stand-in fails the same way on such a seed. No seed has shown it.
+- (Point 5 where the person may not move Hearth's file aside is built
+  since the seventh review's finding 5: the folder steps aside.)
 - An empty folder the person made in a folder Hearth moved into a
   waiting mount: point 4 speaks of files; the folder waits.
 - The conflict copy of point 3 is the person's file where the hold has
