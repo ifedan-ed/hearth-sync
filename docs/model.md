@@ -2090,11 +2090,18 @@ gives, those the model's own count (the count before the confirmation
 with the approved plan's files) has past both thresholds restart; every
 other count runs on, so a removal that would pass only by the restart
 is found where the count crosses; and each named crossing that is not
-over is a finding of its own. Judged where no outside event came
-between the pause and the end of its approval, as the pause's due-ness
-is: elsewhere the plan the device paused on may be gone, the model
-cannot say what was over, and the trace's crossings are taken as given.
-The numbers a device writes into a crossing are never read.
+over is a finding of its own. The restart is decided so also where an
+outside event came between the pause and the end of its approval (the
+lead, closing the exception the first build had: "a count restarts only
+by a confirmation the device took for a (mount, side) that was truly
+over ... a device asked again with the count it had: 10 removed before
+the first pause, 43 to come, named 53: that is right behaviour and must
+pass"): what was counted and what the approval let go are facts of the
+run, whatever became of the plan. Only the finding for a named crossing
+that is not over stays with the cases where no outside event came
+between, as the pause's due-ness does: the plan the device named from
+may have been larger. The numbers a device writes into a crossing are
+never read.
 
 Regressions, both scenes of the lead both ways:
 `pause_crossings_a_count_under_the_thresholds_runs_on_through_anothers_confirmation`
@@ -2106,9 +2113,58 @@ removals) and
 (Team 200, 60 confirmed, 30, home's M confirmed, 30 more: three pauses;
 the two-pause device is reported the same way); the companion
 `pause_crossings_companion_without_named_crossings_the_counts_decide`
-(a trace without crossings is read by the counts, right and wrong run).
+(a trace without crossings is read by the counts, right and wrong run),
+and `pause_crossings_an_outside_event_restarts_nothing_that_was_not_over`
+(the first scene with a web act between home's pause and its
+confirmation, both ways, and the ten-and-forty-three device).
 The mutant is `NamesEveryCount` (tests/mutants.rs,
 `naming_a_count_under_the_thresholds_is_caught`).
+
+### A content a program wrote over (the simulator's seed 21581; 2026-12-05)
+
+A checker's fault, in the settled outcome. The phone's person saved
+`c5` into a file whose entry Hearth had changed; the engine moved the
+file to its temporary name to make the conflict copy, and in that step
+the scenario's `fault edit-after-rename` fired: the person's program
+wrote `c11` over it there. The copy holds `c11`, as it must (3.7 step
+5). I1's rule for the step knew the content as written over by the
+program (`overwritten_by_program`); the settled outcome made `c11` live
+and went on looking for `c5`, which it reported lost. It now retires
+the content the write replaced (`outcome::replaced_by_program`: the one
+content the disk lost in that step, under no temporary name, where it
+was that file's own unsent version). The stand-in never loses a content
+this way (it takes for the fault only a file whose content Hearth
+holds), so the regression rebuilds the engine's order of steps from the
+stand-in's run: `sim_21581_a_content_a_program_wrote_over_is_not_looked_for`,
+and its companion, where the copy holds a content no program was set to
+write and `c5` is reported.
+
+The simulator's seed 21463 is the same rule's other half: the file
+moved to its temporary name was a synced one that the engine was
+renaming after Hearth, and the write was an edit of the content Hearth's
+entry still held. That content is retired too
+(`sim_21463_a_synced_content_a_program_wrote_over_is_an_edit_of_it` and
+its companion); only a synced content Hearth's entry no longer holds
+was retired before, by the act that made the engine move the file.
+
+### A moved mount's folder deleted at its old place (the simulator's race scenes; 2026-12-05)
+
+A checker's fault, in the settled outcome. Hearth moved the share
+`Team` to `Crew`; the engine took the move into its synced tree, and
+before it moved the folder on the disk the person deleted the folder at
+its old place. The lead: "By the 2026-12-02 ruling a person's delete of
+a mount's folder is never sent: mount_root_missing, the share's files
+stay on Hearth." The outcome knew a mount's folder only where the
+synced row of the mount's root and a folder of the disk stood at one
+path, so here the share's files read as deleted by the person, and I7
+reported them on Hearth. It now keeps, per device and mount, the folder
+on the disk that is the mount's (`outcome::note_mount_folders`: where
+the row last stood with a folder, while that folder is still there),
+and a file in it counts as the mount's by the row at the mount's place
+in the synced tree. `race_a_moved_mounts_folder_deleted_at_its_old_place_retires_nothing`
+(the engine's order of steps built from the stand-in's run) and its
+companion (the person's own unsent file in that folder is deleted with
+it, and reported if Hearth has it afterwards).
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
