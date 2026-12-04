@@ -551,7 +551,7 @@ fn crash_scenarios() -> Vec<(String, Scenario)> {
             for n in first..=f.cuts {
                 let (old, new) = f.places;
                 let text = format!(
-                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{}---\nweb mkdir \"D\"\n{}settle\nfault \"Lap\" {} {n}\nfault \"Lap\" after-crash {} \"{old}\" \"{new}\"\n{}settle\n",
+                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{}---\nweb mkdir \"D\"\n{}settle\nfault \"Lap\" {} {n}\nfault \"Lap\" after-crash 1 {} \"{old}\" \"{new}\"\n{}settle\n",
                     crate::scenario::HEADER,
                     f.mount,
                     f.synced,
@@ -563,6 +563,32 @@ fn crash_scenarios() -> Vec<(String, Scenario)> {
                     format!("races/crash-{}-{}-{n:02}", f.word, kind.word()),
                     Scenario::parse(&text).expect("the crash scenarios parse"),
                 ));
+            }
+        }
+        // A second crash inside the recovery from the first (the lead,
+        // 2026-12-05: the journal's replay was the faulty path twice and
+        // each scene ran it once): the process killed again `k` disk
+        // calls after the first cut, and the person's act before the
+        // second restart, `races/recrash-<operation>-<n>-<k>`. With the
+        // family's first kind, where the cut is by disk calls.
+        if f.cut == "crash" {
+            let (old, new) = f.places;
+            let kind = f.kinds[0].word();
+            for n in 1..=f.cuts {
+                for k in 1..=RECRASH_CALLS {
+                    let text = format!(
+                        "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{}---\nweb mkdir \"D\"\n{}settle\nfault \"Lap\" crash {n}\nfault \"Lap\" crash {}\nfault \"Lap\" after-crash 2 {kind} \"{old}\" \"{new}\"\n{}settle\n",
+                        crate::scenario::HEADER,
+                        f.mount,
+                        f.synced,
+                        n + k,
+                        f.act
+                    );
+                    out.push((
+                        format!("races/recrash-{}-{n:02}-{k}", f.word),
+                        Scenario::parse(&text).expect("the crash scenarios parse"),
+                    ));
+                }
             }
         }
     }
@@ -638,6 +664,8 @@ impl CrashFamily {
     }
 }
 
+/// How many disk calls after the first cut the second falls, at most.
+const RECRASH_CALLS: u32 = 3;
 /// The disk calls a `crash-approved` scene is cut at.
 const APPROVED_CUTS: u32 = 30;
 

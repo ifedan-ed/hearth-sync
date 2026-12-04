@@ -433,8 +433,9 @@ struct Device {
     /// An armed `place-at-copy`: whether a folder, the path of the file
     /// whose conflict copy is about to be made, and the content.
     place_at_copy: Option<(bool, String, String)>,
-    /// An armed `after-crash`: the kind, the two paths, the content.
-    after_crash: Option<(RaceKind, String, String, String)>,
+    /// An armed `after-crash`: the deaths still to come before it, the
+    /// kind, the two paths, the content.
+    after_crash: Option<(u32, RaceKind, String, String, String)>,
     /// The process died with an `after-crash` armed: the person acts
     /// before the device's next step.
     after_crash_due: bool,
@@ -1981,7 +1982,12 @@ impl<'r> World<'r> {
         // The person's act of an armed `after-crash` comes before the
         // device's next step, outside the step that died (a change made
         // inside a step would be judged as the engine's own).
-        self.devices[d].after_crash_due = self.devices[d].after_crash.is_some();
+        let dev = &mut self.devices[d];
+        match dev.after_crash.as_mut() {
+            Some((left, ..)) if *left > 1 => *left -= 1,
+            Some(_) => dev.after_crash_due = true,
+            None => {}
+        }
     }
 
     /// `Fault::AfterCrash`: the process of device `d` died in its last
@@ -1989,7 +1995,7 @@ impl<'r> World<'r> {
     /// was running, so nobody tells the engine: its start finds what is
     /// there.
     fn after_crash_act(&mut self, d: usize) {
-        let Some((kind, old, new, content)) = self.devices[d].after_crash.take() else {
+        let Some((_, kind, old, new, content)) = self.devices[d].after_crash.take() else {
             return;
         };
         let disk = &self.devices[d].disk;
@@ -3464,10 +3470,11 @@ impl<'r> World<'r> {
                 self.races_armed += 1;
                 self.devices[d].race = Some((*kind, (*n).max(1), content, *order));
             }
-            Fault::AfterCrash(kind, old, new) => {
+            Fault::AfterCrash(n, kind, old, new) => {
                 let content = race_content(self.races_armed);
                 self.races_armed += 1;
-                self.devices[d].after_crash = Some((*kind, old.clone(), new.clone(), content));
+                self.devices[d].after_crash =
+                    Some(((*n).max(1), *kind, old.clone(), new.clone(), content));
             }
             Fault::PlaceAtCopy(folder, path) => {
                 let content = race_content(self.races_armed);
