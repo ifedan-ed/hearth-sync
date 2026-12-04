@@ -1337,6 +1337,49 @@ fn transient_name_never_a_base(w: &Witness, obs: &Observation, device: &str, out
     }
 }
 
+/// Whether Hearth's entry `entry`, deleted at Hearth's `path`, is by the
+/// world's own record an item the device's person took away: the device
+/// held it as synced at the last settled point (`Witness::settled_ids`)
+/// at or below a place the person took away since (`taken`, as the volume
+/// compares names), and on Hearth it is still that folder or inside it.
+/// "Inside" is asked of the entries, never of the names: one of the
+/// folders above `path` is the entry the device held at the taken place.
+/// A folder above is read from Hearth as the step left it, or, where the
+/// same step deleted it too, from that request (a folder's delete split
+/// into its children's goes child first).
+fn still_inside_taken(
+    w: &Witness,
+    f: &StepFacts<'_>,
+    taken: &[String],
+    path: &str,
+    entry: u64,
+) -> bool {
+    let Some(settled_at) = w
+        .settled_ids
+        .iter()
+        .find_map(|(at, id)| (*id == entry).then_some(at))
+    else {
+        return false;
+    };
+    let above: Vec<u64> = path
+        .match_indices('/')
+        .filter_map(|(i, _)| {
+            let folder = &path[..i];
+            f.hearth_now.at_path(folder).or_else(|| {
+                f.requests
+                    .iter()
+                    .filter(|r| r.path.as_deref() == Some(folder))
+                    .find_map(|r| r.entry.as_deref()?.parse().ok())
+            })
+        })
+        .collect();
+    taken.iter().any(|t| {
+        settled_at == t
+            || (settled_at.starts_with(&format!("{t}/"))
+                && w.settled_ids.get(t).is_some_and(|id| above.contains(id)))
+    })
+}
+
 /// The lead's rule after E33: a folder a device deletes on Hearth (a
 /// folder's delete Hearth carried out, or whose answer was lost after it
 /// acted) is one that device's person took away since the last settled
@@ -1371,20 +1414,24 @@ fn folder_deletes_follow_a_person(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<
         // say where the person took the folder away (the archived seed
         // e59 on 0a9c495: the web renamed `d12` to `d13`, the person
         // deleted `d12`, and the delete of `d13/d2` was reported).
-        let settled_path = l
+        // Only while the entry is still the folder the person took away
+        // or inside it on Hearth (`still_inside_taken`): R8's survivor,
+        // which another side moved out, is no delete of the person's
+        // (plan 3.17; the delta review of 2026-12-04, B2c).
+        let by_settled_record = l
             .entry
             .as_deref()
             .and_then(|e| e.parse::<u64>().ok())
-            .and_then(|e| w.settled_ids.iter().find(|(_, id)| **id == e))
-            .map(|(path, _)| path.clone());
-        let by_a_person = [Some(&k), device_path.as_ref(), settled_path.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|k| {
-                taken
-                    .iter()
-                    .any(|t| *k == *t || k.starts_with(&format!("{t}/")))
-            });
+            .is_some_and(|e| still_inside_taken(w, f, &taken, path, e));
+        let by_a_person = by_settled_record
+            || [Some(&k), device_path.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|k| {
+                    taken
+                        .iter()
+                        .any(|t| *k == *t || k.starts_with(&format!("{t}/")))
+                });
         if !by_a_person {
             out.push(found(
                 "I8",
@@ -4148,9 +4195,11 @@ mod tests {
 
     /// The archived seed e59 on 0a9c495: the folder the person took away
     /// is told by its entry too, where the device held it as synced at the
-    /// last settled point; Hearth's rename since, which the engine's rows
-    /// may have followed, changes nothing of whose delete it is. Another
-    /// entry at that Hearth path is nobody's delete.
+    /// last settled point; Hearth's rename of the folder above since,
+    /// which the engine's rows may have followed, changes nothing of whose
+    /// delete it is, as long as the entry is still inside the folder the
+    /// person took away (here that folder's own delete follows in the
+    /// same step). Another entry at that Hearth path is nobody's delete.
     #[test]
     fn a_folder_delete_follows_the_person_through_hearths_rename() {
         let d = disk();
@@ -4158,8 +4207,12 @@ mod tests {
         let mut delete = request("delete-folder", WriteFacts::DeleteFolder, "new/sub", b"");
         delete.removed.clear();
         delete.before = None;
+        let mut above = delete.clone();
+        above.path = Some("new".to_owned());
+        above.entry = Some("6".to_owned());
         let judge = |entry: &str| {
             let mut w = Witness::default();
+            w.settled_ids.insert("old".into(), 6);
             w.settled_ids.insert("old/sub".into(), 7);
             w.person_took_away("old");
             let mut l = delete.clone();
@@ -4169,13 +4222,43 @@ mod tests {
                 &d,
                 &before,
                 &obs(&[]),
-                &[l],
+                &[l, above.clone()],
                 RootState::Present,
                 &[],
             ))
         };
         assert_eq!(judge("7"), Vec::<&str>::new());
         assert_eq!(judge("8"), ["I8"]);
+    }
+
+    /// R8 (plan 3.17; the delta review of 2026-12-04, B2c, its probe): the
+    /// web moved `old/sub` out to `keep/sub` after the settled point and
+    /// the person deleted `old`. The survivor is no delete of the
+    /// person's, though the device held it inside `old` when last settled:
+    /// on Hearth it is no longer inside the folder the person took away.
+    #[test]
+    fn a_child_moved_out_of_the_deleted_folder_is_no_delete_of_the_persons() {
+        let d = disk();
+        let before = d.files();
+        let mut delete = request("delete-folder", WriteFacts::DeleteFolder, "keep/sub", b"");
+        delete.removed.clear();
+        delete.before = None;
+        delete.entry = Some("7".to_owned());
+        let mut w = Witness::default();
+        w.settled_ids.insert("old".into(), 6);
+        w.settled_ids.insert("old/sub".into(), 7);
+        w.settled_ids.insert("keep".into(), 5);
+        w.person_took_away("old");
+        let found = judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[]),
+            &[delete],
+            RootState::Present,
+            &[],
+        );
+        assert_eq!(kinds(&found), ["I8"]);
     }
 
     /// The lead's ruling on E36: a folder the person moved is no folder the
