@@ -2,6 +2,55 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-04: the whole proof clean on d1222ef, sharded (sync-model, branch model-fix, not merged; ready for the delta review)
+
+Continued from 9fc6d37, against the same plan and contract (Hearth
+904d7d83, through (s)); `CONTRACT` is not moved here. The proof now runs
+sharded: `.github/workflows/model-proof.yml` (34517f6) gives each span of
+2000 seeds its own runner on the public mirror, and the three
+determinism pairs run apart, compared byte for byte by a last job.
+
+| Seed | Fault | Fix |
+| --- | --- | --- |
+| 7352 (proof on a3cfe0b) | checker (`outcome::check_versions`) | a file a rename took out of sync is retired once; a later edit or delete of it out there retires nothing more |
+| 8451, companion (after 7352's fix) | checker (`LostDisk::update`) | a lost database's file that gives a content life again is allowed on Hearth once, not twice |
+| 13874 (proof on ac6f675) | checker (`outcome::check_versions`) | what a rename took out of sync stays retired once across settled points, until it is renamed back into sync |
+| 16189 and its family (proof on a3cfe0b) | stand-in (`mass_change`) | a pause during an approval names again only the windows still asked, none its plan left empty |
+| 17279 (proof on 333f51e) | checker (`LostDisk::update`) | a lost disk's files outside sync give no content life again |
+| 17864 (proof on a3cfe0b) | checker (`outcome::check_versions`) | another person's delete stands through a rename back into sync |
+| 26185, 49519 (proof on 869f05e) | checker (`outcome::check_versions`) | a rename out of sync ends the record of what the person made there; renamed back in, the file is a new version (42299's fix had kept the record) |
+| 40177, generated whole (proof on 276d118) | checker (mount let go) | a synced file moved into a folder let go at a mount's place is one file, not two |
+| 42299 (proof on 333f51e) | checker (`outcome::check_versions`) | what the person made follows their renames |
+
+Each has its regression `seed_<n>_*` and, where a rule narrowed, a
+companion. The readings are in docs/model.md ("Readings of the model's
+own, from the sharded proof on a3cfe0b"), what a runner must follow in
+docs/model-needs.md. There is no trace format change. The commits are
+34517f6 to d1222ef, then e8850fa (`crates/model/.gitattributes`: the
+Unicode data files stay LF on a Windows checkout, which fixes
+`name::tests::unicode_version_is_the_named_one` there; Linux results do
+not change).
+
+The proof, GitHub run 47311002077 on d1222ef's crates (proof-run
+00ec26a): 27 spans, seeds 0 to 53999, every cell required, all clean,
+and the determinism pairs at 0, 17000 and 52000 byte for byte the same
+(500 lines each):
+
+| First seed | sha256 of the digests |
+| --- | --- |
+| 0 | 5f1dbbfd90b560a32d0e4fc133f2510f98e9bcf714da40355e9b027e6e7e2ac4 |
+| 17000 | d0417debda59dbd1e6e40a3ad40642f9cd3b1fa539bfed214d5b2e32172d4e39 |
+| 52000 | e3c32c36609b4d6b66e617cad6ddc2604b364b8cfbc8aa1629dcab0542b1d591 |
+
+They are the digests of a3cfe0b, on the bench machine and on GitHub alike: the
+fixes are in the checkers and the stand-in's judging, not in what the
+scenarios generate. CI on e8850fa (run 47331518838): fmt, clippy and the
+tests pass on Linux, macOS and Windows.
+
+Open: restores from the trash are not judged; the items under "What is
+left" in docs/model.md stand; the chunk crate's Windows checkout is fixed
+at merge time.
+
 ## 2026-12-03: seeds 46119, 46152, 46812, 47204, 47329, 48046, 50642, 51322, 52513 and 47921, clippy and fmt on 9fc6d37 (sync-model, branch model-fix, not merged; the whole proof on this head to follow)
 
 Continued from 9fc6d37, against the same plan and contract (Hearth
