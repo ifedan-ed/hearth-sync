@@ -1341,6 +1341,30 @@ the delete go; a `holds_listed` on Hearth's `d1` reported) and
 `seed_5539_*` (with the companion: the mount moved off its place, the
 move goes within home).
 
+### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
+
+Each with its seed and regression in tests/regressions.rs; each that
+narrowed a rule has its companion.
+
+- A file the person took out of sync (renamed into a name outside it)
+  was retired by that rename, once. Replacing, retyping or deleting it
+  out there afterwards retires nothing more (seed 7352, and 13874 and
+  47002 the same: a checker fault in `outcome::check_outcome`; the copy
+  the person had made of it and brought into sync is a live version).
+- Where another person deletes or replaces the same file while a device
+  holds it out of sync, that act stands. The device's rename back out,
+  unseen by its engine, gives the file no life again (seed 17864: a
+  checker fault; Desk moved `d1/n2` out of `d1`, the web deleted it, and
+  Lap, offline, had renamed `d1` to `.DS_Store` and back to `n4`).
+- A pause shown while an approval runs names the running approval's
+  windows again only while the plan left still has items in them (seed
+  16189, and 9910, 12755, 13922, 15775, 39679, 45953 and 53108 the same: a
+  stand-in fault in `mass_change`). Between a pause and its confirmation
+  someone moved, deleted or retyped the folder of the counted files, and
+  the next pause named the emptied window again, which MR2's addition
+  reports: a confirmation must not restart a window the engine had no
+  reason to name.
+
 ### Readings of the model's own, from the open seeds of the proof on 054f9a9 (2026-12-03, night)
 
 Each with its seed and regression in tests/regressions.rs; each that

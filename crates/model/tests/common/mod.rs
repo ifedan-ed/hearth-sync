@@ -4311,9 +4311,23 @@ impl World {
         // proof on 4901640: each pause named one side, its confirmation
         // restarted that side only, and the other side's approved items
         // took it past the line again, pause after pause).
+        // Only those of them the plan left still has items in, though: a
+        // window whose approved items left the plan (moved by someone
+        // else into another mount, where the plan now counts them) has
+        // nothing to ask about, and naming it would restart a window for
+        // no cause (MR2's addition; seed 16189 of the proof on a3cfe0b:
+        // the web moved the fifty-one edited files of `d8` from home into
+        // `Team` between the pause and its confirmation, and the next
+        // pause named the disk's side of home beside `Team`'s).
         if crossing.is_empty() {
             return MassCounts::new();
         }
+        let still_asked = |key: &(bool, String)| {
+            [approved, &with]
+                .iter()
+                .any(|counts| counts.get(key).is_some_and(|files| !files.is_empty()))
+        };
+        let named: Vec<(bool, String)> = named.into_iter().filter(still_asked).collect();
         crossing
             .into_iter()
             .chain(named)

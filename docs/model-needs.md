@@ -420,6 +420,21 @@ other does not is a bug in one of the two checkers.
   folder (or file) is deleted and the new item made under the name the
   act gave, as the disk reads it (MR-retype-spelling).
 
+## What the seeds of the sharded proof on a3cfe0b ask of a runner
+
+No trace format changes. What an engine must do:
+
+- A mass-change pause shown while an earlier confirmation's plan runs
+  names, in its crossings, the windows the earlier pause named only
+  while the plan left still removes or overwrites something there. If
+  the files moved away (into another mount, by Hearth or by the person),
+  or were deleted or retyped, between the pause and its confirmation,
+  the window that emptied is not named again (seed 16189 and the others
+  of its family).
+- A file the person renamed into a name outside sync, and then edited
+  or deleted there, was sent as a delete once: nothing more goes for it
+  (seed 7352).
+
 ## What the open seeds of the proof on 054f9a9 (spans 46000 to 50000) ask of a runner
 
 No trace format changes. What an engine must do:

@@ -16685,3 +16685,368 @@ fn seed_52513_companion_the_returned_mounts_folder_deleted_is_missing() {
         all_found(&wrong)
     );
 }
+
+/// Seed 7352 (I7 reported wrongly, of the proof on a3cfe0b, span 6000;
+/// seeds 13874 and 47002 the same). A checker fault, in
+/// `outcome::check_outcome`: Lap copied the synced `n2` to `Thumbs.db`,
+/// and offline renamed `n2` to `n4`, the copy to `n2` and `n4` on to
+/// `Thumbs.db`, then edited `Thumbs.db`. The last rename is the delete for
+/// sync of the original (R21 part 2) and retired `c3` once; the edit of
+/// the file out there retired it a second time, while the copy at `n2`,
+/// a version the person made, went up and was live. Fixed: replacing or
+/// deleting a file the person took out of sync retires nothing more.
+const SEED_7352: &str = r#"hearth-sync-scenario 2
+seed 7352
+device "Lap" ntfs +0
+---
+web create "n1" c3
+"Lap" rename "n1" "n2"
+"Lap" copy "n2" "Thumbs.db"
+fault "Lap" offline
+"Lap" rename "n2" "n4"
+"Lap" rename "Thumbs.db" "n2"
+"Lap" rename "n4" "Thumbs.db"
+fault "Lap" online
+"Lap" edit "Thumbs.db" c8
+settle
+"#;
+
+#[test]
+fn seed_7352_a_file_taken_out_of_sync_is_retired_once() {
+    passes_text(SEED_7352);
+}
+
+/// Its companion: the copy at `n2` is live, and losing it from Hearth and
+/// the disk is reported.
+#[test]
+fn seed_7352_companion_the_copy_brought_in_is_live() {
+    let wrong = last_settled_changed(&Scenario::parse(SEED_7352).expect("the scenario"), |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.remove("n2");
+            t.ids.remove("n2");
+        });
+        let lap = s.devices.get_mut("Lap").expect("device");
+        lap.tree = edited(&lap.tree, |t| {
+            t.entries.remove("n2");
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I1, "c3"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 17864 (I1 reported wrongly, of the proof on a3cfe0b, span 16000).
+/// A checker fault, in `outcome::check_outcome`: Lap, offline, renamed
+/// `d1` to `.DS_Store` (a delete for sync of `d1/n2`) and back to `n4`
+/// (a move its engine never saw, so no delete); meanwhile Desk moved
+/// `d1/n2` to `n2` and the web deleted it. The web's delete of the same
+/// file was folded into the retirement Lap's rename had made, and the
+/// rename back undid both. Fixed: where another person also deleted or
+/// replaced a file a device took out of sync, the rename back out gives
+/// it no life again.
+const SEED_17864: &str = r#"hearth-sync-scenario 2
+seed 17864
+device "Lap" ext4 +3600
+device "Desk" hfsplus +0
+---
+web mkdir "d1"
+web create "d1/n2" c1
+fault "Lap" offline
+"Desk" rename "d1/n2" "n2"
+"Lap" rename "d1" ".DS_Store"
+web delete "n2"
+"Lap" rename ".DS_Store" "n4"
+settle
+"#;
+
+#[test]
+fn seed_17864_a_delete_by_another_person_stands_through_a_rename_back() {
+    passes_text(SEED_17864);
+}
+
+/// Its companion: without the web's delete, `c1` is live, and losing it
+/// everywhere is reported.
+#[test]
+fn seed_17864_companion_without_the_delete_the_file_is_live() {
+    let text = SEED_17864.replace("web delete \"n2\"\n", "");
+    assert_ne!(text, SEED_17864);
+    passes_text(&text);
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        let gone = |t: &mut PathTree| {
+            let paths: Vec<String> = t
+                .entries
+                .iter()
+                .filter(|(_, k)| k.hash().is_some_and(|h| h == "c1"))
+                .map(|(p, _)| p.clone())
+                .collect();
+            for p in paths {
+                t.entries.remove(&p);
+                t.ids.remove(&p);
+            }
+        };
+        s.server.tree = edited(&s.server.tree, gone);
+        for d in s.devices.values_mut() {
+            d.tree = edited(&d.tree, gone);
+        }
+    });
+    assert!(
+        reported(&wrong, Guarantee::I1, "c1"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 16189 (3.11 reported wrongly, of the proof on a3cfe0b, span 16000;
+/// seeds 9910, 12755, 13922, 15775, 45953 and 53108 the same, 39679
+/// below). A stand-in fault, in `mass_change`: Lap's plan to take the
+/// web's fifty-one edits of `d8` paused (the disk's side of home); the
+/// web then moved `d8` into the share `Team`, and the confirmed plan
+/// paused again for `Team`. A pause shown while an approval runs names
+/// the running approval's windows too (seed 6630), and so it named home's
+/// as well, where nothing of the plan was left: MR2's addition reports
+/// such a window. Fixed: a running approval's window is named again only
+/// while the plan left still has items in it.
+const SEED_16189: &str = r#"hearth-sync-scenario 2
+seed 16189
+device "Lap" ext4 +19800
+mount "Team" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+web mkdir "d8"
+web create "d8/n2" c7
+web create "d8/n3" c8
+web create "d8/n4" c18
+web create "d8/n5" c19
+web create "d8/n6" c20
+web create "d8/n7" c21
+web create "d8/n8" c22
+web create "d8/n9" c23
+web create "d8/n10" c24
+web create "d8/n11" c25
+web create "d8/n12" c26
+web create "d8/n13" c27
+web create "d8/n14" c28
+web create "d8/n15" c29
+web create "d8/n16" c30
+web create "d8/n17" c31
+web create "d8/n18" c32
+web create "d8/n19" c33
+web create "d8/n20" c34
+web create "d8/n21" c35
+web create "d8/n22" c36
+web create "d8/n23" c37
+web create "d8/n24" c38
+web create "d8/n25" c39
+web create "d8/n26" c40
+web create "d8/n27" c41
+web create "d8/n28" c42
+web create "d8/n29" c43
+web create "d8/n30" c44
+web create "d8/n31" c45
+web create "d8/n32" c46
+web create "d8/n33" c47
+web create "d8/n34" c48
+web create "d8/n35" c49
+web create "d8/n36" c50
+web create "d8/n37" c51
+web create "d8/n38" c52
+web create "d8/n39" c53
+web create "d8/n40" c54
+web create "d8/n41" c55
+web create "d8/n42" c56
+web create "d8/n43" c57
+web create "d8/n44" c58
+web create "d8/n45" c59
+web create "d8/n46" c60
+web create "d8/n47" c61
+web create "d8/n48" c62
+web create "d8/n49" c63
+web create "d8/n50" c64
+web create "d8/n51" c65
+web create "d8/n52" c66
+fault "Lap" offline
+web edit "d8/n2" c67
+web edit "d8/n3" c68
+web edit "d8/n4" c78
+web edit "d8/n5" c79
+web edit "d8/n6" c80
+web edit "d8/n7" c81
+web edit "d8/n8" c82
+web edit "d8/n9" c83
+web edit "d8/n10" c84
+web edit "d8/n11" c85
+web edit "d8/n12" c86
+web edit "d8/n13" c87
+web edit "d8/n14" c88
+web edit "d8/n15" c89
+web edit "d8/n16" c90
+web edit "d8/n17" c91
+web edit "d8/n18" c92
+web edit "d8/n19" c93
+web edit "d8/n20" c94
+web edit "d8/n21" c95
+web edit "d8/n22" c96
+web edit "d8/n23" c97
+web edit "d8/n24" c98
+web edit "d8/n25" c99
+web edit "d8/n26" c100
+web edit "d8/n27" c101
+web edit "d8/n28" c102
+web edit "d8/n29" c103
+web edit "d8/n30" c104
+web edit "d8/n31" c105
+web edit "d8/n32" c106
+web edit "d8/n33" c107
+web edit "d8/n34" c108
+web edit "d8/n35" c109
+web edit "d8/n36" c110
+web edit "d8/n37" c111
+web edit "d8/n38" c112
+web edit "d8/n39" c113
+web edit "d8/n40" c114
+web edit "d8/n41" c115
+web edit "d8/n42" c116
+web edit "d8/n43" c117
+web edit "d8/n44" c118
+web edit "d8/n45" c119
+web edit "d8/n46" c120
+web edit "d8/n47" c121
+web edit "d8/n48" c122
+web edit "d8/n49" c123
+web edit "d8/n50" c124
+web edit "d8/n51" c125
+web edit "d8/n52" c126
+fault "Lap" online
+web rename "d8" "Team/d10"
+confirm "Lap"
+confirm "Lap"
+settle
+"#;
+
+#[test]
+fn seed_16189_a_pause_names_no_window_its_plan_left() {
+    passes_text(SEED_16189);
+}
+
+/// The same fault, the plan changed by the person instead (seed 39679 of
+/// the proof on a3cfe0b, span 38000): Desk deleted `d12` while the pause
+/// for the web's edits in it stood.
+const SEED_39679: &str = r#"hearth-sync-scenario 2
+seed 39679
+device "Desk" fat -18000
+---
+web mkdir "d12"
+web create "d12/n2" c144
+web create "d12/n3" c145
+web create "d12/n4" c146
+web create "d12/n5" c147
+web create "d12/n6" c148
+web create "d12/n7" c149
+web create "d12/n8" c150
+web create "d12/n9" c151
+web create "d12/n10" c152
+web create "d12/n11" c153
+web create "d12/n12" c154
+web create "d12/n13" c155
+web create "d12/n14" c156
+web create "d12/n15" c157
+web create "d12/n16" c158
+web create "d12/n17" c159
+web create "d12/n18" c160
+web create "d12/n19" c161
+web create "d12/n20" c162
+web create "d12/n21" c163
+web create "d12/n22" c164
+web create "d12/n23" c165
+web create "d12/n24" c166
+web create "d12/n25" c167
+web create "d12/n26" c168
+web create "d12/n27" c169
+web create "d12/n28" c170
+web create "d12/n29" c171
+web create "d12/n30" c172
+web create "d12/n31" c173
+web create "d12/n32" c174
+web create "d12/n33" c175
+web create "d12/n34" c176
+web create "d12/n35" c177
+web create "d12/n36" c178
+web create "d12/n37" c179
+web create "d12/n38" c180
+web create "d12/n39" c181
+web create "d12/n40" c182
+web create "d12/n41" c183
+web create "d12/n42" c184
+web create "d12/n43" c185
+web create "d12/n44" c186
+web create "d12/n45" c187
+web create "d12/n46" c188
+web create "d12/n47" c189
+web create "d12/n48" c190
+web create "d12/n49" c191
+web create "d12/n50" c192
+web create "d12/n51" c193
+web create "d12/n52" c194
+web create "d12/n53" c195
+web edit "d12/n3" c205
+web edit "d12/n4" c206
+web edit "d12/n5" c207
+web edit "d12/n6" c208
+web edit "d12/n7" c209
+web edit "d12/n8" c210
+web edit "d12/n9" c211
+web edit "d12/n10" c212
+web edit "d12/n11" c213
+web edit "d12/n12" c214
+web edit "d12/n13" c215
+web edit "d12/n14" c216
+web edit "d12/n15" c217
+web edit "d12/n16" c218
+web edit "d12/n17" c219
+web edit "d12/n18" c220
+web edit "d12/n19" c221
+web edit "d12/n20" c222
+web edit "d12/n21" c223
+web edit "d12/n22" c224
+web edit "d12/n23" c225
+web edit "d12/n24" c226
+web edit "d12/n25" c227
+web edit "d12/n26" c228
+web edit "d12/n27" c229
+web edit "d12/n28" c230
+web edit "d12/n29" c231
+web edit "d12/n30" c232
+web edit "d12/n31" c233
+web edit "d12/n32" c234
+web edit "d12/n33" c235
+web edit "d12/n34" c236
+web edit "d12/n35" c237
+web edit "d12/n36" c238
+web edit "d12/n37" c239
+web edit "d12/n38" c240
+web edit "d12/n39" c241
+web edit "d12/n40" c242
+web edit "d12/n41" c243
+web edit "d12/n42" c244
+web edit "d12/n43" c245
+web edit "d12/n44" c246
+web edit "d12/n45" c247
+web edit "d12/n46" c248
+web edit "d12/n47" c249
+web edit "d12/n48" c250
+web edit "d12/n49" c251
+web edit "d12/n50" c252
+web edit "d12/n51" c253
+web edit "d12/n52" c254
+web edit "d12/n53" c255
+"Desk" delete "d12"
+confirm "Desk"
+confirm "Desk"
+settle
+"#;
+
+#[test]
+fn seed_39679_a_pause_names_no_window_its_plan_left_after_a_delete() {
+    passes_text(SEED_39679);
+}
