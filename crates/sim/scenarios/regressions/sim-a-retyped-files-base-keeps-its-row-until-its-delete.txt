@@ -1,0 +1,25 @@
+# The simulator's own fault (quick 21099 on 0a9c495, shrunk): the person
+# makes a synced file a folder on Desk, offline, while Phone-1 renames
+# the file. Desk's delete of the entry is refused once (it moved), the
+# new folder goes up first, and for a while Desk holds two bases at
+# "d3/f5.txt": the file's, whose delete still waits, and the folder's.
+# The model's adapter showed the folder's row there, so the model judged
+# the delete as of a content the device had not synced (I3). The row kept
+# is the file's until its delete is done; every judge passes.
+hearth-sync-scenario 2
+seed 21099
+device "Desk" fat +0
+device "Phone-1" fat +0
+---
+web mkdir "d2"
+web mkdir "d3"
+web create "f4.txt" c1
+web create "d3/f5.txt" c2
+settle
+fault "Desk" offline
+"Desk" retype "d3/f5.txt" c75
+"Phone-1" rename "d3/f5.txt" "d3/f15.txt"
+run 60
+settle
+expect hearth "d3/f5.txt" folder
+expect hearth "d3/f15.txt" absent

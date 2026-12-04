@@ -1351,7 +1351,15 @@ fn from_observation(
             // contents count; "recorded as synced"). The new item's row
             // shows once that removal has dropped the old base. Which
             // node the observation lists first is no reason for either.
-            let departed = n.remote.is_none();
+            // The same from the device's side (quick 21099 on 0a9c495):
+            // the person made a synced file a folder, the new folder is
+            // made on Hearth and gets its base while the file's delete
+            // still waits (another device had moved the entry, so the
+            // first delete was refused). The row kept is again the
+            // leaving node's, the file's: the synced record of the
+            // content its delete takes from Hearth, which I3 judges that
+            // request by.
+            let departed = n.remote.is_none() || n.local.is_none();
             if departed_at.get(&path).is_some_and(|was| *was && !departed) {
                 continue;
             }
@@ -1958,6 +1966,43 @@ mod tests {
             )),
             "{found:?}"
         );
+    }
+
+    /// The same from the device's side: the person makes a synced file
+    /// a folder while another device renames the file. The device's
+    /// first delete is refused, the new folder goes up first, and for a
+    /// while the device holds two bases at the old name. The synced tree
+    /// keeps the file's row until its delete is done, so the model judges
+    /// that request as of the device's synced content (quick 21099).
+    #[test]
+    fn a_base_whose_file_the_person_took_keeps_its_row_beside_the_new_folder() {
+        let sc = Scenario::parse(include_str!(
+            "../scenarios/regressions/sim-a-retyped-files-base-keeps-its-row-until-its-delete.txt"
+        ))
+        .expect("the scenario parses");
+        let ModelView::Reads(m) = model_view(&sc) else {
+            panic!("the model reads the scenario")
+        };
+        let mut rec = TraceRecorder::new(m, Names::of(&sc));
+        let report = run(&sc, &RunConfig::named(), &mut rec);
+        assert!(!report.failed(), "{}", report.summary(5));
+        let trace = rec.finish();
+        // The case is there: the device deleted the renamed entry.
+        assert!(
+            trace.steps.iter().any(|s| matches!(
+                &s.event,
+                mt::Event::Engine {
+                    device,
+                    action: mt::EngineAction::Request(mt::Request {
+                        kind: mt::RequestKind::Write(w),
+                        outcome: mt::Outcome::Done,
+                    }),
+                } if device == "Desk" && w.op == mt::WriteOp::DeleteFile && w.path == "d3/f15.txt"
+            )),
+            "Desk deletes the entry at the name the other device gave it"
+        );
+        let found = check_trace(&trace, &CheckConfig::plan_defaults());
+        assert_eq!(found, [], "every checker of the model passes");
     }
 
     /// Hearth's tree carries every entry's id, and at the settled point a
