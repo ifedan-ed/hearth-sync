@@ -2903,7 +2903,77 @@ fn listings(
             }
         }
     }
+    out.extend(clashes_have_a_holder(f, tree));
     (out, ex)
+}
+
+/// The lead's rule on quick 20556 (2026-12-04): "a listing whose only
+/// reason is another item's listing ends when that item's own reason
+/// ends; no pair may hold each other up." Plan 3.8 and R42: of the items
+/// at one name the holder keeps the name and syncs, or is listed for a
+/// reason of its own; only the others wait, listed `name_clash`. So among
+/// the items at a name where a `name_clash` listing stands (the device's
+/// by their disk item, Hearth's by their entry, as the volume compares
+/// names), one at least is not itself listed `name_clash`. Two listed
+/// only for each other, or a ring of more, is one finding at the name
+/// (the review of 2026-12-04, F5: each listing found "another item at the
+/// name" in the other, and both passed for good). A listing without a
+/// node names no item and is left to its own test.
+fn clashes_have_a_holder(
+    f: &SettledFacts<'_>,
+    tree: &BTreeMap<String, Option<(Hash, i64)>>,
+) -> Vec<Found> {
+    let kind = f.disk.kind();
+    // The items listed `name_clash`, and the names (volume keys) the
+    // listings stand at.
+    let mut clash_items: BTreeSet<u128> = BTreeSet::new();
+    let mut clash_entries: BTreeSet<u64> = BTreeSet::new();
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    for p in &f.obs.problems {
+        let Some(n) = p.node.and_then(|n| f.obs.node(n)) else {
+            continue;
+        };
+        if p.kind != ProblemKind::NameClash {
+            continue;
+        }
+        let (l, r) = node_paths(Some(n));
+        if let Some(l) = &l {
+            clash_items.extend(
+                f.disk
+                    .item_id(&LocalPath::from_strs(&l.split('/').collect::<Vec<_>>())),
+            );
+        }
+        clash_entries.extend(n.remote.as_ref().and_then(|x| x.id.0.parse::<u64>().ok()));
+        for at in [l, r].into_iter().flatten() {
+            names.entry(key(kind, &at)).or_insert(at);
+        }
+    }
+    let mut out = Vec::new();
+    for (name, shown) in names {
+        let here = person_view(f.disk)
+            .into_keys()
+            .filter(|x| key(kind, x) == name)
+            .filter_map(|x| {
+                f.disk
+                    .item_id(&LocalPath::from_strs(&x.split('/').collect::<Vec<_>>()))
+            })
+            .collect::<Vec<_>>();
+        let there = tree
+            .keys()
+            .filter(|x| key(kind, x) == name)
+            .filter_map(|x| f.hearth.at_path(x))
+            .collect::<Vec<_>>();
+        let a_holder = here.iter().any(|x| !clash_items.contains(x))
+            || there.iter().any(|x| !clash_entries.contains(x));
+        if !a_holder && here.len() + there.len() > 1 {
+            out.push(found(
+                "I10",
+                Some(shown),
+                "every item at this name is listed name_clash for another: none holds the name (the lead's rule on quick 20556: no pair may hold each other up)".to_owned(),
+            ));
+        }
+    }
+    out
 }
 
 /// The lead's ruling on R-E2EE-MOVE as a world rule (review 2026-12-01
@@ -6055,6 +6125,58 @@ mod tests {
         w.person_took_away("old");
         let found = judged(&mut w, &d, &before, &o, &[delete], RootState::Present, &[]);
         assert_eq!(kinds(&found), ["I8"]);
+    }
+
+    /// The review of 2026-12-04, F5 (its probe; the lead's rule on quick
+    /// 20556: "no pair may hold each other up"): the person's file
+    /// `n1.pdf` on the device and Hearth's folder `n1.pdf`, each listed
+    /// `NameClash` for the other and for nothing else. With the folder
+    /// not listed (it holds the name) the file's listing stands.
+    #[test]
+    fn two_items_listed_name_clash_only_for_each_other_are_found() {
+        let mut h = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
+        assert!(h.web_mkdir("n1.pdf"));
+        assert!(h.web_write("n1.pdf/n3.pdf", b"n".to_vec(), true));
+        let mut d = disk();
+        d.person_write(&p("n1.pdf"), b"mine", 0).expect("written");
+        let mut o = obs(&[("n1.pdf", b"mine"), ("n1.pdf", b"")]);
+        let file = &mut o.nodes[0];
+        file.remote = None;
+        file.remote_path = None;
+        file.synced = None;
+        if let (Some(l), Some(id)) = (file.local.as_mut(), d.item_id(&p("n1.pdf"))) {
+            l.file_id.id = id;
+        }
+        let folder = &mut o.nodes[1];
+        folder.local = None;
+        folder.local_path = None;
+        folder.synced = None;
+        if let (Some(r), Some(id)) = (folder.remote.as_mut(), h.at_path("n1.pdf")) {
+            r.id = RemoteId(id.to_string());
+            r.kind = Kind::Folder;
+        }
+        let listing = |node, reason: &str| ProblemView {
+            node: Some(NodeId(node)),
+            path: "n1.pdf".to_owned(),
+            kind: ProblemKind::NameClash,
+            reason: reason.to_owned(),
+            count: 1,
+        };
+        o.problems = vec![
+            listing(1, "the name is held on Hearth by an item that cannot sync"),
+            listing(
+                2,
+                "the name is held on this device by \"n1.pdf\", which cannot sync",
+            ),
+        ];
+        let found = settled_on(&d, &h, &o, &Witness::default());
+        assert_eq!(
+            kinds(&found),
+            ["I10"],
+            "two listings, each the other's only reason"
+        );
+        o.problems.pop();
+        assert_none(&settled_on(&d, &h, &o, &Witness::default()));
     }
 
     /// The review of 2026-12-04, F2 (its probe): the share's count was
