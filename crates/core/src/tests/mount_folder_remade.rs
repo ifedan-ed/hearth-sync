@@ -145,7 +145,8 @@ fn seed_20943_the_same_when_the_new_folder_itself_is_told() {
 /// read as missing and were deleted on Hearth after the quiet period.
 #[test]
 fn seed_20943_the_same_when_only_the_new_folder_is_told() {
-    for (seed, volume) in [(20_959, Volume::Reuses), (20_960, Volume::ReusesNoBirth)] {
+    {
+        let (seed, volume) = (20_959, Volume::Reuses);
         let (mut w, mut e) = synced_mount(seed, "team", 31, volume);
         assert!(delete_and_make_again(&mut w), "the number was reused");
         e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
@@ -280,13 +281,175 @@ fn a_home_folder_with_children_made_again_is_the_same_on_every_volume() {
 
 /// A volume without birth times (the one rule of docs/core-design.md, "A
 /// folder's identity"): a synced mount's folder under its known number is
-/// the known one only while a known child is still inside it. Made again
-/// empty, or with only new items, it is the person's.
+/// the known one unless it holds something and nothing in it is known,
+/// by number and content or by name. Made again with only new items, it
+/// is the person's.
 #[test]
-fn without_birth_times_a_mounts_folder_made_again_holds_no_known_child_and_is_the_persons() {
-    scene_a(20_952, Volume::ReusesNoBirth, false);
-    scene_a(20_953, Volume::ReusesNoBirth, true);
+fn without_birth_times_a_mounts_folder_made_again_with_new_items_is_the_persons() {
     scene_b(20_954, Volume::ReusesNoBirth);
+}
+
+/// A share of one file, `Team/n1`, synced on a volume without birth
+/// times; versions off, as in the simulator's scene.
+fn a_share_of_one_file_without_birth_times(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.fs.birth_times = false;
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.mount_mut("team:1").versions = false;
+    w.remote.mount_mut("team:1").perms = 7;
+    w.remote.client_write(&["Team", "n1"], b"c2");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// The simulator's regression e61 on a volume without birth times: the
+/// person edits the share's only file, by a save that replaces it or in
+/// place, and the web deletes it. The share's folder is the known one
+/// (the file is inside under its name): row B sends the edit up as new,
+/// and nothing is listed. Before, the folder read as made again after
+/// any edit of its only known file, and the share stopped for good,
+/// listed `mount_root_missing` and `mount_place_taken`.
+#[test]
+fn without_birth_times_an_edit_of_a_shares_only_file_is_not_the_folder_made_again() {
+    for (seed, replace, deleted) in [
+        (61_001, true, true),
+        (61_002, false, true),
+        (61_003, true, false),
+        (61_004, false, false),
+    ] {
+        let (mut w, mut e) = a_share_of_one_file_without_birth_times(seed);
+        if replace {
+            w.fs.save_by_rename(&["Team", "n1"], b"c7");
+        } else {
+            w.fs.write(&["Team", "n1"], b"c7");
+        }
+        if deleted {
+            w.remote.client_delete(&["Team", "n1"]);
+        }
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_eq!(
+            w.remote.read_path(&["Team", "n1"]).as_deref(),
+            Some(&b"c7"[..]),
+            "replace {replace}, deleted {deleted}"
+        );
+        assert_converged(&w, &e);
+    }
+}
+
+/// The same rule's other ordinary changes, without birth times: some
+/// files renamed (one known file is still inside), and the folder
+/// emptied by the person (their deletions, sent as such). Neither is
+/// the folder made again.
+#[test]
+fn without_birth_times_renames_and_an_emptied_mounts_folder_are_the_persons_changes() {
+    let (mut w, mut e) = synced_mount(61_005, "team", 31, Volume::ReusesNoBirth);
+    w.fs.rename(&["Team", "f3.txt"], &["Team", "g3.txt"]);
+    w.fs.save_by_rename(&["Team", "f8.txt"], b"c129");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["Team", "g3.txt"]).as_deref(),
+        Some(&b"c3"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "f8.txt"]).as_deref(),
+        Some(&b"c129"[..])
+    );
+    w.fs.remove(&["Team", "g3.txt"]);
+    w.fs.remove(&["Team", "f8.txt"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_empty(&w.remote.files());
+    assert_converged(&w, &e);
+}
+
+/// The rule's first limit (docs/core-design.md, "A folder's identity"),
+/// pinned as it behaves: on a volume without birth times that hands the
+/// number out again, a mount's folder deleted and made again EMPTY
+/// between two looks cannot be told from the folder emptied, and reads
+/// as emptied: the mount's files are the person's deletions and leave
+/// Hearth (into its trash, the mount having one).
+#[test]
+fn without_birth_times_a_mounts_folder_made_again_empty_reads_as_emptied() {
+    let (mut w, mut e) = synced_mount(61_006, "team", 31, Volume::ReusesNoBirth);
+    assert!(delete_and_make_again(&mut w), "the number was reused");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_empty(&w.remote.files());
+    assert_nothing_lost(&w, &[b"c3", b"c128"]);
+}
+
+/// The same limit behind R1's question: where the files that would
+/// leave cross the mass-change bound, the engine asks before the first
+/// removal and nothing has left Hearth.
+#[test]
+fn without_birth_times_a_large_mounts_folder_made_again_empty_asks_first() {
+    let (mut w, mut e) = synced_mount(61_007, "team", 31, Volume::ReusesNoBirth);
+    for i in 0..60 {
+        w.remote
+            .client_write(&["Team", format!("m{i:02}.txt").as_str()], b"m");
+    }
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(delete_and_make_again(&mut w), "the number was reused");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    let asked = super::e54_e61::run_to_question(&mut w, &mut e);
+    assert!(asked.is_some(), "R1 asks before the first removal");
+    assert_eq!(w.remote.files().len(), 62, "nothing has left Hearth");
+}
+
+/// The rule's second limit, pinned as it behaves: made again with a file
+/// under a name the mount had, the folder reads as the known one: that
+/// file goes up as an edit of the mount's file, and the mount's other
+/// file reads as deleted.
+#[test]
+fn without_birth_times_a_mounts_folder_made_again_with_an_old_name_reads_as_edited() {
+    let (mut w, mut e) = synced_mount(61_008, "team", 31, Volume::ReusesNoBirth);
+    assert!(delete_and_make_again(&mut w), "the number was reused");
+    w.fs.write(&["Team", "f3.txt"], b"mine");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["Team", "f3.txt"]).as_deref(),
+        Some(&b"mine"[..])
+    );
+    assert!(w.remote.read_path(&["Team", "f8.txt"]).is_none());
+    assert_nothing_lost(&w, &[b"c128", b"mine"]);
+}
+
+/// No rule is needed where the folder was seen missing between: the
+/// device reads the removal first (the mount is listed
+/// `mount_root_missing`, E70), and the folder the person then makes
+/// under the old number is theirs. Nothing of the mount leaves Hearth
+/// and nothing is sent.
+#[test]
+fn without_birth_times_a_mounts_folder_seen_missing_then_made_again_is_the_persons() {
+    let (mut w, mut e) = synced_mount(61_009, "team", 31, Volume::ReusesNoBirth);
+    let old = w.fs.file_id_at(&["Team"]);
+    w.fs.remove(&["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    let before = w.remote.log.len();
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.write(&["Team", "mine.txt"], b"c7");
+    assert_eq!(w.fs.file_id_at(&["Team"]), old, "the number was reused");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_the_mount_is_untouched(&w, &e, before);
+    assert!(w.remote.read_path(&["Team", "mine.txt"]).is_none());
 }
 
 /// The other half of that rule: while a known child is inside, the folder

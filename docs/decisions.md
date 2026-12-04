@@ -2,6 +2,53 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): a mount's folder without a birth time is the known one unless everything in it is new (the lead's ruling; the simulator's regression e61)
+
+The fault, a regression of the merged mount branch: on a volume without
+birth times a synced mount's folder under its number was the known one
+only while a known child was inside by number and content
+(`is_known_child`: for a file, its size and mtime as known). Any edit of
+the share's only file, by a save that replaces it or in place, made the
+share's own folder read as made again: the share was listed
+`mount_root_missing` and `mount_place_taken` and nothing of it synced
+again.
+
+The rule (the lead's yes of 2026-12-04): without a birth time on either
+reading, a synced mount's folder found under its number is the known
+folder unless it holds something and nothing in it is known by number
+and content or by a known child's name and kind. An ordinary save, an
+edit in place or the person emptying the folder must never stop a
+share.
+
+Limits, only on volumes with no birth times that hand the number out
+again (NFS exports and some FUSE and network file systems), and only for
+a delete and make-again between two looks; what happens then is what the
+person's own removals mean anyway:
+
+1. Made again empty reads as emptied: the mount's files are removed on
+   Hearth, behind R1's question where it applies and into Hearth's trash
+   where the mount has one.
+2. Made again with a file under a name the mount had: that file goes up
+   as an edit of the mount's file and the rest read as deleted.
+
+Where: `Engine::folder_known_here`, `has_known_name` (engine/scan.rs);
+docs/core-design.md, "A folder's identity". The two listings seen
+together in the regression were two nodes at one path (the mount's root
+`mount_root_missing`, the folder read as the person's
+`mount_place_taken`), E70's true state for a real make-again; in the
+save scene neither arises now. Scenes in tests/mount_folder_remade.rs:
+`without_birth_times_an_edit_of_a_shares_only_file_is_not_the_folder_made_again`
+(replace and in place, with and without the web's delete) and
+`without_birth_times_renames_and_an_emptied_mounts_folder_are_the_persons_changes`
+fail before; `..._made_again_with_new_items_is_the_persons` (20837's
+scene) stays; the limits are pinned by
+`..._made_again_empty_reads_as_emptied`,
+`..._a_large_mounts_folder_made_again_empty_asks_first` and
+`..._made_again_with_an_old_name_reads_as_edited`; the seen-missing case
+by `..._seen_missing_then_made_again_is_the_persons`. The scene of 20943
+without birth times (made again empty) is limit 1 now and left the
+tests that expected the mount untouched.
+
 ## 2026-12-04: review-core7's notes: known and not changed; ruled and not built
 
 Known, not changed (the lead's confirmations; no code):

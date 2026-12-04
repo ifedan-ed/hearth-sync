@@ -151,18 +151,39 @@ were kept: either reading without one). One rule, no guess:
   known one by its number. Rule 2 would keep its node by the name
   anyway, so no answer could change what is synced, and no read is spent
   on it.
-- At its own place, a synced mount's folder is the known one only while
-  one of its known children is still inside it; or when the tree knows
-  no child of it, where nothing on such a volume tells the two folders
-  apart and nothing of the mount can read as deleted. So on such a
-  volume a mount's folder synced empty, deleted and made again under its
-  number is the mount's folder, and what is put in it goes into the
-  mount; and a mount's folder whose known children are all gone at one
-  read, under its own number, is taken as made again
-  (`mount_root_missing`, `mount_place_taken`, nothing deleted on Hearth)
-  also when the person only emptied it. The second is the safe side of a
-  question the volume cannot answer: nothing of a mount is removed on
-  Hearth on evidence that fits a folder made again.
+- At its own place, a synced mount's folder is the known one unless it
+  holds something and nothing in it is known: neither by number and
+  content (a known child, below) nor by the name and kind of a known
+  child (`has_known_name`). What sync leaves alone (ignored names) does
+  not count as something it holds. So an ordinary save (a new file
+  renamed over the old: the name stays, the number changes), an edit in
+  place (the size and the time change), a rename of some of its files
+  and the person emptying it are never the folder made again; made
+  again with only new items it is the person's (`mount_root_missing`,
+  `mount_place_taken`, nothing sent, nothing deleted on Hearth).
+- A folder seen missing between two looks needs no rule: its picture is
+  gone or held as missing, so it is not found at its own place under
+  its number.
+
+Limits of that rule, both only on a volume that keeps no birth times
+and hands a freed number out again (NFS exports and some FUSE and
+network file systems; not ext4, APFS, NTFS or HFS+ as the scanner reads
+them), and only when the mount's folder is deleted and made again
+between two looks:
+
+1. Made again empty, it reads as emptied: the mount's files read as the
+   person's deletions and are deleted on Hearth, behind R1's question
+   where the count crosses it, and into Hearth's trash where the mount
+   has one.
+2. Made again with a file under a name the mount had, it reads as the
+   known folder: that file goes up as an edit of the mount's file, and
+   the rest read as deleted, as in 1.
+
+What happens then is what the person's own removals mean anyway. The
+other choice (empty reads as made again) would stop a share, listed,
+whenever the person empties its folder on such a volume, and the rule
+before this one (a known child by number and content only) stopped it
+after any edit of its only file (the simulator's regression e61).
 
 A known child is an entry under a known child's number that is of its
 kind and, for a file, the known file by rule 3's own test (its size and
