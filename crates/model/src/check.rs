@@ -2091,12 +2091,21 @@ impl Removal<'_> {
                     || place.is_some_and(|p| *p == q)
                     || moved()
             };
+            // Or the entry left Hearth's current files (the lead's
+            // ruling on M22, 2026-12-04, provisional until the owner
+            // confirms: "R52's accepted risk is about the content, not
+            // the step that removes it ... it may leave the device by
+            // the download of what the act wrote or of a later content
+            // of the same entry, or by Hearth's delete or trash of that
+            // same entry"; the simulator's quick seeds 20801, 20577).
+            let entry_gone = place.is_none();
             let written = self.backend.get(id)?.iter().any(|(old, _)| {
                 old == h
-                    && a.tree
-                        .entries
-                        .iter()
-                        .any(|(q, k)| k.hash().is_some_and(|now| now != h) && at_entry(q))
+                    && (entry_gone
+                        || a.tree
+                            .entries
+                            .iter()
+                            .any(|(q, k)| k.hash().is_some_and(|now| now != h) && at_entry(q)))
             });
             (versions && written).then_some(*id)
         })

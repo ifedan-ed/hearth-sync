@@ -19104,3 +19104,128 @@ fn sim_20869_companion_an_unsynced_content_or_another_entrys_is_still_reported()
     );
 }
 
+/// The run of `text` in which device `name` does not read the feed
+/// between the backend edit of `path` and the web's next act (the
+/// simulator's quick seed 20801): its engine's steps between the two are
+/// taken out, and its file and synced row keep the content from before
+/// the backend edit until the engine takes the file off the disk.
+/// Returns the trace and the step that takes it off.
+fn not_read_before_the_next_act(text: &str, name: &str, path: &str) -> (Trace, usize) {
+    let sc = Scenario::parse(text).expect("the scenario");
+    let mut t = run(&sc, Mutant::None);
+    let edit = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(
+                &s.event,
+                Event::Admin(hearth_sync_model::scenario::AdminOp::BackendEdit { .. })
+            )
+        })
+        .expect("the backend edit");
+    let old = t.steps[edit - 1].after.devices[name]
+        .tree
+        .entries
+        .get(path)
+        .cloned()
+        .expect("the synced file");
+    let next = (edit + 1..t.steps.len())
+        .find(|i| matches!(&t.steps[*i].event, Event::Person { .. }))
+        .expect("the web's act");
+    t.steps.drain(edit + 1..next);
+    let gone = (edit + 1..t.steps.len())
+        .find(|i| !t.steps[*i].after.devices[name].tree.entries.contains_key(path))
+        .expect("the file taken off the disk");
+    for step in &mut t.steps[edit..gone] {
+        let d = step.after.devices.get_mut(name).expect("the device");
+        d.tree = edited(&d.tree, |tree| {
+            tree.entries.insert(path.to_string(), old.clone());
+        });
+        d.synced = edited(&d.synced, |tree| {
+            tree.entries.insert(path.to_string(), old.clone());
+        });
+    }
+    (t, gone)
+}
+
+/// The simulator's quick seeds 20801 and 20577, and the lead's ruling on
+/// question M22 (2026-12-04, provisional until the owner confirms;
+/// docs/model.md): "R52's accepted risk is about the content, not the
+/// step that removes it." A backend act replaced the synced `c2` of
+/// `f4.txt` (home keeps versions; `c2` never became a version), and the
+/// web deleted the file before the device read the feed: the device takes
+/// its copy off the disk on Hearth's delete, and `c2` is nowhere. Before,
+/// only the download of what the act wrote was the accepted risk, and
+/// this was I1.
+const SIM_20801: &str = r#"hearth-sync-scenario 2
+seed 20801
+device "Lap" ntfs -18000
+mount "Team" trash=yes versions=VERSIONS perms=31 at-start=yes kind=team
+---
+web create "PLACEf4.txt" c2
+settle
+admin EDIT "PLACEf4.txt" c8
+web delete "PLACEf4.txt"
+settle
+"#;
+
+#[test]
+fn sim_20801_a_backend_edit_then_hearths_delete_is_r52s_risk() {
+    use hearth_sync_model::check::{check_i1, outside_changes};
+    let text = SIM_20801
+        .replace("VERSIONS", "yes")
+        .replace("PLACE", "")
+        .replace("admin EDIT", "admin backend-edit");
+    let (t, gone) = not_read_before_the_next_act(&text, "Lap", "f4.txt");
+    let found = check_i1(&t);
+    assert!(found.is_empty(), "{found:?}");
+    assert!(
+        outside_changes(&t)
+            .iter()
+            .any(|c| c.step == gone && c.content == "c2"),
+        "{:?}",
+        outside_changes(&t)
+    );
+}
+
+/// Its companions, as the ruling names them. On a mount that keeps no
+/// versions nothing changes: the device must put `c2` in the computer's
+/// trash, and the engine that takes it off the disk is reported. And with
+/// a web edit in place of the backend edit `c2` is a version Hearth kept,
+/// and the removal passes for that reason, as no accepted risk.
+#[test]
+fn sim_20801_companion_without_versions_the_removal_is_reported() {
+    use hearth_sync_model::check::{check_i1, outside_changes};
+    let no_versions = SIM_20801
+        .replace("VERSIONS", "no")
+        .replace("PLACE", "Team/")
+        .replace("admin EDIT", "admin backend-edit");
+    let (t, gone) = not_read_before_the_next_act(&no_versions, "Lap", "Team/f4.txt");
+    // (Nothing entered the computer's trash at that step.)
+    assert_eq!(
+        t.steps[gone].after.devices["Lap"].trash,
+        t.steps[gone - 1].after.devices["Lap"].trash
+    );
+    let found = check_i1(&t);
+    assert!(
+        found
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I1 && v.expected.contains("content c2")),
+        "{found:?}"
+    );
+    let with_versions = SIM_20801
+        .replace("VERSIONS", "yes")
+        .replace("PLACE", "Team/")
+        .replace("admin EDIT", "admin backend-edit");
+    let (t, _) = not_read_before_the_next_act(&with_versions, "Lap", "Team/f4.txt");
+    let found = check_i1(&t);
+    assert!(found.is_empty(), "{found:?}");
+    let web_edit = SIM_20801
+        .replace("VERSIONS", "yes")
+        .replace("PLACE", "")
+        .replace("admin EDIT", "web edit");
+    let t = run(&Scenario::parse(&web_edit).expect("the scenario"), Mutant::None);
+    assert!(check_i1(&t).is_empty());
+    assert!(outside_changes(&t).is_empty());
+}
+
