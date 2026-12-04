@@ -17,9 +17,8 @@ file system or HTTP code yet, so it does not sync real folders yet.
 - Know files by identity, not by path, so a rename or a move is one cheap
   operation on any size of folder.
 - Never remove or overwrite anything without the replaced bytes existing
-  somewhere else first: on the server (trash, versions), or, where the
-  server keeps nothing of what leaves, in the computer's own trash. The
-  device keeps no copies of its own.
+  somewhere else first: on the server (trash, versions) or in a holding
+  area on the device.
 - Keep both versions when two devices change the same file, the second
   as a clearly named conflict copy.
 - Verify every transfer by SHA-256 from end to end.
@@ -28,9 +27,10 @@ file system or HTTP code yet, so it does not sync real folders yet.
   correctly.
 - Work with large trees (a million files) within stated limits of memory
   and time.
-- Planned, not built: send only the changed parts of large files, cut by
-  content into chunks of about 2 MiB, in both directions (the contract's
-  section 21; a crate of its own, `crates/chunk`).
+- Planned: send only the changed parts of large files, cut by content
+  into chunks of about 2 MiB, in both directions (the contract's section
+  21). The chunker and the manifest exist (`crates/chunk`); the transfers
+  that use them are not built yet.
 
 ## How it is put together
 
@@ -38,6 +38,7 @@ A Cargo workspace, one job per crate:
 
 | Crate | What it owns |
 | --- | --- |
+| `crates/chunk` | Block transfer's chunker `cdc1` and its manifest: where a file is cut, each chunk's SHA-256, and the manifest's rules. A pure function of bytes. |
 | `crates/core` | The three trees (remote, local, last synced), the planner, the executor. No I/O of its own. |
 | `crates/store` | The state database (SQLite). |
 | `crates/fs` | The real file system on each operating system: scanning, watching, atomic replace, names. |
@@ -63,26 +64,25 @@ kept with the server. `CONTRACT` names the version this code implements.
   local and remote change as data; a planner that checks names, rights,
   free places and cycles before any step; an executor with resumable
   downloads and upload sessions, SHA-256 checks end to end, swaps that
-  examine what they replace, removals that examine what they take,
-  conflict copies, and the computer's trash where the server keeps
-  nothing of what leaves. Guards for a missing root, mass deletions, a
+  keep what they replace, conflict copies, and a holding area for
+  everything sync removes. Guards for a missing root, mass deletions, a
   changed or restored server. Every outside thing (disk, Hearth, clock,
   randomness, scheduling) is an interface, so a run replays from a seed.
   It follows the rulings of the plan's section 3.17: moves the rights
   refuse are undone, a name the device cannot hold leaves only the name
   behind, unknown hashes are not differences, ignored items are counted
-  rather than listed and left out of both sides before anything is
-  compared, and a replaced root or a returning share is synced again by
-  content. After a restored server (a new epoch, or an answer that
-  cannot be true) a mount is synced again without anything the engine
-  held of it, keeping both contents wherever they differ; a "not found"
-  never deletes anything; a folder is never deleted on the server over
-  files the device does not sync; an upload that is given up is aborted
-  on the server before anything else is tried for that file; a storage
-  that is down holds back its own mount only.
+  rather than listed, and a replaced root or a returning share is synced
+  again by content.
+- `crates/chunk`: the chunker `cdc1` of the contract's section 21.3 (a
+  gear hash with normalised chunking, 512 KiB to 8 MiB, about 2.4 MiB on
+  average), streaming over any reader in one pass with the SHA-256 of
+  every chunk and of the whole file, in bounded memory; and the manifest
+  of 21.4, built from a file's chunks or checked from the wire against
+  every rule and the server's limits. It reproduces every vector and all
+  70 cross-check cases of the contract (copied into
+  `crates/chunk/tests/data`). Not yet used by the engine.
 - `crates/store`: the state database on SQLite (WAL, full fsync), with
-  the same contract as the in-memory store the simulator uses, and
-  forward-only migrations (schema version 14).
+  the same contract as the in-memory store the simulator uses.
 - `crates/model`: the reference model and one checker per guarantee,
   with a seeded scenario generator, a plain-text scenario format and a
   shrinker (see Checking it). It depends on no other crate here.
@@ -91,9 +91,7 @@ kept with the server. `CONTRACT` names the version this code implements.
 - `docs/model.md`: the model's rules, the scenario format, open findings.
 - `docs/model-needs.md`: what a runner must observe for the checkers.
 - `docs/observation.md`: what checkers and the simulator can observe.
-- `docs/core-design.md`: how the core is arranged and why; what a host
-  must do (the step loop, events, waits, and the duties of the disk and
-  server interfaces); what the engine does about each ruling.
+- `docs/core-design.md`: how the core is arranged and why.
 - `docs/performance.md`: measured figures against the budgets.
 - `docs/contract-questions.md`: open questions about the sync API.
 - `docs/decisions.md` and `docs/progress.md`: choices made and why; what
@@ -139,6 +137,10 @@ The random tests take their size from the environment:
 | `STORE_SEEDS` | 200 | Random batches compared between the SQLite store and the in-memory one |
 | `MODEL_SEEDS` | 100 | Seeds the model's property run tries |
 | `MODEL_FIRST_SEED` | 0 | The first of them, to spread long runs |
+
+The chunker's speed, against the plan's budget (docs/performance.md):
+
+    ci/cargo.sh run -p hearth-sync-chunk --release --example throughput
 
 For `PROPTEST_CASES`, the CI on every push uses 2,048 and the nightly
 run 200,000; a failing case prints its seed and shrunk input, and is kept
