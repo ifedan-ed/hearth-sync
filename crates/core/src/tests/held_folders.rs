@@ -2968,3 +2968,66 @@ fn rv8_q4_a_clash_that_stands_keeps_the_item_that_wants_its_name_listed_across_a
     both(&e, "after the slow timer");
     assert_nothing_lost(&w, &[b"one", b"two", b"new"]);
 }
+
+/// The simulator's seed 21351: another device turns three names round
+/// (and the web edits one of the files) while this device's disk
+/// refuses access to one of them. The refused file stays listed
+/// `denied` for as long as the disk refuses it: that is why it still
+/// holds its old content. The two that wait for names are listed
+/// against it. Given access again, the turn is made and the edit comes
+/// down. Before the rule of finding 3 (the ring), the refused file's
+/// own listing was replaced by a `name_clash` of the ring, and nothing
+/// said why the file was not read.
+#[test]
+fn seed_21351_a_file_the_disk_refuses_stays_listed_denied_inside_a_ring_of_names() {
+    let (mut w, mut e) = synced(
+        48_800,
+        VolumeRules::WINDOWS,
+        &[
+            (&["d", "f4.txt"], b"c1"),
+            (&["d", "f5.txt"], b"c2"),
+            (&["d", "f7.txt"], b"c4"),
+        ],
+    );
+    w.remote.client_write(&["d", "f4.txt"], b"c7");
+    w.remote.client_move(&["d", "f4.txt"], &["d", "swap"]);
+    w.remote.client_move(&["d", "f5.txt"], &["d", "f4.txt"]);
+    w.remote.client_move(&["d", "f7.txt"], &["d", "f5.txt"]);
+    w.remote.client_move(&["d", "swap"], &["d", "f7.txt"]);
+    w.fs.denied.push(LocalPath::from_strs(&["d", "f4.txt"]));
+    let period = i64::try_from(e.config().problem_retry_s).expect("small");
+    for round in 0..4 {
+        look_at_both(&mut w, &mut e);
+        w.clock.advance(period * 1_000_000_000 + 1);
+        settle(&mut w, &mut e);
+        let l = listed(&e);
+        assert!(
+            l.contains(&(ProblemKind::Denied, "d/f4.txt".to_owned())),
+            "round {round}: {l:?}"
+        );
+        assert!(
+            l.iter()
+                .all(|(k, p)| p != "d/f4.txt" || *k == ProblemKind::Denied),
+            "round {round}: {l:?}"
+        );
+    }
+    w.fs.denied.clear();
+    look_at_both(&mut w, &mut e);
+    w.clock.advance(period * 1_000_000_000 + 1);
+    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert!(listed(&e).is_empty(), "{:?}", listed(&e));
+    assert_eq!(
+        w.fs.read_file(&["d", "f7.txt"]).as_deref(),
+        Some(&b"c7"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["d", "f4.txt"]).as_deref(),
+        Some(&b"c2"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["d", "f5.txt"]).as_deref(),
+        Some(&b"c4"[..])
+    );
+    assert_converged(&w, &e);
+}

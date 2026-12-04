@@ -90,6 +90,12 @@ a stop), `rv8_q4_the_pair_across_a_restart`,
 `rv8_q4_two_items_listed_stuck_are_not_listed_name_clash_for_each_other`
 (all three fail before), and the other side,
 `rv8_q4_a_clash_that_stands_keeps_the_item_that_wants_its_name_listed_across_a_restart`.
+The simulator's seed 21351 is the same rule seen from the item with a
+reason of its own: a file the disk refuses, inside a ring of three
+names, had its `denied` listing replaced by a `name_clash` of the
+ring; it now stays `denied` while the disk refuses it
+(`seed_21351_a_file_the_disk_refuses_stays_listed_denied_inside_a_ring_of_names`,
+fails at 336da0f).
 Mutants CS1, CS2, CS3, CS5, CS6, CS8 killed; CS4 (a clash with no
 holder) and CS7 (a chain that comes round without the asker) survive,
 each with its reason at the code.
