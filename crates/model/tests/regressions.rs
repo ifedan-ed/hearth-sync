@@ -17509,8 +17509,9 @@ fn hearth_at_the_end(text: &str) -> Shared {
 /// path; `n2`, which home no longer has, is made new for it under the
 /// same name; nothing is written into the mount, which keeps the old
 /// content. Before the ruling the edit waited on Desk, pointing into the
-/// mount (the stand-in's `part_from_entries_in_waiting_mounts` and the
-/// checker's `check_held_edits` are the change).
+/// mount (the stand-in's `send_held_edits`, no longer for files inside
+/// the held folder only, and the checker's `check_held_edits` are the
+/// change).
 #[test]
 fn seed_28211_an_edit_below_a_folder_moved_into_a_waiting_mount_goes_up_as_new() {
     let hearth = hearth_at_the_end(SEED_28211);

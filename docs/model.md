@@ -2103,6 +2103,10 @@ unsent content, without exception"), not covered:
 - `check_held_edits` asks whether Hearth holds the edit's content
   anywhere, by content: a second file with the very bytes hides an edit
   not sent (I1 still answers for the bytes).
+- No checker judges a write against its mount's rights: the stand-in's
+  Hearth carries out a write into a read-only share (a real Hearth
+  answers 403), and only the outcome shows it. The earlier fix of seed
+  14152 wrote a held edit into a read-only share unreported.
 
 Of that review's notes these remain:
 
