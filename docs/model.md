@@ -2182,6 +2182,23 @@ whose folder the person removed before it left leaves no folder behind
 and its companion (the folder changed after the device is told is
 reported).
 
+### An upload whose answer was lost, replaced by a backend edit (the simulator's seed 21465; 2026-12-05)
+
+A checker's fault, in the settled outcome. Lap's edit `c6` reached
+Hearth and the answer was lost; an operator's backend edit replaced it
+before Lap asked again. Lap found Hearth's entry changed against its
+own edit, took Hearth's content and kept `c6` as a conflict copy, which
+is the only copy there is: a backend act keeps nothing (R37, R52). The
+outcome had retired `c6` with the backend edit, as with a person's, and
+I7 called the copy a content "on Hearth again". A backend act now lets
+such a content stay, once per device file of that entry that holds it
+while the device's synced row records another content
+(`outcome::unknowingly_sent`).
+`sim_21465_a_conflict_copy_of_an_upload_a_backend_edit_replaced_may_stay`
+and its companion (a second file of it is reported). The same scene
+with a web person's edit in the backend edit's place is not changed:
+that person saw `c6` and replaced it, and Hearth's versions hold it.
+
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
 Each with its seed and regression in tests/regressions.rs; each that

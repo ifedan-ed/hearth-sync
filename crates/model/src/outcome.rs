@@ -173,6 +173,40 @@ fn replaced_by_program(
     }
 }
 
+/// For a backend act: per content Hearth's files hold in `before` and no
+/// longer hold at the same entry in `after`, how many device files of
+/// that entry hold it while the device's synced row of the entry records
+/// another content (the device sent it and never learned that it
+/// arrived).
+fn unknowingly_sent(before: &Snapshot, after: &PathTree) -> BTreeMap<Hash, usize> {
+    let mut out: BTreeMap<Hash, usize> = BTreeMap::new();
+    for (path, kind) in &before.server.tree.entries {
+        let (Some(h), Some(id)) = (kind.hash(), before.server.tree.id_at(path)) else {
+            continue;
+        };
+        if after
+            .path_of(id)
+            .is_some_and(|p| after.hash_at(p) == Some(h))
+        {
+            continue;
+        }
+        for d in before.devices.values() {
+            let Some(row) = d.synced.path_of(id) else {
+                continue;
+            };
+            let held = d
+                .tree
+                .entries
+                .iter()
+                .any(|(q, k)| nfc_path(q) == nfc_path(row) && k.hash() == Some(h));
+            if held && d.synced.hash_at(row) != Some(h) {
+                *out.entry(h.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    out
+}
+
 /// Notes, for each device of `s` and each present mount, the folder on
 /// its disk that is the mount's: the place of its synced row of the
 /// mount's root, where the disk has a folder there. A place noted before
@@ -1458,6 +1492,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             }
             !shown
         });
+        // A backend act replaces a content nobody saw and decided
+        // against, and Hearth keeps nothing of it (R37, R52). A device
+        // whose file of that entry holds the content, while its synced
+        // row records another, does not know the content reached Hearth
+        // (its upload's answer was lost): it finds Hearth's entry
+        // changed against its own edit and keeps its version as a
+        // conflict copy, the only copy there is. That content may stay,
+        // once per such file (the simulator's seed 21465: reported by I7
+        // as "on Hearth again").
+        if let Event::Admin(op) = &step.event
+            && crate::check::backend_act(op).is_some()
+        {
+            excuse_all(&mut may, unknowingly_sent(before, &step.after.server.tree));
+        }
         let acted = match &step.event {
             Event::Person {
                 side,

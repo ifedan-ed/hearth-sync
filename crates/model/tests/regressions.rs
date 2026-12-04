@@ -21829,3 +21829,115 @@ fn sim_21285_companion_a_departed_folder_changed_after_the_device_is_told_is_rep
         all_found(&t)
     );
 }
+
+/// The simulator's seed 21465, its shape: Lap's edit `c6` reaches Hearth,
+/// the answer is lost, and an operator's backend edit replaces it before
+/// Lap asks again. Lap finds Hearth's entry changed against its own
+/// edit, takes Hearth's content and keeps `c6` as a conflict copy: the
+/// only copy there is, since a backend act keeps nothing (R37, R52). I7
+/// called it a content "on Hearth again". Built from the stand-in's run
+/// of the scene without the lost answer and with the backend edit ahead
+/// of Lap's upload (the same conflict), the upload that got through put
+/// in before the backend edit.
+fn a_backend_edit_over_an_upload_whose_answer_was_lost(by: &str) -> Trace {
+    let text = format!(
+        "hearth-sync-scenario 2\nseed 21465\ndevice \"Lap\" ntfs +19800\n---\n\
+         web create \"f3.txt\" c2\nsettle\nfault \"Lap\" offline\n\
+         \"Lap\" edit \"f3.txt\" c6\n{by} \"f3.txt\" c7\nfault \"Lap\" online\nsettle\n"
+    );
+    let mut t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let changed = t
+        .steps
+        .iter()
+        .position(|s| {
+            s.after
+                .server
+                .tree
+                .hash_at("f3.txt")
+                .is_some_and(|h| h == "c7")
+        })
+        .expect("Hearth's change");
+    // The upload that got through, its answer lost: Hearth holds `c6`,
+    // and keeps the `c2` it replaced.
+    let mut sent = t.steps[changed - 1].clone();
+    let entry = sent.after.server.tree.id_at("f3.txt").expect("the entry");
+    sent.event = Event::Engine {
+        device: "Lap".into(),
+        action: EngineAction::Request(hearth_sync_model::trace::Request {
+            kind: hearth_sync_model::trace::RequestKind::Write(hearth_sync_model::trace::Write {
+                op: hearth_sync_model::trace::WriteOp::Replace,
+                path: "f3.txt".into(),
+                entry: Some(entry),
+                condition: Some(hearth_sync_model::trace::Condition::Version("c2".into())),
+                before: Some("c2".into()),
+                epochs: None,
+            }),
+            outcome: hearth_sync_model::trace::Outcome::AnswerLost,
+        }),
+    };
+    sent.after.server.tree = rehashed(&sent.after.server.tree, "c2", "c6");
+    for step in &mut t.steps[changed - 1..] {
+        step.after
+            .server
+            .kept
+            .entry(entry)
+            .or_default()
+            .insert("c2".into());
+    }
+    sent.after
+        .server
+        .kept
+        .entry(entry)
+        .or_default()
+        .insert("c2".into());
+    t.steps.insert(changed, sent);
+    t
+}
+
+#[test]
+fn sim_21465_a_conflict_copy_of_an_upload_a_backend_edit_replaced_may_stay() {
+    let t = a_backend_edit_over_an_upload_whose_answer_was_lost("admin backend-edit");
+    let end = &t.steps.last().expect("a step").after.server.tree;
+    assert!(
+        end.entries
+            .iter()
+            .any(|(p, k)| p.starts_with("f3 (conflict Lap") && k.hash().is_some_and(|h| h == "c6")),
+        "{:?}",
+        end.entries
+    );
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: the allowance is one file's. A second file of `c6` on
+/// Hearth at the last settled point is reported.
+#[test]
+fn sim_21465_companion_a_second_copy_is_reported() {
+    let mut t = a_backend_edit_over_an_upload_whose_answer_was_lost("admin backend-edit");
+    let at = t
+        .steps
+        .iter()
+        .rposition(|s| matches!(s.event, Event::Settled))
+        .expect("a settled point");
+    let s = &mut t.steps[at].after;
+    s.server.tree = edited(&s.server.tree, |tree| {
+        tree.entries.insert(
+            "companion extra".into(),
+            Kind::File {
+                hash: "c6".into(),
+                mtime: 0,
+            },
+        );
+        tree.ids.insert("companion extra".into(), 9_000);
+    });
+    assert!(
+        reported(&t, Guarantee::I9, "content c6 on Hearth at most")
+            || reported(&t, Guarantee::I7, "content c6 gone"),
+        "{}",
+        all_found(&t)
+    );
+}
