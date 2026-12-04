@@ -3783,6 +3783,16 @@ impl<'a> Planner<'a> {
         Ok(None)
     }
 
+    /// Whether the folder a place is in is not on Hearth: nothing can be
+    /// sent to the place yet, so the item there is not judged for
+    /// sending either.
+    fn is_in_a_folder_not_on_hearth(&self, place: &Place) -> StoreResult<bool> {
+        let Some(parent) = place.parent else {
+            return Ok(false);
+        };
+        Ok(self.store.node(parent)?.is_some_and(|p| p.remote.is_none()))
+    }
+
     /// Checks a place on Hearth for a node to be put at: the folder exists
     /// there, Hearth accepts the name, and the name is free or its holder
     /// will leave; otherwise Hearth keeps the name and the local item
@@ -3803,7 +3813,16 @@ impl<'a> Planner<'a> {
         ) {
             return Ok(Target::Instead(self.move_local(rec)?));
         }
-        if let Some(why) = remote_refusal(&l.name, self.name_bytes_max) {
+        // A name Hearth would refuse is listed where the item would be
+        // sent: in a folder that is not on Hearth yet nothing is sent,
+        // and the node waits for its folder like any other in it. A
+        // folder Hearth refuses is then listed once, and nothing below
+        // it on its own (contract (p), R6, 3.14: what a listed folder
+        // holds is held by that one listing), whichever of the two the
+        // planner comes to first.
+        if let Some(why) = remote_refusal(&l.name, self.name_bytes_max)
+            && !self.is_in_a_folder_not_on_hearth(place)?
+        {
             return Ok(Target::Instead(Decision::Problem(
                 ProblemKind::NameRefused,
                 format!("Hearth does not accept this name ({})", refusal_reason(why)),
@@ -3874,17 +3893,9 @@ impl<'a> Planner<'a> {
                 // (what is made in it meanwhile survives, and the folder
                 // then counts as one with content), and the mount's own
                 // folder, which waits for this one, moves to the place.
-                // A file there is the person's, listed like a folder with
-                // content.
+                // (A file there is listed above: `mount_place_taken`.)
                 Taken::Free if self.mount_folder_stands_elsewhere(root)? => {
-                    if rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder) {
-                        Target::Instead(Decision::Op(PlannedOp::new(OpKind::RemoveLocalFolder)))
-                    } else {
-                        Target::Instead(Decision::Problem(
-                            ProblemKind::MountPlaceTaken,
-                            "a file of yours stands where a shared folder would go".into(),
-                        ))
-                    }
+                    Target::Instead(Decision::Op(PlannedOp::new(OpKind::RemoveLocalFolder)))
                 }
                 Taken::Free | Taken::Adopt(_) | Taken::NotYet(_) => Target::Wait(Some(root)),
             });
@@ -4264,6 +4275,17 @@ impl<'a> Planner<'a> {
         // 2026-12-02, E70).
         if local.node != root && self.root_absent(m)? {
             return Ok(listed);
+        }
+        // A file of the person's at the place is theirs and never the
+        // mount's folder: listed, and the mount waits for it to go. Read
+        // as free, the file waited for the mount's folder and the folder
+        // for the file's name, and both were listed `Stuck` (the
+        // simulator's race place-mount-file; no race is needed).
+        if local.node != root && local.local.as_ref().is_some_and(|l| l.kind == Kind::File) {
+            return Ok(Taken::Listed(format!(
+                "a file of yours stands where {:?} would go",
+                m.local_path.join("/")
+            )));
         }
         let folder = local.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
         if !folder || local.node == root || self.store.local_children(local.node)?.is_empty() {

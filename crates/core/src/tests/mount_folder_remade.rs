@@ -410,8 +410,10 @@ fn without_birth_times_a_large_mounts_folder_made_again_empty_asks_first() {
 
 /// The rule's second limit, pinned as it behaves: made again with a file
 /// under a name the mount had, the folder reads as the known one: that
-/// file goes up as an edit of the mount's file, and the mount's other
-/// file reads as deleted.
+/// file goes up as an edit of the mount's file (the person's content
+/// replaces it on Hearth), and the mount's other file reads as deleted.
+/// A file under a new name beside it would go into the mount as new
+/// (docs/core-design.md, "A folder's identity", limit 2).
 #[test]
 fn without_birth_times_a_mounts_folder_made_again_with_an_old_name_reads_as_edited() {
     let (mut w, mut e) = synced_mount(61_008, "team", 31, Volume::ReusesNoBirth);

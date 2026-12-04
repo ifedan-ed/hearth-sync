@@ -458,13 +458,13 @@ fn file_condition(c: Option<&Condition>) -> Option<FileCondition> {
 /// folder found the metadata equal and kept it, and the content on the
 /// disk was never seen (review of 2026-12-04, second round, finding 1).
 ///
-/// The second half of one rule: the look before the rename
-/// (`is_the_pictured_item`) already stops a step on a file changed
-/// since its plan, so in the test kit, where nothing can happen between
-/// that look and the rename, no scene needs this half alone (mutants X2
-/// and X4 survive; with the look off too, the scenes fail). On a real
-/// disk a save can fall between the two, and after a crash the rename
-/// is finished with no look at all.
+/// The second half of one rule, beside the look before the rename
+/// (`is_the_pictured_item`): a save can fall between that look and the
+/// rename, and a rename finished after a refusal or a crash runs with
+/// no look at all
+/// (`rv8_q3_a_save_into_the_file_between_the_two_renames_of_a_case_only_rename`).
+/// After a step aside the kit cannot act between the look and the
+/// rename, so no scene needs it there alone (mutant X4 survives).
 fn hash_only_for_what_it_was_read_from(planned: &LocalRow, written: &mut LocalRow) {
     if written.kind == Kind::File
         && (written.size != planned.size || written.mtime_ns != planned.mtime_ns)
@@ -1594,6 +1594,43 @@ impl<S: Store> Engine<S> {
     ) -> EngineResult<bool> {
         match (l.kind, &m.kind) {
             (Kind::File, crate::fs::EntryKind::File) => Ok(l.same_metadata(m)),
+            (Kind::Folder, crate::fs::EntryKind::Folder) => self.folder_known_here(env, l, path, m),
+            _ => Ok(false),
+        }
+    }
+
+    /// The same question for an item the engine's own rename has moved
+    /// and whose record a stop cut off (a local move finished after a
+    /// crash): the rename moved the change time, so a file is known by
+    /// its number and, where the volume keeps one, its birth time (what
+    /// it holds now is bound by `hash_only_for_what_it_was_read_from`);
+    /// a folder by its identity, as everywhere. By the number alone, a
+    /// folder made again under the number between the rename and the
+    /// start that finishes it had its number and birth time stored as
+    /// the known folder's: for a share's folder, the person's files
+    /// sent into the share and the share's deleted (review of
+    /// 2026-12-04, second round, N11).
+    ///
+    /// Two parts no scene tells alone, kept because the rule is one:
+    /// a file's birth time (mutant NA5: a file made again under the
+    /// number differs in size or time, so its picture is written
+    /// without a hash and it is read either way), and the use where
+    /// the read after a start already put the item's picture at the
+    /// target (NA3: that read took the item by the scanner's identity
+    /// before this step ran).
+    fn is_the_pictured_item_after_its_rename(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        path: &LocalPath,
+        m: &crate::fs::Meta,
+    ) -> EngineResult<bool> {
+        match (l.kind, &m.kind) {
+            (Kind::File, crate::fs::EntryKind::File) => Ok(l.file_id == m.file_id
+                && match (l.birth_ns, m.birth_ns) {
+                    (Some(known), Some(found)) => known == found,
+                    _ => true,
+                }),
             (Kind::Folder, crate::fs::EntryKind::Folder) => self.folder_known_here(env, l, path, m),
             _ => Ok(false),
         }
@@ -3589,15 +3626,21 @@ impl<S: Store> Engine<S> {
             // A two-step rename after a crash: where is the item now?
             let beside = self.store.transfer(op.id)?.and_then(|t| t.aside);
             if let Some(b) = beside
-                && self.outside(env)?.fs.stat(&b).ok().flatten().is_some()
+                && let Some(m) = self.outside(env)?.fs.stat(&b).ok().flatten()
             {
+                // Under the temporary name, something that is not the
+                // item (the person removed it there and put another):
+                // left where it is, and the folder is read.
+                if !self.is_the_pictured_item_after_its_rename(env, &l, &b, &m)? {
+                    return fail(Fail::replan().rescan(op.target_parent));
+                }
                 return match self.outside(env)?.fs.rename_noreplace(&b, &to) {
                     Ok(()) => finish(self, env),
                     Err(e) => fail(Fail::fs(&e).rescan(op.target_parent)),
                 };
             }
             if let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
-                && m.file_id == l.file_id
+                && self.is_the_pictured_item_after_its_rename(env, &l, &to, &m)?
             {
                 // The second rename was made before the crash; the
                 // picture `finish` writes says what is known of the
@@ -3611,13 +3654,8 @@ impl<S: Store> Engine<S> {
         // left to do. Whatever Hearth did since is the next plan's, from
         // the place the item is really at.
         if from == to
-            && self
-                .outside(env)?
-                .fs
-                .stat(&to)
-                .ok()
-                .flatten()
-                .is_some_and(|m| m.file_id == l.file_id)
+            && let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
+            && self.is_the_pictured_item_after_its_rename(env, &l, &to, &m)?
         {
             return finish(self, env);
         }
@@ -4497,11 +4535,12 @@ impl<S: Store> Engine<S> {
         let Some(dir) = path.parent() else {
             return fail(Fail::replan());
         };
-        // The one look (`is_the_pictured_item`). For a file that steps
-        // aside the end is the same without it (mutant X3 survives): the
-        // copy is uploaded next, and an upload reads the file and stops
-        // on content that is not the picture's. The look spares that
-        // round, and is the same rule at every step.
+        // The one look (`is_the_pictured_item`). Where the copy is
+        // uploaded next, the upload reads the file and stops on content
+        // that is not the picture's; where it never is (a share that
+        // gives no right to create), nothing reads it again, and a save
+        // of equal size with the old time put back would leave the copy
+        // recorded with the hash of the content before it.
         match self.outside(env)?.fs.stat(&path) {
             Ok(Some(m)) if self.is_the_pictured_item(env, &l, &path, &m)? => {}
             Ok(_) => return fail(Fail::replan().rescan(Some(parent))),

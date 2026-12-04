@@ -176,9 +176,15 @@ between two looks:
    where the count crosses it, and into Hearth's trash where the mount
    has one.
 2. Made again with an entry of any kind under a name the mount had (as
-   the volume compares names), it reads as the known folder: a file
-   there goes up as an edit of the mount's file (a folder as a retype),
-   and the rest read as deleted, as in 1.
+   the volume compares names), it reads as the known folder, and all
+   that it holds is sent into the mount: a file under a name the mount
+   had replaces the mount's file on Hearth with the person's content
+   (an edit; a folder there is a retype), every other file or folder
+   the person put there goes into the mount as new, and the mount's
+   files that are not there read as deleted, as in 1. For a share this
+   is content of the person's, which they never put into the share,
+   reaching the other people of the share, and their file replaced by
+   it.
 
 3. The other way round, with no delete of the folder at all: every
    known file of the mount's folder gone and other names there between
@@ -197,12 +203,16 @@ between two looks:
    mount's folder gone from the disk"): made again under its number
    with an entry of any kind under a name the leftover had, it reads as
    the leftover
-   and is taken up by content when the mount returns. Where that file
-   differs from the share's, the person's content goes into the share
-   as a conflict copy: the one limit where content of the person's can
-   reach a share.
+   and is taken up by content when the mount returns, and all that it
+   holds goes into the share: where that file differs from the share's,
+   the person's content goes in as a conflict copy beside the share's
+   file (the share's file is not replaced), and every other file or
+   folder the person put there goes into the share as new. Nothing of
+   the share is deleted.
 
-In 1 and 2 what happens is what the person's own removals mean anyway. The
+Limits 2 and 4 are the two where content of the person's reaches a
+share they did not put it in; limit 2 also replaces and deletes there.
+In 1 and 2 the deletions are what the person's own removals mean anyway. The
 other choice (empty reads as made again) would stop a share, listed,
 whenever the person empties its folder on such a volume, and the rule
 before this one (a known child by number and content only) stopped it
@@ -247,8 +257,8 @@ note, or on a base with no picture. Two things end with it:
   when empty), never the mount's folder (I3). On a volume without birth
   times that reuses the number, a folder made again with a file under a
   name the leftover had reads as the leftover and is taken up by
-  content (limit 4 of "A folder's identity": the one limit where
-  content of the person's can reach a share, as a conflict copy).
+  content (limit 4 of "A folder's identity": that file goes into the
+  share as a conflict copy, and the folder's new files as new).
 - The note ends when the mount comes back after leaving. A folder
   removed before the mount returned (while it was the person's own, R6,
   or before the mount left: E55) is not the returned mount's folder

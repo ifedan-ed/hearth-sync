@@ -2,6 +2,68 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04 (night): a move finished after a stop takes up only the item itself; a kind in the scanner's comparison (review, second round, N11 and N12)
+
+The looks that find an item after a stop inside a local move (the
+second rename of a two-step rename not made, or made and not recorded)
+knew it by its number alone. For a file the hash rule bound what was
+recorded; for a folder nothing did: a share's folder removed and made
+again under the number, between the rename and the step that finishes
+it, was recorded as the share's folder (the mechanism of finding 2, in
+a narrower window). The same identity now holds there
+(`Engine::is_the_pictured_item_after_its_rename`: the engine's rename
+moved the change time, so a file is known by number and birth time, a
+folder as everywhere), under the temporary name as at the target; what
+is not the item is left where it stands and the folder is read. Also
+from the first commit of the engine (ac3884f).
+
+`LocalRow::same_metadata` compares the kind: a folder under a file's
+number is never the file.
+
+Regressions, tests/rv8_crash_looks.rs:
+`rv8_n11_a_shares_folder_made_again_inside_a_two_step_rename_cut_by_a_stop`
+(the cut before and after the second rename, on a volume that folds
+case and on one that does not, the person acting before a start or
+before the step's next try; fails before: the share held only the
+person's file), `rv8_n11_same_metadata_never_takes_a_folder_for_a_file`,
+and for the look before a step aside
+`rv8_n12_a_save_just_before_the_step_aside_never_leaves_the_copy_a_hash_of_older_content`
+(the copy's picture and record at the moment it is made). Mutants: NA1,
+NA2, NA4 and X3 killed (X3 survived before this scene). NA3 and NA5
+survive with their reasons at the code, as X4 and X5 do.
+
+## 2026-12-04 (night): a file of the person's at an arriving mount's place is listed, and the mount waits (the simulator's race place-mount-file)
+
+A share arrives and a file of the person's stands at its place on the
+device (made just before the step that makes the share's folder, or
+there all along: no race is needed). The file waited for the share's
+folder and the folder for the file's name, and the file, the share and
+the share's files were listed `Stuck`. The ruling on E49 already says
+whose it is: the person's, listed `mount_place_taken`, nothing of it
+into the share, and the share waits until they move it away.
+`Planner::mount_place_taken` read only a folder with content as
+taken; a file is now listed there too, with its own words. Regression
+`rv8_place_a_file_at_an_arriving_shares_place_is_the_persons_and_the_share_waits`
+(every count of engine steps before the person's act, with and without
+a restart; fails before with three `Stuck`). Mutant Z1.
+
+## 2026-12-04 (night): nothing below a listed folder that is not on Hearth is listed for its name (the simulator's seed 21411)
+
+Contract (p): a top folder Hearth refuses `e2ee_required` is listed
+once, and what it holds is held by that listing. A file in it renamed
+to a name longer than Hearth takes was listed `name_refused` beside
+it. Nothing below the folder was sent: the planner judged the name
+before it asked whether the folder the item goes into is on Hearth.
+The name is now judged where the item would be sent: in a folder that
+is not on Hearth the item waits for the folder like any other
+(`Planner::is_in_a_folder_not_on_hearth`; whatever the folder waits or
+is listed for, and whichever of the two is planned first), and the
+name is listed once the folder is made. Regressions
+`p_a_name_hearth_would_refuse_below_a_refused_top_folder_is_not_listed_on_its_own`
+(with and without a restart) and `..._below_a_folder_listed_for_its_name_...`
+(a folder whose own name is refused, made with the file in one look);
+both fail before with two listings. Mutant Y1.
+
 ## 2026-12-04 (night): one look before every step that renames, steps aside or removes on the disk; a hash only for what it was read from (review, second round, findings 1 and 2: data loss)
 
 Not of today's changes: both go back to the first commit of the engine
@@ -53,11 +115,27 @@ equal size with the old time put back), the file made again under its
 number, the share's folder made again (fail before); a folder made
 under a file's number, a home folder made again before its removal,
 and a save just before a step aside (guards: the last two pass before).
-Mutants: X1, X6, X7, X8 killed. X2 and X4 (the second half alone), X3
-(the look before a step aside) and X5 (before a folder's removal)
-survive, each with its reason at the code: the look covers the second
-half wherever the kit can act; an upload reads the copy after a step
+Also an ordinary folder of home made again before the engine's move of
+it (the simulator's races local-move-folder-remake: by rule 2 of the
+scanner the folder made again at the name is the folder Hearth renamed,
+so it ends at the new name with the person's file, the old file's
+deletion gone to Hearth, as when the person's act is seen first; the
+lead's ruling of 2026-12-04), and a save into
+the file between the two renames of a case-only rename, where the
+second half works alone (no look runs when a rename is finished after
+a refusal or a crash).
+Mutants: X1, X2, X6, X7, X8 killed. X4 (the second half after a step
+aside), X3 (the look before a step aside) and X5 (before a folder's
+removal) survive, each with its reason at the code: the kit cannot act
+between a look and its rename; an upload reads the copy after a step
 aside; an empty folder made again is the same node by rule 2.
+
+The steps that make an item were read for the same question and are
+unchanged: a folder is made with a call that fails where anything
+stands at the name, a new file's download lands by a rename that never
+replaces, and a download onto a known file looks by the scanner's
+metadata, exchanges the two files in one call and examines the one it
+took out before anything else runs.
 
 ## 2026-12-04 (night): a folder that stays wakes the file that waits for it to go (seed 20556 as it ran; E48's twin)
 
@@ -191,12 +269,15 @@ ordinary folder of home and goes up into home.
 
 Limit 4 (beside the three of the folder rule without birth times,
 below), on a volume without birth times that hands the number out again,
-and the one limit where content of the person's can reach a share:
+and with limit 2 one of the two where content of the person's can reach
+a share (worded anew on 2026-12-04, night: it said "the one limit" and
+left the new files out):
 a folder made again under the leftover's number with a file under a
 name the leftover had reads as the leftover (the rule of "A folder's
 identity"), and is taken up by content: that file meets the share's
 file, and where they differ the person's goes into the share as a
-conflict copy. Made again with only new names it is the person's, as
+conflict copy; every other file the person put in the folder goes into
+the share as new. Made again with only new names it is the person's, as
 above; made again empty it is E49's empty folder either way.
 
 Regressions (tests/mount_folder_remade.rs):

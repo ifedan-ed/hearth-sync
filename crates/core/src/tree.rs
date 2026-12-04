@@ -264,7 +264,15 @@ impl LocalRow {
     /// another observation's.
     #[must_use]
     pub fn same_metadata(&self, m: &crate::fs::Meta) -> bool {
-        self.file_id == m.file_id
+        // An item of another kind is never the same, whatever its
+        // number and times say (a volume hands a freed number out
+        // again, to a folder as to a file).
+        let same_kind = matches!(
+            (self.kind, &m.kind),
+            (Kind::File, crate::fs::EntryKind::File) | (Kind::Folder, crate::fs::EntryKind::Folder)
+        );
+        same_kind
+            && self.file_id == m.file_id
             && self.size == m.size
             && self.mtime_ns == m.mtime_ns
             && self.ctime_ns == m.ctime_ns
