@@ -452,6 +452,34 @@ fn a_pause_not_due_is_reported() {
     );
 }
 
+/// 3.11, MR2 (the lead's rule on named crossings, 2026-12-04): a pause
+/// names only the counts that are past both thresholds. Forty files of
+/// `e` are deleted unasked (under the thresholds); the sixty of `Team/d`
+/// then make the pause due for the share, and the mutant names home's
+/// forty with it.
+#[test]
+fn naming_a_count_under_the_thresholds_is_caught() {
+    let mut ops = String::from("web mkdir \"e\"\nweb mkdir \"Team/d\"\n");
+    for i in 0..40 {
+        let _ = writeln!(ops, "web create \"e/f{i}\" a{i}");
+    }
+    for i in 0..60 {
+        let _ = writeln!(ops, "web create \"Team/d/f{i}\" b{i}");
+    }
+    ops.push_str("settle\nweb delete \"e\"\nsettle\nweb delete \"Team/d\"\nconfirm \"A\"\nsettle");
+    let sc = scenario(
+        ONE,
+        "mount \"Team\" trash=yes versions=yes perms=31 at-start=yes",
+        &ops,
+    );
+    bites(
+        Mutant::NamesEveryCount,
+        Guarantee::MassChange,
+        "a pause names only the mounts and sides whose own count is past both thresholds",
+        &sc,
+    );
+}
+
 #[test]
 fn trusting_mtimes_loses_a_version() {
     let sc = scenario(

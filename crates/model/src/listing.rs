@@ -33,7 +33,7 @@ use std::collections::BTreeSet;
 use crate::name::{Volume, device_refuses, hearth_refuses_local, name_key};
 use crate::reconcile::perms;
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
-use crate::trace::{DeviceView, Event, ListedAt, RootState, ServerView, Snapshot};
+use crate::trace::{DeviceView, Event, ListedAt, RequestKind, RootState, ServerView, Snapshot};
 use crate::tree::{EntryId, Hash, PathTree, base_name, is_within, nfc_path, parent_path};
 
 /// A reason code, read.
@@ -322,6 +322,25 @@ pub struct History {
     /// the mount had left behind before then (R6) stays a departed folder
     /// (seed 52513's companion).
     roots_missing: std::collections::BTreeMap<(String, String), usize>,
+    /// Per device, the mounts (by identity) it was last told are present
+    /// (the lead on seed 20837, 2026-12-04: "Judge by what the device was
+    /// told (the mounts answers it received), not Hearth's history"): the
+    /// run's start, then Hearth's mounts at each answer the device
+    /// received that carries the mounts or their tag (sync-api 4, 6.3,
+    /// 6.4, 6.7: the mounts, changes, tree and wait answers). A share that
+    /// left and came back between two such answers was, to the device,
+    /// there all along.
+    told_mounts: std::collections::BTreeMap<String, BTreeSet<String>>,
+    /// (Device, mount) of each removal in `roots_missing` made while the
+    /// share was away and the device not told: the folder removed was a
+    /// present mount's to it, and no folder the share left behind (R6).
+    removed_untold: BTreeSet<(String, String)>,
+    /// Per (device, mount), the step at which the device was last told
+    /// that the mount is gone (`told_mounts`): until then its person's
+    /// moves of the mount's folder are moves of a present mount's folder,
+    /// and the folder is the one the share leaves behind wherever it is
+    /// when the device learns of it.
+    told_gone: std::collections::BTreeMap<(String, String), usize>,
     /// Per (device, a folder's place on its disk, NFC), the entry of the
     /// synced row that folder stands for: kept, followed and ended by the
     /// same rules as `known_folders`, for every folder row (`place_taken`
@@ -484,7 +503,9 @@ impl History {
         // (The start before the first step is judged: seed 1375.)
         if self.seen == 1 {
             self.note_start_mount_folders(before);
+            self.note_start_mounts_told(before);
         }
+        self.note_told(event, after);
         self.note_known_folders(event, before, after);
         self.note_departed_folders(after);
         self.note_in_use_places(event, before, after);
@@ -652,6 +673,55 @@ impl History {
         });
     }
 
+    /// The start's part of `told_mounts`: every device knows the mounts
+    /// the run starts with.
+    fn note_start_mounts_told(&mut self, start: &Snapshot) {
+        let present: BTreeSet<String> =
+            start.server.mounts.values().map(|m| m.id.clone()).collect();
+        for name in start.devices.keys() {
+            self.told_mounts.insert(name.clone(), present.clone());
+        }
+    }
+
+    /// The answers' part of `told_mounts` and `told_gone`: a device is
+    /// told of its mounts by each answer that carries them or their tag.
+    /// A mount it is told is gone takes its `mount_root_missing` with it
+    /// (the lead, 2026-12-04: "The hold ended with the mount: the return
+    /// is an arrival, the folder is made again and synced ... Only a
+    /// device never told of the leave keeps the hold").
+    fn note_told(&mut self, event: &Event, after: &Snapshot) {
+        let Event::Engine {
+            device,
+            action:
+                crate::trace::EngineAction::Request(crate::trace::Request {
+                    kind:
+                        RequestKind::Mounts
+                        | RequestKind::Changes
+                        | RequestKind::Tree
+                        | RequestKind::Wait,
+                    outcome: crate::trace::Outcome::Done,
+                }),
+        } = event
+        else {
+            return;
+        };
+        let now: BTreeSet<String> = after.server.mounts.values().map(|m| m.id.clone()).collect();
+        let gone: Vec<String> = self
+            .told_mounts
+            .get(device)
+            .into_iter()
+            .flatten()
+            .filter(|id| !now.contains(*id))
+            .cloned()
+            .collect();
+        for id in gone {
+            self.roots_missing.remove(&(device.clone(), id.clone()));
+            self.removed_untold.remove(&(device.clone(), id.clone()));
+            self.told_gone.insert((device.clone(), id), self.seen);
+        }
+        self.told_mounts.insert(device.clone(), now);
+    }
+
     /// The mounts' part of [`History::note`]: which left from where, by
     /// identity, and where each device last synced the root of each.
     fn note_mounts(&mut self, before: &Snapshot, after: &Snapshot) {
@@ -729,6 +799,7 @@ impl History {
             self.known_folders.retain(|(d, _), _| d != device);
             self.synced_folders.retain(|(d, _), _| d != device);
             self.roots_missing.retain(|(d, _), _| d != device);
+            self.removed_untold.retain(|(d, _)| d != device);
             // (And which folder a mount left behind there: a folder the
             // share took back on its return, still at its place, is after
             // a lost database judged by Q1 as any other; seed 35107. One
@@ -755,8 +826,14 @@ impl History {
         };
         self.note_roots_missing(person, after);
         // (A mount that left takes no folder with it: see `known_folders`.)
-        self.known_folders
-            .retain(|at, id| on_disk(at) && after.server.mount_by_id(id).is_some());
+        // (Nor does a device that has not been told the mount left stop
+        // knowing its folder: `told_mounts`.)
+        let told = &self.told_mounts;
+        self.known_folders.retain(|at, id| {
+            on_disk(at)
+                && (after.server.mount_by_id(id).is_some()
+                    || told.get(&at.0).is_some_and(|m| m.contains(id)))
+        });
         self.synced_folders.retain(|at, _| on_disk(at));
         // The run's first step also takes in what its start held.
         let first = self.seen == 1;
@@ -802,14 +879,19 @@ impl History {
             let Some(d) = after.devices.get(name) else {
                 continue;
             };
+            let present = after.server.mount_by_id(id).is_some();
+            let believed = self.told_mounts.get(name).is_some_and(|m| m.contains(id));
             if person == Some(name.as_str())
                 && d.root == RootState::Present
                 && !has_folder(&d.tree, place)
-                && after.server.mount_by_id(id).is_some()
+                && (present || believed)
             {
                 self.roots_missing
                     .entry((name.clone(), id.clone()))
                     .or_insert(self.seen);
+                if !present {
+                    self.removed_untold.insert((name.clone(), id.clone()));
+                }
             }
         }
     }
@@ -1053,6 +1135,9 @@ impl History {
                 self.roots_missing
                     .get(&(device.to_string(), id.clone()))
                     .is_none_or(|missing| missing > left)
+                    && !self
+                        .removed_untold
+                        .contains(&(device.to_string(), id.clone()))
             })
             .map(|(_, id)| id)
     }
@@ -1125,8 +1210,15 @@ impl History {
                         .get(&(device.to_string(), at.clone()))
                         .map(|(id, step)| (*step, id.clone()))
                 };
+                // (Before the device was told of it, that is: `told_gone`.)
                 if let Some((left, id)) = left_here(&at).or_else(traced) {
-                    return (latest < left).then_some((left, id));
+                    let told = self
+                        .told_gone
+                        .get(&(device.to_string(), id.clone()))
+                        .copied()
+                        .filter(|told| *told >= left)
+                        .unwrap_or(left);
+                    return (latest < told).then_some((left, id));
                 }
             }
         }
@@ -1382,18 +1474,32 @@ impl<'a> Listings<'a> {
     /// Hearth's side).
     #[must_use]
     pub fn in_waiting_mount(&self, hearth: &str) -> bool {
-        self.hearth
+        self.hearth.iter().any(|(mount, r)| {
+            *r == Reason::MountPlaceTaken
+                && is_within(hearth, mount)
+                && !self.synced_at_old_place(mount)
+        })
+    }
+
+    /// The lead's ruling of 2026-12-04 on seed 21045, case (b): whether
+    /// the mount at Hearth's path `mount` is one this device goes on
+    /// syncing in its folder at its old place (a device item listed
+    /// `other_name:<mount>`): "its content syncs both ways by identity
+    /// through that pair". Such a mount holds nothing back.
+    #[must_use]
+    pub fn synced_at_old_place(&self, mount: &str) -> bool {
+        self.device
             .iter()
-            .any(|(mount, r)| *r == Reason::MountPlaceTaken && is_within(hearth, mount))
+            .any(|(_, r)| matches!(r, Reason::OtherName(place) if *place == mount))
     }
 
     /// Whether Hearth's path `hearth` is the root of a mount this device
     /// lists as waiting for a place.
     #[must_use]
     pub fn is_waiting_mount(&self, hearth: &str) -> bool {
-        self.hearth
-            .iter()
-            .any(|(mount, r)| *r == Reason::MountPlaceTaken && *mount == hearth)
+        self.hearth.iter().any(|(mount, r)| {
+            *r == Reason::MountPlaceTaken && *mount == hearth && !self.synced_at_old_place(mount)
+        })
     }
 
     /// Whether the device item at `path` is kept back for a reason of its
@@ -1546,10 +1652,27 @@ impl<'a> Listings<'a> {
         });
         own || {
             let hearth = self.to_hearth(path);
-            self.hearth
-                .iter()
-                .any(|(listed, reason)| reason.blocks_both_sides() && is_within(&hearth, listed))
+            self.hearth.iter().any(|(listed, reason)| {
+                reason.blocks_both_sides()
+                    && if self.holds_the_place_alone(listed, *reason) {
+                        hearth == *listed
+                    } else {
+                        is_within(&hearth, listed)
+                    }
+            })
         }
+    }
+
+    /// The lead's ruling of 2026-12-04 on seed 21045, case (b): whether
+    /// the listing `reason` of Hearth's item at `listed` is that of a
+    /// mount this device goes on syncing in its folder at its old place
+    /// ([`Listings::synced_at_old_place`]). It then says of the mount's
+    /// root alone that it is not where Hearth has it; what is in the
+    /// mount "syncs both ways by identity through that pair", and no
+    /// listing of the place excuses a difference there (a device that
+    /// freezes such a share is found by I8).
+    fn holds_the_place_alone(&self, listed: &str, reason: Reason<'_>) -> bool {
+        reason == Reason::MountPlaceTaken && self.synced_at_old_place(listed)
     }
 
     /// Whether a listing explains that the Hearth item at `path` is not
@@ -1563,6 +1686,7 @@ impl<'a> Listings<'a> {
             Reason::OtherName(device) => path == *listed && self.device_end_kept(device),
             reason if reason.explains_hearth_item() => {
                 if reason.folder_alone()
+                    || self.holds_the_place_alone(listed, *reason)
                     || (!reason.blocks_both_sides() && self.hearth_end_of_pair(listed))
                 {
                     path == *listed
@@ -1572,8 +1696,14 @@ impl<'a> Listings<'a> {
             }
             _ => false,
         });
+        // (The person's folder at the place of a mount synced at its old
+        // place is no part of the mount: its listing explains nothing of
+        // what Hearth has there.)
         own || self.device.iter().any(|(listed, reason)| {
-            reason.blocks_both_sides() && is_within(path, &self.to_hearth(listed))
+            let stands_for = self.to_hearth(listed);
+            reason.blocks_both_sides()
+                && is_within(path, &stands_for)
+                && !self.holds_the_place_alone(&stands_for, *reason)
         })
     }
 
