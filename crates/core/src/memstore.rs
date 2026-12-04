@@ -10,15 +10,24 @@
 //! setter that returns what it replaced; the replaced values are kept in an
 //! undo list, and if any write of the batch fails the list is replayed
 //! backwards. Ordered maps everywhere, so no answer depends on hashing.
+//!
+//! How a power cut is played: a batch applied with `apply_unsynced` keeps
+//! its undo list until `sync` (or a durable `apply`) makes it durable.
+//! `lose_unsynced` replays the lists of the batches it loses backwards,
+//! newest first, which leaves exactly the state after the batches kept:
+//! the SQLite store's write-ahead log loses only a suffix of the commits
+//! made since its last flush, never part of one and never one without the
+//! ones after it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ids::{ConflictId, FileId, HeldId, Kind, MountId, NodeId, OpId, RemoteId};
-use crate::names::NameKey;
-use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
+use crate::ids::{ConflictId, FileId, Hash, Kind, MountId, NodeId, OpId, RecoveredId, RemoteId};
+use crate::names::{LocalName, NameKey};
+use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write, WriteAbout};
 use crate::tree::{
-    ConflictRow, HeldRow, LocalRow, MountRow, NodeRecord, OpRow, ProblemRow, RemoteRow, Subject,
-    SyncedRow, TransferRow,
+    ConflictRow, FolderListRow, LocalRow, MassCountRow, MassItem, MountRow, NodeRecord, OpKind,
+    OpRow, OpState, ProblemRow, RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow,
+    TransferRow,
 };
 
 /// The state database in memory. Everything committed survives a dropped
@@ -33,20 +42,40 @@ pub struct MemStore {
     local_kids: BTreeMap<NodeId, BTreeMap<NameKey, NodeId>>,
     remote_kids: BTreeMap<RemoteId, BTreeSet<NodeId>>,
     synced_kids: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    synced_trashed: BTreeSet<NodeId>,
     mount_nodes: BTreeMap<MountId, BTreeSet<NodeId>>,
     ops: BTreeMap<OpId, OpRow>,
     transfers: BTreeMap<OpId, TransferRow>,
     problems: BTreeMap<Subject, ProblemRow>,
-    held: BTreeMap<HeldId, HeldRow>,
+    recovered: BTreeMap<RecoveredId, RecoveredRow>,
     conflicts: BTreeMap<ConflictId, ConflictRow>,
     dirty: BTreeSet<NodeId>,
     waits: BTreeMap<NodeId, NodeId>,
     waiters: BTreeMap<NodeId, BTreeSet<NodeId>>,
     unselected: BTreeSet<NodeId>,
+    folder_lists: BTreeMap<(MountId, RemoteId), FolderListRow>,
+    mass_counts: BTreeMap<(MountId, Side), MassCountRow>,
+    /// Each counted item, and whether the person's approval of its count
+    /// carries it (`Write::ApproveMassCounted`).
+    mass_counted: BTreeMap<(MountId, Side, NodeId), MassItem>,
+    removal_approvals: BTreeMap<NodeId, Hash>,
+    swap_members: BTreeMap<(OpId, u32), SwapMemberRow>,
     fail_after: Option<usize>,
+    /// The undo lists of the batches applied since the last `sync`, oldest
+    /// first: what a power cut may still take away.
+    unsynced: Vec<Vec<Undo>>,
+    /// Told what is durable, for a test kit that checks the engine's
+    /// durability boundary (`DurabilityWitness`); none unless asked for.
+    witness: Option<DurabilityWitness>,
 }
 
+mod witness;
+
+pub use witness::{DiskCall, DurabilityWitness, HearthCall};
+use witness::{TempFile, Touched, WitnessState};
+
 /// What one primitive change replaced, to undo it.
+#[derive(Clone, Debug)]
 enum Undo {
     Meta(MetaKey, Option<String>),
     Mount(MountId, Option<MountRow>),
@@ -59,11 +88,16 @@ enum Undo {
     Op(OpId, Option<OpRow>),
     Transfer(OpId, Option<TransferRow>),
     Problem(Subject, Option<ProblemRow>),
-    Held(HeldId, Option<HeldRow>),
+    Recovered(RecoveredId, Option<RecoveredRow>),
     Conflict(ConflictId, Option<ConflictRow>),
     Dirty(NodeId, bool),
     Wait(NodeId, Option<NodeId>),
     Unselected(NodeId, bool),
+    FolderList((MountId, RemoteId), Option<FolderListRow>),
+    MassCount((MountId, Side), Option<MassCountRow>),
+    MassCounted((MountId, Side, NodeId), Option<MassItem>),
+    RemovalApproval(NodeId, Option<Hash>),
+    SwapMember((OpId, u32), Option<SwapMemberRow>),
 }
 
 fn constraint<T>(msg: String) -> StoreResult<T> {
@@ -72,8 +106,208 @@ fn constraint<T>(msg: String) -> StoreResult<T> {
 
 impl MemStore {
     /// An empty store (a first start, or a deleted database).
+    #[must_use]
     pub fn new() -> MemStore {
         MemStore::default()
+    }
+
+    /// A power cut: of the batches applied since the last `sync`, the first
+    /// `keep` survive and the rest are lost, newest first (the module's
+    /// comment says why only a suffix). Returns how many were lost. What
+    /// remains counts as durable, as the database the next start opens.
+    pub fn lose_unsynced(&mut self, keep: usize) -> usize {
+        let lost = self.unsynced.split_off(keep.min(self.unsynced.len()));
+        let n = lost.len();
+        for undo in lost.into_iter().rev() {
+            self.rollback(undo);
+        }
+        self.unsynced.clear();
+        self.witness_cut();
+        n
+    }
+
+    /// The witness of this store's durability, made on first ask (a test
+    /// kit's disk and Hearth hold it, `FakeFs::durability`).
+    pub fn witness(&mut self) -> DurabilityWitness {
+        if self.witness.is_none() {
+            // Asked of a store that is durable as it is (a new one, or a
+            // store opened again): its downloads on their files are known.
+            let mut st = WitnessState::default();
+            for o in self.ops.values() {
+                if let Some(t) = self.temp_of(o) {
+                    st.temps.insert(o.id, t);
+                }
+            }
+            self.witness = Some(DurabilityWitness(std::sync::Arc::new(
+                std::sync::Mutex::new(st),
+            )));
+        }
+        self.witness.clone().unwrap_or_default()
+    }
+
+    /// The temporary file a download's row names (`Transferring`,
+    /// `Verified`), with the entry it reads.
+    fn temp_of(&self, o: &OpRow) -> Option<TempFile> {
+        (o.kind == OpKind::Download && matches!(o.state, OpState::Transferring | OpState::Verified))
+            .then(|| {
+                let read = self.nodes.get(&o.node).and_then(|n| n.remote.as_ref());
+                (
+                    crate::fs::layout::temp_for(o.id),
+                    read.map(|r| r.id.clone()),
+                )
+            })
+    }
+
+    /// What a batch writes, as the outside names it (the witness's
+    /// module): every row counts, the planner's bookkeeping (dirty marks,
+    /// waits, listings) as much as pictures, as the engine's rule counts
+    /// them (review 2026-11-29 delta, F2); a listing about a path, not a
+    /// node, is wide. Read before it applies and again after (`after`), so that
+    /// both the places it leaves and those it gives count. An operation it
+    /// names that is not in the journal before it applies (nor written by
+    /// it) is unknown, and makes it wide; after, a removed one is not.
+    fn touched(&self, batch: &Batch, after: bool) -> Touched {
+        let mut t = Touched::default();
+        let mut nodes = BTreeSet::new();
+        for w in batch {
+            match w.about() {
+                WriteAbout::Node(n) => {
+                    nodes.insert(n);
+                }
+                WriteAbout::Nodes(a, b) => {
+                    nodes.extend([a, b]);
+                }
+                WriteAbout::Op(id) => {
+                    let written = batch.iter().find_map(|x| match x {
+                        Write::PutOp(o) if o.id == id => Some(o.clone()),
+                        _ => None,
+                    });
+                    match written.or_else(|| self.ops.get(&id).cloned()) {
+                        Some(o) => {
+                            nodes.insert(o.node);
+                            if o.kind == OpKind::Download {
+                                t.paths.insert(crate::fs::layout::temp_for(id).0);
+                            }
+                        }
+                        None => t.wide |= !after,
+                    }
+                }
+                WriteAbout::Counter => {}
+                WriteAbout::Everything => t.wide = true,
+            }
+            if let Write::PutOp(o) = w
+                && o.kind == OpKind::Download
+            {
+                t.paths.insert(crate::fs::layout::temp_for(o.id).0);
+            }
+        }
+        let remote_id = |n: Option<NodeId>| {
+            n.and_then(|n| self.nodes.get(&n))
+                .and_then(|r| r.remote.as_ref())
+                .map(|r| r.id.clone())
+        };
+        for n in nodes {
+            let Some(rec) = self.nodes.get(&n) else {
+                continue;
+            };
+            if let Ok(Some(p)) = crate::view::local_path(self, n) {
+                t.paths.insert(p.0);
+            }
+            if let Some(r) = &rec.remote {
+                t.ids.insert(r.id.clone());
+                if let Some(p) = &r.parent {
+                    t.places.insert((p.clone(), r.name.clone()));
+                }
+            }
+            if let Some(l) = &rec.local
+                && let (Some(p), Some(name)) = (remote_id(l.parent), l.name.as_str())
+            {
+                t.places.insert((p, crate::names::to_nfc(name)));
+            }
+            if let Some(s) = &rec.synced {
+                if let Some(p) = remote_id(s.parent) {
+                    t.places.insert((p, s.name.clone()));
+                }
+                // The base's place on the disk, which the engine's rule
+                // counts as the node's (`durable::places_of`): a node the
+                // person removed, or one mid-move, holds a name there by
+                // its base alone (review 2026-11-30 delta, G2).
+                if let Some(parent) = s.parent
+                    && let Ok(Some(folder)) = crate::view::local_path(self, parent)
+                {
+                    let mut p = folder.0;
+                    p.push(LocalName(s.name.as_bytes().to_vec()));
+                    t.base_places.insert(p);
+                }
+            }
+        }
+        t
+    }
+
+    /// Tells the witness what a batch just applied wrote, and whether the
+    /// store is durable with it.
+    fn tell_witness(&self, batch: &Batch, before: Touched, durable: bool) {
+        let Some(w) = &self.witness else {
+            return;
+        };
+        let after = self.touched(batch, true);
+        let mut st =
+            w.0.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for wr in batch {
+            match wr {
+                Write::PutOp(o) => {
+                    let temp = self.temp_of(o);
+                    st.pending_temps.push((o.id, temp));
+                }
+                Write::DelOp(id) => st.pending_temps.push((*id, None)),
+                // The place a download's file goes aside to, written before
+                // the rename: the temp exception ends (the engine's rule).
+                Write::PutTransfer(t) if t.aside.is_some() => st.pending_temps.push((t.op, None)),
+                _ => {}
+            }
+        }
+        if durable {
+            st.durable();
+        } else {
+            st.unsynced += 1;
+            st.pending.extend(before);
+            st.pending.extend(after);
+        }
+    }
+
+    /// The witness after a power cut: what was not durable is gone.
+    fn witness_cut(&self) {
+        if let Some(w) = &self.witness {
+            w.0.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .cut();
+        }
+    }
+
+    /// How many batches a power cut could take away now.
+    #[must_use]
+    pub fn unsynced_batches(&self) -> usize {
+        self.unsynced.len()
+    }
+
+    /// Applies a batch all or nothing, and returns its undo list.
+    fn apply_whole(&mut self, batch: Batch) -> StoreResult<Vec<Undo>> {
+        let mut undo = Vec::with_capacity(batch.len() * 2);
+        for w in batch {
+            if let Some(n) = self.fail_after.as_mut() {
+                if *n == 0 {
+                    self.rollback(undo);
+                    return Err(StoreError::Injected);
+                }
+                *n -= 1;
+            }
+            if let Err(e) = self.apply_one(w, &mut undo) {
+                self.rollback(undo);
+                return Err(e);
+            }
+        }
+        Ok(undo)
     }
 
     fn record(&mut self, n: NodeId) -> StoreResult<&mut NodeRecord> {
@@ -94,7 +328,9 @@ impl MemStore {
                 return constraint(format!("remote id {} already on {other}", r.id));
             }
         }
-        let old = std::mem::replace(&mut self.record(n)?.remote, new.clone());
+        // What the indexes need of the new row, taken before the row moves in.
+        let index = new.as_ref().map(|r| (r.id.clone(), r.parent.clone()));
+        let old = std::mem::replace(&mut self.record(n)?.remote, new);
         if let Some(o) = &old {
             self.by_remote.remove(&o.id);
             if let Some(p) = &o.parent
@@ -106,10 +342,10 @@ impl MemStore {
                 }
             }
         }
-        if let Some(r) = &new {
-            self.by_remote.insert(r.id.clone(), n);
-            if let Some(p) = &r.parent {
-                self.remote_kids.entry(p.clone()).or_default().insert(n);
+        if let Some((id, parent)) = index {
+            self.by_remote.insert(id, n);
+            if let Some(p) = parent {
+                self.remote_kids.entry(p).or_default().insert(n);
             }
         }
         Ok(old)
@@ -130,7 +366,9 @@ impl MemStore {
                 ));
             }
         }
-        let old = std::mem::replace(&mut self.record(n)?.local, new.clone());
+        // What the indexes need of the new row, taken before the row moves in.
+        let index = new.as_ref().map(|l| (l.file_id, l.parent, l.key.clone()));
+        let old = std::mem::replace(&mut self.record(n)?.local, new);
         if let Some(o) = &old {
             if let Some(set) = self.by_file.get_mut(&o.file_id) {
                 set.remove(&n);
@@ -147,13 +385,10 @@ impl MemStore {
                 }
             }
         }
-        if let Some(l) = &new {
-            self.by_file.entry(l.file_id).or_default().insert(n);
-            if let Some(p) = l.parent {
-                self.local_kids
-                    .entry(p)
-                    .or_default()
-                    .insert(l.key.clone(), n);
+        if let Some((file_id, parent, key)) = index {
+            self.by_file.entry(file_id).or_default().insert(n);
+            if let Some(p) = parent {
+                self.local_kids.entry(p).or_default().insert(key, n);
             }
         }
         Ok(old)
@@ -165,7 +400,10 @@ impl MemStore {
         {
             return constraint(format!("base row of {} put on {n}", s.node));
         }
-        let old = std::mem::replace(&mut self.record(n)?.synced, new.clone());
+        // What the indexes need of the new row, taken before the row moves in.
+        let parent = new.as_ref().and_then(|s| s.parent);
+        let trashed = new.as_ref().is_some_and(|s| s.trashed.is_some());
+        let old = std::mem::replace(&mut self.record(n)?.synced, new);
         if let Some(p) = old.as_ref().and_then(|o| o.parent)
             && let Some(set) = self.synced_kids.get_mut(&p)
         {
@@ -174,8 +412,13 @@ impl MemStore {
                 self.synced_kids.remove(&p);
             }
         }
-        if let Some(p) = new.as_ref().and_then(|s| s.parent) {
+        if let Some(p) = parent {
             self.synced_kids.entry(p).or_default().insert(n);
+        }
+        if trashed {
+            self.synced_trashed.insert(n);
+        } else {
+            self.synced_trashed.remove(&n);
         }
         Ok(old)
     }
@@ -248,6 +491,9 @@ impl MemStore {
     }
 
     /// Applies one write, pushing what it replaced onto `undo`.
+    // One arm per kind of write, read top to bottom against the SQLite store's
+    // own.
+    #[allow(clippy::too_many_lines)]
     fn apply_one(&mut self, w: Write, undo: &mut Vec<Undo>) -> StoreResult<()> {
         match w {
             Write::PutMeta(k, v) => undo.push(Undo::Meta(k, self.meta.insert(k, v))),
@@ -270,7 +516,9 @@ impl MemStore {
                 }
             }
             Write::DelNode(n) => {
-                if self.ops.values().any(|o| o.node == n) {
+                if self.ops.values().any(|o| o.node == n)
+                    || self.swap_members.values().any(|m| m.node == n)
+                {
                     return constraint(format!("{n} removed while an operation acts on it"));
                 }
                 if self.local_kids.contains_key(&n) || self.synced_kids.contains_key(&n) {
@@ -289,6 +537,21 @@ impl MemStore {
                 let subject = Subject::Node(n);
                 let p = self.problems.remove(&subject);
                 undo.push(Undo::Problem(subject, p));
+                undo.push(Undo::RemovalApproval(n, self.removal_approvals.remove(&n)));
+                // An approval carries an item for a change of its node:
+                // with the node gone there is none to carry out. The
+                // count's own items stay (its denominator counts the
+                // files that left since the counting began).
+                let carried: Vec<_> = self
+                    .mass_counted
+                    .iter()
+                    .filter(|((_, _, x), i)| *x == n && i.approved)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for k in carried {
+                    let was = self.mass_counted.remove(&k);
+                    undo.push(Undo::MassCounted(k, was));
+                }
                 self.remove_node_record(n);
                 undo.push(Undo::NodeRemoved(n, mount));
             }
@@ -320,6 +583,14 @@ impl MemStore {
                 undo.push(Undo::Op(id, self.ops.insert(id, o)));
             }
             Write::DelOp(id) => {
+                let members: Vec<(OpId, u32)> = self
+                    .swap_members
+                    .range((id, 0)..=(id, u32::MAX))
+                    .map(|(k, _)| *k)
+                    .collect();
+                for k in members {
+                    undo.push(Undo::SwapMember(k, self.swap_members.remove(&k)));
+                }
                 undo.push(Undo::Transfer(id, self.transfers.remove(&id)));
                 undo.push(Undo::Op(id, self.ops.remove(&id)));
             }
@@ -338,11 +609,13 @@ impl MemStore {
                 let old = self.problems.remove(&s);
                 undo.push(Undo::Problem(s, old));
             }
-            Write::PutHeld(h) => {
-                let id = h.id;
-                undo.push(Undo::Held(id, self.held.insert(id, h)));
+            Write::PutRecovered(r) => {
+                let id = r.id;
+                undo.push(Undo::Recovered(id, self.recovered.insert(id, r)));
             }
-            Write::DelHeld(id) => undo.push(Undo::Held(id, self.held.remove(&id))),
+            Write::DelRecovered(id) => {
+                undo.push(Undo::Recovered(id, self.recovered.remove(&id)));
+            }
             Write::PutConflict(c) => {
                 let id = c.id;
                 undo.push(Undo::Conflict(id, self.conflicts.insert(id, c)));
@@ -373,6 +646,98 @@ impl MemStore {
                 n,
                 Self::set_flag(&mut self.unselected, n, false),
             )),
+            Write::PutFolderList(f) => {
+                let k = (f.mount.clone(), f.folder.clone());
+                undo.push(Undo::FolderList(k.clone(), self.folder_lists.insert(k, f)));
+            }
+            Write::DelFolderList(m, f) => {
+                let k = (m, f);
+                let old = self.folder_lists.remove(&k);
+                undo.push(Undo::FolderList(k, old));
+            }
+            Write::PutMassCount(c) => {
+                let k = (c.mount.clone(), c.side);
+                undo.push(Undo::MassCount(k.clone(), self.mass_counts.insert(k, c)));
+            }
+            Write::DelMassCount(m, side) => {
+                let items: Vec<_> = self
+                    .mass_counted
+                    .keys()
+                    .filter(|(im, is, _)| *im == m && *is == side)
+                    .cloned()
+                    .collect();
+                for k in items {
+                    let was = self.mass_counted.remove(&k);
+                    undo.push(Undo::MassCounted(k, was));
+                }
+                let k = (m, side);
+                let old = self.mass_counts.remove(&k);
+                undo.push(Undo::MassCount(k, old));
+            }
+            Write::PutMassCounted(m, side, n, kind) => {
+                let k = (m, side, n);
+                let old = self.mass_counted.get(&k).copied();
+                if old.is_none_or(|i| i.approved) {
+                    let item = MassItem {
+                        kind: Some(kind),
+                        approved: false,
+                    };
+                    self.mass_counted.insert(k.clone(), item);
+                    undo.push(Undo::MassCounted(k, old));
+                }
+            }
+            Write::ApproveMassCounted(m, side) => {
+                let items: Vec<_> = self
+                    .mass_counted
+                    .iter()
+                    .filter(|((im, is, _), i)| *im == m && *is == side && !i.approved)
+                    .map(|(k, i)| (k.clone(), *i))
+                    .collect();
+                for (k, i) in items {
+                    self.mass_counted.insert(
+                        k.clone(),
+                        MassItem {
+                            approved: true,
+                            ..i
+                        },
+                    );
+                    undo.push(Undo::MassCounted(k, Some(i)));
+                }
+            }
+            Write::DelApprovedMassCounted(n) => {
+                let items: Vec<_> = self
+                    .mass_counted
+                    .iter()
+                    .filter(|((_, _, x), i)| *x == n && i.approved)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for k in items {
+                    let was = self.mass_counted.remove(&k);
+                    undo.push(Undo::MassCounted(k, was));
+                }
+            }
+            Write::PutRemovalApproval(n, h) => {
+                if !self.nodes.contains_key(&n) {
+                    return constraint(format!("removal approval of missing {n}"));
+                }
+                undo.push(Undo::RemovalApproval(
+                    n,
+                    self.removal_approvals.insert(n, h),
+                ));
+            }
+            Write::PutSwapMember(m) => {
+                if !self.ops.contains_key(&m.op) {
+                    return constraint(format!("swap member of missing {}", m.op));
+                }
+                if !self.nodes.contains_key(&m.node) {
+                    return constraint(format!("swap member {} missing", m.node));
+                }
+                let k = (m.op, m.ord);
+                undo.push(Undo::SwapMember(k, self.swap_members.insert(k, m)));
+            }
+            Write::DelRemovalApproval(n) => {
+                undo.push(Undo::RemovalApproval(n, self.removal_approvals.remove(&n)));
+            }
         }
         Ok(())
     }
@@ -427,10 +792,10 @@ impl MemStore {
                         None => self.problems.remove(&s),
                     };
                 }
-                Undo::Held(id, v) => {
+                Undo::Recovered(id, v) => {
                     match v {
-                        Some(v) => self.held.insert(id, v),
-                        None => self.held.remove(&id),
+                        Some(v) => self.recovered.insert(id, v),
+                        None => self.recovered.remove(&id),
                     };
                 }
                 Undo::Conflict(id, v) => {
@@ -447,6 +812,36 @@ impl MemStore {
                 }
                 Undo::Unselected(n, was) => {
                     Self::set_flag(&mut self.unselected, n, was);
+                }
+                Undo::FolderList(k, v) => {
+                    match v {
+                        Some(v) => self.folder_lists.insert(k, v),
+                        None => self.folder_lists.remove(&k),
+                    };
+                }
+                Undo::MassCount(k, v) => {
+                    match v {
+                        Some(v) => self.mass_counts.insert(k, v),
+                        None => self.mass_counts.remove(&k),
+                    };
+                }
+                Undo::MassCounted(k, was) => {
+                    match was {
+                        Some(item) => self.mass_counted.insert(k, item),
+                        None => self.mass_counted.remove(&k),
+                    };
+                }
+                Undo::SwapMember(k, v) => {
+                    match v {
+                        Some(m) => self.swap_members.insert(k, m),
+                        None => self.swap_members.remove(&k),
+                    };
+                }
+                Undo::RemovalApproval(n, v) => {
+                    match v {
+                        Some(h) => self.removal_approvals.insert(n, h),
+                        None => self.removal_approvals.remove(&n),
+                    };
                 }
             }
         }
@@ -474,16 +869,14 @@ impl Store for MemStore {
         Ok(self
             .by_file
             .get(&fid)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default())
+            .map_or_default(|s| s.iter().copied().collect()))
     }
 
     fn local_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>> {
         let mut v: Vec<NodeId> = self
             .local_kids
             .get(&parent)
-            .map(|m| m.values().copied().collect())
-            .unwrap_or_default();
+            .map_or_default(|m| m.values().copied().collect());
         v.sort();
         Ok(v)
     }
@@ -500,32 +893,25 @@ impl Store for MemStore {
         Ok(self
             .remote_kids
             .get(parent)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default())
+            .map_or_default(|s| s.iter().copied().collect()))
     }
 
     fn synced_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>> {
         Ok(self
             .synced_kids
             .get(&parent)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default())
+            .map_or_default(|s| s.iter().copied().collect()))
     }
 
     fn mount_nodes(&self, mount: &MountId) -> StoreResult<Vec<NodeId>> {
         Ok(self
             .mount_nodes
             .get(mount)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default())
+            .map_or_default(|s| s.iter().copied().collect()))
     }
 
     fn count_nodes(&self, mount: &MountId) -> StoreResult<u64> {
-        Ok(self
-            .mount_nodes
-            .get(mount)
-            .map(|s| s.len() as u64)
-            .unwrap_or(0))
+        Ok(self.mount_nodes.get(mount).map_or(0, |s| s.len() as u64))
     }
 
     fn all_nodes(&self) -> StoreResult<Vec<NodeId>> {
@@ -536,6 +922,54 @@ impl Store for MemStore {
         Ok(self.ops.values().cloned().collect())
     }
 
+    fn op(&self, id: OpId) -> StoreResult<Option<OpRow>> {
+        Ok(self.ops.get(&id).cloned())
+    }
+
+    fn op_count(&self) -> StoreResult<usize> {
+        Ok(self.ops.len())
+    }
+
+    // The journal holds at most the operations budget (1,000 by default),
+    // so a walk of it in memory is a few microseconds; the SQLite store
+    // answers the same from its indexes.
+    fn count_runnable_ops(&self, now_ns: i64) -> StoreResult<usize> {
+        Ok(self.ops.values().filter(|o| o.runnable_at(now_ns)).count())
+    }
+
+    fn runnable_ops(&self, now_ns: i64, skip: usize, limit: usize) -> StoreResult<Vec<OpRow>> {
+        Ok(self
+            .ops
+            .values()
+            .filter(|o| o.runnable_at(now_ns))
+            .skip(skip)
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    fn ops_in_states(&self, states: &[OpState]) -> StoreResult<Vec<OpRow>> {
+        Ok(self
+            .ops
+            .values()
+            .filter(|o| states.contains(&o.state))
+            .cloned()
+            .collect())
+    }
+
+    fn transfer_bytes_left(&self, kind: OpKind, state: OpState, except: OpId) -> StoreResult<u64> {
+        let mut left: u64 = 0;
+        for o in self.ops.values() {
+            if o.id == except || o.kind != kind || o.state != state {
+                continue;
+            }
+            if let Some(t) = self.transfers.get(&o.id) {
+                left = left.saturating_add(t.total.saturating_sub(t.done));
+            }
+        }
+        Ok(left)
+    }
+
     fn transfer(&self, op: OpId) -> StoreResult<Option<TransferRow>> {
         Ok(self.transfers.get(&op).cloned())
     }
@@ -544,8 +978,12 @@ impl Store for MemStore {
         Ok(self.problems.values().cloned().collect())
     }
 
-    fn held(&self) -> StoreResult<Vec<HeldRow>> {
-        Ok(self.held.values().cloned().collect())
+    fn problem(&self, subject: &Subject) -> StoreResult<Option<ProblemRow>> {
+        Ok(self.problems.get(subject).cloned())
+    }
+
+    fn recovered(&self) -> StoreResult<Vec<RecoveredRow>> {
+        Ok(self.recovered.values().cloned().collect())
     }
 
     fn conflicts(&self) -> StoreResult<Vec<ConflictRow>> {
@@ -569,8 +1007,7 @@ impl Store for MemStore {
         Ok(self
             .waiters
             .get(&target)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default())
+            .map_or_default(|s| s.iter().copied().collect()))
     }
 
     fn waiting(&self, limit: usize) -> StoreResult<Vec<NodeId>> {
@@ -586,24 +1023,114 @@ impl Store for MemStore {
             .collect())
     }
 
+    fn synced_trashed(&self) -> StoreResult<Vec<NodeId>> {
+        Ok(self.synced_trashed.iter().copied().collect())
+    }
+
     fn unselected(&self) -> StoreResult<Vec<NodeId>> {
         Ok(self.unselected.iter().copied().collect())
     }
 
+    fn folder_lists(&self) -> StoreResult<Vec<FolderListRow>> {
+        Ok(self.folder_lists.values().cloned().collect())
+    }
+
+    fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>> {
+        Ok(self.mass_counts.values().cloned().collect())
+    }
+
+    fn mass_counted(
+        &self,
+        mount: &MountId,
+        side: Side,
+        node: NodeId,
+    ) -> StoreResult<Option<MassItem>> {
+        Ok(self.mass_counted.get(&(mount.clone(), side, node)).copied())
+    }
+
+    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        Ok(self
+            .mass_counted
+            .iter()
+            .filter(|((m, s, _), i)| m == mount && *s == side && !i.approved)
+            .map(|((_, _, n), _)| *n)
+            .collect())
+    }
+
+    fn ops_of_node(&self, node: NodeId) -> StoreResult<Vec<OpRow>> {
+        Ok(self
+            .ops
+            .values()
+            .filter(|o| o.node == node)
+            .cloned()
+            .collect())
+    }
+
+    fn swaps_holding(&self, node: NodeId) -> StoreResult<Vec<OpId>> {
+        let mut v: Vec<OpId> = self
+            .swap_members
+            .iter()
+            .filter(|(_, m)| m.node == node)
+            .map(|((op, _), _)| *op)
+            .collect();
+        v.dedup();
+        Ok(v)
+    }
+
+    fn earliest_retry_after(&self, now_ns: i64) -> StoreResult<Option<i64>> {
+        Ok(self
+            .ops
+            .values()
+            .filter_map(|o| o.next_try_ns)
+            .filter(|t| *t > now_ns)
+            .min())
+    }
+
+    fn swap_members(&self, op: OpId) -> StoreResult<Vec<SwapMemberRow>> {
+        Ok(self
+            .swap_members
+            .range((op, 0)..=(op, u32::MAX))
+            .map(|(_, m)| m.clone())
+            .collect())
+    }
+
+    fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>> {
+        Ok(self.removal_approvals.get(&node).copied())
+    }
+
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {
-        let mut undo = Vec::with_capacity(batch.len() * 2);
-        for w in batch {
-            if let Some(n) = self.fail_after.as_mut() {
-                if *n == 0 {
-                    self.rollback(undo);
-                    return Err(StoreError::Injected);
-                }
-                *n -= 1;
-            }
-            if let Err(e) = self.apply_one(w, &mut undo) {
-                self.rollback(undo);
-                return Err(e);
-            }
+        let told = self
+            .witness
+            .is_some()
+            .then(|| (batch.clone(), self.touched(&batch, false)));
+        self.apply_whole(batch)?;
+        // Durable, and with it every batch before it.
+        self.unsynced.clear();
+        if let Some((b, before)) = told {
+            self.tell_witness(&b, before, true);
+        }
+        Ok(())
+    }
+
+    fn apply_unsynced(&mut self, batch: Batch) -> StoreResult<()> {
+        let told = self
+            .witness
+            .is_some()
+            .then(|| (batch.clone(), self.touched(&batch, false)));
+        let undo = self.apply_whole(batch)?;
+        self.unsynced.push(undo);
+        if let Some((b, before)) = told {
+            self.tell_witness(&b, before, false);
+        }
+        Ok(())
+    }
+
+    fn sync(&mut self) -> StoreResult<()> {
+        self.unsynced.clear();
+        if let Some(w) = &self.witness {
+            w.0.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .durable();
         }
         Ok(())
     }
@@ -615,6 +1142,49 @@ impl Store for MemStore {
 
 /// Whether a node's local picture is a folder (a small helper the checks
 /// and the engine share).
+#[must_use]
 pub fn is_local_folder(rec: &NodeRecord) -> bool {
     rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MemStore;
+    use crate::ids::{MountId, NodeId};
+    use crate::store::conformance::dump;
+    use crate::store::{MetaKey, Store, Write};
+
+    /// One small batch: a node and a counter that names it.
+    fn batch(i: u64) -> Vec<Write> {
+        vec![
+            Write::PutNode(NodeId(i), MountId("home".into())),
+            Write::MarkDirty(NodeId(i)),
+            Write::PutMeta(MetaKey::NextNode, i.to_string()),
+        ]
+    }
+
+    /// A power cut keeps exactly the durable batches and the first `keep`
+    /// of the rest, at every `keep`; what remains is durable.
+    #[test]
+    fn a_power_cut_loses_a_suffix_of_the_unsynced_batches() {
+        for keep in 0..5 {
+            let mut s = MemStore::new();
+            s.apply(batch(1)).expect("ok");
+            s.apply_unsynced(batch(2)).expect("ok");
+            s.sync().expect("ok");
+            for i in 3..7 {
+                s.apply_unsynced(batch(i)).expect("ok");
+            }
+            assert_eq!(s.unsynced_batches(), 4);
+            let lost = s.lose_unsynced(keep);
+            assert_eq!(lost, 4 - keep.min(4), "keep {keep}");
+            let mut reference = MemStore::new();
+            for i in 1..3 + keep.min(4) as u64 {
+                reference.apply(batch(i)).expect("ok");
+            }
+            assert_eq!(dump(&s), dump(&reference), "keep {keep}");
+            assert_eq!(s.unsynced_batches(), 0);
+            assert_eq!(s.lose_unsynced(0), 0, "nothing left to lose");
+        }
+    }
 }

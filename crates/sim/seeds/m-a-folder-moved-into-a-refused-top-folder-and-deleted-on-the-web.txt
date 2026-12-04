@@ -1,0 +1,13 @@
+# found: on 2f0eff8 (seed 20137, the quick set, shrunk): under the end-to-end policy Lap makes the top folder d12 (refused 403 e2ee_required, listed once, as the folder) and moves the synced folder d3 into it as d12/d13; the web then deletes d3. Lap removes d12/d13 from its disk (plan 3.5 G: a folder moved on one side and deleted on the other, the delete applied at its new place; Hearth's trash holds what it held). d12 stays listed. The world passes; the model's I10 finds the listed folder's content touched ("listed item (e2ee_required) left untouched").
+# fixed: passes every judge on model-fix 7326fa1 (merged into sim-fix with 1064eb5).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 20137
+device "Lap" ntfs +46800
+---
+web mkdir "d3"
+admin e2ee-required on
+"Lap" mkdir "d12"
+"Lap" rename "d3" "d12/d13"
+web delete "d3"

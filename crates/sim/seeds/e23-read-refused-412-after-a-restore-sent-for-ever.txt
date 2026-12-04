@@ -1,0 +1,21 @@
+# found: on sim-fix 0c6c53d with core-fix 67ef797 (quick set, seed 177), as E23 in docs/sim-findings.md:
+# after a restore Desk reads a file with the etag of before it, is refused 412, and sends the same read again a thousand times, never asking the feed or the entry again.
+# outcome: I7[World]+I7 convergence and quiescence[Model] @"loop: read Some(\"d1/f8.txt\") Refused(412, \"Precondition\")"
+# detail: a sync loop: Desk sent read Some("d1/f8.txt") Refused(412, "Precondition") 1000 times in a row while settling
+# status: fixed
+# fixed: passes with every judge on core-fix 14d1f06 (E23)
+hearth-sync-scenario 1
+seed 177
+device "Lap" fat -18000
+device "Desk" ntfs -18000
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "d1/f5.txt" c2
+web create "d2/f7.txt" c4
+web create "d1/f8.txt" c5
+settle
+web delete "d1/f5.txt"
+web edit "d1/f8.txt" c6
+"Desk" edit "d1/f8.txt" c7
+admin restore

@@ -4,6 +4,13 @@
 //! Names Rust strings cannot hold (bytes that are not UTF-8, unpaired
 //! surrogates) are the file-system layer's business (crates/fs); the
 //! model's names are always valid Unicode, as Hearth's are (sync-api 13).
+//!
+//! Invariants of this module:
+//!
+//! - The lists are constant data: the generator's draws from them are
+//!   fixed by the seed, and adding a name changes which scenario a seed
+//!   names (say so in docs/progress.md when it happens).
+//! - No name here contains `/`: each is one name, never a path.
 
 /// A name and the case it stands for.
 #[derive(Debug, Clone, Copy)]
@@ -93,11 +100,23 @@ pub const NAMES: &[NastyName] = &[
         "a character Hearth's NFC and Apple's variant treat differently",
     ),
     n("\u{FB01}le", "ligature fi: no simple fold"),
-    n("~$lock.docx", "an office lock file name"),
+    n(
+        "~$lock.docx",
+        "an office lock file name: ignored by default (3.14)",
+    ),
+    n(
+        ".~lock.report.odt#",
+        "a LibreOffice lock file: ignored by default",
+    ),
+    n("cache.tmp", "ignored by default"),
+    n("Thumbs.db", "ignored by default (exact case)"),
+    n("thumbs.db", "not ignored: the rules match exact case"),
+    n(".DS_Store", "ignored by default"),
 ];
 
 /// A name of exactly `bytes` bytes of UTF-8, of the given repeated
 /// character (for the 250, 251, 255 and 256-byte cases of 7.7).
+#[must_use]
 pub fn long_name(c: char, bytes: usize) -> String {
     let mut s = String::new();
     while s.len() + c.len_utf8() <= bytes {
@@ -110,14 +129,28 @@ pub fn long_name(c: char, bytes: usize) -> String {
 }
 
 /// The long names of 7.7: Hearth's limit, one over, the volumes' limits
-/// in bytes and in UTF-16 units, one over each.
+/// in bytes (255) and in UTF-16 units (255), one over each (the model's
+/// review, note 37). A name of 255 UTF-16 units is 510 bytes of a
+/// two-byte letter: past Hearth's limit, so such a name can only be a
+/// device's own (Hearth refuses it).
+#[must_use]
 pub fn long_names() -> Vec<(String, &'static str)> {
     vec![
         (long_name('a', 250), "250 bytes: Hearth's limit"),
         (long_name('a', 251), "251 bytes: Hearth refuses"),
+        (long_name('a', 255), "255 bytes: ext4's limit"),
+        (long_name('a', 256), "256 bytes: past ext4's limit"),
         (
             long_name('\u{E9}', 254),
             "127 two-byte characters: 254 bytes, 127 UTF-16 units",
+        ),
+        (
+            long_name('\u{E9}', 510),
+            "255 two-byte characters: 255 UTF-16 units, NTFS's limit",
+        ),
+        (
+            long_name('\u{E9}', 512),
+            "256 two-byte characters: past NTFS's limit",
         ),
         (
             long_name('\u{1F600}', 248),

@@ -1,0 +1,14 @@
+# The simulator's own fault 17b: a settle after a settled point told every
+# engine that the network had changed, and the feed read that followed had
+# no cause in the trace. Seed 58 of the first quick set, as it was.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" apfs +0
+---
+web mkdir "x.part"
+settle
+settle
+web create "a.txt" c1
+settle
+settle

@@ -74,7 +74,7 @@ pub enum AssetState {
 /// One library item (the `asset` table of 6.5).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asset {
-    /// The library's identifier (PhotoKit's local id, MediaStore's id).
+    /// The library's identifier (`PhotoKit`'s local id, `MediaStore`'s id).
     pub local_id: String,
     /// What it is.
     pub kind: AssetKind,

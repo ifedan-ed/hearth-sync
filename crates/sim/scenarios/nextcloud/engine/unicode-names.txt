@@ -1,0 +1,12 @@
+# testFileDownloadWithUnicodeCharacterInName, testNoLocalEncoding.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+device "Mac" apfs -18000
+device "Old" hfsplus +0
+---
+web create "\u{dc}n\u{ef}c\u{f8}d\u{e9} \u{2713}.txt" c1
+web create "\u{65e5}\u{672c}\u{8a9e}.md" c2
+web create "\u{1f600}.txt" c3
+settle

@@ -1,0 +1,28 @@
+# found: on sim-fix 0c6c53d with core-fix 67ef797 (quick set, seed 103), as E21 in docs/sim-findings.md:
+# a file made just before the root vanished: the engine works against the missing root without a pause or a request, and after the root is back settles with the file unsent (its own picture holds it: local, no remote, no base).
+# outcome: I8[Engine]+I10[Engine]+I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]
+# detail: n4 not converged: local true, remote false, base false
+# status: fixed
+# fixed: passes with every judge on core-fix 265931a (E21)
+hearth-sync-scenario 1
+seed 103
+device "Lap" fat +0
+mount "Team" trash=yes versions=no perms=31 at-start=yes
+---
+"Lap" rename "d2/f5.txt" "d2/f8.txt"
+"Lap" delete "d2/f8.txt"
+web edit "d2/f8.txt" c9
+"Lap" mkdir "d9"
+"Lap" edit "d1/f7.txt" c10
+"Lap" delete "d2/f3.txt"
+fault "Lap" deny "d1/f6.txt"
+"Lap" edit "d1/f7.txt" c11
+"Lap" rename "d1/f7.txt" "d1/f10.txt"
+"Lap" edit "d1/f6.txt" c12
+"Lap" edit "d1/f10.txt" c16
+web delete "d1/f10.txt"
+fault "Lap" lose-answer 5
+"Lap" create "d9/f12.txt" c18
+fault "Lap" root-vanish
+web edit "d1/f6.txt" c19
+settle

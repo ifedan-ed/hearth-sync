@@ -1,0 +1,13 @@
+# N35: as edit-before-local-delete, but the person deletes the file and
+# saves a new one under its name (a new file id, new bytes) before the
+# removal's step.
+hearth-sync-scenario 1
+seed 2
+device "Lap" ntfs +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" race remake 1
+run 0
+web delete "f.txt"
+settle

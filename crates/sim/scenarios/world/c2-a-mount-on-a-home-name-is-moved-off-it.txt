@@ -1,0 +1,21 @@
+# Contract (o), section 4, "A mount's name" (the simulator's C2): a mount
+# found sitting on a home entry's name (data made before (o):
+# `admin legacy-name`) is moved to the next free numbered name at
+# Hearth's start, which a device sees as any change of a mount's path:
+# the share's folder moves to "Team (2)" on the device with what it
+# holds, and home's own "Team" comes down beside it. Nothing is lost.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web create "Team/theirs.txt" c1
+settle
+expect device "Lap" "Team/theirs.txt" file c1
+admin legacy-name "Team"
+admin restart
+settle
+expect hearth "Team (2)/theirs.txt" file c1
+expect device "Lap" "Team (2)/theirs.txt" file c1
+expect device "Lap" "Team/theirs.txt" absent
+expect lists-nothing "Lap"

@@ -1,0 +1,11 @@
+# testInvalidFilenameRegex, testServerForbiddenFilenames: names Hearth refuses stay local, listed.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+settle
+"Lap" create ".htaccess" c1
+"Lap" create "x.part" c2
+"Lap" create "a\\b" c3
+"Lap" create "ok.txt" c4
+settle

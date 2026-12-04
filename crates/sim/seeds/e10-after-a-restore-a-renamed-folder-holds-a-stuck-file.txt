@@ -1,0 +1,14 @@
+# found: on sim-fix 2d0aab5 with core-fix 14d1f06 and model-fix 3945bdd (quick set, seed 171, shrunk 48 -> 5 ops), as E10 in docs/sim-findings.md:
+# Hearth is restored; the web renames d3 to D3 and makes D3/f11.txt; Lap (NTFS) lists D3/f11.txt Stuck (I10).
+# fixed: passes every judge on core-fix a53457b (merged into sim-fix with core-fix 07600c4).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 171
+device "Lap" ntfs -18000
+---
+web mkdir "d3"
+settle
+admin restore
+web rename "d3" "D3"
+web create "D3/f11.txt" c12

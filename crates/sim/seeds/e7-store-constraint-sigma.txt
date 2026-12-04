@@ -1,0 +1,13 @@
+# found: on 800be6e (seed 27), as a store error: E7 in docs/sim-findings.md
+# (the engine stopped: "name key NameKey(\"σοφίασ\") in n2 already held by n3").
+# On the engine of ae4c094 with this simulator the run passes: the
+# simulated APFS folds the two names into one, as APFS does. A regression
+# test since.
+# status: fixed
+hearth-sync-scenario 1
+seed 27
+device "Desk" apfs -18000
+---
+web mkdir "d1"
+web create "d1/\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}" c10
+web create "d1/\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}" c11

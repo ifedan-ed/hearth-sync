@@ -1,0 +1,179 @@
+# R1, the quiet day on the machine's time on (Maintainer, 2026-11-28): the
+# web deletes 30 of a mount's 100 files, the device takes them, then its
+# machine is off for more than a day (a reboot), and the web deletes 30
+# more. Time off never counts, so the count of 60 runs on across the
+# reboot and the device pauses before the removal that would cross the
+# thresholds; after the confirmation all 60 go.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "f1.txt" c1
+web create "f2.txt" c2
+web create "f3.txt" c3
+web create "f4.txt" c4
+web create "f5.txt" c5
+web create "f6.txt" c6
+web create "f7.txt" c7
+web create "f8.txt" c8
+web create "f9.txt" c9
+web create "f10.txt" c10
+web create "f11.txt" c11
+web create "f12.txt" c12
+web create "f13.txt" c13
+web create "f14.txt" c14
+web create "f15.txt" c15
+web create "f16.txt" c16
+web create "f17.txt" c17
+web create "f18.txt" c18
+web create "f19.txt" c19
+web create "f20.txt" c20
+web create "f21.txt" c21
+web create "f22.txt" c22
+web create "f23.txt" c23
+web create "f24.txt" c24
+web create "f25.txt" c25
+web create "f26.txt" c26
+web create "f27.txt" c27
+web create "f28.txt" c28
+web create "f29.txt" c29
+web create "f30.txt" c30
+web create "f31.txt" c31
+web create "f32.txt" c32
+web create "f33.txt" c33
+web create "f34.txt" c34
+web create "f35.txt" c35
+web create "f36.txt" c36
+web create "f37.txt" c37
+web create "f38.txt" c38
+web create "f39.txt" c39
+web create "f40.txt" c40
+web create "f41.txt" c41
+web create "f42.txt" c42
+web create "f43.txt" c43
+web create "f44.txt" c44
+web create "f45.txt" c45
+web create "f46.txt" c46
+web create "f47.txt" c47
+web create "f48.txt" c48
+web create "f49.txt" c49
+web create "f50.txt" c50
+web create "f51.txt" c51
+web create "f52.txt" c52
+web create "f53.txt" c53
+web create "f54.txt" c54
+web create "f55.txt" c55
+web create "f56.txt" c56
+web create "f57.txt" c57
+web create "f58.txt" c58
+web create "f59.txt" c59
+web create "f60.txt" c60
+web create "f61.txt" c61
+web create "f62.txt" c62
+web create "f63.txt" c63
+web create "f64.txt" c64
+web create "f65.txt" c65
+web create "f66.txt" c66
+web create "f67.txt" c67
+web create "f68.txt" c68
+web create "f69.txt" c69
+web create "f70.txt" c70
+web create "f71.txt" c71
+web create "f72.txt" c72
+web create "f73.txt" c73
+web create "f74.txt" c74
+web create "f75.txt" c75
+web create "f76.txt" c76
+web create "f77.txt" c77
+web create "f78.txt" c78
+web create "f79.txt" c79
+web create "f80.txt" c80
+web create "f81.txt" c81
+web create "f82.txt" c82
+web create "f83.txt" c83
+web create "f84.txt" c84
+web create "f85.txt" c85
+web create "f86.txt" c86
+web create "f87.txt" c87
+web create "f88.txt" c88
+web create "f89.txt" c89
+web create "f90.txt" c90
+web create "f91.txt" c91
+web create "f92.txt" c92
+web create "f93.txt" c93
+web create "f94.txt" c94
+web create "f95.txt" c95
+web create "f96.txt" c96
+web create "f97.txt" c97
+web create "f98.txt" c98
+web create "f99.txt" c99
+web create "f100.txt" c100
+settle
+web delete "f1.txt"
+web delete "f2.txt"
+web delete "f3.txt"
+web delete "f4.txt"
+web delete "f5.txt"
+web delete "f6.txt"
+web delete "f7.txt"
+web delete "f8.txt"
+web delete "f9.txt"
+web delete "f10.txt"
+web delete "f11.txt"
+web delete "f12.txt"
+web delete "f13.txt"
+web delete "f14.txt"
+web delete "f15.txt"
+web delete "f16.txt"
+web delete "f17.txt"
+web delete "f18.txt"
+web delete "f19.txt"
+web delete "f20.txt"
+web delete "f21.txt"
+web delete "f22.txt"
+web delete "f23.txt"
+web delete "f24.txt"
+web delete "f25.txt"
+web delete "f26.txt"
+web delete "f27.txt"
+web delete "f28.txt"
+web delete "f29.txt"
+web delete "f30.txt"
+run 300
+fault "Lap" reboot 90000
+web delete "f31.txt"
+web delete "f32.txt"
+web delete "f33.txt"
+web delete "f34.txt"
+web delete "f35.txt"
+web delete "f36.txt"
+web delete "f37.txt"
+web delete "f38.txt"
+web delete "f39.txt"
+web delete "f40.txt"
+web delete "f41.txt"
+web delete "f42.txt"
+web delete "f43.txt"
+web delete "f44.txt"
+web delete "f45.txt"
+web delete "f46.txt"
+web delete "f47.txt"
+web delete "f48.txt"
+web delete "f49.txt"
+web delete "f50.txt"
+web delete "f51.txt"
+web delete "f52.txt"
+web delete "f53.txt"
+web delete "f54.txt"
+web delete "f55.txt"
+web delete "f56.txt"
+web delete "f57.txt"
+web delete "f58.txt"
+web delete "f59.txt"
+web delete "f60.txt"
+run 400
+expect paused "Lap" mass_change
+confirm "Lap"
+settle
+expect device "Lap" "f60.txt" absent
+expect device "Lap" "f61.txt" file c61

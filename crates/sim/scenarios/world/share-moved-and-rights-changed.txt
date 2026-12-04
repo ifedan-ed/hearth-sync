@@ -1,0 +1,14 @@
+# Contract section 4: the person moves a share in their tree, and its owner
+# changes its rights: the tag changes, no entry is renumbered.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web create "Team/a.txt" c1
+settle
+admin share-move "Team" "Crew"
+settle
+admin share-perms "Crew" 1
+"Lap" edit "Crew/a.txt" c2
+settle

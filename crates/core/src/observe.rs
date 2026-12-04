@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::PauseReason;
 use crate::ids::{
-    Cursor, Etag, FileId, Hash, HeldId, Kind, MountId, NodeId, OpId, Perms, RemoteId,
+    Cursor, Etag, FileId, Hash, Kind, MountId, NodeId, OpId, Perms, RecoveredId, RemoteId,
 };
 use crate::names::{LocalName, LocalPath, NameKey};
 use crate::store::{Store, StoreResult};
-use crate::tree::{Condition, HeldReason, MountRow, OpKind, ProblemKind, PurgeBasis, Subject};
+use crate::tree::{Condition, MountRow, OpKind, ProblemKind, Subject};
 use crate::view;
 
 /// Where the engine is.
@@ -25,6 +25,8 @@ pub enum Phase {
 }
 
 /// One mount as observed.
+// A mount's own flags (contract 4) and the engine's facts about it.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountView {
     /// Hearth's id.
@@ -45,10 +47,18 @@ pub struct MountView {
     pub selected: bool,
     /// Rights bits.
     pub perms: Perms,
+    /// The name to show for whoever its writes count against (never
+    /// compared: R35).
+    pub owner_name: String,
     /// Deletes go to Hearth's trash.
     pub trash: bool,
     /// Replaced content becomes a version.
     pub versions: bool,
+    /// Hearth said this mount's storage is down (503 `unavailable` naming
+    /// it): its transfers are held back together and nothing of it
+    /// changes on disk until it answers again. The mount has not left
+    /// (R31).
+    pub held_back: bool,
 }
 
 /// Hearth's picture of a node.
@@ -162,7 +172,8 @@ pub struct OpView {
     pub state: String,
     /// Tries so far.
     pub attempt: u32,
-    /// Not before (ns).
+    /// Not before (ns, a wall moment on the `Clock` as of the engine's
+    /// latest reading; the engine keeps it on its timeline).
     pub next_try: Option<i64>,
     /// Its remote write's condition.
     pub condition: Option<ConditionView>,
@@ -183,35 +194,25 @@ pub struct ProblemView {
     pub count: u32,
 }
 
-/// One holding-area entry.
+/// One file kept in `.hearthsync/recovered/` (R17, R24 (e), R52).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeldView {
+pub struct RecoveredView {
     /// Its id.
-    pub id: HeldId,
-    /// Where it was.
+    pub id: RecoveredId,
+    /// Where it was found.
     pub original_path: LocalPath,
     /// Where it is.
-    pub held_path: LocalPath,
-    /// Its content.
+    pub path: LocalPath,
+    /// Its content, when it could be read.
     pub hash: Option<Hash>,
     /// Bytes.
     pub size: u64,
-    /// Why.
-    pub reason: HeldReason,
     /// When (ns).
     pub at: i64,
-    /// Why it may be emptied.
-    pub basis: PurgeBasis,
 }
 
-/// Which side of a mount a mass change hits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Side {
-    /// The device.
-    Local,
-    /// Hearth.
-    Remote,
-}
+/// Which side of a mount a mass change hits (a row type of the store).
+pub use crate::tree::Side;
 
 /// One mount and side over the mass-change thresholds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,8 +252,8 @@ pub struct Observation {
     pub ops: Vec<OpView>,
     /// Listed problems.
     pub problems: Vec<ProblemView>,
-    /// The holding area.
-    pub held: Vec<HeldView>,
+    /// What the engine keeps in `.hearthsync/recovered/`.
+    pub recovered: Vec<RecoveredView>,
     /// A paused mass change.
     pub mass_change: Option<MassChangeView>,
     /// Mount roots found missing on disk (their mounts are left alone).
@@ -264,6 +265,7 @@ pub struct Observation {
 
 impl Observation {
     /// The node with this id.
+    #[must_use]
     pub fn node(&self, n: NodeId) -> Option<&NodeView> {
         self.nodes
             .binary_search_by_key(&n, |v| v.node)
@@ -273,12 +275,19 @@ impl Observation {
 }
 
 /// Reads the snapshot.
+///
+/// # Errors
+///
+/// The store's, from its reads (`Io`, `Corrupt`).
+// The whole snapshot, built field by field in one place.
+#[allow(clippy::too_many_lines)]
 pub fn observe(
     store: &dyn Store,
     phase: Phase,
     absent_roots: &BTreeSet<NodeId>,
     ignore: &crate::ignore::IgnoreRules,
     ignored: u64,
+    held_back: &BTreeSet<MountId>,
 ) -> StoreResult<Observation> {
     let unselected: BTreeSet<NodeId> = store.unselected()?.into_iter().collect();
     let mount_rows = store.mounts()?;
@@ -299,8 +308,10 @@ pub fn observe(
             settled: m.cursor.is_some() && m.listing.is_none() && m.caught_up && !departed,
             selected: m.selected,
             perms: m.perms,
+            owner_name: m.owner_name.clone(),
             trash: m.trash,
             versions: m.versions,
+            held_back: held_back.contains(&m.id),
         })
         .collect();
     let problems_rows = store.problems()?;
@@ -398,18 +409,16 @@ pub fn observe(
             condition: o.condition,
         })
         .collect();
-    let held = store
-        .held()?
+    let recovered = store
+        .recovered()?
         .into_iter()
-        .map(|h| HeldView {
-            id: h.id,
-            original_path: h.original,
-            held_path: h.held,
-            hash: h.hash,
-            size: h.size,
-            reason: h.reason,
-            at: h.at_ns,
-            basis: h.basis,
+        .map(|r| RecoveredView {
+            id: r.id,
+            original_path: r.original,
+            path: r.place,
+            hash: r.hash,
+            size: r.size,
+            at: r.at_ns,
         })
         .collect();
     let mass_change = match &phase {
@@ -422,7 +431,7 @@ pub fn observe(
         nodes,
         ops,
         problems,
-        held,
+        recovered,
         mass_change,
         absent_roots: absent_roots.iter().copied().collect(),
         ignored,
