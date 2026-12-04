@@ -1913,6 +1913,51 @@ mod tests {
         assert_eq!((c.side.as_str(), c.mount.as_str()), ("hearth", "Team"));
     }
 
+    /// MR2's witness: the scenario's confirmed plan removes fewer files
+    /// than its pause showed, and five more go afterwards. With the
+    /// engine's crossings in the trace the model finds nothing; with the
+    /// field taken out of the same trace (`None`: "the runner does not
+    /// report it") the model infers that no count restarted and asks for
+    /// a pause, which is how quick seed 20619 failed.
+    #[test]
+    fn a_confirmed_pause_restarts_the_count_the_engine_names() {
+        let sc = Scenario::parse(include_str!(
+            "../scenarios/regressions/sim-a-confirmed-pause-restarts-the-count-it-names.txt"
+        ))
+        .expect("the scenario parses");
+        let ModelView::Reads(m) = model_view(&sc) else {
+            panic!("the model reads the scenario")
+        };
+        let mut rec = TraceRecorder::new(m, Names::of(&sc));
+        let report = run(&sc, &RunConfig::named(), &mut rec);
+        assert!(!report.failed(), "{}", report.summary(5));
+        let mut trace = rec.finish();
+        let found = check_trace(&trace, &CheckConfig::plan_defaults());
+        assert!(found.is_empty(), "{found:?}");
+
+        trace
+            .start
+            .devices
+            .values_mut()
+            .for_each(|d| d.pause_crossings = None);
+        for s in &mut trace.steps {
+            s.after
+                .devices
+                .values_mut()
+                .for_each(|d| d.pause_crossings = None);
+            if let Some(d) = &mut s.held {
+                d.pause_crossings = None;
+            }
+        }
+        let found = check_trace(&trace, &CheckConfig::plan_defaults());
+        assert!(
+            found
+                .iter()
+                .any(|v| v.guarantee == hearth_sync_model::check::Guarantee::MassChange),
+            "the scenario no longer shows what it is for: {found:?}"
+        );
+    }
+
     /// MR16: a `name_refused` listing's reason is judged on the NFC name, as
     /// Hearth judges names: a device's decomposed name too long once
     /// composed is `too_long`, not `not_nfc`.
