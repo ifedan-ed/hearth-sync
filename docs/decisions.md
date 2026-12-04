@@ -184,9 +184,12 @@ Ruling C: finding 3 of the delta review, below.
   invariant of `engine/plan_pass.rs` says so. No schema change: no
   column is new. Regressions:
   `e59_a_folder_delete_approved_and_done_leaves_no_approved_item`,
-  `e59_a_file_found_again_after_its_folders_approved_delete_carries_no_approval`
-  (a node that outlives the folder's delete), and the store contract's
-  `removing_a_node_cascades`.
+  `e59_a_file_found_again_after_its_folders_approved_delete_carries_no_approval`,
+  and the store contract's `removing_a_node_cascades`. Not proven by a
+  scene: `op_done`'s removal for the entries a folder's delete took
+  (the mutant without it passes every test; in both scenes the node is
+  forgotten, or its own upload ends its items). It is kept for a node
+  still there when the delete ends, by reading.
 - Finding 3: the test kit's Hearth placed a mount anywhere; contract (o),
   section 4, places a mount that arrives at a taken name under the first
   free numbered name. `FakeRemote::add_mount` now does (`arriving_path`),
