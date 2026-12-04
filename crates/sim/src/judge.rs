@@ -3227,11 +3227,22 @@ fn folder_deletes_keep_what_f_keeps(w: &Witness, f: &SettledFacts<'_>) -> Vec<Fo
                 .get(&id)
                 .is_some_and(|who| who.iter().any(|d| d != me))
         };
-        // The files another side changed or brought, and every folder on
-        // the way down to one of them: what F keeps.
+        // The files another side changed or brought, the empty folders
+        // another side made (the lead's rule after E45: an empty folder
+        // counts too), and every folder on the way down to one of them:
+        // what F keeps. The folders above an empty folder were left out
+        // (quick 20833 on 0a9c495: another device made an empty folder in
+        // the folder this device's person deleted; the folder made was
+        // allowed and the deleted one above it, which must stay to hold
+        // it, was reported).
         let mut keep: BTreeSet<u64> = BTreeSet::new();
         for id in hearth.subtree(entry) {
-            if hearth.state.entries[&id].kind == Kind::File && by_others(id) {
+            let x = &hearth.state.entries[&id];
+            let brought = match x.kind {
+                Kind::File => by_others(id),
+                Kind::Folder => by_others(id) && hearth.children(id).is_empty(),
+            };
+            if brought {
                 let mut cur = Some(id);
                 while let Some(c) = cur {
                     keep.insert(c);
@@ -3263,12 +3274,9 @@ fn folder_deletes_keep_what_f_keeps(w: &Witness, f: &SettledFacts<'_>) -> Vec<Fo
             }
         }
         for id in below {
-            let x = &hearth.state.entries[&id];
             // A folder another side made counts as kept only through
-            // what it holds; an empty one it made is kept as well.
-            let made_empty =
-                x.kind == Kind::Folder && by_others(id) && hearth.children(id).is_empty();
-            if !keep.contains(&id) && !made_empty {
+            // what it holds, or as an empty one it made (`keep`).
+            if !keep.contains(&id) {
                 out.push(found(
                     "I8",
                     hearth.path_of(id),
@@ -5206,6 +5214,44 @@ mod tests {
             judged(&[listing("d1/second", ProblemKind::NameClash)]),
             ["d1/first"]
         );
+    }
+
+    /// The lead's rule after E45, an empty folder counts too (quick 20833
+    /// on 0a9c495): an empty folder another side made in the folder this
+    /// device's person deleted stays, and with it the folders above it up
+    /// to the deleted one; what nobody else touched is still reported.
+    #[test]
+    fn a_folder_delete_keeps_the_folders_above_an_empty_folder_another_side_made() {
+        let mut hearth = with_share(31);
+        assert!(hearth.web_mkdir("d1"));
+        assert!(hearth.web_mkdir("d1/sub"));
+        assert!(hearth.web_write("d1/first", b"a".to_vec(), true));
+        hearth.settled();
+        let ids = hearth.person_ids();
+        // Since the settled point the web makes an empty folder two deep.
+        assert!(hearth.web_mkdir("d1/sub/new"));
+        let lap = disk();
+        let o = obs(&[]);
+        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let names = BTreeSet::new();
+        let f = SettledFacts {
+            device: "Lap",
+            disk: &lap,
+            obs: &o,
+            cfg: &cfg,
+            hearth: &hearth,
+            person_names: &names,
+        };
+        let mut w = Witness {
+            settled_ids: ids,
+            ..Witness::default()
+        };
+        w.person_took_away("d1");
+        let paths: Vec<String> = folder_deletes_keep_what_f_keeps(&w, &f)
+            .into_iter()
+            .filter_map(|x| x.path)
+            .collect();
+        assert_eq!(paths, ["d1/first"]);
     }
 
     /// Review 2026-12-01 P2: `e2ee_required` is true of a folder on the
