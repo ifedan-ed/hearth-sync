@@ -3872,11 +3872,24 @@ impl World {
     ///   that Hearth no longer has there is made new, under the same
     ///   name, or the folder Hearth now has at that name is used.
     ///
-    /// Where the row needs a right its mount does not give (`UPDATE` for
-    /// the edit, `CREATE` for the copy or the new file), nothing is sent
-    /// and the file is returned: `hold_back` lists it `read_only_edit`,
-    /// itself, where it is (the ruling's point 3; 3.5 Permissions, R9).
-    /// A file the disk reports in use is left alone (3.10).
+    /// Where the row needs a right its mount does not give, the plan's
+    /// permission rows apply (the ruling's point 3 as the lead corrected
+    /// it; 3.5 Permissions). An entry the person may not update, or one
+    /// Hearth changed, where a copy may be created beside it: the copy
+    /// goes up and Hearth's version comes down at its name. Where it may
+    /// not: Hearth's version comes down all the same, and the device's
+    /// file, where the hold has it, is the conflict copy on the device
+    /// only, under an id of its own and without a row (`copies`),
+    /// listed `read_only_edit`. A new file that may not be created
+    /// stays untouched, listed so too (R9; `refused`).
+    ///
+    /// A file the person made, with no entry yet, in a folder Hearth
+    /// moved into a waiting mount goes up as new at its path on the
+    /// disk, by the same walk (point 4). A file of Hearth's that holds
+    /// the name of a folder of the path steps aside under a conflict
+    /// copy's name (point 5; 3.5 Creations, "file and folder"). A file
+    /// the disk reports in use never comes here: `hold_back` puts
+    /// `in_use` before the hold (point 6; 3.10).
     ///
     /// The device's file goes on standing for what was sent, so that the
     /// person's move still waits and nothing is sent a second time once
@@ -3888,7 +3901,8 @@ impl World {
     /// (old id, new id), which `sync_device` applies to the disk's tree
     /// and the synced rows. The outcome's trees carry the new id already.
     ///
-    /// Returns the files whose row the rights refused.
+    /// Returns the files whose row the rights refused, and the copies
+    /// kept on the device only.
     #[allow(clippy::too_many_lines)]
     fn send_held_edits(
         &self,
@@ -5337,7 +5351,8 @@ impl World {
             }
             perms::ALL
         };
-        let lacks = |id: NodeId, bit: u8, need: &'static str| (rights(id) & bit == 0).then_some(need);
+        let lacks =
+            |id: NodeId, bit: u8, need: &'static str| (rights(id) & bit == 0).then_some(need);
         match change {
             Change::Insert(_, n) => lacks(n.parent, perms::CREATE, "create"),
             Change::Content(id, _) => lacks(*id, perms::UPDATE, "update"),
@@ -6669,7 +6684,8 @@ fn listed_once(listed: &mut BTreeMap<ListedAt, String>) {
             .filter(|(folder, _)| p != *folder && is_within(&p, folder))
             .map(|(_, place)| *place)
             .collect();
-        let kept = (why == "read_only_edit" || why == "in_use") && around.iter().all(|place| *place);
+        let kept =
+            (why == "read_only_edit" || why == "in_use") && around.iter().all(|place| *place);
         !around.is_empty() && !kept
     };
     // (Hearth's end of an item waiting inside such a folder is covered by

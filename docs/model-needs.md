@@ -155,7 +155,7 @@ world per step.
 | `devices[name].online` | Whether the device has network. |
 | `devices[name].paused` | `None`, or why the engine waits for the person (`mass_change`, `root`, `instance`). |
 | `devices[name].on_time` | How long the device's machine has been on, in microseconds from any fixed start: its monotonic clock, sleep included, added up over its boots (time it was off never counts; no wall-clock skew or jump changes it). R1's quiet day is measured on it (Maintainer's option (b): a count of a mount and side ends after at least 86,400 s of it with no counted removal or overwrite there). `None` until the runner has it: the model then measures on `time`, as for a device that never reboots. A runner that reboots a device gives it in every snapshot. |
-| `devices[name].pause_crossings` | For a `mass_change` pause, while it stands, the crossings it names (the lead's MR2, from the engine's `PauseReason::MassChange` items): a list of `Crossing { side, mount, items }`, `side` being `device` or `hearth`, `mount` the mount's path on Hearth (`""` for home), `items` each item counted there once, by the path on the disk where it lost its content on the device's side and by the entry's path then on Hearth's. An empty list while no `mass_change` pause stands; `None` where a runner does not report it, and then the model reads the crossings from its own counts. A confirmation of the pause restarts exactly the counts it names; every other count of the device runs on (R1W). Whether the pause was due the model judges by its own counts (a runner's items are not taken on trust), and a crossing that names a (side, mount) where the model's own count holds nothing, before the confirmation or in the plan it let through, is reported (the lead's addition to MR2: a confirmation must not restart a window the engine had no reason to name; judged where no outside event came between the pause and the end of its approval). A confirmation where no pause stands is a no-op and restarts nothing (the lead's ruling on R1's window). |
+| `devices[name].pause_crossings` | For a `mass_change` pause, while it stands, the crossings it names (the lead's MR2, from the engine's `PauseReason::MassChange` items): a list of `Crossing { side, mount, items }`, `side` being `device` or `hearth`, `mount` the mount's path on Hearth (`""` for home), `items` the engine's examples of what it counted there (at most ten paths a crossing, not every item), by the path on the disk where it lost its content on the device's side and by the entry's path then on Hearth's; the model judges side and mount only and never the items. An empty list while no `mass_change` pause stands; `None` where a runner does not report it, and then the model reads the crossings from its own counts. A confirmation of the pause restarts exactly the counts it names; every other count of the device runs on (R1W). Whether the pause was due the model judges by its own counts (a runner's items are not taken on trust), and a crossing that names a (side, mount) where the model's own count holds nothing, before the confirmation or in the plan it let through, is reported (the lead's addition to MR2: a confirmation must not restart a window the engine had no reason to name; judged where no outside event came between the pause and the end of its approval). A confirmation where no pause stands is a no-op and restarts nothing (the lead's ruling on R1's window). |
 
 ## Requests
 
@@ -229,7 +229,7 @@ point; crates/model/src/listing.rs is the rule):
 | `device_refused:windows_character`, `windows_trailing`, `windows_reserved`, `device_too_long` | Hearth | The device's volume cannot hold the name (sync.md 3.8). |
 | `name_clash` | either | Another item in the folder has the same name on this device (R4). For a device item: another item on the disk, or an item on Hearth other than its own copy there (its own copy is the entry its synced row names, R50). For a Hearth item that waits: another item on Hearth, or an item on the disk that is not this one (R42: a name another item holds is a name the device cannot give). |
 | `engine_name` | Hearth | The name is the engine's own (R14): `.hearthsync` at the sync root, or a name ending `.hearthtmp` in any folder, compared as the volume compares names. Outside sync like an ignored name (never downloaded, written, moved or deleted by this device), and required: at a settled point every entry on Hearth that bears such a name, and is not inside something already outside sync, is listed so (R21 part 1; I10). What is inside it is not listed. On a device such an item is among the ignored and never listed. |
-| `read_only_edit` | device | A file that stays on the device because the person may not create where it is: the conflict copy of a refused edit, or an edited file Hearth deleted (R9). The mount lacks the right to create, and the file is not the one Hearth holds at that path. Or a file behind a hold of a mount whose unsent edit the rights refuse (the lead's ruling of 2026-12-04, point 3): the row that would carry the edit lacks `UPDATE` (the edit of its entry) or `CREATE` (a conflict copy, a new file). |
+| `read_only_edit` | device | A file that stays on the device because the person may not create where it is: the conflict copy of a refused edit, or an edited file Hearth deleted (R9). The mount lacks the right to create, and the file is not the one Hearth holds at that path. Or a file behind a hold of a mount whose unsent edit the rights refuse (the lead's ruling of 2026-12-04, point 3 as corrected): the entry's mount gives no `CREATE` for the conflict copy and either Hearth changed the entry or there is no `UPDATE`, and then the file is that conflict copy, on the device only, with Hearth's version back at the entry's name; or the entry is deleted or in a mount this device does not sync and there is no `CREATE` for the new file (R9). |
 | `read_only_create` | device | A new item where the mount lacks the right to create. |
 | `read_only_move` | device | A move the rights refuse that could not be undone (R18): Hearth still has the item at its old place (listed there `other_name:<this path>`), the old place may not lose it or the new one may not take it, and the old name is taken on the device. |
 | `refused:<code>` | either | Hearth refuses writes at the item's path (`locked`, `quota`, `virus`, `forbidden`, `scan_unavailable`: the scanner is down, sync-api 14.2). |
@@ -510,12 +510,41 @@ settled point by them.
   they did before: for a mount that waits for a place they stay, each
   listed `other_name:<its place in the mount>` once the folder above
   them is the new one in home.
-- Where the row needs a right its mount does not give (`UPDATE` for the
-  edit of the entry, `CREATE` for the conflict copy or the new file),
-  nothing is sent, the file is not touched, and it is listed itself:
-  `read_only_edit` on the device's path of the file, also inside a
-  folder listed `mount_place_taken`.
+- Where the row needs a right its mount does not give, the plan's
+  permission rows of 3.5 apply (point 3 as the lead corrected it).
+  Without `UPDATE` on the entry, or against a changed entry: Hearth's
+  version comes down at the entry's name and the edit is a conflict
+  copy, uploaded beside the entry where the mount gives `CREATE`, else
+  kept on the device and listed `read_only_edit` itself, also inside a
+  folder listed `mount_place_taken`. The model takes the person's file
+  where the hold has it as that copy (no row for it while it is on the
+  device only; the copy's row at Hearth's place when uploaded). An edit
+  of a deleted entry without `CREATE` for the new file stays untouched,
+  listed `read_only_edit` (R9).
+- A file the person made (no entry yet) in a folder Hearth moved into a
+  mount this device does not sync goes up as new in home at its path on
+  the disk, the folders made new (point 4). In the person's own folder
+  at a mount's place, or in the mount's own folder that waits, a new
+  file stays with the folder.
+- Where a file of Hearth's holds the name of a folder to be made new,
+  the plan's row "file and folder" applies (point 5): Hearth's file is
+  moved to a conflict copy's name on Hearth, the folder made, and the
+  file comes down under that name.
+- A file in use behind a hold is listed `in_use` itself by the usual
+  rule (3.10), also inside a folder listed `mount_place_taken`, and its
+  edit is sent once the file can be read (point 6).
 - A delete inside such a folder still waits with it.
+- A folder the person put where Hearth holds a file, in a mount whose
+  rights do not let that file be moved aside (the ruling on seed 21452):
+  Hearth's file is downloaded again at its name, the folder is renamed
+  on the device to a conflict copy's name and made on Hearth under it.
+  Without the right to create the folder stays, listed
+  `read_only_create`, and Hearth's file is listed `name_clash` on
+  Hearth's side and not downloaded.
+- No write may be recorded as carried out without the right sync-api
+  5.2 asks of its mount: `check::check_rights` reports it. A conflict
+  copy of row A where the mount gives no `CREATE` stays on the device,
+  listed `read_only_create`.
 
 What the trace must record for this, all of it in the format already:
 
