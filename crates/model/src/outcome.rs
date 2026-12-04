@@ -2183,21 +2183,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                                     .map(nfc_path),
                             )
                             .collect();
-                        // (Only what has not gone up: a file whose
-                        // synced row, at its place, holds its content is
-                        // on Hearth already; since the lead's ruling of
-                        // 2026-12-04 that is every edit behind a hold of
-                        // a mount. The sixth review's note 8.)
-                        let listings = Listings::of(d);
                         d.tree
                             .entries
                             .iter()
                             .filter(move |(p, _)| held.iter().any(|f| is_within(&nfc_path(p), f)))
-                            .filter(move |(p, k)| {
-                                let row = listings.to_hearth(p);
-                                d.synced.hash_at(&row) != k.hash()
-                                    && d.synced.hash_at(&nfc_path(p)) != k.hash()
-                            })
                             .filter_map(|(_, k)| k.hash())
                     })
                     .collect();

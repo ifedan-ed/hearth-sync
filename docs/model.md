@@ -1686,15 +1686,11 @@ row syncs as an ordinary file (I9): where the mount gives CREATE it goes
 up beside the entry and nothing stays listed; it is listed as not
 uploaded, read-only, only where it cannot go up." That is what is built.
 
-Two faults of this round's own, found by the release suites:
-
-- The rule's memory of the rows a file stood for at its person's moves
-  outlived a lost database, and a file the device no longer knew as
-  Hearth's read as an unsent edit (seeds 7137, 15013). The history
-  forgets those rows with the database, as it forgets the mounts' folders.
-- Shape A's fix kept the id of every item with a synced row; a row at
-  the mount's place itself is the mount's, and its item takes an id of
-  its own with the folder as before (seed 35107).
+A fault of this round's own, found by the release suites: the rule's
+memory of the rows a file stood for at its person's moves outlived a
+lost database, and a file the device no longer knew as Hearth's read as
+an unsent edit (seeds 7137, 15013). The history forgets those rows with
+the database, as it forgets the mounts' folders.
 
 The sixth review's findings:
 
@@ -1718,6 +1714,12 @@ The sixth review's findings:
   beside the older one, which stays as it was).
 - Note 6: the delete test of a folder that holds only deletes is given
   the path in NFC.
+- Finding 3's wrong run is reported as I7 ("content c1 gone") where
+  the waiting item holds other bytes, and as I9 ("on Hearth at most 1
+  times ... found 2 files hold it") where it holds the very bytes: then
+  `c1` is rightly on Hearth, in the waiting item's file, so no rule can
+  say the content is gone; what is wrong is that two files hold a
+  content of which one version is left, and that is I9's count.
 - Note 8: see docs/progress.md.
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)

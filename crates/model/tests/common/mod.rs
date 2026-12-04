@@ -1818,16 +1818,11 @@ impl World {
                 // review's finding 2, shape A: under an id of its own the
                 // row read as the person's delete, which went to Hearth
                 // while the edit stayed here).
-                let (synced, inside): (BTreeSet<NodeId>, BTreeSet<NodeId>) =
-                    d.tree.subtree(folder).into_iter().partition(|id| {
-                        // (A row at the place itself is none of these:
-                        // it is of the mount this folder is shut out
-                        // from, and the item takes an id of its own with
-                        // the folder; seed 35107.)
-                        d.base
-                            .path(*id)
-                            .is_some_and(|row| !is_within(&nfc_path(&row.join("/")), &place))
-                    });
+                let (synced, inside): (BTreeSet<NodeId>, BTreeSet<NodeId>) = d
+                    .tree
+                    .subtree(folder)
+                    .into_iter()
+                    .partition(|id| d.base.has(*id));
                 let renumbered = renumber(&mut d.tree, &inside, &mut next);
                 d.local_only.extend(renumbered.values().copied());
                 d.local_only.extend(synced);
