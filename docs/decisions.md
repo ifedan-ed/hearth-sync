@@ -2,6 +2,58 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: a synced item Hearth moves into a folder this device cannot hold (the simulator's seed 20983; the lead's ruling; I10, R10, R42)
+
+The ruling. The web makes a folder `what?`, a name the device's volume
+cannot hold (listed, 3.8: never made here), and moves the synced
+`f8.txt` into it. Where the destination folder is not on the device at
+all, the file stays at its synced place, untouched, listed
+`other_name` with Hearth's place; its content and its delete sync by
+identity; the move is followed when the folder can be held (I10; 3.5,
+"names the other side cannot hold"; R42's fourth point, which holds
+for R10's case too). The limit: where the destination folder IS on the
+device under its old name (R10: everything inside it, under the old
+name), the move is followed into that folder and nothing more is
+listed.
+
+The fault. The file's move waited for the folder (`move_local`, the
+folder not on the disk), covered by the folder's listing as the engine
+counts it, so it was listed nowhere: on the device it sat at a place
+where Hearth has nothing, outside any listed folder. The held-folder
+principle's one listing (2026-12-03) is for the person's own move into
+a held folder, where the item sits inside the listed folder on the
+device.
+
+The fix, in `Planner::remote_place`, beside R10's and R42's cases: for
+an item the device keeps where the base has it, a place Hearth gives
+it in another folder that is not on the disk because a name on the way
+to it cannot be held (`below_not_holdable`: that folder's, or one
+above it not on the disk either; a folder on the disk ends the walk)
+reads as the item's place here, with the note that lists it (kind
+`NameNotHoldable`, `other_name: Hearth has it at "what?/f8.txt", in a
+folder this device cannot hold`). The table then sees no move, and the
+other cells apply by identity. The folder it would go into is its
+blocker (`blocked_on`): made here, it is marked dirty, which plans the
+item again, and the move is followed. Another item Hearth then gives
+the old name is the name clash of the listed holder, as R10 says.
+
+Open, not ruled (the lead: recorded, no rule built). The person
+renames the waiting file on the device (`f8.txt` to `g8.txt`) while
+Hearth has it in `what?`. Today: both sides moved it, so cell C gives
+Hearth's place; the move onto the disk waits for the folder; the file
+stays as `g8.txt`, the rename is not sent, and it is not listed (the
+folder's listing covers it as the engine counts it; the simulator's
+judge of the two trees would count `g8.txt` as on the device and not
+on Hearth). Nothing is lost and nothing loops.
+
+Regressions (`tests/unconverged.rs`):
+`seed_20983_a_file_moved_into_a_folder_the_device_cannot_hold_waits_listed`
+(with an edit each way and the folder's rename),
+`seed_20983_a_file_moved_below_a_folder_the_device_cannot_hold_waits_listed`,
+`seed_20983_the_waiting_file_restarted_moved_back_or_deleted`, and the
+limit, which passes before and after,
+`seed_20983_a_move_into_a_folder_kept_under_its_old_name_is_followed`.
+
 ## 2026-12-04: a creation listed read-only, then Hearth's entry of exactly its name (the simulator's seed 21177; the lead's ruling; E66 in two rounds)
 
 The ruling. The person makes `Café.txt` in a share without the right

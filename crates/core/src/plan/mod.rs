@@ -26,7 +26,10 @@
 //! volume cannot hold it; R42: another item that stays holds it under the
 //! volume's rules) is never taken on the disk: the item keeps its name
 //! here, is listed with Hearth's name (`other_name`), and syncs on by
-//! identity; no holder is ever renamed or moved to make room.
+//! identity; no holder is ever renamed or moved to make room. A place
+//! Hearth gives an item inside a folder this device cannot hold is the
+//! same: the item stays where the base has it, listed `other_name` with
+//! Hearth's place, and syncs on by identity (seed 20983).
 //!
 //! No decision leaves a node waiting for a fact that only another
 //! node's change brings without naming that node: `Decision::NotReady`
@@ -363,7 +366,8 @@ pub struct Planner<'a> {
     /// file below it.
     excluded: RefCell<BTreeMap<NodeId, view::Exclusion>>,
     /// Per pass: a node that keeps its name on the device while Hearth
-    /// calls it otherwise (R10, R42), with what it is listed as.
+    /// calls it otherwise (R10, R42), or its place while Hearth has it in
+    /// a folder this device cannot hold, with what it is listed as.
     notes: RefCell<BTreeMap<NodeId, (ProblemKind, String)>>,
     remote_paths: RefCell<BTreeMap<NodeId, Option<Vec<String>>>>,
     /// Per pass, read on first use: the folders on disk that hold an item
@@ -384,7 +388,8 @@ pub struct Planner<'a> {
     /// clash.
     claimed: RefCell<BTreeMap<(NodeId, NameKey), NodeId>>,
     /// Nodes listed in this pass because another node holds their name,
-    /// with that node: the engine plans them again when it changes.
+    /// or is the folder they cannot go into, with that node: the engine
+    /// plans them again when it changes.
     blockers: RefCell<BTreeMap<NodeId, NodeId>>,
     /// The nodes whose entry this pass split off to a node of its own,
     /// still current on Hearth under a name this device leaves out (R21
@@ -1148,6 +1153,40 @@ impl<'a> Planner<'a> {
         let Some(lp) = self.local_place(rec) else {
             return Ok(Some(p));
         };
+        // Hearth moved an item the device keeps where the base has it
+        // into a folder this device cannot hold (3.8: such a folder is
+        // listed and never made here), or into one below it. The move
+        // cannot be followed, and nothing else about the item depends on
+        // it: only the place stays behind (I10; R10, and R42's fourth
+        // point for a move: "otherwise it stays where it is, listed the
+        // same"). The item stays where it is, listed `other_name` with
+        // Hearth's place, and its content, a folder's contents and its
+        // delete sync by identity. The folder it would go into stands as
+        // its blocker: made here (the folder above renamed on Hearth, or
+        // itself moved out), it is marked dirty, which plans the item
+        // again, and the move is followed. Hearth's own next change of
+        // the item plans it as ever. A move the person made too is left to
+        // the ordinary rows. (Seed 20983: the file waited for the folder,
+        // unlisted, at a place where Hearth has nothing.)
+        if let Some(parent) = p.parent
+            && p.parent != lp.parent
+            && view::base_place(rec).as_ref() == Some(&lp)
+            && self.below_not_holdable(parent)?
+        {
+            let at = view::remote_path(self.store, self.mounts, rec.node)?
+                .map_or_else(|| p.name.clone(), |parts| parts.join("/"));
+            self.blockers.borrow_mut().insert(rec.node, parent);
+            self.notes.borrow_mut().insert(
+                rec.node,
+                (
+                    ProblemKind::NameNotHoldable,
+                    format!(
+                        "other_name: Hearth has it at {at:?}, in a folder this device cannot hold"
+                    ),
+                ),
+            );
+            return Ok(Some(lp));
+        }
         let at_root = p.parent == Some(self.root);
         match (rec.remote.as_ref(), p.parent) {
             (Some(r), Some(_)) if hold_refusal(&p.name, &self.cfg.volume, at_root).is_some() => {
@@ -1211,6 +1250,37 @@ impl<'a> Planner<'a> {
             }
             _ => Ok(Some(p)),
         }
+    }
+
+    /// Whether `folder`, by Hearth's picture, is a folder this device does
+    /// not have because its volume cannot hold a name on the way to it
+    /// (3.8): the folder's own name, or that of a folder above it that is
+    /// not on the disk either. A folder on the disk ends the walk: what is
+    /// below it can be made in it (one kept under its old name by R10
+    /// among them).
+    fn below_not_holdable(&self, folder: NodeId) -> StoreResult<bool> {
+        let mut cur = Some(folder);
+        // A tree deeper than this is a circle in Hearth's parents, which
+        // the consistency check reports: never loop on it.
+        for _ in 0..100_000 {
+            let Some(rec) = cur.map(|n| self.store.node(n)).transpose()?.flatten() else {
+                return Ok(false);
+            };
+            if rec.local.is_some() {
+                return Ok(false);
+            }
+            let Some(place) =
+                view::remote_place(self.store, self.mounts, self.root, &self.cfg.volume, &rec)?
+            else {
+                return Ok(false);
+            };
+            let at_root = place.parent == Some(self.root);
+            if hold_refusal(&place.name, &self.cfg.volume, at_root).is_some() {
+                return Ok(true);
+            }
+            cur = place.parent;
+        }
+        Ok(false)
     }
 
     /// The item on the disk that holds `name` in the folder `parent` under

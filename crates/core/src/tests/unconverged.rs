@@ -14,6 +14,9 @@
 //!   then made a file of exactly that name (E66's other order): its
 //!   listing was decided before the entry arrived, and nothing planned it
 //!   again (`Planner::stale_read_only_holder`).
+//! - Seed 20983: a synced file Hearth moved into a folder this device
+//!   cannot hold stayed at its old place, waiting for that folder,
+//!   unlisted (`Planner::remote_place`).
 
 use super::*;
 use crate::engine::Event;
@@ -379,4 +382,198 @@ fn seed_21177_a_listed_creation_in_another_spelling_stays_e40s() {
         assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
         assert_quiet(&mut w, &mut e, &tag);
     }
+}
+
+// ----- seed 20983 -----
+
+/// A device whose volume cannot hold `what?` (Windows' names), with
+/// f8.txt synced and Hearth's folder `what?` listed as not holdable.
+fn seed_20983_scene(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = synced(seed, VolumeRules::WINDOWS, &[(&["f8.txt"], b"c5")]);
+    w.remote.client_mkdir(&["what?"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        listed(&e)
+            .into_iter()
+            .map(|(k, p, _)| (k, p))
+            .collect::<Vec<_>>(),
+        vec![(ProblemKind::NameNotHoldable, "what?".to_owned())]
+    );
+    (w, e)
+}
+
+/// Whether f8.txt is listed where it is, with Hearth's place `at`.
+fn waits_listed(e: &Engine<MemStore>, at: &str) -> bool {
+    e.observe().expect("ok").problems.iter().any(|p| {
+        p.path == "f8.txt"
+            && p.kind == ProblemKind::NameNotHoldable
+            && p.reason.starts_with("other_name:")
+            && p.reason.contains(at)
+    })
+}
+
+/// Seed 20983. The web moves the synced f8.txt into `what?`, a folder
+/// this device's volume cannot hold (listed, 3.8). The move cannot be
+/// followed: the file stays where it is, untouched, listed with the
+/// reason and Hearth's place (I10; R10 with R42's fourth point: only the
+/// place stays behind). Everything else about it syncs by identity: an
+/// edit here goes up to the entry, an edit there comes down. When the
+/// folder gets a name the device can hold, the file follows and the
+/// listing goes. Before, the file waited for the folder, unlisted, at a
+/// place where Hearth has nothing.
+#[test]
+fn seed_20983_a_file_moved_into_a_folder_the_device_cannot_hold_waits_listed() {
+    let (mut w, mut e) = seed_20983_scene(20983);
+    w.remote.client_move(&["f8.txt"], &["what?", "f8.txt"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["f8.txt"]).as_deref(),
+        Some(&b"c5"[..]),
+        "the file stays where it is"
+    );
+    assert!(
+        waits_listed(&e, "what?/f8.txt"),
+        "listed with Hearth's place\n{}",
+        shown(&w, &e)
+    );
+    assert_eq!(listed(&e).len(), 2, "{:?}", listed(&e));
+    assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
+    assert_quiet(&mut w, &mut e, "waiting");
+
+    // By identity: the person's edit goes up to the entry where it is.
+    w.fs.write(&["f8.txt"], b"c7 edited here");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["what?", "f8.txt"]).as_deref(),
+        Some(&b"c7 edited here"[..]),
+        "the edit reached the entry\n{}",
+        shown(&w, &e)
+    );
+    assert!(waits_listed(&e, "what?/f8.txt"), "{:?}", listed(&e));
+    // And Hearth's edit comes down to the file where it is.
+    w.remote
+        .client_write(&["what?", "f8.txt"], b"c8 from the web");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["f8.txt"]).as_deref(),
+        Some(&b"c8 from the web"[..]),
+        "Hearth's edit came down\n{}",
+        shown(&w, &e)
+    );
+    assert!(waits_listed(&e, "what?/f8.txt"), "{:?}", listed(&e));
+    assert_empty(&conflict_copies(&w));
+    assert_quiet(&mut w, &mut e, "after both edits");
+
+    // The folder gets a name the device can hold: the file follows.
+    w.remote.client_move(&["what?"], &["what"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["what", "f8.txt"]).as_deref(),
+        Some(&b"c8 from the web"[..]),
+        "the file followed\n{}",
+        shown(&w, &e)
+    );
+    assert!(!w.fs.exists(&["f8.txt"]));
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+}
+
+/// A neighbour of seed 20983: the folder the file went into can be held
+/// itself but lies below the one that cannot. The same waiting, the same
+/// listing, with Hearth's whole place.
+#[test]
+fn seed_20983_a_file_moved_below_a_folder_the_device_cannot_hold_waits_listed() {
+    let (mut w, mut e) = seed_20983_scene(20984);
+    w.remote.client_mkdir(&["what?", "sub"]);
+    w.remote
+        .client_move(&["f8.txt"], &["what?", "sub", "f8.txt"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["f8.txt"]));
+    assert!(waits_listed(&e, "what?/sub/f8.txt"), "{}", shown(&w, &e));
+    assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
+    assert_quiet(&mut w, &mut e, "below");
+}
+
+/// Neighbours of seed 20983, after the file waits listed: a restart keeps
+/// the listing and asks nothing; Hearth moving the file back out ends the
+/// listing with nothing moved; Hearth deleting the file where it is takes
+/// it off the device (3.5: remove locally), the listing with it.
+#[test]
+fn seed_20983_the_waiting_file_restarted_moved_back_or_deleted() {
+    let waiting = |seed: u64| {
+        let (mut w, mut e) = seed_20983_scene(seed);
+        w.remote.client_move(&["f8.txt"], &["what?", "f8.txt"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert!(waits_listed(&e, "what?/f8.txt"), "{}", shown(&w, &e));
+        (w, e)
+    };
+    // A restart on the kept database.
+    let (mut w, e) = waiting(20985);
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::WINDOWS)).expect("ok");
+    settle(&mut w, &mut e);
+    assert!(waits_listed(&e, "what?/f8.txt"), "{:?}", listed(&e));
+    assert!(w.fs.exists(&["f8.txt"]));
+    assert_quiet(&mut w, &mut e, "restarted");
+    // Moved back out on Hearth.
+    w.remote.client_move(&["what?", "f8.txt"], &["f8.txt"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e).len(), 1, "only the folder: {:?}", listed(&e));
+    assert_eq!(w.fs.read_file(&["f8.txt"]).as_deref(), Some(&b"c5"[..]));
+    assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
+
+    // Deleted on Hearth inside the folder.
+    let (mut w, mut e) = waiting(20986);
+    w.remote.client_delete(&["what?", "f8.txt"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["f8.txt"]), "{}", shown(&w, &e));
+    assert_eq!(listed(&e).len(), 1, "only the folder: {:?}", listed(&e));
+    assert_nothing_lost(&w, &[b"c5"]);
+}
+
+/// The limit of seed 20983's fix (R10): the folder the file goes into IS
+/// on the device, under its old name, because Hearth renamed it to a name
+/// the volume cannot hold. Everything inside it syncs under the old name,
+/// so Hearth's move into it is followed into that folder, and the file is
+/// not listed.
+#[test]
+fn seed_20983_a_move_into_a_folder_kept_under_its_old_name_is_followed() {
+    let (mut w, mut e) = synced(
+        20987,
+        VolumeRules::WINDOWS,
+        &[(&["f8.txt"], b"c5"), (&["what", "in.txt"], b"in")],
+    );
+    w.remote.client_move(&["what"], &["what?"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["what", "in.txt"]), "{}", shown(&w, &e));
+    w.remote.client_move(&["f8.txt"], &["what?", "f8.txt"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["what", "f8.txt"]).as_deref(),
+        Some(&b"c5"[..]),
+        "followed into the folder under its old name\n{}",
+        shown(&w, &e)
+    );
+    assert!(!w.fs.exists(&["f8.txt"]));
+    assert_eq!(
+        listed(&e),
+        vec![(
+            ProblemKind::NameNotHoldable,
+            "what".to_owned(),
+            "other_name".to_owned()
+        )],
+        "only the folder's name is listed"
+    );
+    assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
+    assert_quiet(&mut w, &mut e, "kept under its old name");
 }
