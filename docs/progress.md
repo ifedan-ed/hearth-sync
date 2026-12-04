@@ -2,6 +2,111 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-04 (late): the first readings on the merged heads, the delta review answered; not the final set (sim-final, the simulator's author)
+
+Branch sim-final. Merged: core-fix cfe0c13 and model-fix 99026c6 (the
+last reading), after readings on core-fix 50b5342 / model-fix a4e67a1 and
+core-fix 3f2bd7e / model-fix e7a0e1e. This is an account of readings.
+The final set (the lists made again on the commit that carries them, the
+whole mutation check) waits for the next engine head and the model's
+head of record; until then the two quick lists in the tree are NOT true
+of the head (the review's B1), and that is the next thing to do.
+
+What ran, last, on d6c6115 (the judges as the review asked, less the
+correction 57a5f88), on the sync machine: fmt, clippy with warnings as
+errors, 166 unit tests, the archive, determinism (50 seeds twice, none
+differed): pass. Named: 553 of 554. Quick 0 to 199: 4 fail. 20400 to
+20799: 8 fail. 20800 to 21199 (run on this branch before, so no longer a
+fresh range): 14 fail. The mutation check on d6c6115: baseline 654
+scenarios, the unmutated engine NOT CAUGHT, 22 of 22 mutants CAUGHT AS
+MEANT. docs/sim-findings.md, "The readings on sim-final", has every
+failing seed with its class.
+
+The simulator's commits that change what a judge accepts (for the
+reviewer; each message says which ruling the judge follows and names its
+test). Before the delta review (reviewed at caf2be9; hashes as pushed):
+
+- a78265f: a `Refused` listing named `mount_root` is held to that
+  ruling's test (narrowed by ffad7c1).
+- e1f515f: a folder newly made is the person's whatever number the
+  volume gives it. Stricter.
+- 13343d3: the model's adapter keeps the leaving base's row (quick
+  21099).
+- 90bf48e: F keeps the folders above an empty folder another side made
+  (quick 20833).
+- 1a1a54c: `mount_root_missing` stands through a restore of Hearth (the
+  ruling on quick 129).
+- bf5ba10: a departed mount's place stays one when another mount is
+  placed there (quick 20883; narrowed by ffad7c1).
+- 41e9497: a folder's delete follows the person by the settled record
+  (the archived seed e59; narrowed by 75ef841).
+- 88a7d0b: a `ReadOnly` listing is true only of an item that is there
+  (quick 20823). Stricter.
+
+After the review (docs/reviews/2026-12-04-sim-delta.md on review-sim3):
+
+- 75ef841 (B2c): the settled record counts only while the entry is
+  still inside the folder the person took away on Hearth (R8). Stricter.
+- ffad7c1 (B2a, B2b): the world keeps, per mount, the folder the device
+  held as that mount's own; `mount_root` and `MountGone` where another
+  mount stands are true only of that folder, and a moved mount's
+  contents are compared. Stricter.
+- 47773c5 (the rulings on quick 21045 and 21031): a share whose place a
+  folder of the person's holds is compared at its old place and its
+  folder there must be listed; Hearth's item at that old name, listed
+  `name_clash`, waits alone on Hearth's side.
+- 68e56b7 (B3) and 57a5f88: a mass-change pause names only crossings,
+  by the engine's numbers and by the world's own count, and a
+  confirmation restarts only those. 57a5f88 corrects the count of
+  68e56b7, which was too tight (the simulator's own false finding on
+  quick 111, 20909, 21193).
+- d6c6115 (N1, N3): a gone folder of the person's is forgotten; the
+  item of a `ReadOnly` listing is looked up as the volume compares.
+
+Not verdict-changing: 269d8d8 (a replay's log shows the model's trace at
+the steps a model finding names), 033749a (a kept baseline names its
+commit; the review's M3 and N5), 15195d3 (docs/sim.md, the workflow's
+comment; M4).
+
+The review's notes not acted on in code, and why:
+
+- N2 (the adapter's choice between two leaving bases at one path): no
+  scene has two nodes at one path that both leave; the rule would be a
+  guess. Open, with the note's own words as the test to write when a
+  seed shows it.
+- N4: acted on, after the lead's answer on quick 20837. The world now
+  asks, for a present mount whose folder the person removed, that it is
+  listed `mount_root_missing` and that its folder is not made again
+  (`removed_mount_folders_stay_removed`), with a mutant for each half
+  (`mount-root-missing-unlisted`, `mount-root-missing-made-again`); and
+  what the person puts at that place, empty too, is theirs, listed
+  `mount_place_taken` beside the mount's listing (E49's empty folder is
+  for a mount that arrives or moves). Verdict-changing; the commit is
+  the one that adds this line.
+- N5, the two parts not in 033749a: nothing checks that a mutant's
+  binary was built from the mutant; runs side by side must use kept
+  build folders of their own (the scripts used did). Open.
+- N6 (`pause_crossings` items are the engine's examples): the model's
+  row in docs/model-needs.md now says so (model-fix e7a0e1e).
+- N7: as the reviewer says, right once B2a is fixed. Nothing to do.
+- N8: nothing to do.
+
+Half done, next:
+
+- The expected lists: made again on the final heads, each with the
+  heads it was made on in its first lines; the archived seeds' status
+  lines with them (20511's and 20645's lines, the review's M1).
+- The final set and the whole mutation check on that commit, the pause
+  mutant on the corrected bound among them; a fresh range never run on
+  this branch (from 21200).
+- The refusal of another commit's baseline (033749a) was read, not shown
+  by a run.
+- The single commits between caf2be9 and d6c6115 were not built one by
+  one; d6c6115 and 57a5f88 were.
+- The two new mutants have not been run yet: with the next mutation
+  check.
+
+
 
 ## 2026-12-02 (evening): the mount-folder rulings, the fresh range classed, second catchers; not yet ready (sim-fix, simulator author 12)
 
