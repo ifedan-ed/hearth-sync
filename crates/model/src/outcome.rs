@@ -1850,6 +1850,28 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         *live.entry(h).or_insert(0) += n;
                     }
                 }
+                // And what the person saved into the folder that stood
+                // in the root's place leaves with that folder (the
+                // lead's ruling of 2026-12-04, the simulator's quick seed
+                // 20843: "It was never in the synced folder ..., so it
+                // is no content the engine owes anyone: the model's
+                // counts drop it at root-back"). The files the person
+                // made there, as that folder held them just before.
+                if let (Some(d), Some(made_here)) = (before.device(device), made_at.get(device))
+                    && d.root == RootState::Replaced
+                {
+                    for (p, k) in &d.tree.entries {
+                        if let Some(h) = k.hash()
+                            && made_here.contains(&(nfc_path(p), h.clone()))
+                            && let Some(n) = live.get_mut(h)
+                        {
+                            *n = n.saturating_sub(1);
+                            if *n == 0 {
+                                live.remove(h);
+                            }
+                        }
+                    }
+                }
             }
             Event::Confirm { device } => {
                 // "Go on" with a replaced root: the new, empty root is the

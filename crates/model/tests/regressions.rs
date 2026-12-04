@@ -19229,3 +19229,106 @@ fn sim_20801_companion_without_versions_the_removal_is_reported() {
     assert!(outside_changes(&t).is_empty());
 }
 
+/// The run of `SIM_20843` as a runner shows it: the person's acts in the
+/// folder that stands in the root's place happen there (the stand-in's
+/// world does not apply them), and that folder holds what they made
+/// until the original root is back.
+fn saved_into_the_replacement() -> Trace {
+    let sc = Scenario::parse(SIM_20843).expect("the scenario");
+    let mut t = run(&sc, Mutant::None);
+    let back = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(
+                &s.event,
+                Event::Fault { fault: hearth_sync_model::scenario::FaultOp::RootBack, .. }
+            )
+        })
+        .expect("the root back");
+    let mut made: Vec<(String, Kind)> = Vec::new();
+    for step in &mut t.steps[..back] {
+        if let Event::Person { act, applied, .. } = &mut step.event {
+            match act {
+                hearth_sync_model::scenario::Act::Mkdir { path } => {
+                    *applied = true;
+                    made.push((path.clone(), Kind::Folder));
+                }
+                hearth_sync_model::scenario::Act::Create { path, content } if !*applied => {
+                    *applied = true;
+                    made.push((
+                        path.clone(),
+                        Kind::File {
+                            hash: content.clone(),
+                            mtime: 1_795_615_410_000_000,
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if !made.is_empty() {
+            let d = step.after.devices.get_mut("Lap").expect("the device");
+            d.tree = edited(&d.tree, |tree| {
+                for (p, k) in &made {
+                    tree.entries.insert(p.clone(), k.clone());
+                }
+            });
+        }
+    }
+    t
+}
+
+/// The simulator's quick seed 20843 and the lead's ruling (2026-12-04):
+/// "What a person saves into the folder that stands in a missing root's
+/// place leaves with that folder when the original root comes back. It
+/// was never in the synced folder (I6: the engine is paused and must not
+/// read that folder as its root), so it is no content the engine owes
+/// anyone: the model's counts drop it at root-back." Before, the settled
+/// point's I1 asked for `c11` on Hearth or listed.
+const SIM_20843: &str = r#"hearth-sync-scenario 2
+seed 20843
+device "Lap" ext4 +0
+---
+web create "keep" c1
+settle
+fault "Lap" root-replaced
+"Lap" mkdir "d10"
+"Lap" create "d10/f11.txt" c11
+fault "Lap" root-back
+settle
+"#;
+
+#[test]
+fn sim_20843_what_was_saved_into_a_replaced_roots_folder_leaves_with_it() {
+    let t = saved_into_the_replacement();
+    let made = t
+        .steps
+        .iter()
+        .any(|s| s.after.devices["Lap"].tree.hash_at("d10/f11.txt").is_some());
+    assert!(made);
+    let found = check_trace(&t, &CheckConfig::plan_defaults());
+    assert!(found.is_empty(), "{}", all_found(&t));
+}
+
+/// Its companion: a content saved in the real root before the fault and
+/// missing after the root is back is still reported.
+#[test]
+fn sim_20843_companion_a_content_of_the_real_root_missing_after_root_back_is_reported() {
+    let mut t = saved_into_the_replacement();
+    let back = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(
+                &s.event,
+                Event::Fault { fault: hearth_sync_model::scenario::FaultOp::RootBack, .. }
+            )
+        })
+        .expect("the root back");
+    for step in &mut t.steps[back..] {
+        without_content(&mut step.after, "c1");
+    }
+    assert!(reported(&t, Guarantee::I1, "content c1"), "{}", all_found(&t));
+}
+
