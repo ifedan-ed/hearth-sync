@@ -1485,10 +1485,16 @@ impl<S: Store> Engine<S> {
     /// (E71, I8).
     fn placed_nodes(&self, batch: &Batch) -> EngineResult<Vec<NodeId>> {
         let mut placed = Vec::new();
+        // Only a missing node's sighting matters, so only a missing node's
+        // picture is read (none on a first sync: review 2026-12-04, note 5,
+        // a store read for every local picture written).
         for w in batch {
             let Write::PutLocal(l) = w else {
                 continue;
             };
+            if !self.missing.contains(&l.node) {
+                continue;
+            }
             let reparented_only =
                 self.store
                     .node(l.node)?
