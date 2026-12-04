@@ -28,6 +28,12 @@
 //! here, is listed with Hearth's name (`other_name`), and syncs on by
 //! identity; no holder is ever renamed or moved to make room.
 //!
+//! No decision leaves a node waiting for a fact that only another
+//! node's change brings without naming that node: `Decision::NotReady`
+//! is for the node's own hash alone. An entry of Hearth's whose name a
+//! file holds that the disk will not let the engine read is the listed
+//! clash, planned again when that file is read (seed 20925).
+//!
 //! What the planner's input is (R21): the three pictures, with Hearth's
 //! side left out for an entry whose name the root's rules ignore or that
 //! bears one of the engine's own names. Such an entry keeps a node of its
@@ -2732,6 +2738,31 @@ impl<'a> Planner<'a> {
             ));
         }
         if o_local_only && me_remote_only {
+            // The holder is a file the disk will not let the engine read
+            // (listed `denied` or `in_use`, E22): whether the two are one
+            // item cannot be told, and the holder can neither be adopted
+            // nor step aside. This entry is the clash, listed, and looks
+            // again when the holder is read or goes. Paired instead, it
+            // answered "not ready" for a hash that is the holder's to
+            // bring and marks only the holder dirty: it was unlisted
+            // meanwhile, and never planned again once the holder was read
+            // and had stepped aside (seed 20925: Hearth's file was never
+            // downloaded).
+            if self.problems.contains_key(&o)
+                && orec
+                    .local
+                    .as_ref()
+                    .is_some_and(|l| l.kind == Kind::File && l.hash.is_none())
+            {
+                return Ok(self.clash(
+                    rec.node,
+                    o,
+                    format!(
+                        "the name is held on this device by {:?}, which cannot be read",
+                        o_name.unwrap_or_default()
+                    ),
+                ));
+            }
             // Equal only under this volume's rules, and not one item: two
             // names on Hearth, one here (R42, E41). Hearth's entry stays as
             // it is, listed; the device's goes up under its own name.

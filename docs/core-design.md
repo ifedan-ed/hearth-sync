@@ -164,7 +164,11 @@ the cell into its first step and checks that step's preconditions:
   it on Hearth survives (E10); with no base on either side, a name pairs
   with the entry of exactly that name first and with one of the same
   name under the volume's rules only when none has it exactly, on both
-  sides alike (R42);
+  sides alike (R42); an entry of Hearth's whose name the device's own
+  file holds that the disk will not let the engine read is listed
+  `name_clash` with it before any pairing, and planned again when that
+  file is read or goes (seed 20925: the pairing's "not ready" is for the
+  node whose own hash is missing, never for another's);
 - a folder Hearth deleted that stays here for what it holds, and is made
   again on Hearth where Hearth now has a file of its name, waits for that
   file to step aside on Hearth (E38). The file may have decided earlier,

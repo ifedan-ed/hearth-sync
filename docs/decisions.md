@@ -2,6 +2,42 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: Hearth's entry at the name of a file the disk will not let the engine read (the simulator's seed 20925; I7, I8, I10)
+
+The fault. After a lost database the device holds `f5.txt` with an
+unsent edit, and the disk refuses the engine reading it (listed
+`denied`); Hearth has its own `f5.txt`. The two cannot be paired
+without the device's hash. Hearth's entry, planned beside the unread
+file, got the pairing's "not ready" (`Planner::pair`), which takes a
+node off the dirty set until its own hash arrives. The hash was the
+other node's to bring: when the file could be read it was marked
+dirty, stepped aside as the conflict copy and went up (right, I12),
+and nothing planned Hearth's entry again. Its file was never
+downloaded, the name stayed free on the device, and nothing was
+listed, before or after.
+
+The rule. "Not ready" is the answer of the node whose own hash is
+missing, never of another. An entry of Hearth's whose name on the
+device is held by the device's own file that the disk will not let the
+engine read (listed `denied`, `in_use` or still being written) is the
+name clash of that moment: listed `name_clash` with the holder
+(`Planner::check_local_target`, before any pairing), so it is planned
+again when the holder is read or goes, as every clash is
+(`Engine::blocked_on`). Nothing waits unlisted meanwhile (I10): the
+unread file has its own listing and Hearth's entry this one, both at
+the one path. Once the file is read the creation rows decide as ever:
+equal, one item; different, the device's steps aside as a conflict
+copy and Hearth's file comes down.
+
+Why a listing and not a silent wait on the holder: the core's I8 judge
+counts Hearth's file at the place of a listed file of the device's as a
+download owed (E66), so a wait there must be said.
+
+Regressions (`tests/unconverged.rs`):
+`seed_20925_hearths_file_comes_down_once_the_unread_file_of_its_name_stepped_aside`
+(denied, and held open by another program),
+`seed_20925_an_unread_file_equal_to_hearths_is_adopted_once_read`.
+
 ## 2026-12-04: a mount moved onto the person's folder (the simulator's seeds 21031 and 21045; the ruling on a mount at a deleted folder's name; E49, E62, I3)
 
 The fault. Hearth moves a share the device already syncs (its folder
