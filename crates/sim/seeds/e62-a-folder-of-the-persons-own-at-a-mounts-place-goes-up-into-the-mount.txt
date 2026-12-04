@@ -1,6 +1,7 @@
 # found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 129, shrunk; 31 and 159 fail the same way), as E62 in docs/sim-findings.md: Lap syncs the team folder Team, then goes offline; its person deletes Team and makes a new folder Team with a file in it. Once online, Lap uploads the person's file into the mount, where the lead's rulings (on E49, and of 2026-12-02 on a mount's folder removed) leave a folder of the person's own at a mount's place untouched, listed mount_place_taken, and list the mount mount_root_missing (the model's I3 and I10, and the world's I10 by its own rule on a mount's place, judge::mount_places_kept). Outcome rewritten on sim-fix 7cac721 (model-fix 98177ec): the model's I10 for the missing mount_root_missing listing joined.
-# outcome: I10[World]+I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model] @"Team"
-# status: open
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 2
 seed 129
 device "Lap" apfs -18000

@@ -1,7 +1,8 @@
 # found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20467, shrunk 103 -> 62 ops), as E63: Phone-1 (NTFS) edits f4.txt and moves it to d2/f10.txt; the web edits the same file and renames it to d2/CON, which NTFS cannot hold, so Phone-1's move is refused 412; Phone-1 renames d2 to d11 and Desk deletes the folder on Hearth. Hearth no longer has the entry, yet Phone-1 keeps d11/f10.txt (its own edit, c13, on no other device or Hearth) listed name_not_holdable ("Hearth calls it CON") and d11 holds_listed, and never uploads it (both judges; the model: the edit wins, row B).
-# outcome: I10[World]+I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"d11/f10.txt"
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
 # detail: listed NameNotHoldable, which is not so: this volume can hold the name, and it is not one of the engine's own
-# status: open
+# status: fixed
 hearth-sync-scenario 2
 seed 20467
 device "Lap" hfsplus +46800

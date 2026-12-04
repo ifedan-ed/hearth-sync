@@ -1,7 +1,8 @@
 # found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20539, shrunk 77 -> 6 ops), as E66: the read-only share Team holds f4.txt (c3) on Lap; the share leaves, Lap's person edits Team/f4.txt (c6), and Hearth is restored from its backup (the share is back). Lap lists Team/f4.txt read_only_create and never downloads Hearth's f4.txt, which is on Hearth only and not listed (the engine's own I8 and I10, and the model: different creations, Hearth keeps the name and the device's version steps aside). The world's judge passes it: the listing at that path covers the download owed.
-# outcome: I8[Engine]+I10[Engine]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
 # detail: n5 not converged: local false, remote true, base false
-# status: open
+# status: fixed
 hearth-sync-scenario 2
 seed 20539
 device "Lap" apfs +0
