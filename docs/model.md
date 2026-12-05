@@ -2475,7 +2475,7 @@ reports them too): `mg1_the_line_is_the_mounts_present_size`,
 remote edit. The edit wins: the new remote version is downloaded").
 Unit test `check::tests::mq12_a_refusal_or_a_download_of_the_entry_is_news_of_it`.
 Mutants (tests/mutants.rs): `LineCountsApprovedRemovals`,
-`ApprovalIgnoresLaterNews` (the approval's end and the backend act),
+`ApprovalIgnoresLaterNews` (an item changed again, heard; bitten by the backend scene),
 `CountsOvertakingAsApproved`.
 
 ### A kept create whose name Hearth later holds (plan ruling; 2026-12-05)
