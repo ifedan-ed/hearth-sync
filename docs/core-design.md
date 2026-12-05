@@ -350,6 +350,28 @@ answer of each is asserted, and what a system answers is printed before
 it is judged, with the volume's file system as the system names it. On
 Windows every scene runs a second time on the system drive.
 
+The same file holds a scene of names
+(`two_spellings_of_a_name_are_what_the_engines_rules_say`): in a folder
+it makes the first of two spellings of one name, then the second with
+create-new semantics, for four pairs: the Angstrom sign against a
+composed `Å`, NFC against NFD of `été.txt`, ASCII case, and the case of
+a non-ASCII letter (`été`/`ÉTÉ`). It prints whether the second was
+refused as existing or made, the names the folder holds as stored (code
+points), and which file each spelling opens. Then it holds the disk to
+the engine's `VolumeRules` for that system (LINUX, MACOS, WINDOWS; no
+probe picks them yet): where `forms_distinct` is false two forms are one
+name, where `case_insensitive` holds two cases are one, and the second
+create must be refused or reach the first file; otherwise both files
+stand under their own spellings. A disk that answers otherwise fails
+the test, and the rules are changed only by a ruling. On ext4 (the test
+machine, 2026-12-05) all four pairs are two files, as LINUX says. What
+the documentation of the others leads one to expect, not yet run: APFS
+takes all four pairs as one name, as MACOS says; NTFS compares by code
+points through its upper-case table without normalising, so it keeps
+both forms (the first two pairs) while WINDOWS says one name
+(`forms_distinct` false, E40 and R7): that scene is expected to fail on
+Windows until the lead rules.
+
 What the real disks answered (the runs of 2026-12-05 on CI's three
 systems and on the test machine). Each line is asserted by a scene, so
 a system that comes to answer otherwise fails the run, except the

@@ -28,8 +28,21 @@ this branch's worktree, `.work/`, each opening with its command line.
   this head (p1c-core.log); fs crate (14 passed, 14 ignored: the volume
   without birth times), clippy (workspace, all targets, warnings as
   errors) and fmt pass: p1c-*.log.
-- Next: the real-disk scene of names in crates/fs (whether NTFS, APFS
-  and ext4 hold two spellings as the engine's rules say).
+- The real-disk scene of names (crates/fs/tests/real_disk_identity.rs,
+  `two_spellings_of_a_name_are_what_the_engines_rules_say`): four pairs
+  of spellings, each made with create-new semantics, listed and opened,
+  held to the engine's rules for the system. ext4 on the test machine:
+  all four pairs two files, as LINUX says (p2-names-linux.log, p2-fs.log);
+  the same scene with WINDOWS' rules forced fails on ext4, so its
+  assertion bites (p2-probe-wrong-rules.log). Not run: macOS and Windows
+  (written from the systems' documentation; they run on CI through the
+  coordinator). Expected: APFS passes; NTFS keeps the first two pairs as
+  two files while VolumeRules::WINDOWS says one name, so the scene fails
+  there on D: and on the system drive. That is for the lead to rule on;
+  the engine's rules are unchanged here.
+- Counts at the head: core 798 passed (p2-core.log), fs crate 15
+  passed and 15 ignored (was 14 and 14; p2-fs.log), clippy and fmt pass
+  (p2-clippy.log, p2-fmt.log).
 
 ## 2026-12-05 (night): the engine author's round after 6947237 (survivors, the real-disk merge, the fourth review)
 
