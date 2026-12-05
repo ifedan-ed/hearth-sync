@@ -54,6 +54,15 @@ for a graph over both sides' pending moves; the cases showed no circle
 the walk misses once the waits it follows are true, and a second
 mechanism beside the one in place would be two answers to keep in step.
 
+The head passes: the core tests (950), clippy and fmt, the full search
+(0 of 150,000), the one-by-two (0 of 79,200), the three-folder search
+(0 of 97,872), the three-by-three (0 of 150,000) (fin-*.log in the
+helper's .work), and the convergence properties at 20,000 cases on two
+seeds. Mutants of the new lines: the `local_move_is_sent` test and the
+rename test each fail the family (mutlogs/n1-, n2-circles.log), the
+any-operation wait fails its scene (n4-family.log), the stale-plan guard
+fails its scene (n3-scene.log).
+
 The review's surviving mutants:
 
 - m13 (no "Hearth places it elsewhere" in `child_on_the_way`): removed.
@@ -62,15 +71,17 @@ The review's surviving mutants:
   two were one test.
 - m10 (no "out of `node`"): with m13's line gone, it is the old form
   (the child on the way, m12) and fails the three-folder search (12 of
-  97,872, mutlogs/m12-search.log) and the tenth review's regression.
-- m11 (deepest first): survives every search and the core tests. Either
+  97,872) and the tenth review's regression (mutlogs/fin-m10-search.log,
+  fin-m10-core.log).
+- m11 (deepest first): survives every search and the core tests
+  (mutlogs/fin-m11-*.log). Either
   order frees the way (the folder chosen leaves `node` with `inside`
   below it); the order only decides which member's waits the walk
   follows. Kept shallowest first, written down as a survivor: a scene
   that tells them apart needs two folders on the way that both leave,
   only one of them in the circle and the other held for good.
 - g2 (the walk takes the inner folder itself): survives every search
-  and the core tests, as in the tenth review. Kept, so that the walk
+  and the core tests (mutlogs/fin-g2-*.log), as in the tenth review. Kept, so that the walk
   follows exactly the wait `move_local` answers for the member; a scene
   needs a circle whose member to step aside is not the one entering its
   own subfolder and a target two levels down. Written down as a
