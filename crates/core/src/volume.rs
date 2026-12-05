@@ -74,7 +74,7 @@ pub enum NameAnswer {
     /// Refused (too long, a character it does not take).
     Refused,
     /// Made, but listed under another name (Windows drops a trailing dot
-    /// or space; `a:b` makes a stream of `a` on NTFS), as code points.
+    /// or space on NTFS), as code points.
     StoredAs(String),
 }
 
@@ -1230,11 +1230,16 @@ pub mod expected {
     }
 
     /// NTFS through Windows' own path rules (the standard library's
-    /// calls): case is one name, ASCII and accented; Unicode forms are two
-    /// names; a trailing dot or space is dropped; `:` names a stream of
-    /// the name before it; the other Windows characters are refused; 255
-    /// UTF-16 units; times in 100 ns; numbers never seen again. The swap
-    /// is not measured: no Windows layer has chosen its call yet.
+    /// calls: `CreateFileW` with `CREATE_NEW` for a name, `MoveFileExW`
+    /// for a rename), as measured on two drives (GitHub run 47488572474):
+    /// case is one name, ASCII and accented; Unicode forms are two names;
+    /// a trailing dot or space is dropped; every Windows character is
+    /// refused, `:` too (the open the probe makes, the one a Windows layer
+    /// built on the standard library makes, does not create a stream for
+    /// `w:w`; the real-disk scene `a_colon_in_a_name_on_windows` prints
+    /// the system's answer); 255 UTF-16 units; times in 100 ns; numbers
+    /// never seen again. The swap is not measured: no Windows layer has
+    /// chosen its call yet.
     #[must_use]
     pub fn ntfs() -> VolumeFacts {
         VolumeFacts {
@@ -1248,19 +1253,7 @@ pub mod expected {
             trailing_space: Fact::Measured(NameAnswer::StoredAs(
                 "U+0073 U+0070 U+0061 U+0063 U+0065".into(),
             )),
-            windows_characters: Fact::Measured(
-                WINDOWS_CHARACTERS
-                    .iter()
-                    .map(|c| {
-                        let answer = if *c == ':' {
-                            NameAnswer::StoredAs("U+0077".into())
-                        } else {
-                            NameAnswer::Refused
-                        };
-                        (*c, answer)
-                    })
-                    .collect(),
-            ),
+            windows_characters: all_characters(&NameAnswer::Refused),
             name_lengths: Fact::Measured(NameLengths {
                 ascii_255: NameAnswer::Kept,
                 ascii_256: NameAnswer::Refused,
