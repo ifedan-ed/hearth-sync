@@ -25396,13 +25396,16 @@ fn seed_21844(own: bool) -> Trace {
     // As in the simulator's trace, no read request of the content is
     // recorded: what Old knows of it is what it wrote.
     t.steps.retain(|s| {
-        !matches!(&s.event, Event::Engine {
-            action: EngineAction::Request(hearth_sync_model::trace::Request {
-                kind: hearth_sync_model::trace::RequestKind::Download { .. },
+        !matches!(
+            &s.event,
+            Event::Engine {
+                action: EngineAction::Request(hearth_sync_model::trace::Request {
+                    kind: hearth_sync_model::trace::RequestKind::Download { .. },
+                    ..
+                }),
                 ..
-            }),
-            ..
-        })
+            }
+        )
     });
     // The engine's download waits in its temporary place in the step
     // before it is put at its name (the simulator's trace shows it so;
@@ -25428,7 +25431,13 @@ fn seed_21844(own: bool) -> Trace {
 fn sim_21844_a_row_takes_up_what_the_device_itself_downloaded_into_a_denied_path() {
     let t = seed_21844(true);
     let end = &t.steps.last().expect("a step").after;
-    assert_eq!(end.devices["Old"].synced.hash_at("n2.pdf").map(String::as_str), Some("c0"));
+    assert_eq!(
+        end.devices["Old"]
+            .synced
+            .hash_at("n2.pdf")
+            .map(String::as_str),
+        Some("c0")
+    );
     assert_eq!(
         check_trace(&t, &CheckConfig::plan_defaults()),
         vec![],
@@ -25449,5 +25458,88 @@ fn sim_21844_companion_a_file_found_under_a_denial_is_not_taken_up() {
             && v.found.ends_with("(the disk refuses to read it)")),
         "{}",
         all_found(&t)
+    );
+}
+
+/// The simulator's seed 21612 (shrunk), and the lead's ruling of
+/// 2026-12-05: "the folder's row wins. When Hearth has DELETED the entry
+/// ... the device's edited file has no base any more (row B: it is a new
+/// item of the person's, here under a name Hearth refuses: listed
+/// `name_refused`, kept on the device); its old synced row must go, and the
+/// row at n1 is the folder's. Seed 1367's allowance (the old row of a
+/// listed item its person renamed is kept) holds only while Hearth still
+/// has that entry." Offline, Desk's person edits `n1` and renames it to a
+/// name Hearth refuses; Lap makes `n1` a folder, which Desk meets when it
+/// comes back (the order of the engine's trace of the seed).
+const SEED_21612: &str = "hearth-sync-scenario 2\nseed 21612\n\
+    device \"Lap\" ext4 -18000\ndevice \"Desk\" apfs +46800\n---\n\
+    web create \"n1\" c1\nsettle\nfault \"Desk\" offline\n\"Desk\" edit \"n1\" c2\n\
+    \"Desk\" rename \"n1\" \"\\u{a0}\"\n\"Lap\" retype \"n1\" c3\nsettle\nfault \"Desk\" online\nsettle\n";
+
+#[test]
+fn sim_21612_the_folders_row_wins_once_hearth_deleted_the_old_entry() {
+    let t = run(
+        &Scenario::parse(SEED_21612).expect("the scenario"),
+        Mutant::None,
+    );
+    let end = &t.steps.last().expect("a step").after;
+    let desk = &end.devices["Desk"];
+    assert!(end.server.tree.get("n1").is_some_and(Kind::is_folder));
+    assert!(
+        desk.synced.get("n1").is_some_and(Kind::is_folder),
+        "{:?}",
+        desk.synced.entries
+    );
+    assert_eq!(desk.synced.id_at("n1"), end.server.tree.id_at("n1"));
+    // The person's edit is kept on the device (under the refused name,
+    // listed) or on Hearth: never lost.
+    assert!(
+        desk.tree.holds("c2") || end.server.tree.holds("c2"),
+        "{:?} {:?}",
+        desk.tree.entries,
+        desk.listed
+    );
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    // Its companion: the old row kept at `n1` (the engine's defect the
+    // seed found) is reported (I8).
+    let old = t
+        .steps
+        .iter()
+        .find_map(|s| s.after.devices["Desk"].synced.id_at("n1"))
+        .expect("the old row's entry");
+    let mut kept = t.clone();
+    let settled = kept
+        .steps
+        .iter()
+        .rposition(|s| matches!(s.event, Event::Settled))
+        .expect("a settled point");
+    for s in &mut kept.steps[settled..] {
+        let d = s.after.devices.get_mut("Desk").expect("Desk");
+        d.synced = edited(&d.synced, |s| {
+            s.entries.insert(
+                "n1".into(),
+                Kind::File {
+                    hash: "c1".into(),
+                    mtime: 0,
+                },
+            );
+            s.ids.insert("n1".into(), old);
+        });
+    }
+    let v = check_trace(&kept, &CheckConfig::plan_defaults());
+    assert!(
+        v.iter()
+            .any(|v| v.guarantee == Guarantee::I8 && v.path.as_deref() == Some("n1")),
+        "{}\n{:?}\n{:?}\n{:?} {:?}\n{old}",
+        all_found(&kept),
+        kept.steps[settled].after.devices["Desk"].listed,
+        kept.steps[settled].after.devices["Desk"].synced,
+        kept.steps[settled].after.server.tree.ids,
+        kept.steps[settled].after.devices["Desk"].tree.entries
     );
 }
