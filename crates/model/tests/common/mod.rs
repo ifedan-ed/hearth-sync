@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hearth_sync_model::apply::{Namespace, apply_act, lookup};
 use hearth_sync_model::check::{
-    ApprovalWatch, CheckConfig, DiskChange, ItemNo, Items, Loss, QUIET_DAY_US, Sides,
+    ApprovalWatch, CheckConfig, DiskChange, ItemNo, Items, Loss, MountPlaces, QUIET_DAY_US, Sides,
     approved_loss, disk_change, disk_losses, files_changed_at, hearth_losses, line_total,
     outcome_of, pending_removals,
 };
@@ -946,6 +946,15 @@ impl World {
             .iter()
             .filter(|m| m.present && is_within(path, &m.path))
             .max_by_key(|m| m.path.len())
+    }
+
+    /// The present mounts as R1 counts in them (`check::MountPlaces`), by
+    /// Hearth's tree `server`.
+    fn mount_places(&self, server: &IdTree) -> MountPlaces {
+        MountPlaces::new(
+            &server.to_paths_with_ids(),
+            self.mounts.iter().filter(|m| m.present).map(|m| &m.path),
+        )
     }
 
     /// The path of the mount holding server path `path` ("" for home).
@@ -5124,7 +5133,14 @@ impl World {
         s: &Settled,
         server_before: &IdTree,
     ) -> (Vec<(Loss, usize, ItemNo)>, DiskMoves) {
-        let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
+        // (A loss on the disk by the device's synced rows, as the checker
+        // reads it: a mount Hearth moved holds its files where the disk
+        // still has them, the lead's ruling on case e2.)
+        let mounts = self.mount_places(server_before);
+        let synced = self
+            .devs
+            .get(name)
+            .map_or_else(PathTree::new, Dev::synced_with_ids);
         let mut losses = Vec::new();
         // Which file each loss is (MR1): the device's own record followed
         // to now, then through the round's stages, on a copy.
@@ -5151,7 +5167,7 @@ impl World {
             for (path, hash) in disk_losses(&prev, &next) {
                 let loss = Loss {
                     side: "device",
-                    mount: mount(&path),
+                    mount: mounts.of_row(&synced, &path),
                     path,
                     hash,
                 };
@@ -5167,7 +5183,7 @@ impl World {
         for (path, hash) in hearth_losses(&hearth_then, &s.server.to_paths_with_ids()) {
             let loss = Loss {
                 side: "hearth",
-                mount: mount(&path),
+                mount: mounts.of_hearth(&nfc(&path)),
                 path,
                 hash,
             };
@@ -5266,7 +5282,7 @@ impl World {
         pending: &BTreeMap<String, usize>,
     ) -> Vec<(bool, String)> {
         let cfg = CheckConfig::plan_defaults();
-        let mount_of = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
+        let mounts = self.mount_places(&self.server);
         let synced = base.to_paths_with_ids();
         counted
             .iter()
@@ -5274,7 +5290,7 @@ impl World {
                 let total = line_total(
                     &synced,
                     heard,
-                    &mount_of,
+                    &mounts,
                     m,
                     pending.get(m).copied().unwrap_or(0),
                     Some(files),

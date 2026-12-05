@@ -914,8 +914,10 @@ impl History {
                         // person's own `n1`, which then read as the share's).
                         for ((dev, at), id) in &self.known_folders {
                             if dev == name && *id == mount.id {
-                                self.left_on_devices
-                                    .insert((dev.clone(), at.clone()), (mount.id.clone(), self.seen));
+                                self.left_on_devices.insert(
+                                    (dev.clone(), at.clone()),
+                                    (mount.id.clone(), self.seen),
+                                );
                             }
                         }
                     }
