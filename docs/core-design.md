@@ -815,8 +815,11 @@ the last request of each node that Hearth refused for the state it
 assumed (not sent again before the entry is read, E23), when free space is measured next for what waits for space,
 the items found under a moving name that nothing names (taken to
 `recovered/`), how many steps of each node in a row the disk refused as
-in use (listed at the second: a restart costs one more try).
-None outlives its node: the batch that removes a node from the
+in use (listed at the second: a restart costs one more try), the old
+places of the folders the engine renamed itself (until a full scan has
+read over them; `engine/moved.rs`; the one that may outlive its node,
+since it is only asked where the folder is and never written for).
+Of the others none outlives its node: the batch that removes a node from the
 store is followed, once committed, by `Engine::forget_node`, which
 drops it from every one of them. Otherwise a later batch would write for
 a node the store no longer has, and the store refuses that (the
@@ -1097,6 +1100,14 @@ facts: the engine looks for itself.
   move within `Config::missing_confirm_s` of each other, and compute the
   path when the hint is told, not when the change was seen. A folder
   that is not told is not read before the next full scan.
+- The engine's own renames of folders are the exception to "compute
+  the path when told": a hint under the path a folder had before the
+  engine moved it (following Hearth, or stepping it aside) is read
+  where the folder is now, and at the place named as well
+  (`engine/moved.rs`). The engine keeps those old places in memory
+  until a full scan that began after the rename has read every folder;
+  a start begins with a full scan. A rename the person or another
+  program made is still the host's to follow.
 - The host should drop watcher events whose path begins with
   `.hearthsync`: that is the engine's own folder, and its temp files
   would otherwise have the root read again for nothing.

@@ -32,11 +32,14 @@ docs/decisions.md has each point in full. One commit per item.
   refuses since 0242c07; the check is right, the fixture now writes the
   mount with its first node. Store package at STORE_SEEDS=2000: 21 and
   the crash test pass; properties at 20,000 (release): 33 pass.
-- Found beside it and not changed (decisions.md, the same entry): news
-  of a change inside a folder told under the path it had before the
-  engine's own rename of that folder is read only by the next full
-  scan, on every volume. The host's rule covers it; whether the engine
-  should close it is the lead's to rule.
+- Found beside item 1, ruled by the lead and built: news told under
+  the old path of a folder the engine moved is read where the folder
+  is now, on every volume (`engine/moved.rs`; in memory, until a full
+  scan has read over the new place). `tests/moved_hints.rs`, 9 scenes,
+  6 fail with the redirect off. Core library tests: 722 before, 731
+  after. Mutants MH1 to MH8: MH5 survives (forgetting also a move made
+  while the finished full scan ran: a step reads the disk before it
+  runs an operation, so no scene has such a move; reason at the code).
 
 ## 2026-12-04 (night): the core author's round on core-fix (review-core7's findings, the simulator's seeds, two merges)
 

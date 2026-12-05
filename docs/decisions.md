@@ -2,6 +2,57 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: news told under the old path of a folder the engine moved is read where the folder is now (the lead's ruling)
+
+Found while building the entry on folders known by their number alone,
+on every volume: the person saves, adds or removes something inside a
+folder just before the engine's own rename of that folder (following
+Hearth's move, or stepping it aside), and the watcher tells the folder
+after its quiet period by the path it had then. That path was gone:
+the news fell on the nearest folder the tree knew above it, whose read
+found the moved folder exactly as the engine had recorded it, and
+nothing looked inside. The change waited, unsent and unlisted, for the
+next full scan (six hours by default). The host's rule ("compute the
+path when the hint is told") put this on the host, and a watcher that
+names paths as of the event cannot always keep it. The lead ruled that
+the engine does not lean on the host here.
+
+The engine now remembers the old path of every folder it renames on
+the disk itself, with the folder's node (`engine/moved.rs`). A hint is
+read at the path it names, as always, and also where that path leads
+through those old places: the longest old place it begins with is
+replaced by where that folder is now (asked of the tree then, so a
+later move needs no bookkeeping), and the place found is followed the
+same way (a folder above moved first, then the folder itself) until
+there is no further old place or one comes round. The place named is
+read too because the person may have made something new there (the
+old name taken again: both are read). What moved with the folder needs
+no entry of its own: its path begins with the folder's.
+
+The end, not a guessed time: an old place is forgotten when a full
+scan that began after the rename has read every folder; that scan
+looked into the folder at its new place. In memory only: a start
+begins with a full scan (`start_recover`), which is the same end for
+every move made before it. A file's old name needs nothing: news of it
+falls on its folder, whose read finds the file by its metadata.
+
+The host's rule in docs/core-design.md stays as the cheaper path for
+hosts that can keep it, and now says that the engine covers its own
+moves.
+
+Regressions, tests/moved_hints.rs (9 scenes, 6 fail with the redirect
+switched off): the lead's scene with and without birth times (a file
+added and a file edited, told late under the old path); the same two
+levels down with a removal; the old name taken again by the person; a
+chain (renamed, renamed again, the folder above moved); the folder
+above moved first; a folder renamed and renamed back (read once); a
+folder stepped aside; a restart in between (a neighbour: the start's
+full scan finds it); and the end (two folders listed for a hint before
+a full scan, one after). Mutants MH1 to MH8; MH5 survives (forgetting
+also the moves made while the finished full scan was under way: no
+scene has the engine rename a folder while a full scan runs, since a
+read of the disk goes before an operation's step).
+
 ## 2026-12-05: the store's crash test writes the mount of its nodes (the check of 0242c07 stands)
 
 `crates/store/tests/crash.rs`, `a_killed_writer_leaves_whole_batches_only`,
@@ -86,14 +137,8 @@ killed.
 The test kit: a number a test hands out itself (`mkdir_reusing_id`,
 `write_reusing_id`) is no longer left among the free ones.
 
-Found beside it, not changed, for the lead: on every volume, what the
-person does inside a folder just before the engine's rename of it,
-told by the watcher under the path it had THEN, is not read before the
-next full scan (the news falls on the folder above, whose read finds
-the moved folder unchanged). The host's rule is to compute a hint's
-path when it is told (docs/core-design.md, "Telling the engine what
-happened"), so this is the host's to keep; a watcher that reports paths
-as of the event (FSEvents) cannot always keep it.
+Found beside it: news told under the old path of a folder the engine
+moved, on every volume. Ruled and built: the entry above.
 
 ## 2026-12-05: a birth time that moves earlier is the same item (`same_birth`; the lead's ruling on the real-disk measurements)
 

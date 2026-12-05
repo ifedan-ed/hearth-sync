@@ -42,6 +42,7 @@
 mod choose;
 mod durable;
 mod exec;
+mod moved;
 mod noting;
 mod overlay;
 mod plan_pass;
@@ -326,6 +327,11 @@ pub struct Engine<S: Store> {
     full_scan_running: Option<u64>,
     /// The number of the last full scan that read every folder.
     full_scans_done: u64,
+    /// The old places of the folders the engine renamed itself, until a
+    /// full scan has read over them (`moved`): a hint told under an old
+    /// place is read where the folder is now. In memory: a start begins
+    /// with a full scan.
+    old_places: Vec<moved::MovedFolder>,
     hash_queue: BTreeSet<NodeId>,
     /// Folders the disk refused to list (not for a missing root), with
     /// whether the read was to go through everything below: listed, and
@@ -508,6 +514,7 @@ impl<S: Store> Engine<S> {
             full_scans_begun: 0,
             full_scan_running: None,
             full_scans_done: 0,
+            old_places: Vec::new(),
             hash_queue: BTreeSet::new(),
             unread: BTreeMap::new(),
             refused_reads: BTreeSet::new(),

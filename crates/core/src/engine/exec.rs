@@ -3724,6 +3724,9 @@ impl<S: Store> Engine<S> {
             // app, whose folder this is; I10).
             if l.kind == Kind::Folder {
                 me.move_path_listings(&[(from.clone(), to.clone())], &mut b)?;
+                // ... and so does the watcher's news of what the person
+                // did in it under its old path (`moved`).
+                me.note_folder_moved_by_the_engine(&from, op.node);
             }
             // A folder leaving a moving name was not read while it waited
             // there (`scan_folder`): it is read through now.
@@ -4723,6 +4726,11 @@ impl<S: Store> Engine<S> {
         }
         hash_only_for_what_it_was_read_from(&l, &mut nl);
         self.read_a_folder_known_by_its_number_alone(&l, found_birth);
+        if l.kind == Kind::Folder {
+            // News of a change in it told under its old name is read
+            // where it is now (`moved`).
+            self.note_folder_moved_by_the_engine(&path, op.node);
+        }
         let cid = self.alloc_conflict();
         let copy_hash = nl.hash;
         Ok(Outcome::Done(vec![

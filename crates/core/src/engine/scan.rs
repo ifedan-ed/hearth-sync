@@ -129,7 +129,21 @@ impl<S: Store> Engine<S> {
     /// name either as a new item or as a known folder at a new place; both
     /// are then read with everything below them (`scan_folder`), which
     /// covers the place the hint was about.
+    ///
+    /// A hint told under a path the engine's own rename of a folder has
+    /// since changed is read there too, and where that folder is now
+    /// (`moved`): the place named, because the person may have made
+    /// something new at it.
     pub(super) fn hint_folder(&mut self, path: &LocalPath) {
+        self.hint_at(path);
+        for now in self.places_now_of_a_hint(path) {
+            self.hint_at(&now);
+        }
+    }
+
+    /// Queues the folder at `path`, or the nearest folder the tree knows
+    /// above it (`hint_folder`).
+    fn hint_at(&mut self, path: &LocalPath) {
         let Some(root) = self.root else {
             self.full_scan_wanted = true;
             return;
@@ -183,6 +197,7 @@ impl<S: Store> Engine<S> {
         }
         if let Some(k) = self.full_scan_running.take() {
             self.full_scans_done = k;
+            self.forget_moves_read_by_a_full_scan(k);
         }
         if let Some(&n) = self.hash_queue.iter().next() {
             self.hash_queue.remove(&n);
