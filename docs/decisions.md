@@ -2,41 +2,61 @@
 
 Choices with lasting effect, and why. Newest first.
 
-## 2026-12-05: whether Hearth keeps the old content judges every mount the entry was in since the base (E85)
+## 2026-12-06: Hearth is the source of truth (R55, amended by R56)
 
-The simulator's seed 23185: a file synced as c2 in a share that keeps no
-versions was edited on the web (c5) and moved into home, which keeps
-versions. The device followed the move, then downloaded c5 over c2 and
-removed c2 as though home's versions held it; the replace was made in
-the share, so c2 was nowhere (I1). The take-away step judged the mount
-the node is in at that moment only.
+The owner's ruling (Maintainer, 2026-12-06): "Hearth is source of truth"
+(the plan's R55), amended the same day by his answers (R56; Hearth
+abeeb38, the contract's changelog (u), now the `CONTRACT` pin). A
+replace or a removal Hearth made is taken by the device as it is: the
+examined synced content is unlinked. The computer's trash keeps it only
+on an outside storage, a mount of kind `external` or `remote`: a replace
+there on a mount without versions (an identical replacement excepted),
+a removal there on a mount without a trash, whatever the marker's
+reason. Hearth's own storage (home, shares, team folders, libraries)
+follows Hearth even with versions or a trash off, and for every
+`deleted` report. There is no setting to bring the trash back
+elsewhere. No hash check is asked before any removal, a folder the
+person stopped syncing (3.13) included. Content Hearth never had keeps
+I2's guards (the compare under the temporary name, a conflict copy, a
+put back), unchanged.
 
-The lead's rule: if either the source or the target mount keeps no
-versions, the old content goes to the computer's trash before the
-replace. Kept durably: a base carries `outside_versions` (schema 20),
-set by `Write::MarkOutsideVersions` (applied to the base as it stands, so
-a base written or removed earlier in the batch is the one marked or none
-is) whenever a node with a base leaves a mount that keeps no versions or
-has left: the feed's rule 4 and a restore into another mount (both
-through `Overlay::set_mount`), the home mount under another id when the
-old one kept none, and a departed mount's folder becoming the person's
-own (the three places that rehome its nodes). A base recorded afresh
-(both sides agreeing again) starts unmarked; one carried along keeps it.
-The replace and the removal both read `versions_keep_the_base`: the
-node's mount keeps versions and the base is not marked.
+The code: one decision, by the mount alone
+(`computer_trash_keeps_a_replace`, `computer_trash_keeps_a_removal`,
+`outside_storage` in the executor); the base's `trashed` mark takes no
+part in it (it stays for a restore by id, R37). Gone:
+`hearth_keeps_what_a_delete_takes`, `a_current_file_may_keep_it`,
+`a_current_file_holds` and the planner's `split_off` note. The trash step
+(`Trashing`, the undo of a refused trash, `Fs::move_to_system_trash`,
+`no_trash` and the person's Remove) stays, reached on outside storage
+only.
 
-Not taken: reordering the cell "move locally then download" so the
-content went first. It fixed the file moved by itself and missed a
-file whose folder the web moved (the file's own place never changes,
-its folder's mount does), and a share leaving between.
+What it supersedes:
+- E85's fix (e8f2c47: the base's `outside_versions` mark,
+  `Write::MarkOutsideVersions` and store schema 20 with its column),
+  reverted. That schema 20 never shipped: nothing has merged to main and
+  no database outside the tests held it, so it is dropped, not migrated
+  away; the store is at schema 19 again.
+- The lead's widening of R52 on 2026-12-02 (E61) and the ruling on E69,
+  superseded by R55 and R56: on Hearth's own storage a `trashed` removal
+  on a mount without versions, a `deleted` removal, a delete on a mount
+  without a trash and a replace on a mount without versions follow
+  Hearth with no copy.
 
-Scenes (tests/e85_versions_across_mounts.rs), run on b5f5a1b first
-(.work/zc-e85-before.log: 3 failing, the file moved home, its folder
-moved home, the share leaving between) and after (.work/zc-e85-after.log:
-6 passing). The removal siblings (trashed in home after either move)
-and the move from home into a share without versions passed on the old
-code and stay as guards. Store: the v19 to v20 migration test and a
-conformance check of the mark.
+Scenes, run on 4c757c7 first (.work/zr-before.log) and after
+(.work/zr-after.log): tests/e85_versions_across_mounts.rs (E85 and its
+five siblings on Hearth's own storage, each failing first with `c2` in
+the computer's trash; an unsent edit kept as a conflict copy, and an
+external mount with versions and a trash following Hearth, passing on
+both; an external mount without versions keeping a replaced file and
+one without a trash keeping a removed file in the computer's trash,
+passing on both as the trash step's guards), finding 9 (a stop-sync
+removal with no hash check, failing first), and the tests that expected
+the computer's trash on home or a share (e61, e69, r37, r52's
+behind-the-back case, a removal planned before the entry came back,
+rc19 B1, now failing its unlink once instead of the trash call). R52's
+outside, `no_trash` and stop tests run on a mount of kind `external`
+(`Ext`), as R56 has them.
+
 
 ## 2026-12-05: the rc20 family's share-leaving cases (Stuck and stale), after 98ddfe5 and b5f5a1b
 

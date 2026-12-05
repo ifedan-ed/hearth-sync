@@ -510,7 +510,6 @@ impl<S: Store> Engine<S> {
             for (waiter, way) in planner.take_ways() {
                 Self::watch(&mut self.watching, &mut self.watched_by, waiter, way);
             }
-            self.split_off.extend(planner.take_split_off());
         }
         if next_node.get() != self.ids.node {
             self.ids.node = next_node.get();

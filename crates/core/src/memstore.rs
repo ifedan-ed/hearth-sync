@@ -619,12 +619,6 @@ impl MemStore {
                 undo.push(Undo::Synced(n, self.set_synced(n, Some(s))?));
             }
             Write::DelSynced(n) => undo.push(Undo::Synced(n, self.set_synced(n, None)?)),
-            Write::MarkOutsideVersions(n) => {
-                if let Some(mut s) = self.record(n)?.synced.clone() {
-                    s.outside_versions = true;
-                    undo.push(Undo::Synced(n, self.set_synced(n, Some(s))?));
-                }
-            }
             Write::PutOp(o) => {
                 if !self.nodes.contains_key(&o.node) {
                     return constraint(format!("{} on missing {}", o.id, o.node));

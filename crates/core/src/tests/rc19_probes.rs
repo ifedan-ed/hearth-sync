@@ -189,9 +189,10 @@ fn rc19_m3_the_merged_folder_with_the_database_lost() {
 
 /// B1 (F7, f2-begun-dropped declared unreachable): a share without a
 /// trash on Hearth; another device removes five of its files, so the
-/// device puts each in the computer's trash (R52, I1). The first trash
-/// call fails once: that removal waits in `Trashing`, begun on the disk,
-/// for its retry, while the engine goes on. The share leaves now. The
+/// device takes each off the disk (a share is Hearth's own storage: no
+/// copy in the computer's trash since R55). The first removal of a
+/// renamed file fails once: that removal waits, begun on the disk, for
+/// its retry, while the engine goes on. The share leaves now. The
 /// removal stays (`drop_held_of_mount` keeps a begun operation) and is
 /// carried out; its mark must stay in the share's count (carried out
 /// stays counted, the seventh review's M3).
@@ -215,10 +216,7 @@ fn rc19_b1_a_departure_meets_a_removal_begun_on_the_disk() {
     settle(&mut w, &mut e);
     w.remote.mount_mut("team:1").trash = false;
     w.remote.mount_mut("team:1").versions = false;
-    w.fs.fail_call = Some((
-        "move_to_system_trash",
-        crate::fs::FsError::Io("busy".into()),
-    ));
+    w.fs.fail_call = Some(("remove_temp", crate::fs::FsError::Io("busy".into())));
     for i in 0..5 {
         w.remote.client_delete(&["Team", &format!("t{i:03}.txt")]);
     }

@@ -2,6 +2,20 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-06: R55 and R56, Hearth is the source of truth (branch core-fix)
+
+Built against the contract at Hearth abeeb383 (contract (u), the
+`CONTRACT` pin), the contract this code was built against.
+
+- E85's `outside_versions` fix reverted; its schema 20 never shipped and
+  is gone (the store is at 19).
+- A replace or a removal Hearth made unlinks the synced content; the
+  computer's trash keeps it only on an outside storage without versions
+  (a replace) or without a trash (a removal). No hash check before a
+  removal, stop-sync included (docs/decisions.md, 2026-12-06).
+- I2's guards for content Hearth never had are unchanged.
+- Next: E87 (a locked file deleted on the web), the deny-end listing (M7).
+
 ## 2026-12-05: the fourteenth review's F2, F3 and F6 (branch core-fix-circles, from core-fix 284ffdc)
 
 - At a start, every node waiting behind a listing is planned again (F2).

@@ -406,10 +406,6 @@ pub struct Planner<'a> {
     /// or is the folder they cannot go into, with that node: the engine
     /// plans them again when it changes.
     blockers: RefCell<BTreeMap<NodeId, NodeId>>,
-    /// The nodes whose entry this pass split off to a node of its own,
-    /// still current on Hearth under a name this device leaves out (R21
-    /// part 2, `split_remote`): taken by the engine with `take_split_off`.
-    split_off: RefCell<BTreeSet<NodeId>>,
     /// The nodes this pass set waiting for a listed item at the end of a
     /// way of waits (`listed_on_the_way`), each with the nodes on that way
     /// before the item: the engine wakes the node when any of them changes
@@ -499,7 +495,6 @@ impl<'a> Planner<'a> {
             mount_places: RefCell::new(None),
             claimed: RefCell::new(claimed),
             blockers: RefCell::new(BTreeMap::new()),
-            split_off: RefCell::new(BTreeSet::new()),
             ways: RefCell::new(BTreeMap::new()),
             inside_listings: RefCell::new(None),
             engine_names: crate::names::EngineNames::new(&cfg.volume),
@@ -560,12 +555,6 @@ impl<'a> Planner<'a> {
     /// way of waits, each with the nodes on the way before it.
     pub fn take_ways(&self) -> BTreeMap<NodeId, Vec<NodeId>> {
         std::mem::take(&mut self.ways.borrow_mut())
-    }
-
-    /// The nodes this pass split off a current entry (`split_remote`), for
-    /// the engine's note of them (`Engine::split_off`).
-    pub fn take_split_off(&self) -> BTreeSet<NodeId> {
-        std::mem::take(&mut self.split_off.borrow_mut())
     }
 
     /// Whether the holder `o` of a name `me` wants is listed as an item
@@ -1224,7 +1213,6 @@ impl<'a> Planner<'a> {
                 w.push(Write::MarkDirty(c));
             }
         }
-        self.split_off.borrow_mut().insert(rec.node);
         Ok(Decision::Record(w))
     }
 
@@ -5059,7 +5047,6 @@ impl<'a> Planner<'a> {
             exec: lp.exec,
             trashed: None,
             removed_alone: false,
-            outside_versions: false,
         }));
         w.push(Write::MarkDirty(r));
         Ok(())
@@ -5308,7 +5295,6 @@ impl<'a> Planner<'a> {
                 exec: l.exec,
                 trashed: None,
                 removed_alone: false,
-                outside_versions: false,
             }),
             Write::MarkDirty(rec.node),
         ])

@@ -213,11 +213,6 @@ pub enum Write {
     PutSynced(SyncedRow),
     /// Remove the base.
     DelSynced(NodeId),
-    /// Mark the base, if the node has one, `outside_versions` (E85): the
-    /// node left a mount that keeps no versions. On the base as it stands
-    /// when the write applies, so that a base written or removed earlier
-    /// in the same batch is the one marked (or none is).
-    MarkOutsideVersions(NodeId),
     /// Insert or replace an operation.
     PutOp(OpRow),
     /// Remove an operation, its transfer and its swap members.
@@ -340,7 +335,6 @@ impl Write {
             | Write::DelRemote(n)
             | Write::DelLocal(n)
             | Write::DelSynced(n)
-            | Write::MarkOutsideVersions(n)
             | Write::MarkDirty(n)
             | Write::Wait(n, _)
             | Write::ClearDirty(n)
