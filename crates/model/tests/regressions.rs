@@ -25873,3 +25873,72 @@ fn sim_22117_ntfs_compares_names_by_its_upcase_table() {
         all_found(&t)
     );
 }
+
+/// The simulator's E82 (its seed 22798) and the lead's ruling on R19
+/// (the model's M9): a download of an entry whose hash Hearth does not
+/// know (a folder made a file behind Hearth's back: `hash: null` until the
+/// hashing job) is verified by size and etag only, so bytes altered in
+/// flight are placed and recorded as synced, the plan's written limit;
+/// while the hash is unknown that content is the agreed one (R27, I5, I8).
+/// `made`: the scene's lines that give Lap's `n3.md`; the stand-in's run,
+/// with Lap's downloaded bytes told as altered (`cX`, same size) from the
+/// step that places them.
+fn hash_null_download_altered(made: &str) -> Trace {
+    let text = format!(
+        "hearth-sync-scenario 2\nseed 22798\ndevice \"Lap\" ext4 +19800\n---\n{made}settle\n"
+    );
+    let mut t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let placed = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(&s.event, Event::Engine { device, .. } if device == "Lap")
+                && s.after.devices["Lap"]
+                    .tree
+                    .hash_at("n3.md")
+                    .is_some_and(|h| h == "c2")
+        })
+        .expect("the download placed");
+    for s in &mut t.steps[placed..] {
+        let d = s.after.devices.get_mut("Lap").expect("Lap");
+        let alter = |tree: &Shared| {
+            edited(tree, |t| {
+                if let Some(Kind::File { hash, .. }) = t.entries.get_mut("n3.md")
+                    && hash == "c2"
+                {
+                    *hash = "cX".into();
+                }
+            })
+        };
+        d.tree = alter(&d.tree);
+        d.synced = alter(&d.synced);
+    }
+    t
+}
+
+#[test]
+fn sim_e82_a_hash_null_download_altered_in_flight_is_the_agreed_content() {
+    let t = hash_null_download_altered(
+        "web mkdir \"n3.md\"\nsettle\nadmin backend-retype \"n3.md\" c2\n",
+    );
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: the same altered bytes of a file whose hash Hearth knows
+/// (made through the web) are reported.
+#[test]
+fn sim_e82_companion_an_altered_download_of_a_known_hash_is_reported() {
+    let t = hash_null_download_altered("web create \"n3.md\" c2\n");
+    let v = check_trace(&t, &CheckConfig::plan_defaults());
+    assert!(
+        v.iter()
+            .any(|v| matches!(v.guarantee, Guarantee::I4 | Guarantee::I5 | Guarantee::I3)),
+        "{}",
+        all_found(&t)
+    );
+}
