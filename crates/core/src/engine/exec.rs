@@ -770,6 +770,19 @@ impl<S: Store> Engine<S> {
             return self.commit(vec![Write::PutOp(op), w]);
         }
         self.count_in_use(&op, &mut f);
+        // The engine made its step for the item's change and the
+        // outside did not take it (no answer, a refusal, a disk that
+        // would not): the file's next save is an edit that waits for
+        // that, not a file changing under the engine
+        // (`Engine::held_up_outside`). Not a step turned back because
+        // the item was not as planned (`Replan`): that is the file
+        // changing.
+        if matches!(
+            f.failure,
+            Failure::Retry { .. } | Failure::WaitForChange(..)
+        ) {
+            self.held_up_outside.insert(op.node);
+        }
         match f.failure {
             Failure::Resync => {
                 // 412 `epoch` (8.1, 6.8): Hearth was restored after this

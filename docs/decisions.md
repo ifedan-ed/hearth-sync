@@ -2,6 +2,44 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: `still_changing` is true of the file: a save that follows a step the outside did not take is not counted (the third review's note N3; the lead's ruling)
+
+A file saved several times while Hearth could not be reached was
+listed `still_changing`, "still being written", from the fifth save
+until it synced: the count was of every read that found the file
+changed again before it was in sync, and each of those saves was only
+an edit waiting for the network. A listing must be true of the item.
+The lead ruled that only a change under the engine's own attempt
+counts.
+
+Built: when a step of the item was made and the outside did not take
+it (Hearth gave no answer or refused, the disk would not: `Retry` and
+`WaitForChange`, never a step turned back because the item was not as
+planned), the node is noted (`Engine::held_up_outside`), and the next
+read that finds the file changed takes the note away instead of
+counting. Everything else counts as before: a read overtaken by the
+next save, a change found before the last was planned or its
+operation ran, a step turned back by the look.
+
+The ruling's words were "count only a read that follows a turned-back
+step or a failed read". Built to that letter first, the scene of 400
+writes was no longer listed at one, two or three engine steps between
+writes (run): there no step of the file is ever reached, so none is
+turned back; the file changes before the engine has read, planned or
+begun. Those are the file changing under the engine's work all the
+same, so the rule is built from the other side (what is NOT the file
+changing: the outside not taking a step that was made), which gives
+the ruled ends in every scene.
+
+Regressions, tests/rv9.rs:
+`rv9_n3_a_file_saved_six_times_while_hearth_cannot_be_reached_is_not_listed`
+(fails before, listed at the fifth save) and
+`rv9_n3_a_file_that_changes_under_each_attempt_is_still_listed` (a
+save between the plan of each upload and its step: listed, nothing
+sent; also after the file was held up by Hearth once). The scene of
+400 writes (`rv8_fix_...`) passes unchanged. Mutants HU1, HU2, HU3
+killed.
+
 ## 2026-12-05: the review's third round (origin/review-core9, docs/reviews/2026-12-05-core-fixes-3.md): a listing for space ends when the room is there; the branch no scene told is gone; limit 8
 
 Must fix 1. A download listed `no_space`, then the file replaced by a

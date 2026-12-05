@@ -354,6 +354,12 @@ pub struct Engine<S: Store> {
     /// that finds the file clean, which follows every step of its that
     /// is done (`Engine::changed_again`).
     changed_again: BTreeMap<NodeId, u32>,
+    /// The nodes whose last step the outside did not take (Hearth gave
+    /// no answer or refused, the disk would not): what holds their
+    /// change up is that, not the file. The next read that finds such a
+    /// file changed does not count it as changing under the engine
+    /// (`changed_again`), and takes it out. In memory, as the count is.
+    held_up_outside: BTreeSet<NodeId>,
     absent_roots: BTreeSet<NodeId>,
     /// Transfers whose bytes did not hash to what they should, per node:
     /// what was being moved and how often in a row (`exec::Mismatch`).
@@ -522,6 +528,7 @@ impl<S: Store> Engine<S> {
             in_use: BTreeMap::new(),
             hash_tries: BTreeMap::new(),
             changed_again: BTreeMap::new(),
+            held_up_outside: BTreeSet::new(),
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
             refused: BTreeMap::new(),
@@ -890,6 +897,7 @@ impl<S: Store> Engine<S> {
         self.in_use.clear();
         self.hash_tries.clear();
         self.changed_again.clear();
+        self.held_up_outside.clear();
         self.pause = None;
         self.stage = Stage::Root;
         Ok(())
@@ -1041,6 +1049,7 @@ impl<S: Store> Engine<S> {
         self.in_use.remove(&n);
         self.hash_tries.remove(&n);
         self.changed_again.remove(&n);
+        self.held_up_outside.remove(&n);
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);
         self.ignored_names.remove(&n);
@@ -1370,6 +1379,14 @@ impl<S: Store> Engine<S> {
     /// nothing was listed, for as long as the program wrote (review of
     /// 2026-12-04, second round, finding 8). The listing ends with the
     /// file's next step that is done.
+    ///
+    /// Not counted: a change found after the engine's step for the
+    /// last one was not taken by the outside (`held_up_outside`; the
+    /// caller asks). The listing says "still being written", which must be
+    /// true of the file: a file saved a few times while Hearth could
+    /// not be reached was listed so, though each save was an ordinary
+    /// edit waiting for the network (the third review's note N3; the
+    /// lead's ruling of 2026-12-05).
     ///
     /// The test kit writes only between two steps of the engine, so
     /// there the count is what lists such a file. On a real disk a

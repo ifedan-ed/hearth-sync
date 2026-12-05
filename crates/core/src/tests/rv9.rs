@@ -176,3 +176,96 @@ fn rv9_a_download_listed_for_space_and_a_save_into_the_file() {
         assert_nothing_lost(&w, &[b"mine here", b"c3 of Hearth"]);
     }
 }
+
+/// Note N3, as the lead ruled it: a file saved six times while Hearth
+/// cannot be reached is an ordinary edit waiting for the network, six
+/// times over. It is never listed `still_changing` ("still being
+/// written" is true only of a file that changed under the engine's own
+/// attempt on it), and the last content goes up when Hearth is back.
+/// Before, it was listed from the fifth save until it synced.
+#[test]
+fn rv9_n3_a_file_saved_six_times_while_hearth_cannot_be_reached_is_not_listed() {
+    let (mut w, mut e) = synced(49_720, VolumeRules::LINUX, &[(&["f.txt"], b"synced")]);
+    for i in 0..6 {
+        // Every request of this round is lost.
+        for _ in 0..40 {
+            w.remote.faults.push_back(crate::testkit::Fault::LostBefore);
+        }
+        w.fs.write(&["f.txt"], format!("version {i} of it").as_bytes());
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        for _ in 0..30 {
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        assert_empty(&listed(&e));
+    }
+    w.remote.faults.clear();
+    e.notify(Event::NetworkChanged);
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["f.txt"]).as_deref(),
+        Some(&b"version 5 of it"[..])
+    );
+    assert_converged(&w, &e);
+}
+
+/// The other side of N3's rule, twice. A step the engine's own look
+/// turned back is the file changing under the engine, and counts: a
+/// file saved again each time between the plan of its upload and the
+/// upload's step is listed `still_changing` while nothing of it goes
+/// up. And being held up by Hearth once does not excuse a file for
+/// good: the same file, after saves made while Hearth could not be
+/// reached, is listed when a program then rewrites it without end.
+#[test]
+fn rv9_n3_a_file_that_changes_under_each_attempt_is_still_listed() {
+    for held_up_first in [false, true] {
+        let (mut w, mut e) = synced(49_730, VolumeRules::LINUX, &[(&["f.txt"], b"synced")]);
+        if held_up_first {
+            for _ in 0..40 {
+                w.remote.faults.push_back(crate::testkit::Fault::LostBefore);
+            }
+            w.fs.write(&["f.txt"], b"saved while Hearth was away");
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            for _ in 0..30 {
+                let _ = step_or_wake(&mut w, &mut e);
+            }
+            w.remote.faults.clear();
+            assert_empty(&listed(&e));
+        }
+        let from = w.remote.log.len();
+        for i in 0..12 {
+            w.fs.write(&["f.txt"], format!("version {i} of the file").as_bytes());
+            e.notify(Event::FolderChanged(LocalPath::root()));
+            // Read, read through, planned ...
+            for _ in 0..BOUND {
+                if !e.observe().expect("observable").ops.is_empty() {
+                    break;
+                }
+                let _ = step_or_wake(&mut w, &mut e);
+            }
+            // ... and saved again just before the upload's step, which
+            // finds another content than the one read and turns back.
+            w.fs.write(&["f.txt"], format!("version {i}, saved again").as_bytes());
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        let l = listed(&e);
+        assert!(
+            l.iter().any(|(k, _)| *k == ProblemKind::StillChanging),
+            "held up first {held_up_first}: {l:?}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["f.txt"]).as_deref(),
+            Some(&b"synced"[..]),
+            "held up first {held_up_first}: nothing of it went up: {:?}",
+            &w.remote.log[from..]
+        );
+        // The program stops: the last content goes up, the listing ends.
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_eq!(
+            w.remote.read_path(&["f.txt"]).as_deref(),
+            Some(&b"version 11, saved again"[..])
+        );
+    }
+}

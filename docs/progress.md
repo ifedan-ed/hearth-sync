@@ -36,6 +36,10 @@ docs/decisions.md has each point in full. One commit per item.
   run). `tests/rv9.rs`, 3 scenes, 2 fail before. Core library tests:
   731 before, 734 after. Mutants SP1, SP2 killed. Notes N1, N3, N6 and
   TR1 answered in decisions.md; N3 is with the lead.
+- Note N3, ruled by the lead: `still_changing` no longer counts a
+  save that follows a step the outside did not take (six saves while
+  Hearth cannot be reached: not listed). `tests/rv9.rs`, 2 more
+  scenes, 1 fails before. Mutants HU1 to HU3 killed.
 - The heavy run's one red test, `crates/store/tests/crash.rs`: its
   writer made nodes without their mount, which `check_consistency`
   refuses since 0242c07; the check is right, the fixture now writes the
