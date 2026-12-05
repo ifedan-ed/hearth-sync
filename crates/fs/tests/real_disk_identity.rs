@@ -1375,28 +1375,27 @@ fn code_points(name: &str) -> String {
         .join(" ")
 }
 
-/// Two spellings of one name, as the person's programs make them: can a
-/// folder hold both at once? For each pair the first is made; the second
-/// is made with create-new semantics (`create_new`: refused if anything
-/// answers to that name); the folder is listed and each name it holds is
-/// printed as stored, by code points; and each spelling is opened to see
-/// which file answers. Every observed value is printed before anything is
-/// judged.
-///
-/// Rule: the engine's `VolumeRules` for this system (`RULES`), which say
-/// what the volume takes as one name: two forms of a name are one where
-/// `forms_distinct` is false (APFS), two where it is true (ext4, and NTFS
-/// as measured on 2026-12-05, the lead's ruling); two cases are one where
-/// `case_insensitive` holds. Where the rules say one name, the second
-/// create must be refused as existing (or reach the first file); where
-/// they say two, both files must stand side by side, each under its own
-/// spelling and answering to it. A system that answers otherwise fails
-/// here: the engine's rules are wrong for it, and that is for a ruling,
-/// not for this test to bend to.
-fn two_spellings_of_a_name_are_what_the_engines_rules_say(v: &Volume) {
-    let mut wrong = Vec::new();
-    for (i, (what, first, second, differ)) in SPELLINGS.into_iter().enumerate() {
-        let folder = v.path(&format!("names {i}"));
+/// What a folder holds after a first spelling is made and then a second
+/// with create-new semantics: every observed value, before any judgement.
+struct TwoSpellings {
+    /// The second create was made (not refused as existing).
+    made: bool,
+    /// The names the folder lists, as stored.
+    stored: Vec<String>,
+    /// The content each spelling opens, if any.
+    by_first: Option<String>,
+    by_second: Option<String>,
+    /// One file answers to both spellings.
+    as_one: bool,
+    /// Two files stand side by side, each under its own spelling.
+    as_two: bool,
+}
+
+impl TwoSpellings {
+    /// Makes `first`, then `second` with `create_new`, in a new folder
+    /// `folder` of the volume, and looks.
+    fn make(v: &Volume, folder: &str, first: &str, second: &str) -> TwoSpellings {
+        let folder = v.path(folder);
         fs::create_dir(&folder).unwrap();
         let (a, b) = (folder.join(first), folder.join(second));
         fs::write(&a, b"first").unwrap();
@@ -1419,22 +1418,99 @@ fn two_spellings_of_a_name_are_what_the_engines_rules_say(v: &Volume) {
                 .map(|c| (String::from_utf8_lossy(&c).into_owned(), v.look(p).file_id))
         };
         let (by_a, by_b) = (answer(&a), answer(&b));
+        let first_file = by_a.as_ref().map(|x| x.1);
+        let as_one = stored.len() == 1
+            && by_a.as_ref().map(|x| x.0.as_str()) == Some("first")
+            && by_b.as_ref().map(|x| x.1) == first_file;
+        let as_two = made
+            && stored.len() == 2
+            && stored.iter().any(|n| n == first)
+            && stored.iter().any(|n| n == second)
+            && by_a.as_ref().map(|x| x.0.as_str()) == Some("first")
+            && by_b.as_ref().map(|x| x.0.as_str()) == Some("second")
+            && by_b.as_ref().map(|x| x.1) != first_file;
+        TwoSpellings {
+            made,
+            stored,
+            by_first: by_a.map(|x| x.0),
+            by_second: by_b.map(|x| x.0),
+            as_one,
+            as_two,
+        }
+    }
+
+    /// The observation, for the log.
+    fn shown(&self) -> String {
+        format!(
+            "second create {}; stored {:?}; the first spelling opens {:?}, the second {:?}",
+            if self.made {
+                "made"
+            } else {
+                "refused as existing"
+            },
+            self.stored
+                .iter()
+                .map(|n| code_points(n))
+                .collect::<Vec<_>>(),
+            self.by_first,
+            self.by_second,
+        )
+    }
+
+    /// What is wrong, if the volume did not hold the pair as `one` says.
+    fn against(&self, what: &str, one: bool, by: &str) -> Option<String> {
+        let held = if self.as_one {
+            "one"
+        } else if self.as_two {
+            "two"
+        } else {
+            "neither one nor two cleanly"
+        };
+        let right = if one { self.as_one } else { self.as_two };
+        (!right).then(|| {
+            format!(
+                "{what}: {by} says {} name{}, the volume holds {held}",
+                if one { "one" } else { "two" },
+                if one { "" } else { "s" },
+            )
+        })
+    }
+}
+
+/// Two spellings of one name, as the person's programs make them: can a
+/// folder hold both at once? For each pair the first is made; the second
+/// is made with create-new semantics (`create_new`: refused if anything
+/// answers to that name); the folder is listed and each name it holds is
+/// printed as stored, by code points; and each spelling is opened to see
+/// which file answers. Every observed value is printed before anything is
+/// judged.
+///
+/// Rule: the engine's `VolumeRules` for this system (`RULES`), which say
+/// what the volume takes as one name: two forms of a name are one where
+/// `forms_distinct` is false (APFS), two where it is true (ext4, and NTFS
+/// as measured on 2026-12-05, the lead's ruling); two cases are one where
+/// `case_insensitive` holds. Where the rules say one name, the second
+/// create must be refused as existing (or reach the first file); where
+/// they say two, both files must stand side by side, each under its own
+/// spelling and answering to it. A system that answers otherwise fails
+/// here: the engine's rules are wrong for it, and that is for a ruling,
+/// not for this test to bend to.
+fn two_spellings_of_a_name_are_what_the_engines_rules_say(v: &Volume) {
+    let mut wrong = Vec::new();
+    for (i, (what, first, second, differ)) in SPELLINGS.into_iter().enumerate() {
+        let seen = TwoSpellings::make(v, &format!("names {i}"), first, second);
         let one_by_rules = match differ {
             Differ::Form => !RULES.forms_distinct,
             Differ::Case => RULES.case_insensitive,
         };
         let one_for_sync = key_of_str(first, &RULES) == key_of_str(second, &RULES);
         say(&format!(
-            "{}: names, {what}: first [{}], second [{}]: second create {}; stored {:?}; \
-             the first spelling opens {:?}, the second {:?}; the engine's rules: {} on the \
+            "{}: names, {what}: first [{}], second [{}]: {}; the engine's rules: {} on the \
              volume (forms_distinct {}, case_insensitive {}), {} for sync",
             v.label,
             code_points(first),
             code_points(second),
-            if made { "made" } else { "refused as existing" },
-            stored.iter().map(|n| code_points(n)).collect::<Vec<_>>(),
-            by_a.as_ref().map(|x| &x.0),
-            by_b.as_ref().map(|x| &x.0),
+            seen.shown(),
             if one_by_rules {
                 "one name"
             } else {
@@ -1448,41 +1524,110 @@ fn two_spellings_of_a_name_are_what_the_engines_rules_say(v: &Volume) {
                 "two names"
             },
         ));
-        let first_file = by_a.as_ref().map(|x| x.1);
-        let as_one = stored.len() == 1
-            && by_a.as_ref().map(|x| x.0.as_str()) == Some("first")
-            && by_b.as_ref().map(|x| x.1) == first_file;
-        let as_two = made
-            && stored.len() == 2
-            && stored.iter().any(|n| n == first)
-            && stored.iter().any(|n| n == second)
-            && by_a.as_ref().map(|x| x.0.as_str()) == Some("first")
-            && by_b.as_ref().map(|x| x.0.as_str()) == Some("second")
-            && by_b.as_ref().map(|x| x.1) != first_file;
-        if one_by_rules && !as_one {
-            wrong.push(format!(
-                "{what}: the rules say one name, the volume holds {}",
-                if as_two {
-                    "two"
-                } else {
-                    "neither one nor two cleanly"
-                }
-            ));
-        }
-        if !one_by_rules && !as_two {
-            wrong.push(format!(
-                "{what}: the rules say two names, the volume holds {}",
-                if as_one {
-                    "one"
-                } else {
-                    "neither one nor two cleanly"
-                }
-            ));
-        }
+        wrong.extend(seen.against(what, one_by_rules, "the rules"));
     }
     assert!(
         wrong.is_empty(),
         "{}: the volume answers otherwise than the engine's rules for this system: {wrong:#?}",
+        v.label
+    );
+}
+
+/// Letters whose case the systems may compare otherwise than Unicode's
+/// simple case folding: the Kelvin sign, the long s, the sharp s and its
+/// capital, the Turkish dotless and dotted i. Each pair with what the
+/// lead ruled each system holds, until measured (2026-12-05): ext4 two
+/// names for every pair; APFS two unless shown otherwise; NTFS two for
+/// the first five (its upper-case table maps one UTF-16 unit to one), and
+/// one for the dotless i against `I` and `i` (the eighth review's N3: the
+/// table upper-cases `ı` to `I`). Order: (Linux, macOS, Windows), true
+/// for one name.
+const LETTERS: [(&str, &str, &str, [bool; 3]); 9] = [
+    ("the Kelvin sign", "K\u{212a}", "kk", [false, false, false]),
+    ("the long s", "\u{17f}.txt", "s.txt", [false, false, false]),
+    (
+        "the sharp s and SS",
+        "Stra\u{df}e",
+        "STRASSE",
+        [false, false, false],
+    ),
+    (
+        "the capital sharp s and ss",
+        "\u{1e9e}.txt",
+        "ss.txt",
+        [false, false, false],
+    ),
+    (
+        "the capital and the small sharp s",
+        "\u{1e9e}.txt",
+        "\u{df}.txt",
+        [false, false, false],
+    ),
+    (
+        "the dotless i and I",
+        "\u{131}.txt",
+        "I.txt",
+        [false, false, true],
+    ),
+    (
+        "the dotless i and i",
+        "\u{131}.txt",
+        "i.txt",
+        [false, false, true],
+    ),
+    (
+        "the dotted capital I and i",
+        "\u{130}.txt",
+        "i.txt",
+        [false, false, false],
+    ),
+    (
+        "the dotted capital I and I",
+        "\u{130}.txt",
+        "I.txt",
+        [false, false, false],
+    ),
+];
+
+/// The letters above, made as two spellings each (`TwoSpellings`), held
+/// to the lead's ruling for this system. The engine's own answer (its
+/// name key for this system, `key_of_str` with `RULES`) is printed beside
+/// each, not asserted: where the measurement and the engine differ, the
+/// engine's comparison is changed by a ruling, with a core test first.
+fn letters_systems_compare_otherwise_are_one_name_or_two_as_ruled(v: &Volume) {
+    let column = if cfg!(target_os = "macos") {
+        1
+    } else if cfg!(windows) {
+        2
+    } else {
+        0
+    };
+    let mut wrong = Vec::new();
+    for (i, (what, first, second, ruled)) in LETTERS.into_iter().enumerate() {
+        let seen = TwoSpellings::make(v, &format!("letters {i}"), first, second);
+        let one_for_the_engine = key_of_str(first, &RULES) == key_of_str(second, &RULES);
+        say(&format!(
+            "{}: letters, {what}: first [{}], second [{}]: {}; ruled: {}; the engine's key: {}",
+            v.label,
+            code_points(first),
+            code_points(second),
+            seen.shown(),
+            if ruled[column] {
+                "one name"
+            } else {
+                "two names"
+            },
+            if one_for_the_engine {
+                "one name"
+            } else {
+                "two names"
+            },
+        ));
+        wrong.extend(seen.against(what, ruled[column], "the ruling"));
+    }
+    assert!(
+        wrong.is_empty(),
+        "{}: the volume answers otherwise than ruled: {wrong:#?}",
         v.label
     );
 }
@@ -1547,6 +1692,7 @@ on_real_disks! {
     no_two_items_share_a_number_while_both_exist,
     the_change_time_moves_with_a_rename_and_with_a_hidden_edit,
     two_spellings_of_a_name_are_what_the_engines_rules_say,
+    letters_systems_compare_otherwise_are_one_name_or_two_as_ruled,
     #[cfg(target_os = "linux")]
     the_engines_swap_moves_both_items_whole,
 }

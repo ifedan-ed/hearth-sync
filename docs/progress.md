@@ -2,6 +2,22 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: letters the systems compare otherwise, a real-disk scene (branch core-fix-hash)
+
+`crates/fs/tests/real_disk_identity.rs`: the scene of names takes its
+making and looking from one helper (`TwoSpellings`), and a second scene
+(`letters_systems_compare_otherwise_are_one_name_or_two_as_ruled`) makes
+nine pairs (Kelvin sign, long s, sharp s and its capital, dotless and
+dotted i) held to the lead's ruling per system, the engine's key printed
+beside each (docs/core-design.md). ext4 passes (the helper's
+`.work/logs/cfh-names-fsnames.log`; clippy cfh-names-clippy.log, fmt
+cfh-names-fmt3.log). Next: a CI run on macOS and Windows to measure;
+then, where NTFS or APFS answer otherwise than the engine's key
+(expected at least for `ı`/`I` and `ẞ`/`ß` on NTFS if the ruling holds),
+a ruling on the key, a core test failing first, and the migration of the
+stored keys. The engine's key is simple folding, not full folding (so
+`Straße`/`STRASSE` and `ẞ`/`ss` are two names to it already).
+
 ## 2026-12-05: E81, a denied folder made once the permission is back (branch core-fix-hash)
 
 The slow look at denied writes and the read of a folder now wake a

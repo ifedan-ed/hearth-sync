@@ -394,6 +394,26 @@ names are one in NFC are R4's case on every volume that holds both: the
 first synced, the second listed `name_clash` until the first leaves the
 name.
 
+A second scene of the same kind
+(`letters_systems_compare_otherwise_are_one_name_or_two_as_ruled`, the
+two share `TwoSpellings`) makes nine pairs of letters that systems may
+compare otherwise than Unicode's simple case folding: the Kelvin sign
+(`K\u{212A}` against `kk`), the long s, `Straße` against `STRASSE`, the
+capital sharp s against `ss` and against `ß`, the dotless `ı` against
+`I` and `i`, the dotted `İ` against `i` and `I`. It holds each system to
+the lead's ruling until measured (ext4 two names for all; APFS two;
+NTFS two, but one for `ı` against `I` and `i`, the eighth review's N3:
+its upper-case table maps one UTF-16 unit to one), and prints the
+engine's own key beside each, unasserted. The engine's key on a
+case-insensitive volume is NFC, then Unicode's simple case folding
+(`names::key_of_str`), not NTFS's upper-case table: they differ for `ı`
+(folding keeps it, upper-casing makes it `I`) and `ẞ` (folding makes it
+`ß`, upper-casing keeps both), and NFC makes the Kelvin sign `K` before
+any comparison. Where a measurement shows the disk otherwise than the
+key, the key is changed by a ruling (a migration of the stored keys),
+with a core test first. ext4 answers as ruled (2026-12-05); APFS and
+NTFS wait for a CI run.
+
 What the real disks answered (the runs of 2026-12-05 on CI's three
 systems and on the test machine). Each line is asserted by a scene, so
 a system that comes to answer otherwise fails the run, except the
