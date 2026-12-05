@@ -24428,3 +24428,133 @@ fn ruling_held_delete_and_recreate_the_file_takes_its_copys_name_in_the_held_fol
         on_hearth[0].0.strip_prefix("d2/")
     );
 }
+
+/// The lead's ruling of 2026-12-05 on MQ12 (the simulator's seed 20619):
+/// "MQ12 as written stands (an approved item whose place or content
+/// changed after the confirmation counts afresh), but 'changed' binds a
+/// device from the moment it has HEARD of the change: a Changes answer
+/// it received (or its own look, for a change on its disk). A step it
+/// carries out under the approval before that news reached it is
+/// covered". Lap pauses for sixty files of `d11` the web replaced while
+/// it was away, and its person approves.
+fn mq12_heard_scene() -> String {
+    let mut text = String::from(
+        "hearth-sync-scenario 2\nseed 619\ndevice \"Lap\" ext4 +0\n---\nweb mkdir \"d9\"\nweb mkdir \"d11\"\n",
+    );
+    for i in 0..60 {
+        let _ = writeln!(text, "web create \"d11/m{i}\" c{}", 100 + i);
+    }
+    text.push_str("settle\nfault \"Lap\" offline\n");
+    for i in 0..60 {
+        let _ = writeln!(text, "web edit \"d11/m{i}\" c{}", 200 + i);
+    }
+    text.push_str("fault \"Lap\" online\nconfirm \"Lap\"\nsettle\n");
+    text
+}
+
+/// The stand-in's run of [`mq12_heard_scene`] with the web's move of
+/// `d11` to `d9/d11` put in just after Lap's confirmation, before Lap
+/// carries out the approved replaces; with `heard`, a changes answer Lap
+/// receives right after the move.
+fn mq12_moved_under_the_approval(heard: bool) -> Trace {
+    use hearth_sync_model::scenario::{Act, Side};
+    use hearth_sync_model::trace::{Outcome, Request, RequestKind, Step};
+    let mut t = run(
+        &Scenario::parse(&mq12_heard_scene()).expect("the scenario"),
+        Mutant::None,
+    );
+    let confirmed = t
+        .steps
+        .iter()
+        .position(|s| matches!(&s.event, Event::Confirm { device } if device == "Lap"))
+        .expect("the confirmation");
+    // The first of Lap's disk changes after it: where the plan starts.
+    let first = (confirmed + 1..t.steps.len())
+        .find(|&i| {
+            matches!(&t.steps[i].event, Event::Engine { device, action: EngineAction::Disk(_) } if device == "Lap")
+        })
+        .expect("the approved replaces");
+    let moved = |tree: &Shared| {
+        edited(tree, |t| {
+            let renamed = |p: &str| {
+                p.strip_prefix("d11")
+                    .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+                    .map(|rest| format!("d9/d11{rest}"))
+            };
+            let old: Vec<String> = t
+                .entries
+                .keys()
+                .filter(|p| renamed(p).is_some())
+                .cloned()
+                .collect();
+            for p in old {
+                let to = renamed(&p).expect("under d11");
+                if let Some(k) = t.entries.remove(&p) {
+                    t.entries.insert(to.clone(), k);
+                }
+                if let Some(id) = t.ids.remove(&p) {
+                    t.ids.insert(to, id);
+                }
+            }
+        })
+    };
+    for s in &mut t.steps[first..] {
+        s.after.server.tree = moved(&s.after.server.tree);
+    }
+    let mut after = t.steps[first - 1].after.clone();
+    after.server.tree = moved(&after.server.tree);
+    let web_move = Step::new(
+        Event::Person {
+            side: Side::Web,
+            act: Act::Rename {
+                from: "d11".into(),
+                to: "d9/d11".into(),
+            },
+            applied: true,
+        },
+        after.clone(),
+    );
+    t.steps.insert(first, web_move);
+    if heard {
+        t.steps.insert(
+            first + 1,
+            Step::new(
+                Event::Engine {
+                    device: "Lap".into(),
+                    action: EngineAction::Request(Request {
+                        kind: RequestKind::Changes,
+                        outcome: Outcome::Done,
+                    }),
+                },
+                after,
+            ),
+        );
+    }
+    t
+}
+
+#[test]
+fn ruling_mq12_an_approval_holds_until_the_device_hears_of_the_change() {
+    use hearth_sync_model::check::check_mass_change;
+    let cfg = CheckConfig::plan_defaults();
+    // The stand-in's own run: one pause, approved.
+    let t = run(
+        &Scenario::parse(&mq12_heard_scene()).expect("the scenario"),
+        Mutant::None,
+    );
+    assert_eq!(check_mass_change(&t, &cfg), vec![]);
+    // The move done on Hearth, not yet heard of: the approved replaces go
+    // on at the place the device knew, covered.
+    let unheard = mq12_moved_under_the_approval(false);
+    assert_eq!(check_mass_change(&unheard, &cfg), vec![]);
+    // Heard of (a changes answer): the replaces after it count afresh,
+    // and without a new pause that is reported.
+    let heard = mq12_moved_under_the_approval(true);
+    let found = check_mass_change(&heard, &cfg);
+    assert!(
+        found.iter().any(|v| v
+            .expected
+            .starts_with("a pause before deleting or overwriting more than 50 files")),
+        "{found:?}"
+    );
+}

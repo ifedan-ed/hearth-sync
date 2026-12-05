@@ -3019,12 +3019,20 @@ fn mq12_an_approval_holds_each_item_as_its_pause_showed_it() {
         &loss("device", "d/f", "c5"),
         true
     ));
-    // `g` deleted on the web only after the pause: afresh.
+    // `g` deleted on the web only after the pause: afresh. (Each change
+    // of another's below is heard of by a changes answer: the lead's
+    // ruling of 2026-12-05 on MQ12 binds an approval only from then on;
+    // the regression `ruling_mq12_*` has the change not yet heard.)
+    let heard = |mut then: Vec<(Event, World)>| {
+        let world = then.last().map(|(_, w)| w.clone()).expect("a step");
+        then.push((sends(RequestKind::Changes), world));
+        then
+    };
     let g_gone = vec![(
         web_delete("g"),
         with_hearth(vec![("d", "", 1), ("e", "c9", 9)]),
     )];
-    assert!(!judge(g_gone, &loss("device", "g", "c3"), true));
+    assert!(!judge(heard(g_gone), &loss("device", "g", "c3"), true));
     // The engine moved `d` to `x` first: the item is followed back to
     // where the pause showed it, and only through the engine's own move.
     let moved = vec![(
@@ -3047,7 +3055,11 @@ fn mq12_an_approval_holds_each_item_as_its_pause_showed_it() {
         web_delete("d"),
         with_hearth(vec![("g", "c3", 3), ("e", "c9", 9)]),
     )];
-    assert!(!judge(d_gone, &loss("device", "d/.htaccess", "c2"), true));
+    assert!(!judge(
+        heard(d_gone),
+        &loss("device", "d/.htaccess", "c2"),
+        true
+    ));
     // On Hearth: A's delete of `e` stays approved through an unrelated
     // write; edited on the web since, or put back by A's person, afresh.
     assert!(judge(unrelated, &loss("hearth", "e", "c9"), true));
@@ -3055,7 +3067,7 @@ fn mq12_an_approval_holds_each_item_as_its_pause_showed_it() {
         web_edit("e", "c8"),
         with_hearth(vec![("d", "", 1), ("g", "c3", 3), ("e", "c8", 9)]),
     )];
-    assert!(!judge(edited, &loss("hearth", "e", "c8"), true));
+    assert!(!judge(heard(edited), &loss("hearth", "e", "c8"), true));
     let put_back = vec![(
         device_edit("e", "c9"),
         World {
