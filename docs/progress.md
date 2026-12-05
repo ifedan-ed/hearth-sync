@@ -62,15 +62,41 @@ attribute, a write, children, a later modification time, a rename) and
 APFS); every scene prints what it read before it asserts. 28 of 28 on
 the test machine; macOS and Windows wait for the next run.
 
+The second run (b090ed9) passed on all three systems. Measured:
+
+| | ext4 | ext2, 128-byte inodes | APFS | NTFS |
+| --- | --- | --- | --- | --- |
+| Birth time reported | yes | no (none, never zero) | yes | yes |
+| Moved by a write, a rename, children, permissions, an attribute, a later modification time | no | - | no | no |
+| Moved by a modification time set before it | no | - | yes: back to that time, never forward (file and folder) | no |
+| A copy by the system's call | new number, own birth time | new number | new number, the original's birth time (a clone) | new number, own birth time |
+| Number of an item made again at its name, 200 lives | comes back (109 to 200 of 200) | comes back (200 of 200) | never | never |
+| Old number and old birth time together | only within one step of the clock (0 to 198 of 200, by kernel) | - | never | never |
+| Old birth time under another number | within one clock step | - | never | 70 of 200 files, 83 of 200 folders (tunnelling) |
+| A number seen twice in 4,021 items made in turn | about 3,900 | 4,017 | 0 | 0 |
+| At the name after a save by replacement | new number, new file's birth time | new number | new number, new file's birth time | new number, new file's birth time (not tunnelled) |
+| Change time | moves with a rename and a hidden edit | the same | the same | not read (0) |
+
+After it: the asserts are tightened to what was measured (APFS: the
+birth time is exactly the earlier of what it was and the modification
+time set; a clone has the original's birth time and another number;
+NTFS: no number twice in 4,021); every line of the log names the
+volume's file system as the system gives it (on Windows with the drive,
+serial and flags); on Windows every scene runs again on the system
+drive. 28 of 28 on the test machine; macOS and Windows wait for the
+third run.
+
 Open:
 
 - For the engine author, through the lead: on APFS a birth time is not
-  stable (docs/core-design.md, "A folder's identity", the list after
-  the tests). `fs::Meta::birth_ns` still says "it never changes for one
-  item"; no engine code or comment was changed for it here.
-- Unproven until the next run: the corrected and the new scenes on
-  macOS and Windows (the `xattr` tool, the second stream, the read-only
-  attribute on a folder).
+  stable and a clone shares its original's (docs/core-design.md, "A
+  folder's identity", the table and the two points after it).
+  `fs::Meta::birth_ns` still says "it never changes for one item"; no
+  engine code or comment was changed for it here.
+- Unproven until the third run: the tightened asserts on macOS and
+  Windows, the volume names, the scenes on the system drive.
+- The first two runs' Windows volume (D:) was never named; the third
+  run's log says what it is.
 
 For the client layer (the owner of `crates/fs`):
 

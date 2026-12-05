@@ -615,10 +615,12 @@ fn an_items_number_and_birth_time_never_change_while_it_lives(v: &Volume) {
 /// - Linux (ext4) and Windows (NTFS): the number and the birth time are
 ///   unchanged by all three.
 /// - macOS (APFS): the rule's assumption does not hold. Measured on
-///   CI's runner (2026-12-05): a modification time set before the birth
-///   time moves the birth time back to it, as HFS+ did. What is true,
-///   and what a rule can stand on, is asserted: the number is unchanged,
-///   and the birth time is never later than it was.
+///   CI's runner (2026-12-05), for a file and for a folder: a
+///   modification time set before the birth time moves the birth time
+///   back to it, as HFS+ did, and one set after it leaves it (2001,
+///   then 1999, then 2010 leaves 1999). Asserted exactly so: the number
+///   is unchanged, and the birth time is the earlier of what it was and
+///   the modification time set, so it never moves forward.
 fn a_modification_time_set_back_and_the_birth_time(v: &Volume) {
     const YEAR_2001: i64 = 978_307_200 * 1_000_000_000;
     const YEAR_1999: i64 = 915_148_800 * 1_000_000_000;
@@ -629,7 +631,9 @@ fn a_modification_time_set_back_and_the_birth_time(v: &Volume) {
     fs::write(&file, b"content").unwrap();
     for (what, path) in [("a file", &file), ("a folder", &folder)] {
         let made = v.who(path);
-        let mut seen = vec![("as made", made)];
+        // Each reading with the modification time set just before it
+        // (the first: none was set, so a time no birth time is before).
+        let mut seen = vec![("as made", i64::MAX, made)];
         for (label, to) in [
             ("set to 2001", YEAR_2001),
             ("set to 1999", YEAR_1999),
@@ -637,11 +641,11 @@ fn a_modification_time_set_back_and_the_birth_time(v: &Volume) {
         ] {
             set_mtime(path, to);
             assert_eq!(v.look(path).mtime_ns, to, "the time {label} on {what}");
-            seen.push((label, v.who(path)));
+            seen.push((label, to, v.who(path)));
         }
         let births: Vec<String> = seen
             .iter()
-            .map(|(label, who)| format!("{label}: {:?}", who.birth))
+            .map(|(label, _, who)| format!("{label}: {:?}", who.birth))
             .collect();
         say(&format!(
             "{what}, its modification time set back, {}: birth time {}",
@@ -649,17 +653,17 @@ fn a_modification_time_set_back_and_the_birth_time(v: &Volume) {
             births.join("; ")
         ));
         for pair in seen.windows(2) {
-            let ((_, before), (label, after)) = (pair[0], pair[1]);
+            let ((_, _, before), (label, set_to, after)) = (pair[0], pair[1]);
             assert_eq!(
                 after.number, before.number,
                 "the number of {what} after its modification time was {label}"
             );
             if cfg!(target_os = "macos") {
-                assert!(
-                    after.birth <= before.birth,
-                    "APFS: the birth time of {what} moved forward when its modification time \
-                     was {label}: {:?} after {:?}",
+                assert_eq!(
                     after.birth,
+                    before.birth.map(|born| born.min(set_to)),
+                    "APFS: the birth time of {what} after its modification time was {label} is \
+                     not the earlier of the birth time it had ({:?}) and that time",
                     before.birth
                 );
             } else {
@@ -752,16 +756,16 @@ fn a_birth_time_moves_by_no_other_act(v: &Volume) {
 /// logged for every system.
 ///
 /// Rule: none of the engine's yet. On APFS the birth time moves (the
-/// scene above the last), so a rule there would have to stand on the
-/// number alone, and can only if APFS never hands one out again.
+/// scene above the last), and on NTFS a remade item can carry the old
+/// creation time (tunnelling), so a rule there would have to stand on
+/// the number alone, and can only if neither ever hands one out again.
 ///
 /// Asserted for each system:
 ///
-/// - macOS (APFS): no number is ever seen twice.
-/// - Linux (ext4, ext2): numbers come back (the count is logged); the
-///   engine's rule already assumes so.
-/// - Windows (NTFS): logged, not asserted here; what the rule needs
-///   there is asserted where an item is made again at its name.
+/// - macOS (APFS) and Windows (NTFS): no number is ever seen twice
+///   (measured 2026-12-05: 0 of 4,021 on both).
+/// - Linux (ext4, ext2): numbers come back (the count is logged: nearly
+///   every time); the engine's rule already assumes so.
 fn a_number_handed_out_again_over_two_thousand_lives(v: &Volume) {
     const LIVES: usize = 2000;
     let holder = v.path("holder");
@@ -795,10 +799,11 @@ fn a_number_handed_out_again_over_two_thousand_lives(v: &Volume) {
          their folder {holders} times), {}: a number seen before was handed out {again} times",
         v.label
     ));
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         assert_eq!(
             again, 0,
-            "APFS handed out a number it had handed out before, {again} times in {made} items"
+            "a number handed out before was handed out again, {again} times in {made} items; \
+             APFS and NTFS were expected never to"
         );
     }
 }
@@ -852,6 +857,16 @@ fn a_rename_keeps_the_number_and_birth_time_and_a_copy_has_its_own(v: &Volume) {
         the_file.number,
         "the number of a copy made by the system's copy call"
     );
+    // Measured on APFS (2026-12-05): the clone carries the original's
+    // birth time, so there a birth time alone does not tell a copy from
+    // its original; the number does.
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            v.who(&system_copy).birth,
+            the_file.birth,
+            "APFS: a clone was expected to carry the original's birth time"
+        );
+    }
     let folder_copy = here.join("box copy");
     fs::create_dir(&folder_copy).unwrap();
     assert_ne!(v.who(&folder_copy).number, the_folder.number);

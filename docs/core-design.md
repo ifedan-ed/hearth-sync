@@ -264,26 +264,39 @@ and a save in place shows in size or time; a case-only rename in two
 steps keeps the identity; a file and a folder at one name are never
 confused; no two items share a number. Where the systems differ the
 answer of each is asserted, and what a system answers is printed before
-it is judged.
+it is judged, with the volume's file system as the system names it. On
+Windows every scene runs a second time on the system drive.
 
-What the real disks answered that this section does not yet say (the
-run of 2026-12-05; the facts are held by the tests, the rule is not
-changed here):
+What the real disks answered (the runs of 2026-12-05 on CI's three
+systems and on the test machine; each line is asserted by a scene, so a
+system that comes to answer otherwise fails the run):
+
+| | ext4 | ext2, 128-byte inodes | APFS | NTFS |
+| --- | --- | --- | --- | --- |
+| Birth time reported | yes | no (none, never zero) | yes | yes |
+| Moved by a write, a rename, children, permissions, an attribute, a later modification time | no | - | no | no |
+| Moved by a modification time set before it | no | - | yes: back to that time, never forward (file and folder) | no |
+| A copy by the system's call | new number, own birth time | new number | new number, the original's birth time (a clone) | new number, own birth time |
+| Number of an item made again at its name, 200 lives | comes back (109 to 200 of 200) | comes back (200 of 200) | never | never |
+| Old number and old birth time together | only within one step of the clock (0 to 198 of 200, by kernel) | - | never | never |
+| Old birth time under another number | within one clock step | - | never | 70 of 200 files, 83 of 200 folders (tunnelling) |
+| A number seen twice in 4,021 items made in turn | about 3,900 | 4,017 | 0 | 0 |
+| At the name after a save by replacement | new number, new file's birth time | new number | new number, new file's birth time | new number, new file's birth time (not tunnelled) |
+| Change time | moves with a rename and a hidden edit | the same | the same | not read (0) |
+
+Two of these this section does not yet say; the facts are held by the
+tests, the rule is not changed here:
 
 - APFS moves a birth time. A modification time set before an item's
   birth time (`touch -t`, `rsync -t`, an archive tool, on a file or a
   folder that exists) moves the birth time back to it; the number
   stays. So on macOS "the birth time decides alone" reads a share's
-  folder so touched as another folder
-  (`a_modification_time_set_back_and_the_birth_time`: asserted there
-  that the number is unchanged and the birth time never later; on ext4
-  and NTFS that it does not move). No other act moved it
-  (`a_birth_time_moves_by_no_other_act`), and APFS handed no number out
-  a second time (`a_number_handed_out_again_over_two_thousand_lives`).
-- Windows: an item made again at its name, and the file a save by
-  replacement leaves there, had a new creation time on CI's volume, not
-  the old item's (NTFS's tunnelling did not show). Neither answer is
-  relied on: the tests assert that the number is another.
+  folder so touched as another folder. A clone carries its original's
+  birth time. What holds on APFS is the number: none was handed out a
+  second time.
+- NTFS gives an item made again at a name the old item's creation time
+  in about a third of the lives (tunnelling), under another number. The
+  rule compares the number first, so it reads them apart.
 
 Limit 6, on a volume with birth times (measured on ext4; the others
 above are of volumes without): an item made again under its number has
@@ -300,8 +313,8 @@ hold ext4 to exactly this: the pair comes back only while the volume's
 clock has not stepped since the first was made, and never after
 (`an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step`,
 `an_item_that_lived_a_clock_step_is_never_the_pair_it_was_when_made_again`).
-APFS handed no number out again in the tests' runs; for NTFS the tests
-assert the same of an item made again at its name.
+APFS and NTFS handed no number out again in the tests' runs, and the
+tests assert it.
 
 ### A mount's folder gone from the disk: what is remembered, and until when
 
