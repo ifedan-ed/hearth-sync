@@ -60,6 +60,91 @@ tenth review's g2 (F5).
   design).
 - N1, N6: nothing to change.
 
+## 2026-12-05: circles of folder moves three deep (the eleventh review, origin/review-core17 8cc9ead, F1, F4's m10/m11/m13, F5's g2)
+
+The review's search (six folders `a`, `a/p`, `a/p/q`, `b`, `b/r`, `c`;
+two device moves, three Hearth changes; 150,000 fixed cases) failed 357
+at ee790c3: 332 listed `Stuck`, 25 a move on the disk retried for ever,
+listed nowhere. The search is now the core's own family
+(`tests::props::circles_deep`): the 357 cases and 2,000 sampled in every
+ordinary run, the full search with `HEARTH_CIRCLE_CASES=150000`, the
+review's one-by-two and the tenth review's three-folder search by name,
+and a wider one (three device moves) by name.
+
+The cause was not the disk's circle walk. Traced (seed 126285): `b`
+(moved into `r` on the device) could not go there on Hearth, where `r`
+is inside `b`; `remote_cycle` had it wait for `r`'s own move on Hearth,
+because the device had moved `r` too. But `r`'s move is never sent:
+Hearth moved `a` into `r`, so on Hearth `r` would go into itself, and
+Hearth's place wins for it (3.5, C); `r` goes back into `b` on the
+device, and waited there for `b` to leave it. Two waits, one on each
+side, each for a move the other would never make; the disk's walk and
+Hearth's walk each saw half. Parking a member under the engine's name
+would not have helped: a folder parked in its own folder is still inside
+the one it must leave. So the rule is made right where it was wrong:
+
+- A move the person made that would put a folder into itself on Hearth
+  waits only for a folder on the way whose own device move will be
+  sent: Hearth has it where the base has it (renamed there too, the two
+  moves meet and Hearth wins) and `local_move_is_sent` holds. With none
+  such, the cycle stands against Hearth's tree and Hearth's place wins
+  for this move too, which is undone on the device. The question asked
+  of a folder is asked only of folders strictly below it on Hearth, so
+  it ends. `local_move_is_sent` alone left 137 of the 357
+  (cfc-fix1-scenes.log); with the rename half none (cfc-fix2-scenes.log).
+- Such a wait is for any operation to end (`Wait(None)`), as
+  `move_local`'s circle branch already waits: whether the folder's move
+  will be sent rests on folders further down on Hearth, whose changes
+  are not its own. Found by the wider search (seed 915400, one case of
+  150,000; a scene of its own).
+- A move on the disk whose target folder another move, carried out
+  since the plan, put inside it, is planned again (`op_move_local`):
+  the disk refuses it as a move into itself, which was taken as a
+  passing failure and retried for ever (the review's loop had this
+  shape; with the planner fixed the searches no longer reach it, so it
+  has a scene of its own where a folder held open keeps the circle
+  from closing: 776 tries before, none after).
+
+The disk's circle rule is unchanged and stays as written (core-design,
+"Circles of waits"): every circle the searches build is found by the
+walk and broken by its lowest member that holds a name. The lead asked
+for a graph over both sides' pending moves; the cases showed no circle
+the walk misses once the waits it follows are true, and a second
+mechanism beside the one in place would be two answers to keep in step.
+
+The head passes: the core tests (950), clippy and fmt, the full search
+(0 of 150,000), the one-by-two (0 of 79,200), the three-folder search
+(0 of 97,872), the three-by-three (0 of 150,000) (fin-*.log in the
+helper's .work), and the convergence properties at 20,000 cases on two
+seeds. Mutants of the new lines: the `local_move_is_sent` test and the
+rename test each fail the family (mutlogs/n1-, n2-circles.log), the
+any-operation wait fails its scene (n4-family.log), the stale-plan guard
+fails its scene (n3-scene.log).
+
+The review's surviving mutants:
+
+- m13 (no "Hearth places it elsewhere" in `child_on_the_way`): removed.
+  A folder at its place on Hearth has its folder there on the disk too,
+  `node` or one inside it, so "out of `node`" already refuses it: the
+  two were one test.
+- m10 (no "out of `node`"): with m13's line gone, it is the old form
+  (the child on the way, m12) and fails the three-folder search (12 of
+  97,872) and the tenth review's regression (mutlogs/fin-m10-search.log,
+  fin-m10-core.log).
+- m11 (deepest first): survives every search and the core tests
+  (mutlogs/fin-m11-*.log). Either
+  order frees the way (the folder chosen leaves `node` with `inside`
+  below it); the order only decides which member's waits the walk
+  follows. Kept shallowest first, written down as a survivor: a scene
+  that tells them apart needs two folders on the way that both leave,
+  only one of them in the circle and the other held for good.
+- g2 (the walk takes the inner folder itself): survives every search
+  and the core tests (mutlogs/fin-g2-*.log), as in the tenth review. Kept, so that the walk
+  follows exactly the wait `move_local` answers for the member; a scene
+  needs a circle whose member to step aside is not the one entering its
+  own subfolder and a target two levels down. Written down as a
+  survivor.
+
 ## 2026-12-05: the tenth review (origin/review-core16, 201a01c): point 5 across a stop, the rebuild past a let-go folder, a creation's backoff
 
 The review's scenes are kept as `tests/rc16_probes.rs` (as written

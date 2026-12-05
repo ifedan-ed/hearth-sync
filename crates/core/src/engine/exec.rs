@@ -4248,6 +4248,16 @@ impl<S: Store> Engine<S> {
                 Err(e) => fail(Fail::fs(&e)),
             };
         }
+        // The folder it goes into is now, on the disk, inside it: another
+        // move carried out since the plan put it there (the eleventh
+        // review's loop, seed 220606: `a` went into `c` and so brought
+        // `b` inside `c`, and the move of `c` into `b` planned in the same
+        // pass was refused by the disk as a move into itself and tried
+        // again every few minutes for ever, listed nowhere). The plan is
+        // stale, not the disk: planned again, the circle is seen there.
+        if to.0.len() > from.0.len() && to.0.starts_with(&from.0) {
+            return fail(Fail::replan());
+        }
         if self.name_taken_locally(&op)? {
             return fail(Fail::replan().rescan(op.target_parent));
         }

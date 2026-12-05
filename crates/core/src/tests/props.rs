@@ -1381,3 +1381,8 @@ fn regression_folder_moves_crossing_on_both_sides_seen_by_the_walk() {
     );
     assert!(r.is_ok(), "{r:?}");
 }
+
+/// Circles of folder moves three deep on both sides (the eleventh
+/// review's F1 and its search).
+#[path = "circles_deep.rs"]
+mod circles_deep;

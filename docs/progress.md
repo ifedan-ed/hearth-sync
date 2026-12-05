@@ -75,6 +75,28 @@ circles branch is merged: the properties at 20,000 on four seeds, the
 end-head runs at the exact tree and the whole mutant list
 (.work/gmut/mutants26.py, 208 ids with this round's).
 
+## 2026-12-05: circles of folder moves three deep (branch core-fix-circles, from core-fix ee790c3)
+
+The eleventh review's F1 (circles three deep: 357 of 150,000 cases
+`Stuck` or retried for ever), with F4's m10/m11/m13 and F5's g2
+(docs/decisions.md, "circles of folder moves three deep"). Built against
+the contract at the `CONTRACT` pin (unchanged). Not touched: the R1
+guard (plan_pass.rs, remote_sync.rs) and E84, which core-fix carries.
+
+- `Planner::remote_cycle`: a move against Hearth's tree waits only for
+  a folder whose own device move will be sent; else Hearth's place wins.
+  `move_remote` waits for any operation to end there.
+- `op_move_local`: a target folder now inside the item is a stale plan,
+  planned again (never retried as a disk failure).
+- `child_on_the_way`: m13's redundant test removed.
+- Tests: `tests::props::circles_deep` (the review's search as a family:
+  357 known cases, 2,000 sampled, four scenes; the full search, the
+  one-by-two, the three-folder and a three-by-three search by name,
+  `HEARTH_CIRCLE_CASES`). Logs in the helper's `.work`
+  (core-fix-circles/.work), listed in the hand-back.
+
+Open: m11 and g2 survive every run (written down in decisions.md).
+
 ## 2026-12-05: the ninth review's names and key rebuild (branch core-fix-names2, from core-fix 89f5935)
 
 The ninth review's F1, F2, F5, F6 and F7 (n2, n7), each with its test
