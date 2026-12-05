@@ -248,8 +248,20 @@ impl<'a> Reason<'a> {
 pub struct History {
     /// (Hearth path in NFC, code) of every `admin refuse`.
     refused: BTreeSet<(String, String)>,
-    /// (device, path in NFC) of every `fault deny`.
+    /// (device, path in NFC) of every `fault deny`, until its `deny-end`.
     denied: BTreeSet<(String, String)>,
+    /// Per (device, path in NFC) of a denial whose `deny-end` came, the
+    /// time of the end, until the device reads the path again (an upload
+    /// from it, or a change of its engine's on the disk there): what the
+    /// device listed for the denial stays true until then, and the slow
+    /// timer makes that read due within a period (R46; the lead,
+    /// 2026-12-05, on the simulator's
+    /// `sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name` and
+    /// its seed 21900: "a listing that was true while the deny stood must
+    /// not be called untrue at the very settled point that lifts it, before
+    /// the device has had a step to read the file again; and it must be
+    /// called untrue if it still stands after the device has read").
+    denials_ended: std::collections::BTreeMap<(String, String), i64>,
     /// Per place (NFC), the identities (`MountView::id`) of the mounts
     /// that left from it at some point: R6 is about that mount's folder,
     /// at the place the mount had when it left. Another mount placed there
@@ -578,7 +590,7 @@ impl History {
         self.seen += 1;
         self.note_removals(event, before, after);
         self.note_refusals(event, before, after.time);
-        self.note_denials(event);
+        self.note_denials(event, before, after);
         self.note_item_acts(event, before, after);
         self.note_mounts(before, after);
         // (The start before the first step is judged: seed 1375.)
@@ -1470,16 +1482,52 @@ impl History {
 
     /// The denials' part of [`History::note`]: a path its disk denies,
     /// until the denial ends (`deny-end`).
-    fn note_denials(&mut self, event: &Event) {
-        let Event::Fault { device, fault } = event else {
-            return;
-        };
-        match fault {
-            FaultOp::Deny(path) => {
-                self.denied.insert((device.clone(), nfc_path(path)));
+    fn note_denials(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
+        match event {
+            Event::Fault {
+                device,
+                fault: FaultOp::Deny(path),
+            } => {
+                let key = (device.clone(), nfc_path(path));
+                self.denials_ended.remove(&key);
+                self.denied.insert(key);
             }
-            FaultOp::DenyEnd(path) => {
-                self.denied.remove(&(device.clone(), nfc_path(path)));
+            Event::Fault {
+                device,
+                fault: FaultOp::DenyEnd(path),
+            } => {
+                let key = (device.clone(), nfc_path(path));
+                if self.denied.remove(&key) {
+                    self.denials_ended.insert(key, after.time);
+                }
+            }
+            // The device reads at the path again: it sends what is there,
+            // or its engine changes the disk there.
+            Event::Engine { device, action } => {
+                let uploaded = match action {
+                    crate::trace::EngineAction::Request(crate::trace::Request {
+                        kind: RequestKind::Upload { path, .. },
+                        ..
+                    }) => Some(nfc_path(path)),
+                    _ => None,
+                };
+                let (b, a) = (before.devices.get(device), after.devices.get(device));
+                let changed_within = |place: &str| {
+                    let within = |t: &PathTree| -> Vec<(String, Option<String>)> {
+                        t.entries
+                            .iter()
+                            .filter(|(q, _)| is_within(&nfc_path(q), place))
+                            .map(|(q, k)| (nfc_path(q), k.hash().cloned()))
+                            .collect()
+                    };
+                    b.zip(a)
+                        .is_some_and(|(b, a)| within(&b.tree) != within(&a.tree))
+                };
+                self.denials_ended.retain(|(d, place), _| {
+                    d != device
+                        || !(uploaded.as_deref().is_some_and(|u| is_within(u, place))
+                            || changed_within(place))
+                });
             }
             _ => {}
         }
@@ -1778,11 +1826,33 @@ impl History {
             .any(|((d, file), (n, _))| d == device && is_within(file, folder) && *n >= 2)
     }
 
-    /// Whether `device`'s disk denies access at `path` (NFC).
+    /// Whether `device`'s disk denies access at `path` (NFC), or did until
+    /// a `deny-end` the device has not yet read past (`denials_ended`).
     fn denies(&self, device: &str, path: &str) -> bool {
         self.denied
             .iter()
             .any(|(d, p)| d == device && is_within(path, p))
+            || self.denial_ended_at(device, path).is_some()
+    }
+
+    /// For a `denied` listing of `device` at `path` (NFC) that is true
+    /// only by a denial that has ended and that the device has not read
+    /// past: the time of the end. The slow timer retries such an item
+    /// within a period (R46), so past a period the read was due.
+    #[must_use]
+    pub fn denial_ended_at(&self, device: &str, path: &str) -> Option<i64> {
+        if self
+            .denied
+            .iter()
+            .any(|(d, p)| d == device && is_within(path, p))
+        {
+            return None;
+        }
+        self.denials_ended
+            .iter()
+            .filter(|((d, p), _)| d == device && is_within(path, p))
+            .map(|(_, t)| *t)
+            .max()
     }
 }
 

@@ -519,6 +519,49 @@ Not yet done (next):
 6. Clippy with dependencies fails in crates/core on core-fix b0e8897
    (plan_pass.rs:705, `map(..).unwrap_or_default()`): the engine's; the
    simulator's own (`--no-deps`) is clean.
+## 2026-12-05 (evening): the readings' last two mutants and the review's note 10 (sync-model, branch model-fix, not merged)
+
+The lead: build the wrong run each of the readings' two unnoticed guards
+stops, or show which other guard catches it first.
+
+- `reading-crossing-allowed` and `reading-of-any-folder-kind-at-the-end`
+  (3e129fc): in an exact window the retelling these guards stop is
+  itself reported. Its acts keep a folder the disk lacks, or name a file
+  nobody saved, so the settled outcome's I7 (or I4) catches it first.
+  After any `admin refuse` no window of the run is exact, and there each
+  guard alone stops the wrong run: a device that, on `nfs`, puts the
+  person's home file into the share over its file
+  (`nfs_a_move_across_the_folders_edge_gives_no_reading`), or deletes
+  the share's file on Hearth after its person removed the mount's folder
+  (`nfs_no_reading_where_no_folder_stands_at_the_place`). Each passes
+  with its mutant on, and is reported without it (.work/m9/logs14). Not
+  redundant.
+- Note 10, limit 1 with ignored names (a false red): a mount's folder
+  made again empty but for an ignored file is made again empty, so on
+  `nfs` the reading "the known folder, emptied" is open
+  (`readings::reading` counts no name outside sync as held).
+  `nfs_a_mounts_folder_made_again_with_only_an_ignored_name_is_made_again_empty`
+  failed before (.work/logs3/ign-old.log); on ext4 the same run is still
+  reported.
+- Note 10, answered in writing:
+  - A mount below a folder renamed above it: the rename's paths are not
+    inside the mount's folder, so it is not among the window's acts; but
+    the folder is then not at its place at the window's end, and the
+    guard tested above gives no reading. A false red at most.
+  - A lost database or a crash inside the window: a reading changes
+    only the person's acts; the engine's steps and the faults stay and
+    are judged as in the exact run, so nothing new is allowed.
+  - Two devices on such volumes: each reading changes one device's
+    window, so a run that needs a reading on two devices at once passes
+    under none: a false red, never a false green; open.
+  - The inversion on a mount's own folder: `readings::inversions` takes
+    any folder; an empty mount's folder that its person moved reads as
+    deleted and made anew at the target, which is the plan's own reading
+    (3.4 rule 3, no known child, no birth time): the mount's root
+    missing and the new folder the person's, nothing deleted on Hearth.
+    No run built.
+- Note 17 is the guard helper's (the lead passes it on).
+
 ## 2026-12-05 (afternoon): the ninth review's findings 5, 7, 8, 9 and notes; the 403 rules' end and window; seeds 21973, 21813 (sync-model, branch model-fix, not merged)
 
 On fcbab0d. docs/model.md: "The ninth review's findings 5, 7, 8 and 9",
@@ -580,14 +623,20 @@ The ninth review's notes, answered:
   helper), and open.
 
 Seeds of the simulator, replayed with origin/sim-final 86f2462 and this
-model (release): 21784, 21973 and 21813 green. 21844 is still reported:
-origin/sim-final's adapter records no `deny-end`. 21612 is an I8 at
-`n1` that waits for the lead's ruling (a listed renamed item's old row
-against a new folder's row at the same path).
+model (release): 21784, 21973 and 21813 green; 21844 (no `deny-end` in
+that adapter) and 21612 (the engine without 84e1758) reported. The lead
+then ruled both, and origin/sim-final 42ea2e5 (engine 84e1758, model
+81bcd11, the adapter's `deny-end`) passes every judge for 21612, 21655,
+21844, 21784, 21813 and 21973 (the lead's replay). Built and pinned
+after it: a row may take up what the device's own engine downloaded
+and wrote, even under a denial (`sim_21844_*`, failing first on 81bcd11
+with the simulator's I3); the folder's row wins once Hearth deleted the
+old entry (`sim_21612_*`, which the model already judged so).
 
 Where the model stands: ruled and not built, none. Open: the readings'
-edges (note 10); MQ12's "heard" (note 17); the adapter's `deny-end`
-(21844); 21612; the limits of 3.4 rule 3 outside a mount's folder on
+edges (note 10); MQ12's "heard" (note 17); the mutants
+`reading-crossing-allowed` and `reading-of-any-folder-kind-at-the-end`
+(note 13); the limits of 3.4 rule 3 outside a mount's folder on
 `nfs` (docs/model.md, "What the model does not cover"). The proof of
 record has not run on this head: it waits for the lead's confirmation
 of both heads and another review.
