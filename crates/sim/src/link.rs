@@ -290,6 +290,11 @@ pub struct Logged {
     /// after the root went (`fault root-vanish-at`). False for the
     /// records of Hearth's own acts.
     pub root_away: bool,
+    /// For a read of the feed (`/sync/changes` or `/sync/tree`) answered:
+    /// the mount read and whether the answer was its last page (the
+    /// model's `RequestKind::MountRead`: only a read to the last page
+    /// tells all of that mount's paths, sync-api 6.3, 6.4).
+    pub feed: Option<(String, bool)>,
 }
 
 /// One file content a write takes out of Hearth's current files.
@@ -339,6 +344,7 @@ impl Logged {
             outcome: Outcome::Done,
             after: Some(Rc::new(after)),
             root_away: false,
+            feed: None,
         }
     }
 
@@ -381,6 +387,7 @@ impl Logged {
             outcome: Outcome::AnswerLost,
             after: Some(Rc::new(j.after.clone())),
             root_away: false,
+            feed: None,
         }
     }
 }
@@ -635,6 +642,31 @@ impl Link {
             Some(Hash::of(&whole))
         });
         self.unverified.extend(altered);
+    }
+
+    /// A feed read answered: the mount, by its identity as the model
+    /// names it (`id|storage|root`, `model::snapshot`, so a read stays the
+    /// mount's own when its path changes or it comes back), and whether
+    /// the answer was the last page (`Logged::feed`).
+    fn feed_read(&self, req: &Request, r: &RemoteResult<Answer>) -> Option<(String, bool)> {
+        let identity = |m: &MountId| {
+            let h = self.hearth.borrow();
+            h.state.mounts.iter().find(|d| d.id == m.0).map_or_else(
+                || m.0.clone(),
+                |d| format!("{}|{}|{}", d.id, d.storage, d.root),
+            )
+        };
+        match (req, r) {
+            (Request::Changes { mount, .. }, Ok(Answer::Changes(page))) => {
+                Some((identity(mount), !page.more))
+            }
+            // A listing of one folder below the root tells of that folder
+            // only.
+            (Request::Tree { mount, root, .. }, Ok(Answer::Tree(page))) => {
+                Some((identity(mount), root.is_none() && page.page.is_none()))
+            }
+            _ => None,
+        }
     }
 
     /// The altered contents of hash-null downloads since the last call
@@ -1105,19 +1137,13 @@ impl Link {
             before,
             removed,
             left_for_good: Vec::new(),
-            session: match req {
-                Request::UploadStart(s) => Some(s.id.clone()),
-                Request::UploadChunk { id, .. }
-                | Request::UploadStatus(id)
-                | Request::UploadFinish(id)
-                | Request::UploadAbort(id) => Some(id.clone()),
-                _ => None,
-            },
+            session: session_of(req),
             epochs: self.epoch_header.as_deref().map(header_epochs),
             accepted: false,
             outcome: Outcome::Failed,
             after: None,
             root_away: self.root_away.get(),
+            feed: None,
         };
         // What left Hearth for good before this request is not its doing.
         let _ = self.hearth.borrow_mut().take_gone_for_good();
@@ -1178,6 +1204,7 @@ impl Link {
         // A finish answered 202 has written nothing yet (10.5), whether
         // or not the 202 arrived: the join is logged when Hearth carries
         // it out (`Logged::of_join`, above).
+        log.feed = self.feed_read(req, &r);
         log.accepted = fate == Fate::Joining;
         if fate == Fate::Joining || joined_here {
             log.write = None;
@@ -1739,6 +1766,18 @@ impl Remote for Link {
             }),
             Answer::Have
         )
+    }
+}
+
+/// The upload session a request belongs to, if any.
+fn session_of(req: &Request) -> Option<String> {
+    match req {
+        Request::UploadStart(s) => Some(s.id.clone()),
+        Request::UploadChunk { id, .. }
+        | Request::UploadStatus(id)
+        | Request::UploadFinish(id)
+        | Request::UploadAbort(id) => Some(id.clone()),
+        _ => None,
     }
 }
 
