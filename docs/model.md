@@ -2440,6 +2440,24 @@ replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
 
+### The tenth review's findings 4 and 5: `earlier_places` by identity (2026-12-05)
+
+`History::earlier_places` followed renames back by path alone, so a new
+file made where another item had passed through took that item's
+earlier places: a home file moved through the share's folder and back
+out lent `d2/n2` to the new `Team/n2`, whose move "into the share" then
+passed case (b)'s I3 allowance (finding 4); and a never-synced file made
+at a place a held file passed took a copy's name and was sent (finding
+5, the ninth review's finding 9 again). Now the walk back stops where its
+person took the item at that place away between the rename and the
+later move (moved it out, deleted it, changed its kind:
+`person_removals`); an engine's own move makes no new item.
+`review10_mounts_finding_1_case_b_*`, `review10_mounts_finding_3_*`
+(failing on 3474753: .work/logs3/f45-old.log). Open, older than the
+range: the same misreading in a share at its own place (no case (b))
+passes, because the exact outcome does not tell entries apart; the
+review's probe keeps that half, ignored with that reason.
+
 ### One lasting step no longer ends the exact outcome (the tenth review's must-fix; 2026-12-05)
 
 docs/reviews/2026-12-05-model-delta-3.md (review-model9): one `admin
