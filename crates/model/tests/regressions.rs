@@ -39,6 +39,13 @@ fn scenario(header: &str, ops: &str) -> Scenario {
     Scenario::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"))
 }
 
+/// As [`scenario`], in the format's version 2, whose mount lines name
+/// their kind (`kind=`).
+fn scenario_v2(header: &str, ops: &str) -> Scenario {
+    let text = format!("hearth-sync-scenario 2\nseed 0\n{header}\n---\n{ops}\n");
+    Scenario::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"))
+}
+
 /// Every violation the unbroken stand-in's run of `sc` shows.
 fn violations(sc: &Scenario) -> Vec<Violation> {
     check_trace(&run(sc, Mutant::None), &CheckConfig::plan_defaults())
@@ -4544,10 +4551,10 @@ settle
 /// Seed 1491's scenario, shrunk: a replace on a mount without versions
 /// trashes `c2`, a restore brings `c2` back, and a web edit replaces it
 /// again.
-const SEED_1491: &str = r#"hearth-sync-scenario 1
+const SEED_1491: &str = r#"hearth-sync-scenario 2
 seed 1491
 device "Phone-1" ntfs -18000
-mount "Team" trash=yes versions=no perms=5 at-start=yes
+mount "Team" trash=yes versions=no perms=5 at-start=yes kind=external
 ---
 web create "n1" c1
 web create "Team/n3" c2
@@ -4566,6 +4573,9 @@ settle
 /// new, and the checker rightly asks for a new one (the person may have
 /// emptied the trash between). Fixed: `DeviceView::trash` is a list, one
 /// entry per trashing, and what is new at a step is counted.
+/// (Since the owner's rulings of 2026-12-06 its mount is outside storage,
+/// `kind=external`: only there does R55, as amended, keep the computer's
+/// trash; on primary storage the device follows Hearth with nothing kept.)
 #[test]
 fn seed_1491_the_same_content_trashed_twice_from_one_place() {
     passes_text(SEED_1491);
@@ -4598,13 +4608,15 @@ fn seed_1491_companion_a_second_replace_without_trashing_is_reported() {
 /// Seed 927's scenario, shrunk: Hearth makes a file of a mount without
 /// trash or versions a folder while the device has no trash; the device
 /// keeps the file, listed `no_trash`, and its person moves it deep into
-/// another folder.
-const SEED_927: &str = r#"hearth-sync-scenario 1
+/// another folder. (Since the owner's rulings of 2026-12-06 its mount is outside storage,
+/// `kind=external`: only there does R55, as amended, keep the computer's
+/// trash; on primary storage the device follows Hearth with nothing kept.)
+const SEED_927: &str = r#"hearth-sync-scenario 2
 seed 927
 device "Lap" ntfs +0
 device "Phone-1" ntfs +0
-mount "Team" trash=yes versions=yes perms=31 at-start=yes
-mount "Club" trash=no versions=no perms=5 at-start=yes
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+mount "Club" trash=no versions=no perms=5 at-start=yes kind=external
 ---
 web create "Club/n2" c2
 "Lap" mkdir "d5"
@@ -4629,9 +4641,6 @@ web retype "Club/n2" c8
 settle
 "#;
 
-/// The moved file's place in seed 927.
-const SEED_927_ITEM: &str = "d6/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/d10";
-
 /// Seed 927 (I10 reported wrongly: a true `no_trash` listing read as
 /// untrue). A checker fault, in `listing::no_trash_on_device`: it read
 /// the synced row at the item's earlier place at the settled point, but
@@ -4643,31 +4652,6 @@ const SEED_927_ITEM: &str = "d6/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n1
 #[test]
 fn seed_927_a_moved_no_trash_item_keeps_the_row_it_had_when_moved() {
     passes_text(SEED_927);
-}
-
-/// Seed 927's companion: the listing is still judged by the content.
-/// The moved item with a content its row never had is not the item that
-/// waits, and its `no_trash` listing is reported untrue.
-#[test]
-fn seed_927_companion_a_no_trash_listing_on_other_content_is_reported() {
-    let sc = Scenario::parse(SEED_927).expect("the scenario");
-    let wrong = last_settled_changed(&sc, |s| {
-        let d = s.devices.get_mut("Phone-1").expect("device");
-        d.tree = edited(&d.tree, |t| {
-            t.entries.insert(
-                SEED_927_ITEM.into(),
-                hearth_sync_model::tree::Kind::File {
-                    hash: "c77".into(),
-                    mtime: 0,
-                },
-            );
-        });
-    });
-    assert!(
-        reported(&wrong, Guarantee::I10, "true of this item"),
-        "{}",
-        all_found(&wrong)
-    );
 }
 
 /// Seed 1343's scenario, shrunk: another device copies `n1` and deletes
@@ -5418,41 +5402,16 @@ fn seed_16900_a_no_trash_file_is_followed_through_the_engines_move_of_its_folder
     let t = run(&sc, Mutant::None);
     let last = &t.steps.last().expect("a step").after;
     let lap = last.device("Lap").expect("Lap");
+    // (Since the owner's ruling of 2026-12-06, "Hearth is source of
+    // truth", the synced content Hearth's backend act removed from home
+    // leaves Lap with nothing kept: no `no_trash` hold, nothing listed.)
     assert_eq!(
         lap.listed
             .get(&hearth_sync_model::trace::ListedAt::Device(
                 "d9/\u{200f}rtl".into()
             ))
             .map(String::as_str),
-        Some("no_trash")
-    );
-}
-
-/// Seed 16900's companion: the same run, but Hearth's writes kept the
-/// file's content for its entry; the `no_trash` listing is then untrue,
-/// followed through the engine's move as well.
-#[test]
-fn seed_16900_companion_a_no_trash_listing_hearth_kept_is_reported() {
-    let sc = Scenario::parse(SEED_16900).expect("the scenario");
-    let t = run(&sc, Mutant::None);
-    let entry = t.start.devices["Lap"]
-        .synced
-        .id_at("d1/f5.txt")
-        .or_else(|| {
-            t.steps
-                .iter()
-                .find_map(|s| s.after.devices["Lap"].synced.id_at("d1/f5.txt"))
-        })
-        .expect("the file's entry");
-    // (Until the ruling of 2026-12-04 on the simulator's seed 20819 the
-    // untrue listing was built by a content Hearth kept; a removal
-    // reported `deleted` is now `no_trash` whatever Hearth kept, so the
-    // listing is made untrue by Hearth still having the entry with it.)
-    let wrong = last_settled_changed(&sc, |s| hearth_still_has(s, entry, "c3"));
-    assert!(
-        reported(&wrong, Guarantee::I10, "true of this item"),
-        "{}",
-        all_found(&wrong)
+        None
     );
 }
 
@@ -5468,7 +5427,9 @@ fn seed_16900_companion_a_no_trash_listing_hearth_kept_is_reported() {
 /// listed `no_trash` on a device without a trash when it is pressed,
 /// with the content it held then (`check::removable_items`).
 fn remove_on_an_unlisted_item(press_remove: bool) -> Vec<Violation> {
-    let header = "device \"Lap\" ext4 +0\nmount \"Team\" trash=no versions=no perms=1 at-start=yes";
+    // (Outside storage, `kind=external`, since the owner's rulings of
+    // 2026-12-06: only there is the computer's trash still owed.)
+    let header = "device \"Lap\" ext4 +0\nmount \"Team\" trash=no versions=no perms=1 at-start=yes kind=external";
     let ops = format!(
         "web create \"Team/f\" c1\nsettle\n{}web delete \"Team/f\"\nsettle",
         if press_remove {
@@ -5477,7 +5438,7 @@ fn remove_on_an_unlisted_item(press_remove: bool) -> Vec<Violation> {
             ""
         }
     );
-    let sc = scenario(header, &ops);
+    let sc = scenario_v2(header, &ops);
     let mut t = run(&sc, Mutant::None);
     assert_eq!(check_trace(&t, &CheckConfig::plan_defaults()).len(), 0);
     // The engine unlinks instead of trashing: `c1` never enters the trash.
@@ -7737,11 +7698,13 @@ fn seed_20536_companion_different_contents_stay_the_clash() {
 /// act's spelling, found no row, and the listing read as untrue. A
 /// person's rename is followed by the disk's own spelling of the move.
 /// The companion: where Hearth kept the content after all, the listing is
-/// untrue and reported.
+/// untrue and reported. (Since the owner's rulings of 2026-12-06 its mount is outside storage,
+/// `kind=external`: only there does R55, as amended, keep the computer's
+/// trash; on primary storage the device follows Hearth with nothing kept.)
 const SEED_20574: &str = r#"hearth-sync-scenario 2
 seed 20574
 device "Lap" fat +0
-mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=share
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=external
 ---
 web create "Club/\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}" c9
 fault "Lap" no-trash
@@ -9432,11 +9395,11 @@ fn review3_finding_8_a_mount_that_moves_is_followed() {
     passes_text(&text);
     let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
     let end = &t.steps.last().expect("steps").after;
-    assert!(
-        end.devices["Lap"].trash.iter().any(|(_, h)| h == "c1"),
-        "the copy went to the computer's trash: {:?}",
-        end.devices["Lap"].trash
-    );
+    // (Hearth's delete is Hearth's state on primary storage: the copy
+    // leaves, not into the computer's trash; the owner's ruling of
+    // 2026-12-06.)
+    assert!(end.devices["Lap"].tree.get("Ours/a").is_none());
+    assert_eq!(end.devices["Lap"].trash, Vec::new());
 }
 
 /// Finding 8's companions: an engine that reads the moved mount as gone
@@ -9693,12 +9656,14 @@ fn contract_p_companion_a_repeat_or_a_missing_listing_is_reported() {
 /// the engine unlinks that new content. Nothing excuses it (I1).
 #[test]
 fn review3_finding_9_remove_answers_only_the_content_it_was_pressed_on() {
-    let header =
-        "device \"Lap\" ext4 +0\nmount \"Team\" trash=no versions=no perms=31 at-start=yes";
+    // (Outside storage, `kind=external`, since the owner's rulings of
+    // 2026-12-06: only there is a `no_trash` hold still true.)
+    let header = "device \"Lap\" ext4 +0\nmount \"Team\" trash=no versions=no perms=31 at-start=yes kind=external";
     let ops = "web create \"Team/a\" c1\nsettle\nfault \"Lap\" no-trash\nweb delete \"Team/a\"\n\
                settle\nremove \"Lap\" \"Team/a\"\nsettle";
-    passes(header, ops);
-    let t = run(&scenario(header, ops), Mutant::None);
+    let sc = scenario_v2(header, ops);
+    assert_eq!(violations(&sc), Vec::new());
+    let t = run(&sc, Mutant::None);
     let pressed = t
         .steps
         .iter()
@@ -12533,20 +12498,13 @@ fault "Lap" no-trash
 settle
 "#;
 
+/// (Since the owner's ruling of 2026-12-06, "Hearth is source of truth",
+/// the backend's removal from home is Hearth's state: Lap's `d2/n2`
+/// leaves, nothing is held `no_trash`, and the run passes; the companion's
+/// rule, a hold on home, is gone with the hold.)
 #[test]
 fn seed_53875_a_no_trash_rows_place_is_the_devices_own_too() {
     passes_text(SEED_53875);
-    let wrong = last_settled_changed(&Scenario::parse(SEED_53875).expect("the scenario"), |s| {
-        // (As in seed 16900's companion: by Hearth still having the
-        // entry, since the ruling of 2026-12-04 on seed 20819.)
-        let id = s.devices["Lap"].synced.id_at("d2/n2").expect("the row");
-        hearth_still_has(s, id, "c5");
-    });
-    assert!(
-        reported(&wrong, Guarantee::I10, "true of this item"),
-        "{}",
-        all_found(&wrong)
-    );
 }
 
 /// Under the policy, Lap makes `Secret` with a file deep inside; the
@@ -13318,13 +13276,14 @@ fn without_computer_trash(t: &Trace, device: &str) -> Trace {
     wrong
 }
 
+/// (Since the owner's rulings of 2026-12-06 on outside storage only:
+/// `Team` here is of kind `external`; on a share Desk follows Hearth.)
 #[test]
 fn sim_7122_a_trashed_removal_without_versions_keeps_the_devices_content() {
-    passes_text(SIM_7122);
-    let t = run(
-        &Scenario::parse(SIM_7122).expect("the scenario"),
-        Mutant::None,
-    );
+    let text = SIM_7122.replace("at-start=yes kind=share", "at-start=yes kind=external");
+    assert_ne!(text, SIM_7122);
+    passes_text(&text);
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
     let end = &t.steps.last().expect("steps").after;
     assert!(
         end.devices["Desk"].trash.iter().any(|(_, h)| h == "c2"),
@@ -14563,7 +14522,10 @@ fn seed_19132_companion_the_same_mount_back_takes_its_folder() {
 /// The lead's ruling on R52 (2026-12-02): "Maintainer's R52 sends a replace
 /// on a mount without versions, a delete on a mount without trash, and
 /// every `deleted` removal to the computer's trash, with no exception,
-/// even when Hearth holds equal content elsewhere." Each case with
+/// even when Hearth holds equal content elsewhere." Since the owner's
+/// rulings of 2026-12-06 that holds on outside storage only (`external`,
+/// `remote`); on primary storage the device follows Hearth with nothing
+/// kept (`ruling_r55_*` below). Each case with
 /// another of Hearth's files holding Desk's content `c1`
 /// (`Team/Thumbs.db`, a name Desk never syncs, R16: a copy on the device
 /// itself would answer for I1 as "the same device under another name"):
@@ -14601,7 +14563,7 @@ fn r52_goes_to_the_computers_trash(text: &str) {
 #[test]
 fn ruling_r52_a_replace_without_versions_trashes_despite_equal_content_elsewhere() {
     r52_goes_to_the_computers_trash(&r52_equal_content_elsewhere(
-        "mount \"Team\" trash=yes versions=no perms=31 at-start=yes kind=share",
+        "mount \"Team\" trash=yes versions=no perms=31 at-start=yes kind=external",
         "web edit \"Team/n1\" c2",
     ));
 }
@@ -14609,7 +14571,7 @@ fn ruling_r52_a_replace_without_versions_trashes_despite_equal_content_elsewhere
 #[test]
 fn ruling_r52_a_delete_without_trash_trashes_despite_equal_content_elsewhere() {
     r52_goes_to_the_computers_trash(&r52_equal_content_elsewhere(
-        "mount \"Team\" trash=no versions=yes perms=31 at-start=yes kind=share",
+        "mount \"Team\" trash=no versions=yes perms=31 at-start=yes kind=external",
         "web delete \"Team/n1\"",
     ));
 }
@@ -14617,9 +14579,49 @@ fn ruling_r52_a_delete_without_trash_trashes_despite_equal_content_elsewhere() {
 #[test]
 fn ruling_r52_a_deleted_removal_trashes_despite_equal_content_elsewhere() {
     r52_goes_to_the_computers_trash(&r52_equal_content_elsewhere(
-        "mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=share",
+        "mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=external",
         "admin backend-delete \"Team/n1\"",
     ));
+}
+
+/// The owner's rulings of 2026-12-06 ("Hearth is source of truth", R55
+/// as amended): the same three cases on primary storage (a share): Desk
+/// follows Hearth, nothing enters its computer's trash, every checker
+/// passes.
+fn r55_takes_hearths_state(mount: &str, act: &str) {
+    let text = r52_equal_content_elsewhere(mount, act);
+    passes_text(&text);
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(end.devices["Desk"].trash, Vec::new());
+    assert_eq!(
+        end.devices["Desk"].tree.hash_at("Team/n1"),
+        end.server.tree.hash_at("Team/n1")
+    );
+}
+
+#[test]
+fn ruling_r55_a_replace_without_versions_on_primary_storage_takes_hearths_content() {
+    r55_takes_hearths_state(
+        "mount \"Team\" trash=yes versions=no perms=31 at-start=yes kind=share",
+        "web edit \"Team/n1\" c2",
+    );
+}
+
+#[test]
+fn ruling_r55_a_delete_without_trash_on_primary_storage_takes_hearths_state() {
+    r55_takes_hearths_state(
+        "mount \"Team\" trash=no versions=yes perms=31 at-start=yes kind=share",
+        "web delete \"Team/n1\"",
+    );
+}
+
+#[test]
+fn ruling_r55_a_deleted_removal_on_primary_storage_takes_hearths_state() {
+    r55_takes_hearths_state(
+        "mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=share",
+        "admin backend-delete \"Team/n1\"",
+    );
 }
 
 /// The companion, the ruling's one exception (E61): a `trashed` removal
@@ -16413,18 +16415,27 @@ web rename "d2" "Team (2)/d9"
 settle
 "#;
 
+/// (Since the owner's rulings of 2026-12-06, "Hearth is source of truth"
+/// and R55 as amended: on primary storage the replace takes Hearth's
+/// content and Desk's synced `c2` leaves with nothing kept; on outside
+/// storage, `Team (2)` of kind `external`, it goes to the computer's trash
+/// as before.)
 #[test]
 fn seed_48046_a_replace_on_a_mount_without_versions_is_trashed_after_a_backend_edit() {
-    passes_text(SEED_48046);
-    let t = run(
-        &Scenario::parse(SEED_48046).expect("the scenario"),
-        Mutant::None,
-    );
-    let end = &t.steps.last().expect("a step").after;
-    assert!(
-        end.devices["Desk"].trash.iter().any(|(_, h)| h == "c2"),
-        "Desk's replaced c2 is in the computer's trash"
-    );
+    for (kind, trashed) in [("share", false), ("external", true)] {
+        let text = SEED_48046.replace(
+            "mount \"Team (2)\" trash=yes versions=no perms=31 at-start=yes kind=share",
+            &format!("mount \"Team (2)\" trash=yes versions=no perms=31 at-start=yes kind={kind}"),
+        );
+        passes_text(&text);
+        let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+        let end = &t.steps.last().expect("a step").after;
+        assert_eq!(
+            end.devices["Desk"].trash.iter().any(|(_, h)| h == "c2"),
+            trashed,
+            "{kind}: Desk's replaced c2 in the computer's trash"
+        );
+    }
 }
 
 /// Its companion: the file left in home, which keeps versions, is R52's
@@ -19697,13 +19708,16 @@ fn sim_20801_a_backend_edit_then_hearths_delete_is_r52s_risk() {
     );
 }
 
-/// Its companions, as the ruling names them. On a mount that keeps no
-/// versions nothing changes: the device must put `c2` in the computer's
-/// trash, and the engine that takes it off the disk is reported. And with
-/// a web edit in place of the backend edit `c2` is a version Hearth kept,
-/// and the removal passes for that reason, as no accepted risk.
+/// Its companions. On a team folder of the primary storage that keeps no
+/// versions the removal passes too, as no accepted risk: by the owner's
+/// ruling of 2026-12-06 ("Hearth is source of truth") Hearth's delete is
+/// Hearth's state, and the synced `c2` leaves with nothing kept (before
+/// it, the computer's trash was owed and the removal was reported; so it
+/// still is on outside storage, `kind=external`). And with a web edit in
+/// place of the backend edit `c2` is a version Hearth kept, and the
+/// removal passes for that reason, as no accepted risk either.
 #[test]
-fn sim_20801_companion_without_versions_the_removal_is_reported() {
+fn sim_20801_companion_without_versions_the_removal_is_hearths_state() {
     use hearth_sync_model::check::{check_i1, outside_changes};
     let no_versions = SIM_20801
         .replace("VERSIONS", "no")
@@ -19715,12 +19729,17 @@ fn sim_20801_companion_without_versions_the_removal_is_reported() {
         t.steps[gone].after.devices["Lap"].trash,
         t.steps[gone - 1].after.devices["Lap"].trash
     );
-    let found = check_i1(&t);
+    assert_eq!(check_i1(&t), Vec::new());
+    assert_eq!(outside_changes(&t), Vec::new());
+    let outside = no_versions.replace("kind=team", "kind=external");
+    assert_ne!(outside, no_versions);
+    let (t, _) = not_read_before_the_next_act(&outside, "Lap", "Team/f4.txt");
     assert!(
-        found
+        check_i1(&t)
             .iter()
             .any(|v| v.guarantee == Guarantee::I1 && v.expected.contains("content c2")),
-        "{found:?}"
+        "{:?}",
+        check_i1(&t)
     );
     let with_versions = SIM_20801
         .replace("VERSIONS", "yes")
@@ -20254,14 +20273,17 @@ fn sim_20819_no_trash_is_true_of_a_removal_reported_deleted() {
     // this asked only that the untrue listing be absent, while Hearth's
     // new folder, unlisted, was reported beside it. A plain backend
     // delete as well, with no new item at the name.)
+    // (Since the owner's ruling of 2026-12-06, "Hearth is source of
+    // truth", the removal in home, primary storage, is Hearth's state:
+    // the device follows with nothing kept, and a `no_trash` hold is
+    // untrue, whatever the marker says.)
     for removal in [
         "admin backend-retype \"d1/f3.txt\" c7",
         "admin backend-delete \"d1/f3.txt\"",
     ] {
         let t = left_and_listed_no_trash(&SIM_20819.replace("REMOVAL", removal));
-        assert_eq!(
-            check_trace(&t, &CheckConfig::plan_defaults()),
-            vec![],
+        assert!(
+            reported(&t, Guarantee::I10, UNTRUE),
             "{removal}\n{}",
             all_found(&t)
         );
@@ -22285,9 +22307,15 @@ fn sim_21465_companion_a_second_copy_is_reported() {
 /// holding the content: also right): cut before the device takes the
 /// file away, the listing made instead.
 fn a_trashed_removal_listed_no_trash(versions: &str) -> Trace {
+    a_trashed_removal_listed_no_trash_on("share", versions)
+}
+
+/// [`a_trashed_removal_listed_no_trash`] on a mount of contract kind
+/// `kind`.
+fn a_trashed_removal_listed_no_trash_on(kind: &str, versions: &str) -> Trace {
     let text = format!(
         "hearth-sync-scenario 2\nseed 21481\ndevice \"Desk\" fat +46800\n\
-         mount \"Team (2)\" trash=yes versions={versions} perms=31 at-start=yes kind=share\n---\n\
+         mount \"Team (2)\" trash=yes versions={versions} perms=31 at-start=yes kind={kind}\n---\n\
          web create \"Team (2)/f7.txt\" c5\nsettle\nfault \"Desk\" no-trash\n\
          fault \"Desk\" offline\nweb delete \"Team (2)/f7.txt\"\nfault \"Desk\" online\nsettle\n"
     );
@@ -22327,9 +22355,19 @@ fn a_trashed_removal_listed_no_trash(versions: &str) -> Trace {
     Trace { steps, ..t }
 }
 
+/// (Since the owner's rulings of 2026-12-06 the listing is true only on
+/// outside storage: on this share of the primary storage Desk follows
+/// Hearth's delete with nothing kept, and the listing is untrue; on a
+/// mount of kind `external` it is true, as before.)
 #[test]
 fn sim_21481_no_trash_is_true_of_a_trashed_removal_on_a_mount_without_versions() {
     let t = a_trashed_removal_listed_no_trash("no");
+    assert!(
+        reported(&t, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&t)
+    );
+    let t = a_trashed_removal_listed_no_trash_on("external", "no");
     assert_eq!(
         check_trace(&t, &CheckConfig::plan_defaults()),
         vec![],

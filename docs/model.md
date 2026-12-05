@@ -294,7 +294,7 @@ step, device, path, what was expected and what was found.
 
 | Guarantee | What is checked | Where |
 | --- | --- | --- |
-| I1 | At every engine step, "for that entry" (R52): a content that leaves the device's own places (its real names, its temporary names, `recovered/`) is, after the step, among Hearth's current files, or in what Hearth's own writes put into the versions or trash of the entry the device held it for (its synced rows with that content, by id; whatever retention did since), or new in the computer's trash under the file's own name and place (or a place in the engine's own folder), on a device that has one (the trash is a list, one entry per time a file entered, so a second trashing of the same content from the same place is new: seed 1491): after `fault <device> no-trash` what a runner shows entering that trash keeps nothing. A coincidence elsewhere does not count. Passed apart: what the person removed with "Remove" on a `no_trash` listing (only the item the device listed `no_trash` at that path when the person pressed it, on a device without a trash, with the content it held then: "Remove" is that listing's one control and answers nothing else; the review of 2026-11-28, finding 4), and R52's accepted risk, the content a backend edit replaced on a mount with versions, taken away by the download of what it wrote, at the entry's synced row or where Hearth has the entry now (seed 3342) (`outside_changes`, counted, no violation). No engine step removes a content's last copy everywhere, except a write the contract makes final (a delete without trash, a replace without versions). A content only ever under a temporary name (a download being written) was never saved (the review's finding 10). At every settled point: every live version is visible. | `check_i1`, `outside_changes`, `outcome::check_versions` |
+| I1 | At every engine step, "for that entry" (R52): a content that leaves the device's own places (its real names, its temporary names, `recovered/`) is, after the step, among Hearth's current files, or in what Hearth's own writes put into the versions or trash of the entry the device held it for (its synced rows with that content, by id; whatever retention did since), or new in the computer's trash under the file's own name and place (or a place in the engine's own folder), on a device that has one (the trash is a list, one entry per time a file entered, so a second trashing of the same content from the same place is new: seed 1491): after `fault <device> no-trash` what a runner shows entering that trash keeps nothing. A coincidence elsewhere does not count. Passed apart: what the person removed with "Remove" on a `no_trash` listing (only the item the device listed `no_trash` at that path when the person pressed it, on a device without a trash, with the content it held then: "Remove" is that listing's one control and answers nothing else; the review of 2026-11-28, finding 4), R52's accepted risk, the content a backend edit replaced on a mount with versions, taken away by the download of what it wrote, at the entry's synced row or where Hearth has the entry now (seed 3342) (`outside_changes`, counted, no violation), and, by the owner's ruling of 2026-12-06 ("Hearth is source of truth") with R55 as he amended it the same day, the synced content of an entry Hearth's side had already replaced, moved away or removed when the step took it (the device's file standing for that entry held exactly its row's content), unless the entry's row or its place on Hearth now is on outside storage (`external`, `remote`), which keeps the computer's trash (`ServerView::on_outside_storage`, `Removal::changed_on_hearth`). No engine step removes a content's last copy everywhere, except a write the contract makes final (a delete without trash, a replace without versions) and such a synced content Hearth changed. A content only ever under a temporary name (a download being written) was never saved (the review's finding 10). At every settled point: every live version is visible. | `check_i1`, `outside_changes`, `outcome::check_versions` |
 | I2 | At every engine step: a file replaced or removed whose content the synced tree does not record (anywhere: a file the person only renamed is still the synced file) keeps that content at a real name on the device or among Hearth's current files (a conflict copy), or under a journalled temporary name (R24), or in `recovered/` listed `recovered`; never only in the computer's trash. While it waits there the device does not go idle (no `/sync/wait`, R24 (b), R47) and, after a crash, sends no request at all before it is out (R24 (d)). At `Settled` no replaced, unsynced content is in the temporary places. A download being written is not a replaced file (finding 10). | `check_i2` |
 | I3 | By Hearth's ids (R50). Every write Hearth carried out had its operation's condition (sync-api 8.1), and a file condition named the version Hearth held for that entry. Every file content the write removed from Hearth's current files (a replace, a delete, a move's target, every file of a deleted folder) is the content of the device's synced row for that entry by id, as it stood before the step (R27); a folder's delete takes along nothing the device lists as a name it cannot hold or the second of a name clash (R21 part 3). At every engine step, a synced row that takes a content takes one that Hearth's entry of that id has held and the device's item held, judged by the item: at the row's path or where the person's own renames since the last settled point took it, before or after the step, or as the content of the item's latest read in that window (an upload's or a download's hash, by entry or followed path), from that read to the record (R27's second rule as R50 states it; the lead's ruling MR27 and its sequel: a later edit or delete is the person's new change; an older content of the file is no read: mutant `RecordsStaleContent`); and Hearth's files change only at a write Hearth carried out (an upload commits nothing: the review's finding 11). A write's `before` must be what Hearth's tree held for its entry, and a synced row must carry its id, or the runner is reported (note 30). | `check_i3` |
 | I3, contracts (l) and (m) | (A storage is known by its mount's identity, `MountView::id`, never by its place: contract (o) may put another storage where a departed one was.) The epoch on every write (sync-api 8.1, 6.8): a named epoch is stale when it is no storage's present epoch (an epoch names its storage and its past together; a storage whose mount is away keeps its last epoch until a restore renews every one). A write Hearth carried out that carried `X-Hearth-Epoch` named no stale epoch; a write carried out without the header came from a device that never sent it (else 428); a write refused 412 `epoch` named a stale epoch, and changed nothing (Hearth's tree and what its writes kept, as for every refusal). A storage the write touches but did not name is judged by its ordinary conditions only, never by 412 `epoch` (changelog (m), C1-unnamed, the simulator's E37). After a 412 `epoch` the device writes nothing on the epoch it was refused for. The resync without history that must follow is judged from the restore that made the epoch stale (`check_i6`). A storage's epoch changes only at `admin restore` or at `admin restore-found`, where Hearth found a restore made by hand at a later request (the lead's ruling MQ11); anywhere else it is a finding. A trace carries one list of epochs per write, so a session's start and finish are judged on that one list. | `check_i3_epochs`, `check_i3` |
@@ -392,7 +392,7 @@ note 27) on a short scenario the unbroken sync passes:
 
 | Mutant | Caught by |
 | --- | --- |
-| unlinks where Hearth keeps nothing (a delete on a mount without trash) | I1 (R52) |
+| holds the synced content of an entry Hearth deleted, on primary storage, listed `no_trash` (the rule before the owner's ruling of 2026-12-06) | I10 |
 | keeps a copy of what it takes away in `.hearthsync/` | I10 (R17, R52: `recovered/` unlisted) |
 | takes a departed share's folder off the disk | I10 (R6) |
 | replaces a file on Hearth by an upload alone | I3 (finding 11) |
@@ -549,6 +549,77 @@ the same day (and section 12, answer 8, as he confirmed it):
 The lead's rulings the model rests on, in the lead's own words, each
 with its date and the case it came from. A checker that applies one
 names it in its comment.
+
+### Hearth is source of truth (Maintainer, 2026-12-06), and R55 as he amended it the same day
+
+The owner: "Hearth is source of truth." When a change came from Hearth
+(an edit, replace, move or delete made on the web, by another device or
+behind Hearth's back), the device takes Hearth's state. The device's
+synced content that such a change replaced or removed is no loss,
+whatever the mount keeps: it goes to no trash and is held nowhere. What
+stays protected is what Hearth never received: unsynced local edits and
+true conflicts keep their conflict copies, I2's put-back and the trash
+rules as before. Amended (R55): outside storage, a mount of kind
+`external` or `remote`, keeps the computer's trash: synced content Hearth
+replaced there without versions, or removed there without a trash, goes
+to the computer's trash, or stays listed `no_trash` where the computer
+has none; losing it there is I1's. Everywhere else (home, shares, team
+folders, libraries, with versions or trash off, and every `deleted`
+report) the device follows Hearth with no copy kept.
+
+Built: I1 passes such a removal (`Removal::changed_on_hearth`: an entry
+whose synced row held exactly the content, the device's file standing
+for it, and Hearth no longer holding the entry with that content before
+the step), unless the row's mount or the entry's mount now is outside
+storage (`ServerView::on_outside_storage`); the `no_trash` listing is
+true only there (`listing::hearth_lets_it_go`); the stand-in follows
+Hearth with nothing kept elsewhere (`hearth_keeps_nothing`). The mutant
+`HoldsWhatHearthChanged` keeps the old rule on primary storage and is
+reported (I10, an untrue `no_trash`). Tests: tests/source_of_truth.rs
+(E85 and its sibling, deletes and replaces where nothing is kept, a
+backend edit, seed 68361, outside storage keeping the trash, and a local
+edit before Hearth's replace keeping its conflict copy). Earlier tests
+that pinned the trash on primary storage now pin "follow Hearth, no
+copy"; those about the `no_trash` listing's truth run on outside storage.
+
+### Seeds of span 68000 and the simulator's model-only list on a98d893 (2026-12-06)
+
+- Seed 69578 (a stand-in fault): a share left and came back at another
+  place (its own taken meanwhile) while the device was offline. Only a
+  mounts answer tells a device that a mount left; this one never got one
+  while the share was away, so to it the mount moved (contract (o)). The
+  stand-in told it of the leave and the return at the return.
+- Seed 69736 (a checker fault, the settled outcome): a file renamed out
+  of sync, edited there and renamed back in, unseen by its engine, is
+  live again with what it holds; the content the edit replaced stays
+  retired.
+- M10 (both sides; the lead's measurement on real APFS): on APFS and
+  HFS+ two names are one where NFC and full case folding make them one
+  (`Straße`/`STRASSE`, `ẞ`/`ss`), which the engine's simple folding keeps
+  apart. The merge, the stand-in and the `name_clash` truth read
+  `name::one_name_key`, which joins what either key joins.
+- Seed 22960 (a checker fault, the exact outcome): a folder carries no
+  time in a trace, so the stamp of a folder's conflict copy is not
+  compared.
+- Seed 20711 (a checker fault, I8's rule for an item moved into a
+  folder the device cannot hold): a row still in the snapshot of the step
+  that lost the base (a confirmed replaced root, a restore) was read as
+  synced afresh; a row counts from the step that writes it.
+- Seed 22847 (the lead's ruling): a conflict copy is named after the
+  device's name for the file, "the name the person knows": where the
+  device cannot hold Hearth's new name and keeps its own, the copy takes
+  that one, beside it.
+- Engine faults (the model right; sent on by the lead): 22949, 22981,
+  22899, 23103, 23187, and the R27 group 20530, 22935, 22967, 22968,
+  23051 (the lead: no row is taken up for a content not read in this
+  life of the database), 23157 (the lead: `recovered/` only for the
+  temporaries of operations the engine does not know, after a lost
+  database; a known download's temporary is resumed or discarded, a root
+  that vanished between changes nothing). 23103 the lead confirmed where
+  the volume tells a new file from an edit (birth time or file id); on a
+  volume without birth times (NFS) the engine's reading of the new file
+  as an edit (`read_only_edit` with a name clash) is to be allowed: not
+  built yet, open.
 
 ### MR27 (2026-11-28; the simulator's race family, R27)
 

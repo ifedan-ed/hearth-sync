@@ -889,10 +889,22 @@ pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
             Event::Admin(AdminOp::Restore | AdminOp::RestoreFound) => ever.clear(),
             _ => {}
         }
+        // A row counts from the step that writes it: one still held at
+        // the step that lost the base (the confirmation of a replaced
+        // root, a restore), which the engine drops at its next request,
+        // is not synced again by being seen there (the simulator's seed
+        // 20711 on a98d893: the rows the confirmation lost were still in
+        // that step's snapshot and were read as synced afresh).
+        let before = trace.before(i);
         for (name, d) in &step.after.devices {
-            ever.entry(name.clone())
-                .or_default()
-                .extend(d.synced.ids.values().copied());
+            let had = before.device(name).map(|b| &b.synced.ids);
+            ever.entry(name.clone()).or_default().extend(
+                d.synced
+                    .ids
+                    .iter()
+                    .filter(|(p, id)| had.is_none_or(|h| h.get(*p) != Some(*id)))
+                    .map(|(_, id)| *id),
+            );
         }
         if !matches!(step.event, Event::Settled) {
             continue;
@@ -2416,15 +2428,23 @@ pub struct OutsideChange {
 /// since; or new in the computer's trash at this step, under that file's
 /// own name and its place (or a place inside the engine's own folder,
 /// where a replaced file is trashed from: 3.7). A coincidence elsewhere
-/// does not count. Two removals pass apart: what the person removed
+/// does not count. Three removals pass apart: what the person removed
 /// with the `no_trash` listing's "Remove" (3.7: "the engine never
-/// chooses that itself"), and the accepted risk of R52
-/// ([`outside_changes`]).
+/// chooses that itself"), the accepted risk of R52
+/// ([`outside_changes`]), and, by the owner's ruling of 2026-12-06
+/// ("Hearth is source of truth"), the synced content of an entry that
+/// Hearth's side had already replaced, moved away or removed when the
+/// device took Hearth's state: no copy of it is owed anywhere, whatever
+/// the mount keeps, except on outside storage (`external`, `remote`),
+/// which keeps the computer's trash (R55 as amended the same day;
+/// `Removal::changed_on_hearth`). What stays protected
+/// is what Hearth never received: a local edit, a new file (I2).
 ///
 /// Also: no engine step makes a content vanish from everywhere at once,
-/// except a delete the engine sends on a mount without trash and a
-/// replace on a mount without versions, which the contract makes final
-/// (sync-api 17, I1 row).
+/// except a delete the engine sends on a mount without trash, a replace
+/// on a mount without versions, which the contract makes final
+/// (sync-api 17, I1 row), and the device's last copy of a synced content
+/// Hearth's side changed, by the ruling above.
 ///
 /// That a version the people kept is still somewhere when the run
 /// settles is checked in [`crate::outcome`].
@@ -2527,6 +2547,7 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
             out.extend(judged.violations);
             let mut excused: BTreeSet<Hash> = judged.removed_by_person;
             excused.extend(by_program);
+            excused.extend(judged.from_hearth);
             excused.extend(judged.accepted.iter().map(|c| c.content.clone()));
             accepted.extend(judged.accepted);
             if !is_final_write(&step.event, &before.server) {
@@ -2611,6 +2632,10 @@ struct Judged {
     removed_by_person: BTreeSet<Hash>,
     /// Removals passed as R52's accepted risk.
     accepted: Vec<OutsideChange>,
+    /// Synced contents that left because Hearth's side changed their
+    /// entry (the owner's ruling of 2026-12-06,
+    /// [`Removal::changed_on_hearth`]): Hearth is the source of truth.
+    from_hearth: BTreeSet<Hash>,
 }
 
 /// One engine step of one device, judged for what it took off the
@@ -2694,6 +2719,13 @@ impl Removal<'_> {
                 });
                 continue;
             }
+            if self
+                .changed_on_hearth(h, &entries, &paths, a, before)
+                .is_some()
+            {
+                judged.from_hearth.insert(h.clone());
+                continue;
+            }
             judged.violations.push(violation(
                 Guarantee::I1,
                 self.step,
@@ -2752,6 +2784,70 @@ impl Removal<'_> {
                 .is_some_and(|(_, m)| m.trash && !m.versions)
     }
 
+    /// Whether the device's file at `q` stands for entry `id`, synced at
+    /// `row`: it is at its synced row (or the place the pair maps to that
+    /// row), or where Hearth has the entry now (`place`), when the device
+    /// moved it there in the same round before its row was written (seed
+    /// 3342), or where its person renamed it to, the move not yet sent:
+    /// the file is that entry's still, by the row it had when it was
+    /// moved (the simulator's quick seeds 20869 and 20511: the download
+    /// was put in place under the folder's new name before the folder's
+    /// move went up).
+    fn file_of_entry(
+        &self,
+        id: EntryId,
+        row: &str,
+        q: &str,
+        listings: &Listings<'_>,
+        place: Option<&String>,
+    ) -> bool {
+        let q = nfc_path(q);
+        q == row
+            || listings.to_hearth(&q) == row
+            || place.is_some_and(|p| *p == q)
+            || self
+                .history
+                .rows_when_moved(self.device, &q)
+                .iter()
+                .any(|(entry, _)| *entry == id)
+    }
+
+    /// The owner's ruling of 2026-12-06, "Hearth is source of truth": the
+    /// entry whose change on Hearth's side lets content `h` leave the
+    /// device with nothing kept. `h` is the synced content of that entry
+    /// (one of its rows, `entries`), the device's file standing for it
+    /// held exactly that content (one of `paths`), and before this step
+    /// Hearth no longer had the entry with that content: a person on the
+    /// web or another device, or a backend act, replaced, moved away or
+    /// removed it, and the device takes Hearth's state. "A Hearth-made
+    /// replacement or removal of content equal to the device's synced
+    /// content is not a loss, whatever the mount's settings." Except on
+    /// outside storage (R55 as the owner amended it the same day:
+    /// `ServerView::on_outside_storage`), which keeps the computer's trash
+    /// as before. A content Hearth never received (a local edit, a new
+    /// file) has no such row and is judged as before: kept by a conflict
+    /// copy or put back (I2).
+    fn changed_on_hearth(
+        &self,
+        h: &Hash,
+        entries: &[(EntryId, &String)],
+        paths: &[&String],
+        a: &DeviceView,
+        before: &Snapshot,
+    ) -> Option<EntryId> {
+        let listings = Listings::of(a);
+        let hearth = &before.server.tree;
+        entries.iter().find_map(|(id, row)| {
+            let place = hearth.path_of(*id);
+            let still = place.is_some_and(|p| hearth.hash_at(p) == Some(h));
+            let standing = paths
+                .iter()
+                .any(|q| self.file_of_entry(*id, row, q, &listings, place));
+            let outside = before.server.on_outside_storage(row, *id);
+            (!still && standing && !outside).then_some(*id)
+        })
+    }
+
     /// The entry whose backend act R52 (R54) accepts this removal for: on a
     /// mount with `versions`, a backend act replaced content `h` in that
     /// entry, and the device now holds another content where the entry's
@@ -2772,28 +2868,8 @@ impl Removal<'_> {
         let hearth_after = &self.trace.steps[self.step].after.server.tree;
         entries.iter().find_map(|(id, row)| {
             let versions = before.server.mount_of(row).is_some_and(|(_, m)| m.versions);
-            // Where the entry's file is: at its synced row, or where
-            // Hearth has the entry now, when the device moved it there in
-            // the same round before its row was written (seed 3342).
             let place = hearth_after.path_of(*id);
-            // Or where its person renamed it to, the move not yet sent:
-            // the file is that entry's still, by the row it had when it
-            // was moved (the simulator's quick seeds 20869 and 20511: the
-            // download was put in place under the folder's new name
-            // before the folder's move went up).
-            let at_entry = |q: &str| {
-                let moved = || {
-                    self.history
-                        .rows_when_moved(self.device, q)
-                        .iter()
-                        .any(|(entry, _)| entry == id)
-                };
-                let q = nfc_path(q);
-                q == **row
-                    || listings.to_hearth(&q) == **row
-                    || place.is_some_and(|p| *p == q)
-                    || moved()
-            };
+            let at_entry = |q: &str| self.file_of_entry(*id, row, q, &listings, place);
             // Or the entry left Hearth's current files (sync.md R54,
             // the owner's decision on M22 of 2026-12-04: "The accepted
             // risk is about the content, not the step: a synced content

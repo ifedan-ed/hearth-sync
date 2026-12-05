@@ -2,6 +2,37 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-06: Hearth is source of truth; span 68000's seeds; the simulator's model-only list (sync-model, branch model-fix, not merged)
+
+Logs in .work/logs8, each with its command as the first line.
+
+- The owner's ruling "Hearth is source of truth" and R55 as he amended
+  it the same day: a Hearth-made replace or removal of the device's
+  synced content is no loss on primary storage, whatever the mount
+  keeps; outside storage (`external`, `remote`) keeps the computer's
+  trash and the `no_trash` hold. I1 (`Removal::changed_on_hearth`,
+  `ServerView::on_outside_storage`), the `no_trash` truth and the
+  stand-in follow it; the mutant `HoldsWhatHearthChanged` replaces
+  `UnlinksWhereHearthKeepsNothing`. tests/source_of_truth.rs: five of
+  its tests fail on a98d893 (r2-old-a98d893.log; the local-edit one, a
+  guard, passes there too). Seed 68361 passes. Tests that pinned the
+  trash on primary storage now pin "follow Hearth"; those about the
+  listing's truth run on outside storage; four companions whose rule is
+  gone were removed (seeds 927, 16900 and 1491's kept, 20574's and the
+  second review's finding 4 moved to outside storage).
+- Seed 69578: a stand-in fault (a share's leave told at its return with
+  no mounts answer). Seed 69736: a checker fault (a content re-lived at
+  a rename back into sync though the file was edited out there). M10: the
+  merge, the stand-in and the clash truth read `one_name_key` (APFS full
+  folding). Seed 22847 (the lead's ruling): a conflict copy takes the
+  device's name. Each test fails on a98d893 (r4-old-review13.log).
+- The simulator's 16 model traces (sim 34e16b6) replayed with the model
+  at a98d893 (sim-old-a98d893.log, 15 red) and here (sim-new-1.log, 11
+  red): 20711 and 22960 (checker faults), 22847 and M10 fixed; the 11
+  left are engine faults by the lead's rulings (docs/model.md, "Seeds of
+  span 68000 and the simulator's model-only list").
+- Open: 23103's allowance on a volume without birth times (NFS).
+
 ## 2026-12-05 (late night): the twelfth review answered (sync-model, branch model-fix, not merged)
 
 The review: origin/review-model12 35264b3,

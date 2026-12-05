@@ -314,6 +314,27 @@ pub fn name_key(volume: Volume, name: &str) -> String {
     }
 }
 
+/// The key under which a device can hold two names as one item at most:
+/// equal where the engine's estimate ([`name_key`]) or the volume itself
+/// ([`volume_key`]) calls the two one name. R4: a `name_clash` is true
+/// "when another item in the same folder ... has the same name under this
+/// volume's rules or under Hearth's"; and a merge that gives two items
+/// names one of these keys joins puts them at one name on the disk. Of
+/// the two keys it is the coarser: on APFS and HFS+ the volume's (NFC and
+/// full case folding, which joins all that simple folding joins, and `ß`
+/// with `ss` and `ẞ` besides: the simulator's M10, measured on real APFS
+/// by the lead); on every other volume the engine's (ext4 keeps bytes as
+/// given; NTFS and FAT join by their upcase table, which simple folding
+/// covers, and keep a composed and a decomposed spelling apart, which
+/// NFC joins).
+#[must_use]
+pub fn one_name_key(volume: Volume, name: &str) -> String {
+    match volume {
+        Volume::Apfs | Volume::HfsPlus => volume_key(volume, name),
+        Volume::Ext4 | Volume::Nfs | Volume::Ntfs | Volume::Fat => name_key(volume, name),
+    }
+}
+
 /// The key a volume itself holds two names as one by: what its file
 /// system does, by the table of sync.md 3.8. It is not [`name_key`]: that
 /// one is the engine's estimate, "never the truth" (3.17, R7), and the
