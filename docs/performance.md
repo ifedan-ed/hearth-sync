@@ -34,12 +34,9 @@ The test machine takes no timings; the cost by reading:
 - Each node planned reads its marks on both sides (two point reads) to
   end an approval that the plan no longer holds; with an approved mark,
   its print (a walk up Hearth's path).
-- An answer pages through the dirty nodes once, and the journal.
-- The sweep for operations whose approval news overtook
-  (`turn_back_overtaken_approvals`) runs at the start of every pass:
-  the look of the previous section, once per operation in the journal
-  (up to `max_ops_in_flight`), where before it ran only at each
-  operation's own step.
+- When one operation's approval is found overtaken at its step, the
+  look of the previous section runs once for every operation in the
+  journal (up to `max_ops_in_flight`), once per such news.
 
 ## 2026-12-05: the rounds after 6947237 (core-fix, 57b151c and after): not measured, the cost by reading
 

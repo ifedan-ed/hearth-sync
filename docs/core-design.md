@@ -853,10 +853,13 @@ A hold keeps names and moves, never unsent content.
      entry's id, etag and hash, the contents on both sides, the folder
      and name on the device, the whole path on Hearth). An answer
      approves exactly those items, as shown, and those counts start
-     again from nothing (`Write::ApproveMassItem`). An item shown that
-     the plan no longer holds when the answer is taken (its node gone,
-     or neither waiting to be planned nor in the journal) is not
-     approved; its mark ends.
+     again from nothing (`Write::ApproveMassItem`). The answer is taken
+     at the start of the next pass, before anything is planned, so that
+     pass's decisions end the approval of an item whose change went
+     away (point 4). An item shown whose change was already carried out,
+     or whose node is gone, is approved as well and carries nothing: its
+     print is of the state the change ended, and node numbers are never
+     given again.
   4. An approval carries an item while the plan holds that change of
      that item with that print, and no longer: its mark ends when the
      plan decides the node clean or decides an operation that is not
@@ -873,9 +876,9 @@ A hold keeps names and moves, never unsent content.
      nothing. An operation in the journal that has not begun (a download
      before its swap; any other counted kind before its first step)
      whose approved items are no longer as shown is turned back, all
-     such operations together, at the start of the next pass and at the
-     step of the first one found (`turn_back_overtaken_approvals`), and
-     the pass
+     such operations together, at the step of the first one found (the
+     plan pass that follows the news plans nothing of a node in the
+     journal; `turn_back_overtaken_approvals`), and the pass
      journals no counted change while one of them is still leaving the
      journal (a download's temp file being cleared): what overtook them
      is counted in one pass and asked about before any of it runs. An
@@ -1197,7 +1200,13 @@ there, a download's temporary file, or that it
 wrote more than single items; every row counts, as in rule 2), and the test kit's disk and Hearth ask it
 at every call with the paths, entries (with the folders above them) and
 places the call names (`DiskCall`, `HearthCall`, `FakeFs::durability`,
-`FakeRemote::durability`). With batches pending a call fails the test
+`FakeRemote::durability`). The folders above an entry are those the
+device's pictures give it where it has a picture of the entry, as the
+engine's rule reads them: an entry Hearth moved that the device has not
+heard of sits in a folder the device cannot know of (a shrunk case of the
+R1 property, `props_r1::regression_r1_an_answer_then_hearth_not_reached_keeps_the_durability_boundary`,
+held an upload back for a batch about the folder the file had been moved
+into unheard; the same at 84e1758). With batches pending a call fails the test
 when one of them was wide, when it moves or removes a folder, when it is
 a change that names nothing (a marker, an acknowledgement), when one of
 its paths is at or under a pending path or, for a change, above one, or

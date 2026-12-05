@@ -2,6 +2,33 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (late): the engine author's round after 84e1758 (in progress; the end-head entry follows)
+
+For the owners of `crates/sim`, `crates/remote` and `crates/fs` (public
+types of the core changed, AGENTS.md):
+
+- `MassCountRow::total` is removed (schema 16 drops `mass_count.total`):
+  the guard's line is read from the store at each pass that judges a
+  count, never kept.
+- `Store::mass_approved_nodes(mount, side)` is new and required: the
+  nodes whose item an approval carries (the simulator's store wrapper
+  needs it).
+- `Engine::approve_mass_change` and `MassChangeView` are unchanged; the
+  view's `total` is the line read at the question.
+- The test kit (`crates/core/src/testkit`, `memstore/witness.rs`): the
+  durability witness reads the folders above a Hearth call's entry from
+  the device's pictures where it has one, as the engine's rule does
+  (a shrunk case of the R1 property, failing at 84e1758 as well:
+  f3-dur-old2.log, after: f3-core-l.log); a new witness starts with the
+  store's pictures.
+
+Done so far, each in docs/decisions.md with its scenes: the sixth
+review's guard rewrite and rulings N5, N6 (6f067cd); a share's folder
+made again empty without birth times, unseen and seen missing (77aa78c);
+E80 (seed 20607), the lead's rulings on R1's line pinned, the rewrite's
+mutants and two redundant pieces removed (this commit). Logs are in the
+engine author's worktree, `.work/`.
+
 ## 2026-12-05 (night): the engine author's round after 6947237 (survivors, the real-disk merge, the fourth review)
 
 Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin).
