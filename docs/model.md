@@ -2418,6 +2418,75 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### The tenth review's findings 1, 2 and 3 (2026-12-05)
+
+docs/reviews/2026-12-05-model-delta-3.md (review-model9). Finding 1
+(blocking) and 2: `readings::mount_folders` gave every earlier place of a
+mount on Hearth, where the disk has a folder, that mount's known names,
+whatever folder stood there: another mount's folder now at that place
+(Club's at `Team`, where Crew's mount was), or the person's own home
+folder made there after the device carried the move out, borrowed
+Crew's names; on `nfs` a share's file was deleted and the person's file
+sent into a share, or a home folder deleted and made anew. Now an
+earlier place lends the names only where the folder there is no other
+synced entry's (no synced row, or the mount's own root row): the
+simulator's race of a mount's folder made again at its old place before
+the engine's rename keeps its reading. Finding 3: the rule of an entry
+kept out of a folder the device cannot hold asked only of the synced
+rows held at the settled point, so a device that dropped its rows took
+the entry away unreported. Now it asks of every entry the device has
+held a row of since its base was last lost (a deleted database, or a
+replaced root its person accepted: seed 20711 stays green).
+`review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
+.work/logs3/rd10-old.log).
+
+### One lasting step no longer ends the exact outcome (the tenth review's must-fix; 2026-12-05)
+
+docs/reviews/2026-12-05-model-delta-3.md (review-model9): one `admin
+refuse` anywhere in a run (and `e2ee-required on`, `deny`, `deny-end`,
+`no-trash`, `in-use`, `in-use-end`) turned off the exact settled outcome
+for the rest of the run (`blocked_ever`), and the generator draws all of
+them. Now `outcome::exact_windows` keeps the exact outcome beside such a
+step and sets aside, for the rest of the run, only what the merge knows
+nothing of (`SetAside`): for a refused, denied or in-use path, the item
+there, what is below it, the folders above it (R44 keeps them for it)
+and its conflict copies beside it; for the encryption policy, the items
+of home (the mount it binds); for a device without a trash, the items it
+lists `no_trash` (its removals kept on the device, R52) and what is
+related to them. A rename, move or copy that touches a set-aside place,
+or goes between home and a mount while home is set aside, makes its
+window inexact. Before, such a step also made its own window inexact;
+now the window is judged beside it.
+`review10_refuse_finding_one_unrelated_refusal_lets_each_wrong_run_pass`
+(the review's probe, failing on 664d048),
+`review10_refuse_every_lasting_step_keeps_the_exact_outcome_beside_it`
+(each other step; failing there too), and the allowed twins
+`review10_refuse_the_stand_ins_runs_with_a_refusal_first_pass`. With a
+model mutant that forces the old behaviour, those two tests fail; no
+test of the mutants suite (0 of 57) and no regression (0 of 678) does.
+
+### A denial's listing after its end (2026-12-05; the simulator's named scene `sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name` and its seed 21900)
+
+The simulator's adapter now records `deny-end` where a settle lifts a
+denial. The lead: "A listing that was true while the deny stood must not
+be called untrue at the very settled point that lifts it, before the
+device has had a step to read the file again; and it must be called
+untrue if it still stands after the device has read. One rule for both
+scenes." In the named scene the engine ran on after the end (a changes
+read, its listings) without reading the denied path again, so "a step"
+cannot mean any engine step. Built: after a `deny-end`, the device's
+listing for the denial stays true until it reads the path again (an
+upload from it, or a change of its engine's on the disk there:
+`History::denials_ended`), and, as R46's slow timer retries such an item,
+at most a period of the slow timer after the end
+(`check_quota_retry_due`, by `History::denial_ended_at`).
+`a_listing_for_a_denial_stays_true_at_the_settled_point_that_lifts_it`
+(the old checker: the simulator's I10; also ten minutes later, nothing
+read); its companions
+`a_listing_for_a_denial_is_untrue_once_the_device_has_read_again_or_its_retry_is_due`.
+Replayed on origin/sim-final dc8e533 with this model: the named scene
+and quick seed 21900 pass.
+
 ### The folder's row wins once Hearth deleted the old entry (the simulator's seed 21612; 2026-12-05)
 
 The lead: "the folder's row wins. When Hearth has DELETED the entry
