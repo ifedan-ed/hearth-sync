@@ -48,6 +48,16 @@ docs/decisions.md has each point in full. One commit per item.
   before. Mutants SD1, SD2 killed; SD3, SD4 survive (below). The
   lead's question on a folder moved into a folder the device cannot
   hold: already as ruled, pinned by a scene.
+- Item 2b (the simulator's races/rights-edit-N-back): a write refused
+  403 `no_permission` though the rights the device holds allow it has
+  the mounts read again, once, and the item planned again on the
+  answer; a second such refusal is listed and left (R46 kept as
+  written; the lead's first rule, the slow timer, was withdrawn
+  against R46's text). decisions.md has the table of every listing
+  kind and what wakes it. `tests/rights_refused.rs`, 7 scenes, 5 fail
+  before. Mutants RR1 to RR11: RR10 survives (below). The test kit: a
+  session into a share can finish (its epochs were judged against
+  home's alone).
 - The heavy run's one red test, `crates/store/tests/crash.rs`: its
   writer made nodes without their mount, which `check_consistency`
   refuses since 0242c07; the check is right, the fixture now writes the

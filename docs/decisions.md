@@ -2,6 +2,99 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: a write refused for rights the device holds has the mounts read again, once (the simulator's scenes races/rights-edit-6-back to -8-back; the lead's ruling; R46 as written)
+
+A share turns read-only on Hearth while a device's upload is under
+way; the upload's finish is refused 403 `no_permission`; the share
+turns writable again before the device has read the mounts. The
+device listed the file `read_only` (true by the refusal) and, 7,300 s
+later, had sent nothing more: the edit stayed unsent with the share
+writable. R46 leaves an item refused for rights to "a change that the
+feed or the disk reports", and never to the slow timer. The feed
+cannot report this change: the device learned of the lost right only
+by the 403, never by a mounts answer, so when the right is back the
+mounts tag is the one it holds and nothing is ever told.
+
+The rule, with R46 unchanged: a 403 `no_permission` on a write that
+the rights the device HOLDS allow contradicts the mounts it holds. The
+mounts are read again, one request for that refusal (not a poll), and
+the item is planned again on the answer
+(`Engine::refused_against_held_rights`, `held_rights_allow`,
+`fail_op`):
+
+- Hearth still gives no right: the answer says so, the plan lists the
+  item by the rights now held, and the feed reports their return (the
+  tag differs then).
+- Hearth gives the right (the same rights as held): the write goes
+  once more.
+- A second 403 for the same item while nothing changed the rights
+  since: a server that contradicts itself (its mounts say yes, its
+  write says no). Known and not retried: the item is listed
+  `read_only` and left to a change of the item or of the mounts. No
+  timer, no further request (three slow periods pass with none). A
+  later change of the item is tried once, with no read of the mounts.
+- A 403 the held rights already explain (a mounts answer took the
+  right away between the plan and the step): no mounts are read.
+- The note of a node ends with its next operation that is done, and
+  all notes end when a mounts answer changes a mount's rights. In
+  memory: after a start a listed item is planned again, which costs
+  one write and, if refused, one read of the mounts.
+
+The right a write needs: to replace content, update; to make a file
+or folder, create; to delete, delete; to move or rename, delete and
+create. A move the person made keeps its own answer to 403 (undone on
+the device, the mounts read: R18, `op_move_remote`).
+
+Every listing kind, and what has its item tried or decided again
+(besides a start, which plans every listed item again but those of
+R46's slow retry):
+
+| listing | where it comes from | what ends or retries it |
+| --- | --- | --- |
+| `locked`, `quota`, `scan_unavailable` | Hearth's refusal of a write (423, 507, 503) | the slow timer, one write per period counted from the refusal (R46); a lock once more at its `until`; a change of the item |
+| `read_only` by a refusal (403 `no_permission`) | Hearth's refusal of a write the held rights allowed | the mounts read it causes, once; then a change of the item or of the mounts' rights. Never a timer (R46) |
+| `read_only` by the rights held | the plan (no right to update, create or delete; an edit kept as a conflict copy; a delete brought back) | a mounts answer that changes the mount's rights or path; a change of the item |
+| `infected` | Hearth's refusal (422) | never sent again unchanged; a change of the file |
+| `name_refused` | Hearth's refusal of the name, or the plan (a name Hearth would refuse) | a rename of the item; never a timer |
+| `e2ee_required` | Hearth's refusal (403) | each `policy` item of the home mount's feed and a listing of home (contract (q)); a change of the item |
+| `refused` (a mount's root, cross-storage, crypt, a faulty request, an unknown 4xx) | Hearth's refusal | a change of the item |
+| `hash_mismatch` | the bytes failed their check again and again | the slow timer; a change of the item |
+| `in_use` | the disk (another program holds the item), twice in a row | the slow timer; any read of its folder |
+| `denied` | the disk's access rules | a refused read: the slow timer and a read of its folder; a refused write: the slow timer after a look at the place finds it open, and a read of its folder |
+| `no_space` | the disk, or the room measured before a download | the space timer (`space_check_s`): when the item fits its listing ends and it is planned again; a start measures at once |
+| `no_trash`, `other_volume` | the disk | a change of the item or of Hearth's side; for `no_trash` the person's Remove |
+| `still_changing` | the file changed under the engine's work on it | its next step that is done |
+| `name_clash`, `name_not_holdable` (also `other_name`) | the plan | decided afresh at every plan of the item; the holder's change or departure, a rename, the end of the holder's own listing |
+| `mount_root_missing`, `mount_place_taken`, `mount_gone`, `not_selected` | the plan, the mounts | a read that finds the folder back or moved away, a mounts answer, the person's choice |
+| `kept_for_ignored`, `holds_listed` | the plan (a folder Hearth deleted kept for what it holds) | the folder emptied, or a folder of its name arriving on Hearth |
+| `symlink`, `special`, `e2ee_unsupported` | a read of the folder (items sync never takes) | the next read of the folder that no longer finds them |
+| `recovered` | the engine's own (a file taken to `recovered/`) | listed once; the person |
+| `swap_interrupted` | a circle of names not carried through (R53) | Hearth's place free, by the feed |
+| `stuck` | the engine found no way forward (a fault) | any change of the item or of what it waits for |
+
+Of all of these only `read_only` by a refusal could be ended by a
+change of state that the feed fails to report, which is what this
+entry closes.
+
+Regressions, tests/rights_refused.rs (7 scenes; 5 fail before): the
+simulator's shape, in one request and in a session whose finish is
+refused (the edit is up within the same settle, nothing listed, one
+read of the mounts; and a later refusal of the same file is a first
+one again); a new file, a new folder and a delete; rights still gone
+at the mounts read (a neighbour); the second refusal (listed, one
+mounts read, two writes, nothing across three slow periods, then one
+try at the person's next save); a later refusal of the same item (no
+second mounts read); a refusal the held rights explain, for update,
+create and delete (no mounts read; a neighbour in its end); a change
+of the rights ending what was confirmed. Mutants RR1 to RR11: RR10
+survives (the rights a rename on Hearth needs: no scene refuses one
+for rights the device holds; said at the code).
+
+The test kit: a session's finish judged the session's epochs against
+the home storage's epoch alone, so a session into a share could never
+finish (412 `epoch`, for ever); it judges them as a request's own are
+judged. No scene had finished a session in a share before.
+
 ## 2026-12-05: a deleted file that must come back, under a name of Hearth's the volume cannot hold, comes back under the name it had (the simulator's seed 21045); a folder moved into a folder the device cannot hold (the lead's question)
 
 Seed 21045, on a volume with Windows' names: the person deletes

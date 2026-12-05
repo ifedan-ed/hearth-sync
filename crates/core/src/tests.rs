@@ -33,6 +33,7 @@ mod r42_r51;
 mod r52;
 mod r53;
 mod recovery;
+mod rights_refused;
 mod rulings;
 mod rulings_r20_r41;
 mod rv8_birth;

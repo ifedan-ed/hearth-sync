@@ -73,7 +73,7 @@ use super::{Engine, EngineResult, OpRuntime};
 use crate::env::Env;
 use crate::failure::{Failure, backoff_ms, classify_fs, classify_remote};
 use crate::fs::{FsError, FsResult, layout};
-use crate::ids::{FileId, Hash, Kind, MountId, NodeId, RemoteId};
+use crate::ids::{FileId, Hash, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::names::{LocalName, LocalPath, conflict_name, format_date, key_of_str, to_nfc};
 use crate::remote::{
     Entry, Epochs, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest, RemoteError,
@@ -148,6 +148,10 @@ struct Fail {
     /// open (`FsError::InUse`): counted, and listed `in_use` at the
     /// second such failure in a row (`IN_USE_BEFORE_LISTING`).
     in_use: bool,
+    /// Hearth refused the request 403 `no_permission`: when the rights
+    /// the device holds allow the write, the mounts are read again
+    /// (`Engine::refused_against_held_rights`).
+    no_permission: bool,
 }
 
 impl Fail {
@@ -164,6 +168,7 @@ impl Fail {
             epochs_owed: false,
             lock_until_us: None,
             in_use: false,
+            no_permission: false,
         }
     }
 
@@ -173,6 +178,7 @@ impl Fail {
 
     fn remote(e: &RemoteError) -> Fail {
         let mut f = Fail::new(classify_remote(e));
+        f.no_permission = e.code() == Some(&ErrorCode::NoPermission);
         f.entry = e.entry().cloned();
         f.not_found = e.code() == Some(&ErrorCode::NotFound);
         f.refusal = e
@@ -564,6 +570,7 @@ impl<S: Store> Engine<S> {
         if op.kind == OpKind::MoveLocal {
             self.refused_moves.remove(&op.node);
         }
+        self.refused_against_held_rights.remove(&op.node);
         self.commit(b)?;
         Ok(())
     }
@@ -770,6 +777,17 @@ impl<S: Store> Engine<S> {
             return self.commit(vec![Write::PutOp(op), w]);
         }
         self.count_in_use(&op, &mut f);
+        // A write refused for rights that the rights the device holds
+        // allow: what it holds of the mounts is not what Hearth has
+        // now. The mounts are read again, once, and the item is planned
+        // again on that answer (`refused_against_held_rights`).
+        if f.no_permission
+            && self.held_rights_allow(&op)?
+            && self.refused_against_held_rights.insert(op.node)
+        {
+            self.mounts_stale = true;
+            f.failure = Failure::Replan;
+        }
         // The engine made its step for the item's change and the
         // outside did not take it (no answer, a refusal, a disk that
         // would not): the file's next save is an edit that waits for
@@ -1392,6 +1410,39 @@ impl<S: Store> Engine<S> {
     /// (R53) every member's and the folders they move between. Their
     /// epochs are what the write carries (8.1), and a 412 `epoch` resyncs
     /// each of them (6.8).
+    /// Whether the rights the device holds of the mounts a write was
+    /// planned on allow that write: to replace a file's content, the
+    /// right to update; to make a file or folder, to create; to delete,
+    /// to delete; to move or rename, both to delete and to create
+    /// (sync-api.md 5.3). A mount no longer known allows nothing.
+    fn held_rights_allow(&self, op: &OpRow) -> EngineResult<bool> {
+        let need = match op.kind {
+            OpKind::Upload => Perms::UPDATE,
+            OpKind::UploadNew | OpKind::MkdirRemote => Perms::CREATE,
+            OpKind::DeleteRemote | OpKind::DeleteRemoteFolder => Perms::DELETE,
+            // (No scene refuses a rename on Hearth for rights the
+            // device holds: mutant RR10 survives. A move the person
+            // made has its own answer to 403, in `op_move_remote`.)
+            OpKind::MoveRemote | OpKind::ConflictAsideRemote | OpKind::SwapRemote => {
+                Perms::DELETE | Perms::CREATE
+            }
+            // No write on Hearth.
+            OpKind::Download
+            | OpKind::MkdirLocal
+            | OpKind::MoveLocal
+            | OpKind::DeleteLocal
+            | OpKind::RemoveLocalFolder
+            | OpKind::ConflictAsideLocal => return Ok(false),
+        };
+        let held = self.store.mounts()?;
+        for id in self.mounts_a_write_reads(op)? {
+            if !held.iter().any(|m| m.id == id && m.perms.allows(need)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn mounts_a_write_reads(&self, op: &OpRow) -> EngineResult<BTreeSet<crate::ids::MountId>> {
         let mut nodes = vec![op.node];
         nodes.extend(op.target_parent);

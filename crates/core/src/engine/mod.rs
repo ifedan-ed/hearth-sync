@@ -410,6 +410,30 @@ pub struct Engine<S: Store> {
     /// or against a holder (`Planner::cannot_sync`).
     clash_not_decided: BTreeSet<NodeId>,
     refused_moves: BTreeSet<NodeId>,
+    /// The nodes whose write Hearth refused 403 `no_permission` though
+    /// the rights the device held allowed it, since their last
+    /// operation that was done and the last mounts answer that changed
+    /// a mount's rights.
+    ///
+    /// Such a refusal contradicts the mounts the device holds: rights
+    /// were taken away and the device has not heard. R46 leaves an item
+    /// refused for rights to "a change that the feed reports", and the
+    /// feed cannot report this one when the rights come back before
+    /// the device has read the mounts: the mounts tag is then the one
+    /// it holds, and nothing is ever told (the simulator's scenes
+    /// races/rights-edit-6-back to -8-back: the edit stayed listed
+    /// `read_only` and unsent for good with the share writable). So the
+    /// first such refusal of a node has the mounts read again, one
+    /// request, and the node planned again on that answer: if Hearth
+    /// still gives no right the plan lists it by the rights held, and
+    /// the feed reports their return; if it gives the right, the write
+    /// goes once more. A second refusal while the node is in this set
+    /// is against rights just confirmed, a server that contradicts
+    /// itself: listed `read_only`, and left to a change of the item or
+    /// of the mounts, with no timer and no further request. In memory:
+    /// a start plans a listed item again, which costs one write and
+    /// one mounts read.
+    refused_against_held_rights: BTreeSet<NodeId>,
     orphan_temps_pending: bool,
     /// Items found under one of the engine's moving names that no node or
     /// operation names (`names::is_moving_name`): a person's item a crash
@@ -542,6 +566,7 @@ impl<S: Store> Engine<S> {
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeSet::new(),
+            refused_against_held_rights: BTreeSet::new(),
             orphan_temps_pending: false,
             stray_moving: BTreeSet::new(),
             orphan_retry_ns: None,
@@ -1056,6 +1081,7 @@ impl<S: Store> Engine<S> {
         self.lock_ends.remove(&n);
         self.with_problem.remove(&n);
         self.refused_moves.remove(&n);
+        self.refused_against_held_rights.remove(&n);
         self.split_deletes.remove(&n);
         self.split_off.remove(&n);
         self.mismatches.remove(&n);

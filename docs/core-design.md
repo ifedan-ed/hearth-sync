@@ -840,8 +840,11 @@ the last request of each node that Hearth refused for the state it
 assumed (not sent again before the entry is read, E23), when free space is measured next for what waits for space,
 the items found under a moving name that nothing names (taken to
 `recovered/`), how many steps of each node in a row the disk refused as
-in use (listed at the second: a restart costs one more try), the old
-places of the folders the engine renamed itself (until a full scan has
+in use (listed at the second: a restart costs one more try), the
+files whose last step the outside did not take (not counted as still
+changing at their next save), the nodes whose write Hearth refused for
+rights the device held (the mounts are read again once for each), the
+old places of the folders the engine renamed itself (until a full scan has
 read over them; `engine/moved.rs`; the one that may outlive its node,
 since it is only asked where the folder is and never written for).
 Of the others none outlives its node: the batch that removes a node from the
