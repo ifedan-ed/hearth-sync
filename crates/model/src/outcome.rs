@@ -2090,10 +2090,22 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         out.retain(|(went, _)| !is_within(went, &from_n));
                     }
                     // (Such a move unseen was no delete for sync either: what
-                    // the rename in retired is live again.)
+                    // the rename in retired is live again, if the file
+                    // brings it back. One edited out there holds the
+                    // person's new content: that edit replaced the old one,
+                    // which stays retired; seed 69736: a copy renamed to
+                    // `Thumbs.db`, edited there and renamed to `n4`, all
+                    // offline, which the engine sends as the entry's edit
+                    // and move.)
+                    let brought_back = |h: &Hash| {
+                        dv.tree
+                            .entries
+                            .iter()
+                            .any(|(q, k)| is_within(&nfc_path(q), &to_n) && k.hash() == Some(h))
+                    };
                     if let Some(out) = taken_out.get_mut(d) {
                         out.retain(|(went, h, place)| {
-                            if !(is_within(went, &from_n) && a_move_unseen(h)) {
+                            if !(is_within(went, &from_n) && a_move_unseen(h) && brought_back(h)) {
                                 return true;
                             }
                             retired.remove(&(h.clone(), place.clone()));
@@ -3633,8 +3645,8 @@ fn compare_exact(
     let by_path = tree_diff(
         i,
         None,
-        &without_ignored(&expected_server),
-        &without_ignored(&after.server.tree),
+        &compared(&expected_server),
+        &compared(&after.server.tree),
     );
     if by_path.is_empty() {
         out.extend(entries_misplaced(w, &server, after, i));
@@ -3662,8 +3674,8 @@ fn compare_exact(
             out.extend(tree_diff(
                 i,
                 Some(name),
-                &without_ignored(&candidates[0]),
-                &without_ignored(observed_tree),
+                &compared(&candidates[0]),
+                &compared(observed_tree),
             ));
         }
     }
@@ -3741,13 +3753,48 @@ fn without_ignored(tree: &PathTree) -> PathTree {
     }
 }
 
+/// A tree as the exact outcome compares it: without its ignored names
+/// ([`without_ignored`]), and with the stamp of every folder's conflict
+/// copy name left out. A folder carries no time a trace records, so the
+/// model cannot know the stamp an engine gives the copy of a folder (the
+/// simulator's seed 22960: Desk's folder made at a file's name, which it
+/// may not delete, stepped aside as `n3 (conflict Desk, <its time>).md`,
+/// and the merge, with no time, stamped it 1970-01-01). A file's copy is
+/// stamped with the losing version's time, which the trace has, and is
+/// compared whole.
+fn compared(tree: &PathTree) -> PathTree {
+    let plain = without_ignored(tree);
+    let unstamped = |path: &str| -> String {
+        let parts: Vec<&str> = path.split('/').collect();
+        (0..parts.len())
+            .map(|i| {
+                let here = parts[..=i].join("/");
+                let folder = plain.entries.get(&here).is_some_and(Kind::is_folder);
+                match crate::name::parse_conflict_name(parts[i]) {
+                    Some(c) if folder => parts[i].replacen(&c.stamp, "(stamp)", 1),
+                    _ => parts[i].to_string(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    PathTree {
+        entries: plain
+            .entries
+            .iter()
+            .map(|(p, k)| (unstamped(p), k.clone()))
+            .collect(),
+        ids: BTreeMap::new(),
+    }
+}
+
 /// A tree as Hearth names it, without merging anything: each entry's
 /// content filed under its path in NFC, a list per path, ignored names
 /// left out. Two local spellings of one name stay two entries (3.17, R4),
 /// and a decomposed name on HFS+ meets its NFC original.
 fn by_hearth_path(tree: &PathTree) -> BTreeMap<String, Vec<Option<Hash>>> {
     let mut out: BTreeMap<String, Vec<Option<Hash>>> = BTreeMap::new();
-    for (p, k) in &without_ignored(tree).entries {
+    for (p, k) in &compared(tree).entries {
         out.entry(nfc_path(p)).or_default().push(k.hash().cloned());
     }
     for v in out.values_mut() {

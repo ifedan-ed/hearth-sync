@@ -530,6 +530,24 @@ pub enum Outcome {
 }
 
 impl ServerView {
+    /// Whether entry `id`, synced at `row` (a Hearth path, NFC), is on
+    /// outside storage: the mount its row is in, or the mount Hearth has
+    /// the entry in now, is of kind `external` or `remote` (sync-api 4).
+    /// There alone R55 as the owner amended it (2026-12-06) keeps the
+    /// computer's trash: synced content Hearth replaced where the storage
+    /// keeps no versions, or removed where it keeps no trash, goes to the
+    /// computer's trash. Everywhere else ("Hearth is source of truth") the
+    /// device follows Hearth with no copy kept. Either mount being outside
+    /// storage keeps the trash: the safe reading of a move between them.
+    #[must_use]
+    pub fn on_outside_storage(&self, row: &str, id: EntryId) -> bool {
+        let outside = |path: &str| {
+            self.mount_of(path)
+                .is_some_and(|(_, m)| crate::scenario::is_external_kind(&m.kind))
+        };
+        outside(row) || self.tree.path_of(id).is_some_and(|p| outside(p))
+    }
+
     /// The mount a Hearth path is in: the present mount with the longest
     /// path at or above it ("each entry is delivered through exactly one
     /// mount, the one whose root is nearest above it", sync-api 4).
