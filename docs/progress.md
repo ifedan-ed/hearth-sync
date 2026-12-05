@@ -34,6 +34,14 @@ mutants: 31c9bd1 and fa74156 (each probe failed on 35264b3,
   under its old name kept both sides' contents as they were; only the
   name waits, the content syncs through the pair (the ruling on seed
   3861), and the synced row records it at Hearth's place.
+- Spans (release, MODEL_REQUIRE_CELLS=1) on fe7d7da: 0, 62000, 64000
+  green; 66000 red on 66895 and 67303 (fixed above); 68000 red on 68361
+  (a `no_trash` hold of a synced file Hearth renamed and replaced: the
+  case of the owner's ruling of 2026-12-06, "Hearth is source of truth",
+  not yet built), 69578 (I7, a file deleted offline in a share that left
+  and came back) and 69736 (I1, a copy renamed through `Thumbs.db` and
+  edited offline): all three red the same on fa74156, open. A round on
+  a98d893 is running (.work/spans-a98d893).
 - Mutant `pair-ended-any`: in R42's scene no Hearth listing points back
   at the device's item, so `pair_ended` is never asked and the review's
   test could not tell; `a_refused_name_whose_pair_stands_is_held_untouched`
