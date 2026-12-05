@@ -24,6 +24,7 @@ repository.
 | review notes 4, 5, 6 (a crash for the copy's allowance; a kept folder's own row; a folder kept out of an unheld folder) | 2d15e0e's checker | `review8_note_4_*`, `review8_note_5_*`, `review8_note_6_*` |
 | the unread file's carry-over under a denied path | 8c07b4a's outcome | `ruling_unread_a_file_under_a_denied_path_*` |
 | `nfs`: E36's inversion as the third reading; a folder's delete takes only what its person removed (all volumes) | cdbecaf's checker | `nfs_an_inversion_*`, `nfs_companion_a_folder_with_a_known_child_or_a_child_lost_is_reported` |
+| point 3's copy on the device side; a held delete-and-recreate (stand-in and checker) | d2e8cc7's stand-in, and its checker for the old shape | `ruling_holds_point_3_the_file_is_listed_itself_*` (changed as ruled), `ruling_held_delete_and_recreate_*` |
 | `nfs` and its readings | 0ba826b does not know the volume; with the readings switched off the two reading tests fail | `nfs_*` (3) |
 
 New words: `admin share-perms "<mount>" <bits>`, the volume `nfs`

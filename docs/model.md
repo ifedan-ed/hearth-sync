@@ -1874,21 +1874,40 @@ state of each):
   files stay where the hold has them (inside the held folder), and both
   moves wait with the folder under its one listing; nothing else is
   listed once the copy is on Hearth. Where CREATE is refused too, the
-  copy stays on the device, listed." The model has the copy on Hearth as
-  ruled; on the device it has Hearth's version at the entry's own place
-  and the person's file, under its own name, as the copy.
+  copy stays on the device, listed." Built 2026-12-05 (below, "Point
+  3's copy and a held delete-and-recreate").
 - On a file moved into the person's folder at a mount's place and
   edited there, whose entry the web deletes and replaces by a new file
   at the same path: row B, then "Hearth's keeps the name, the device's
   becomes exactly one conflict copy uploaded beside it; on the device
   the file takes the copy's name once inside the held folder and its
-  move waits with the folder."
-- From the plan's rulings (the others are built, below): "while a file
-  is unread (the disk refuses the read), Hearth's different entry at
-  its name is a listed name_clash beside the file's own listing; two
-  listings on one path are two items."
-- The simulator's seed 43: a conflict copy of a conflict copy passes
-  I9; not looked into yet.
+  move waits with the folder." Built 2026-12-05, the same section.
+- The unread file and seed 43: built 2026-12-05 (above, "The eighth
+  review's findings; the rulings of 2026-12-05 built").
+
+Point 3's copy and a held delete-and-recreate (built 2026-12-05). The
+stand-in's `send_held_edits`: where the held file's edit goes up as the
+conflict copy beside its entry (row A, or no right to update) or stays
+as the copy on the device (no right to create), the file takes a
+conflict copy's name of its own in its folder and Hearth's version of
+the entry comes down at the file's place there
+(`restore_beside_the_copy`); its synced row stays where it was, the
+move waiting with the folder. Where the entry was deleted and Hearth
+holds another file at its name, the file goes up as the copy and takes
+the copy's name. The checker: a listed folder at a mount's place may
+see its file take such a name once, with its content, where Hearth
+holds the copy or the device lists it for rights
+(`check::took_its_copys_name`); and a held file is the conflict copy's
+entry only under a copy's name (`moved_into_held_folder`), so the old
+shape, the file keeping its name as the copy, is reported (I8).
+`ruling_held_delete_and_recreate_the_file_takes_its_copys_name_in_the_held_folder`,
+`ruling_holds_point_3_the_file_is_listed_itself_inside_the_persons_folder`
+(its assertions changed as the ruling requires: Hearth's `c1` back at
+`Club/f`, the copy beside it listed; and with CREATE, the copy on
+Hearth, nothing listed). Not reported by the checker: an engine that,
+without CREATE, keeps the file at its name listed and leaves Hearth's
+version at the entry's own place (the listing's truth does not ask
+where Hearth's version is).
 
 ### A mount synced here, moved onto the person's folder (seeds 21045, 21031; 2026-12-04)
 
