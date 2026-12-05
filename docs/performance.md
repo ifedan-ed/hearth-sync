@@ -6,6 +6,31 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: the rounds after 6947237 (core-fix, 57b151c and after): not measured, the cost by reading
+
+The test machine takes no timings (benchrun is for those, and no budget
+of 7.9 is near these paths), so this is the cost by reading, as the
+fifth review asked (its N4):
+
+- The look before a counted step (`approvals_no_longer_as_shown`, MQ12):
+  at every step of a download until its swap (one per chunk) and at the
+  first step of an upload or a removal, two point reads of the store
+  (the node, and its mass-change mark), whether or not anything was
+  ever approved; with an approved mark, the mounts and a walk up
+  Hearth's path for the print. For a folder's delete on Hearth it walks
+  every file below the folder with a read of each one's mark, at each
+  try of the step while it is still `Planned`, besides the plan pass's
+  own walk for the count: a folder of very many files pays that walk
+  twice or more per delete. Not measured; if a measurement shows it
+  against a budget, the look can stop at the first file with no
+  approved mark of its kind.
+- A question computes a print per item it holds (a walk up Hearth's
+  path each): once per question.
+- `check_space` reads the journal's transfers once more per space check
+  (N5 of the fourth review).
+- `end_moves_refused_for_a_place_left` reads the node of each refused
+  move at each plan pass: the set is empty but for moves Hearth refused.
+
 ## 2026-12-04: the round after b520032 (core-fix, this head against b520032)
 
 How: `engine_first_sync` (release, 5,000 files in folders of 100,

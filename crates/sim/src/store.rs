@@ -346,7 +346,12 @@ impl Store for SimStore {
     fn ops_in_states(&self, states: &[OpState]) -> StoreResult<Vec<OpRow>> {
         self.inner.ops_in_states(states)
     }
-    fn transfer_bytes_left(&self, kind: OpKind, state: OpState, except: OpId) -> StoreResult<u64> {
+    fn transfer_bytes_left(
+        &self,
+        kind: OpKind,
+        state: OpState,
+        except: Option<OpId>,
+    ) -> StoreResult<u64> {
         self.inner.transfer_bytes_left(kind, state, except)
     }
     fn transfer(&self, op: OpId) -> StoreResult<Option<TransferRow>> {

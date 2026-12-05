@@ -2750,6 +2750,26 @@ fn seed_20556_a_folder_that_stays_wakes_the_file_waiting_for_it_to_go() {
         w.remote
             .client_write(&["n1 (conflict Desk, 2026-11-25 14.07.01).pdf"], b"c7");
         e.notify(Event::RemoteHint);
+        // The file decides again as soon as the folder stays, and steps
+        // aside itself (E38): nothing is put under one of the engine's
+        // parking names, as the planner's break of a circle of waits
+        // would. (Mutant W1, the planner's wake of the file removed,
+        // still ends so, by another wake not traced here: an open item
+        // of docs/progress.md.)
+        let parking = format!(".moving{}", crate::names::TEMP_SUFFIX);
+        for _ in 0..BOUND {
+            assert!(
+                !w.fs.files().iter().any(|f| f
+                    .path
+                    .0
+                    .iter()
+                    .any(|n| n.display().ends_with(&parking))),
+                "birth times {birth_times}: an item was parked"
+            );
+            if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+                e.wait_remote(&mut w.env(), 0).expect("ok");
+            }
+        }
         settle(&mut w, &mut e);
         assert_empty(&listed(&e));
         assert_eq!(

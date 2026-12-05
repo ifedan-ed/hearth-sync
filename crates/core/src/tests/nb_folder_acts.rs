@@ -50,6 +50,20 @@ fn late_news(w: &mut World, e: &mut Engine<MemStore>, above: &[&str], folder: &[
     settle(w, e);
 }
 
+/// The watcher's late news of the folder above alone: a watcher that
+/// adds its watch on a folder only once it has seen it made says
+/// nothing of what was made in it before then (inotify's race). The
+/// folder made again is then named by no news at all, under its old
+/// path or its new one, and only the engine's own read after its
+/// rename looks inside it (`read_a_folder_known_by_its_number_alone`;
+/// mutants NB2 and NB4, which the old path's news, followed since
+/// `moved`, hid).
+fn late_news_of_the_folder_above(w: &mut World, e: &mut Engine<MemStore>, above: &[&str]) {
+    settle(w, e);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(above)));
+    settle(w, e);
+}
+
 /// The person deletes the folder at `at` and makes a folder there; the
 /// volume gives it the number the old one had.
 fn remake(w: &mut World, at: &[&str]) {
@@ -71,7 +85,14 @@ fn remake(w: &mut World, at: &[&str]) {
 fn nfs_a_home_folder_made_again_just_before_the_engines_move_of_it() {
     // `old_pictures`: the volume keeps birth times, and the pictures
     // are from before they were stored (synced without, read with).
-    for (full, old_pictures) in [(false, false), (true, false), (true, true)] {
+    for (full, old_pictures, above_only) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+        (true, false, true),
+        (true, true, true),
+    ] {
         let mut bad = Vec::new();
         let mut tried = 0;
         for steps in 0..16 {
@@ -102,7 +123,11 @@ fn nfs_a_home_folder_made_again_just_before_the_engines_move_of_it() {
                 w.fs.write(&["D", "sub", "private.txt"], b"private");
                 w.fs.write(&["D", "sub", "deep", "other.txt"], b"other");
             }
-            late_news(&mut w, &mut e, &["D"], &["D", "sub"]);
+            if above_only {
+                late_news_of_the_folder_above(&mut w, &mut e, &["D"]);
+            } else {
+                late_news(&mut w, &mut e, &["D"], &["D", "sub"]);
+            }
             let mut want: BTreeMap<String, Vec<u8>> = BTreeMap::new();
             want.insert("D/keep.txt".into(), b"keep".to_vec());
             if full {
@@ -125,7 +150,7 @@ fn nfs_a_home_folder_made_again_just_before_the_engines_move_of_it() {
         assert!(tried > 0, "the window was met");
         assert!(
             bad.is_empty(),
-            "full {full}, old pictures {old_pictures}: the two sides are apart, or something is listed, at steps {bad:?}"
+            "full {full}, old pictures {old_pictures}, news of the folder above only {above_only}: the two sides are apart, or something is listed, at steps {bad:?}"
         );
     }
 }
@@ -353,6 +378,14 @@ fn nfs_a_shares_folder_made_again_with_new_items_just_before_the_engines_move_is
 /// holds, and both sides end the same.
 #[test]
 fn nfs_a_folder_made_again_just_before_the_engines_step_aside_of_it() {
+    for above_only in [false, true] {
+        nfs_a_folder_made_again_just_before_the_engines_step_aside(above_only);
+    }
+}
+
+/// The scene above, with the watcher's news of both folders or of the
+/// folder above alone.
+fn nfs_a_folder_made_again_just_before_the_engines_step_aside(above_only: bool) {
     let mut bad = Vec::new();
     let mut tried = 0;
     for steps in 0..24 {
@@ -377,7 +410,11 @@ fn nfs_a_folder_made_again_just_before_the_engines_step_aside_of_it() {
         tried += 1;
         remake(&mut w, &["D", "theirs"]);
         w.fs.write(&["D", "theirs", "private.txt"], b"private");
-        late_news(&mut w, &mut e, &["D"], &["D", "theirs"]);
+        if above_only {
+            late_news_of_the_folder_above(&mut w, &mut e, &["D"]);
+        } else {
+            late_news(&mut w, &mut e, &["D"], &["D", "theirs"]);
+        }
         // Whatever names the two folders end under, both sides hold
         // the same files, the deleted one is on neither, and nothing
         // is listed.
@@ -392,7 +429,10 @@ fn nfs_a_folder_made_again_just_before_the_engines_step_aside_of_it() {
         }
     }
     assert!(tried > 0, "the window was met");
-    assert!(bad.is_empty(), "the two sides are apart at steps {bad:?}");
+    assert!(
+        bad.is_empty(),
+        "news of the folder above only {above_only}: the two sides are apart at steps {bad:?}"
+    );
 }
 
 /// A folder's removal on such a volume needs no read of its own, and

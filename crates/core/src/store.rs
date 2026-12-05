@@ -243,19 +243,22 @@ pub enum Write {
     /// It records the kind of the operation counted, and replaces an item
     /// an approval carried (a new change of it counted afresh).
     PutMassCounted(MountId, Side, NodeId, OpKind),
-    /// The person approved the mass-change count of a mount and side: each
-    /// item counted in it is kept, but as carried by that approval
-    /// (`MassItem`). Such an item is not counted again for the change
-    /// approved while that change is still to be carried out (planned
-    /// again after a refusal, a restart or a resync), and it is not one of
-    /// the next count's items: it leaves when the operation that covers its
-    /// node is done (`DelApprovedMassCounted`) or its node is forgotten
-    /// (`DelNode`), and any other change of the same file counts afresh
-    /// (R1, E59).
-    ApproveMassCounted(MountId, Side),
+    /// The person approved a mass-change question, and this item was one
+    /// it showed, counted for an operation of this kind, with this print
+    /// of its entry, contents and places as shown (`MassItem::shown`). The
+    /// item is kept, inserted where the question's own pass had not
+    /// recorded it, as carried by that approval. Such an item is not
+    /// counted again for the change approved while that change is still to
+    /// be carried out as shown (planned again after a refusal, a restart
+    /// or a resync), and it is not one of the next count's items: it leaves
+    /// when the operation that covers its node is done
+    /// (`DelApprovedMassCounted`) or its node is forgotten (`DelNode`), and
+    /// any other change of the same file, or the same change after its
+    /// content or place changed, counts afresh (R1, E59, MQ12).
+    ApproveMassItem(MountId, Side, NodeId, OpKind, u64),
     /// An operation that covered the node is done (its own, or a circle's
     /// it is a member of):
-    /// the items an approval carried for it leave (`ApproveMassCounted`),
+    /// the items an approval carried for it leave (`ApproveMassItem`),
     /// in every mount and side.
     DelApprovedMassCounted(NodeId),
     /// Record the person's Remove of a node listed `no_trash` (3.7, R52):
@@ -351,7 +354,7 @@ impl Write {
             | Write::PutMassCount(_)
             | Write::DelMassCount(..)
             | Write::PutMassCounted(..)
-            | Write::ApproveMassCounted(..) => WriteAbout::Everything,
+            | Write::ApproveMassItem(..) => WriteAbout::Everything,
         }
     }
 }
@@ -533,16 +536,22 @@ pub trait Store {
     /// not one this engine wrote.
     fn ops_in_states(&self, states: &[OpState]) -> StoreResult<Vec<OpRow>>;
     /// The bytes the transfers of the operations of `kind` in `state`,
-    /// other than `except`, have still to move: each transfer's `total`
-    /// less its `done` (never below zero), summed without overflow. An
-    /// operation without a transfer row adds nothing. A download's
-    /// free-space check asks it for the downloads under way.
+    /// other than `except` (none left out when `None`), have still to
+    /// move: each transfer's `total` less its `done` (never below zero),
+    /// summed without overflow. An operation without a transfer row adds
+    /// nothing. A download's free-space check asks it for the other
+    /// downloads under way, the space timer for all of them.
     ///
     /// # Errors
     ///
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
-    fn transfer_bytes_left(&self, kind: OpKind, state: OpState, except: OpId) -> StoreResult<u64>;
+    fn transfer_bytes_left(
+        &self,
+        kind: OpKind,
+        state: OpState,
+        except: Option<OpId>,
+    ) -> StoreResult<u64>;
     /// The operations on one node, lowest ids first (index `op_node`): to
     /// ask whether a node is in flight without reading the journal.
     ///
@@ -670,7 +679,7 @@ pub trait Store {
     fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>>;
     /// The node's item in the mass-change count of a mount and side
     /// (`Write::PutMassCounted`), counted since the last approval or
-    /// carried by it (`Write::ApproveMassCounted`); `None` when not
+    /// carried by it (`Write::ApproveMassItem`); `None` when not
     /// counted.
     ///
     /// # Errors

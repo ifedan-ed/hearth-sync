@@ -203,7 +203,7 @@ impl Touch {
             | Write::PutMassCounted(..)
             // The mass-change approval of the items counted (E59): lost,
             // the engine asks the person again, which loses nothing.
-            | Write::ApproveMassCounted(..)
+            | Write::ApproveMassItem(..)
             | Write::DelApprovedMassCounted(_)
             | Write::PutProblem(_)
             | Write::DelProblem(_)
