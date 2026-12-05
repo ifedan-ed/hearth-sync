@@ -1759,6 +1759,46 @@ seeds 0 to 53999 in 27 spans with the coverage gate, determinism pairs
 0, 17000 and 52000), and the "ready for the delta review" entry only on
 an all-clean result. The proof worktree and its two volumes, and the
 worktree and volume used to replay on feaf097, are removed.
+## 2026-12-05: E81, a denied folder made once the permission is back (branch core-fix-hash)
+
+The slow look at denied writes and the read of a folder now wake a
+folder to make, a mount's own folder included (docs/decisions.md, E81).
+No public type changed. Tests `tests/e81_denied_folders.rs`; runs in the
+helper's `.work/logs/`: cfh-e81-old.log (three fail at 77d3c00),
+cfh-e81-fixed.log, cfh-e81-full-test.log (core, 880 passed), cfh-e81-full-clippy.log, cfh-e81-full-fmt2.log. Open: the simulator's scene
+e81-... (sim 0fe9255) is to be replayed on this head once the simulator
+sets `ReadAnswer::etag` (see the entry below).
+
+## 2026-12-05: unhashed downloads, the plan's line (branch core-fix-hash, from 226a12e)
+
+Seed 22798 (a backend retype gives a file Hearth has no hash of, read
+altered on the way, same size): ruled the plan's accepted limit; the
+engine now does exactly what docs/sync.md 4.5 item 2 and R19 say
+(docs/decisions.md, "Unhashed downloads"). Built against the contract
+at the `CONTRACT` pin (904d7d8).
+
+For the owners of `crates/sim`, `crates/remote` and `crates/fs` (public
+types of the core changed, AGENTS.md):
+
+- `ReadAnswer::etag` (new, required): the answer's `ETag` as given. The
+  engine places no range whose etag is not the `If-Match` sent. The
+  simulator's Hearth (`crates/sim/src/hearth/feed.rs`, `read`) sets it
+  to the entry's etag; it does not build until it does.
+- `SyncedView::checked: Option<Checked>` (new): `SizeAndEtagOnly` for a
+  synced file Hearth's picture has no hash for. docs/observation.md has
+  it.
+- The test kit's Hearth: `misreported_reads` and `misreport_size`, reads
+  answered with another etag or another whole size.
+
+Runs (the helper's `.work/logs/`): before, cfh-scene-old-226a12e.log,
+cfh-read-checks-old2.log, cfh-observed-old.log; after, cfh-fixed-r19.log,
+cfh-full-test.log (core, 877 passed), cfh-full-clippy.log (workspace,
+all targets), cfh-full-fmt2.log.
+
+Open: the simulator's checkers still hold seed 22798's placed content to
+"Hearth had it" (I3, I4, I5); they are for their owners to align with
+R19.
+
 ## 2026-12-05 (late): the engine author's round after 84e1758 (in progress; the end-head entry follows)
 
 For the owners of `crates/sim`, `crates/remote` and `crates/fs` (public

@@ -285,10 +285,16 @@ pub struct WaitAnswer {
 pub struct ReadAnswer {
     /// The bytes of the range asked for (or of the whole file).
     pub bytes: Vec<u8>,
-    /// The whole file's size.
+    /// The whole file's size (`X-Hearth-Size`).
     pub total: u64,
     /// The whole file's hash, if known.
     pub hash: Option<Hash>,
+    /// The version the bytes are of (the answer's `ETag`). The request
+    /// names one with `If-Match`, and Hearth answers 412 when it is not
+    /// current; the engine still compares this with the etag it asked
+    /// for, since for a file whose hash Hearth does not know the etag is
+    /// the only mark of which content the bytes are (sync-api.md 7, R19).
+    pub etag: Etag,
 }
 
 /// The restore epochs a write carries in `X-Hearth-Epoch` (sync-api.md
