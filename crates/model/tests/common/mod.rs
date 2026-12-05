@@ -270,6 +270,10 @@ struct Dev {
     saved_tree: Option<IdTree>,
     skew: i64,
     remote_view: PathTree,
+    /// Whether Hearth changed by another's write since this device last
+    /// read the changes (its feed has news, whatever the tree looks like
+    /// now).
+    news: bool,
     /// The engine's local tree as the trace shows it (sync.md 1: what it
     /// last saw on disk): the disk at the end of each of its steps while
     /// the root is there, unchanged while it is not.
@@ -310,8 +314,10 @@ struct Dev {
     /// Paths the device may not touch (a denied path).
     denied: BTreeSet<String>,
     /// Files the disk reports in use (3.10), by path in NFC, with how many
-    /// of this engine's operations on each the disk refused since.
-    in_use: BTreeMap<String, usize>,
+    /// of this engine's operations on each the disk refused since, and the
+    /// path its fault named (`in-use-end` names it so after the engine
+    /// moved a folder above it: the simulator's seed 21973).
+    in_use: BTreeMap<String, (usize, String)>,
     /// The files that are the conflict copy of an edit the rights refuse,
     /// kept where they are behind a hold of a mount with no right to
     /// create beside the entry (the lead's ruling of 2026-12-04, point
@@ -664,6 +670,20 @@ impl World {
         // mount's coming and going change what the person sees without a
         // delete: no entry of theirs is removed by itself there.
         if self.server != self.last_server {
+            // Every device but the one whose own step wrote it has news
+            // in its feed: it reads the changes at its next round, also
+            // where Hearth's tree ends as it was (an entry moved away and
+            // back; the lead's ruling of 2026-12-05 on MQ12 judges an
+            // approval by what the device heard).
+            let writer = match &event {
+                Event::Engine { device, .. } => Some(device.clone()),
+                _ => None,
+            };
+            for (name, d) in &mut self.devs {
+                if writer.as_ref() != Some(name) {
+                    d.news = true;
+                }
+            }
             // A mount's place follows its root (contract (o)); a restore
             // brings its own places back with the backup's mounts.
             if !matches!(event, Event::Admin(AdminOp::Restore)) {
@@ -713,11 +733,11 @@ impl World {
                 let (from, to) = (nfc(&from), nfc(&to));
                 d.in_use = std::mem::take(&mut d.in_use)
                     .into_iter()
-                    .map(|(p, n)| {
+                    .map(|(p, watch)| {
                         if is_within(&p, &from) && p != from {
-                            (format!("{to}{}", &p[from.len()..]), n)
+                            (format!("{to}{}", &p[from.len()..]), watch)
                         } else {
-                            (p, n)
+                            (p, watch)
                         }
                     })
                     .collect();
@@ -1970,9 +1990,8 @@ impl World {
                 FaultOp::LoseAnswer(_) => d.lose_next_answer = true,
                 FaultOp::Crash(_) => d.crash_next_round = true,
                 FaultOp::DiskFull(_) => d.disk_full_next = true,
-                FaultOp::Deny(p) => {
-                    d.denied.insert(nfc(p));
-                }
+                FaultOp::Deny(p) => _ = d.denied.insert(nfc(p)),
+                FaultOp::DenyEnd(p) => _ = d.denied.remove(&nfc(p)),
                 // Only a file the disk has can be in use; at a path with
                 // none the fault does nothing.
                 FaultOp::InUse(p) => {
@@ -1982,11 +2001,13 @@ impl World {
                         .iter()
                         .any(|(q, k)| nfc(q) == nfc(p) && !k.is_folder())
                     {
-                        d.in_use.insert(nfc(p), 0);
+                        d.in_use.insert(nfc(p), (0, nfc(p)));
                     }
                 }
                 FaultOp::InUseEnd(p) => {
-                    d.in_use.remove(&nfc(p));
+                    let end = nfc(p);
+                    d.in_use
+                        .retain(|at, (_, named)| *at != end && *named != end);
                 }
                 FaultOp::Skew(s) => d.skew += s,
                 FaultOp::Corrupt(_) => d.corrupt_next_download = true,
@@ -2327,9 +2348,10 @@ impl World {
         // resync), and the create is still refused under the policy (seed
         // 16717: a round that skipped it made the folder unrefused).
         let server_paths = self.server.to_paths_with_ids();
-        if dev.remote_view != server_paths {
+        if dev.remote_view != server_paths || dev.news {
             if let Some(d) = self.devs.get_mut(name) {
                 d.remote_view = server_paths.clone();
+                d.news = false;
             }
             self.request(name, RequestKind::Changes, Outcome::Done);
         }
@@ -3935,7 +3957,7 @@ impl World {
     /// refusals, recorded before the listing shows. Later rounds keep the
     /// listing; the stand-in has no slow timer, so it tries no more.
     fn refused_in_use(&mut self, name: &str, dev: &Dev, listed: &BTreeMap<ListedAt, String>) {
-        for (path, refusals) in &dev.in_use {
+        for (path, (refusals, _)) in &dev.in_use {
             let held = listed.iter().any(|(at, code)| {
                 code == "in_use" && matches!(at, ListedAt::Device(p) if nfc(p) == *path)
             });
@@ -3955,7 +3977,7 @@ impl World {
                 );
             }
             if let Some(d) = self.devs.get_mut(name)
-                && let Some(n) = d.in_use.get_mut(path)
+                && let Some((n, _)) = d.in_use.get_mut(path)
             {
                 *n = (*n).max(2);
             }
@@ -6647,6 +6669,7 @@ impl Dev {
             saved_tree: None,
             skew: 0,
             remote_view: server.to_paths_with_ids(),
+            news: false,
             local_view: server.to_paths(),
             root_vanish_in: None,
             edit_after_rename: None,
