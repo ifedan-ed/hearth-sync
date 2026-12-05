@@ -25032,3 +25032,66 @@ fn kept_share_takes_what_is_put_into_it_when_the_rows_follow_hearth() {
         all_found(&t)
     );
 }
+
+/// The simulator's seed 21973 (shrunk): a file held open by another
+/// program in `d2` on Desk (apfs); Lap renames the folder `d2` to `D2`
+/// by case only, and Desk's engine follows the folder's rename, the file
+/// in use going along untouched (3.10; "NTFS and a file in use" in
+/// docs/model.md: a move of the folder above it is no touching of the
+/// file). The program lets go (`in-use-end` names the file by the path
+/// its fault named, `d2/f4.txt`), and Phone deletes `D2/f4.txt`: Desk
+/// then deletes the file, which is no longer in use. The model kept the
+/// watch at `D2/f4.txt` and read the end as of another file, so the
+/// delete was "the file in use left its path" (I2).
+const SEED_21973: &str = "hearth-sync-scenario 2\nseed 21973\n\
+    device \"Lap\" hfsplus +3600\ndevice \"Desk\" apfs +19800\ndevice \"Phone-1\" apfs +0\n---\n\
+    web mkdir \"d2\"\nweb create \"d2/f4.txt\" c1\nsettle\nfault \"Desk\" in-use \"d2/f4.txt\"\n\
+    \"Lap\" rename \"d2\" \"D2\"\nsettle\nfault \"Desk\" in-use-end \"d2/f4.txt\"\n\
+    \"Phone-1\" delete \"D2/f4.txt\"\nsettle\n";
+
+#[test]
+fn sim_21973_a_file_in_use_ends_by_the_path_its_fault_named_after_its_folder_moved() {
+    let t = run(&Scenario::parse(SEED_21973).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("a step").after;
+    // Desk followed the rename and, once the file was let go, its delete.
+    assert!(end.devices["Desk"].tree.get("D2").is_some(), "{:?}", end.devices["Desk"].tree.entries);
+    assert_eq!(end.devices["Desk"].tree.get("D2/f4.txt"), None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: while the file is still in use (no end), a delete of it
+/// at its new place is reported.
+#[test]
+fn sim_21973_companion_a_file_still_in_use_is_not_deleted_after_its_folder_moved() {
+    let text = SEED_21973.replace("fault \"Desk\" in-use-end \"d2/f4.txt\"\n", "");
+    let mut t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    // An engine that deletes the file in use where its folder took it.
+    let mut after = t.steps.last().expect("a step").after.clone();
+    let d = after.devices.get_mut("Desk").expect("Desk");
+    if d.tree.get("D2/f4.txt").is_none() {
+        // (The stand-in may have deleted it already: then that is judged.)
+    } else {
+        let mut tree = (*d.tree).clone();
+        tree.entries.remove("D2/f4.txt");
+        d.tree = Shared::new(tree);
+    }
+    t.steps.push(hearth_sync_model::trace::Step::new(
+        Event::Engine {
+            device: "Desk".into(),
+            action: EngineAction::Disk("-D2/f4.txt".into()),
+        },
+        after,
+    ));
+    let v = check_trace(&t, &CheckConfig::plan_defaults());
+    assert!(
+        v.iter().any(|v| v.guarantee == Guarantee::I2
+            && v.found == "the file in use left its path at this engine step"),
+        "{}",
+        all_found(&t)
+    );
+}

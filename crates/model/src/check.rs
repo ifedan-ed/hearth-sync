@@ -1674,8 +1674,10 @@ fn rows_moved_with(
 pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     // (device, the file's path in NFC) while the disk reports it in use,
-    // to the content it had then: what the file in use keeps.
-    let mut in_use: BTreeMap<(String, String), Hash> = BTreeMap::new();
+    // to the content it had then (what the file in use keeps) and the
+    // path its fault named, by which `in-use-end` names it after an
+    // engine's move of a folder above it (the simulator's seed 21973).
+    let mut in_use: BTreeMap<(String, String), (Hash, String)> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         let engine = engine_device(&step.event);
         match &step.event {
@@ -1690,14 +1692,15 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
                     .device(device)
                     .and_then(|d| content_at_nfc(&d.tree, &path));
                 if let Some(h) = held {
-                    in_use.insert((device.clone(), path), h);
+                    in_use.insert((device.clone(), path.clone()), (h, path));
                 }
             }
             Event::Fault {
                 device,
                 fault: FaultOp::InUseEnd(path),
             } => {
-                in_use.remove(&(device.clone(), nfc_path(path)));
+                let end = nfc_path(path);
+                in_use.retain(|(d, at), (_, named)| !(d == device && (*at == end || *named == end)));
             }
             Event::Engine { device, .. } => {
                 let (Some(b), Some(a)) =
@@ -1713,9 +1716,9 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
                     _ => None,
                 };
                 let mut followed = BTreeMap::new();
-                for ((d, path), held) in std::mem::take(&mut in_use) {
+                for ((d, path), (held, named)) in std::mem::take(&mut in_use) {
                     if d != *device {
-                        followed.insert((d, path), held);
+                        followed.insert((d, path), (held, named));
                         continue;
                     }
                     let now_at = match &moved {
@@ -1749,7 +1752,7 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
                         )),
                         _ => {}
                     }
-                    followed.insert((d, now_at), held);
+                    followed.insert((d, now_at), (held, named));
                 }
                 in_use = followed;
             }
@@ -1760,7 +1763,7 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
         // gone).
         // What another hand writes there (the person's edit) is what the
         // file in use holds from then on.
-        in_use.retain(|(device, path), held| {
+        in_use.retain(|(device, path), (held, _)| {
             if engine == Some(device.as_str()) {
                 return true;
             }

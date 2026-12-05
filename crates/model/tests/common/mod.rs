@@ -314,8 +314,10 @@ struct Dev {
     /// Paths the device may not touch (a denied path).
     denied: BTreeSet<String>,
     /// Files the disk reports in use (3.10), by path in NFC, with how many
-    /// of this engine's operations on each the disk refused since.
-    in_use: BTreeMap<String, usize>,
+    /// of this engine's operations on each the disk refused since, and the
+    /// path its fault named (`in-use-end` names it so after the engine
+    /// moved a folder above it: the simulator's seed 21973).
+    in_use: BTreeMap<String, (usize, String)>,
     /// The files that are the conflict copy of an edit the rights refuse,
     /// kept where they are behind a hold of a mount with no right to
     /// create beside the entry (the lead's ruling of 2026-12-04, point
@@ -731,11 +733,11 @@ impl World {
                 let (from, to) = (nfc(&from), nfc(&to));
                 d.in_use = std::mem::take(&mut d.in_use)
                     .into_iter()
-                    .map(|(p, n)| {
+                    .map(|(p, watch)| {
                         if is_within(&p, &from) && p != from {
-                            (format!("{to}{}", &p[from.len()..]), n)
+                            (format!("{to}{}", &p[from.len()..]), watch)
                         } else {
-                            (p, n)
+                            (p, watch)
                         }
                     })
                     .collect();
@@ -1999,11 +2001,13 @@ impl World {
                         .iter()
                         .any(|(q, k)| nfc(q) == nfc(p) && !k.is_folder())
                     {
-                        d.in_use.insert(nfc(p), 0);
+                        d.in_use.insert(nfc(p), (0, nfc(p)));
                     }
                 }
                 FaultOp::InUseEnd(p) => {
-                    d.in_use.remove(&nfc(p));
+                    let end = nfc(p);
+                    d.in_use
+                        .retain(|at, (_, named)| *at != end && *named != end);
                 }
                 FaultOp::Skew(s) => d.skew += s,
                 FaultOp::Corrupt(_) => d.corrupt_next_download = true,
@@ -3953,7 +3957,7 @@ impl World {
     /// refusals, recorded before the listing shows. Later rounds keep the
     /// listing; the stand-in has no slow timer, so it tries no more.
     fn refused_in_use(&mut self, name: &str, dev: &Dev, listed: &BTreeMap<ListedAt, String>) {
-        for (path, refusals) in &dev.in_use {
+        for (path, (refusals, _)) in &dev.in_use {
             let held = listed.iter().any(|(at, code)| {
                 code == "in_use" && matches!(at, ListedAt::Device(p) if nfc(p) == *path)
             });
@@ -3973,7 +3977,7 @@ impl World {
                 );
             }
             if let Some(d) = self.devs.get_mut(name)
-                && let Some(n) = d.in_use.get_mut(path)
+                && let Some((n, _)) = d.in_use.get_mut(path)
             {
                 *n = (*n).max(2);
             }
