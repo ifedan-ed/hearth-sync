@@ -31,10 +31,23 @@ quick set's classes below are this tree's own.
   the files still synced, without the count's own removed files, which
   the lead's ruling (b) counts as there; its two findings in mg-1 fall
   before any question was due (sim-final-out/mass-guard-1-dcd8fc1.txt).
-- E79 (mass-guard/mg-1c, the world): the lead's ruling (a): files the
-  web moved out of the mount, heard of in the same read as 140 removals,
-  are no files that are to stay; the engine removes 51 of the 149 left
-  with no question (.work/logs/la2-mg1c-newworld.log).
+- E79, withdrawn: the simulator's. The first mg-1c kept the device
+  offline across the web's 940 acts, 6.5 days of the world's clock, so
+  the count of the first 51 removals had ended by R1's quiet day; the
+  engine asked "140 of 149" before any of the 140 went. The world forgot
+  an ended count only when it counted the next file, so at the answer it
+  took the ended count's 51 as done, approved 89 of the 140 and reported
+  the rest. Fixed: a count past its quiet day is no part of a pause or
+  of what its answer approves (test
+  a_count_ended_by_a_quiet_day_is_no_part_of_a_pause, failing first:
+  .work/logs/qd0-test-before.log). That scene is now mg-1d; mg-1c keeps
+  no engine step between the acts (no time passes). On 6f067cd the engine
+  asks "191 of 200" in mg-1c and "140 of 149" in mg-1d, both as the
+  rulings give; the world passes both (.work/logs/qd2-mg1cd.log).
+- M8 (mg-1c, mg-1d, the model alone): the model takes the mount's 949
+  synced files for the line, not the files that are to stay after the
+  heard move of 800 out of the mount (ruling (a)), and reports both
+  questions as not due.
 - E80 (quick 20607, the world): the engine pauses counting 61 files of a
   mount that has 5 (the world's check that a pause's own numbers hold).
 - M7 (regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name,
