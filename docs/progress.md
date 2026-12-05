@@ -2,6 +2,16 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: the fourteenth review's F2, F3 and F6 (branch core-fix-circles, from core-fix 284ffdc)
+
+- At a start, every node waiting behind a listing is planned again (F2).
+- A wait behind a listing watches the folders to pass and to enter (F3).
+- Tests for the ways' upkeep and the stall's reset (F6); the review's
+  scenes as `tests::rc20_probes` and its search as `tests::props::rc20_circles`.
+- Open: the review's F5 (a share leaving under a move into it) and F7
+  (a folder's making sent again after 423) are the engine author's; the
+  search keeps failing on them until they are fixed.
+
 ## 2026-12-05: L3 and names the volume cannot hold in the circle families (branch core-fix-circles, from core-fix e0fca72)
 
 - L3 (the thirteenth review, blocking): a listing wakes the nodes that

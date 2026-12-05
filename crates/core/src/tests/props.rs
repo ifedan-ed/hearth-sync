@@ -1640,3 +1640,8 @@ fn the_at_rest_check_catches_a_store_written_by_a_round_that_ends_idle() {
     let r = quiet_at_rest(&mut w, &mut e);
     assert!(r.is_err(), "a write at rest passed the at-rest check");
 }
+
+/// The fourteenth review's search: three devices, stops, power cuts,
+/// shares leaving, refusals (with its own oracle, `waits_hold_when_decided_again`).
+#[path = "rc20_circles.rs"]
+mod rc20_circles;

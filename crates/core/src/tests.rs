@@ -59,6 +59,7 @@ mod rc18_probes;
 mod rc18_store_constraint;
 mod rc19_probes;
 mod rc20_aborting;
+mod rc20_probes;
 mod recovery;
 mod rights_refused;
 mod rulings;

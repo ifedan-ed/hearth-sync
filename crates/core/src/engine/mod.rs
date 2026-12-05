@@ -428,8 +428,9 @@ pub struct Engine<S: Store> {
     /// The nodes that wait for a listed item at the end of a way of waits
     /// (`Planner::wait_on_the_way`), each with the nodes on that way before
     /// the item: a change of any of them wakes it (the thirteenth review's
-    /// F2). Memory only: at a start every listed item is planned again,
-    /// which wakes those waiting for it, and their ways are found again.
+    /// F2). Memory only: at a start every node waiting behind a listing,
+    /// of any kind, is planned again (`start_recover`), and the ways are
+    /// found again.
     watching: BTreeMap<NodeId, Vec<NodeId>>,
     /// `watching` the other way round: for each node on a way, the nodes
     /// that watch it (kept by `watch` and `unwatch`).
@@ -1112,6 +1113,33 @@ impl<S: Store> Engine<S> {
             op.next_try = op.next_try.map(|t| self.timeline.to_wall(t));
         }
         Ok(o)
+    }
+
+    /// Whether the nodes waiting for any operation were planned once more
+    /// in the present stall (`stall_replanned`), for the tests.
+    #[cfg(test)]
+    pub(crate) fn stall_replanned(&self) -> bool {
+        self.stall_replanned
+    }
+
+    /// The nodes of the ways kept in memory (`watching`, `watched_by`) that
+    /// no longer stand for a wait: a watching node gone or no longer
+    /// waiting, or a watched node gone. Empty at rest, for the tests.
+    #[cfg(test)]
+    pub(crate) fn stale_ways(&self) -> crate::store::StoreResult<Vec<NodeId>> {
+        let waiting: BTreeSet<NodeId> = self.store.waiting(usize::MAX)?.into_iter().collect();
+        let mut stale = Vec::new();
+        for n in self.watching.keys() {
+            if self.store.node(*n)?.is_none() || !waiting.contains(n) {
+                stale.push(*n);
+            }
+        }
+        for n in self.watched_by.keys() {
+            if self.store.node(*n)?.is_none() {
+                stale.push(*n);
+            }
+        }
+        Ok(stale)
     }
 
     /// The phase for the observation.
