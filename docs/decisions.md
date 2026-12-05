@@ -2,6 +2,51 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the thirteenth review (origin/review-core19, a6a06cd): the engine author's share, and the at-rest check
+
+F1 (the self-wake, blocking) and F2 (waits on listed items) are the
+circles helper's (core-fix-circles). This entry is the rest.
+
+- The lead's ask after F1, which no property or search had caught: the
+  test kit's runner (`run_cut`, so `run_checked`, every property and
+  every circle search) and both settled checks now hold an engine at
+  rest for five more rounds (a step, the feed's wait, a step): nothing
+  is sent but the wait, nothing is written to the store
+  (`MemStore::writes_applied`), and the store's rows are as they were
+  (`quiet_at_rest`). The regression
+  `props::regression_at_rest_a_folder_waiting_behind_a_listed_name_writes_nothing`
+  runs the review's L3 world through the runner; it fails at e0fca72
+  (t1-at-rest-e0fca72.log; there by the runner's bound, the self-wake
+  working at every round); it goes in with the merge of the circles fix
+  that makes it pass (kept out of this commit, which would otherwise
+  hold a test failing until then). Every other test passes the new check
+  at e0fca72 (t1-core.log, u3-core.log).
+- F3: the twelfth review's entry read f2-begun-dropped as unreachable;
+  it is not (corrected there). The review's scene B1 is kept, with its
+  M1 to M3 (the merged folder edited, cut at every step, its database
+  lost), as `tests/rc19_probes.rs`.
+- F4: f1-staying-ignored and f6-count-all have scenes
+  (`rc19_f4_an_approval_carried_by_a_staying_removal_outlives_its_mount`,
+  `rc19_f4_approved_items_leaving_a_count_leave_its_number_as_it_is`);
+  f3-no-dirty: the line is out (the scene written for it,
+  `rc18_f3_a_child_removed_on_the_device_under_the_merged_folder_is_planned_again`,
+  passes without it, and is kept): a child whose base the merge moves is
+  marked to be planned again already, by the merge's own loop over the
+  folder's local children or by the scan that saw it leave the folder
+  or go;
+  f1-aborting: the line is out. An operation being given up (an upload's
+  session being aborted, a download's temp file cleared) carries out
+  nothing more, so it leaves a departed mount's counts like one dropped,
+  though it stays in the journal until its abort is answered; read as
+  staying, its marks outlived a change that would not happen.
+  Mutants: u2m/out.txt.
+- N4: a count a turn back leaves with no mark ends, as after a
+  departure (`lowered_or_ended`, one place for both);
+  `rc16_f5_a_count_left_by_an_item_counts_one_fewer` now asserts it.
+- N1, N2, N5: nothing of this area to change. N3 (a removed folder made
+  again empty after its child moved to a refused name) is the circles
+  helper's code (`remote_child_survives`).
+
 ## 2026-12-05: the twelfth review (origin/review-core18, 13acbe9): the walk's cost down a chain, circles with a folder removed, a wait behind a listed item (F2, F4, F5, N1)
 
 The review's wide search is the core's own family
@@ -84,14 +129,14 @@ The review's scenes A, B, E, F and G are kept as `tests/rc18_probes.rs`
   with two operations a pass, so that most approvals have no operation
   yet) and n5-parent (`rc18_f7_a_new_file_moved_as_it_is_between_two_tries_is_created_where_it_is`:
   without the parent check the old operation created the file in the
-  folder it left and Hearth moved it after). f2-begun-dropped stays a
-  survivor, by reading unreachable: an operation begun on the disk lets
-  nothing else run until its check (R24), and at a start the Window
-  stage finishes it before Hello reads the mounts, so no departure meets
-  one; the line keeps the rule's selection the same as
-  `drop_held_of_mount`'s (which keeps such an operation), and a scene
-  that stops between the two showed the removal finished first
-  (q1-begun-dbg.log). Mutants: q2m/out.txt.
+  folder it left and Hearth moved it after). f2-begun-dropped: this
+  entry first read it as unreachable, which was wrong (the thirteenth
+  review, F3): R24's window is `Swapping` and `Swapped` only, and R52's
+  `Trashing` (a removal begun on the disk, waiting for the computer's
+  trash) lets the engine go on reading Hearth, so a departure meets it.
+  The code is right; the review's scene
+  `rc19_b1_a_departure_meets_a_removal_begun_on_the_disk` holds the line.
+  Mutants: q2m/out.txt.
 - N2: the migration scenes pass and are kept. N3: closed. N6 (a creation
   at a mount's top): nothing to change. N1, N4, N5: the circles helper's.
 

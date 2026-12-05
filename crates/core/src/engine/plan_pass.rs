@@ -1341,9 +1341,13 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             let members = self.nodes_in_flight(std::slice::from_ref(&op))?;
-            let leaves = !members.is_disjoint(&nodes)
-                && !super::startup::begun_on_disk(&op)
-                && op.state != OpState::Aborting;
+            // An operation being given up (`Aborting`: an upload's session
+            // being aborted, a download's temp file being cleared) carries
+            // out nothing more; it leaves with the mount, though it stays in
+            // the journal until its abort is answered (the thirteenth
+            // review, F4: taken for a staying one, its marks outlived a
+            // change that would not happen).
+            let leaves = !members.is_disjoint(&nodes) && !super::startup::begun_on_disk(&op);
             let items = self.op_items(&op)?;
             if !leaves {
                 staying.entry(side).or_default().extend(items);
@@ -1389,26 +1393,39 @@ impl<S: Store> Engine<S> {
             for n in &items {
                 writes.push(Write::DelMassCounted(m.clone(), side, *n));
             }
-            let Some(row) = rows.get(&(m.clone(), side)) else {
-                continue;
-            };
-            let kept_any = self
-                .store
-                .mass_counted_nodes(&m, side)?
-                .into_iter()
-                .chain(self.store.mass_approved_nodes(&m, side)?)
-                .any(|n| !items.contains(&n));
-            if kept_any {
-                writes.push(Write::PutMassCount(self.count_without(
-                    row.clone(),
-                    &items,
-                    &mounts,
-                )?));
-            } else {
-                writes.push(Write::DelMassCount(m, side));
+            if let Some(row) = rows.get(&(m.clone(), side)) {
+                writes.push(self.lowered_or_ended(row.clone(), &items, &mounts)?);
             }
         }
         Ok(writes)
+    }
+
+    /// The write that takes the items `leaving` out of the count `row`
+    /// (their marks go in writes of their own): the count lowered
+    /// (`count_without`), or ended where no mark of it, counted or
+    /// approved, stays. Ended in one place for both its callers: after a
+    /// turn back that took a count's last item, the count was written
+    /// again with no mark behind it, a reading and examples of nothing (the
+    /// thirteenth review, N4).
+    fn lowered_or_ended(
+        &self,
+        row: MassCountRow,
+        leaving: &BTreeSet<NodeId>,
+        mounts: &BTreeMap<MountId, crate::tree::MountRow>,
+    ) -> EngineResult<Write> {
+        let kept_any = self
+            .store
+            .mass_counted_nodes(&row.mount, row.side)?
+            .into_iter()
+            .chain(self.store.mass_approved_nodes(&row.mount, row.side)?)
+            .any(|n| !leaving.contains(&n));
+        if kept_any {
+            Ok(Write::PutMassCount(
+                self.count_without(row, leaving, mounts)?,
+            ))
+        } else {
+            Ok(Write::DelMassCount(row.mount, row.side))
+        }
     }
 
     /// A count with the items `leaving` taken out of it: its number
@@ -1487,9 +1504,7 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             if let Some(items) = by_mount.get(&row.mount) {
-                writes.push(Write::PutMassCount(
-                    self.count_without(row, items, &mounts)?,
-                ));
+                writes.push(self.lowered_or_ended(row, items, &mounts)?);
             }
         }
         Ok(writes)

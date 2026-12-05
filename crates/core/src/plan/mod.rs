@@ -4852,11 +4852,15 @@ impl<'a> Planner<'a> {
                 w.push(Write::MarkDirty(*c));
             }
         }
+        // Not marked to be planned again for the base alone: a child whose
+        // base moves is marked already, by the loop above (its local
+        // picture moves too) or by the scan that saw it leave the folder
+        // or go (the thirteenth review, F4: no scene told the mark from
+        // its absence).
         for c in self.store.synced_children(local.node)? {
             if let Some(mut cs) = self.store.node(c)?.and_then(|r| r.synced) {
                 cs.parent = Some(remote.node);
                 w.push(Write::PutSynced(cs));
-                w.push(Write::MarkDirty(c));
             }
         }
         w.push(Write::DelLocal(local.node));

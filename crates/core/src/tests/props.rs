@@ -283,14 +283,10 @@ fn mixed_case(
     let saved: BTreeSet<Hash> = saved.iter().map(|b| Hash::of(b)).collect();
     let v = guarantees::i1_saved_bytes_present(&saved, &world);
     prop_assert!(v.is_empty(), "I1: {:?}", v);
-    // Quiescence (I7): one more round asks Hearth nothing but the wait.
-    let before = w.remote.log.len();
+    // Quiescence (I7): at rest, nothing is asked of Hearth but the wait
+    // and nothing is written to the store (`quiet_at_rest`).
     let mut e = e;
-    let _ = e.step(&mut w.env());
-    e.wait_remote(&mut w.env(), 0).expect("ok");
-    let _ = e.step(&mut w.env());
-    let busy = w.remote.busy_requests_since(before);
-    prop_assert!(busy.is_empty(), "requests after convergence: {:?}", busy);
+    quiet_at_rest(&mut w, &mut e)?;
     Ok(())
 }
 
@@ -385,7 +381,43 @@ fn run_cut(
     }
     let c = check_consistency(e.store()).expect("ok");
     prop_assert!(c.is_empty(), "I11: {c:?}");
+    quiet_at_rest(w, &mut e)?;
     Ok(e)
+}
+
+/// How many rounds an engine at rest is watched (`quiet_at_rest`).
+const REST_ROUNDS: usize = 5;
+
+/// I7 at rest, widened (the lead's ask of 2026-12-05, after the
+/// thirteenth review's blocking self-wake, which every property and search
+/// missed): an engine at rest, stepped `REST_ROUNDS` more rounds (a step,
+/// the feed's wait, a step), sends Hearth nothing but the wait, and writes
+/// nothing to its store: its problems, marks, operations and every other
+/// row stay as they were. A node that wakes itself (its own listing
+/// marking it to be planned again, for ever) writes at every round and
+/// fails here, though each round ends idle. The clock does not move: a
+/// timer that is due is the run's, which ends only past the near ones.
+fn quiet_at_rest(w: &mut World, e: &mut Engine<MemStore>) -> Result<(), TestCaseError> {
+    let rows = crate::store::conformance::dump(e.store());
+    let writes = e.store().writes_applied();
+    let asked = w.remote.log.len();
+    for _ in 0..REST_ROUNDS {
+        let _ = e.step(&mut w.env()).expect("no store failure");
+        e.wait_remote(&mut w.env(), 0).expect("ok");
+        let _ = e.step(&mut w.env()).expect("no store failure");
+    }
+    let busy = w.remote.busy_requests_since(asked);
+    prop_assert!(busy.is_empty(), "requests at rest (I7): {:?}", busy);
+    prop_assert_eq!(
+        e.store().writes_applied(),
+        writes,
+        "writes to the store at rest (I7): {} writes in {} rounds",
+        e.store().writes_applied() - writes,
+        REST_ROUNDS
+    );
+    let after = crate::store::conformance::dump(e.store());
+    prop_assert!(after == rows, "the store changed at rest (I7)");
+    Ok(())
 }
 
 /// I1, I4 and I5 between two steps: every saved content is somewhere it
@@ -586,14 +618,10 @@ fn check_settled(
     let saved: BTreeSet<Hash> = saved.iter().map(|b| Hash::of(b)).collect();
     let v = guarantees::i1_saved_bytes_present(&saved, &world);
     prop_assert!(v.is_empty(), "I1: {:?}", v);
-    // Quiescence (I7): one more round asks Hearth nothing but the wait.
-    let before = w.remote.log.len();
+    // Quiescence (I7): at rest, nothing is asked of Hearth but the wait
+    // and nothing is written to the store (`quiet_at_rest`).
     let mut e = e;
-    let _ = e.step(&mut w.env());
-    e.wait_remote(&mut w.env(), 0).expect("ok");
-    let _ = e.step(&mut w.env());
-    let busy = w.remote.busy_requests_since(before);
-    prop_assert!(busy.is_empty(), "requests after convergence: {:?}", busy);
+    quiet_at_rest(w, &mut e)?;
     Ok(())
 }
 

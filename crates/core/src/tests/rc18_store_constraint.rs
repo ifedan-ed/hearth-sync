@@ -97,3 +97,21 @@ fn rc18_f3_a_folder_moved_alike_on_both_sides_and_its_first_home_removed() {
     w.remote.client_move(&["b", "r", "m2"], &["Team", "m2"]);
     both_settle(w, e, &[2, 3, 4, 5]);
 }
+
+/// The thirteenth review's F4 (f3-no-dirty): case 97501, and the person
+/// has also removed the file in the folder both sides moved
+/// (`Team/s/m2/f.txt`). The merge moves that file's base under the merged
+/// folder; the file is planned again from there, and its removal goes to
+/// Hearth: both sides end without it, nothing listed.
+#[test]
+fn rc18_f3_a_child_removed_on_the_device_under_the_merged_folder_is_planned_again() {
+    let (mut w, e, _) = folders(681_109);
+    w.fs.rename(&["a", "p", "q"], &["Team", "s", "m2"]);
+    w.fs.rename(&["b", "r"], &["c", "m4"]);
+    w.fs.rename(&["a", "p"], &["c", "m4", "m1"]);
+    w.fs.remove(&["Team", "s", "m2", "f.txt"]);
+    w.remote.client_move(&["a", "p", "q"], &["a", "m2"]);
+    w.remote.client_delete(&["a", "p"]);
+    w.remote.client_move(&["a", "m2"], &["Team", "s", "m2"]);
+    both_settle(w, e, &[0, 3, 4, 5, 6]);
+}

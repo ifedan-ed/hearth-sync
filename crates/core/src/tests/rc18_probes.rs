@@ -548,3 +548,150 @@ fn rc18_f7_a_departed_mount_takes_its_approvals_and_its_empty_count() {
         e.store().mass_counts()
     );
 }
+
+/// The thirteenth review's F4 (f1-staying-ignored): an approval carried by
+/// an operation that stays when its mount leaves. Seven of Team's files
+/// are removed on the device (five of them in `x`); the engine asks, the
+/// person approves, the removals are refused 503 and wait. Hearth moves
+/// `x` into home's `h` (heard: those five items are home's now, their
+/// removals still waiting), then Team leaves. The five removals stay, and
+/// so do their approvals, until their own step finds them no longer as
+/// shown and turns them back, to be counted in home (five, under its
+/// line, so they go). With two of home's own files removed, home's count
+/// reaches seven and asks. Ended with the departed mount, the approvals
+/// left nothing to turn back: the five ran in no count, and two removals
+/// asked nothing.
+#[test]
+fn rc19_f4_an_approval_carried_by_a_staying_removal_outlives_its_mount() {
+    let (mut w, mut e) = world(18_104);
+    for i in 0..5 {
+        w.fs.remove(&["Team", "x", &format!("x{i:03}.txt")]);
+    }
+    for i in 0..2 {
+        w.fs.remove(&["Team", &format!("t{i:03}.txt")]);
+    }
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team", "x"])));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    let v = super::e54_e61::run_to_question(&mut w, &mut e).expect("seven of the share ask");
+    for _ in 0..200 {
+        w.remote.faults.push_back(Fault::RefuseRequest(
+            "delete_file".into(),
+            503,
+            "unavailable".into(),
+        ));
+    }
+    e.approve_mass_change(v.token);
+    removals_wait(&mut w, &mut e, 7);
+    let x0 = ops_of(&e, OpKind::DeleteRemote)
+        .into_iter()
+        .map(|o| o.node)
+        .find(|n| {
+            e.store()
+                .node(*n)
+                .expect("ok")
+                .and_then(|r| r.remote)
+                .is_some_and(|r| r.name == "x000.txt")
+        })
+        .expect("x000's removal waits");
+    w.remote.client_move(&["Team", "x"], &["h", "x"]);
+    e.notify(Event::RemoteHint);
+    let heard = step_until(&mut w, &mut e, |_, e| {
+        mount_of(e, x0) == Some(MountId("home".into()))
+    });
+    assert!(heard, "the move was heard");
+    w.remote.mount_mut("team:1").listed = false;
+    e.notify(Event::RemoteHint);
+    let team = MountId("team:1".into());
+    let left = step_until(&mut w, &mut e, |_, e| {
+        e.store()
+            .mounts()
+            .expect("ok")
+            .iter()
+            .any(|m| m.id == team && !m.selected)
+    });
+    assert!(left, "Team's departure was heard");
+    w.remote.faults.clear();
+    for i in 0..2 {
+        w.fs.remove(&["h", &format!("h{i:03}.txt")]);
+    }
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["h"])));
+    let asked = super::e54_e61::run_to_question(&mut w, &mut e);
+    assert!(
+        asked.is_some(),
+        "the five went in no count: home's counts {:?}",
+        e.store().mass_counts()
+    );
+}
+
+/// The thirteenth review's F4 (f6-count-all): a count's number is what it
+/// counted; an approved item that leaves it was taken out of the number
+/// by the answer already. Seven of Team's files removed, asked, approved;
+/// their removals refused 503, waiting. Two more of Team's files are then
+/// edited on the device and uploaded over Hearth's: Team's count of
+/// Hearth's side holds them, 2. Team leaves: the seven waiting removals
+/// leave with it, their approvals with them; the two carried out stay,
+/// and the count still says 2.
+#[test]
+fn rc19_f4_approved_items_leaving_a_count_leave_its_number_as_it_is() {
+    let (mut w, mut e) = world(18_105);
+    for i in 0..7 {
+        w.fs.remove(&["Team", &format!("t{i:03}.txt")]);
+    }
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    let v = super::e54_e61::run_to_question(&mut w, &mut e).expect("seven of the share ask");
+    for _ in 0..500 {
+        w.remote.faults.push_back(Fault::RefuseRequest(
+            "delete_file".into(),
+            503,
+            "unavailable".into(),
+        ));
+    }
+    e.approve_mass_change(v.token);
+    removals_wait(&mut w, &mut e, 7);
+    for i in 7..9 {
+        w.fs.write(&["Team", &format!("t{i:03}.txt")], b"edited here");
+    }
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    for _ in 0..2_000 {
+        if (7..9).all(|i| {
+            w.remote
+                .read_path(&["Team", &format!("t{i:03}.txt")])
+                .as_deref()
+                == Some(&b"edited here"[..])
+        }) {
+            break;
+        }
+        step_or_wake(&mut w, &mut e);
+    }
+    let team = MountId("team:1".into());
+    let count = |e: &Engine<MemStore>| {
+        e.store()
+            .mass_counts()
+            .expect("ok")
+            .into_iter()
+            .find(|r| r.mount == team && r.side == Side::Remote)
+            .map(|r| r.count)
+    };
+    assert_eq!(count(&e), Some(2), "{:?}", e.store().mass_counts());
+    assert_eq!(
+        ops_of(&e, OpKind::DeleteRemote).len(),
+        7,
+        "the seven still wait"
+    );
+    w.remote.mount_mut("team:1").listed = false;
+    e.notify(Event::RemoteHint);
+    let left = step_until(&mut w, &mut e, |_, e| {
+        e.store()
+            .mounts()
+            .expect("ok")
+            .iter()
+            .any(|m| m.id == team && !m.selected)
+    });
+    assert!(left, "Team's departure was heard");
+    assert_eq!(
+        count(&e),
+        Some(2),
+        "the count's number after the approved items left: {:?}",
+        e.store().mass_counts()
+    );
+}

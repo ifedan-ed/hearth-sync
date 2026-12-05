@@ -1058,13 +1058,17 @@ A hold keeps names and moves, never unsent content.
      changes of it wait in the journal. An approval ends by its quiet day
      even if the removals it approved still wait in the journal; then the
      question is asked again.) A mount that leaves: every operation that
-     leaves the journal with it takes its marks out of the count it was
+     leaves the journal with it (one of its nodes, not begun on the disk;
+     one being given up, `Aborting`, too: it carries out nothing more)
+     takes its marks out of the count it was
      planned in (`OpRow::counted_in`), whatever mount that is; one that
      stays (its item is in another mount now) keeps its marks until its
      own turn back moves them; every approval of the departed mount that
      no staying operation carries ends. What was carried out stays
-     counted; a count left with no mark ends; a count lowered names the
-     items it keeps (`counts_of_a_departed_mount`, `count_without`; the
+     counted; a count left with no mark ends, after a departure or a turn
+     back alike; a count lowered names the items it keeps, its number
+     lowered by its counted items only (`counts_of_a_departed_mount`,
+     `lowered_or_ended`, `count_without`; the
      lead's ruling on the twelfth review's F1, the eleventh review's F2,
      the seventh's M3).
      A count ends after `mass_change_quiet_s` (at least a day) since its
