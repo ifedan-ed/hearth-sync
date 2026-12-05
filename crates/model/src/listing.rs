@@ -385,6 +385,17 @@ pub struct History {
     /// its finding 2: kept for the rest of the run, it made every later
     /// quota listing in the mount true).
     quota_told: BTreeSet<(String, String)>,
+    /// Per (device, mount), the time (Hearth's clock) of the device's
+    /// last request into that mount that carried bytes (an upload, a
+    /// create, a replace, whatever its answer) or was answered `quota`:
+    /// when the owner's room was last tried. R46: the slow timer retries
+    /// a quota refusal once a period, so a listing that rests on a 507 is
+    /// true only until its retry is due (the ninth review's finding 6).
+    room_tried: std::collections::BTreeMap<(String, String), i64>,
+    /// Per (device, Hearth path in NFC), the time of the device's last
+    /// upload or write for that path (a move: its source and its target)
+    /// that Hearth answered: the item's own retry.
+    requested: std::collections::BTreeMap<(String, String), i64>,
     /// The rights each device holds for each mount, by (device, the
     /// mount's identity): those of the run's start and of the last mounts
     /// answer it received (sync-api 4). The lead's ruling of 2026-12-05
@@ -552,7 +563,7 @@ impl History {
     pub fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
         self.seen += 1;
         self.note_removals(event, before, after);
-        self.note_refusals(event, before);
+        self.note_refusals(event, before, after.time);
         self.note_item_acts(event, before, after);
         self.note_mounts(before, after);
         // (The start before the first step is judged: seed 1375.)
@@ -770,10 +781,13 @@ impl History {
         // Each refusal of this device against the rights it held is read:
         // confirmed where the answer gives the rights it needs, ended
         // where it takes them away (R18 and the listing by rights hold).
+        // A confirmed one not yet sent again is read again too: rights
+        // gone by a later answer, it is owed no more (the ninth review's
+        // finding 3: an owed refusal is judged at every settled point).
         let refusals: Vec<((String, String), RequestKind)> = self
             .rights_refusals
             .iter()
-            .filter(|((d, _), (_, state))| d == device && *state == RightsRefusal::Unread)
+            .filter(|((d, _), (_, state))| d == device && *state != RightsRefusal::Again)
             .map(|(k, (kind, _))| (k.clone(), kind.clone()))
             .collect();
         for (key, kind) in refusals {
@@ -1394,8 +1408,9 @@ impl History {
 
     /// The refusals' part of [`History::note`]: what each device was last
     /// told by Hearth about each path it sent, and for which mounts it
-    /// was told the quota is used up.
-    fn note_refusals(&mut self, event: &Event, before: &Snapshot) {
+    /// was told the quota is used up; and when (`time`, the step's) it
+    /// last tried each path and each mount's room.
+    fn note_refusals(&mut self, event: &Event, before: &Snapshot, time: i64) {
         let Event::Engine {
             device,
             action: crate::trace::EngineAction::Request(r),
@@ -1438,6 +1453,19 @@ impl History {
             },
             _ => vec![key.1.clone()],
         };
+        // When the item, and the owner's room, were last tried (R46's
+        // slow retry). A request whose answer never came is no try that
+        // Hearth answered.
+        if !matches!(r.outcome, crate::trace::Outcome::Failed) {
+            for place in &places {
+                self.requested.insert((device.clone(), place.clone()), time);
+            }
+            if takes_room
+                || matches!(&r.outcome, crate::trace::Outcome::Refused(_, code) if code == "quota")
+            {
+                self.room_tried.insert(mount(), time);
+            }
+        }
         match &r.outcome {
             crate::trace::Outcome::Refused(403, code)
                 if code == "no_permission"
@@ -1500,6 +1528,62 @@ impl History {
                     device.to_string(),
                     server.mount_of(path).map_or_default(|(m, _)| m.clone()),
                 )))
+    }
+
+    /// R46 with the lead's ruling on seeds 21301 and 21545 ("until its
+    /// retry is due"): for a `refused:quota` listing of `device` at
+    /// Hearth's path `path` (NFC) that rests on a 507 the device received
+    /// (Hearth refuses nothing there now, [`History::told_refused`]), the
+    /// time the item itself or the owner's room was last tried; `None`
+    /// where the listing does not rest on such a 507. The slow timer
+    /// retries once a period, so past a period from that time the retry
+    /// was due and did not come (the ninth review's finding 6).
+    #[must_use]
+    pub fn quota_listing_tried_at(
+        &self,
+        device: &str,
+        path: &str,
+        server: &ServerView,
+    ) -> Option<i64> {
+        if self.refuses(path, "quota") || !self.told_refused(device, path, "quota", server) {
+            return None;
+        }
+        let mount = (
+            device.to_string(),
+            server.mount_of(path).map_or_default(|(m, _)| m.clone()),
+        );
+        let item = self.requested.get(&(device.to_string(), path.to_string()));
+        item.max(self.room_tried.get(&mount)).copied()
+    }
+
+    /// The mounts (by identity) whose rights, as Hearth has them
+    /// (`server`), differ from those `device` holds by its last mounts
+    /// answer, or that it holds none for: a change of a share's rights
+    /// reaches a device only by a mounts answer (R46 and the lead's 403
+    /// ruling), so what it does there meanwhile may rest on rights Hearth
+    /// no longer has.
+    #[must_use]
+    pub fn rights_held_otherwise(&self, device: &str, server: &ServerView) -> BTreeSet<String> {
+        server
+            .mounts
+            .values()
+            .filter(|m| self.held_rights.get(&(device.to_string(), m.id.clone())) != Some(&m.perms))
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// Each write of `device` refused 403 `no_permission` against the
+    /// rights it held that is still owed: `Unread` (the mounts are owed a
+    /// read) or `Confirmed` (the write is owed again), with its place
+    /// (NFC) and the request refused. (A move's refusal stands at its
+    /// source and at its target.)
+    #[must_use]
+    pub fn rights_refusals_owed(&self, device: &str) -> Vec<(String, RightsRefusal, RequestKind)> {
+        self.rights_refusals
+            .iter()
+            .filter(|((d, _), (_, state))| d == device && *state != RightsRefusal::Again)
+            .map(|((_, place), (kind, state))| (place.clone(), *state, kind.clone()))
+            .collect()
     }
 
     /// Whether the rights `device` holds allow the request `kind` as

@@ -246,6 +246,7 @@ fn check_exact(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_held_edits(trace));
     out.extend(check_rights(trace));
     out.extend(check_moves_undone_unread(trace));
+    out.extend(check_quota_retry_due(trace, cfg));
     out.extend(check_kept_out_of_unheld_folders(trace));
     out.extend(check_e2ee_refusals(trace));
     out.extend(check_mount_moves(trace));
@@ -535,29 +536,89 @@ pub fn check_rights(trace: &Trace) -> Vec<Violation> {
 /// listing's twin in `untrue_listings`), or after a mounts answer that
 /// gives the rights the move needs with no second 403 since (the move is
 /// sent again then; a second 403 against rights just confirmed is undone
-/// by R18). An undo is an engine step that moves the item from the
-/// move's target back to its source on the disk.
+/// by R18). An undo is judged by where the item ends: engine steps that
+/// take it from the move's target back to its source, in one step or by
+/// way of other names (the ninth review's finding 4 (b)); a person's act
+/// on the device in between makes it the person's.
+///
+/// And at every settled point, whatever the item is listed as (the ninth
+/// review's finding 3: the rule bit only on `read_only_*` listings): no
+/// such refusal of a device that is online with its root is still owed,
+/// unread (the mounts read is owed) or confirmed (the write is owed
+/// again). "Whatever the listing's name, an edit must not stay unsent for
+/// good, and a move must not stay half-way, while the rights the device
+/// was last told allow it and no second refusal came."
 #[must_use]
 pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut history = History::default();
+    // Per (device, the refused move's source on Hearth, NFC), where on
+    // the disk (NFC) the item is that an engine step took from the move's
+    // target to another name than the source.
+    let mut on_its_way: BTreeMap<(String, String), String> = BTreeMap::new();
+    // The devices cut off from Hearth now (`fault <device> offline`): they
+    // can read nothing and send nothing.
+    let mut offline: BTreeSet<String> = BTreeSet::new();
+    let why = |state: Option<RightsRefusal>| match state {
+        Some(RightsRefusal::Unread) => Some("no mounts answer since the refusal"),
+        Some(RightsRefusal::Confirmed) => Some(
+            "the mounts answer since the refusal gives the rights the move needs, and no second refusal came",
+        ),
+        Some(RightsRefusal::Again) | None => None,
+    };
     for (i, step) in trace.steps.iter().enumerate() {
         let before = trace.before(i);
+        note_offline(&mut offline, &step.event);
+        if let Event::Person {
+            side: Side::Device(d),
+            ..
+        } = &step.event
+        {
+            on_its_way.retain(|(dev, _), _| dev != d);
+        }
         if let Event::Engine { device, .. } = &step.event
             && let (Some(b), Some(a)) = (before.device(device), step.after.device(device))
             && let DiskChange::Moved { from, to } = disk_change(&b.tree, &a.tree)
         {
             let listings = Listings::of(b);
-            let state = |p: &str| history.rights_refusal(device, &listings.to_hearth(&nfc_path(p)));
-            let found = match (state(&from), state(&to)) {
-                (Some(RightsRefusal::Unread), Some(RightsRefusal::Unread)) => {
-                    Some("no mounts answer since the refusal")
-                }
-                (Some(RightsRefusal::Confirmed), Some(RightsRefusal::Confirmed)) => Some(
-                    "the mounts answer since the refusal gives the rights the move needs, and no second refusal came",
-                ),
+            let hearth = |p: &str| listings.to_hearth(&nfc_path(p));
+            let state = |p: &str| history.rights_refusal(device, &hearth(p));
+            // Straight back: the same refusal stands at both places.
+            let mut found = match (state(&from), state(&to)) {
+                (here, there) if here == there => why(here),
                 _ => None,
             };
+            let way = on_its_way
+                .iter()
+                .find(|((d, _), at)| d == device && **at == nfc_path(&from))
+                .map(|(key, _)| key.clone());
+            if let Some(key) = way {
+                // An item on its way from a refused move's target: back at
+                // the source, or on to another name.
+                on_its_way.remove(&key);
+                if hearth(&to) == key.1 {
+                    found = found.or_else(|| why(state(&to)));
+                } else {
+                    on_its_way.insert(key, nfc_path(&to));
+                }
+            } else if found.is_none() && why(state(&from)).is_some() {
+                // It leaves an owed refused move's target for another name.
+                let target = hearth(&from);
+                let source = history.rights_refusals_owed(device).into_iter().find_map(
+                    |(place, _, kind)| match kind {
+                        RequestKind::Write(w) if place == target => match &w.op {
+                            WriteOp::Move(to) if nfc_path(to) == target => Some(nfc_path(&w.path)),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                );
+                if let Some(source) = source
+                    && source != hearth(&to)
+                {
+                    on_its_way.insert((device.clone(), source), nfc_path(&to));
+                }
+            }
             if let Some(why) = found {
                 out.push(violation(
                     Guarantee::I10,
@@ -569,7 +630,134 @@ pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
                 ));
             }
         }
+        if matches!(step.event, Event::Settled) {
+            out.extend(refusals_owed(i, &step.after, &history, &offline));
+        }
         history.note(&step.event, before, &step.after);
+    }
+    out
+}
+
+/// The settled point's half of [`check_moves_undone_unread`]: at the
+/// settled point `i` (`after`), each write refused 403 against the rights
+/// held that a device online with its root still owes (a mounts read, or
+/// the write again), whatever it lists.
+fn refusals_owed(
+    i: usize,
+    after: &Snapshot,
+    history: &History,
+    offline: &BTreeSet<String>,
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (name, d) in &after.devices {
+        if offline.contains(name) || d.root != RootState::Present {
+            continue;
+        }
+        for (place, state, kind) in history.rights_refusals_owed(name) {
+            // A move's refusal stands at both its places: judged once, at
+            // its source.
+            if let RequestKind::Write(w) = &kind
+                && matches!(w.op, WriteOp::Move(_))
+                && nfc_path(&w.path) != place
+            {
+                continue;
+            }
+            out.push(violation(
+                Guarantee::I10,
+                i,
+                Some(name),
+                Some(&place),
+                "a write refused 403 no_permission against the rights the device holds: the mounts read at once, and the write sent again while the rights read allow it and no second refusal came, under whatever listing (the lead's rulings of 2026-12-05 on R46 and R18)".into(),
+                format!(
+                    "at a settled point the refusal is still {}",
+                    if state == RightsRefusal::Unread {
+                        "unread: no mounts answer since it"
+                    } else {
+                        "confirmed by the mounts answer, and the write not sent again"
+                    }
+                ),
+            ));
+        }
+    }
+    out
+}
+
+/// Keeps `offline` to the devices a `fault <device> offline` cut off from
+/// Hearth and no `online` has brought back: they can read nothing and
+/// send nothing, so what a settled point owes from a device is owed only
+/// while it is online.
+fn note_offline(offline: &mut BTreeSet<String>, event: &Event) {
+    match event {
+        Event::Fault {
+            device,
+            fault: FaultOp::Offline,
+        } => {
+            offline.insert(device.clone());
+        }
+        Event::Fault {
+            device,
+            fault: FaultOp::Online,
+        } => {
+            offline.remove(device);
+        }
+        _ => {}
+    }
+}
+
+/// R46 with the lead's ruling on the simulator's seeds 21301 and 21545:
+/// a quota listing that rests on a 507 the device received (for the item,
+/// or for another upload of the owner's mount) is true "until its retry
+/// is due", and the slow timer retries a quota refusal once a period
+/// (`CheckConfig::slow_period_us`). At every settled point, of a device
+/// online with its root: such a listing with no request for the item and
+/// no upload into that mount for more than a period is a finding (I10;
+/// the ninth review's finding 6: the model checked that a listed item is
+/// retried at most once a period, never that it is retried at all). A
+/// listing true because Hearth refuses there now is not judged here.
+#[must_use]
+pub fn check_quota_retry_due(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let mut history = History::default();
+    let mut offline: BTreeSet<String> = BTreeSet::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        note_offline(&mut offline, &step.event);
+        if matches!(step.event, Event::Settled) {
+            for (name, d) in &step.after.devices {
+                if offline.contains(name) || d.root != RootState::Present {
+                    continue;
+                }
+                let listings = Listings::of(d);
+                for (at, code) in &d.listed {
+                    if Reason::parse(code) != Reason::Refused("quota") {
+                        continue;
+                    }
+                    let path = match at {
+                        ListedAt::Device(p) => listings.to_hearth(&nfc_path(p)),
+                        ListedAt::Hearth(p) => nfc_path(p),
+                        ListedAt::Recovered(_) => continue,
+                    };
+                    let Some(tried) =
+                        history.quota_listing_tried_at(name, &path, &step.after.server)
+                    else {
+                        continue;
+                    };
+                    if step.after.time - tried > cfg.slow_period_us {
+                        out.push(violation(
+                            Guarantee::I10,
+                            i,
+                            Some(name),
+                            Some(at.path()),
+                            "a quota listing that rests on a 507 is true until its retry is due: the item or an upload into the owner's mount tried again within a period of the slow timer (R46; the lead's ruling on seeds 21301 and 21545)".into(),
+                            format!(
+                                "{at:?} listed as {code:?}, last tried {} s before",
+                                (step.after.time - tried) / 1_000_000
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        history.note(&step.event, trace.before(i), &step.after);
     }
     out
 }

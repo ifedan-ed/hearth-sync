@@ -2,6 +2,20 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: the ninth review's findings 3, 4 and 6 (sync-model, branch model-fix-b, for model-fix; not merged)
+
+On 3523fd6. docs/model.md, "The ninth review's findings 3, 4 and 6".
+Each test was run first on 3523fd6's sources and failed there; the
+twins passed there (logs outside the repository, in the worktree's
+.work/logs).
+
+| Finding | Test (failing on 3523fd6) | Twin |
+| --- | --- | --- |
+| 3: a 403 against held rights owed at a settled point, whatever the listing | `review9_finding_3_*` (2) | `review9_companion_3_*` (also the mutant "a write carried out ending its refusal") |
+| 4 (a): a `share-perms` step narrowed to the mounts a device acts on unread | `review9_finding_4_a_rename_the_rights_allow_is_not_undone_unsent` | `review9_companion_4_the_stand_ins_runs_*` |
+| 4 (b): an undo judged by where the item ends | `review9_finding_4_a_refused_move_undone_in_two_steps_*` | `review9_companion_4_a_move_refused_twice_*` |
+| 6: a quota listing on a 507 true until the retry is due | `review9_finding_6_*` | `review9_companion_6_*` (2; one for the mutant "`quota_told` ended by any request") |
+
 ## 2026-12-05 (morning): the eighth review answered; the 403 rules, the unread file and `nfs` built; seed 43 (sync-model, branch model-fix, not merged)
 
 On top of 0ba826b. docs/model.md, "The eighth review's findings; the
