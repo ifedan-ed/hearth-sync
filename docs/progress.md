@@ -2,6 +2,16 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: E81, a denied folder made once the permission is back (branch core-fix-hash)
+
+The slow look at denied writes and the read of a folder now wake a
+folder to make, a mount's own folder included (docs/decisions.md, E81).
+No public type changed. Tests `tests/e81_denied_folders.rs`; runs in the
+helper's `.work/logs/`: cfh-e81-old.log (three fail at 77d3c00),
+cfh-e81-fixed.log, cfh-e81-full-test.log (core, 880 passed), cfh-e81-full-clippy.log, cfh-e81-full-fmt2.log. Open: the simulator's scene
+e81-... (sim 0fe9255) is to be replayed on this head once the simulator
+sets `ReadAnswer::etag` (see the entry below).
+
 ## 2026-12-05: unhashed downloads, the plan's line (branch core-fix-hash, from 226a12e)
 
 Seed 22798 (a backend retype gives a file Hearth has no hash of, read

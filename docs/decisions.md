@@ -2,6 +2,27 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: E81: a folder the disk refused is made once the permission is back (the simulator's seeds 22248 and 22598)
+
+A folder of Hearth's the disk would not let the engine make is listed
+`denied`, as a download is. The two wakes a refused download has (a read
+of the folder it acts in, E39; the slow look at the place on the disk
+alone, `wake_denied_writes`, E39 and E47; R46: no request while closed,
+no new timer) took files only: `denied_place` kept `Kind::File`, and a
+read woke the folder's children by the local and the remote tree, of
+which a mount's own folder is neither (its place is its mount's path).
+So a folder made on Hearth inside a closed folder (22598) waited for the
+full rescan, and a mount's folder in a closed place (22248) was never
+made while nothing else read its place.
+
+Now `denied_place` gives a folder the device does not hold its place
+from Hearth's (`view::remote_place`, which puts a mount's root at its
+mount's path), as for a file; a folder the device holds has no write to
+wait for. The read of a folder also wakes a denied mount's folder whose
+place is in it. Kept out of the mass-change guard. Tests
+`tests/e81_denied_folders.rs` (fail at 77d3c00, the engine of 226a12e
+for this: cfh-e81-old.log; pass after: cfh-e81-fixed.log).
+
 ## 2026-12-05: Unhashed downloads: verified by size and etag only, as the plan says (the simulator's seed 22798; the lead's ruling)
 
 The case: an admin retyped a folder into a file on Hearth's backend, so

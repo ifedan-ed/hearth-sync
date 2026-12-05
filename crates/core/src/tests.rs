@@ -16,6 +16,7 @@ mod e40;
 mod e54_e61;
 mod e62_e69;
 mod e63_e73;
+mod e81_denied_folders;
 mod faults;
 mod guards;
 mod held_folders;
