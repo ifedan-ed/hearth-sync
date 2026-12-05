@@ -56,8 +56,20 @@ with its exact command line.
     printed, give 0 to 199, and write down FAT/exFAT and a creation
     time set by a program as untested.
   - N7 (MH5): as above. N8: no action.
+- Seed 20619 (MQ12, the lead's ruling): an approval carries each item
+  only as the question showed it (entry, contents, place; a move of a
+  folder above it on Hearth included); changed, it is counted afresh,
+  also when its operation was journaled by the answer's pass. Schema 15
+  stores the print. Two scenes in tests/rv8_mass.rs, the first failing
+  on 6947237 and 0626390. The simulator's own replay of seed 20619
+  still fails with this engine (e6-20619-sim.log): the device read no
+  news between its question and 48 of the 51 replaces; a question for
+  the lead (decisions.md).
 - For the owners of `crates/sim` and `crates/model`: `Store::transfer_bytes_left`
-  takes `except: Option<OpId>`; `MassChangeView::token` names the
+  takes `except: Option<OpId>`; `Write::ApproveMassCounted(mount, side)`
+  is replaced by `Write::ApproveMassItem(mount, side, node, kind, print)`
+  and `MassItem` has `shown` (the simulator's store adapter and
+  boundary list need the two changes; done in a scratch copy only); `MassChangeView::token` names the
   items as well as the counts, and an answer approves exactly the
   items shown; a rename the person made, refused 403 against the
   rights held, is sent again after one read of the mounts (the lead's
@@ -68,7 +80,9 @@ with its exact command line.
   RC-N5.
 
 End-head runs at the final head's exact tree (a clean export,
-`.work/e6final`): e6-final-core.log, e6-final-props.log
+`.work/e6final`; the runs of an earlier export at 0626390 are
+superseded, its partial mutant results kept in
+`.work/superseded-0626390/`): e6-final-core.log, e6-final-props.log
 (PROPTEST_CASES=20000; e6-final-props-cases1.log at 1 case, to show the
 setting takes), e6-final-store.log (STORE_SEEDS=2000), e6-final-fs.log,
 e6-final-clippy.log, e6-final-fmt.log, and the whole mutant list in

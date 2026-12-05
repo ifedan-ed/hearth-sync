@@ -520,11 +520,29 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
             .unwrap()
             .is_none()
     );
-    // An approval carries the count's items: still counted, no longer
-    // the count's own; an operation done on a node takes away the items
-    // carried for it, and only those (E59).
-    s.apply(vec![Write::ApproveMassCounted(home.clone(), Side::Local)])
-        .expect("applies");
+    // An approval carries the items it showed, each with its print:
+    // still counted, no longer the count's own; an operation done on a
+    // node takes away the items carried for it, and only those (E59).
+    s.apply(vec![
+        Write::ApproveMassItem(home.clone(), Side::Local, NodeId(2), OpKind::DeleteLocal, 7),
+        Write::ApproveMassItem(
+            home.clone(),
+            Side::Local,
+            NodeId(4),
+            OpKind::DeleteLocal,
+            u64::MAX,
+        ),
+    ])
+    .expect("applies");
+    assert_eq!(
+        s.mass_counted(&home, Side::Local, NodeId(4)).unwrap(),
+        Some(crate::tree::MassItem {
+            kind: Some(OpKind::DeleteLocal),
+            approved: true,
+            shown: Some(u64::MAX)
+        }),
+        "a print of all 64 bits reads back as written"
+    );
     assert_empty(&s.mass_counted_nodes(&home, Side::Local).unwrap());
     assert!(
         s.mass_counted(&home, Side::Local, NodeId(4))
@@ -570,16 +588,24 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         s.mass_counted(&home, Side::Local, NodeId(5)).unwrap(),
         Some(crate::tree::MassItem {
             kind: Some(OpKind::DeleteLocal),
-            approved: false
+            approved: false,
+            shown: None
         })
     );
-    s.apply(vec![Write::ApproveMassCounted(home.clone(), Side::Local)])
-        .expect("applies");
+    s.apply(vec![Write::ApproveMassItem(
+        home.clone(),
+        Side::Local,
+        NodeId(5),
+        OpKind::DeleteLocal,
+        1 << 63,
+    )])
+    .expect("applies");
     assert_eq!(
         s.mass_counted(&home, Side::Local, NodeId(5)).unwrap(),
         Some(crate::tree::MassItem {
             kind: Some(OpKind::DeleteLocal),
-            approved: true
+            approved: true,
+            shown: Some(1 << 63)
         })
     );
     s.apply(vec![Write::PutMassCounted(
@@ -593,8 +619,10 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         s.mass_counted(&home, Side::Local, NodeId(5)).unwrap(),
         Some(crate::tree::MassItem {
             kind: Some(OpKind::Download),
-            approved: false
-        })
+            approved: false,
+            shown: None
+        }),
+        "a new change of a carried item is counted afresh, without its print"
     );
     // Ending a count removes its items, and only its own.
     s.apply(vec![Write::DelMassCount(home.clone(), Side::Local)])
@@ -745,7 +773,7 @@ pub fn removing_a_node_cascades<S: Store>(make: &dyn Fn() -> S) {
         // An item an approval carries for the node, and one of a running
         // count (review 2026-12-04, finding 2).
         Write::PutMassCounted(home.clone(), Side::Local, NodeId(4), OpKind::DeleteLocal),
-        Write::ApproveMassCounted(home.clone(), Side::Local),
+        Write::ApproveMassItem(home.clone(), Side::Local, NodeId(4), OpKind::DeleteLocal, 3),
         Write::PutMassCounted(home.clone(), Side::Remote, NodeId(4), OpKind::DeleteRemote),
         Write::DelNode(NodeId(4)),
     ])
@@ -928,9 +956,12 @@ fn random_write(rng: &mut Rng) -> Write {
             ),
         },
         16 => match rng.below(6) {
-            3 => Write::ApproveMassCounted(
+            3 => Write::ApproveMassItem(
                 MountId(["home", "share"][rng.index(2)].into()),
                 [Side::Local, Side::Remote][rng.index(2)],
+                NodeId(n),
+                [OpKind::DeleteLocal, OpKind::Download][rng.index(2)],
+                rng.next_u64(),
             ),
             4 => Write::DelApprovedMassCounted(NodeId(n)),
             0 | 1 => Write::PutMassCounted(

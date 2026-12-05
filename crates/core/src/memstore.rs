@@ -56,7 +56,7 @@ pub struct MemStore {
     folder_lists: BTreeMap<(MountId, RemoteId), FolderListRow>,
     mass_counts: BTreeMap<(MountId, Side), MassCountRow>,
     /// Each counted item, and whether the person's approval of its count
-    /// carries it (`Write::ApproveMassCounted`).
+    /// carries it (`Write::ApproveMassItem`).
     mass_counted: BTreeMap<(MountId, Side, NodeId), MassItem>,
     removal_approvals: BTreeMap<NodeId, Hash>,
     swap_members: BTreeMap<(OpId, u32), SwapMemberRow>,
@@ -681,28 +681,23 @@ impl MemStore {
                     let item = MassItem {
                         kind: Some(kind),
                         approved: false,
+                        shown: None,
                     };
                     self.mass_counted.insert(k.clone(), item);
                     undo.push(Undo::MassCounted(k, old));
                 }
             }
-            Write::ApproveMassCounted(m, side) => {
-                let items: Vec<_> = self
-                    .mass_counted
-                    .iter()
-                    .filter(|((im, is, _), i)| *im == m && *is == side && !i.approved)
-                    .map(|(k, i)| (k.clone(), *i))
-                    .collect();
-                for (k, i) in items {
-                    self.mass_counted.insert(
-                        k.clone(),
-                        MassItem {
-                            approved: true,
-                            ..i
-                        },
-                    );
-                    undo.push(Undo::MassCounted(k, Some(i)));
-                }
+            Write::ApproveMassItem(m, side, n, kind, shown) => {
+                let k = (m, side, n);
+                let old = self.mass_counted.insert(
+                    k.clone(),
+                    MassItem {
+                        kind: Some(kind),
+                        approved: true,
+                        shown: Some(shown),
+                    },
+                );
+                undo.push(Undo::MassCounted(k, old));
             }
             Write::DelApprovedMassCounted(n) => {
                 let items: Vec<_> = self

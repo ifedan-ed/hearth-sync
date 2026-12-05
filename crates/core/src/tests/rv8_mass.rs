@@ -171,3 +171,108 @@ fn an_approval_covers_the_items_shown_and_what_was_planned_beyond_them_counts_on
     };
     assert_eq!(again.items[0].count, 51, "{again:?}");
 }
+
+/// The simulator's seed 20619 (MQ12, the lead's ruling of 2026-12-05):
+/// an approval carries each item only as the question showed it. 80
+/// files in `d11`; the web edits 51 and the device asks, naming 51; the
+/// person approves; then, before the device acts on the answer, Hearth
+/// moves `d11` into `d9`. The 51 replaces now land at other places: a
+/// new decision, counted afresh, and asked about again. Before, the
+/// answer carried them and all 51 were replaced at `d9/d11` with no
+/// question.
+#[test]
+fn seed_20619_an_approval_does_not_carry_items_whose_place_changed_since_the_question() {
+    let names: Vec<String> = (0..80).map(|i| format!("m{i}.txt")).collect();
+    let (mut w, mut e) = setup(48_970, VolumeRules::LINUX);
+    w.remote.client_mkdir(&["d9"]);
+    for n in &names {
+        w.remote.client_write(&["d11", n.as_str()], n.as_bytes());
+    }
+    settle(&mut w, &mut e);
+    for n in &names[0..51] {
+        w.remote
+            .client_write(&["d11", n.as_str()], format!("{n} edited").as_bytes());
+    }
+    e.notify(Event::RemoteHint);
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    let Settled::Paused(PauseReason::MassChange(v)) = r else {
+        panic!("R1: no question: {r:?}");
+    };
+    assert_eq!(v.items[0].count, 51, "{v:?}");
+    w.remote.client_move(&["d11"], &["d9", "d11"]);
+    e.notify(Event::RemoteHint);
+    e.approve_mass_change(v.token);
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    let Settled::Paused(PauseReason::MassChange(again)) = r else {
+        panic!("the answer carried 51 replaces to places it never showed: {r:?}");
+    };
+    assert_eq!(again.items[0].count, 51, "{again:?}");
+    let replaced = names[0..51]
+        .iter()
+        .filter(|n| {
+            w.fs.read_file(&["d9", "d11", n.as_str()]).as_deref()
+                == Some(format!("{n} edited").as_bytes())
+        })
+        .count();
+    assert_eq!(replaced, 0, "nothing replaced before the second question");
+    // Approved as shown now, they go.
+    e.approve_mass_change(again.token);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+}
+
+/// Seed 20619 as it ran: the answer's pass has journaled the replaces
+/// before the device hears of Hearth's move of `d11` into `d9`. The
+/// steps not yet begun are planned again and counted afresh, so no
+/// more than the line is replaced before the device asks again.
+#[test]
+fn seed_20619_replaces_journaled_by_the_answer_are_counted_afresh_when_their_folder_moves() {
+    let names: Vec<String> = (0..80).map(|i| format!("m{i}.txt")).collect();
+    let (mut w, mut e) = setup(48_971, VolumeRules::LINUX);
+    w.remote.client_mkdir(&["d9"]);
+    for n in &names {
+        w.remote.client_write(&["d11", n.as_str()], n.as_bytes());
+    }
+    settle(&mut w, &mut e);
+    for n in &names[0..51] {
+        w.remote
+            .client_write(&["d11", n.as_str()], format!("{n} edited").as_bytes());
+    }
+    e.notify(Event::RemoteHint);
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    let Settled::Paused(PauseReason::MassChange(v)) = r else {
+        panic!("R1: no question: {r:?}");
+    };
+    e.approve_mass_change(v.token);
+    // The answer's pass: the replaces are journaled.
+    for _ in 0..BOUND {
+        if e.observe().expect("observable").ops.len() >= 10 {
+            break;
+        }
+        let _ = e.step(&mut w.env()).expect("no store failure");
+    }
+    let edited = |w: &World| {
+        names[0..51]
+            .iter()
+            .filter(|n| {
+                [&["d11", n.as_str()][..], &["d9", "d11", n.as_str()][..]]
+                    .iter()
+                    .any(|p| w.fs.read_file(p).as_deref() == Some(format!("{n} edited").as_bytes()))
+            })
+            .count()
+    };
+    let before = edited(&w);
+    w.remote.client_move(&["d11"], &["d9", "d11"]);
+    e.notify(Event::RemoteHint);
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    let after = edited(&w);
+    assert!(
+        matches!(r, Settled::Paused(PauseReason::MassChange(_))),
+        "asked again: {r:?}; replaced before the move {before}, in all {after}"
+    );
+    assert!(
+        after - before <= 50,
+        "replaced after the move {}",
+        after - before
+    );
+}

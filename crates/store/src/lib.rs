@@ -60,11 +60,11 @@ use hearth_sync_core::tree::{
 use codec::{
     CONFLICT_COLS, FOLDER_LIST_COLS, LOCAL_COLS, MASS_COUNT_COLS, MOUNT_COLS, OP_COLS,
     PROBLEM_COLS, RECOVERED_COLS, REMOTE_COLS, SWAP_COLS, SYNCED_COLS, TRANSFER_COLS, hash_of, int,
-    mass_item, node_subject, put_conflict, put_folder_list, put_local, put_mass_count, put_mount,
-    put_op, put_problem, put_recovered, put_remote, put_swap_member, put_synced, put_transfer,
-    read_conflict, read_folder_list, read_local, read_mass_count, read_mount, read_op,
-    read_problem, read_recovered, read_remote, read_swap_member, read_synced, read_transfer,
-    side_code, subject_cols, uint, volume_col,
+    mass_item, node_subject, print_column, put_conflict, put_folder_list, put_local,
+    put_mass_count, put_mount, put_op, put_problem, put_recovered, put_remote, put_swap_member,
+    put_synced, put_transfer, read_conflict, read_folder_list, read_local, read_mass_count,
+    read_mount, read_op, read_problem, read_recovered, read_remote, read_swap_member, read_synced,
+    read_transfer, side_code, subject_cols, uint, volume_col,
 };
 
 /// How many prepared statements the connection keeps: more than the store
@@ -429,10 +429,10 @@ impl SqliteStore {
             // item counted since the approval stays as it was.
             Write::PutMassCounted(m, side, n, kind) => Self::exec(
                 tx,
-                "INSERT INTO mass_counted(mount, side, node, approved, kind) \
-                 VALUES (?1, ?2, ?3, 0, ?4) \
-                 ON CONFLICT(mount, side, node) DO UPDATE SET approved = 0, kind = ?4 \
-                 WHERE approved = 1",
+                "INSERT INTO mass_counted(mount, side, node, approved, kind, shown) \
+                 VALUES (?1, ?2, ?3, 0, ?4, NULL) \
+                 ON CONFLICT(mount, side, node) DO UPDATE SET approved = 0, kind = ?4, \
+                 shown = NULL WHERE approved = 1",
                 params![
                     m.0,
                     side_code(*side),
@@ -440,10 +440,19 @@ impl SqliteStore {
                     i64::from(kind.code())
                 ],
             ),
-            Write::ApproveMassCounted(m, side) => Self::exec(
+            Write::ApproveMassItem(m, side, n, kind, shown) => Self::exec(
                 tx,
-                "UPDATE mass_counted SET approved = 1 WHERE mount = ?1 AND side = ?2",
-                params![m.0, side_code(*side)],
+                "INSERT INTO mass_counted(mount, side, node, approved, kind, shown) \
+                 VALUES (?1, ?2, ?3, 1, ?4, ?5) \
+                 ON CONFLICT(mount, side, node) DO UPDATE SET approved = 1, kind = ?4, \
+                 shown = ?5",
+                params![
+                    m.0,
+                    side_code(*side),
+                    int(n.0, "id")?,
+                    i64::from(kind.code()),
+                    print_column(*shown)
+                ],
             ),
             Write::DelApprovedMassCounted(n) => Self::exec(
                 tx,
@@ -879,16 +888,20 @@ impl Store for SqliteStore {
         let row = self
             .conn
             .prepare_cached(
-                "SELECT approved, kind FROM mass_counted \
+                "SELECT approved, kind, shown FROM mass_counted \
                  WHERE mount = ?1 AND side = ?2 AND node = ?3",
             )
             .map_err(sql_err)?
             .query_row(params![mount.0, side_code(side), int(node.0, "id")?], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
             })
             .optional()
             .map_err(sql_err)?;
-        row.map(|(a, k)| mass_item(a, k)).transpose()
+        row.map(|(a, k, p)| mass_item(a, k, p)).transpose()
     }
 
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {

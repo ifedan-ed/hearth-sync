@@ -1003,13 +1003,15 @@ pub struct MassCountRow {
 /// An item counted in a mass-change count of a mount and side
 /// (`Write::PutMassCounted`): the change it was counted for, and whether
 /// the person's approval of the count carries it
-/// (`Write::ApproveMassCounted`).
+/// (`Write::ApproveMassItem`).
 ///
 /// An item counted since the count's last approval is counted once, for
 /// whatever change (R1 counts files: a file replaced and then removed is
 /// one file). An item an approval carries is skipped only for the very
-/// change approved (the same kind of operation planned again after a
-/// refusal, a restart or a resync); any other change of it is new and
+/// change approved, as it was shown (the same kind of operation planned
+/// again after a refusal, a restart or a resync, with the same print of
+/// its entry, contents and places); any other change of it, and the same
+/// change of a file whose content or place changed since, is new and
 /// counts afresh (E59, MQ12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MassItem {
@@ -1018,6 +1020,11 @@ pub struct MassItem {
     pub kind: Option<OpKind>,
     /// Whether the last approval of the count carries it.
     pub approved: bool,
+    /// With an approval: the print of the item as the question showed it
+    /// (its entry, its contents on both sides and its places on both
+    /// sides; `Engine`'s `mass_print`). `None` for an item no approval
+    /// carries, and for one of a database older than schema 15.
+    pub shown: Option<u64>,
 }
 
 /// How long a mass-change count has gone without a counted change (R1's

@@ -602,7 +602,31 @@ impl<S: Store> Engine<S> {
         {
             return Ok(());
         }
-        let outcome = match op.kind {
+        // MQ12: an approved change goes only as the question showed it.
+        // Its entry, contents or places changed since (Hearth moved a
+        // folder above it, say), it is a new decision: planned again and
+        // counted afresh, before anything of it is done (the simulator's
+        // seed 20619: the answer's downloads, journaled, then ran into a
+        // folder Hearth had moved).
+        let stale = self.approvals_no_longer_as_shown(&op)?;
+        let outcome = if stale.is_empty() {
+            self.run_op_kind(env, &op)?
+        } else {
+            self.commit(
+                stale
+                    .into_iter()
+                    .map(Write::DelApprovedMassCounted)
+                    .collect(),
+            )?;
+            Outcome::Fail(Box::new(Fail::replan()))
+        };
+        self.after_outcome(env, &op, outcome)
+    }
+
+    /// The step of `op` by its kind.
+    fn run_op_kind(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {
+        let op = op.clone();
+        Ok(match op.kind {
             OpKind::Download => self.op_download(env, op.clone())?,
             OpKind::MkdirLocal => self.op_mkdir_local(env, &op)?,
             OpKind::Upload | OpKind::UploadNew => self.op_upload(env, op.clone())?,
@@ -616,10 +640,20 @@ impl<S: Store> Engine<S> {
             OpKind::ConflictAsideLocal => self.op_aside_local(env, &op)?,
             OpKind::ConflictAsideRemote => self.op_aside_remote(env, &op)?,
             OpKind::SwapRemote => self.op_swap_remote(env, op.clone())?,
-        };
+        })
+    }
+
+    /// What an operation's step answered, acted on: the journal, the
+    /// pictures and the listings.
+    fn after_outcome(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        outcome: Outcome,
+    ) -> EngineResult<()> {
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
-            Outcome::Done(w) => self.op_done(&op, w)?,
+            Outcome::Done(w) => self.op_done(op, w)?,
             Outcome::Listed(w, kind, why) => {
                 self.runtime.remove(&op.id);
                 let mut b = vec![Write::DelOp(op.id)];

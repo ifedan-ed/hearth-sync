@@ -2,6 +2,50 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: an approval carries each item only as the question showed it (MQ12; the simulator's seed 20619; the lead's ruling)
+
+A confirmation approves exactly the plan shown: each item only while
+its entry, its contents and its place are as the question showed them.
+Changed since by Hearth or a person, a move of a folder above it
+included, it is a new decision and counts afresh.
+
+Built on the item approval of the entry below (must fix 2): the
+question keeps, with each item, a print of it (`mass_print`: its entry
+on Hearth, its contents on both sides, its folder and name on the
+device, its whole path on Hearth). The answer writes each item as
+approved with that print (`Write::ApproveMassItem`, which replaces the
+approval of a whole count). The count skips an approved item only for
+the same kind of change and the same print; and before an operation of
+a counted kind has changed anything (a download until its swap, the
+others before their first step), an item whose print changed has its
+approval withdrawn and is planned again (`approvals_no_longer_as_shown`),
+so what is planned is counted afresh. The device's own place is its
+folder and name, not its whole path: the engine's own move of a folder
+above it, following Hearth's, is told by Hearth's path, and is no new
+decision; a whole local path read every following move as one and
+asked about the same plan again. The print is stored: schema 15 adds
+`mass_counted.shown` (an approval of an earlier version has none and is
+counted afresh at its next plan; in doubt, the guard asks).
+
+Scenes, tests/rv8_mass.rs:
+`seed_20619_an_approval_does_not_carry_items_whose_place_changed_since_the_question`
+(the move before the answer's pass; fails on 6947237 and on 0626390:
+e6-20619-before-6947237.log, e6-20619-before-0626390.log) and
+`seed_20619_replaces_journaled_by_the_answer_are_counted_afresh_when_their_folder_moves`
+(the move after the answer's pass has journaled the replaces). The
+store: `a_version_14_database_migrates_with_its_approved_items_unprinted`.
+
+Not closed: the simulator's own run of seed 20619, replayed with this
+engine in a scratch copy of sim-final (d0bb18a, its two store adapters
+changed to the new trait), still fails 3.11 (e6-20619-sim.log). By its
+trace the device read no changes from Hearth between its question
+(t1549) and t2329, the move having been made at t1555, and carried out
+48 of the 51 approved replaces in that time, as shown, at the place it
+knew; the last three came after it read the move and were counted
+afresh. The engine learns of Hearth's moves by the feed; whether an
+approved replace must ask Hearth for news before it goes is for the
+lead (sent).
+
 ## 2026-12-05: the fourth review's notes N3 to N5
 
 N4 (`held_up_outside`). The mark that the outside did not take a step
