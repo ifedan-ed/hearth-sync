@@ -1367,7 +1367,10 @@ impl<S: Store> Engine<S> {
         }
         // The folder the entry was in before, to tell a move into another.
         let old_parent = match held {
-            Some(n) => ov.node(n)?.and_then(|rec| rec.remote).and_then(|r| r.parent),
+            Some(n) => ov
+                .node(n)?
+                .and_then(|rec| rec.remote)
+                .and_then(|r| r.parent),
             None => None,
         };
         let mut written = false;
