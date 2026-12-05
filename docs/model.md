@@ -2418,6 +2418,36 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### The folder's row wins once Hearth deleted the old entry (the simulator's seed 21612; 2026-12-05)
+
+The lead: "the folder's row wins. When Hearth has DELETED the entry
+(101 replaced by folder 102), the device's edited file has no base any
+more (row B: it is a new item of the person's, here under a name Hearth
+refuses: listed name_refused, kept on the device); its old synced row
+must go, and the row at n1 is the folder's (entry 102). Seed 1367's
+allowance (the old row of a listed item its person renamed is kept)
+holds only while Hearth still has that entry." The model already judged
+so (I8 on the engine's trace before the engine's 84e1758; origin/sim-final
+42ea2e5 passes). Pinned: `sim_21612_the_folders_row_wins_once_hearth_deleted_the_old_entry`
+(the stand-in's run passes; the old row kept at `n1` is reported, I8).
+
+### What a device wrote itself, under a denial (the simulator's seed 21844; 2026-12-05)
+
+The lead: "a row may take up content the device ITSELF downloaded and
+wrote in this run, even where the disk then refuses a read of that
+path: a device knows what it wrote. R27 stays for content the device did
+not write and could not read (a file found on the disk)." `check_i3`'s
+rule on a row's content (`synced_without_both`) now counts, beside a
+read, the content the device's own engine put at the place
+(`EngineWritten`: a step of its engine after which the disk holds there
+a content that came from the engine's temporary places, its download,
+and that the disk held nowhere before), until the person acts on that
+place. `sim_21844_a_row_takes_up_what_the_device_itself_downloaded_into_a_denied_path`
+(the old checker: the simulator's I3 at `n2.pdf`); its companion, the
+same file found on the disk (no download of the engine's), is reported.
+The simulator's adapter at 86f2462 records no `deny-end` yet (the lead:
+the simulator's author has that task).
+
 ### A leftover's listing not yet dropped (the simulator's seed 21813; 2026-12-05)
 
 The scene: the share `p20` leaves and Desk is told; offline, its person
