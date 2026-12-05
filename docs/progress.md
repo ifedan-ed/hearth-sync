@@ -38,6 +38,24 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: plan ruling (1), a kept create whose name Hearth later holds; row B.1's name (sync-model, branch model-fix, not merged)
+
+Row B.1's name: reverted, the stand-in's leaf and the checker's name
+test, each alone; both fail
+`plan_ruling_an_edit_of_a_gone_entry_goes_up_under_the_files_present_name`.
+Debug, the test machine: with plan ruling (1) every target of the crate
+passed (lib 110, decision_table 92, mutants 57, properties 2 with its
+default seeds, regressions 613, replay 1, rulings 34); with row B.1's
+name on top mutants 57, rulings 34, regressions 614; clippy and fmt
+clean.
+
+On top of 76e2486; docs/model.md, "A kept create whose name Hearth
+later holds". Reverted: the file's joining of its name's clash
+(`kept_create` in `resolve_server_clashes`); fails without it:
+`plan_ruling_a_kept_create_whose_name_hearth_later_holds`, its
+companion and `seed_10299_companion_*` (assertion changed, scenario
+untouched).
+
 ## 2026-12-05: a refusal's listing by what the device was told; a lost approval (sync-model, branch model-fix, not merged)
 
 On top of 98fdb16; docs/model.md, "A refusal's listing by what the

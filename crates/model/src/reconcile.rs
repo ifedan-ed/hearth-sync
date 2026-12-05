@@ -1950,15 +1950,33 @@ fn resolve_server_clashes(
     // a model bug, not a rule.
     for _ in 0..=(decided.len() * 4 + 8) {
         let mut groups: BTreeMap<(NodeId, String), Vec<NodeId>> = BTreeMap::new();
+        // (With a file the device keeps for want of the right to create
+        // it, where Hearth holds the name: the lead's plan ruling of
+        // 2026-12-04, "a file listed read_only_create whose name Hearth
+        // later holds: equal content is one item; different, Hearth's
+        // file comes down at the name and the device's becomes a conflict
+        // copy, listed read_only_create, nothing sent. Another spelling:
+        // the device's item is never touched (E40). The order of arrival
+        // (same round or later) changes nothing." It joins the group of
+        // its name, by the same bytes, and the rows of files decide.)
+        let kept_create = |id: &NodeId, d: &Decided| {
+            d.device_only
+                && !d.is_folder
+                && matches!(out.listed.get(id), Some(Listing::ReadOnlyCreate))
+        };
         for (id, d) in decided.iter() {
-            if d.alive && !d.device_only {
+            if d.alive && (!d.device_only || kept_create(id, d)) {
                 groups
                     .entry((d.server.parent, d.server.name.clone()))
                     .or_default()
                     .push(*id);
             }
         }
-        let Some(((parent, wanted), group)) = groups.into_iter().find(|(_, g)| g.len() > 1) else {
+        // (A group of such a file alone with nothing of Hearth's is no
+        // clash.)
+        let Some(((parent, wanted), group)) = groups.into_iter().find(|(_, g)| {
+            g.iter().filter(|id| !decided[*id].device_only).count() > 0 && g.len() > 1
+        }) else {
             return Ok(());
         };
         let on_hearth = |id: &NodeId| {
@@ -2119,6 +2137,9 @@ fn resolve_server_clashes(
                 if let Some(d) = decided.get_mut(&f) {
                     d.alive = false;
                 }
+                // (A kept create that is Hearth's file after all is
+                // listed no longer.)
+                out.listed.remove(&f);
                 merged.insert(f, keeper);
             } else {
                 rename_to_copy(decided, f, &wanted, ctx, out);

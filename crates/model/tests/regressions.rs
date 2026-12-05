@@ -15201,16 +15201,21 @@ fn seed_10299_companion_a_file_in_the_waiting_folder_listed_is_reported() {
     // permission row, listed `read_only_create` (before: it waited whole
     // with the mount, and that listing was the fault). The file left
     // unlisted, as the frozen share had it, is reported.
+    // (And by the plan ruling of 2026-12-04 on a kept create whose name
+    // Hearth holds, the order of arrival changing nothing: Hearth's file
+    // has the name, and the person's is the conflict copy beside it,
+    // which carries the listing. The assertion follows the copy; the
+    // scenario is unchanged.)
     let wrong = last_settled_changed(&Scenario::parse(SEED_10299).expect("the scenario"), |s| {
         let listed = &mut s.devices.get_mut("Lap").expect("device").listed;
-        assert_eq!(
-            listed
-                .remove(&hearth_sync_model::trace::ListedAt::Device(
-                    "Club/n2".into()
-                ))
-                .as_deref(),
-            Some("read_only_create")
-        );
+        let copy = listed
+            .iter()
+            .find(|(at, why)| {
+                *why == "read_only_create" && at.path().starts_with("Club/n2 (conflict Lap")
+            })
+            .map(|(at, _)| at.clone())
+            .expect("the copy's listing");
+        listed.remove(&copy);
     });
     assert!(
         reported(&wrong, Guarantee::I8, "Hearth to hold this"),
@@ -22605,4 +22610,178 @@ fn race_an_approval_lost_with_the_engine_is_asked_for_again() {
             .collect();
         assert_eq!(found, vec![], "asks again: {asks_again}");
     }
+}
+
+/// The lead's plan ruling of 2026-12-04: "a file listed `read_only_create`
+/// whose name Hearth later holds: equal content is one item; different,
+/// Hearth's file comes down at the name and the device's becomes a
+/// conflict copy, listed `read_only_create`, nothing sent. Another
+/// spelling: the device's item is never touched (E40). The order of
+/// arrival (same round or later) changes nothing." (Before: the device's
+/// file kept the name and Hearth's waited, listed `name_clash`.)
+#[test]
+fn plan_ruling_a_kept_create_whose_name_hearth_later_holds() {
+    let scene = |content: &str, name: &str, settle_between: bool| {
+        format!(
+            "hearth-sync-scenario 2\nseed 1\ndevice \"Lap\" ext4 +0\n\
+             mount \"RO\" trash=yes versions=yes perms=1 at-start=yes kind=share\n---\n\
+             fault \"Lap\" offline\n\"Lap\" create \"RO/new\" c1\n{}\
+             web create \"{name}\" {content}\nfault \"Lap\" online\nsettle\n",
+            if settle_between {
+                "fault \"Lap\" online\nsettle\n"
+            } else {
+                ""
+            }
+        )
+    };
+    for later in [true, false] {
+        // Different: Hearth's at the name, the device's a listed copy.
+        let text = scene("c2", "RO/new", later);
+        let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+        let end = &t.steps.last().expect("a step").after;
+        let lap = &end.devices["Lap"];
+        assert_eq!(lap.tree.hash_at("RO/new").map(String::as_str), Some("c2"));
+        let listed: Vec<(&ListedAt, &String)> = lap.listed.iter().collect();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert!(
+            listed[0].0.path().starts_with("RO/new (conflict Lap")
+                && listed[0].1 == "read_only_create"
+                && lap
+                    .tree
+                    .hash_at(listed[0].0.path())
+                    .is_some_and(|h| h == "c1"),
+            "{listed:?}"
+        );
+        assert!(!end.server.tree.holds("c1"));
+        passes_text(&text);
+        // Equal: one item, nothing listed.
+        let text = scene("c1", "RO/new", later);
+        let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+        let lap = &t.steps.last().expect("a step").after.devices["Lap"];
+        assert!(lap.listed.is_empty(), "{:?}", lap.listed);
+        assert_eq!(lap.tree.entries.len(), 2, "{:?}", lap.tree.entries);
+        passes_text(&text);
+        // Another spelling: untouched, both there.
+        let text = scene("c2", "RO/NEW", later);
+        let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+        let lap = &t.steps.last().expect("a step").after.devices["Lap"];
+        assert_eq!(lap.tree.hash_at("RO/new").map(String::as_str), Some("c1"));
+        assert_eq!(lap.tree.hash_at("RO/NEW").map(String::as_str), Some("c2"));
+        assert_eq!(
+            lap.listed
+                .get(&ListedAt::Device("RO/new".to_string()))
+                .map(String::as_str),
+            Some("read_only_create")
+        );
+        passes_text(&text);
+    }
+}
+
+/// Its companions: the copy sent into the read-only share is reported,
+/// and so is the device's file left at the name with Hearth's not held
+/// and nothing listed for it.
+#[test]
+fn plan_ruling_companion_a_kept_creates_copy_sent_or_hearths_file_unheld_is_reported() {
+    let text = "hearth-sync-scenario 2\nseed 1\ndevice \"Lap\" ext4 +0\n\
+                mount \"RO\" trash=yes versions=yes perms=1 at-start=yes kind=share\n---\n\
+                fault \"Lap\" offline\n\"Lap\" create \"RO/new\" c1\n\
+                web create \"RO/new\" c2\nfault \"Lap\" online\nsettle\n";
+    let sc = Scenario::parse(text).expect("the scenario");
+    let sent = last_settled_changed(&sc, |s| {
+        let lap = s.devices.get_mut("Lap").expect("the device");
+        let copy = lap
+            .listed
+            .keys()
+            .next()
+            .map(|at| at.path().to_string())
+            .expect("the copy");
+        lap.listed.clear();
+        s.server.tree = edited(&s.server.tree, |tree| {
+            tree.entries.insert(
+                copy.clone(),
+                Kind::File {
+                    hash: "c1".into(),
+                    mtime: 0,
+                },
+            );
+            tree.ids.insert(copy.clone(), 9_000);
+        });
+    });
+    assert_ne!(
+        check_trace(&sent, &CheckConfig::plan_defaults()),
+        vec![],
+        "nothing reported"
+    );
+    let unheld = last_settled_changed(&sc, |s| {
+        let lap = s.devices.get_mut("Lap").expect("the device");
+        lap.tree = edited(&lap.tree, |tree| {
+            let copy = tree
+                .entries
+                .keys()
+                .find(|p| p.starts_with("RO/new (conflict"))
+                .cloned()
+                .expect("the copy");
+            let mine = tree.entries.remove(&copy).expect("the copy");
+            tree.entries.insert("RO/new".into(), mine);
+        });
+        lap.listed.clear();
+        lap.listed.insert(
+            ListedAt::Device("RO/new".to_string()),
+            "read_only_create".to_string(),
+        );
+    });
+    assert!(
+        check_trace(&unheld, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8 && v.path.as_deref() == Some("RO/new")),
+        "{}",
+        all_found(&unheld)
+    );
+}
+
+/// The lead's plan ruling of 2026-12-04, the wording of row B.1 behind a
+/// hold: "an unsent edit whose entry is gone goes up new in its last
+/// synced FOLDER under the name the file has on the device now".
+/// `REVIEW6_SHAPE_A` with the file renamed as it is moved into the
+/// person's folder at the mount's place, and its entry deleted on
+/// Hearth: the edit goes up in `d2` as `renamed` (before: as `n2`, the
+/// name of the row).
+#[test]
+fn plan_ruling_an_edit_of_a_gone_entry_goes_up_under_the_files_present_name() {
+    let text = REVIEW6_SHAPE_A
+        .replace("HEARTH\n", "web delete \"d2/n2\"\n")
+        .replace("\"n5/n2\"", "\"n5/renamed\"");
+    assert!(text.contains("rename \"d2/n2\" \"n5/renamed\""), "{text}");
+    let end = hearth_at_the_end(&text);
+    assert_eq!(end.hash_at("d2/renamed").map(String::as_str), Some("c8"));
+    assert_eq!(end.get("d2/n2"), None);
+    passes_text(&text);
+    // Its companion: sent under the row's old name instead, it is no
+    // upload of this edit, and the edit is reported as not sent.
+    let sc = Scenario::parse(&text).expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| {
+        let rename = |tree: &Shared| {
+            edited(tree, |t| {
+                if let Some(k) = t.entries.remove("d2/renamed") {
+                    t.entries.insert("d2/n2".into(), k);
+                }
+                if let Some(id) = t.ids.remove("d2/renamed") {
+                    t.ids.insert("d2/n2".into(), id);
+                }
+            })
+        };
+        s.server.tree = rename(&s.server.tree);
+        let desk = s.devices.get_mut("Desk").expect("the device");
+        desk.synced = rename(&desk.synced);
+        desk.remote_view = rename(&desk.remote_view);
+    });
+    assert!(
+        reported(
+            &wrong,
+            Guarantee::I10,
+            "an unsent edit behind a hold of a mount"
+        ),
+        "{}",
+        all_found(&wrong)
+    );
 }

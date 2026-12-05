@@ -1883,19 +1883,14 @@ state of each):
   becomes exactly one conflict copy uploaded beside it; on the device
   the file takes the copy's name once inside the held folder and its
   move waits with the folder."
-- Three rulings from the plan: a file listed `read_only_create` whose
-  name Hearth then holds ("equal content is one item; different,
-  Hearth's file comes down at the name and the device's becomes a
-  conflict copy, listed read_only_create, nothing sent. Another
-  spelling: the device's item is never touched"); a file Hearth moves
+- From the plan's rulings (built: the kept create whose name Hearth
+  later holds, and row B.1's name, both below): a file Hearth moves
   into a folder the device cannot hold by name ("the file stays at its
   synced place, listed other_name with Hearth's place; content and
   delete sync by identity; the move is followed when the folder can be
-  held"); and the wording of rows A and B.1 behind a hold ("an unsent
-  edit whose entry is gone goes up new in its last synced FOLDER under
-  the name the file has on the device now", and "while a file is unread
-  ..., Hearth's different entry at its name is a listed name_clash
-  beside the file's own listing").
+  held"); and "while a file is unread ..., Hearth's different entry at
+  its name is a listed name_clash beside the file's own listing; two
+  listings on one path are two items."
 - The simulator's seed 43: a conflict copy of a conflict copy passes
   I9; not looked into yet.
 
@@ -2318,6 +2313,32 @@ approval, that approval is ended without restarting any count
 pause that asks again is due by what is left with what went. A device
 that goes on without asking is judged as before.
 `race_an_approval_lost_with_the_engine_is_asked_for_again`, both ways.
+
+### A kept create whose name Hearth later holds (plan ruling; 2026-12-05)
+
+The lead, from the plan: "a file listed read_only_create whose name
+Hearth later holds: equal content is one item; different, Hearth's file
+comes down at the name and the device's becomes a conflict copy, listed
+read_only_create, nothing sent. Another spelling: the device's item is
+never touched (E40). The order of arrival (same round or later) changes
+nothing." The model kept the device's file at the name and had Hearth's
+wait, listed `name_clash`. Now such a file joins the clash of its name
+in the merge (`reconcile::resolve_server_clashes`: by the same bytes)
+and the rows of files decide; its copy stays on the device, listed.
+`plan_ruling_a_kept_create_whose_name_hearth_later_holds` (different,
+equal, another spelling; in one round and in two) and its companion
+(the copy sent, and Hearth's file not held, are reported).
+`seed_10299_companion_*` keeps its scenario; its assertion follows the
+listing to the copy.
+
+And on row B.1 behind a hold: "an unsent edit whose entry is gone goes
+up new in its last synced FOLDER under the name the file has on the
+device now" (the model sent it under the row's old name). Stand-in
+(`send_held_edits`) and checker (`held_edits`: the new row's name is
+the file's present one, or a conflict copy's of it).
+`plan_ruling_an_edit_of_a_gone_entry_goes_up_under_the_files_present_name`,
+with its companion (sent under the old name, the edit is reported as
+not sent).
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 

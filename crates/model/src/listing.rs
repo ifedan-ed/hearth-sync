@@ -2277,8 +2277,17 @@ pub fn held_edits(path: &str, facts: &Facts<'_>) -> Vec<HeldEdit> {
                 .iter()
                 .filter_map(|(_, entry, _)| facts.server.tree.path_of(*entry))
                 .any(|at| parent_path(at) == parent_path(row))
-                || places.iter().any(|p| {
+                // (The lead's plan ruling of 2026-12-04, row B.1's wording:
+                // "an unsent edit whose entry is gone goes up new in its
+                // last synced FOLDER under the name the file has on the
+                // device now": the name, or a conflict copy's of it where
+                // that name is taken.)
+                || (places.iter().any(|p| {
                     in_the_folder_or_one_aside(p, row, facts.device_name, &facts.server.tree)
+                }) && {
+                    let (sent, here) = (base_name(row), nfc_path(base_name(path)));
+                    sent == here
+                        || crate::name::is_conflict_copy_of(sent, &here, facts.device_name)
                 }))
     });
     if sent_to_entry || sent_as_new || stood_for.is_empty() {

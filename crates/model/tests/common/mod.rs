@@ -4241,7 +4241,11 @@ impl World {
                         }
                         None => on_disk,
                     };
-                    let leaf = synced.map_or_else(|| nfc(&here.name), |row| row.name.clone());
+                    // (Under the name the file has on the device now:
+                    // the lead's plan ruling of 2026-12-04 on row B.1's
+                    // wording, "goes up new in its last synced FOLDER
+                    // under the name the file has on the device now".)
+                    let leaf = nfc(&here.name);
                     // Where on Hearth the file goes: below the folders
                     // Hearth still has of that path, and the ones made new
                     // for it (`made`). `by_rows` says that every folder so
