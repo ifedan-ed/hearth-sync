@@ -125,6 +125,22 @@ struct Inode {
     birth_ns: i64,
 }
 
+/// How a case-insensitive fake volume compares two names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameCompare {
+    /// By the engine's own key, NFC then simple case folding: two Unicode
+    /// forms of one name are one name, as on APFS.
+    Key,
+    /// By code points, each character put through an upper-case table one
+    /// to one, with no normalisation, as NTFS and FAT compare (docs/sync.md
+    /// 3.8: "different code points are different names"). The Angstrom
+    /// sign and a composed `A` with its ring stand side by side here, while
+    /// an engine given `VolumeRules::WINDOWS` takes them for one name: the
+    /// combination the simulator's FAT and NTFS disks make (seed 21773),
+    /// which `Key` cannot build.
+    CodePoints,
+}
+
 /// The fake disk.
 #[derive(Clone, Debug)]
 pub struct FakeFs {
@@ -139,6 +155,10 @@ pub struct FakeFs {
     next: u128,
     tick: i64,
     rules: VolumeRules,
+    /// How a case-insensitive volume compares two names (`NameCompare`):
+    /// `new` makes the engine's own key. Set it before the first file is
+    /// made. A case-sensitive volume compares bytes whatever this says.
+    pub names: NameCompare,
     /// The volume id it reports.
     pub volume: u64,
     /// The bytes the volume holds. Its free space is this less the bytes
@@ -244,6 +264,7 @@ impl FakeFs {
             next: 2,
             tick: 1_000_000_000,
             rules,
+            names: NameCompare::Key,
             volume: 7,
             capacity: 1 << 40,
             fail_next: None,
@@ -563,6 +584,15 @@ impl FakeFs {
         // normalisations of one name are two files there.
         if !self.rules.case_insensitive {
             return None;
+        }
+        if self.names == NameCompare::CodePoints {
+            // NTFS and FAT: one upper-case table, no normalisation. A name
+            // that is not UTF-8 is found by its bytes alone.
+            let up = upcase_code_points(name)?;
+            return entries
+                .iter()
+                .find(|(n, _)| upcase_code_points(n).as_ref() == Some(&up))
+                .map(|(n, i)| (n.clone(), *i));
         }
         let k = self.key(name);
         k.as_ref()?;
@@ -1360,9 +1390,29 @@ impl Fs for FakeFs {
     }
 }
 
+/// A name as a volume with an upper-case table compares it (NTFS, FAT;
+/// `NameCompare::CodePoints`): each character replaced by its upper
+/// case where that is one character, kept where it is several (the table
+/// maps one unit to one), and nothing normalised, so two forms of one name
+/// stay two. None for a name that is not UTF-8.
+fn upcase_code_points(name: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(name).ok()?;
+    Some(
+        s.chars()
+            .map(|c| {
+                let mut up = c.to_uppercase();
+                match (up.next(), up.next()) {
+                    (Some(u), None) => u,
+                    _ => c,
+                }
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::FakeFs;
+    use super::{FakeFs, NameCompare};
     use crate::fs::Fs;
     use crate::names::{LocalPath, VolumeRules};
 
@@ -1432,5 +1482,40 @@ mod tests {
         fs.move_to_system_trash(&p(&[".hearthsync", "tmp", "7"]), &p(&["x", "y.txt"]))
             .expect("ok");
         same(&fs, "the trash");
+    }
+
+    /// A volume that compares by code points (`NameCompare::CodePoints`, as
+    /// NTFS and FAT): two Unicode forms of one name are two files, while
+    /// two cases of one spelling, ASCII or not, are one; the default
+    /// case-insensitive volume takes both pairs as one name.
+    #[test]
+    fn a_code_point_volume_keeps_two_forms_and_merges_case() {
+        for by_code_point in [false, true] {
+            let mut fs = FakeFs::new(VolumeRules::WINDOWS);
+            if by_code_point {
+                fs.names = NameCompare::CodePoints;
+            }
+            fs.write(&["\u{212b}ngstr\u{f6}m"], b"sign");
+            fs.write(&["\u{c5}ngstr\u{f6}m"], b"composed");
+            fs.write(&["e\u{301}t\u{e9}"], b"nfd");
+            fs.write(&["\u{e9}t\u{e9}"], b"nfc");
+            fs.write(&["\u{c9}T\u{c9}"], b"upper");
+            fs.write(&["a.txt"], b"lower");
+            fs.write(&["A.TXT"], b"UPPER");
+            let names: Vec<String> = fs.user_files().into_keys().collect();
+            let want: &[&str] = if by_code_point {
+                &[
+                    "a.txt",
+                    "e\u{301}t\u{e9}",
+                    "\u{c5}ngstr\u{f6}m",
+                    "\u{e9}t\u{e9}",
+                    "\u{212b}ngstr\u{f6}m",
+                ]
+            } else {
+                &["a.txt", "e\u{301}t\u{e9}", "\u{212b}ngstr\u{f6}m"]
+            };
+            assert_eq!(names, want, "by code point: {by_code_point}");
+            assert_eq!(fs.read_file(&["a.txt"]).as_deref(), Some(&b"UPPER"[..]));
+        }
     }
 }

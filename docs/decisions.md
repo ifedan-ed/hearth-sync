@@ -2,6 +2,49 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: a second spelling waits only while its holder holds the name (the simulator's seed 21773)
+
+The scene: a device on FAT (the simulator's FAT and NTFS disks keep names
+by code point, with an upper-case table for case and no normalisation:
+docs/sync.md 3.8), given `VolumeRules::WINDOWS`, under which two Unicode
+forms of one name are one name. The person makes the Angstrom sign's
+`Ångström` (U+212B) and the composed one (U+00C5) in one folder. The disk
+keeps both; the engine syncs one and lists the other `name_clash` by its
+path (`scan_folder`: a second spelling gets no node). Hearth then renames
+the one that went up; the engine follows on the disk; the name is free
+in the folder, and the second spelling stayed listed for good and never
+went up (I7, I10).
+
+Root cause: a listing by path is decided only by a read of its folder,
+because the item has no node and so no row of its own that wakes the
+planner. The person's own move or removal of the holder is a change the
+watcher reports in that folder, and the folder is read. The engine's own
+(a `MoveLocal`, `DeleteLocal`, `RemoveLocalFolder` that follows Hearth)
+is not reported, and nothing asked for the read. Now `op_done` asks for
+it: when an operation's batch takes its node off its (folder, name key),
+and that folder holds a `name_clash` listed by path whose name has the
+same key, the folder is queued for a read
+(`Engine::name_freed_for_a_waiting_spelling`). The read decides the clash
+afresh: the next spelling takes the name and goes up, and with three
+spellings the third waits for that one. It costs one listing of one
+folder, only when such a listing is there.
+
+The previous scene of this seed (`unconverged::seed_21773_...`) used
+Linux's rules with Windows' names, and a full scan after the move, which
+hid the stale listing; the test kit could not build the seed's real
+combination, because its case-insensitive volume compared by the
+engine's key and so merged the two spellings. It now has a volume that
+compares by code points (`testkit::fs::NameCompare::CodePoints`), and
+`tests/names_by_code_point.rs` holds the seed and its neighbours, each
+with the holder renamed within the folder, moved out to a name Windows
+refuses (the seed's "time 10:30", listed `other_name` there), and
+deleted: two spellings; the same with a restart of the engine between
+the clash and the leaving; three spellings, which go up one by one; NFC
+against NFD of `été.txt`. All four fail at 84e1758 (before-fix-final.log
+in this branch's `.work`) and pass with the fix (after-fix-3.log); the
+core package, the fs crate, clippy and fmt at the head: p1b-*.log.
+Mutants of the fix: `.work/mut/OUT.txt`.
+
 ## 2026-12-05: the fifth review (origin/review-core11, 23df50a): three must-fix items, the notes of a refused change, and the mutants told by nothing
 
 Each fix with the review's scene failing first (the review's scenes are

@@ -1430,6 +1430,18 @@ folders without write permission (`FakeFs::read_only`) refuse a change of
 their entries and answer `may_write_in` false; a real disk reads that
 from the folder's mode and ACL.
 
+The fake's case-insensitive volume compares names by the engine's own
+key (NFC, then simple case folding) unless a test sets `FakeFs::names`
+to `NameCompare::CodePoints`: then it compares as NTFS and FAT do, by
+code points through an upper-case table with no normalisation, so two
+Unicode forms of one name are two files on it. That is for the one
+combination the default cannot build: a disk that keeps two spellings
+an engine given `VolumeRules::WINDOWS` takes for one name (the
+simulator's FAT and NTFS disks, seed 21773; `tests/names_by_code_point.rs`).
+Whether a real NTFS volume answers so, and whether the engine's rules
+should then say so, is for the real-disk tests (under "A folder's
+identity") and a ruling, not the fake's to decide.
+
 ### `Remote`: Hearth's sync API
 
 One method per request of the contract; one request at a time; each call

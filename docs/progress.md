@@ -2,6 +2,35 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: seed 21773, a second spelling that waited for good (branch core-fix-names, from core-fix 84e1758)
+
+Built against the contract at the `CONTRACT` pin (unchanged). Logs in
+this branch's worktree, `.work/`, each opening with its command line.
+
+- Done: the test kit's disk has a volume that compares names by code
+  points with an upper-case table and no normalisation
+  (`testkit::fs::NameCompare::CodePoints`, as NTFS and FAT), so the
+  seed's combination (the disk keeps two spellings, the engine given
+  `VolumeRules::WINDOWS` takes them for one name) can be built. Scenes
+  in `tests/names_by_code_point.rs`: the seed (the holder renamed within
+  the folder, moved out to a name Windows refuses, deleted), the same
+  with a restart between, three spellings, NFC against NFD; all four
+  fail at 84e1758 (before-fix-final.log) and pass after
+  (after-fix-3.log). Root cause and fix in docs/decisions.md: a
+  `name_clash` listed by path was decided only by a read of its folder,
+  and the engine's own move or removal of the holder asked for none;
+  `op_done` now does, only where such a spelling waits for that name
+  (a fifth scene holds that cost: no folder read otherwise).
+- Mutants of the fix NM1 to NM7: all killed (.work/mut/OUT.txt, logs
+  mut-NM*.log; rounds 1 and 2 before the cost scene left NM5 to NM7
+  alive: OUT-round1.txt, OUT-round2.txt).
+- Counts: core package 792 passed at 84e1758 (base-core.log), 798 at
+  this head (p1c-core.log); fs crate (14 passed, 14 ignored: the volume
+  without birth times), clippy (workspace, all targets, warnings as
+  errors) and fmt pass: p1c-*.log.
+- Next: the real-disk scene of names in crates/fs (whether NTFS, APFS
+  and ext4 hold two spellings as the engine's rules say).
+
 ## 2026-12-05 (night): the engine author's round after 6947237 (survivors, the real-disk merge, the fourth review)
 
 Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin).

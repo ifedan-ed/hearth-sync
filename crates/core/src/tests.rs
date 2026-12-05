@@ -22,6 +22,7 @@ mod held_folders;
 mod in_use;
 mod mount_folder_remade;
 mod moved_hints;
+mod names_by_code_point;
 mod nb_folder_acts;
 mod o_mount_names;
 mod p_e2ee_required;
