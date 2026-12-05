@@ -320,3 +320,28 @@ fn proof_seed_4336_a_file_in_use_deleted_after_a_lost_database_leaves_hearths_en
          settle\n",
     );
 }
+
+/// Seeds 1696, 2530 and 3410 (I8, found rightly; new since 2d15e0e, seen
+/// in the spans on 48b8f13 and failing the same on 3b3f891 and model-fix
+/// 40c1e7e). A fault of the model's merge (`reconcile`), which the
+/// stand-in plays: Hearth moved the synced folder `d3` into `Nul.tar.gz`,
+/// which NTFS cannot hold; stage 8 kept `d3` at its synced place (the
+/// lead's plan ruling of 2026-12-05, seed 20983:
+/// `keep_what_moved_into_an_unheld_folder`), but a name clash elsewhere
+/// (`d2/σοφίασ` beside `d2/Σοφίας`) made the clash loop spread "Hearth's
+/// alone" again without that rule, and `d3` left the device. I10: what
+/// cannot sync is left untouched where it is, and listed. Fixed: the
+/// clash loop spreads by the same rule as the first spread.
+#[test]
+fn proof_seed_1696_a_folder_moved_into_an_unheld_folder_stays_beside_a_name_clash() {
+    passes(
+        "hearth-sync-scenario 2\nseed 1696\ndevice \"Lap\" ntfs +0\ndevice \"Desk\" apfs -18000\n---\n\
+         web mkdir \"d2\"\n\
+         web mkdir \"d3\"\n\
+         \"Desk\" mkdir \"Nul.tar.gz\"\n\
+         web create \"d2/\\u{3a3}\\u{3bf}\\u{3c6}\\u{3af}\\u{3b1}\\u{3c2}\" c11\n\
+         web create \"d2/\\u{3c3}\\u{3bf}\\u{3c6}\\u{3af}\\u{3b1}\\u{3c3}\" c12\n\
+         web rename \"d3\" \"Nul.tar.gz/d3\"\n\
+         settle\n",
+    );
+}

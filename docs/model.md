@@ -2463,6 +2463,13 @@ fails on 3b3f891:
   entry at its name are two items (the lead's ruling of 2026-12-05); the
   person's delete of the file is no act on the entry, and Hearth's file
   may stay and come down (`outcome::deleted_unread`).
+- C10 (the model's merge; new since 2d15e0e, found by the spans on
+  48b8f13: 1696, 2530, 3410): stage 8 keeps an item Hearth moved into a
+  folder the device cannot hold (`keep_what_moved_into_an_unheld_folder`),
+  but the name-clash loop spread "Hearth's alone" again without that
+  rule, so a clash anywhere in the round took such a folder off the
+  device. The loop now spreads by the same rule
+  (`spread_what_is_hearths_alone`).
 - C9 (open, the guard): 10411, 16037, 30253. A pause shown while an
   approval runs names, by the stand-in's rule of seed 6630, the running
   approval's counts whose items are still in the plan; the checker's MR2
