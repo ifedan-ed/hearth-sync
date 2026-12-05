@@ -56,7 +56,13 @@ fmt clean. Then C10, new since 2d15e0e (spans on 48b8f13: 1696, 2530,
 Hearth moved into one the device cannot hold; its test fails on model-fix
 0032a5e and passes here, every suite green. And C11 (seed 2530 again,
 after a restore): `check_kept_out_of_unheld_folders` now forgets the rows
-held before a restore, as before a lost database. Open: C9, a pause shown during an approval naming a count
+held before a restore, as before a lost database. Merged model-fix
+4f5710f; the trimmed spans (4000-9999, 40000-41999) on 9d836de found C12
+(5385, 40397: stage 8 took a rename to a spelling the volume holds apart
+for a holder of the name) and C13 (40309: `settled_base` lost a kept
+file's row beside a waiting name clash), both in the merge, both failing
+the same on model-fix 4f5710f; tests fail on 7ee3f2c, every suite green
+on the fix. Open: C9, a pause shown during an approval naming a count
 under the line (10411, 16037, 30253), the guard's (model-fix-guard).
 Built against the contract pin in `CONTRACT`. Logs and the seed table in
 the worktree's .work (seeds-table.md, REPORT-final.md).
