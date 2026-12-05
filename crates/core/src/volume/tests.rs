@@ -144,6 +144,7 @@ fn a_record_names_each_fact_that_changed() {
             "forms_one_name",
             "angstrom_one_name",
             "name_lengths",
+            "three_byte_255",
             "births",
             "numbers"
         ]
@@ -193,4 +194,58 @@ fn a_volume_is_its_facts_and_their_rules() {
     assert!(v.case_insensitive);
     assert_eq!(*v.rules(), VolumeRules::MACOS);
     assert_eq!(*v.facts(), expected::apfs());
+}
+
+/// HFS+ (the simulator's finding on the probe): names kept decomposed and
+/// limited to 255 UTF-16 units of that form (Apple's TN1150). Its answers
+/// to the length questions as they were asked (255 ASCII kept, 256
+/// refused, 128 and 255 two-byte letters refused, since `é` decomposes to
+/// two units) must not build a limit in bytes: 127 times `ΐ` (U+0390,
+/// 254 bytes, three units decomposed, 381 in all) is refused by the volume
+/// and must be refused by the rules; 255 CJK letters (765 bytes, 255
+/// units, none decomposing) are kept by the volume and must be holdable.
+#[test]
+fn hfs_plus_a_limit_in_decomposed_units_is_not_read_as_bytes() {
+    // The length unit alone: HFS+ as documented is refused for its
+    // Angstrom answer (below), so its forms answer stands in for it here.
+    let mut facts = expected::hfs_plus();
+    facts.angstrom_one_name = facts.forms_one_name.clone();
+    let rules = VolumeRules::from_facts(&facts).expect("the length unit is one the engine knows");
+    let iota = "\u{390}".repeat(127);
+    assert_eq!(iota.len(), 254);
+    assert!(
+        crate::names::hold_refusal(&iota, &rules, false).is_some(),
+        "{rules:?}: 127 times U+0390 is 381 units decomposed, over HFS+'s 255"
+    );
+    let cjk = "\u{4e00}".repeat(255);
+    assert!(
+        crate::names::hold_refusal(&cjk, &rules, false).is_none(),
+        "{rules:?}: 255 CJK letters are 255 units, which HFS+ holds"
+    );
+}
+
+/// The message a host shows the person for a changed volume reads as one
+/// sentence after another: no runs of spaces (the eighth review's F3: the
+/// literal was continued over lines without `\`, and each line break was
+/// ten spaces).
+#[test]
+fn the_changed_volume_message_has_no_runs_of_spaces() {
+    let changes = expected::apfs().changes_from(&expected::ext4().record());
+    let m = super::changed_message(&changes);
+    assert!(!m.contains("  "), "{m}");
+    assert!(m.starts_with("The sync folder's disk answers differently"));
+}
+
+/// HFS+ as Apple's TN1150 documents it (the eighth review's N2): U+2000 to
+/// U+2FFF stay undecomposed, so the Angstrom sign and a composed `Å` are
+/// two names while composed and decomposed `é` are one. The engine's rules
+/// fold every form or none (`forms_distinct`), so such a volume is refused,
+/// naming the fact, never synced with a rule that is wrong for some names.
+/// Ruling-ready: whether the engine is to learn a rule for it (fold forms
+/// but keep that block apart) waits for a measurement on a real HFS+ disk
+/// and the lead's ruling (docs/decisions.md).
+#[test]
+fn hfs_plus_as_documented_is_refused_for_its_angstrom_answer() {
+    let refused = VolumeRules::from_facts(&expected::hfs_plus()).expect_err("refused");
+    assert_eq!(refused.fact, "angstrom_one_name", "{refused:?}");
 }

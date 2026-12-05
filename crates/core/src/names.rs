@@ -180,6 +180,13 @@ pub struct VolumeRules {
     /// The longest name in UTF-16 units, if the volume limits it so (255 on
     /// NTFS and APFS).
     pub max_name_utf16: Option<usize>,
+    /// The longest name in UTF-16 units of its decomposed form (NFD), if
+    /// the volume limits it so: HFS+ keeps names decomposed and counts the
+    /// units of that form (255, Apple's TN1150). Read as bytes, a name of
+    /// 127 times `ΐ` (254 bytes, 381 units decomposed) was taken as
+    /// holdable and refused by the volume, and 255 CJK letters (765 bytes,
+    /// 255 units) as not holdable (the simulator's finding on the probe).
+    pub max_name_nfd_utf16: Option<usize>,
     /// Two Unicode forms of one name (a composed `Å`, a decomposed `A`
     /// with its ring, the Ångström sign) can stand side by side in one
     /// folder as two names: ext4, btrfs and xfs, which keep names as
@@ -204,6 +211,7 @@ impl VolumeRules {
         windows_names: false,
         max_name_bytes: Some(255),
         max_name_utf16: None,
+        max_name_nfd_utf16: None,
         forms_distinct: true,
     };
     /// APFS by default: case-insensitive, 255 UTF-16 units.
@@ -212,6 +220,7 @@ impl VolumeRules {
         windows_names: false,
         max_name_bytes: None,
         max_name_utf16: Some(255),
+        max_name_nfd_utf16: None,
         forms_distinct: false,
     };
     /// NTFS: case-insensitive (accented letters too), two Unicode forms
@@ -221,6 +230,7 @@ impl VolumeRules {
         windows_names: true,
         max_name_bytes: None,
         max_name_utf16: Some(255),
+        max_name_nfd_utf16: None,
         forms_distinct: true,
     };
 }
@@ -405,6 +415,14 @@ pub enum HoldRefusal {
     EngineName,
 }
 
+/// A name's length in UTF-16 units of its decomposed form (NFD), as
+/// HFS+ counts it (`VolumeRules::max_name_nfd_utf16`).
+#[must_use]
+pub fn nfd_utf16_len(name: &str) -> usize {
+    use unicode_normalization::UnicodeNormalization;
+    name.nfd().map(char::len_utf16).sum()
+}
+
 /// Whether this device can hold `name` (a remote name, NFC) on its volume.
 /// `at_root` is true for names directly in the sync root, where
 /// `.hearthsync` is the engine's own folder.
@@ -423,6 +441,11 @@ pub fn hold_refusal(name: &str, rules: &VolumeRules, at_root: bool) -> Option<Ho
     }
     if let Some(max) = rules.max_name_utf16
         && name.encode_utf16().count() > max
+    {
+        return Some(HoldRefusal::TooLong);
+    }
+    if let Some(max) = rules.max_name_nfd_utf16
+        && nfd_utf16_len(name) > max
     {
         return Some(HoldRefusal::TooLong);
     }

@@ -479,6 +479,13 @@ impl FakeFs {
         {
             return true;
         }
+        if self
+            .rules
+            .max_name_nfd_utf16
+            .is_some_and(|m| crate::names::nfd_utf16_len(text) > m)
+        {
+            return true;
+        }
         self.rules.windows_names
             && (text.ends_with('.')
                 || text.ends_with(' ')
@@ -536,6 +543,7 @@ impl FakeFs {
                 two_byte_128: answer(&"\u{e9}".repeat(128)),
                 two_byte_255: answer(&"\u{e9}".repeat(255)),
             }),
+            three_byte_255: Fact::Measured(answer(&"\u{4e00}".repeat(255))),
             births: Fact::Measured(if self.birth_times {
                 Births::Kept {
                     through_rename_and_write: true,

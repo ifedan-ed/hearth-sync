@@ -121,13 +121,17 @@ pub enum PauseReason {
     /// The sync root's volume answered the probe otherwise than when the
     /// root was set up (docs/sync.md 3.8): the folder was moved to another
     /// disk, or the disk was formatted otherwise. Each changed fact is
-    /// named with what it was and what it is (`volume::FactChange`; `volume::changed_message` words it for the
-    /// person). The
-    /// engine's rules for names were built for the stored facts, so
-    /// nothing is synced. The person moves the folder back (then
-    /// `resume()`), or sets the root up again on this volume
-    /// (`confirm_replaced_root`), which drops what the engine knew of the
-    /// old disk, every file's base among it, as for a replaced root (R5).
+    /// named with what it was and what it is (`volume::FactChange`;
+    /// `volume::changed_message` words it for the person). The engine's
+    /// rules for names were built for the stored facts, so nothing is
+    /// synced. The facts are the host's measurement given to `Engine::new`
+    /// (`Config::volume`), which no call of a running engine takes again:
+    /// when the person moves the folder back, the host probes the volume
+    /// again and starts a new engine with those facts (`resume()` compares
+    /// the same facts again and stops again). The other way out is to set
+    /// the root up again on this volume (`confirm_replaced_root`), which
+    /// drops what the engine knew of the old disk, every file's base among
+    /// it, as for a replaced root (R5).
     VolumeChanged(Vec<crate::volume::FactChange>),
 }
 

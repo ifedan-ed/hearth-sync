@@ -198,3 +198,56 @@ fn n6_the_undo_goes_through_once_the_old_name_is_free() {
     assert!(!w.fs.exists(&["Team", "g.txt"]));
     assert_empty(&listed(&e));
 }
+
+/// N5 with the eighth review's F5 (mutant C2): a circle's note is of each
+/// member and the place the circle gives that member, not of any member's
+/// place. Three files are turned round (x to y's name, y to z's, z to
+/// x's) and Hearth refuses once, though the rights are there: the mounts
+/// are read. Before the circle is sent again the person turns them the
+/// other way round: every member now goes where another one was noted to
+/// go. That is another circle, with its own first try: the mounts are read
+/// again and the person's names stand.
+#[test]
+fn n5_a_circle_turned_the_other_way_after_a_first_refusal_has_its_own_first_try() {
+    let (mut w, mut e) = share(61_320);
+    w.remote.client_write(&["Team", "z.txt"], b"Z");
+    told(&mut e);
+    settle(&mut w, &mut e);
+    let turn = |w: &mut World, order: [&str; 3]| {
+        w.fs.rename(&["Team", order[0]], &["Team", "t"]);
+        w.fs.rename(&["Team", order[1]], &["Team", order[0]]);
+        w.fs.rename(&["Team", order[2]], &["Team", order[1]]);
+        w.fs.rename(&["Team", "t"], &["Team", order[2]]);
+    };
+    turn(&mut w, ["x.txt", "z.txt", "y.txt"]);
+    refuse_moves(&mut w, 1);
+    let from = w.remote.log.len();
+    told(&mut e);
+    for _ in 0..BOUND {
+        if sent(&w, from, "mounts") >= 1 {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    // The other way round: each file now goes where another was to go.
+    turn(&mut w, ["x.txt", "y.txt", "z.txt"]);
+    turn(&mut w, ["x.txt", "y.txt", "z.txt"]);
+    refuse_moves(&mut w, 1);
+    told(&mut e);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        sent(&w, from, "mounts"),
+        2,
+        "the second circle's first refusal reads the mounts: {:?}",
+        &w.remote.log[from..]
+    );
+    let disk = w.fs.user_files();
+    let hearth = w.remote.files();
+    for name in ["Team/x.txt", "Team/y.txt", "Team/z.txt"] {
+        assert_eq!(
+            disk.get(name),
+            hearth.get(name),
+            "{name}: {disk:?} {hearth:?}"
+        );
+    }
+}

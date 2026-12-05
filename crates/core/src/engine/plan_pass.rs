@@ -211,6 +211,13 @@ impl<S: Store> Engine<S> {
         // back to the plan together (`turn_back_overtaken_approvals`);
         // nothing is planned while one of them is still leaving the
         // journal, so that one pass counts them all (point 5).
+        // (Untested branch, mutant T1 of the eighth review and MG8: the
+        // one scene with a download turned back part way,
+        // `mass_guard_edges::a_download_turned_back_part_way_holds_the_plan_until_it_has_left`,
+        // ends the same without the hold; no pass of it was found meeting
+        // one still leaving, which was not traced further. Where a temp
+        // file's removal must wait, the hold keeps "before the first
+        // removal".)
         if self.turned_back_still_leaving()? {
             return Ok(false);
         }
@@ -967,6 +974,11 @@ impl<S: Store> Engine<S> {
         }
         // Only a node that is gone: one still in the tree under another name
         // is another file, which a new file at its old place is not.
+        // (Untested branch, mutant P4 of the eighth review: no scene has a
+        // counted file moved away and another file at its old place then
+        // counted for a change of its own in the same count; dropped, the
+        // new file is taken for the moved one and not counted, the unsafe
+        // side, so the check stays though nothing reaches it.)
         let Some(old) = self.store.mass_counted_at(mount, side, place)? else {
             return Ok(None);
         };
@@ -1397,14 +1409,16 @@ impl<S: Store> Engine<S> {
             if mass_side(op.kind) != Some(side) {
                 continue;
             }
-            if self.op_items(&op)?.into_iter().any(|item| {
-                self.store
-                    .mass_counted(mount, side, item)
-                    .ok()
-                    .flatten()
+            // A failed read is no answer: it goes up (in doubt, the count
+            // goes on, and no read error ends it).
+            for item in self.op_items(&op)? {
+                if self
+                    .store
+                    .mass_counted(mount, side, item)?
                     .is_some_and(|m| !m.approved)
-            }) {
-                return Ok(true);
+                {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -1457,12 +1471,7 @@ impl<S: Store> Engine<S> {
         mount: &MountId,
         side: Side,
     ) -> EngineResult<bool> {
-        let items = if op.kind == OpKind::DeleteRemoteFolder {
-            self.remote_files_below(op.node)?
-        } else {
-            vec![op.node]
-        };
-        for item in items {
+        for item in self.op_items(op)? {
             if self.store.mass_counted(mount, side, item)?.is_some() {
                 return Ok(true);
             }
@@ -1493,16 +1502,29 @@ impl<S: Store> Engine<S> {
         self.commit(b)
     }
 
-    /// The synced files of a mount: the files of its synced tree.
+    /// The files of a mount's synced tree (point 2; the lead's ruling of
+    /// 2026-12-05 on the eighth review's F1): a file counts in a mount's
+    /// line where its synced base is, the folder of its base being that
+    /// mount's, and the file is still the mount's as heard. A file the web
+    /// moved into another mount, which the device has not followed yet, is
+    /// out of the line of the mount it left once the move is heard (ruling
+    /// (a)) and not yet in the line of the mount it went to; removed there
+    /// meanwhile, it is in no line. Counted by the mount it was heard in,
+    /// three such files were in home's line (57 where 54 were home's).
     fn synced_files_of(&self, mount: &MountId) -> EngineResult<BTreeSet<NodeId>> {
         let mut files = BTreeSet::new();
         for x in self.store.mount_nodes(mount)? {
-            if self
-                .store
-                .node(x)?
-                .and_then(|r| r.synced)
-                .is_some_and(|s| s.kind == crate::ids::Kind::File)
-            {
+            let Some(base) = self.store.node(x)?.and_then(|r| r.synced) else {
+                continue;
+            };
+            if base.kind != crate::ids::Kind::File {
+                continue;
+            }
+            let base_here = match base.parent {
+                Some(p) => self.store.node(p)?.is_some_and(|r| &r.mount == mount),
+                None => true,
+            };
+            if base_here {
                 files.insert(x);
             }
         }
@@ -1577,10 +1599,11 @@ impl<S: Store> Engine<S> {
             .copied()
             .filter(|x| !files.contains(x))
             .collect();
-        if gone
-            .iter()
-            .any(|x| self.store.node(*x).ok().flatten().is_none())
-        {
+        let mut any_forgotten = false;
+        for x in &gone {
+            any_forgotten |= self.store.node(*x)?.is_none();
+        }
+        if any_forgotten {
             let mut back = BTreeSet::new();
             for x in &gone {
                 if self.store.node(*x)?.is_none()

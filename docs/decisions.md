@@ -2,6 +2,87 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the eighth review (origin/review-core14, 31a5f39, of 226a12e)
+
+- F1 (blocking), the lead's ruling: a mount's line counts the files
+  whose synced base is in that mount's synced tree when the plan is
+  made. A file the web moved into another mount, which the device has
+  not followed yet, is out of the line of the mount it left once the
+  move is heard (ruling (a)) and not in the line of the mount it went to
+  until the move is followed; removed meanwhile, it is in no line
+  (`synced_files_of` by the base's folder). The reviewer's shrunk case is
+  kept as `props_r1::rc14_shrunk_home_local_removals_web_moves_replaces_and_removals`
+  (fails at 226a12e: f7-rc14-before.log, and the review's head-props.log).
+  The property's judge follows the same rule (a moved file counts where
+  it went once the device holds it there); its three corrections of this
+  round are kept as named cases. At the new head the property passes
+  20,000 cases twice, once with proptest's own seed and once with
+  `PROPTEST_RNG_SEED=8812` (f8-props-20000c.log, f8-props-20000d.log).
+- F2: `resume()` cannot see a folder moved back: the doc now says what
+  is so: the facts are the host's measurement given to `Engine::new`, no
+  call of a running engine takes new ones, and when the person moves the
+  folder back the host probes again and starts a new engine
+  (`PauseReason::VolumeChanged`, docs/core-design.md, the volume probe).
+- F3: the changed-volume message reads without runs of spaces
+  (`volume::tests::the_changed_volume_message_has_no_runs_of_spaces`,
+  fails at 226a12e: f8-before.log); the pause's doc comment reflowed.
+- F4: `count_waits_in_journal` passes a failed store read up instead of
+  reading it as "not waiting" (by reading: the kit's store cannot fail a
+  read); `op_carries_an_item` calls `op_items` instead of repeating it;
+  `mass_line`'s look for forgotten nodes passes errors up too.
+- F5, the mutants that survived the suite: V6 (the volume compared on a
+  root that cannot be read) killed by
+  `volume_probe::a_root_that_cannot_be_read_at_a_start_is_no_change_of_its_volume`
+  (f8-mut-v6.log). C2 (any member's place taken for this member's)
+  still survives: the scene built for it,
+  `rc12_rulings::n5_a_circle_turned_the_other_way_after_a_first_refusal_has_its_own_first_try`
+  (a circle of three refused once, then turned the other way), passes
+  with it as well (f8-mut-c2.log); why was not traced: written down, not
+  shown equivalent, open. P4 and T1 written at the code as untested
+  branches with their reasons; Q5, Q6 as the review says (N4).
+- F6: docs/progress.md lists schema 18's public changes and the probe's.
+- N2 is folded into the HFS+ item (below). N3 went to the helper of
+  core-fix-hash with the lead's ruling (NTFS compares by its upcase
+  table, per-unit simple uppercase). N5 stays as written, for the
+  owner's report. N1, N6 to N9: no action (N8 is the witness's rule as
+  intended; N9 an incident of the review's own runs).
+
+## 2026-12-05: the probe tells the unit of the name limit apart (the simulator's finding on HFS+; the lead's ruling)
+
+HFS+ keeps names decomposed and limits them to 255 UTF-16 units of that
+form (Apple's TN1150). The probe's four length questions answer there
+"255 ASCII kept, 256 refused, 128 two-byte refused, 255 two-byte
+refused" (`é` is two units decomposed), and `VolumeRules::from_facts`
+read a limit of 255 bytes: 127 times `ΐ` (U+0390, 254 bytes, 381 units
+decomposed) was taken as holdable, and the volume refuses it; 86 to 255
+CJK letters (over 255 bytes, under 255 units) were listed as not
+holdable, and the volume holds them. The ruling: the probe tells the
+unit apart instead of inferring bytes. A fifth question,
+`three_byte_255` (255 times U+4E00: 765 bytes, 255 units, none
+decomposing), is a fact of its own (question set 2; a record of set 1 is
+compared on the facts both hold, so no stored volume reads as changed),
+and `VolumeRules::max_name_nfd_utf16` holds a limit in decomposed units
+(`names::nfd_utf16_len`, read by `hold_refusal` and by the kit's disk).
+Scene `volume::tests::hfs_plus_a_limit_in_decomposed_units_is_not_read_as_bytes`
+on the expected HFS+ facts (`volume::expected::hfs_plus`), failing first
+(f6-hfs-before.log: the rules read 255 bytes); the kit has an HFS+
+volume that answers the probe as its facts say, and builds its rules.
+
+The eighth review's N2, folded in: TN1150 leaves U+2000 to U+2FFF
+undecomposed, so on HFS+ the Angstrom sign and a composed `Å` are two
+names while composed and decomposed `é` are one. The engine's rules fold
+every form or none, so `from_facts` refuses such a volume, naming
+`angstrom_one_name` (scene `volume::tests::hfs_plus_as_documented_is_refused_for_its_angstrom_answer`),
+though the plan's 3.8 lists HFS+. For the lead, ruling-ready: either the
+rules learn "forms folded except that block" (a key that decomposes all
+but U+2000 to U+2FFF, as HFS+ does), or HFS+ stays refused and the plan
+says so; a measurement on a real HFS+ disk first.
+
+Not yet measured: no HFS+ volume on the test machines. GitHub's macOS
+runners could make one (`hdiutil create -fs HFS+`, mounted), which a
+real-disk scene in `crates/fs/tests/real_disk_probe.rs` would then hold
+to `expected::hfs_plus`; asked of the coordinator, not built here.
+
 ## 2026-12-05: the seventh review (origin/review-core13, c3ec4f0, of 6f067cd): the quiet day from what is carried out, approvals end with it, each file counted once, the sweep at an operation's step
 
 The review's scenes are kept as `tests/rc13_probes.rs` and its two
@@ -76,7 +157,11 @@ its window through a day; conflict copies are files of the line. And
 one engine fault of this round's own code, found before it was pushed:
 a file put back at its place was counted both as staying and as an item
 that left (`regression_r1_files_put_back_are_not_also_counted_as_left`).
-At this round's code, 20,000 cases pass (f5-props-20000c.log).
+A run of 20,000 cases passed at 226a12e (f5-props-20000c.log, and the
+end-head fend-props.log); the cases are drawn afresh at each run, and
+the eighth review's run of the same head failed after 17,350 (its F1,
+below): one run of 20,000 is no proof, and since then each such claim is
+two runs with different seeds.
 
 The reviewer's guard mutants not caught by the property in 2,000 cases,
 each against the suite (the scenes count, as the lead allowed):

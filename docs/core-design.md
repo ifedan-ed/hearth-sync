@@ -1502,6 +1502,7 @@ or sends it):
 | `trailing_dot`, `trailing_space` | `dot.`, `space ` made and listed | kept | kept | dropped |
 | `windows_characters` | `w<c>w` for each of `< > : " \ \| ? *` and U+0001 | kept | kept | refused, `:` too (through the standard library's create-new open) |
 | `name_lengths` | 255 and 256 ASCII; 128 and 255 times `é` | 255 bytes | 255 units | 255 units |
+| `three_byte_255` | 255 times `一` (U+4E00: 765 bytes, 255 units, no decomposition) | refused | kept | kept |
 | `births` | a file and a folder renamed and written into, then a modification time set an hour after and a day before the birth time | kept, never moves | kept, pulled back to an earlier time set | kept, never moves |
 | `numbers` | stable through a rename; a freed number back at once, `REUSE_TRIES` (4) tries each for a file and a folder | stable, seen | stable, not seen in 4 | stable, not seen in 4 |
 | `time_grain_ns` | 1,700,000,001.987654321 s set and read back | 1 | 1 | 100 |
@@ -1529,8 +1530,9 @@ How the rules are built: `VolumeRules::from_facts`, the one function.
 not kept as given (the device names, `CON` and its kin, are never made by
 a probe: on Windows `CON` opens the console; the rule refuses them with
 the rest, which can only list a name the volume could hold); the length
-limit from the four lengths (255 bytes or 255 UTF-16 units, nothing
-else). It refuses a volume, naming the fact, where the answers contradict
+limit from the four lengths and the three-byte one (255 bytes; 255
+UTF-16 units; or 255 UTF-16 units of the decomposed form, HFS+, where
+`é` counts two and `一` one; nothing else). It refuses a volume, naming the fact, where the answers contradict
 the engine's rules or assumptions: the two case pairs or the two form
 pairs disagreeing, another length limit, a name fact not measured, a
 birth time moved by a rename, a write or a later modification time (or
@@ -1575,9 +1577,13 @@ What is stored, and the check at every start (`engine::startup`,
 - Stored and different: `PauseReason::VolumeChanged(changes)`, each
   change named with what it was and what it is
   (`volume::changed_message` words it). Nothing is synced, nothing is
-  adopted. `resume()` checks again (the folder moved back). The person's
-  other way out is `confirm_replaced_root`: the root is set up again as a
-  new disk (every base dropped, R5) and this start's facts are stored.
+  adopted. The facts are the host's measurement given to `Engine::new`;
+  no call of a running engine takes new ones, so when the person moves
+  the folder back the host probes again and starts a new engine
+  (`resume()` compares the same facts and stops again; the eighth
+  review's F2). The person's other way out is `confirm_replaced_root`:
+  the root is set up again as a new disk (every base dropped, R5) and
+  this start's facts are stored.
 
 Cost: 138 calls to the disk on ext4 (144 in the GitHub run, where a
 reuse try missed once; 172 on APFS and 158 on NTFS, whose reuse question

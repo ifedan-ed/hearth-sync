@@ -111,12 +111,12 @@ struct Window {
 #[derive(Default)]
 struct Judge {
     windows: BTreeMap<(bool, Side), Window>,
-    rested: BTreeMap<bool, BTreeSet<String>>,
-    /// The paths of each mount when the engine began its present run:
-    /// what it plans in that run is planned against at least these (R1's
-    /// "when the plan is made"); what it carries out in the run, on either
-    /// side, does not shrink the line of the plan already made.
-    run_start: BTreeMap<bool, BTreeSet<String>>,
+    rested: BTreeSet<String>,
+    /// The paths when the engine began its present run: what it plans in
+    /// that run is planned against at least these (R1's "when the plan is
+    /// made"); what it carries out in the run, on either side, does not
+    /// shrink the line of the plan already made.
+    run_start: BTreeSet<String>,
     /// The contents the web moved from one mount into the other since
     /// the engine's last rest: until the engine has followed the move,
     /// the path the judge sees does not say which mount takes one of them
@@ -124,9 +124,14 @@ struct Judge {
     /// not counted; its removal is judged once it rests in its mount).
     moved: BTreeSet<Vec<u8>>,
     /// The paths those files had (the same on the device until it follows
-    /// the move): what leaves such a path, the device's own older content
-    /// included, is not judged either.
-    moved_from: BTreeSet<String>,
+    /// the move), each with the path it was moved to: what leaves such a
+    /// path, the device's own older content included, is not judged
+    /// either; and in the line such a file is not in the mount it went to
+    /// until the engine rests (the lead's ruling of 2026-12-05 on the
+    /// eighth review's F1: out of the line of the mount it left once the
+    /// move is heard, and not in the line of the mount it went to until
+    /// the move is followed).
+    moved_to: BTreeMap<String, String>,
 }
 
 /// The contents of a side, each with the path it is at.
@@ -134,21 +139,15 @@ fn contents(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<Vec<u8>, String> {
     files.iter().map(|(p, c)| (c.clone(), p.clone())).collect()
 }
 
-/// The paths of a mount on the device or on Hearth, conflict copies
-/// included: a conflict copy uploaded is a file of the synced tree (R1's
-/// line counts it; a shrunk case of the property, where five copies of
-/// files edited on both sides raised the engine's line from 48 to 53).
+/// The paths on the device or on Hearth, conflict copies included: a
+/// conflict copy uploaded is a file of the synced tree (R1's line counts
+/// it; a shrunk case of the property, where five copies of files edited on
+/// both sides raised the engine's line from 48 to 53).
 fn paths_of(
     dev: &BTreeMap<String, Vec<u8>>,
     hearth: &BTreeMap<String, Vec<u8>>,
-    team: bool,
 ) -> BTreeSet<String> {
-    let prefix = if team { "Team/" } else { "d/" };
-    dev.keys()
-        .chain(hearth.keys())
-        .filter(|p| p.starts_with(prefix))
-        .cloned()
-        .collect()
+    dev.keys().chain(hearth.keys()).cloned().collect()
 }
 
 impl Judge {
@@ -160,17 +159,13 @@ impl Judge {
     /// unjudged.
     fn rest(&mut self, w: &World, idle: bool) {
         let (dev, hearth) = (w.fs.user_files(), w.remote.files());
-        for team in [false, true] {
-            let now = paths_of(&dev, &hearth, team);
-            if idle {
-                self.rested.insert(team, now);
-            } else {
-                self.rested.entry(team).or_default().extend(now);
-            }
-        }
+        let now = paths_of(&dev, &hearth);
         if idle {
+            self.rested = now;
             self.moved.clear();
-            self.moved_from.clear();
+            self.moved_to.clear();
+        } else {
+            self.rested.extend(now);
         }
     }
 
@@ -185,14 +180,22 @@ impl Judge {
         hearth: &BTreeMap<String, Vec<u8>>,
         team: bool,
     ) -> BTreeSet<String> {
-        let mut paths = paths_of(dev, hearth, team);
-        for kept in [self.rested.get(&team), self.run_start.get(&team)]
+        let prefix = if team { "Team/" } else { "d/" };
+        // Where a moved file went is no file of that mount's line until
+        // the device has followed the move (holds it there); where it came
+        // from is kept (the engine leaves it out once it hears of the
+        // move: the judge is the more lenient there, never the stricter).
+        let moved: BTreeSet<&String> = self
+            .moved_to
+            .values()
+            .filter(|p| !dev.contains_key(*p))
+            .collect();
+        paths_of(dev, hearth)
             .into_iter()
-            .flatten()
-        {
-            paths.extend(kept.iter().cloned());
-        }
-        paths
+            .chain(self.rested.iter().cloned())
+            .chain(self.run_start.iter().cloned())
+            .filter(|p| p.starts_with(prefix) && !moved.contains(p))
+            .collect()
     }
 
     /// One step of the engine, judged.
@@ -218,7 +221,7 @@ impl Judge {
                 if after.contains_key(c)
                     || path.contains(" (conflict ")
                     || self.moved.contains(c)
-                    || self.moved_from.contains(path)
+                    || self.moved_to.contains_key(path)
                 {
                     continue;
                 }
@@ -228,10 +231,13 @@ impl Judge {
                 let left = win.used.iter().filter(|p| !tree.contains(*p)).count();
                 let line = tree.len() + left;
                 let allowed = win.allow + ABSOLUTE.max(line / 4);
-                win.used.insert(path.clone());
+                // A file taken again in the window (replaced, then
+                // removed) is the same file (R1 counts files): judged when
+                // first taken, against the line then.
+                let first = win.used.insert(path.clone());
                 win.last_ns = now;
                 prop_assert!(
-                    win.used.len() <= allowed,
+                    !first || win.used.len() <= allowed,
                     "R1: {} taken from {} on the {side:?} side since the last answer, line {line} (allowed {allowed}); the engine's counts {:?}",
                     win.used.len(),
                     if team { "the share" } else { "home" },
@@ -279,10 +285,7 @@ fn drive(
     e: &mut Engine<MemStore>,
     limit: usize,
 ) -> Result<Option<MassChangeView>, TestCaseError> {
-    let (dev, hearth) = (w.fs.user_files(), w.remote.files());
-    for team in [false, true] {
-        judge.run_start.insert(team, paths_of(&dev, &hearth, team));
-    }
+    judge.run_start = paths_of(&w.fs.user_files(), &w.remote.files());
     let mut idle_wakes = 0;
     for _ in 0..limit {
         match judge.step(w, e)? {
@@ -466,9 +469,9 @@ fn r1_case(
                     if let Some(c) = w.remote.read_path(&parts(&p)) {
                         judge.moved.insert(c);
                     }
-                    judge.moved_from.insert(p.clone());
                     let name = p.rsplit('/').next().expect("a name").to_owned();
                     let to = if *into_team { "Team" } else { "d" };
+                    judge.moved_to.insert(p.clone(), format!("{to}/{name}"));
                     w.remote.client_move(&parts(&p), &[to, name.as_str()]);
                 }
                 e.notify(Event::RemoteHint);
@@ -723,5 +726,83 @@ fn regression_r1_conflict_copies_are_files_of_the_line() {
     ];
     if let Err(e) = r1_case(2_100_542_373_429_119_224, 1000, &acts, false) {
         panic!("{e}");
+    }
+}
+
+/// The eighth review's shrunk case at 20,000 cases (review-core14
+/// head-props.log): three files of the share moved into home on the web
+/// and removed there, still under the share's path on the device, were in
+/// home's line (57) by the mount the move was heard in; by the lead's
+/// ruling a file counts where its synced base is, and such a file is in
+/// no line until the move is followed (54).
+#[test]
+fn rc14_shrunk_home_local_removals_web_moves_replaces_and_removals() {
+    let acts = [
+        Act::LocalRemove(false, 13),
+        Act::WebMove(false, 9),
+        Act::WebReplace(true, 3),
+        Act::Steps(6),
+        Act::LocalRemove(true, 12),
+        Act::WebRemove(false, 17),
+        Act::WebRemove(true, 3),
+        Act::WebReplace(false, 7),
+    ];
+    if let Err(e) = r1_case(2_794_486_400_655_405_524, 1000, &acts, false) {
+        panic!("{e}");
+    }
+}
+
+/// A shrunk case of the property at 20,000 cases, the judge's: a file of
+/// home replaced and later removed is one file taken (R1 counts files);
+/// the judge took its second change for a new file and judged it against
+/// the line after fourteen files had moved out of home.
+#[test]
+fn regression_r1_a_file_taken_twice_is_judged_once() {
+    let acts = [
+        Act::LocalRemove(false, 20),
+        Act::WebReplace(false, 15),
+        Act::Unreached(1, 1),
+        Act::WebRemove(false, 10),
+        Act::Answer,
+        Act::WebMove(true, 14),
+    ];
+    if let Err(e) = r1_case(9_972_911_822_411_076_416, 3, &acts, false) {
+        panic!("{e}");
+    }
+}
+
+/// Two shrunk cases of the property at 20,000 cases after the line came
+/// to count files by their base (the lead's ruling on the eighth review's
+/// F1), both the judge's: a file moved into a mount and followed by the
+/// device is that mount's, and the judge left it out until the engine
+/// rested.
+#[test]
+fn regression_r1_a_moved_file_followed_is_the_mount_it_went_to() {
+    let cases: [(u64, usize, Vec<Act>); 2] = [
+        (
+            7_618_142_318_971_025_517,
+            8,
+            vec![
+                Act::WebRemove(false, 5),
+                Act::LocalRemove(false, 5),
+                Act::WebReplace(false, 9),
+                Act::WebMove(true, 22),
+            ],
+        ),
+        (
+            7_818_211_565_797_431_998,
+            1000,
+            vec![
+                Act::WebReplace(false, 8),
+                Act::WebMove(false, 12),
+                Act::LocalEdit(false, 6),
+                Act::LocalRemove(false, 9),
+            ],
+        ),
+    ];
+    for (seed, budget, acts) in cases {
+        if let Err(e) = r1_case(seed, budget, &acts, false) {
+            panic!("seed {seed}: {e}");
+        }
     }
 }

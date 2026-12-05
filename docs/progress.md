@@ -15,6 +15,14 @@ types of the core changed, AGENTS.md):
   needs it).
 - `Engine::approve_mass_change` and `MassChangeView` are unchanged; the
   view's `total` is the line read at the question.
+- Schema 18 (the seventh review's F3): `Write::PutMassCounted` carries
+  the item's place (a fifth field, a `String`); `Write::DelMassCounted`
+  and `Store::mass_counted_at(mount, side, place)` (required) are new;
+  `MassItem::place` is new and `MassItem` is no longer `Copy`.
+- The probe (the HFS+ finding): `VolumeRules::max_name_nfd_utf16` and
+  `names::nfd_utf16_len` are new; `VolumeFacts::three_byte_255` is a new
+  fact and `volume::QUESTIONS` is 2 (a record of set 1 is compared on the
+  facts both hold); `volume::expected::hfs_plus` is new.
 - The test kit (`crates/core/src/testkit`, `memstore/witness.rs`): the
   durability witness reads the folders above a Hearth call's entry from
   the device's pictures where it has one, as the engine's rule does

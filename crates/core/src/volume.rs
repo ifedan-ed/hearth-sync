@@ -168,6 +168,13 @@ pub struct VolumeFacts {
     pub windows_characters: Fact<Vec<(char, NameAnswer)>>,
     /// Names around the 255 limit.
     pub name_lengths: Fact<NameLengths>,
+    /// 255 times `一` (U+4E00): 765 bytes, 255 UTF-16 units, none of which
+    /// decomposes. With `name_lengths` it tells the unit of the limit
+    /// apart: bytes refuse it, UTF-16 units and decomposed units keep it,
+    /// and only decomposed units refuse 128 `é` while keeping it (HFS+).
+    /// A fact of its own, not a field of `name_lengths`, so a record of the
+    /// earlier question set compares the facts both hold.
+    pub three_byte_255: Fact<NameAnswer>,
     /// Birth times.
     pub births: Fact<Births>,
     /// File numbers.
@@ -195,7 +202,7 @@ pub const REUSE_TRIES: u32 = 4;
 /// record (`VolumeFacts::record`). Raised whenever a question is added,
 /// removed or asked differently, so a record of another set is compared
 /// on the facts both hold only (`VolumeFacts::changes_from`).
-pub const QUESTIONS: u32 = 1;
+pub const QUESTIONS: u32 = 2;
 
 /// The name of the record's line that holds `QUESTIONS`.
 const QUESTIONS_LINE: &str = "questions";
@@ -224,7 +231,11 @@ impl fmt::Display for FactChange {
 pub fn changed_message(changes: &[FactChange]) -> String {
     let list: Vec<String> = changes.iter().map(ToString::to_string).collect();
     format!(
-        "The sync folder's disk answers differently from the disk it was set up on, so          nothing is synced: {}. Move the folder back to its disk, or set it up again on this          one: sync then treats it as a new disk, forgets what it knew of the old one (each          file's last synced state among it), and compares every file with Hearth afresh,          keeping both versions where they differ.",
+        "The sync folder's disk answers differently from the disk it was set up on, so \
+         nothing is synced: {}. Move the folder back to its disk, or set it up again on this \
+         one: sync then treats it as a new disk, forgets what it knew of the old one (each \
+         file's last synced state among it), and compares every file with Hearth afresh, \
+         keeping both versions where they differ.",
         list.join("; ")
     )
 }
@@ -365,6 +376,7 @@ impl VolumeFacts {
                     )
                 }),
             ),
+            ("three_byte_255", self.three_byte_255.written(|v| shown(v))),
             ("births", self.births.written(|v| shown(v))),
             ("numbers", self.numbers.written(|v| shown(v))),
             (
@@ -497,10 +509,13 @@ impl VolumeRules {
     ///   (`CON`, `LPT1`), which no probe makes (on Windows a name such as
     ///   `CON` opens the console device): a name the volume could hold is
     ///   then listed instead of synced, and nothing is lost.
-    /// - `max_name_bytes` / `max_name_utf16`: 255 ASCII kept and 256
-    ///   refused; then 128 two-byte letters refused means 255 bytes, and
-    ///   kept, with 255 of them kept too, 255 UTF-16 units. Any other
-    ///   answer is a limit the engine knows no rule for.
+    /// - `max_name_bytes` / `max_name_utf16` / `max_name_nfd_utf16`: 255
+    ///   ASCII kept and 256 refused; then 128 two-byte letters refused and
+    ///   255 three-byte ones refused means 255 bytes; the two-byte ones
+    ///   refused and the three-byte ones kept, 255 UTF-16 units of the
+    ///   decomposed form (`é` decomposes to two units; HFS+); all kept,
+    ///   255 UTF-16 units. Any other answer is a limit the engine knows no
+    ///   rule for.
     ///
     /// Read by no rule, but refused where they break the engine's
     /// assumptions (docs/core-design.md, "A folder's identity"): a birth
@@ -546,8 +561,10 @@ impl VolumeRules {
         let windows_names = *dot != NameAnswer::Kept
             || *space != NameAnswer::Kept
             || chars.iter().any(|(_, a)| *a != NameAnswer::Kept);
-        let (max_name_bytes, max_name_utf16) =
-            name_limit(needed("name_lengths", &f.name_lengths)?)?;
+        let (max_name_bytes, max_name_utf16, max_name_nfd_utf16) = name_limit(
+            needed("name_lengths", &f.name_lengths)?,
+            needed("three_byte_255", &f.three_byte_255)?,
+        )?;
         if let Fact::Measured(Births::Kept {
             through_rename_and_write,
             earlier_mtime,
@@ -595,33 +612,45 @@ impl VolumeRules {
             windows_names,
             max_name_bytes,
             max_name_utf16,
+            max_name_nfd_utf16,
             forms_distinct: !forms_one,
         })
     }
 }
 
 /// The name length limit the four lengths show (`VolumeRules::from_facts`).
-fn name_limit(l: &NameLengths) -> Result<(Option<usize>, Option<usize>), Unsupported> {
+fn name_limit(l: &NameLengths, cjk: &NameAnswer) -> Result<NameLimit, Unsupported> {
     let kept = |a: &NameAnswer| *a == NameAnswer::Kept;
     let refused = |a: &NameAnswer| *a == NameAnswer::Refused;
+    let two_byte_refused = refused(&l.two_byte_128) && refused(&l.two_byte_255);
     let limit = if !kept(&l.ascii_255) || !refused(&l.ascii_256) {
         None
-    } else if refused(&l.two_byte_128) && refused(&l.two_byte_255) {
-        Some((Some(255), None))
-    } else if kept(&l.two_byte_128) && kept(&l.two_byte_255) {
-        Some((None, Some(255)))
+    } else if two_byte_refused && refused(cjk) {
+        // 256 bytes refused, 765 bytes refused: bytes.
+        Some((Some(255), None, None))
+    } else if two_byte_refused && kept(cjk) {
+        // 255 units kept where they do not decompose, 256 refused where
+        // they do: units of the decomposed form (HFS+).
+        Some((None, None, Some(255)))
+    } else if kept(&l.two_byte_128) && kept(&l.two_byte_255) && kept(cjk) {
+        Some((None, Some(255), None))
     } else {
         None
     };
     limit.ok_or_else(|| Unsupported {
         fact: "name_lengths",
         why: format!(
-            "255 ASCII {}, 256 ASCII {}, 128 two-byte {}, 255 two-byte {}: neither 255 bytes nor \
-             255 UTF-16 units, the two limits the engine knows",
+            "255 ASCII {}, 256 ASCII {}, 128 two-byte {}, 255 two-byte {}, 255 three-byte {cjk}: \
+             neither 255 bytes, 255 UTF-16 units nor 255 UTF-16 units decomposed, the three limits \
+             the engine knows",
             l.ascii_255, l.ascii_256, l.two_byte_128, l.two_byte_255
         ),
     })
 }
+
+/// A name limit: in bytes, in UTF-16 units, or in UTF-16 units of the
+/// decomposed form (`VolumeRules`).
+type NameLimit = (Option<usize>, Option<usize>, Option<usize>);
 
 /// A sync root's volume as the engine is given it: the facts the host
 /// measured and the rules built from them. Made only by `from_facts`, so
@@ -823,6 +852,7 @@ pub fn probe(disk: &mut impl ProbeDisk) -> Result<VolumeFacts, ProbeError> {
         two_byte_128: name_answer(disk, &"\u{e9}".repeat(128))?,
         two_byte_255: name_answer(disk, &"\u{e9}".repeat(255))?,
     });
+    let three_byte_255 = Fact::Measured(name_answer(disk, &"\u{4e00}".repeat(255))?);
     let (births, stable) = births_and_renames(disk)?;
     let numbers = Fact::Measured(Numbers {
         stable_through_rename: stable,
@@ -839,6 +869,7 @@ pub fn probe(disk: &mut impl ProbeDisk) -> Result<VolumeFacts, ProbeError> {
         trailing_space,
         windows_characters,
         name_lengths,
+        three_byte_255,
         births: Fact::Measured(births),
         numbers,
         time_grain_ns: time_grain(disk)?,
@@ -1172,6 +1203,7 @@ pub mod expected {
                 two_byte_128: NameAnswer::Refused,
                 two_byte_255: NameAnswer::Refused,
             }),
+            three_byte_255: Fact::Measured(NameAnswer::Refused),
             births: Fact::Measured(births),
             numbers: Fact::Measured(Numbers {
                 stable_through_rename: true,
@@ -1226,6 +1258,30 @@ pub mod expected {
             two_byte_128: NameAnswer::Kept,
             two_byte_255: NameAnswer::Kept,
         });
+        f.three_byte_255 = Fact::Measured(NameAnswer::Kept);
+        f
+    }
+
+    /// HFS+ (Mac OS Extended, case-insensitive as formatted by default):
+    /// case and form are one name, names listed decomposed, 255 UTF-16
+    /// units of the decomposed form (Apple's TN1150), and the characters
+    /// U+2000 to U+2FFF left undecomposed, so the Angstrom sign (U+212B)
+    /// and a composed `Å` are two names while a composed and a decomposed
+    /// `é` are one. Not measured on a real disk here (no HFS+ volume on the
+    /// test machines); the answers follow the format's documentation.
+    #[must_use]
+    pub fn hfs_plus() -> VolumeFacts {
+        let mut f = apfs();
+        f.angstrom_one_name = Fact::Measured(false);
+        f.listed_composed = Fact::Measured(ListedForm::Decomposed);
+        f.listed_decomposed = Fact::Measured(ListedForm::Decomposed);
+        f.name_lengths = Fact::Measured(NameLengths {
+            ascii_255: NameAnswer::Kept,
+            ascii_256: NameAnswer::Refused,
+            two_byte_128: NameAnswer::Refused,
+            two_byte_255: NameAnswer::Refused,
+        });
+        f.three_byte_255 = Fact::Measured(NameAnswer::Kept);
         f
     }
 
@@ -1260,6 +1316,7 @@ pub mod expected {
                 two_byte_128: NameAnswer::Kept,
                 two_byte_255: NameAnswer::Kept,
             }),
+            three_byte_255: Fact::Measured(NameAnswer::Kept),
             births: Fact::Measured(STEADY_BIRTHS),
             numbers: Fact::Measured(Numbers {
                 stable_through_rename: true,
