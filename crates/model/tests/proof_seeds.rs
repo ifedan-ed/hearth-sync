@@ -345,3 +345,30 @@ fn proof_seed_1696_a_folder_moved_into_an_unheld_folder_stays_beside_a_name_clas
          settle\n",
     );
 }
+
+/// Seed 2530 on 691ec56 (I8 reported wrongly; C11). A checker fault, in
+/// `check_kept_out_of_unheld_folders`: the rule asks every entry the
+/// device has held a synced row of since its base was last lost, and
+/// counted a lost database and a confirmed replaced root as such a loss,
+/// but not a restore, whose resync has no history either (R22, 6.8).
+/// After the restore the device could not know its `d9/n3` for Hearth's
+/// `d9/Nul.tar.gz` and sent it up as new; Hearth's `n4` inside the folder
+/// it cannot hold was then read as an item it synced and took away.
+/// Fixed: a restore ends what the devices have held, as a lost database
+/// does.
+#[test]
+fn proof_seed_2530_a_restore_forgets_what_was_synced_into_an_unheld_folder() {
+    passes(
+        "hearth-sync-scenario 2\nseed 2530\ndevice \"Lap\" ntfs +19800\ndevice \"Desk\" ext4 +3600\n---\n\
+         web create \"n1\" c1\n\
+         \"Desk\" mkdir \"d8\"\n\
+         \"Desk\" mkdir \"d8/n3\"\n\
+         \"Desk\" mkdir \"d8/n3/n4\"\n\
+         web rename \"d8\" \"d9\"\n\
+         web rename \"d9/n3\" \"d9/Nul.tar.gz\"\n\
+         settle\n\
+         fault \"Desk\" restore-under-write\n\
+         \"Desk\" edit \"n1\" c13\n\
+         settle\n",
+    );
+}
