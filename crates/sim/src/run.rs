@@ -1910,6 +1910,7 @@ impl<'r> World<'r> {
             let_go: &self.outside_changed,
             mass_change_count: dev.cfg.mass_change_count,
             mass_change_per_mille: dev.cfg.mass_change_per_mille,
+            ignore: &dev.cfg.ignore,
             requests: &seen.requests,
             person_moves: &person_moves,
             replaced_meanwhile: &seen.replaced,
