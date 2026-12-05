@@ -1,0 +1,24 @@
+# Area (a), limit 1 of "A folder's identity": on a volume without birth
+# times the share's folder made again empty reads as emptied; its files
+# are deleted on Hearth, into the share's trash.
+hearth-sync-scenario 2
+seed 0
+device "Lap" nfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/a.txt" c1
+web create "Team/b.txt" c2
+web create "Team/c.txt" c3
+settle
+"Lap" delete "Team"
+run 0
+"Lap" mkdir "Team"
+settle
+expect hearth "Team/a.txt" absent
+expect hearth "Team/b.txt" absent
+expect hearth "Team/c.txt" absent
+expect trash c1
+expect trash c2
+expect trash c3
+expect device "Lap" "Team" folder
+expect lists-nothing "Lap"

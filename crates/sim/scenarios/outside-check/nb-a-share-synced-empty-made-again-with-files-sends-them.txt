@@ -1,0 +1,17 @@
+# Area (a), limit 5: a share synced empty has no known child; on a volume
+# without birth times its folder made again with files is, on the disk,
+# the first files put into an empty share: they go into the share.
+hearth-sync-scenario 2
+seed 0
+device "Lap" nfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+settle
+"Lap" delete "Team"
+run 0
+"Lap" mkdir "Team"
+run 0
+"Lap" create "Team/new.txt" c9
+settle
+expect hearth "Team/new.txt" file c9
+expect lists-nothing "Lap"

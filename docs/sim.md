@@ -1031,6 +1031,13 @@ request that repeats, or how its steps ended).
 
 ## The mutation check
 
+On a volume without birth times the world accepts either reading of a
+mount's folder made again under its number (the lead's rule for the
+final set), so there the named scenes' `expect` lines are the outside
+check of the written limits (`outside-check/nb-*`, held by the mutants
+nb-old-name-not-known, nb-empty-share-not-known and nb-leftover-not-known).
+
+
 `tools/mutants.py` applies small deliberate defects to scratch copies of
 the engine. It first runs every named scenario and `MUTANT_SEEDS` seeds
 on the unmutated tree and keeps each outcome as the baseline; a mutant is

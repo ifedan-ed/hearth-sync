@@ -1,0 +1,34 @@
+# Area (b): Hearth moves the share Team to Crew while the person's own
+# folder Crew holds a file: the share's folder is kept at Team (the pair,
+# the person's Crew listed mount_place_taken). A new file the person puts
+# into Team goes into the share (Crew/new.txt), a home file nobody moved
+# stays in home, and a home file the person moves into Team goes into the
+# share. Nothing of the person's Crew goes anywhere.
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/a.txt" c1
+web mkdir "d2"
+web create "d2/keep.txt" c2
+web create "d2/move.txt" c3
+settle
+"Lap" mkdir "Crew"
+run 0
+"Lap" create "Crew/mine.txt" c4
+run 0
+admin mount-move "Team" "Crew"
+settle
+"Lap" create "Team/new.txt" c5
+"Lap" rename "d2/move.txt" "Team/move.txt"
+settle
+expect hearth "Crew/a.txt" file c1
+expect hearth "Crew/new.txt" file c5
+expect hearth "Crew/move.txt" file c3
+expect hearth "d2/move.txt" absent
+expect hearth "d2/keep.txt" file c2
+expect hearth "Crew/keep.txt" absent
+expect hearth "Crew/mine.txt" absent
+expect device "Lap" "Crew/mine.txt" file c4
+expect listed "Lap" "Crew" MountPlaceTaken
