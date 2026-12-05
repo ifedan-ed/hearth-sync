@@ -5001,6 +5001,7 @@ mod tests {
             mass_change: None,
             absent_roots: Vec::new(),
             ignored: 0,
+            inside_listings: Vec::new(),
         }
     }
 
@@ -5022,6 +5023,7 @@ mod tests {
             outcome: Outcome::Done,
             after: None,
             root_away: false,
+            feed: None,
         }
     }
 
@@ -6198,6 +6200,7 @@ mod tests {
         let base = obs(&[("f", b"x")]);
         let after_it = Logged {
             root_away: true,
+            feed: None,
             ..request("delete-file", WriteFacts::DeleteFile, "f", b"x")
         };
         let mut w = Witness::default();
