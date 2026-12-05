@@ -957,6 +957,13 @@ fn request_kinds(l: &Logged, names: &Names) -> Vec<mt::RequestKind> {
         ("wait", _) => vec![mt::RequestKind::Wait],
         // `/sync/ack` (6.7): advice only, the model's own kind (R25).
         ("ack", _) => vec![mt::RequestKind::Ack],
+        // A feed read answered names its mount and whether it reached the
+        // last page (the model's 3.5 adopt check, E84, hears a mount's
+        // paths only from such a read); one with no answer told nothing.
+        ("changes" | "tree", _) if l.feed.is_some() => {
+            let (mount, last_page) = l.feed.clone().unwrap_or_default();
+            vec![mt::RequestKind::MountRead { mount, last_page }]
+        }
         ("changes", _) => vec![mt::RequestKind::Changes],
         ("tree", _) => vec![mt::RequestKind::Tree],
         ("mounts", _) => vec![mt::RequestKind::Mounts],
@@ -1853,6 +1860,37 @@ mod tests {
             )
         });
         assert!(waits_after, "the quiet steps' wait is after Settled");
+    }
+
+    /// A feed read answered is the model's `MountRead`, naming the mount
+    /// by its identity and whether the answer was the last page: the 3.5
+    /// adopt check (E84) hears a mount's paths only from such a read.
+    /// Before, every feed read was a bare `Changes` or `Tree`, and the
+    /// check judged nothing in the simulator's runs.
+    #[test]
+    fn a_feed_read_names_its_mount_and_last_page() {
+        let trace = recorded("web create \"a\" c1\nsettle\n");
+        let reads: Vec<(String, bool)> = trace
+            .steps
+            .iter()
+            .filter_map(|s| match &s.event {
+                mt::Event::Engine {
+                    action:
+                        mt::EngineAction::Request(mt::Request {
+                            kind: mt::RequestKind::MountRead { mount, last_page },
+                            ..
+                        }),
+                    ..
+                } => Some((mount.clone(), *last_page)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            reads
+                .iter()
+                .any(|(m, last)| m.starts_with("home|") && *last),
+            "a last page of home's feed read: {reads:?}"
+        );
     }
 
     /// A crash is recorded as `Died`, a step of its device's engine. The
