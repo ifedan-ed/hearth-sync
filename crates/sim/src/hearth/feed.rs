@@ -372,6 +372,9 @@ impl Hearth {
             bytes: e.bytes[crate::index_of(offset)..crate::index_of(end)].to_vec(),
             total: size,
             hash: e.hash,
+            // The answer's `ETag`: the version the bytes are of, the one
+            // the `If-Match` named (checked above).
+            etag: etag.clone(),
         })
     }
 
