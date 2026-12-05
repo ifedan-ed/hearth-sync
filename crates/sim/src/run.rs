@@ -572,6 +572,14 @@ pub struct World<'r> {
     /// Every content Hearth held at some moment (R27's "a content both
     /// sides had").
     hearth_ever: BTreeSet<Hash>,
+    /// Contents of downloads altered in flight whose answer
+    /// carried no hash (R19): the plan verifies those by size and etag
+    /// only, so they may be placed and recorded as synced (the lead's
+    /// ruling on quick 22798, 2026-12-05; `Link::take_unverified`). R27
+    /// and I4 take them as Hearth's side of the download; I8 at rest
+    /// still holds the device to Hearth's bytes once Hearth knows their
+    /// hash.
+    unverified: BTreeSet<Hash>,
     /// Contents a backend act replaced behind Hearth's back on a mount
     /// with versions, until someone saves them again: R52's accepted risk
     /// (`judge::StepFacts::let_go`).
@@ -760,6 +768,7 @@ impl<'r> World<'r> {
             recorder,
             saved: BTreeSet::new(),
             hearth_ever: BTreeSet::new(),
+            unverified: BTreeSet::new(),
             outside_changed: BTreeSet::new(),
             settle_tally: BTreeMap::new(),
             races_armed: 0,
@@ -1052,6 +1061,9 @@ impl<'r> World<'r> {
             .map(|f| f.hash)
             .collect();
         dev.moment = dev.disk.take_moment();
+        let unverified = dev.link.take_unverified();
+        dev.witness.unverified.extend(unverified.iter().copied());
+        self.unverified.extend(unverified);
         for word in dev
             .link
             .take_fired()
@@ -1907,6 +1919,7 @@ impl<'r> World<'r> {
             saved: &self.saved,
             hearth: &hearth_hashes,
             hearth_ever: &self.hearth_ever,
+            unverified: &self.unverified,
             let_go: &self.outside_changed,
             mass_change_count: dev.cfg.mass_change_count,
             mass_change_per_mille: dev.cfg.mass_change_per_mille,
@@ -1919,7 +1932,14 @@ impl<'r> World<'r> {
             now_ns: dev.clock.on_time_ns(),
         };
         let all = judge::step(&mut dev.witness, &facts);
-        let i4 = guarantees::i4_nothing_half_written(after, &self.saved);
+        // R19's accepted gap (`unverified`): bytes altered in a hash-null
+        // download are whole as far as the plan can tell.
+        let i4 = if self.unverified.is_empty() {
+            guarantees::i4_nothing_half_written(after, &self.saved)
+        } else {
+            let whole: BTreeSet<Hash> = self.saved.union(&self.unverified).copied().collect();
+            guarantees::i4_nothing_half_written(after, &whole)
+        };
         let i6 = dev.obs.as_ref().map_or_else(Vec::new, |obs| {
             guarantees::i6_no_deletion_from_missing_root(
                 before_obs,

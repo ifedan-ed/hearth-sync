@@ -385,6 +385,12 @@ pub struct Witness {
     /// device's making is an ordinary name to it (R53 point 6): it may be
     /// recorded as synced, and stay on Hearth unlisted.
     swap_names_ordinary: bool,
+    /// Contents of downloads altered in flight whose answer carried no
+    /// hash (R19; `Link::take_unverified`), for the whole run: I8 takes
+    /// such a content on the device as Hearth's while Hearth knows no hash
+    /// of the entry (etag and size stand in), and holds the device to
+    /// Hearth's bytes once it does (the repair).
+    pub unverified: BTreeSet<Hash>,
 }
 
 /// A `no_permission` refusal (403) the device received for a write at
@@ -1059,6 +1065,10 @@ pub struct StepFacts<'a> {
     pub hearth: &'a BTreeSet<Hash>,
     /// Every content Hearth held at any moment of the run so far.
     pub hearth_ever: &'a BTreeSet<Hash>,
+    /// Contents of hash-null downloads altered in flight (R19; the run's
+    /// `unverified`): R27 takes such a content, recorded for an entry whose
+    /// hash Hearth does not know with Hearth's size and etag, as agreed.
+    pub unverified: &'a BTreeSet<Hash>,
     /// R52's accepted risk: contents changed behind Hearth's back on a
     /// mount with versions, which were never a version. I1 lets them
     /// leave the device with no copy anywhere (AGENTS.md, I1). Looser
@@ -2347,7 +2357,15 @@ fn i3_synced_moves_only_to_agreed_content(
             continue;
         }
         let on_device = w.disk_ever.contains(&h);
-        if !on_device || !f.hearth_ever.contains(&h) {
+        // R19, the lead's ruling on quick 22798 (2026-12-05): a download
+        // of an entry Hearth knows no hash of is checked by size and
+        // etag only; bytes altered in flight with the size kept pass, and
+        // are Hearth's side of the agreement until its hash is known.
+        let unverified = f.unverified.contains(&h)
+            && n.remote.as_ref().is_some_and(|r| {
+                r.hash.is_none() && r.size == s.size && r.etag.is_some() && r.etag == s.remote_etag
+            });
+        if !on_device || !(f.hearth_ever.contains(&h) || unverified) {
             out.push(found(
                 "I3",
                 n.local_path.as_ref().map(LocalPath::display),
@@ -2879,7 +2897,7 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     out.extend(mount_places_kept(w, f));
     out.extend(removed_mount_folders_stay_removed(w, f));
     mount_folders_held(w, f);
-    out.extend(i8_trees_equal(f, &tree, &excused));
+    out.extend(i8_trees_equal(f, &tree, &excused, &w.unverified));
     out.extend(folder_deletes_keep_what_f_keeps(w, f));
     let kind = f.disk.kind();
     // What this device holds as synced now, F's premise for the period to
@@ -4541,10 +4559,21 @@ fn engine_name(kind: VolumeKind, name: &str) -> bool {
 /// covers (I10), names the ignore rules match (R16), and nothing else. An
 /// item Hearth renamed to a name this device cannot hold is compared
 /// under its old name, with what is below it (R10).
+/// Hearth holds a file at `path` (NFC) whose hash it does not know yet
+/// (sync-api.md 18.2; R19).
+fn hash_unknown(hearth: &Hearth, path: &str) -> bool {
+    let nfc: String = path.nfc().collect();
+    hearth
+        .at_path(&nfc)
+        .and_then(|id| hearth.state.entries.get(&id))
+        .is_some_and(|e| e.kind == Kind::File && e.hash.is_none())
+}
+
 fn i8_trees_equal(
     f: &SettledFacts<'_>,
     hearth: &BTreeMap<String, Option<(Hash, i64)>>,
     ex: &Excused,
+    unverified: &BTreeSet<Hash>,
 ) -> Vec<Found> {
     let kind = f.disk.kind();
     let (ignore, _) = IgnoreRules::new(&f.cfg.ignore);
@@ -4626,6 +4655,14 @@ fn i8_trees_equal(
                 Some(p.clone()),
                 "on Hearth, not on the device".into(),
             )),
+            // R19 (the lead's ruling on quick 22798): while Hearth knows no
+            // hash of the entry, a content altered in a hash-null download
+            // stands for Hearth's (etag and size stand in); once the hash
+            // is known the device must hold Hearth's bytes.
+            Some((_, Some(lh)))
+                if h.is_some_and(|x| x != *lh)
+                    && unverified.contains(lh)
+                    && hash_unknown(f.hearth, p) => {}
             Some((_, lh)) if lh != h => out.push(found(
                 "I8",
                 Some(p.clone()),
@@ -4859,7 +4896,7 @@ mod tests {
     use std::rc::Rc;
 
     use hearth_sync_core::fs::Fs;
-    use hearth_sync_core::ids::{FileId, MountId, NodeId, RemoteId};
+    use hearth_sync_core::ids::{Etag, FileId, MountId, NodeId, RemoteId};
     use hearth_sync_core::names::{LocalName, NameKey};
     use hearth_sync_core::observe::{LocalView, Phase, RemoteView, SyncedView};
 
@@ -5045,6 +5082,8 @@ mod tests {
     struct After<'a> {
         obs: &'a Observation,
         hearth_ever: &'a [&'a [u8]],
+        /// Contents of hash-null downloads altered in flight (R19).
+        unverified: &'a [&'a [u8]],
     }
 
     /// `judged_from`, with the contents the plan lets go (`let_go`), and
@@ -5076,6 +5115,9 @@ mod tests {
             Some(a) => a.hearth_ever.iter().map(|b| Hash::of(b)).collect(),
             None => saved.clone(),
         };
+        let unverified: BTreeSet<Hash> = recorded.map_or_else(BTreeSet::new, |a| {
+            a.unverified.iter().map(|b| Hash::of(b)).collect()
+        });
         // The tests that remove a file from the engine's places take
         // this before they do (`judged_from`).
         let before_held = extra_held
@@ -5101,6 +5143,7 @@ mod tests {
                 saved: &saved,
                 hearth: &hearth,
                 hearth_ever: &hearth_ever,
+                unverified: &unverified,
                 let_go,
                 requests,
                 person_moves: &BTreeSet::new(),
@@ -5297,6 +5340,7 @@ mod tests {
                 Some(&After {
                     obs: &recorded,
                     hearth_ever: &[b"synced"],
+                    unverified: &[],
                 }),
             ))
         };
@@ -5328,6 +5372,7 @@ mod tests {
                 Some(&After {
                     obs: &became,
                     hearth_ever,
+                    unverified: &[],
                 }),
             ))
         };
@@ -5341,6 +5386,56 @@ mod tests {
         assert_eq!(judge(&d, &[b"mine"]), ["I3"]);
         // Both had it.
         assert_eq!(judge(&d, &[b"theirs"]), Vec::<&str>::new());
+    }
+
+    /// R19, the lead's ruling on quick 22798 (2026-12-05): a download of
+    /// an entry whose hash Hearth does not know is checked by size and
+    /// etag only, so bytes altered in flight (the size kept) may become
+    /// the synced content of that etag; never where Hearth names a hash,
+    /// nor for another etag.
+    #[test]
+    fn a_hash_null_download_is_agreed_by_size_and_etag() {
+        let none = obs(&[]);
+        let unhashed = |etag: Option<&str>, synced_etag: Option<&str>| {
+            let mut o = obs(&[("a", b"altered")]);
+            let n = &mut o.nodes[0];
+            let r = n.remote.as_mut().expect("a remote view");
+            r.hash = None;
+            r.etag = etag.map(|e| Etag(e.into()));
+            n.synced.as_mut().expect("a base").remote_etag = synced_etag.map(|e| Etag(e.into()));
+            o
+        };
+        let judge = |became: &Observation, unverified: &[&[u8]]| {
+            let mut d = disk();
+            d.person_write(&p("a"), b"altered", 0).unwrap();
+            let before = d.files();
+            kinds(&judged_all(
+                &mut Witness::default(),
+                &d,
+                &before,
+                &none,
+                &[],
+                RootState::Present,
+                &[],
+                None,
+                false,
+                &BTreeSet::new(),
+                Some(&After {
+                    obs: became,
+                    hearth_ever: &[b"origina"],
+                    unverified,
+                }),
+            ))
+        };
+        let agreed = unhashed(Some("e1"), Some("e1"));
+        assert_eq!(judge(&agreed, &[]), ["I3"]);
+        assert_eq!(judge(&agreed, &[b"altered"]), Vec::<&str>::new());
+        assert_eq!(
+            judge(&unhashed(Some("e2"), Some("e1")), &[b"altered"]),
+            ["I3"]
+        );
+        // Hearth names a hash: the download is checked against it.
+        assert_eq!(judge(&obs(&[("a", b"altered")]), &[b"altered"]), ["I3"]);
     }
 
     /// The lead's rule after E33: a folder a device deletes on Hearth is
@@ -7600,7 +7695,7 @@ mod tests {
             hearth: h,
             person_names: &names,
         };
-        i8_trees_equal(&f, &h.person_tree(), ex)
+        i8_trees_equal(&f, &h.person_tree(), ex, &BTreeSet::new())
             .into_iter()
             .filter_map(|x| x.path)
             .collect()

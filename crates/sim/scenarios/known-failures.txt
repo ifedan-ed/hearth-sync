@@ -27,3 +27,6 @@ regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name M7 I10
 # E81: a folder whose making the disk refused (listed denied) is not
 # looked at again once the permission is back; the engine's.
 regressions/e81-a-folder-the-disk-refused-is-made-once-the-permission-is-back E81 I10[World]+I8[World] @"Ext"
+# M9: R19, a hash-null download is checked by size and etag only (the
+# lead's ruling on 22798); the model holds the placed bytes to R27 and I5.
+regressions/e82-a-hash-null-download-altered-in-flight M9 I3 no remote write without a seen condition[Model]+I5 verified end to end[Model]+I8 equal after convergence[Model] @"n3.md"

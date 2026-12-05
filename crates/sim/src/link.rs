@@ -416,6 +416,13 @@ pub struct Link {
     /// has a root that never goes.
     pub root_away: Rc<Cell<bool>>,
     fired: Vec<&'static str>,
+    /// The contents of downloads altered in flight whose answer
+    /// carried no hash (R19: Hearth knows none yet), since the runner last
+    /// took them (`take_unverified`). The plan checks such a download by
+    /// size and etag only (the lead's ruling on quick 22798, 2026-12-05),
+    /// so the altered bytes may be placed: an accepted gap, repaired once
+    /// Hearth's hash for that etag is known.
+    unverified: Vec<Hash>,
     sessions: BTreeSet<String>,
     /// Each upload session's target, from its start: what a later request
     /// on the session writes at, for the durability boundary.
@@ -495,6 +502,7 @@ impl Link {
             replays: Vec::new(),
             log: Vec::new(),
             fired: Vec::new(),
+            unverified: Vec::new(),
             sessions: BTreeSet::new(),
             cut_fired: false,
             session_targets: BTreeMap::new(),
@@ -610,6 +618,29 @@ impl Link {
     /// The numbered faults that happened since the last call, by word.
     pub fn take_fired(&mut self) -> Vec<&'static str> {
         std::mem::take(&mut self.fired)
+    }
+
+    /// A hash-null download whose first byte of the range `req` asked was
+    /// altered: the file the device puts together is Hearth's bytes of
+    /// that entry with that one byte altered (the other ranges arrive as
+    /// Hearth sends them).
+    fn note_unverified(&mut self, req: &Request) {
+        let Request::Read { id, offset, .. } = req else {
+            return;
+        };
+        let altered = self.hearth.borrow().live(id).and_then(|e| {
+            let mut whole = e.bytes.clone();
+            let b = whole.get_mut(crate::index_of(*offset))?;
+            *b ^= 0xa5;
+            Some(Hash::of(&whole))
+        });
+        self.unverified.extend(altered);
+    }
+
+    /// The altered contents of hash-null downloads since the last call
+    /// (`unverified`).
+    pub fn take_unverified(&mut self) -> Vec<Hash> {
+        std::mem::take(&mut self.unverified)
     }
 
     /// Whether this device started the upload session of this id.
@@ -1368,6 +1399,9 @@ impl Link {
             *b ^= 0xa5;
             self.faults.corrupt_read_at.remove(&at);
             self.fired.push("corrupt");
+            if r.hash.is_none() {
+                self.note_unverified(req);
+            }
         }
         (Ok(answer), fate)
     }

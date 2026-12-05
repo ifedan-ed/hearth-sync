@@ -61,8 +61,18 @@ quick set's classes below are this tree's own.
   does not know (R19; `admin backend-retype`), altered in flight, is
   placed and recorded as synced. The lead's ruling, 2026-12-05: the plan
   verifies a hash-null download by size and etag only (a written limit),
-  and repairs it when Hearth's hash for that etag arrives; the world is
-  to judge that rule (open: being changed).
+  and repairs it when Hearth's hash for that etag arrives. The world now
+  judges that rule: the link names the content of a hash-null download
+  it altered (`Link::take_unverified`); R27 (I3) and the engine's I4 take
+  it as agreed and whole, and I8 as equal to Hearth's while Hearth knows
+  no hash of the entry, then holds the device to Hearth's bytes (test
+  a_hash_null_download_is_agreed_by_size_and_etag, failing first:
+  .work/logs/x7-r19-before.log in the sim-exp worktree; scenes
+  regressions/e82-*: the repair passes on engine 226a12e, the plain one
+  fails by the model alone, M9).
+- M9 (regressions/e82-a-hash-null-download-altered-in-flight, the model
+  alone): the model holds the placed bytes of a hash-null download to
+  R27 and I5 as if a hash had been checked.
 - M7 (regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name,
   the model alone): with `deny-end` in the trace (a settle lifted the
   deny) the model takes the listing of the folder kept for a listed item
