@@ -1001,11 +1001,22 @@ impl<S: Store> Engine<S> {
         // back. It is planned again now, as a refused read is (E22): the
         // download by Hearth's children of the folder, the removal by the
         // device's (Hearth no longer has it). With no hint, the slow timer
-        // looks at the place first (`wake_denied_writes`).
+        // looks at the place first (`wake_denied_writes`). A mount's own
+        // folder is no child of any entry: its write acts in the folder its
+        // path puts it in, so a read of that folder wakes it too (E81).
         if !self.with_problem.is_empty() {
             let mut here = self.store.local_children(dir)?;
             if let Some(folder) = self.store.node(dir)?.and_then(|r| r.remote) {
                 here.extend(self.store.remote_children(&folder.id)?);
+            }
+            for m in self.store.mounts()? {
+                if let Some(rec) = self.store.node(m.root_node)?
+                    && self
+                        .hearth_place(&rec)?
+                        .is_some_and(|p| p.parent == Some(dir))
+                {
+                    here.push(m.root_node);
+                }
             }
             here.sort_unstable();
             here.dedup();
@@ -1710,11 +1721,13 @@ impl<S: Store> Engine<S> {
     /// path in it. A removal (the device holds a synced item Hearth no
     /// longer has, E47) acts at the item's own place. A download acts at
     /// the file's own place when the device holds it (a replace swaps
-    /// there), else at Hearth's name, in NFC, in the folder that holds
-    /// Hearth's parent on the device. None for an item with no such write
-    /// to wait for (no file on Hearth, or Hearth's the content the device
-    /// holds as synced, so the refusal was of something else), or whose
-    /// folder the device does not hold.
+    /// there), else at Hearth's place (`hearth_place`). A folder of
+    /// Hearth's the device does not hold is made at Hearth's place too, a
+    /// mount's own folder at its mount's path (E81). None for an item with
+    /// no such write to wait for (nothing on Hearth, a folder the device
+    /// holds, or Hearth's the content the device holds as synced, so the
+    /// refusal was of something else), or whose folder the device does
+    /// not hold.
     fn denied_place(&self, n: NodeId) -> EngineResult<Option<(LocalPath, LocalPath)>> {
         let Some(rec) = self.store.node(n)? else {
             return Ok(None);
@@ -1725,30 +1738,53 @@ impl<S: Store> Engine<S> {
             };
             return Ok(path.parent().map(|folder| (folder, path)));
         }
-        let Some(remote) = rec.remote.filter(|r| r.kind == Kind::File) else {
+        let Some(remote) = rec.remote.as_ref() else {
             return Ok(None);
         };
-        let synced_etag = rec.synced.as_ref().and_then(|b| b.remote_etag.as_ref());
-        if rec.local.is_some() && synced_etag == remote.etag.as_ref() {
-            return Ok(None);
-        }
         if rec.local.is_some() {
+            let synced_etag = rec.synced.as_ref().and_then(|b| b.remote_etag.as_ref());
+            if remote.kind == Kind::Folder || synced_etag == remote.etag.as_ref() {
+                return Ok(None);
+            }
             let Some(path) = view::local_path(&self.store, n)? else {
                 return Ok(None);
             };
             return Ok(path.parent().map(|folder| (folder, path)));
         }
-        let Some(parent) = remote.parent else {
+        let Some(place) = self.hearth_place(&rec)? else {
             return Ok(None);
         };
-        let Some(folder_node) = self.store.node_by_remote(&parent)? else {
+        let Some(folder_node) = place.parent else {
             return Ok(None);
         };
         let Some(folder) = view::local_path(&self.store, folder_node)? else {
             return Ok(None);
         };
-        let path = folder.join(&LocalName::from_str_nfc(&remote.name));
+        let path = folder.join(&LocalName::from_str_nfc(&place.name));
         Ok(Some((folder, path)))
+    }
+
+    /// Hearth's place of a node on the device (`view::remote_place`): the
+    /// node of its parent and its name, a mount's root at its mount's
+    /// path. None before the sync root is known, or where the folder
+    /// above is not held.
+    fn hearth_place(&self, rec: &crate::tree::NodeRecord) -> EngineResult<Option<view::Place>> {
+        let Some(root) = self.root else {
+            return Ok(None);
+        };
+        let mounts = self
+            .store
+            .mounts()?
+            .into_iter()
+            .map(|m| (m.id.clone(), m))
+            .collect();
+        Ok(view::remote_place(
+            &self.store,
+            &mounts,
+            root,
+            &self.cfg.volume,
+            rec,
+        )?)
     }
 
     /// Whether a second item at the name key `key` in the folder `dir` is
