@@ -5087,9 +5087,22 @@ fn moved_into_held_folder(
     let folders: Vec<&str> = listings.folders_held_whole().collect();
     let entry = d.synced.id_at(row);
     let content = d.synced.hash_at(row);
+    // A conflict copy this device made, by its name.
+    let a_copy_of_this_device = |name: &str| {
+        crate::name::parse_conflict_name(name)
+            .is_some_and(|c| c.device == crate::name::conflict_device_label(device))
+    };
     let took_a_new_entry = |q: &str, kind: &Kind| {
         let stood_for = history.rows_when_moved(device, q);
-        content.is_some()
+        // (Where the entry is the conflict copy made of the held file,
+        // the file carries a copy's name in the held folder: Hearth's
+        // version is restored at its place, and it "takes the copy's
+        // name once inside the held folder" (the lead's rulings on point
+        // 3's copy and on a held file's delete-and-recreate).)
+        let named_as_its_copy =
+            !a_copy_of_this_device(base_name(row)) || a_copy_of_this_device(base_name(q));
+        named_as_its_copy
+            && content.is_some()
             && kind.hash() == content
             && !stood_for.is_empty()
             && d.tree.hash_at(&listings.to_device(row)) != content
@@ -6285,6 +6298,51 @@ fn moved_back(
     false
 }
 
+/// For [`touched_listed_items`]: whether the device file `kind` that was
+/// at `touched` is, in `now`, in the same folder under the name of a
+/// conflict copy of itself made by `device`, with the same content, and
+/// by the end of the engine's run (`run_end`) Hearth holds a conflict
+/// copy of this device's with that content (beside the entry, where
+/// Hearth has it), or the device lists the copy for rights
+/// (where CREATE is refused, "the copy stays on the device, listed"): the
+/// held file took its copy's name once, Hearth's version coming down at
+/// its place (the lead's rulings on point 3's conflict copy and on a held
+/// file's delete-and-recreate).
+fn took_its_copys_name(
+    device: &str,
+    touched: &str,
+    kind: &Kind,
+    now: &DeviceView,
+    run_end: &Snapshot,
+) -> bool {
+    if now.tree.get(touched).is_some() {
+        return false;
+    }
+    let folder = parent_path(touched);
+    let listed_for_rights = |q: &str| {
+        run_end.device(device).is_some_and(|d| {
+            d.listed
+                .get(&ListedAt::Device(q.to_string()))
+                .is_some_and(|why| {
+                    matches!(
+                        Reason::parse(why),
+                        Reason::ReadOnlyEdit | Reason::ReadOnlyCreate
+                    )
+                })
+        })
+    };
+    now.tree.entries.iter().any(|(q, k)| {
+        parent_path(q) == folder
+            && k.same_content(kind)
+            && crate::name::is_conflict_copy_of(base_name(q), base_name(touched), device)
+            && (run_end.server.tree.entries.iter().any(|(h, hk)| {
+                hk.same_content(kind)
+                    && crate::name::parse_conflict_name(base_name(h))
+                        .is_some_and(|c| c.device == crate::name::conflict_device_label(device))
+            }) || listed_for_rights(q))
+    })
+}
+
 /// "Left untouched on the side that has them": what engine step `i` of
 /// `dev` did to items that stay listed through this run of that engine
 /// (an item whose reason ended, because Hearth deleted it, the clash
@@ -6418,6 +6476,21 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                                     .synced
                                     .id_at(&row)
                                     .is_some_and(|id| server.path_of(id).is_none()))
+                        })
+                        // The lead's ruling on a file moved into the
+                        // person's folder at a mount's place and edited
+                        // there, whose entry the web deleted and made
+                        // anew: "Hearth's keeps the name, the device's
+                        // becomes exactly one conflict copy uploaded
+                        // beside it; on the device the file takes the
+                        // copy's name once inside the held folder". Such
+                        // a file may take, in its own folder and with its
+                        // content, the name of a conflict copy of itself
+                        // that Hearth holds with that content.
+                        .filter(|(touched, kind)| {
+                            !(reason == Reason::MountPlaceTaken
+                                && *touched != path
+                                && took_its_copys_name(dev, touched, kind, now, run_end))
                         })
                 {
                     out.push(violation(
