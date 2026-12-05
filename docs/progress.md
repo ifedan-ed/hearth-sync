@@ -23,6 +23,13 @@ fcbab0d; `b*` on the branch).
 | overtaking | `mg4_removals_that_overtake_approved_replaces_ask_first` (unheard; the late question), `overtaking_uploads_removed_by_the_person_ask_first` (the late question) | the runs that ask; `mg4b_*` (cell E: none due) |
 | heard through its own answers (the ninth review's note 17) | `heard_a_refusal_of_its_own_write_is_news_of_the_entry` | the run that asks |
 
+| the quiet day ends an answered approval (the lead, from the seventh engine review) | `quiet_day_ends_an_answered_approval` | - |
+| each file once: removed, put back, removed again | `a_file_removed_restored_and_removed_again_counts_once` | - |
+
+The simulator's mass-guard scenes replay clean with this model on
+sim-final dcd8fc1 (all seven) and 7acd5d2 (mg-1c, mg-1d: the finding M8
+was of the model merged there, without ruling (a)).
+
 Pinned, already reported on fcbab0d: `mg1_*`, `mg1b_*`,
 `approval_end_a_change_that_went_away_covers_nothing_later`. Mutants:
 `LineCountsApprovedRemovals`, `ApprovalIgnoresLaterNews`,

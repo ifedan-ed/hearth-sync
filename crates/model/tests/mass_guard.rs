@@ -612,3 +612,45 @@ fn line_the_counts_own_departed_items_stay_in_the_line() {
         assert_eq!(pauses(&t, "A").len(), usize::from(asks), "{more}");
     }
 }
+
+/// The lead's ruling of 2026-12-05 (from the seventh engine review): "an
+/// R1 count's quiet day runs from the last counted change CARRIED OUT (not
+/// planned); a count with removals still waiting never runs out; an
+/// answered count's approval ends by the same quiet day". 200 files; 60
+/// removed on the web, asked and confirmed, carried out; with no settled
+/// point after, two days later 30 more are removed, and two days after
+/// that another 30. Each 30 is a count of its own after a quiet day: no
+/// question is due, and none is reported (fcbab0d kept the approval, and
+/// with it the count, running to the settled point: 60 asked).
+#[test]
+fn quiet_day_ends_an_answered_approval() {
+    let ops = format!(
+        "{}fault \"A\" offline\n{}fault \"A\" online\nconfirm \"A\"\nwait 172800\nfault \"A\" offline\n{}fault \"A\" online\nwait 172800\nfault \"A\" offline\n{}fault \"A\" online\nsettle",
+        home_files(200),
+        lines(0, 60, |i| format!("web delete \"M/f{i}.txt\"")),
+        lines(60, 30, |i| format!("web delete \"M/f{i}.txt\"")),
+        lines(90, 30, |i| format!("web delete \"M/f{i}.txt\"")),
+    );
+    let t = run(&scenario(ONE, &ops), Mutant::None);
+    assert_eq!(all_found(&t), "");
+    assert_eq!(pauses(&t, "A").len(), 1, "{}", all_found(&t));
+}
+
+/// The same ruling: "counts are of files, each file once (a file removed,
+/// restored and removed again is not counted twice)". 80 files; the web
+/// removes 30, puts them back, and removes them again: 30 files of the
+/// count, not 60; no question is due, and none is reported (fcbab0d
+/// counted the files put back as new ones).
+#[test]
+fn a_file_removed_restored_and_removed_again_counts_once() {
+    let ops = format!(
+        "{}fault \"A\" offline\n{}fault \"A\" online\nfault \"A\" offline\n{}fault \"A\" online\nfault \"A\" offline\n{}fault \"A\" online\nsettle",
+        home_files(80),
+        lines(0, 30, |i| format!("web delete \"M/f{i}.txt\"")),
+        lines(0, 30, |i| format!("web create \"M/f{i}.txt\" c{i}")),
+        lines(0, 30, |i| format!("web delete \"M/f{i}.txt\"")),
+    );
+    let t = run(&scenario(ONE, &ops), Mutant::None);
+    assert_eq!(all_found(&t), "");
+    assert_eq!(pauses(&t, "A").len(), 0, "{}", all_found(&t));
+}

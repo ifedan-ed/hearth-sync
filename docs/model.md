@@ -2399,6 +2399,25 @@ The lead again, the same day, on two readings the model asked about
   comparison was strict already (`over_line`); the departed are read from
   the count's own items, so they end with it.
 
+The new sync lead, the same day (from the seventh engine review): "an
+R1 count's quiet day runs from the last counted change CARRIED OUT (not
+planned); a count with removals still waiting never runs out; an
+answered count's approval ends by the same quiet day; counts are of
+files, each file once (a file removed, restored and removed again is not
+counted twice)." The model counted from carried-out changes already
+(`Guard::quiet_days_end`, at the step that made them), and no count ends
+while an approval runs or a pause asks. New: an approval ends at the
+device's first engine step a quiet day after its confirmation or its last
+counted change, when none of its removals is still waiting
+(`Guard::note_step`, the stand-in's `end_quiet_approval`); and `Items`
+gives a file back at the place it left, with the content it had, its old
+number. Not built: a count without an approval whose planned removals
+wait unknown to the trace (a plan is not in it); the model sees waiting
+removals only as an approval's pending ones or a standing pause.
+Regressions `quiet_day_ends_an_answered_approval` and
+`a_file_removed_restored_and_removed_again_counts_once` (fcbab0d's stand-in
+asked in both, and its checker held the device to it).
+
 And the ninth review's note 17, sent on by the lead the same day: a
 device hears of another's change of an entry also through an answer
 about that entry, "a 404, 409 or 412 answer to the device's own write, or
