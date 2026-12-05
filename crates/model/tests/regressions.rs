@@ -20,6 +20,8 @@
 // binary leaves unused another needs, so the allow is at this item.
 #[allow(dead_code)]
 mod common;
+// The ninth review's findings 3, 4 and 6, with their twins.
+mod review9_rights;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

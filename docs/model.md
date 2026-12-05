@@ -2418,6 +2418,69 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### The ninth review's findings 3, 4 and 6 (2026-12-05)
+
+docs/reviews/2026-12-05-model-delta-2.md (review-model8). Findings 3, 4
+and 6 here; the others are answered beside them. The review's probes
+for them are tests/review9_rights (in the regressions binary), each
+with its allowed twin.
+
+Finding 3, the 403 rules bit only on `read_only_*` listings. The lead's
+rulings (as the lead's brief for these findings gives them, 2026-12-05): "a write refused 403 against held rights: the device reads the
+mounts once and plans again: rights back, the write goes again, nothing
+stays listed; rights gone, listed by held rights until a Mounts answer
+returns them; a second 403 against rights just confirmed stays listed
+and is not retried by a timer"; for a move, "one mounts read; rights
+gone, R18 (undone, or listed `read_only_move`); rights allow, sent
+again; a second 403, R18"; and "whatever the listing's name, an edit
+must not stay unsent for good, and a move must not stay half-way, while
+the rights the device was last told allow it and no second refusal
+came". Built: at every settled point, a refusal against held rights of
+a device online with its root that is still `Unread` (the read is owed)
+or `Confirmed` (the write is owed again) is a finding (I10,
+`check_moves_undone_unread`), whatever is listed; a move's refusal is
+judged once, at its source. A later mounts answer judges a confirmed
+refusal again too: rights gone, it is owed no more.
+`review9_finding_3_*` (2), the twins `review9_companion_3_*` (sent
+again after the read; refused twice and listed under the refusal's
+code). The twin "sent again" is also the review's mutant "a write
+carried out ending its refusal" (note 13): kept, the confirmed refusal
+stays owed and is reported.
+
+Finding 4 (a): a `share-perms` step ended every exact window for the
+rest of the run. Narrowed to what a device acts on unread: a mount
+whose rights some device held otherwise than Hearth's at one of its
+engine steps in the window (`History::rights_held_otherwise`; it holds
+them again from its next mounts answer, and the planning round after
+that answer ends in the same window), or where Hearth refused a write
+403 `no_permission` in the window, has its items left to the general
+statement for that window (`Window::rights_unread`); a rename, move or
+copy across such a mount's edge makes the window inexact; the rest is
+exact. A step that changed no rights, or rights taken and given back
+while the device made no request, changes nothing.
+`review9_finding_4_a_rename_the_rights_allow_is_not_undone_unsent` (no
+change; another share's rights set to what they were; Team's rights
+taken and given back while away; a change read before the rename), the
+twin `review9_companion_4_the_stand_ins_runs_of_the_rights_scenes_pass`.
+
+Finding 4 (b): an undo is judged by where the item ends: an engine step
+that takes the item from a refused move's target to another name starts
+a way, followed by later engine steps, and its arrival at the source is
+the undo (a person's act on the device ends the following).
+`review9_finding_4_a_refused_move_undone_in_two_steps_*`, twin
+`review9_companion_4_a_move_refused_twice_may_be_undone_in_two_steps`.
+
+Finding 6: R46 retries a quota refusal once a period, and the lead's
+ruling makes a listing that rests on a 507 true "until its retry is
+due". At every settled point, of a device online with its root: a
+`refused:quota` listing true only by a 507 the device received (Hearth
+refuses nothing there now) with no request for the item and no upload
+into that mount (or 507 there) for more than `slow_period_us` is a
+finding (I10, `check_quota_retry_due`; `History::quota_listing_tried_at`).
+`review9_finding_6_*`, twin `review9_companion_6_a_quota_listing_retried_within_the_period_is_true`;
+and `review9_companion_6_a_delete_carried_out_does_not_end_what_the_507_said`
+for the review's mutant "`quota_told` ended by any request".
+
 ### The eighth review's findings; the rulings of 2026-12-05 built (2026-12-05)
 
 The review of the model's third stretch (docs/reviews/2026-12-05-model-delta.md
