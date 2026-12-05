@@ -12,7 +12,8 @@ crates/core was opened.
 Probes: docs/reviews/2026-12-05-model-delta-2/probes.rs, built as
 crates/model/tests/review9.rs (which includes it). `review9_show_*`
 print runs; `review9_finding_*` are ignored tests that fail on 2d15e0e
-(ten, all run and seen failing); `review9_holds_*` pass there (four).
+(ten, each run and seen failing for its own reason);
+`review9_holds_*` pass there (four).
 All runs on the test machine; the logs are in the reviewer's worktree,
 `.work/logs/` and `.work/mut/logs/` (not in the repository).
 
@@ -323,12 +324,16 @@ Logs: .work/logs/probe-08.log, probe-11.log.
     disk kept past settled points for an unread file) each narrow what
     passes. Read, and their tests broken by mutants (below); no wrong
     run was built against them.
-11. Mutants that no test notices (below): the conflict-copy half of the
-    403 listing rule's item; `quota_told` ended by any request; three
-    arms of case (b)'s allowance; every condition of limit 3's reading
-    and the readings' crossing guard. The allowance arms and the
-    readings are licences: each condition wants a wrong run that it
-    alone stops.
+11. Mutants that no test notices (the table below), seven of 27:
+    every condition of limit 3's reading (renames inside, a folder
+    with no known child, the names at the end), the readings' guard
+    against a move across the folder's edge, and the test that a
+    folder stands at the place at the end; `quota_told` ended by any
+    request; "any other write of an entry" of case (b)'s allowance; a
+    write carried out ending its refusal. The readings and the
+    allowance arms are licences: each condition wants a wrong run that
+    it alone stops. The three `nfs_*` tests are the readings' whole
+    cover, and one of them pins finding 1.
 12. docs/model.md, "The scenario format" (line 2911): the volumes
     listed are `ext4`, `apfs`, `hfsplus`, `ntfs`, `fat`, and the admin
     words there do not hold `share-perms`; both new words are only in
@@ -348,7 +353,7 @@ Logs: .work/logs/probe-08.log, probe-11.log.
 | --- | --- |
 | 1, case (b)'s I3 allowance | its run and its twin are reported; the move arm is still wider than "the mount's own content" (finding 2 here) |
 | 2, a 507 for ever | closed for the run it gave; open by time (finding 6 here) |
-| 3, tests that did not pin | closed for the samples taken: with the I8 of a device item Hearth lacks switched off, and with the I4 of a content nobody saved switched off, the companions fail (below) |
+| 3, tests that did not pin | closed for the two samples taken: with the finding of a device item Hearth lacks reported under another guarantee the eight users of `frozen_share_reported` fail (with eight more), and with the I4 of a content nobody saved switched off `sim_21463_companion_*` fails (below) |
 | notes 4 to 8 | not looked at again |
 
 ## What ran (all at 2d15e0e, debug, the test machine)
@@ -358,11 +363,47 @@ Logs: .work/logs/probe-08.log, probe-11.log.
   (.work/logs/suites-2d15e0e.log).
 - The probes: review9, 4 `holds` pass, 10 `finding` fail
   (.work/logs/findings-2d15e0e.log, probe-11.log).
+- The eighth review's own probes at this head: its two finding tests,
+  its quota controls and its departed-folder test pass
+  (.work/logs/review8-probes-at-2d15e0e.log).
 - The reviewer's mutants, one change each in a scratch copy, the
-  regressions suite after each (.work/mut/mutants.py,
+  regressions suite after each
+  (docs/reviews/2026-12-05-model-delta-2/mutants.py, run from .work/mut;
   .work/mut/logs/<name>.log):
 
-(The table follows when the runs are through.)
+| Mutant | Change | Result |
+| --- | --- | --- |
+| readings-off | no reading is tried | noticed: `nfs_a_mounts_folder_made_again_may_be_read_as_the_known_one`, `nfs_a_mounts_folder_with_only_new_names_may_be_read_as_made_again` |
+| reading-b-with-renames-or-no-known | limit 3's reading also with renames inside, and for a folder with no known child | not noticed: 634 pass |
+| reading-b-any-names | limit 3's reading whatever names the folder holds | not noticed: 634 pass |
+| reading-crossing-allowed | a reading also where an act moves something across the folder's edge, or retypes the folder | not noticed: 634 pass |
+| reading-of-any-folder-kind-at-the-end | a reading also where no folder stands at the place at the window's end | not noticed: 634 pass |
+| own-move-any | case (b): every move of an entry is the mount's own | noticed: `review8_a_file_moved_into_the_persons_folder_at_the_place_does_not_enter_the_share` |
+| own-move-row-only | case (b): a move is the mount's own only by its row | noticed: `review8_companion_the_mounts_own_content_is_sent`, `ruling_holds_an_edit_of_a_deleted_entry_goes_up_as_new_at_its_last_synced_path` and 5 more |
+| own-upload-no-hash | case (b): an upload is the mount's own whatever content it sends | noticed: `review8_the_persons_own_file_is_not_sent_over_the_shares` |
+| own-upload-entry-any | case (b): an upload naming any entry is the mount's own | noticed: `review8_the_persons_own_file_is_not_sent_over_the_shares` |
+| own-write-any | case (b): every other write naming an entry is the mount's own | not noticed: 634 pass |
+| quota-never-ends | a 507 is never ended | noticed: `review8_a_507_of_long_ago_makes_no_later_quota_listing_true` |
+| quota-ends-on-any-request | a 507 is ended by any request carried out (a delete, a move) | not noticed: 634 pass |
+| i9-copy-of-copy-off | I9: no check for a copy of a copy | noticed: `sim_43_a_conflict_copy_of_a_conflict_copy_is_reported` |
+| i9-no-person-exception | I9: no exception for a name a person gave | noticed: `sim_43_companion_a_copy_of_a_file_the_person_named_like_a_copy_passes` |
+| move-unread-arm-off | a move undone with no mounts read is not reported | noticed: `ruling_403_move_undone_with_no_mounts_read_after_the_refusal_is_reported` |
+| move-confirmed-arm-off | a move undone after a confirming read is not reported | noticed: `ruling_403_move_undone_although_the_read_confirms_the_rights_is_reported` |
+| listing-403-copy-off | the 403 listing rule does not look at the conflict copy of the refused edit | noticed: `ruling_403_read_only_listed_with_no_mounts_read_after_the_refusal_is_reported` |
+| rights-held-never-renewed | a mounts answer does not renew the rights held | noticed: `ruling_403_a_refusal_against_held_rights_is_followed_by_a_mounts_read`, `ruling_403_move_a_refused_rename_is_undone_after_a_mounts_read` and 1 more |
+| every-403-against-held-rights | every 403 counts as against the rights held | noticed: `ruling_403_a_refusal_against_held_rights_is_followed_by_a_mounts_read` |
+| answer-never-confirms | a mounts answer ends every refusal, never confirms one | noticed: `ruling_403_move_undone_although_the_read_confirms_the_rights_is_reported` |
+| answer-always-confirms | a mounts answer confirms every refusal | noticed: `ruling_403_move_a_refused_rename_is_undone_after_a_mounts_read`, `ruling_403_move_undone_although_the_read_confirms_the_rights_is_reported` |
+| carried-out-does-not-end-a-refusal | a write carried out at the place does not end its refusal | not noticed: 634 pass |
+| unread-off | a row may take up what an unread file holds | noticed: `ruling_unread_companion_the_entry_taken_for_the_files_own_is_reported` |
+| in-use-any-entry | `in_use` on Hearth's item is true without a row of the entry | noticed: `ruling_unread_companion_the_entry_taken_for_the_files_own_is_reported` |
+| lost-disk-forgotten | a lost database's disk is forgotten at the engine's next step, unread file or not | noticed: `ruling_unread_a_file_and_hearths_entry_at_its_name_are_two_listed_items` |
+| sample-i8-device-item-unheld-as-i7 | (sample for the eighth review's finding 3) the finding of a device item Hearth lacks reported as I7, not I8 | noticed: `ruling_companion_a_file_at_a_mounts_place_moved_aside_or_unlisted_is_reported`, `ruling_holds_companion_a_conflict_copy_not_made_or_its_file_gone_is_reported` and 14 more |
+| sample-i4-nobody-saved-off | (sample for the same) no I4 for a content nobody saved | noticed: `sim_21463_companion_a_content_nobody_wrote_is_reported` |
+
+(A first form of the I8 sample also skipped the loop's `continue` and
+failed 431 tests; it shows nothing and is not counted:
+sample-i8-device-item-unheld-off.log.)
 
 ## What was not checked
 
