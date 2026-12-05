@@ -97,6 +97,81 @@ runners could make one (`hdiutil create -fs HFS+`, mounted), which a
 real-disk scene in `crates/fs/tests/real_disk_probe.rs` would then hold
 to `expected::hfs_plus`; asked of the coordinator, not built here.
 
+## 2026-12-05: E81: a folder the disk refused is made once the permission is back (the simulator's seeds 22248 and 22598)
+
+A folder of Hearth's the disk would not let the engine make is listed
+`denied`, as a download is. The two wakes a refused download has (a read
+of the folder it acts in, E39; the slow look at the place on the disk
+alone, `wake_denied_writes`, E39 and E47; R46: no request while closed,
+no new timer) took files only: `denied_place` kept `Kind::File`, and a
+read woke the folder's children by the local and the remote tree, of
+which a mount's own folder is neither (its place is its mount's path).
+So a folder made on Hearth inside a closed folder (22598) waited for the
+full rescan, and a mount's folder in a closed place (22248) was never
+made while nothing else read its place.
+
+Now `denied_place` gives a folder the device does not hold its place
+from Hearth's (`view::remote_place`, which puts a mount's root at its
+mount's path), as for a file; a folder the device holds has no write to
+wait for. The read of a folder also wakes a denied mount's folder whose
+place is in it. Kept out of the mass-change guard. Tests
+`tests/e81_denied_folders.rs` (fail at 77d3c00, the engine of 226a12e
+for this: cfh-e81-old.log; pass after: cfh-e81-fixed.log).
+
+## 2026-12-05: Unhashed downloads: verified by size and etag only, as the plan says (the simulator's seed 22798; the lead's ruling)
+
+The case: an admin retyped a folder into a file on Hearth's backend, so
+Hearth had no hash for it (`hash: null`); its download was altered on
+the way by one byte, the same size; the engine placed it and recorded it
+synced. The lead's ruling, from the plan and the contract: this is the
+plan's line, not a fault, and the engine does exactly that, no more and
+no less.
+
+- The plan: docs/sync.md 4.5 item 2 (the Hearth repository, about line
+  3638): a file with `hash: null` "the client verifies by size and etag
+  only, and says so in its log"; R19 (line 1332): such a file is
+  converged on the device's hash, the base's, and the etag and size
+  recorded; when Hearth later reports the hash for that same etag, equal
+  is nothing, different means the bytes on one side are wrong, and the
+  file is downloaded again and verified, never uploaded over. The
+  contract's section 7 (at the `CONTRACT` pin, 904d7d8) says the same.
+- What the engine does: every range's answer is checked for the length
+  asked, the whole size the feed announced, and the etag planned against
+  (`ReadAnswer::etag`, new: the answer's `ETag`, compared with the
+  `If-Match` sent). Any difference: nothing written, the read tried again
+  by the ordinary backoff. The size check was there; the etag check is
+  new (before, an answer for another version than asked, by a server or
+  proxy that did not keep the condition, was placed:
+  `r19_an_unhashed_read_answered_for_another_etag_is_not_placed` failed
+  at 226a12e). The base records the hash the device computed;
+  `SyncedView::checked` says `SizeAndEtagOnly` while Hearth has no hash
+  (the engine has no log of its own: the observation is what a host's
+  log and status show). The later hash is compared by the planner as any
+  hash of Hearth's; no column of its own is needed, since the base's
+  hash is always the device's own reading (for a hashed file it was also
+  equal to Hearth's).
+- The limit, in the owner's report: a same-size alteration on the way
+  of a file Hearth has not hashed is placed and counted synced until
+  Hearth's hash job reaches the file; then it is downloaded again. TLS
+  makes such an alteration unlikely on the wire; a faulty proxy or disk
+  on Hearth's side is what remains. The stronger option, for the owner
+  to choose later: such a download is not placed (or placed and listed)
+  until Hearth's hash is known, which would need the server to hash on
+  read or on request (a contract change) and leaves the file missing on
+  the device meanwhile.
+- The simulator's checkers (I3, I4, I5 in the world and the model) still
+  flag seed 22798's scene: they hold every placed content to "Hearth had
+  it". They are to follow the plan's line for unhashed entries (their
+  owners'), not the engine.
+
+Tests: `tests/r19_unhashed.rs` (the 22798 scene end to end with the
+later hash, the observation, the size and the etag checks). Logs in the
+helper's worktree `.work/logs/`: cfh-scene-old-226a12e.log (the scene
+passes at 226a12e: the engine already did R19's later compare),
+cfh-read-checks-old2.log (the etag check fails at 226a12e, the size one
+passes), cfh-observed-old.log (no observation of it at 226a12e: does not
+compile), cfh-fixed-r19.log and the full runs named in docs/progress.md.
+
 ## 2026-12-05: the seventh review (origin/review-core13, c3ec4f0, of 6f067cd): the quiet day from what is carried out, approvals end with it, each file counted once, the sweep at an operation's step
 
 The review's scenes are kept as `tests/rc13_probes.rs` and its two

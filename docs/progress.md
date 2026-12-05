@@ -2,6 +2,62 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: letters the systems compare otherwise, a real-disk scene (branch core-fix-hash)
+
+`crates/fs/tests/real_disk_identity.rs`: the scene of names takes its
+making and looking from one helper (`TwoSpellings`), and a second scene
+(`letters_systems_compare_otherwise_are_one_name_or_two_as_ruled`) makes
+nine pairs (Kelvin sign, long s, sharp s and its capital, dotless and
+dotted i) held to the lead's ruling per system, the engine's key printed
+beside each (docs/core-design.md). ext4 passes (the helper's
+`.work/logs/cfh-names-fsnames.log`; clippy cfh-names-clippy.log, fmt
+cfh-names-fmt3.log). Next: a CI run on macOS and Windows to measure;
+then, where NTFS or APFS answer otherwise than the engine's key
+(expected at least for `ı`/`I` and `ẞ`/`ß` on NTFS if the ruling holds),
+a ruling on the key, a core test failing first, and the migration of the
+stored keys. The engine's key is simple folding, not full folding (so
+`Straße`/`STRASSE` and `ẞ`/`ss` are two names to it already).
+
+## 2026-12-05: E81, a denied folder made once the permission is back (branch core-fix-hash)
+
+The slow look at denied writes and the read of a folder now wake a
+folder to make, a mount's own folder included (docs/decisions.md, E81).
+No public type changed. Tests `tests/e81_denied_folders.rs`; runs in the
+helper's `.work/logs/`: cfh-e81-old.log (three fail at 77d3c00),
+cfh-e81-fixed.log, cfh-e81-full-test.log (core, 880 passed), cfh-e81-full-clippy.log, cfh-e81-full-fmt2.log. Open: the simulator's scene
+e81-... (sim 0fe9255) is to be replayed on this head once the simulator
+sets `ReadAnswer::etag` (see the entry below).
+
+## 2026-12-05: unhashed downloads, the plan's line (branch core-fix-hash, from 226a12e)
+
+Seed 22798 (a backend retype gives a file Hearth has no hash of, read
+altered on the way, same size): ruled the plan's accepted limit; the
+engine now does exactly what docs/sync.md 4.5 item 2 and R19 say
+(docs/decisions.md, "Unhashed downloads"). Built against the contract
+at the `CONTRACT` pin (904d7d8).
+
+For the owners of `crates/sim`, `crates/remote` and `crates/fs` (public
+types of the core changed, AGENTS.md):
+
+- `ReadAnswer::etag` (new, required): the answer's `ETag` as given. The
+  engine places no range whose etag is not the `If-Match` sent. The
+  simulator's Hearth (`crates/sim/src/hearth/feed.rs`, `read`) sets it
+  to the entry's etag; it does not build until it does.
+- `SyncedView::checked: Option<Checked>` (new): `SizeAndEtagOnly` for a
+  synced file Hearth's picture has no hash for. docs/observation.md has
+  it.
+- The test kit's Hearth: `misreported_reads` and `misreport_size`, reads
+  answered with another etag or another whole size.
+
+Runs (the helper's `.work/logs/`): before, cfh-scene-old-226a12e.log,
+cfh-read-checks-old2.log, cfh-observed-old.log; after, cfh-fixed-r19.log,
+cfh-full-test.log (core, 877 passed), cfh-full-clippy.log (workspace,
+all targets), cfh-full-fmt2.log.
+
+Open: the simulator's checkers still hold seed 22798's placed content to
+"Hearth had it" (I3, I4, I5); they are for their owners to align with
+R19.
+
 ## 2026-12-05 (late): the engine author's round after 84e1758 (in progress; the end-head entry follows)
 
 For the owners of `crates/sim`, `crates/remote` and `crates/fs` (public

@@ -394,6 +394,26 @@ names are one in NFC are R4's case on every volume that holds both: the
 first synced, the second listed `name_clash` until the first leaves the
 name.
 
+A second scene of the same kind
+(`letters_systems_compare_otherwise_are_one_name_or_two_as_ruled`, the
+two share `TwoSpellings`) makes nine pairs of letters that systems may
+compare otherwise than Unicode's simple case folding: the Kelvin sign
+(`K\u{212A}` against `kk`), the long s, `Straße` against `STRASSE`, the
+capital sharp s against `ss` and against `ß`, the dotless `ı` against
+`I` and `i`, the dotted `İ` against `i` and `I`. It holds each system to
+the lead's ruling until measured (ext4 two names for all; APFS two;
+NTFS two, but one for `ı` against `I` and `i`, the eighth review's N3:
+its upper-case table maps one UTF-16 unit to one), and prints the
+engine's own key beside each, unasserted. The engine's key on a
+case-insensitive volume is NFC, then Unicode's simple case folding
+(`names::key_of_str`), not NTFS's upper-case table: they differ for `ı`
+(folding keeps it, upper-casing makes it `I`) and `ẞ` (folding makes it
+`ß`, upper-casing keeps both), and NFC makes the Kelvin sign `K` before
+any comparison. Where a measurement shows the disk otherwise than the
+key, the key is changed by a ruling (a migration of the stored keys),
+with a core test first. ext4 answers as ruled (2026-12-05); APFS and
+NTFS wait for a CI run.
+
 What the real disks answered (the runs of 2026-12-05 on CI's three
 systems and on the test machine). Each line is asserted by a scene, so
 a system that comes to answer otherwise fails the run, except the
@@ -1012,6 +1032,26 @@ nothing and the node is planned again. A folder made on disk after
 Hearth's entry had gone would have no base, be taken for the person's
 new folder and be made again on Hearth (the kill stage's F3).
 
+A download checks every range's answer before its bytes are written:
+the length asked, the whole size the feed announced (`X-Hearth-Size`),
+and the etag the download was planned against (the answer's `ETag`
+equal to the `If-Match` sent). Any of them different is not this
+download's bytes: nothing is written and the read is tried again by the
+ordinary backoff (`Failure::Retry`), never listed and never placed. Once
+whole, the temp file is hashed and compared with Hearth's hash. Where
+Hearth knows no hash (`hash: null`, contract 7, R19) there is nothing to
+compare it with: the file is verified by size and etag only, as the plan
+says (docs/sync.md 4.5 item 2), and the hash computed is recorded in the
+base as the content the device holds. The observation says so
+(`SyncedView::checked`, `Checked::SizeAndEtagOnly`, while Hearth's
+picture has no hash). When Hearth's hash comes for that etag, the
+planner compares it with the base's like any hash of Hearth
+(`remote_file_change`): equal, nothing; different, Hearth's side is the
+edit, so the file is downloaded again and verified, never uploaded over.
+A same-size alteration of an unhashed download on the way is therefore
+placed until Hearth's hash arrives: the plan's accepted limit
+(docs/decisions.md, "Unhashed downloads"; `tests/r19_unhashed.rs`).
+
 A transfer whose bytes fail their hash check (a download whose temp file
 does not hash to Hearth's hash, an upload Hearth answers 422
 `hash_mismatch`) is a fault on the way, not a verdict (E13). Nothing of
@@ -1620,7 +1660,7 @@ links, never through them).
 | `read_marker`, `write_marker` | Read and write `.hearthsync/root`. None when the root is there and the marker is not. The write is durable before it returns (file and folder flushed) and makes `.hearthsync` if needed. |
 | `list_dir` | Every entry but `.` and `..`, with metadata as `lstat` gives it, names as the disk holds them (also names that are not UTF-8). `NotFound` when the folder is gone, `NotAFolder`, `PermissionDenied`. |
 | `stat` | `Ok(None)` when nothing is at the path (also when a component above it is missing or is a file); links reported as links. |
-| `may_write_in` | Whether the system's access rules let this process make, rename and remove entries in a folder, read from its permissions alone and never by writing a probe: `access(2)` with `W_OK \| X_OK` on Unix (ACLs and a read-only mount included), the folder's effective rights to add a file and delete a child on Windows. `NotFound`, `NotAFolder`, `PermissionDenied` as `stat`. Asked only on the slow timer, for a download or a removal the disk refused (E39, E47). |
+| `may_write_in` | Whether the system's access rules let this process make, rename and remove entries in a folder, read from its permissions alone and never by writing a probe: `access(2)` with `W_OK \| X_OK` on Unix (ACLs and a read-only mount included), the folder's effective rights to add a file and delete a child on Windows. `NotFound`, `NotAFolder`, `PermissionDenied` as `stat`. Asked only on the slow timer, for a download, a folder to make or a removal the disk refused (E39, E47, E81). |
 | `read` | Up to `len` bytes at `offset`; fewer only at the end of the file. `InUse` when the file is locked against reading. |
 | `create` | A new empty file, never replacing: `Exists` otherwise. Used for the engine's temp files only. |
 | `write_at`, `truncate` | On an existing regular file. |
@@ -1647,7 +1687,7 @@ Errors by class, which is what the engine acts on:
 | `FsError` | From | The engine |
 | --- | --- | --- |
 | `NotFound`, `Exists`, `NotEmpty`, `NotAFolder` | the plain cases | plans the item again |
-| `PermissionDenied` | access refused, a read-only volume | lists the item; a download or a removal refused so is planned again when a read of its folder succeeds, or on the slow timer once a look at the disk alone (the folder listed, the place looked at, `may_write_in` true) finds it open, never with a request before that; the listing stays until the write is done (E39, E47, R46) |
+| `PermissionDenied` | access refused, a read-only volume | lists the item; a download, a folder to make (a mount's own folder included, at its mount's path) or a removal refused so is planned again when a read of the folder it acts in succeeds, or on the slow timer once a look at the disk alone (the folder listed, the place looked at, `may_write_in` true) finds it open, never with a request before that; the listing stays until the write is done (E39, E47, E81, R46) |
 | `NameNotHoldable` | the volume refuses the name (too long, a character it cannot hold) | lists the item |
 | `InUse` | a sharing violation (another program holds the item open) | tries again with backoff once; at the second refusal in a row lists the item `in_use` and tries it again on the slow timer and on any read of its folder (3.10); a refused swap or rename moved nothing, so a download waits before its swap with its bytes and is never written into the file |
 | `Io(text)` | anything else, with the system's words | tries again with backoff |
@@ -1726,7 +1766,7 @@ blocks until it has an answer or gives up. An implementation:
 | `mounts` | Every field of section 4, `owner` and `ownerName` included. The engine itself refuses to act on a list without the home mount (R31). |
 | `changes`, `tree`, `entry` | Entries as section 5, unknown fields ignored, `list` where present. 400 `cursor_invalid` is `ErrorCode::CursorExpired`. |
 | `wait` | Blocks up to `wait_s` seconds; endable by the host (above). |
-| `read` | `If-Match` with the etag given, one range. `bytes` is what arrived, `total` the whole file's size. The engine checks the length and the hash. |
+| `read` | `If-Match` with the etag given, one range. `bytes` is what arrived, `total` the whole file's size (`X-Hearth-Size`), `etag` the answer's `ETag` as given (never filled in from the request). The engine checks the length, the size and the etag of every range, and the hash where Hearth knows one. |
 | `create_file`, `replace_content` | The whole body in one request (the engine sends only files up to `bodyMax` this way), `X-Hearth-Hash`, the condition in its header form. |
 | `make_folder`, `move_entry`, `copy` | Conditions in the body. The engine sends no `replace` on a move. |
 | `delete_file`, `delete_folder` | The marker's `reason` from the answer. |
