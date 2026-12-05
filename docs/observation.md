@@ -102,9 +102,8 @@ pictures of that item. Absent means "this side does not have it".
 Names: `RemoteView.name` and `SyncedView.name` are NFC strings exactly as
 Hearth holds them. `LocalView.name` is the bytes on disk (which may be NFD,
 or not UTF-8 at all on Linux); `LocalView.name_key` is the comparison form
-the engine uses on this volume (NFC, plus the volume's case rule:
-NTFS's upper-case table, or Unicode's full folding on APFS;
-`names::CaseRule`).
+the engine uses on this volume (NFC, plus simple case folding on a
+case-insensitive volume).
 
 ### OpView
 
