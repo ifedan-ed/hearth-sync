@@ -485,7 +485,10 @@ fn files_to_stay(
         .nodes
         .iter()
         .filter(|n| n.synced.as_ref().is_some_and(|s| s.kind == Kind::File))
-        .filter(|n| synced_mount(obs, n) == Some(mount))
+        // In the mount's synced tree, and still in the mount: a move out
+        // the engine knows of (the person's, or one heard from Hearth:
+        // ruling (a), both sides) takes a file out of the line.
+        .filter(|n| n.mount.0 == mount && synced_mount(obs, n) == Some(mount))
         .filter(|n| !moved_out_heard(n))
         .filter_map(|n| mass_key(n, side))
         .collect();
@@ -7238,10 +7241,12 @@ mod tests {
     }
 
     /// The lead's rulings on R1's line (F1, and the model's eleventh
-    /// review, finding 5): a file counts in the line of the mount its
-    /// synced base lies in. A node the engine already places in the share
-    /// (heard moved there, not followed yet) whose base is still in home's
-    /// synced tree is in home's line, not the share's.
+    /// review, finding 5): a file counts in the line of a mount only if
+    /// its synced base lies in that mount's synced tree. A node the engine
+    /// already places in the share (a move heard, not followed yet) whose
+    /// base is still in home's synced tree is not in the share's line; nor
+    /// in home's, which it is known to have left (ruling (a), both sides:
+    /// mass-guard mg-1b).
     #[test]
     fn the_line_goes_by_the_synced_base_place() {
         let mut o = obs(&[("d", b""), ("d/f.txt", b"x")]);
@@ -7252,6 +7257,8 @@ mod tests {
         let h = with_share(31);
         let w = Witness::default();
         assert_eq!(files_to_stay(&w, &h, &o, "Team", "device", None), 0);
+        assert_eq!(files_to_stay(&w, &h, &o, "home", "device", None), 0);
+        o.nodes[1].mount = MountId("home".into());
         assert_eq!(files_to_stay(&w, &h, &o, "home", "device", None), 1);
     }
 
