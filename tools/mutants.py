@@ -351,6 +351,18 @@ MUTANTS = {
                      "        }\n"
                      "        let asked = items")],
     ),
+    "no-mounts-read-after-403": (
+        "a write refused 403 for rights the device holds does not have the mounts read again: the item stays listed read_only with the rights back (docs/decisions.md 2026-12-05; the world's read_only rule for the final set)",
+        ["I10"],
+        [(EXEC, "        if f.no_permission\n            && self.held_rights_allow(&op)?",
+                "        if f.no_permission\n            && false\n            && self.held_rights_allow(&op)?")],
+    ),
+    "birth-time-ignored": (
+        "a folder made again under a reused number is taken for the known one also where both readings carry a birth time: the number alone decides on every volume (the world's I3 excuses that only on a volume without birth times)",
+        ["I3"],
+        [(SCAN, "pub(super) fn same_birth(known: i64, found: i64) -> bool {\n    found <= known\n}",
+                "pub(super) fn same_birth(known: i64, found: i64) -> bool {\n    let _ = (known, found);\n    true\n}")],
+    ),
 }
 
 # Scenarios that must be among a mutant's catches as meant (by one of its
@@ -359,6 +371,12 @@ MUTANTS = {
 # elsewhere but not so by its scenario means the scenario stopped meeting
 # it, or meets it by another judge only.
 REQUIRED = {
+    # The lead's rule for the final set (2026-12-05): an edit refused in
+    # flight while the share was read-only for a moment.
+    "no-mounts-read-after-403": ["races/rights-edit-6-back"],
+    # The share's folder made again before the engine's move of it, on
+    # ext4 (birth times): nothing of the share is deleted on Hearth.
+    "birth-time-ignored": ["races/local-move-mount-remake"],
     # The kill stage's class (docs/sim-findings.md, N35): met by a lost
     # finish answer after a rename, and, as the kill stage met it with
     # nothing lost on the way, by a plain race whose change the engine has

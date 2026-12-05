@@ -472,8 +472,9 @@ fn clock_scenarios() -> Vec<(String, Scenario)> {
 /// person's new file going up, their edit, rename, delete or new folder
 /// in the share, or Hearth's new content coming down; after `k` engine
 /// steps (none to eight) the share becomes read-only, and in the `-back`
-/// scenes writable again twenty steps later, with two hours then passing
-/// so that the slow timer's retry comes.
+/// scenes writable again twenty steps later. No time is given for a
+/// retry: R46 has no timer for rights (the lead's rule for the final set,
+/// 2026-12-05).
 fn rights_scenarios() -> Vec<(String, Scenario)> {
     let acts = [
         ("upload", "\"Lap\" create \"Team/up.bin\" c28\n"),
@@ -492,18 +493,27 @@ fn rights_scenarios() -> Vec<(String, Scenario)> {
                 } else {
                     format!("run {k}\n")
                 };
-                // With the rights back the scene goes on past the slow
-                // timer (R46): what was refused meanwhile is tried again
-                // then, and the world's judge of listings asks for it. (An
-                // edit the device made knowing the share read-only stays a
-                // conflict copy; one refused in flight goes up.)
+                // With the rights back nothing waits for a timer (R46). A
+                // write refused 403 against the rights the device holds
+                // has the mounts read again at once and goes again in the
+                // same settle (docs/decisions.md, 2026-12-05). (An edit
+                // the device made knowing the share read-only stays a
+                // conflict copy.)
                 let after = if back {
-                    "run 20\nadmin share-perms \"Team\" 31\nsettle\nwait 7300\nsettle\n"
+                    "run 20\nadmin share-perms \"Team\" 31\nsettle\n"
+                } else {
+                    ""
+                };
+                // The lead's rule for the final set (2026-12-05): an edit
+                // whose upload was refused in flight (six to eight steps
+                // in) is up once the rights are back, nothing listed.
+                let end = if back && word == "edit" && k >= 6 {
+                    "expect hearth \"Team/f.txt\" file c2\nexpect lists-nothing \"Lap\"\n"
                 } else {
                     ""
                 };
                 let text = format!(
-                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\nmount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=share\n---\nweb create \"Team/f.txt\" c1\nweb create \"Team/big.bin\" c28\nsettle\n{act}{between}admin share-perms \"Team\" 1\n{after}settle\n",
+                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\nmount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=share\n---\nweb create \"Team/f.txt\" c1\nweb create \"Team/big.bin\" c28\nsettle\n{act}{between}admin share-perms \"Team\" 1\n{after}settle\n{end}",
                     crate::scenario::HEADER
                 );
                 out.push((
@@ -656,6 +666,21 @@ fn on_other_volumes(scenes: &[(String, Scenario)]) -> Vec<(String, Scenario)> {
             let mut other = sc.clone();
             for d in &mut other.devices {
                 d.volume = volume;
+            }
+            // A share's folder made again under the number it had, on a
+            // volume without birth times, before the engine moves it for
+            // Hearth's move of the share: the engine cannot tell it from
+            // the share's own (limits 1 and 2 of "A folder's identity",
+            // docs/core-design.md). The ruled end (nothing deleted in the
+            // share, the share listed) is one reading; the share's files
+            // read as the person's deletes is the other. The lead's rule
+            // for the final set (2026-12-05): either is acceptable, so the
+            // end is "converged or listed", which the judges hold (I8 with
+            // its listings), and no `expect` line.
+            if !volume.has_birth_times()
+                && name.trim_end_matches("-then-scan") == "races/local-move-mount-remake"
+            {
+                other.ops.retain(|op| !matches!(op, Op::Expect(_)));
             }
             out.push((named, other));
         }

@@ -43,7 +43,7 @@ use hearth_sync_core::tree::{ProblemKind, Side as TreeSide};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::disk::{RootState, SimDisk};
-use crate::hearth::{Hearth, Refusal, name_refusal};
+use crate::hearth::{Hearth, MountDef, Refusal, name_refusal};
 #[cfg(test)]
 use crate::link::Removed;
 use crate::link::{Logged, Outcome, WriteFacts};
@@ -289,6 +289,12 @@ pub struct Witness {
     /// own record (`base_lost`) and is kept through a restore of Hearth,
     /// as what `MountRootMissing` stands on is.
     mount_folders: BTreeMap<String, u128>,
+    /// The mounts (ids) whose folder, as `mount_folders` held it, the
+    /// person deleted and whose number the volume gave to a folder the
+    /// person made since (`person_new_folder`), with that number. On a
+    /// volume without birth times nothing tells that folder from the
+    /// mount's (`made_again_under_its_number`). Ends as `mount_folders`.
+    made_again: BTreeMap<String, u128>,
     /// The device's history was lost since its start (a lost database, a
     /// restore, a confirmed replaced root): which folders it knew is not
     /// the world's to say any more.
@@ -342,12 +348,16 @@ pub struct Witness {
     /// quick 21545, 2026-12-04).
     refusals_received: BTreeMap<String, (Refusal, String, i64)>,
     /// The last `no_permission` refusal this device received for a write
-    /// at each of Hearth's paths (NFC), with the device's time (ns); gone
-    /// once a write there is carried out. As `refusals_received`: a
-    /// `read_only` listing is true by it until the item's retry is due,
-    /// also when the rights came back on Hearth with no new mounts tag
-    /// (the lead on races/rights-edit-*-back, 2026-12-05).
-    no_permission_received: BTreeMap<String, i64>,
+    /// at each of Hearth's paths (NFC); gone once a write there is
+    /// carried out. A `read_only` listing is true by such a refusal only
+    /// until the answer to `mounts` that must follow it (the lead's rule
+    /// for the final set, 2026-12-05, on races/rights-edit-*-back; R46
+    /// as written, docs/decisions.md 2026-12-05): a 403 against rights
+    /// the device holds has the mounts read again, once, and from that
+    /// answer on the rights decide. A second 403 after the answer
+    /// confirmed the rights stands until a write there is carried out
+    /// (no timer, no further read). Never bounded by the slow timer.
+    no_permission_received: BTreeMap<String, NoPermission>,
     /// The device's time (ns) at its last judged step.
     now_ns: i64,
     /// The device's history was lost at some point of the run: its
@@ -357,6 +367,28 @@ pub struct Witness {
     /// device's making is an ordinary name to it (R53 point 6): it may be
     /// recorded as synced, and stay on Hearth unlisted.
     swap_names_ordinary: bool,
+}
+
+/// A `no_permission` refusal (403) the device received for a write at
+/// one of Hearth's paths (`Witness::no_permission_received`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct NoPermission {
+    /// An answer to `mounts` came after it: the device has read the
+    /// rights again since, and they decide from then on.
+    answered: bool,
+    /// It came after such an answer to a refusal of the same item: the
+    /// server refused a write the rights just read allow. The engine
+    /// lists it and leaves it to a change (docs/decisions.md,
+    /// 2026-12-05), so it stands whatever is read later.
+    second: bool,
+}
+
+impl NoPermission {
+    /// The refusal is still a reason for a `read_only` listing: no answer
+    /// to `mounts` has come since, or it is a second one.
+    fn stands(self) -> bool {
+        !self.answered || self.second
+    }
 }
 
 /// One mount and side's count in R1's window (`Witness::mass`).
@@ -518,9 +550,11 @@ impl Witness {
         self.swap_names_ordinary = true;
         let removed = std::mem::take(&mut self.mounts_folder_removed);
         let folders = std::mem::take(&mut self.mount_folders);
+        let made_again = std::mem::take(&mut self.made_again);
         self.base_lost();
         self.mounts_folder_removed = removed;
         self.mount_folders = folders;
+        self.made_again = made_again;
     }
 
     /// The person confirmed the folder found in the root's place as the
@@ -557,6 +591,7 @@ impl Witness {
         self.settled_ids.clear();
         self.mounts_folder_removed.clear();
         self.mount_folders.clear();
+        self.made_again.clear();
         self.taken_away.clear();
         self.moved_from.clear();
         self.put.clear();
@@ -593,6 +628,9 @@ impl Witness {
     /// 0a9c495, where the world's judge was silent for that reason).
     pub fn person_new_folder(&mut self, item: u128) {
         self.known_mount_folders.remove(&item);
+        for (mount, _) in self.mount_folders.iter().filter(|(_, held)| **held == item) {
+            self.made_again.insert(mount.clone(), item);
+        }
         self.mount_folders.retain(|_, held| *held != item);
         self.person_folders.insert(item);
     }
@@ -667,15 +705,45 @@ impl Witness {
             .max()
     }
 
-    /// When the device last received a `no_permission` refusal for a
-    /// write at `path` or at a folder above it.
-    fn no_permission_last_received(&self, path: &str) -> Option<i64> {
+    /// The `no_permission` refusals still standing for a write at `path`
+    /// or at a folder above it (`NoPermission::stands`).
+    fn no_permission_standing(&self, path: &str) -> impl Iterator<Item = &NoPermission> {
         let path: String = path.nfc().collect();
         self.no_permission_received
             .iter()
-            .filter(|(at, _)| path == **at || path.starts_with(&format!("{at}/")))
-            .map(|(_, ns)| *ns)
-            .max()
+            .filter(move |(at, n)| {
+                n.stands() && (path == **at || path.starts_with(&format!("{at}/")))
+            })
+            .map(|(_, n)| n)
+    }
+
+    /// The device received a `no_permission` refusal for a write at
+    /// `path` (NFC). After an answer to `mounts` that followed a refusal
+    /// of the same item (the rights were read again and the write went
+    /// once more), this one is the second: it stands on its own.
+    fn no_permission_refused(&mut self, path: &str) {
+        let nfc: String = path.nfc().collect();
+        let second = self
+            .no_permission_received
+            .get(&nfc)
+            .is_some_and(|n| n.answered || n.second);
+        self.no_permission_received.insert(
+            nfc,
+            NoPermission {
+                answered: false,
+                second,
+            },
+        );
+    }
+
+    /// The device received an answer to `mounts`: every first
+    /// `no_permission` refusal it had received is answered by it.
+    fn mounts_answered(&mut self) {
+        for n in self.no_permission_received.values_mut() {
+            if !n.second {
+                n.answered = true;
+            }
+        }
     }
 
     /// The device received an answer that tells of its mounts
@@ -887,24 +955,26 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     w.folders_now(f.disk);
     // What the device was told of its mounts in this step (Hearth does
     // not change inside a device's step). A lost answer tells nothing.
-    if f.requests
-        .iter()
-        .any(|l| TOLD_BY.contains(&l.name) && matches!(l.outcome, Outcome::Done))
-    {
+    let told = |l: &Logged| TOLD_BY.contains(&l.name) && matches!(l.outcome, Outcome::Done);
+    if f.requests.iter().any(told) {
         let mounts = &f.hearth_now.state.mounts;
         w.told_mounts(mounts.iter().filter(|m| m.present).map(|m| m.id.clone()));
     }
     out.extend(deletes_only_where_told_present(w, f.requests, f.hearth_now));
-    // The refusals the device received in this step, and the writes that
-    // went through (`Witness::refusals_received`).
+    // The refusals the device received in this step, the answers to
+    // `mounts` that follow them, and the writes that went through
+    // (`Witness::refusals_received`, `Witness::no_permission_received`),
+    // in the order the requests were made.
     w.now_ns = f.now_ns;
     for l in f.requests {
+        if told(l) {
+            w.mounts_answered();
+        }
         let Some(path) = &l.path else { continue };
         match &l.outcome {
             Outcome::Refused(_, code) => {
                 if code == "NoPermission" {
-                    w.no_permission_received
-                        .insert(path.nfc().collect(), f.now_ns);
+                    w.no_permission_refused(path);
                     continue;
                 }
                 let refusal = match code.as_str() {
@@ -1301,6 +1371,19 @@ fn engine_dir_path(p: &LocalPath) -> bool {
     p.0.first().is_some_and(|n| n.0 == ENGINE_DIR.as_bytes())
 }
 
+/// At the mount's place stands the folder the person made under the
+/// number of the folder the device held as the mount's
+/// (`Witness::made_again`), on a volume that keeps no birth times: it
+/// cannot be told from the one the device knew (docs/core-design.md, "A
+/// folder's identity", limits 1 and 2).
+fn made_again_under_its_number(w: &Witness, disk: &SimDisk, m: &MountDef) -> bool {
+    let place = LocalPath::from_strs(&m.path.split('/').collect::<Vec<_>>());
+    !disk.kind().has_birth_times()
+        && disk.is_folder(&place)
+        && disk.item_id(&place).is_some()
+        && disk.item_id(&place) == w.made_again.get(&m.id).copied()
+}
+
 /// I3 as R27 words it for a judge: every file content that a device's
 /// request removes from Hearth's current files (a replace, a delete, a
 /// folder's delete with everything in it) is, for that entry, the content
@@ -1352,11 +1435,19 @@ fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Fo
             // deleted or made a file is never sent; nothing inside it is
             // deleted on Hearth ("a person cannot empty someone else's
             // share by deleting its folder").
+            // Except where the engine cannot see the act (limits 1 and 2
+            // of "A folder's identity", docs/core-design.md; the lead's
+            // rule for the final set, 2026-12-05: either reading the
+            // written limits give is acceptable): on a volume without
+            // birth times the person made the folder again under the
+            // number it had, so the engine reads it as the mount's folder
+            // emptied or changed.
             if let Some(m) = f.hearth_now.state.mounts.iter().find(|m| {
                 m.present
                     && !m.path.is_empty()
                     && w.mounts_folder_removed.contains(&m.id)
                     && within(&r.path, &m.path)
+                    && !made_again_under_its_number(w, f.disk, m)
             }) {
                 out.push(found(
                     "I3",
@@ -2997,6 +3088,17 @@ fn listings(
 /// period to come due, one for a timer that fires for all listed items
 /// at once) was not tried again: a finding. The time is the device's at
 /// its last step.
+///
+/// A `read_only` listing has no timer (R46: an item refused for rights
+/// waits for a change the feed or the disk reports). What is due instead
+/// is the read of the mounts that a 403 against the rights the device
+/// holds must cause (the lead's rule for the final set, 2026-12-05,
+/// docs/decisions.md of that day): an item listed `read_only` where the
+/// mount gives every right, on a first refusal that no answer to
+/// `mounts` followed, was left on a refusal the rights it holds do not
+/// explain: a finding. (At a settled point the rights the device holds
+/// are Hearth's: a change of them changes the mounts tag the feed
+/// reports.)
 fn refused_items_are_retried(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     let bound_ns = i64::try_from(f.cfg.problem_retry_s)
         .unwrap_or(i64::MAX)
@@ -3007,32 +3109,37 @@ fn refused_items_are_retried(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
             ProblemKind::Locked => &[Refusal::Locked],
             ProblemKind::Quota => &[Refusal::Quota],
             ProblemKind::ScanUnavailable => &[Refusal::ScanUnavailable],
-            // By a refusal received, where the mount itself gives every
-            // right (a mount without the right is a standing reason).
             ProblemKind::ReadOnly => &[],
             _ => continue,
         };
         let (l, r) = node_paths(p.node.and_then(|n| f.obs.node(n)));
         let places = [Some(&p.path), l.as_ref(), r.as_ref()];
-        let last = if p.kind == ProblemKind::ReadOnly {
+        if p.kind == ProblemKind::ReadOnly {
+            // A mount without the right is a standing reason.
             let rights = f
                 .hearth
                 .perms_at(l.as_ref().or(r.as_ref()).unwrap_or(&p.path));
             if rights.is_some_and(|x| x & FULL_RIGHTS != FULL_RIGHTS) {
                 continue;
             }
-            places
-                .into_iter()
-                .flatten()
-                .filter_map(|path| w.no_permission_last_received(path))
-                .max()
-        } else {
-            places
-                .into_iter()
-                .flatten()
-                .filter_map(|path| w.refusal_last_received(path, kinds))
-                .max()
-        };
+            let unread = places.into_iter().flatten().any(|path| {
+                w.no_permission_standing(path)
+                    .any(|n| !n.answered && !n.second)
+            });
+            if unread {
+                out.push(found(
+                    "I10",
+                    Some(p.path.clone()),
+                    "listed ReadOnly by a no_permission refusal that no answer to mounts followed, where the mount gives every right (a 403 against the rights held has the mounts read again: docs/decisions.md, 2026-12-05)".to_owned(),
+                ));
+            }
+            continue;
+        }
+        let last = places
+            .into_iter()
+            .flatten()
+            .filter_map(|path| w.refusal_last_received(path, kinds))
+            .max();
         if let Some(at) = last
             && w.now_ns.saturating_sub(at) > bound_ns
         {
@@ -3209,6 +3316,11 @@ fn mount_places_kept(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
         .mounts
         .iter()
         .filter(|m| m.present && !m.path.is_empty() && m.kind != "home")
+        // A folder made again under the mount's number on a volume
+        // without birth times is the mount's to the engine (limits 1 and
+        // 2 of "A folder's identity"; the lead's rule for the final set,
+        // 2026-12-05): not judged as the person's here.
+        .filter(|m| !made_again_under_its_number(w, f.disk, m))
         .map(|m| (m.path.clone(), w.mounts_folder_removed.contains(&m.id)))
         .collect();
     for (at, removed) in mounts {
@@ -3347,6 +3459,13 @@ fn removed_mount_folders_stay_removed(w: &Witness, f: &SettledFacts<'_>) -> Vec<
     for m in &f.hearth.state.mounts {
         let synced = !m.is_outside() || w.allowed_mounts.contains(&m.path);
         if !m.present || !synced || !w.mounts_folder_removed.contains(&m.id) {
+            continue;
+        }
+        // Made again under the mount's number on a volume without birth
+        // times: the engine cannot see the removal (limits 1 and 2 of "A
+        // folder's identity"; the lead's rule for the final set,
+        // 2026-12-05: converged or listed).
+        if made_again_under_its_number(w, f.disk, m) {
             continue;
         }
         // The listing's place as its own test reads it: the item's place
@@ -3680,14 +3799,18 @@ fn listing_untrue(
                         .exists(&LocalPath::from_strs(&x.split('/').collect::<Vec<_>>()))
                         || tree.contains_key(&nfc)
                 });
+            // Or a 403 `no_permission` the device received for the item
+            // that still stands: no answer to `mounts` has followed it,
+            // or it is a second one against rights just read (the lead's
+            // rule for the final set, 2026-12-05).
             let refused = [Some(&p.path), l.as_ref(), r.as_ref()]
                 .into_iter()
                 .flatten()
-                .any(|x| w.no_permission_last_received(x).is_some());
+                .any(|x| w.no_permission_standing(x).next().is_some());
             if there {
                 untrue(
                     perms.is_some_and(|p| p & FULL_RIGHTS != FULL_RIGHTS) || refused,
-                    "the mount gives every right, and the device received no refusal for lack of a right there",
+                    "the mount gives every right, and no refusal for lack of a right stands there (none received, or the mounts read since)",
                 )
             } else {
                 Some("no such item is on the device or on Hearth".to_owned())
@@ -6557,11 +6680,14 @@ mod tests {
         assert!(w.told_present("home"));
     }
 
-    /// The lead, 2026-12-05. A `read_only` listing is true by a
-    /// `no_permission` refusal the device last received for the item,
-    /// also when the mount gives every right again; without one it is
-    /// not; and one not tried again within the bound is a finding. And
-    /// I9 leaves out a file a person made under a conflict copy's name.
+    /// The lead, 2026-12-05, and the rule for the final set of that day.
+    /// A `read_only` listing where the mount gives every right is true by
+    /// a `no_permission` refusal the device received for the item only
+    /// until an answer to `mounts` follows it, never bounded by the slow
+    /// timer; a first refusal that no answer followed is a finding (the
+    /// mounts were due to be read); a second one, after the answer, stands
+    /// with no finding. And I9 leaves out a file a person made under a
+    /// conflict copy's name.
     #[test]
     fn a_read_only_listing_stands_on_the_refusal_received() {
         let mut h = with_share(31);
@@ -6570,14 +6696,26 @@ mod tests {
         let found = |w: &Witness| {
             listing_found_with(w, &d, &h, "Team/f.txt", ProblemKind::ReadOnly)
                 .0
-                .len()
+                .into_iter()
+                .map(|x| x.detail)
+                .collect::<Vec<_>>()
         };
+        let untrue = |all: &[String]| all.len() == 1 && !all[0].contains("no answer to mounts");
+        let unread = |all: &[String]| all.len() == 1 && all[0].contains("no answer to mounts");
         let mut w = Witness::default();
-        assert_eq!(found(&w), 1, "every right, nothing received");
-        w.no_permission_received.insert("Team/f.txt".into(), 0);
-        assert_eq!(found(&w), 0);
-        w.now_ns = 2 * 3_600_000_000_000 + 1;
-        assert_eq!(found(&w), 1, "not tried again");
+        assert!(untrue(&found(&w)), "every right, nothing received");
+        w.no_permission_refused("Team/f.txt");
+        assert!(
+            unread(&found(&w)),
+            "true by the refusal, but the mounts were due"
+        );
+        w.mounts_answered();
+        assert!(untrue(&found(&w)), "the answer to mounts ended it");
+        w.no_permission_refused("Team/f.txt");
+        w.now_ns = 3 * 3_600_000_000_000;
+        assert_none(&found(&w));
+        w.mounts_answered();
+        assert_none(&found(&w));
         let copy = "d/f (conflict Lap, 2026-11-25 14.03.23).txt";
         let both = tree(&[("d/f.txt", b"same"), (copy, b"same")]);
         let named: BTreeSet<String> = [name_of(copy).to_owned()].into();
