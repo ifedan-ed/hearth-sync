@@ -2,6 +2,21 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: L3 and names the volume cannot hold in the circle families (branch core-fix-circles, from core-fix e0fca72)
+
+- L3 (the thirteenth review, blocking): a listing wakes the nodes that
+  wait for any operation only when it is new, never a `Stuck` one, never
+  the listed node itself (`Engine::commit`, `listed_in`). Pushed at
+  0f52b2e.
+- The thirteenth review's F2: a wait behind a listing is woken by its
+  way, and shown inside the listing (`Observation::inside_listings`, a
+  new public field: hosts and the simulator see it; nothing to do for
+  them but read it); the review's search as `tests::props::rc19_circles`;
+  its 11 older `Stuck` cases fixed; N3's comment.
+- The circle families: Hearth renames to a name Windows cannot hold,
+  and every search on a Windows volume too; one fault found and fixed
+  (`Planner::held_where_it_is`). docs/decisions.md has both.
+
 ## 2026-12-05: the twelfth review's circles (branch core-fix-circles, from core-fix 6b0b52f, f867562 merged)
 
 The twelfth review's F2, F4, F5 and N1, each failing first at 6b0b52f

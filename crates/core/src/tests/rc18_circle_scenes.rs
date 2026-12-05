@@ -321,3 +321,160 @@ fn a_wait_on_hearth_behind_a_listed_folder_is_inside_its_listing() {
         "a wait behind a listed folder listed as a fault: {problems:?}"
     );
 }
+
+/// L3 (the thirteenth review, blocking): a node that waits for any
+/// operation and carries a planner's note must not wake itself. `a/b`
+/// synced on a Windows volume; the device moves `b` to the top and `a`
+/// into `b`, so `a`'s move waits on Hearth for `b`'s; Hearth renames `a`
+/// to `a:`, a name Windows cannot hold, so `a` is noted `name_not_holdable`
+/// at every plan. That note's listing woke the nodes waiting for any
+/// operation, `a` among them: planned again at every pass, for ever, the
+/// engine never idled and `b`'s move never ran. With and without 503s
+/// on the moves, and without the rename as the control, the run comes to
+/// rest, nothing `Stuck`, each listing written a few times at most.
+#[test]
+fn a_noted_wait_for_any_operation_does_not_wake_itself() {
+    for (rename, refusals) in [(false, 40), (true, 0), (true, 40)] {
+        let (mut w, mut e) = synced(
+            19_013,
+            VolumeRules::WINDOWS,
+            &[(&["a", "f.txt"], b"a"), (&["a", "b", "g.txt"], b"b")],
+        );
+        w.fs.rename(&["a", "b"], &["b"]);
+        w.fs.rename(&["a"], &["b", "a"]);
+        if rename {
+            w.remote.client_move(&["a"], &["a:"]);
+        }
+        for _ in 0..refusals {
+            w.remote.faults.push_back(Fault::RefuseRequest(
+                "move".into(),
+                503,
+                "unavailable".into(),
+            ));
+        }
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        let out = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+        let tag = format!("rename {rename}, {refusals} refusals");
+        assert!(matches!(out, Settled::Idle { .. }), "{tag}: {out:?}");
+        let problems = listed(&e);
+        assert!(
+            !problems.iter().any(|(k, _)| *k == ProblemKind::Stuck),
+            "{tag}: {problems:?}"
+        );
+        let rows = e.store().problems().expect("readable");
+        assert!(
+            rows.iter().all(|p| p.count < 100),
+            "{tag}: listings written again and again: {:?}",
+            rows.iter().map(|p| (p.kind, p.count)).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// L3 with two such nodes: each waits for any operation and carries a
+/// planner's note, and each note is written again at every plan. A
+/// listing written again must wake neither: otherwise each node's note
+/// woke the other at every pass, for ever. `a/b` and `c/d` synced on a
+/// Windows volume; the device moves `b` and `d` to the top and `a` into
+/// `b`, `c` into `d`, whose moves Hearth refuses for a while; Hearth
+/// renames `a`, and some steps later `c`, to names Windows cannot hold.
+#[test]
+fn two_noted_waits_for_any_operation_do_not_wake_each_other() {
+    let (mut w, mut e) = synced(
+        19_014,
+        VolumeRules::WINDOWS,
+        &[
+            (&["a", "f.txt"], b"a"),
+            (&["a", "b", "g.txt"], b"b"),
+            (&["c", "f.txt"], b"c"),
+            (&["c", "d", "g.txt"], b"d"),
+        ],
+    );
+    w.fs.rename(&["a", "b"], &["b"]);
+    w.fs.rename(&["a"], &["b", "a"]);
+    w.fs.rename(&["c", "d"], &["d"]);
+    w.fs.rename(&["c"], &["d", "c"]);
+    w.remote.client_move(&["a"], &["a:"]);
+    // The moves of `b` and `d` are refused for a while, so `a` and `c`
+    // keep waiting.
+    for _ in 0..40 {
+        w.remote.faults.push_back(Fault::RefuseRequest(
+            "move".into(),
+            503,
+            "unavailable".into(),
+        ));
+    }
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    for _ in 0..50 {
+        e.step(&mut w.env()).expect("no store failure");
+    }
+    // `c`'s note comes in a later pass than `a`'s: the two are never
+    // listed in one batch.
+    w.remote.client_move(&["c"], &["c:"]);
+    e.notify(Event::RemoteHint);
+    let out = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    assert!(matches!(out, Settled::Idle { .. }), "{out:?}");
+    let rows = e.store().problems().expect("readable");
+    assert!(
+        rows.iter().all(|p| p.count < 100),
+        "listings written again and again: {:?}",
+        rows.iter().map(|p| (p.kind, p.count)).collect::<Vec<_>>()
+    );
+}
+
+/// The world of J2 at rest: `a/b` synced; the person makes `x\y` (a name
+/// Hearth refuses), moves `b` into it and `a` into `b`. `a` waits behind
+/// `b`, behind the listed `x\y`.
+fn j2_at_rest(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = synced(
+        seed,
+        VolumeRules::LINUX,
+        &[(&["a", "f.txt"], b"a"), (&["a", "b", "g.txt"], b"b")],
+    );
+    w.fs.mkdir_all(&["x\\y"]);
+    w.fs.rename(&["a", "b"], &["x\\y", "b"]);
+    w.fs.rename(&["a"], &["x\\y", "b", "a"]);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    (w, e)
+}
+
+/// After a change of the way, the run comes to rest with every item that
+/// differs on the two sides listed or inside a listing (I10), nothing
+/// `Stuck`.
+fn assert_at_rest_and_listed(w: &mut World, e: &mut Engine<MemStore>) {
+    let out = run_to_idle(e, w, BOUND).expect("no store failure");
+    assert!(matches!(out, Settled::Idle { .. }), "{out:?}");
+    let v = guarantees::i10_problems_listed(&e.observe().expect("observable"));
+    assert!(v.is_empty(), "apart and listed nowhere: {v:#?}");
+    let problems = listed(e);
+    assert!(
+        !problems.iter().any(|(k, _)| *k == ProblemKind::Stuck),
+        "{problems:?}"
+    );
+}
+
+/// O1 (the thirteenth review's F2, Hearth's side): J2 at rest; another
+/// device moves `b` out of `a` on Hearth, to the top as `c`. `b` leaves
+/// `x\y` on the disk with `a` in it, and `a`'s move into `b` can be sent.
+/// A wait for the listed `x\y` alone was never woken: `a` stayed apart on
+/// the two sides, listed nowhere.
+#[test]
+fn a_wait_behind_a_listing_whose_way_hearth_changes() {
+    let (mut w, mut e) = j2_at_rest(19_001);
+    w.remote.client_move(&["a", "b"], &["c"]);
+    e.notify(Event::RemoteHint);
+    assert_at_rest_and_listed(&mut w, &mut e);
+}
+
+/// O2 (F2, the device's side): J2 at rest; the person moves `b`, with `a`
+/// in it, out of `x\y` to the top. `b`'s move is sent; `a`'s after it.
+#[test]
+fn a_wait_behind_a_listing_whose_way_the_person_changes() {
+    let (mut w, mut e) = j2_at_rest(19_002);
+    w.fs.rename(&["x\\y", "b"], &["b"]);
+    e.notify(Event::WatcherOverflow);
+    assert_at_rest_and_listed(&mut w, &mut e);
+}

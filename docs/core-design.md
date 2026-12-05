@@ -746,9 +746,14 @@ the cell into its first step and checks that step's preconditions:
   twice as much for every level of a chain (the twelfth review's F2).
   A wait for any operation (here, and in `move_local`'s circle branch)
   whose waits lead to a listed item is a wait for that item instead
-  (`Planner::listed_on_the_way`): the waiting node is inside its listing
+  (`Planner::listed_on_the_way`; only a listed item its listing holds
+  from a place it should go to, `held_where_it_is`, not one listed for a
+  note while it syncs on; or a node already waiting inside a listing; the
+  way walked on whichever side each node moves, and woken by a change of
+  any node on it, `Engine::watching`): the waiting node is inside its listing
   (E10), never listed `Stuck` (the twelfth review's F5); a new listing
-  (not `Stuck`) wakes those waiting for any operation, so a node planned
+  (not `Stuck`, not the same problem listed again, never the listed node
+  itself) wakes those waiting for any operation, so a node planned
   in the pass that listed the item decides again. A move to a name
   Hearth refuses is not sent. And a folder the
   person removed keeps, for what stays in it on Hearth, a child the
@@ -1621,7 +1626,10 @@ facts: the engine looks for itself.
 - One writer per sync root: the host makes sure no second process runs
   an engine on the same root and database (a lock file of its own).
 - `observe()` is for status screens and tests; it reads the whole
-  store, so not after every step of a large tree.
+  store, so not after every step of a large tree. A status screen shows
+  the nodes of `Observation::inside_listings` under the listing they wait
+  behind (each waits, directly or through others, for a listed node),
+  not as problems of their own.
 
 ### The other three interfaces
 

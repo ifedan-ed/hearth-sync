@@ -415,6 +415,21 @@ pub struct Engine<S: Store> {
     /// listed against it, so that a changed node finds them without a
     /// walk of the whole map (kept by `list_against` and `unlist`).
     listed_for: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    /// The nodes that wait for a listed item at the end of a way of waits
+    /// (`Planner::wait_on_the_way`), each with the nodes on that way before
+    /// the item: a change of any of them wakes it (the thirteenth review's
+    /// F2). Memory only: at a start every listed item is planned again,
+    /// which wakes those waiting for it, and their ways are found again.
+    watching: BTreeMap<NodeId, Vec<NodeId>>,
+    /// `watching` the other way round: for each node on a way, the nodes
+    /// that watch it (kept by `watch` and `unwatch`).
+    watched_by: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    /// Whether the nodes waiting for any operation were planned once more
+    /// since the last pass that planned an operation (`list_stuck`): a
+    /// wait for any operation decided before another node's wait put it
+    /// inside a listing is decided again once before anything is listed
+    /// `Stuck` (the thirteenth review's search, seed 633689).
+    stall_replanned: bool,
     /// The roots of the mounts, each with whether its mount has left,
     /// as the store has them; read once and kept until a batch writes a
     /// mount (`durable`). A read of a folder asks of every folder it
@@ -609,6 +624,9 @@ impl<S: Store> Engine<S> {
             durability: durable::Durability::at_start(),
             blocked_on: BTreeMap::new(),
             listed_for: BTreeMap::new(),
+            watching: BTreeMap::new(),
+            watched_by: BTreeMap::new(),
+            stall_replanned: false,
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeMap::new(),
@@ -1116,6 +1134,14 @@ impl<S: Store> Engine<S> {
         for listed in self.listed_for.remove(&n).unwrap_or_default() {
             self.blocked_on.remove(&listed);
         }
+        // A node that is gone watches no way; those that watched it were
+        // woken by its removal and find their ways again.
+        Self::unwatch(&mut self.watching, &mut self.watched_by, n);
+        for waiter in self.watched_by.remove(&n).unwrap_or_default() {
+            if let Some(way) = self.watching.get_mut(&waiter) {
+                way.retain(|m| *m != n);
+            }
+        }
         self.clash_not_decided.remove(&n);
         self.scan_queue.remove(&n);
         self.missing.remove(&n);
@@ -1154,23 +1180,7 @@ impl<S: Store> Engine<S> {
                 _ => None,
             })
             .collect();
-        let cleaned: BTreeSet<NodeId> = batch
-            .iter()
-            .filter_map(|w| match w {
-                Write::ClearDirty(n) => Some(*n),
-                _ => None,
-            })
-            .collect();
-        let listed_clean: BTreeSet<NodeId> = batch
-            .iter()
-            .filter_map(|w| match w {
-                Write::PutProblem(p) => match p.subject {
-                    Subject::Node(n) if cleaned.contains(&n) => Some(n),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
+        let (listed_here, listed_clean) = listed_in(&batch);
         let mut targets: BTreeSet<NodeId> = BTreeSet::new();
         let mut changed: BTreeSet<NodeId> = BTreeSet::new();
         for w in &batch {
@@ -1193,12 +1203,18 @@ impl<S: Store> Engine<S> {
                 // lead to it, and decided again they wait inside its
                 // listing (`Planner::listed_on_the_way`; the twelfth
                 // review's F5, scene J2: planned in the pass that listed
-                // it, such a node was listed `Stuck`). Not for a `Stuck`
-                // listing, which only reports nodes that wait: waking them
-                // would plan them again for ever.
+                // it, such a node was listed `Stuck`). Only for a new
+                // listing: the same problem listed again (a planner's
+                // note is written at every plan of its node) changes
+                // nothing for them, and woke a node that waits for any
+                // operation and carries such a note at every pass, for
+                // ever (the thirteenth review's L3). Not for a `Stuck`
+                // listing either, which only reports nodes that wait;
+                // and a node is never woken by its own listing (below).
                 Write::PutProblem(p) => {
                     targets.extend(p.subject.node());
-                    if p.kind != crate::tree::ProblemKind::Stuck {
+                    let before = self.store.problem(&p.subject)?.map(|r| r.kind);
+                    if p.kind != crate::tree::ProblemKind::Stuck && before != Some(p.kind) {
                         targets.insert(crate::store::WAIT_ANY);
                     }
                 }
@@ -1248,11 +1264,15 @@ impl<S: Store> Engine<S> {
             // each for the other for good (the simulator's seed 20556).
             if changed.contains(t) {
                 ws.extend(self.listed_for.get(t).into_iter().flatten().copied());
+                ws.extend(self.watched_by.get(t).into_iter().flatten().copied());
             }
             for w in ws {
                 // A node listed and taken off the dirty set by this very
-                // batch does not wake itself.
-                if !removed.contains(&w) && (w != *t || !listed_clean.contains(&w)) {
+                // batch does not wake itself, nor through the wake of
+                // those waiting for any operation that its listing gives.
+                let own_listing = *t == crate::store::WAIT_ANY && listed_here.contains(&w);
+                let own_clean = w == *t && listed_clean.contains(&w);
+                if !removed.contains(&w) && !own_clean && !own_listing {
                     woken.push(Write::MarkDirty(w));
                 }
             }
@@ -1502,6 +1522,37 @@ impl<S: Store> Engine<S> {
         Self::unlist(blocked_on, listed_for, n);
         blocked_on.insert(n, holder);
         listed_for.entry(holder).or_default().insert(n);
+    }
+
+    /// Records that `waiter` waits on a way of waits through `way`: a
+    /// change of any node of it wakes `waiter` (`Engine::commit`).
+    fn watch(
+        watching: &mut BTreeMap<NodeId, Vec<NodeId>>,
+        watched_by: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
+        waiter: NodeId,
+        way: Vec<NodeId>,
+    ) {
+        Self::unwatch(watching, watched_by, waiter);
+        for n in &way {
+            watched_by.entry(*n).or_default().insert(waiter);
+        }
+        watching.insert(waiter, way);
+    }
+
+    /// Ends the record of the way `waiter` watches, if any.
+    fn unwatch(
+        watching: &mut BTreeMap<NodeId, Vec<NodeId>>,
+        watched_by: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
+        waiter: NodeId,
+    ) {
+        for n in watching.remove(&waiter).unwrap_or_default() {
+            if let Some(set) = watched_by.get_mut(&n) {
+                set.remove(&waiter);
+                if set.is_empty() {
+                    watched_by.remove(&n);
+                }
+            }
+        }
     }
 
     /// Ends the record of the holder `n` is listed against, if any.
@@ -1852,5 +1903,123 @@ impl RefusedChange {
         let first = notes.get(&op.node) != Some(&change);
         notes.insert(op.node, change);
         first
+    }
+}
+
+/// The nodes a batch lists (any kind), and of them those the batch also
+/// takes off the dirty set (`Engine::commit`: neither wakes itself by its
+/// own listing).
+fn listed_in(batch: &Batch) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
+    let cleaned: BTreeSet<NodeId> = batch
+        .iter()
+        .filter_map(|w| match w {
+            Write::ClearDirty(n) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    let listed: BTreeSet<NodeId> = batch
+        .iter()
+        .filter_map(|w| match w {
+            Write::PutProblem(p) => p.subject.node(),
+            _ => None,
+        })
+        .collect();
+    let clean = listed.intersection(&cleaned).copied().collect();
+    (listed, clean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Engine;
+    use crate::ids::{MountId, NodeId};
+    use crate::memstore::MemStore;
+    use crate::names::VolumeRules;
+    use crate::store::{Store, WAIT_ANY, Write};
+    use crate::testkit::World;
+    use crate::tree::{ProblemKind, ProblemRow, Subject};
+
+    fn listing(n: NodeId, kind: ProblemKind) -> Write {
+        Write::PutProblem(ProblemRow {
+            subject: Subject::Node(n),
+            kind,
+            reason: "a reason".into(),
+            first_ns: 1,
+            last_ns: 1,
+            count: 1,
+        })
+    }
+
+    fn dirty(e: &Engine<MemStore>, n: NodeId) -> bool {
+        e.store()
+            .dirty(None, usize::MAX)
+            .expect("readable")
+            .contains(&n)
+    }
+
+    /// Which listings wake the nodes that wait for any operation (the
+    /// twelfth review's F5, the thirteenth's L3): a new listing of another
+    /// node does; the same problem listed again does not (a planner's note
+    /// is written at every plan of its node, and two such nodes would wake
+    /// each other for ever); a `Stuck` listing does not; and a node is
+    /// never woken by its own listing.
+    #[test]
+    fn a_listing_wakes_those_waiting_for_any_operation_only_when_new() {
+        let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::WINDOWS))
+            .expect("valid settings");
+        let (x, w) = (NodeId(10), NodeId(11));
+        let mount = MountId("home".into());
+        let wait = |e: &mut Engine<MemStore>| {
+            e.commit(vec![Write::ClearDirty(w), Write::Wait(w, WAIT_ANY)])
+                .expect("committed");
+            assert!(!dirty(e, w));
+        };
+        e.commit(vec![
+            Write::PutNode(x, mount.clone()),
+            Write::PutNode(w, mount),
+        ])
+        .expect("committed");
+        wait(&mut e);
+        e.commit(vec![listing(x, ProblemKind::NameNotHoldable)])
+            .expect("committed");
+        assert!(dirty(&e, w), "a new listing wakes it");
+        wait(&mut e);
+        e.commit(vec![listing(x, ProblemKind::NameNotHoldable)])
+            .expect("committed");
+        assert!(!dirty(&e, w), "the same problem listed again does not");
+        e.commit(vec![listing(x, ProblemKind::Stuck)])
+            .expect("committed");
+        assert!(!dirty(&e, w), "a `Stuck` listing does not");
+        e.commit(vec![listing(w, ProblemKind::NameNotHoldable)])
+            .expect("committed");
+        assert!(!dirty(&e, w), "nor its own listing");
+    }
+
+    /// A node that waits behind a listed item is woken by a change of any
+    /// node on its way (the thirteenth review's F2), and no longer once
+    /// its way is dropped.
+    #[test]
+    fn a_wait_behind_a_listing_is_woken_by_its_way() {
+        let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX))
+            .expect("valid settings");
+        let (listed, on_way, w) = (NodeId(10), NodeId(11), NodeId(12));
+        let mount = MountId("home".into());
+        e.commit(vec![
+            Write::PutNode(listed, mount.clone()),
+            Write::PutNode(on_way, mount.clone()),
+            Write::PutNode(w, mount),
+            listing(listed, ProblemKind::NameRefused),
+        ])
+        .expect("committed");
+        e.commit(vec![Write::ClearDirty(on_way), Write::Wait(w, listed)])
+            .expect("committed");
+        Engine::<MemStore>::watch(&mut e.watching, &mut e.watched_by, w, vec![on_way]);
+        assert!(!dirty(&e, w));
+        e.commit(vec![Write::MarkDirty(on_way)]).expect("committed");
+        assert!(dirty(&e, w), "a change on its way wakes it");
+        e.commit(vec![Write::ClearDirty(on_way), Write::Wait(w, listed)])
+            .expect("committed");
+        Engine::<MemStore>::unwatch(&mut e.watching, &mut e.watched_by, w);
+        e.commit(vec![Write::MarkDirty(on_way)]).expect("committed");
+        assert!(!dirty(&e, w), "its way dropped, that change does not");
     }
 }

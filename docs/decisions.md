@@ -53,6 +53,87 @@ circles helper's (core-fix-circles). This entry is the rest.
   again empty after its child moved to a refused name) is the circles
   helper's code (`remote_child_survives`).
 
+## 2026-12-05: the thirteenth review (origin/review-core19, a6a06cd): a wait behind a listing woken by its way (F2), the review's search as a family, N3
+
+- F2: a node that waits behind a listed item (`Planner::wait_on_the_way`)
+  waits for that item, inside its listing (E10), and is woken as well by
+  a change of any node on the way before it (`Planner::take_ways`, kept
+  by the engine as `watching` and `watched_by`, woken in
+  `Engine::commit`; memory only: at a start every listed item is planned
+  again, which wakes those waiting for it). The way is walked on
+  whichever side each node moves (`blocker_on_either_side`), ends at the
+  waiting node itself (a circle, never a wait for itself) and at a node
+  already waiting inside a listing. The observation shows the nodes
+  inside a listing by their wait (`Observation::inside_listings`, the
+  same set the engine's `list_stuck` spares), and the guarantees count
+  them as covered. Scenes O1 and O2 fail at 882cb11 (c21-o-before.log).
+- A wait for any operation decided before another node's wait put its
+  way inside a listing was woken by nothing (a wait record is no
+  change): once per stall the nodes waiting for any operation decide
+  again before anything is listed `Stuck` (`Engine::stall_replanned`,
+  reset by a pass that plans an operation; the review's search, seed
+  633689).
+- The review's search is `tests::props::rc19_circles` (its 102 cases that
+  ended `Stuck` or apart and unlisted at e0fca72, and its first 40
+  loops, in every run; 2,000 sampled, 150,000 by setting). At 882cb11
+  (L3 fixed) the full search had 128 failures and no loop: the review's
+  6,859 loops all go with L3 (c21-rc19-head.log, 0 "no bound"). The 11
+  `Stuck` cases older than the round: the way crossed sides (a folder on
+  the disk behind a folder the person moved, whose move waited on Hearth
+  behind a folder of a refused name), and a way passed a node already
+  waiting inside a listing. Both are rules of `listed_on_the_way` above.
+  The full search at this round's tree found seven more (c21-full.log,
+  kept in the family's list): for a folder that should go into one
+  inside it, the walk also starts at each folder on the way down to that
+  folder and at it (`wait_on_the_way_into`), and a listed target holds it
+  however it is listed (it is the folder that must leave, and a listed
+  item stays where it is).
+- Mutants of these lines (mutlogs3/): the way's wake (x1) is killed by
+  `engine::tests::a_wait_behind_a_listing_is_woken_by_its_way` (every
+  search passes without it: the waiters met so far are also woken by the
+  read of a folder moved around them); the stall's replan (x2), the stop
+  at the waiting node (x4), the stop at a node inside a listing (x5),
+  the observation's cover (x6), the listed target (y1) and the starts on
+  the way (y2) by the families. The walk on either side (x3, the disk's
+  side alone) survives every search and the core tests: the stop at a
+  node inside a listing now catches the case it was written for (seed
+  370122). Kept: a way may cross sides, and the walk follows what each
+  node on it waits for; written down as a survivor.
+- N3 (scene S1): a child the person moved out of a folder they removed,
+  to a name Hearth refuses, stays where they put it, listed; Hearth
+  still holds it in the folder, so the folder stays on Hearth and is
+  made again on the device, empty (3.5, F: the folder is made again
+  when something in it on Hearth stays). The comment of
+  `remote_child_survives` now says so. Nothing is lost either way (I1).
+
+## 2026-12-05: circles with a name the volume cannot hold, on Windows rules (the lead's request after the thirteenth review's L3)
+
+L3 slipped through because no search reached its shape: a name the
+volume cannot hold behind a circle. Both circle families now have it:
+Hearth may rename a folder, where it is, to `n<k>:` (a name Windows
+cannot hold), and the searches run on a Windows volume as well as a
+Linux one (on Windows, as `random_case` does, what does not converge
+must be listed and nothing `Stuck`). New: `circles_deep::with_renames_sampled`
+and `rc18_circles::with_renames_sampled` (each on both volumes, from
+new fixed states, so the older searches draw the same cases as before),
+and `sampled` of both families runs on Windows too.
+
+One fault found (2,000 sampled on Windows, c20-next-1.log; seed 46913):
+the person moves `b` into `a/p` and `c` into `a/p/q`; Hearth renames
+`a/p` to `n1:`, moves `b` into `c` and `a` into `b/r`. `p` keeps its
+name here, listed (R10), and syncs on where it stands. `a`, waiting for
+the folders inside it to move out, met `p`'s listing on the way and,
+by the twelfth review's F5 rule, waited for `p` alone; `b` and `c`
+moved, `p` never changed, and `a` stayed, listed nowhere (I10). The
+rule now stops only at a listed node its listing holds from a place it
+should go to (`Planner::held_where_it_is`: its place on the disk is not
+Hearth's for it): a node listed only for a note holds nothing up.
+Scene `circles_deep::a_wait_past_a_folder_listed_for_its_name_alone`
+(fails at 0f52b2e: c20-old-scene.log). Full size afterwards, every
+family on both volumes: 0 failures (c20-next-full.log: 150,000 each of
+the two-by-three, the renames, the three-by-three, the wide and its
+renames; the known lists, the one-by-two, the three-folder search).
+
 ## 2026-12-05: the twelfth review (origin/review-core18, 13acbe9): the walk's cost down a chain, circles with a folder removed, a wait behind a listed item (F2, F4, F5, N1)
 
 The review's wide search is the core's own family
@@ -91,7 +172,17 @@ store refusing a batch) are the engine author's, fixed on core-fix
   and were then listed `Stuck` (scene J2: a new folder with a name Hearth
   refuses, a moved folder in it, and a folder moved into that). A
   `Stuck` listing wakes nobody: it only reports nodes that wait, and
-  waking them would plan them again for ever. Open: a wait through a
+  waking them would plan them again for ever. Only a new listing wakes
+  them (no row of that kind for the subject before the batch), and never
+  the listed node itself: a planner's note is written again at every
+  plan of its node, and a node that waited for any operation and carried
+  one woke itself at every pass, for ever (the thirteenth review's L3,
+  blocking: `a_noted_wait_for_any_operation_does_not_wake_itself`, fails
+  at e0fca72, c19-l3-before.log). The rule's four halves each have a
+  test that fails without them (`engine::tests::a_listing_wakes_those_waiting_for_any_operation_only_when_new`;
+  for a listing written again also
+  `two_noted_waits_for_any_operation_do_not_wake_each_other`, unbounded
+  without it: mutlogs3/w6..w10-*.log). Open: a wait through a
   listed item whose way also runs past a folder that could still move
   of its own accord wakes only with the listed item (no scene of this
   was found; the searches pass).
