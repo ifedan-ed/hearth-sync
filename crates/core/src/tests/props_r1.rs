@@ -306,11 +306,16 @@ impl Judge {
         }
     }
 
-    /// The files of a mount as the synced tree has them, seen from
-    /// outside: every path of it on either side now, and every one it had
-    /// at the engine's last rest (a file removed on both sides by the
-    /// person and the web is still one of the synced tree until the
-    /// engine plans it: R1's "when the plan is made").
+    /// The files of a mount as the synced tree has them: every path of it
+    /// on either side now, every one it had at the engine's last rest (a
+    /// file removed on both sides by the person and the web is still one
+    /// of the synced tree until the engine plans it: R1's "when the plan
+    /// is made"), and every base's path (`based`): a file is in the line
+    /// where its synced base is (the lead's ruling on the eighth review's
+    /// F1), and a base follows a folder's move that neither side's path of
+    /// a file removed since shows (the triage's cases a2 and d: files
+    /// moved into the share one by one, then their folder after them,
+    /// then removed on the device, are under `Team/d/` by their bases).
     fn tree(
         &self,
         dev: &BTreeMap<String, Vec<u8>>,
@@ -331,6 +336,7 @@ impl Judge {
             .into_iter()
             .chain(self.rested.iter().cloned())
             .chain(self.run_start.iter().cloned())
+            .chain(self.based.iter().cloned())
             .filter(|p| p.starts_with(prefix) && !moved.contains(p))
             .collect()
     }
@@ -352,7 +358,7 @@ impl Judge {
         w: &mut World,
         e: &mut Engine<MemStore>,
     ) -> Result<StepOutcome, TestCaseError> {
-        self.quiet_days(w.clock.now_ns());
+        self.quiet_days(w.clock.now_ns(), &waiting_sides(e));
         let dev_files = w.fs.user_files();
         let hearth_files = w.remote.files();
         for team in [false, true] {
@@ -435,14 +441,42 @@ impl Judge {
         }
     }
 
-    /// The engine's count ends after a quiet day (R1): so does the window.
-    fn quiet_days(&mut self, now: i64) {
-        for win in self.windows.values_mut() {
-            if !win.used.is_empty() && now - win.last_ns >= 24 * HOUR {
+    /// The engine's count ends after a quiet day (R1): so does the window,
+    /// but never while a change of its side waits in the journal (the
+    /// lead's ruling of 2026-12-05 on the seventh review's F1: a count
+    /// whose removals wait in the journal never runs out; the triage's
+    /// case a1 and the Windows run's case, where the judge ended home's
+    /// window a day after its last take while the count's removals still
+    /// waited). The journal does not say which mount's count holds an
+    /// operation (a node may have moved since it was counted), so a
+    /// counted change of a side waiting holds that side's windows of both
+    /// mounts.
+    fn quiet_days(&mut self, now: i64, waiting: &BTreeSet<Side>) {
+        for ((_, side), win) in &mut self.windows {
+            if !win.used.is_empty() && now - win.last_ns >= 24 * HOUR && !waiting.contains(side) {
                 *win = Window::default();
             }
         }
     }
+}
+
+/// The sides with a change of a counted kind in the engine's journal: a
+/// removal or an overwrite of the device (`DeleteLocal`, `Download`) or of
+/// Hearth (`DeleteRemote`, `DeleteRemoteFolder`, `Upload`), as the guard
+/// counts them (docs/core-design.md, "The guards around a pass", point 1).
+fn waiting_sides(e: &Engine<MemStore>) -> BTreeSet<Side> {
+    use crate::tree::OpKind;
+    crate::store::Store::ops(e.store())
+        .expect("readable")
+        .iter()
+        .filter_map(|o| match o.kind {
+            OpKind::DeleteLocal | OpKind::Download => Some(Side::Local),
+            OpKind::DeleteRemote | OpKind::DeleteRemoteFolder | OpKind::Upload => {
+                Some(Side::Remote)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Runs, judged, until rest, a question, or `limit` steps. A wake within
@@ -732,7 +766,7 @@ fn r1_case(
                 // A count whose question stands keeps no reading and does
                 // not run out (point 6): nor does its window.
                 if asked.is_none() {
-                    judge.quiet_days(w.clock.now_ns());
+                    judge.quiet_days(w.clock.now_ns(), &waiting_sides(&e));
                 }
                 if asked.is_none() {
                     asked = drive(&mut judge, &mut w, &mut e, BOUND)?;
@@ -1255,6 +1289,116 @@ fn regression_r1_folder_moves() {
     let mut failed = Vec::new();
     for (seed, budget, acts, at_end) in cases {
         if let Err(e) = r1_case(seed, budget, &acts, at_end) {
+            failed.push(format!("seed {seed}: {e}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The property's shrunk cases at 20,000 cases after the ninth review
+/// (f17-props-a/c/d.log; the GitHub run 47515630604 on Windows), traced
+/// one by one (the triage of 2026-12-05), each with the cause it had.
+///
+/// - c, the engine's: fourteen approved downloads of home's files waited
+///   in the journal when Hearth moved `d` into the share. The approval
+///   was looked for under the node's present mount, not found, so not
+///   checked, and the downloads ran at the new place with no question
+///   (MQ12: an approved item whose place changed counts afresh).
+#[test]
+fn regression_r1_an_approval_checked_where_it_was_given() {
+    let acts = [
+        Act::WebRemove(false, 9),
+        Act::WebReplace(false, 14),
+        Act::Days(1),
+        Act::Answer,
+        Act::WebMoveFolder(true),
+        Act::Unreached(25, 1),
+    ];
+    if let Err(e) = r1_case(71_839_618_025_794_333, 1000, &acts, false) {
+        panic!("{e}");
+    }
+}
+
+/// - a2 and d, the judge's: files the web moved from `d` into the share
+///   one by one, then the folder `d` moved after them, then removed on
+///   the device: their bases are under `Team/d/` through the followed
+///   folder move, so they are the share's line (the engine's 60); the
+///   judge's line read no bases and had 47.
+#[test]
+fn regression_r1_the_line_holds_the_files_by_their_bases() {
+    let cases: [(u64, usize, Vec<Act>); 2] = [
+        (
+            777_220_245_344_631_110,
+            8,
+            vec![
+                Act::LocalRemove(true, 12),
+                Act::Settle,
+                Act::Restart,
+                Act::WebMove(true, 19),
+                Act::Steps(15),
+                Act::LocalRemove(false, 20),
+                Act::WebMoveFolder(true),
+                Act::LocalRemove(false, 7),
+            ],
+        ),
+        (
+            7_969_631_988_889_184_319,
+            8,
+            vec![
+                Act::WebRemove(true, 12),
+                Act::LocalRemove(false, 15),
+                Act::Steps(1),
+                Act::WebMove(true, 21),
+                Act::WebMoveFolder(true),
+                Act::LocalRemove(false, 13),
+            ],
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (seed, budget, acts) in cases {
+        if let Err(e) = r1_case(seed, budget, &acts, false) {
+            failed.push(format!("seed {seed}: {e}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// - a1 and the Windows run's case, the judge's: the judge ended home's
+///   window a day after its last take while the engine's count still
+///   had removals waiting in the journal, which never runs out (the
+///   lead's ruling of 2026-12-05 on the seventh review's F1).
+#[test]
+fn regression_r1_a_window_stays_while_its_removals_wait_in_the_journal() {
+    let cases: [(u64, Vec<Act>); 2] = [
+        (
+            1_603_941_683_841_435_854,
+            vec![
+                Act::WebRemove(false, 21),
+                Act::LocalRemove(true, 5),
+                Act::Unreached(1, 1),
+                Act::WebReplace(true, 9),
+                Act::WebReplace(false, 3),
+                Act::Answer,
+                Act::WebMove(true, 4),
+                Act::Days(1),
+            ],
+        ),
+        (
+            21_307_035_847_832_478,
+            vec![
+                Act::WebRemove(false, 17),
+                Act::Settle,
+                Act::Answer,
+                Act::WebRemove(false, 4),
+                Act::Steps(4),
+                Act::LocalEdit(true, 7),
+                Act::Days(1),
+            ],
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (seed, acts) in cases {
+        if let Err(e) = r1_case(seed, 1000, &acts, true) {
             failed.push(format!("seed {seed}: {e}"));
         }
     }

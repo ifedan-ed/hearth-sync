@@ -6,6 +6,17 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: an approval looked for in every mount at its operation's step (the R1 property's case c): not measured, the cost by reading
+
+At the step of an operation of a counted kind not yet begun, the check
+that its approved items are still as shown (`approvals_no_longer_as_shown`)
+now reads the mount table once and each item's mark in every mount (one
+point read per mount per item), where it read the mark under the node's
+present mount only and the table only when a mark was found. For a
+file's operation with a few mounts that is a few point reads; for a
+folder's delete on Hearth, the files below it times the mounts. It runs
+once per such step, not per pass.
+
 ## 2026-12-05: the read of a folder while anything is listed: the mounts read once, not once per mount (counts, not times)
 
 A read of a folder, while any item is listed, looks for listed items it

@@ -1195,6 +1195,16 @@ impl<S: Store> Engine<S> {
     /// longer one the guard counts). An item with no print (approved by
     /// an engine before schema 15) is counted afresh at its next plan,
     /// not here.
+    ///
+    /// An item's mark is looked for in every mount: it stays under the
+    /// mount the item was approved in, and the item may have left it since
+    /// (Hearth moved its folder into a share). Looked for under the node's
+    /// present mount only, the approval of such an item was not found, so
+    /// not checked, and fourteen approved downloads ran at their new place
+    /// with no question (the R1 property's case c, seed
+    /// 71839618025794333; MQ12: an approved item whose place changed
+    /// counts afresh). Its print, which names the whole path on Hearth,
+    /// is then not the one shown.
     pub(super) fn approvals_no_longer_as_shown(&self, op: &OpRow) -> EngineResult<Vec<NodeId>> {
         let Some(side) = mass_side(op.kind) else {
             return Ok(Vec::new());
@@ -1202,39 +1212,36 @@ impl<S: Store> Engine<S> {
         if super::exec::begun_for_mass(op) {
             return Ok(Vec::new());
         }
-        let Some(rec) = self.store.node(op.node)? else {
+        if self.store.node(op.node)?.is_none() {
             return Ok(Vec::new());
-        };
-        let items = if op.kind == OpKind::DeleteRemoteFolder {
-            self.remote_files_below(op.node)?
-        } else {
-            vec![op.node]
-        };
-        let mut mounts = None;
+        }
+        let items = self.op_items(op)?;
+        let mounts: BTreeMap<MountId, crate::tree::MountRow> = self
+            .store
+            .mounts()?
+            .into_iter()
+            .map(|m| (m.id.clone(), m))
+            .collect();
         let mut stale = Vec::new();
         for item in items {
-            let Some(mark) = self.store.mass_counted(&rec.mount, side, item)? else {
-                continue;
-            };
-            let Some(shown) = mark
-                .shown
-                .filter(|_| mark.approved && mark.kind == Some(op.kind))
-            else {
-                continue;
-            };
-            if mounts.is_none() {
-                mounts = Some(
-                    self.store
-                        .mounts()?
-                        .into_iter()
-                        .map(|m| (m.id.clone(), m))
-                        .collect::<BTreeMap<_, _>>(),
-                );
-            }
-            if let Some(m) = &mounts
-                && self.mass_print(item, m)? != shown
-            {
-                stale.push(item);
+            let mut now = None;
+            for mount in mounts.keys() {
+                let Some(mark) = self.store.mass_counted(mount, side, item)? else {
+                    continue;
+                };
+                let Some(shown) = mark
+                    .shown
+                    .filter(|_| mark.approved && mark.kind == Some(op.kind))
+                else {
+                    continue;
+                };
+                if now.is_none() {
+                    now = Some(self.mass_print(item, &mounts)?);
+                }
+                if now != Some(shown) {
+                    stale.push(item);
+                    break;
+                }
             }
         }
         Ok(stale)
