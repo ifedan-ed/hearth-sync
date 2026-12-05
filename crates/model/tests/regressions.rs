@@ -17970,29 +17970,6 @@ settle
 settle
 "#;
 
-/// The device `name` lists its file at `path` `read_only_edit` at the
-/// first settled point of `t` at which its disk holds the content `h`
-/// there, and Hearth holds `h` nowhere.
-fn listed_read_only_edit(t: &Trace, name: &str, path: &str, h: &str) -> bool {
-    t.steps
-        .iter()
-        .filter(|s| matches!(s.event, Event::Settled))
-        .find(|s| {
-            s.after
-                .devices
-                .get(name)
-                .is_some_and(|d| d.tree.hash_at(path).is_some_and(|x| x == h))
-        })
-        .is_some_and(|s| {
-            !s.after.server.tree.holds(h)
-                && s.after.devices.get(name).is_some_and(|d| {
-                    d.listed
-                        .get(&ListedAt::Device(path.to_string()))
-                        .is_some_and(|why| why == "read_only_edit")
-                })
-        })
-}
-
 /// The device `name` holds, at the last settled point of `t`, a conflict
 /// copy beside `path` with the content `h`, listed `read_only_create`,
 /// and nothing at `gone`; Hearth holds `h` nowhere.
@@ -18020,13 +17997,74 @@ fn copy_listed_read_only_create(t: &Trace, name: &str, path: &str, h: &str, gone
         })
 }
 
+/// The device `name` holds, at the first settled point of `t` at which
+/// its folder `folder` holds Hearth's `hearths` at `path`, beside it the
+/// conflict copy of `path` with `h`; with `listed`, that copy listed
+/// `read_only_edit`; and Hearth holds `h` (`on_hearth`) or not.
+fn held_beside_its_copy(
+    t: &Trace,
+    name: &str,
+    path: &str,
+    hearths: &str,
+    h: &str,
+    listed: bool,
+    on_hearth: bool,
+) -> bool {
+    t.steps
+        .iter()
+        .filter(|s| matches!(s.event, Event::Settled))
+        .find(|s| {
+            s.after
+                .devices
+                .get(name)
+                .is_some_and(|d| d.tree.hash_at(path).is_some_and(|x| x == hearths))
+        })
+        .is_some_and(|s| {
+            let d = &s.after.devices[name];
+            let copy = d.tree.entries.iter().find(|(p, k)| {
+                p.starts_with(&format!("{path} (conflict {name}, "))
+                    && k.hash().is_some_and(|x| x == h)
+            });
+            s.after.server.tree.holds(h) == on_hearth
+                && copy.is_some_and(|(p, _)| {
+                    d.listed
+                        .get(&ListedAt::Device(p.clone()))
+                        .is_some_and(|why| why == "read_only_edit")
+                        == listed
+                })
+        })
+}
+
+/// Point 3 in the person's folder at a mount's place, by the lead's
+/// ruling on the conflict copy (2026-12-04): "Hearth's version is
+/// restored at the file's device place. On the device both files stay
+/// where the hold has them (inside the held folder) ... Where CREATE is
+/// refused too, the copy stays on the device, listed." (Before, the
+/// edited file stayed at `Club/f`, listed itself, and Hearth's version
+/// never came back.)
 #[test]
 fn ruling_holds_point_3_the_file_is_listed_itself_inside_the_persons_folder() {
     let sc = Scenario::parse(RULING_HOLDS_RIGHTS_OWN_FOLDER).expect("the scenario");
     let t = run(&sc, Mutant::None);
-    assert!(listed_read_only_edit(&t, "Desk", "Club/f", "c9"));
+    assert!(held_beside_its_copy(
+        &t, "Desk", "Club/f", "c1", "c9", true, false
+    ));
     passes_text(RULING_HOLDS_RIGHTS_OWN_FOLDER);
     held_edit_reported(RULING_HOLDS_RIGHTS_OWN_FOLDER);
+    // Where the share gives CREATE: the copy goes up beside the entry,
+    // and on the device both stay in the held folder, nothing listed.
+    let may_create = RULING_HOLDS_RIGHTS_OWN_FOLDER.replace(
+        "perms=1 at-start=yes kind=share",
+        "perms=5 at-start=yes kind=share",
+    );
+    let t = run(
+        &Scenario::parse(&may_create).expect("the scenario"),
+        Mutant::None,
+    );
+    assert!(held_beside_its_copy(
+        &t, "Desk", "Club/f", "c1", "c9", false, true
+    ));
+    passes_text(&may_create);
 }
 
 /// Point 3 for the two rows that need CREATE, in a share that gives READ
@@ -24337,4 +24375,56 @@ fn nfs_companion_a_folder_with_a_known_child_or_a_child_lost_is_reported() {
         INVERSION_AS_REMADE,
     );
     assert!(deleted_with(&lost_ext4), "{}", all_found(&lost_ext4));
+}
+
+/// The lead's ruling on a file moved into the person's folder at a
+/// mount's place and edited there, whose entry the web deletes and makes
+/// anew at the same path: "row B, then Hearth's keeps the name, the
+/// device's becomes exactly one conflict copy uploaded beside it; on the
+/// device the file takes the copy's name once inside the held folder and
+/// its move waits with the folder."
+const HELD_DELETE_AND_RECREATE: &str = "hearth-sync-scenario 2\nseed 98\ndevice \"Desk\" ext4 +0\n\
+    mount \"n5\" trash=yes versions=yes perms=31 at-start=no kind=share\n---\n\
+    web mkdir \"d2\"\nweb create \"d2/n2\" c4\nsettle\nfault \"Desk\" offline\n\"Desk\" mkdir \"n5\"\n\
+    \"Desk\" create \"n5/own\" c14\n\"Desk\" rename \"d2/n2\" \"n5/n2\"\n\"Desk\" edit \"n5/n2\" c9\n\
+    admin share-arrive \"n5\"\nweb delete \"d2/n2\"\nweb create \"d2/n2\" c7\nfault \"Desk\" online\nsettle\n";
+
+#[test]
+fn ruling_held_delete_and_recreate_the_file_takes_its_copys_name_in_the_held_folder() {
+    let t = run(
+        &Scenario::parse(HELD_DELETE_AND_RECREATE).expect("the scenario"),
+        Mutant::None,
+    );
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    let end = &t.steps.last().expect("a step").after;
+    let copies = |tree: &Shared, folder: &str| -> Vec<(String, Option<String>)> {
+        tree.entries
+            .iter()
+            .filter(|(p, _)| p.starts_with(&format!("{folder}/n2 (conflict Desk, ")))
+            .map(|(p, k)| (p.clone(), k.hash().cloned()))
+            .collect()
+    };
+    // Hearth: its new file keeps the name, one copy beside it.
+    assert_eq!(
+        end.server.tree.hash_at("d2/n2").map(String::as_str),
+        Some("c7")
+    );
+    let on_hearth = copies(&end.server.tree, "d2");
+    assert_eq!(on_hearth.len(), 1, "{on_hearth:?}");
+    assert_eq!(on_hearth[0].1.as_deref(), Some("c9"));
+    // The device: the file under the copy's name, inside the held folder.
+    let d = &end.devices["Desk"];
+    assert_eq!(d.tree.get("n5/n2"), None, "{:?}", d.tree.entries);
+    let on_device = copies(&d.tree, "n5");
+    assert_eq!(on_device.len(), 1, "{:?}", d.tree.entries);
+    assert_eq!(on_device[0].1.as_deref(), Some("c9"));
+    assert_eq!(
+        on_device[0].0.strip_prefix("n5/"),
+        on_hearth[0].0.strip_prefix("d2/")
+    );
 }
