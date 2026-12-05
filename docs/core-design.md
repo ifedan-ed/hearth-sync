@@ -253,6 +253,30 @@ between two looks:
    the number stays the first test, as it is. ext4 hands a freed
    number out again at once, and its birth time is stable.
 
+8. Of files, on every volume, and the one window no test can reach
+   (the test kit acts between the engine's calls of the disk, never
+   inside a step's own sequence of them): a save into a file that
+   keeps its size and puts the old modification time back,
+   - into a downloaded file between its landing at its name and the
+     record of it, in the same run (`downloaded_pictures`: "the
+     engine's own" is the journal's number with the size and
+     modification time read just before the file was put in place), or
+   - into the old file of a download that is undone, while it is off
+     its name or before the record (`download_unswap`: number, size
+     and modification time),
+   is recorded with the hash the engine held. The change time cannot
+   tell either, because the engine's own renames move it inside the
+   same window. Nothing closes it: the only witness left is the
+   content, and reading every downloaded file once more after its
+   landing would double the disk work of every download for a save
+   that must fall into a few calls and forge its time. The cost is
+   bounded: the save is not sent until the file changes again; it is
+   never lost, since before anything replaces or removes a file its
+   content is compared under a temporary name and a content that is
+   not the recorded one is kept (R24, I2). After a stop the window
+   does not exist: the content is read (`downloaded_pictures`, rule 1
+   of the decision of 2026-12-05).
+
 Limits 2, 4 and 5 are those where content of the person's reaches a
 share they did not put it in; limit 2 also replaces and deletes there.
 In 1 and 2 the deletions are what the person's own removals mean anyway. The
@@ -591,10 +615,11 @@ A hold keeps names and moves, never unsent content.
   base of its own (seed 21407).
 
 - An item with a base whose entry Hearth deleted, standing below a
-  folder held out of sync, stays an item of the mount it left and goes
-  up new in its last synced folder there, under that mount's rights; a
-  hold never keeps unsent content (finding 5 of the second review of
-  2026-12-04).
+  folder held out of sync, goes up new in its last synced folder,
+  under the rights of that folder's mount, whichever mount its node is
+  counted in meanwhile (it passes to the mount around it, as outside a
+  hold); a hold never keeps unsent content (finding 5 of the second
+  review of 2026-12-04; third review, must fix 2).
 
 - A conflict copy the engine makes below a held folder for a file whose
   entry is in another mount this device syncs is an item of that mount

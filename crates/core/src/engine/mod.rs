@@ -469,7 +469,8 @@ pub struct Engine<S: Store> {
     next_slow_retry_ns: Option<i64>,
     /// When free space is measured again for the items listed as waiting
     /// for space (`ProblemKind::NoSpace`); none while nothing waits. In
-    /// memory: a start plans every listed item again, which measures.
+    /// memory: a start sets it to the start, and the first look stops it
+    /// where nothing is so listed.
     next_space_check_ns: Option<i64>,
     /// The clock every timer above is read on (`timeline`).
     timeline: timeline::Timeline,

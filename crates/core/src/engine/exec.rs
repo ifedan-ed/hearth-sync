@@ -1950,6 +1950,17 @@ impl<S: Store> Engine<S> {
     /// room again when it begins (`no_room_for`), so this choice only
     /// spares replanning what cannot fit. Without anything waiting the
     /// timer stops.
+    ///
+    /// The listing of an item that fits ends here: its reason, no room,
+    /// has ended, and what the item does next is the plan's to say (a
+    /// download that meets a full disk after all is listed again by its
+    /// own refusal). Left until a download of it was done, the listing
+    /// outlived its reason wherever the next plan was not that download:
+    /// a file listed for space that the person then replaced by a folder
+    /// waited for the folder's name, the folder was listed `name_clash`
+    /// against "an item that cannot sync", and both stayed listed for
+    /// good with room on the disk (review of 2026-12-05, third round,
+    /// must fix 1).
     pub(super) fn check_space(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<()> {
         let mut waiting: Vec<ProblemRow> = self
             .store
@@ -1986,6 +1997,7 @@ impl<S: Store> Engine<S> {
                 .map_or(0, |r| r.size);
             if need <= room {
                 room -= need;
+                self.clear_problem(n, &mut b);
                 b.push(Write::MarkDirty(n));
             } else {
                 still_waiting = true;
@@ -2358,6 +2370,14 @@ impl<S: Store> Engine<S> {
         name: &LocalName,
         target: &LocalPath,
     ) -> EngineResult<FsResult<(LocalRow, SyncedRow)>> {
+        // Whatever stands at the target is pictured as a file here, a
+        // folder the person made there too (third review, note N6): it
+        // is not the engine's (no folder has the downloaded content),
+        // so its picture has no hash, and the scanner's next read finds
+        // the folder as the retype it is. Proven at every cut by the
+        // replay scenes with a folder at the name; asking the kind
+        // first would add a second way through every one of those
+        // paths for the same end.
         let mut l = match self.fresh_local(
             env,
             op.node,
@@ -2375,6 +2395,23 @@ impl<S: Store> Engine<S> {
         // DP3 survive: the read alone gives the same answer): a download
         // finished in the run that wrote it is not read twice, and a
         // file of another size is not read at all.
+        //
+        // The window nobody can test (docs/core-design.md, "A folder's
+        // identity", limit 8): in the run that wrote the file, "the
+        // engine's own" is the journal's number with the size and
+        // modification time read just before the file was put in place.
+        // A save into that file, of the same size, that puts the old
+        // modification time back, in the few calls between the landing
+        // and this look, passes as the engine's. Nothing here closes it:
+        // the change time cannot tell, since the engine's own rename
+        // moved it after `placed` was read, and reading every file
+        // again after its landing would double the disk work of every
+        // download. What it costs is bounded: the save is recorded as
+        // Hearth's content and is not sent until the file changes
+        // again; it is never lost, because a file is compared by its
+        // content, under a temporary name, before anything replaces or
+        // removes it (R24), and a content that is not the recorded one
+        // is kept.
         let written = t.as_ref().and_then(|t| t.new_file_id) == Some(l.file_id)
             && self.runtime.get(&op.id).and_then(|r| r.placed) == Some((l.size, l.mtime_ns));
         let ours = written
@@ -2768,6 +2805,14 @@ impl<S: Store> Engine<S> {
         // change time, which its picture follows, so the scan sees nothing.
         // Only the old file itself, unchanged, is recorded so: a file the
         // person put at the name since is read by the scanner instead.
+        // The same window as in `downloaded_pictures` (limit 8 of
+        // docs/core-design.md, "A folder's identity"): a save of the
+        // same size with the old modification time put back, into the
+        // old file while it was off its name or just after, keeps the
+        // old hash here, since the swaps moved the change time and it
+        // cannot tell. Nothing closes it; the cost is the same (not
+        // sent until the file changes again, never lost: R24's
+        // comparison by content before any replace or removal).
         let mut b = Vec::new();
         let unchanged = self
             .outside(env)?

@@ -27,6 +27,15 @@ docs/decisions.md has each point in full. One commit per item.
   a living item; the measured facts are under limit 7 in
   docs/core-design.md. Core library tests on the merged tree: 722
   pass; clippy and fmt clean.
+- Item 2, the review's third round (origin/review-core9). Must fix 1:
+  a listing for space ends when the room is measured to be there, and
+  a start measures at once (`check_space`, `start_recover`); older
+  than the reviewed delta (run on the tree before 6702f9e). Must fix
+  2: HB1 survives, as the reviewer said; the branch is removed. Limit
+  8 written (the same-size save with its time put back inside one
+  run). `tests/rv9.rs`, 3 scenes, 2 fail before. Core library tests:
+  731 before, 734 after. Mutants SP1, SP2 killed. Notes N1, N3, N6 and
+  TR1 answered in decisions.md; N3 is with the lead.
 - The heavy run's one red test, `crates/store/tests/crash.rs`: its
   writer made nodes without their mount, which `check_consistency`
   refuses since 0242c07; the check is right, the fixture now writes the

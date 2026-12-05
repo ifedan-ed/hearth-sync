@@ -40,6 +40,7 @@ mod rv8_crash_looks;
 mod rv8_looks;
 mod rv8_mass;
 mod rv8_replay;
+mod rv9;
 mod unconverged;
 
 use std::collections::{BTreeMap, BTreeSet};

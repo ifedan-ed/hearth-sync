@@ -2,6 +2,82 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the review's third round (origin/review-core9, docs/reviews/2026-12-05-core-fixes-3.md): a listing for space ends when the room is there; the branch no scene told is gone; limit 8
+
+Must fix 1. A download listed `no_space`, then the file replaced by a
+folder holding a file: the file stayed listed `no_space` with room on
+the disk and the folder `name_clash`, "held on Hearth by an item that
+cannot sync", for good. Root cause: the listing for space ended only
+when a download of the item was done. The space timer measured, found
+room and had the item planned again, but its plan was no longer the
+download (it waited for the folder at its name), so the listing stood;
+the folder, asking whether the holder of its name can sync, read that
+listing as a reason of the holder's own (which it is, while it is
+true), and was listed against it. After a stop it was worse: the timer
+is memory and nothing measured at all. It is older than the reviewed
+delta: the scene fails the same way on the tree before 6702f9e (run).
+Now the listing ends where its reason ends: `check_space` takes the
+listing of an item that fits away as it has it planned again (a
+download that meets a full disk after all is listed again by its own
+refusal), and a start makes the timer due at once. The folder, listed
+against the file, is woken by the listing's end, steps aside under a
+conflict copy's name (Hearth changed the file, so the name is
+Hearth's: E10) and goes up; Hearth's file comes down. Regressions,
+tests/rv9.rs: `rv9_a_download_listed_for_space_and_the_file_replaced_by_a_folder`
+(with and without a stop; fails before),
+`rv9_a_download_listed_for_space_stays_listed_while_the_disk_is_full`
+(the other side: both listed while the disk is full, the room measured
+once a period, both ended when room returns; fails before at its end)
+and `..._and_a_save_into_the_file` (a neighbour). Mutants SP1, SP2
+killed.
+
+Must fix 2. The branch 5652339 added to `plan` (an item with a base
+whose entry Hearth deleted, below a hold, stays in the mount it left)
+is told by no scene: the reviewer is right, and the belief written with
+that commit (mutant HB1 killed) was wrong. HB1 run at this head against
+the whole core library suite: survives. The other half of that commit
+(the own-mount check removed from `place_onto_hearth`) gives the ruled
+end alone, whichever mount the node is counted in, and the scene's
+`held_later` halves already ran a node passed to the mount around it.
+No scene was found that needs the branch, so it is removed, with the
+texts that described it (the code's, docs/core-design.md). The ruling
+(the edit goes up in the share it left, under the share's rights, or is
+listed `read_only`) stands and its scene passes unchanged.
+
+Limit 8 (docs/core-design.md, "A folder's identity"; stated at
+`downloaded_pictures` and `download_unswap`): a save of the same size
+that puts the old modification time back, inside one run between a
+download's landing and its record, or into the old file of a download
+that is undone, is recorded with the hash the engine held. Nothing
+closes it; it is never lost (R24's comparison by content before any
+replace or removal), only unsent until the file changes again.
+
+The notes, each acted on or answered:
+
+- N1 (Hearth's content, in place on the device, replaced by the
+  person's file before the record: their file goes up as an edit of
+  it): no change. It is the rule of any save over a synced file; on a
+  mount without versions Hearth's content is gone from Hearth, as
+  after any such save.
+- N2, N4, N5, N7, N8, N9: nothing asked.
+- N3 (a file saved several times while Hearth cannot be reached):
+  built as a probe and true: from the fifth save the file is listed
+  `still_changing`, "still being written", until it syncs; nothing is
+  lost and the listing ends with the upload. Whether saves made while
+  nothing of the file could be sent should count is not decided by the
+  plan: sent to the lead, not changed.
+- N6 (`downloaded_pictures` pictures a folder at the target as a
+  file): answered at the code, not changed. The picture has no hash
+  and the scanner's read finds the retype; the replay scenes prove it
+  at every cut, and asking the kind first would add a second way
+  through each of those paths for the same end.
+- TR1 (the removal's look at the name, `delete_done_writes`): the
+  reviewer did not find it under that name; it is in the mutant list
+  (the reviewer's R1) and in the table of docs/progress.md now.
+- The reviewer's D1n (the run's test without the journal's number)
+  survives for the reason of limit 8's window; DP2, DP3, DP5, DP8, CS4
+  as before.
+
 ## 2026-12-05: news told under the old path of a folder the engine moved is read where the folder is now (the lead's ruling)
 
 Found while building the entry on folders known by their number alone,

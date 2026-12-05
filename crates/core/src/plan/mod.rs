@@ -928,15 +928,15 @@ impl<'a> Planner<'a> {
             // outside the read-only share (the simulator's seed 20841).
             let gone = if rec.remote.is_none() {
                 match self.local_child_survives(n)? {
-                    // Below a folder held out of sync it stays an item
-                    // of the mount it left: a hold never keeps unsent
-                    // content, so the rows send it up new in its last
-                    // synced folder there, under that mount's rights
-                    // (`place_onto_hearth`; the lead's ruling on finding
-                    // 5 of the second review of 2026-12-04). Passed to
-                    // the mount around it, it waited behind the hold,
-                    // unsent and unlisted.
-                    Some(true) if self.hold_above(&rec)?.is_some_and(|(_, held)| held) => true,
+                    // Also below a folder held out of sync: a hold never
+                    // keeps unsent content, and the rows send the item up
+                    // new in its last synced folder, under the rights of
+                    // that folder's mount, whichever mount the node is
+                    // counted in (`place_onto_hearth`; the lead's ruling
+                    // on finding 5 of the second review of 2026-12-04).
+                    // A branch that kept such a node in the mount it
+                    // left changed no end and was told by no scene; it
+                    // is gone (third review, must fix 2).
                     Some(true) => {
                         let mut w =
                             vec![Write::PutNode(n, prec.mount.clone()), Write::MarkDirty(n)];
@@ -1788,8 +1788,8 @@ impl<'a> Planner<'a> {
     /// a conflict copy the engine made of a file waiting in the held
     /// folder (A at the entry, `content_at_the_entry`), the folder of
     /// that file's entry, so the copy stands beside it; in both cases
-    /// under the name the item has on the device, and only inside the
-    /// node's own mount. The base then
+    /// under the name the item has on the device, under the rights of
+    /// that folder's mount. The base then
     /// records the place sent (`exec`), and the item's place on the device
     /// reads as the person's move, which waits with the held folder. With
     /// it the folder to wait at when the step must wait for one not on
@@ -1822,12 +1822,12 @@ impl<'a> Planner<'a> {
         });
         // That folder's mount decides the rights, whichever mount the
         // node is counted in: a held conflict copy is a node of its
-        // entry's mount (`is_a_held_copy_beside_an_entry`), an item with
-        // a base below a hold stays in its base's mount (`plan`), and
-        // one passed to the mount around it before the folder above
-        // came to be held is sent to its base's folder all the same,
-        // or listed there where that mount gives no right to create
-        // (`rv8_q5_...`, the `held_later` halves). The check that kept
+        // entry's mount (`is_a_held_copy_beside_an_entry`), and an
+        // item with a base passed to the mount around it (`plan`),
+        // before or after the folder above came to be held, is sent to
+        // its base's folder all the same, or listed there where that
+        // mount gives no right to create (`rv8_q5_...`, all four
+        // halves). The check that kept
         // such an item where it stood (mutant A8) is gone with its
         // reason: it made the item wait behind the hold.
         if let Some(there) = there
