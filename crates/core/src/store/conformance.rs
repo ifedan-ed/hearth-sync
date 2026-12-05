@@ -214,6 +214,7 @@ fn synced(n: u64, parent: Option<u64>, name: &str, kind: Kind) -> SyncedRow {
         // Both values of the mark travel through both stores.
         trashed: (n % 2 == 1).then(|| RemoteId(format!("was-r{n}"))),
         removed_alone: n.is_multiple_of(3),
+        outside_versions: n % 4 == 1,
     }
 }
 
@@ -1338,12 +1339,56 @@ pub fn journal_reads_agree_with_the_whole_journal<S: Store>(
     }
 }
 
+/// `MarkOutsideVersions` marks the base as it stands when the write
+/// applies (E85): a base written earlier in the same batch is the one
+/// marked, with every other field as written; a node without a base
+/// (none ever, or one removed earlier in the batch) gets none; a marked
+/// base stays marked.
+///
+/// # Panics
+///
+/// When the store breaks that promise.
+pub fn marks_a_base_outside_versions_as_it_stands<S: Store>(make: &dyn Fn() -> S) {
+    let mut s = make();
+    s.apply(base_batch()).expect("base batch applies");
+    let mut fresh = synced(3, Some(2), "renamed.txt", Kind::File);
+    fresh.outside_versions = false;
+    s.apply(vec![
+        Write::PutSynced(fresh.clone()),
+        Write::MarkOutsideVersions(NodeId(3)),
+        Write::DelSynced(NodeId(2)),
+        Write::MarkOutsideVersions(NodeId(2)),
+        Write::MarkOutsideVersions(NodeId(4)),
+    ])
+    .expect("applies");
+    let base = |s: &S, n: u64| s.node(NodeId(n)).expect("reads").and_then(|r| r.synced);
+    assert_eq!(
+        base(&s, 3),
+        Some(SyncedRow {
+            outside_versions: true,
+            ..fresh.clone()
+        })
+    );
+    assert_eq!(base(&s, 2), None, "a removed base is not brought back");
+    assert_eq!(base(&s, 4), None, "no base is made");
+    s.apply(vec![Write::MarkOutsideVersions(NodeId(3))])
+        .expect("applies");
+    assert_eq!(
+        base(&s, 3),
+        Some(SyncedRow {
+            outside_versions: true,
+            ..fresh
+        })
+    );
+}
+
 /// Runs the whole suite.
 pub fn run_all<S: Store>(make: &dyn Fn() -> S, random_seeds: std::ops::Range<u64>) {
     round_trips_every_row(make);
     journal_reads_agree_with_the_whole_journal(make, 0..200);
     constraints_refuse_whole_batches(make);
     removing_a_node_cascades(make);
+    marks_a_base_outside_versions_as_it_stands(make);
     injected_failures_at_every_write_point(make);
     agrees_with_the_reference_on_random_batches(make, random_seeds);
 }

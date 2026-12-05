@@ -141,6 +141,7 @@ fn review4_g4_q1_an_item_linked_or_with_a_base_is_not_adopted() {
         exec: false,
         trashed: None,
         removed_alone: false,
+        outside_versions: false,
     });
     let own_entry = {
         let mut r = crate::tree::RemoteRow {

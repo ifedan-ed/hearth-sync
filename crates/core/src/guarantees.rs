@@ -281,8 +281,18 @@ pub fn i6_no_deletion_from_missing_root(
 /// I8: when idle, every node not listed as a problem and in a synced mount
 /// has its three pictures equal: content hashes, kinds and NFC names and
 /// places; or none of them. A node inside a listed folder is covered by
-/// that listing.
+/// that listing. Converged or listed, nothing else: a node that waits
+/// behind a listed one is not excused here (the lead's ruling on the
+/// fourteenth review's F4: the engine's own wait records are no
+/// guarantee); I10 excuses it, trusted only by a runner that checks
+/// the waits itself.
+#[must_use]
 pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
+    i8_unconverged(obs, &BTreeSet::new())
+}
+
+/// I8's check with the nodes `excused` taken as covered too.
+fn i8_unconverged(obs: &Observation, excused: &BTreeSet<NodeId>) -> Vec<Violation> {
     let selected: BTreeSet<_> = obs
         .mounts
         .iter()
@@ -291,8 +301,7 @@ pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
         .collect();
     let problems = listed_nodes(obs);
     let mut inside = inside_listed(obs, &problems);
-    // And the nodes that wait for a listed node (E10).
-    inside.extend(obs.inside_listings.iter().copied());
+    inside.extend(excused.iter().copied());
     // Hearth's id of each node, to compare a local parent with a remote
     // one: the same place is the same folder on all three pictures.
     let remote_ids: BTreeMap<NodeId, &RemoteId> = obs
@@ -468,10 +477,18 @@ fn inside_listed(obs: &Observation, listed: &BTreeSet<NodeId>) -> BTreeSet<NodeI
 
 /// I10: when idle, every node that is not converged is listed with a
 /// reason (or waits in an operation in flight).
+///
+/// A node that waits behind a listed one (E10, `Observation::
+/// inside_listings`) counts as listed here: that listing covers it. The
+/// wait is the engine's own record, so a runner that relies on this
+/// checks the waits itself (the test kit's `waits_hold_when_decided_again`:
+/// every waiting node decided again at rest changes nothing); without
+/// that, a stale wait would pass (the fourteenth review, F4).
 #[must_use]
 pub fn i10_problems_listed(obs: &Observation) -> Vec<Violation> {
     let busy: BTreeSet<NodeId> = obs.ops.iter().map(|o| o.node).collect();
-    i8_converged(obs)
+    let behind: BTreeSet<NodeId> = obs.inside_listings.iter().copied().collect();
+    i8_unconverged(obs, &behind)
         .into_iter()
         .filter(|x| {
             // The node id is the first word of I8's detail.

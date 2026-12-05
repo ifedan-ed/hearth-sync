@@ -746,9 +746,8 @@ the cell into its first step and checks that step's preconditions:
   twice as much for every level of a chain (the twelfth review's F2).
   A wait for any operation (here, and in `move_local`'s circle branch)
   whose waits lead to a listed item is a wait for that item instead
-  (`Planner::listed_on_the_way`; only a listed item its listing holds
-  from a place it should go to, `held_where_it_is`, not one listed for a
-  note while it syncs on; or a node already waiting inside a listing; the
+  (`Planner::listed_on_the_way`; any listed item, or a node already
+  waiting inside a listing; the
   way walked on whichever side each node moves, and woken by a change of
   any node on it, `Engine::watching`): the waiting node is inside its listing
   (E10), never listed `Stuck` (the twelfth review's F5); a new listing
@@ -1097,6 +1096,17 @@ A hold keeps names and moves, never unsent content.
   between two answers taken for a mount and side, no more than the line
   is removed or overwritten there without a question, and no question
   is asked again and again for the same plan.
+- The guard against a stall (`list_stuck`): with nothing in the journal
+  and nodes waiting, every waiting node decides again once per stall;
+  at the next stall a node still waiting is listed `Stuck` unless it
+  waits behind a listed item (its way, decided now, passes that listing;
+  E10). A wait record alone never spares a node (the lead's ruling on
+  the fourteenth review's F4).
+- A write refused for a cause R46's slow retry waits out (423 `locked`,
+  507 `quota`, 503 `scan_unavailable`) lists its item, and the listing
+  holds it: no write of that item goes to Hearth before the slow period
+  since the listing or the lock's end (`slow_retry_due`), whatever marks
+  it dirty meanwhile, across a start too (R46, E23).
 - A folder Hearth said to list (`list: true`, or a folder that crossed
   from another mount) is a row (`FolderListRow`) from the batch that
   applies its upsert, with the cursor past it, to the batch that applies
@@ -1241,7 +1251,14 @@ synced content is then removed where Hearth keeps it (a replace on a
 mount with versions or by an identical content; a removal whose entry
 left by a `trashed` marker on a mount with versions, R37 and E61, or whose entry's current file holds the
 same content, or, asked of the hash check, any current file of the mount, E34) and otherwise moved to the computer's trash, as the
-journalled state `Trashing`. A refusal of the trash undoes the step
+journalled state `Trashing`. "A mount with versions" is the node's
+mount now, held, not left, and keeping versions, for a base that has
+not left a mount without them since it was recorded: a node that passes
+out of a mount that keeps none (rule 4 of the feed, a restore into
+another mount, a departed mount's folder becoming the person's own) has
+its base marked `outside_versions` (schema 20, `Write::MarkOutsideVersions`),
+because the replace or removal may have been made while the entry was
+there (E85). A base recorded afresh starts unmarked. A refusal of the trash undoes the step
 (`Restoring`: a removal's file renamed back, written down first; a
 replace swapped back and the downloaded file dropped), and the item is
 listed `no_trash` until it or Hearth's side changes, or the person

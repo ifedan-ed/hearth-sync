@@ -487,6 +487,9 @@ impl<S: Store> Engine<S> {
                 self.drop_held_of_mount(env, m, &mut batch)?;
                 for n in self.store.mount_nodes(&m.id)? {
                     batch.push(Write::PutNode(n, home.id.clone()));
+                    if !m.versions {
+                        batch.push(Write::MarkOutsideVersions(n));
+                    }
                 }
                 batch.push(Write::DelMount(m.id.clone()));
                 continue;
@@ -650,6 +653,8 @@ impl<S: Store> Engine<S> {
         if let Some(home) = rehome {
             for n in self.store.mount_nodes(&m.id)? {
                 batch.push(Write::PutNode(n, home.clone()));
+                // A mount that left keeps nothing for this device (E85).
+                batch.push(Write::MarkOutsideVersions(n));
             }
         }
         // Listed at its folder, and only once that folder has been read
@@ -807,6 +812,7 @@ impl<S: Store> Engine<S> {
             batch.push(Write::MarkDirty(*n));
             self.refused.remove(n);
             self.lock_ends.remove(n);
+            self.lock_ended.remove(n);
             self.refused_moves.remove(n);
             self.swap_refused.remove(n);
             self.mismatches.remove(n);
@@ -1364,6 +1370,15 @@ impl<S: Store> Engine<S> {
         {
             return Ok(Upserted::KindChanged(r.mount));
         }
+        // The folder the entry was in before, to tell a move into another.
+        let old_parent = match held {
+            Some(n) => ov
+                .node(n)?
+                .and_then(|rec| rec.remote)
+                .and_then(|r| r.parent),
+            None => None,
+        };
+        let mut written = false;
         let row = |node: NodeId, old_listed: u64| RemoteRow {
             node,
             id: e.id.clone(),
@@ -1404,6 +1419,7 @@ impl<S: Store> Engine<S> {
                     ov.set_mount(n, m.id.clone())?;
                     ov.put_remote(row(n, r.listed))?;
                     ov.push(Write::MarkDirty(n));
+                    written = true;
                     // What is inside a folder that crossed mounts keeps
                     // numbers this mount's feed will not send, and the
                     // old mount marked it departed: list the folder so
@@ -1416,6 +1432,7 @@ impl<S: Store> Engine<S> {
                 Some(r) if e.seq > r.seq || (r.departed.is_some() && e.seq >= r.seq) => {
                     ov.put_remote(row(n, r.listed))?;
                     ov.push(Write::MarkDirty(n));
+                    written = true;
                     // A folder held only as departed left this mount's
                     // view and is back (moved out and in again): what
                     // is inside it is still marked departed and gets
@@ -1467,6 +1484,7 @@ impl<S: Store> Engine<S> {
                     }
                     ov.put_remote(row(n, 0))?;
                     ov.push(Write::MarkDirty(n));
+                    written = true;
                     // The device does not hold this id in its remote
                     // picture (a folder restored from the trash, whose
                     // node was found by its trash mark): what is
@@ -1484,9 +1502,31 @@ impl<S: Store> Engine<S> {
             ov.create_node(n, m.id.clone());
             ov.put_remote(row(n, 0))?;
             ov.push(Write::MarkDirty(n));
+            written = true;
             if e.kind == Kind::Folder && e.list {
                 list_folders.push(e.id.clone());
             }
+        }
+        // An entry that came into a folder (new there, or moved there) is
+        // a change of that folder's children on Hearth, which its own
+        // decision may rest on: a folder the person removed is made again
+        // for what Hearth holds in it (3.5, F), and waited for a child of
+        // its own meanwhile (`folder_deleted_locally`), not for one that
+        // arrives. It decides again (the fourteenth review's search, case
+        // 137173: a third device moved `b` into `a/p/q`, which the person
+        // had removed; `q` kept waiting for its old child, `b` for `q`,
+        // both inside a listing, and decided again both moved at once).
+        let new_parent = if e.id == m.root_remote {
+            None
+        } else {
+            e.parent.clone()
+        };
+        if written
+            && new_parent != old_parent
+            && let Some(p) = &new_parent
+            && let Some(pn) = ov.node_by_remote(p)?
+        {
+            ov.push(Write::MarkDirty(pn));
         }
         Ok(Upserted::Applied)
     }

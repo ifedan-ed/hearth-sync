@@ -2,6 +2,196 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: whether Hearth keeps the old content judges every mount the entry was in since the base (E85)
+
+The simulator's seed 23185: a file synced as c2 in a share that keeps no
+versions was edited on the web (c5) and moved into home, which keeps
+versions. The device followed the move, then downloaded c5 over c2 and
+removed c2 as though home's versions held it; the replace was made in
+the share, so c2 was nowhere (I1). The take-away step judged the mount
+the node is in at that moment only.
+
+The lead's rule: if either the source or the target mount keeps no
+versions, the old content goes to the computer's trash before the
+replace. Kept durably: a base carries `outside_versions` (schema 20),
+set by `Write::MarkOutsideVersions` (applied to the base as it stands, so
+a base written or removed earlier in the batch is the one marked or none
+is) whenever a node with a base leaves a mount that keeps no versions or
+has left: the feed's rule 4 and a restore into another mount (both
+through `Overlay::set_mount`), the home mount under another id when the
+old one kept none, and a departed mount's folder becoming the person's
+own (the three places that rehome its nodes). A base recorded afresh
+(both sides agreeing again) starts unmarked; one carried along keeps it.
+The replace and the removal both read `versions_keep_the_base`: the
+node's mount keeps versions and the base is not marked.
+
+Not taken: reordering the cell "move locally then download" so the
+content went first. It fixed the file moved by itself and missed a
+file whose folder the web moved (the file's own place never changes,
+its folder's mount does), and a share leaving between.
+
+Scenes (tests/e85_versions_across_mounts.rs), run on b5f5a1b first
+(.work/zc-e85-before.log: 3 failing, the file moved home, its folder
+moved home, the share leaving between) and after (.work/zc-e85-after.log:
+6 passing). The removal siblings (trashed in home after either move)
+and the move from home into a share without versions passed on the old
+code and stay as guards. Store: the v19 to v20 migration test and a
+conformance check of the mark.
+
+## 2026-12-05: the rc20 family's share-leaving cases (Stuck and stale), after 98ddfe5 and b5f5a1b
+
+- A move by the person into a folder inside a departed share's folder is
+  a move into the departed share (the lead's ruling on the fourteenth
+  review's F5) though that folder's own mount is another, unless a folder
+  between the item and the departed folder is one Hearth holds in a mount
+  still synced: that folder follows Hearth out of the departed folder
+  and takes the item with it (`Planner::left_with_a_departed_folder`, in
+  the F5 check and in `moved_copy_not_sent`). Without the exception the
+  rule turned 279 converging cases into copies kept in the departed
+  folder, listed nowhere (rc20 at 7cc1e42, c25-rc20.log against core-fix's
+  z7-rc20-150k.log). Scenes `a_move_into_a_folder_inside_a_departed_share`
+  (17261) and `known_departure_round_cases` (43938, 50074, 60311).
+- An entry that comes into a folder on Hearth, new or moved there, makes
+  that folder decide again (`upsert`): a folder the person removed waits
+  for one child (`folder_deleted_locally`), and a child arriving changes
+  its answer (stale waits 82452, 137173).
+- A rule tried and taken out: marking dirty what is below a folder the
+  engine moves across a departed folder's boundary. Needed at 7cc1e42,
+  equivalent once b5f5a1b (Departed not passed down a folder Hearth holds
+  in a synced mount) was merged (c27-vno3.log against c27-vnone.log).
+
+## 2026-12-05: an item Hearth holds in a synced mount is never taken for unselected through a departed share's folder (the rc20 family's I10 class)
+
+The rc20 family at 150,000 on 124c744 had 749 cases unconverged and
+unlisted, every one with a share leaving. Traced on #2433 (seed 796730):
+Hearth moved `Team/s` out of the share into home before the share left;
+the device had moved `Team/s/v` into home's `c` as `m8`; `v`'s folder on
+Hearth (`a/p/m7`, Team/s's node) still had its copy under the departed
+share's folder. The planner's exclusion walks both pictures' parents, and
+the departed share's root is unselected (R6, `mount_left`): `c/m8/f.txt`
+was taken for an item of an unselected folder, its synced copy removed
+from the device (`plan_unselected`), and Hearth's entry, remote-only, was
+planned `Clean` there for good. The same cause listed `c` `Stuck` in the
+circles helper's #472 (seed 550831). Now the exclusion says `Departed`
+for what lies below a departed share's folder; such an item with no
+picture of Hearth's is that folder's and shut out as before (E51), and
+one that Hearth holds in a mount this device syncs is planned as any item
+(its copy is there only because the device has not followed Hearth yet).
+Both cases are kept as `props::rc20_circles::known_departed_exclusion`,
+failing at 124c744 (z6-departed-before.log) and passing
+(z6-departed-after.log). The rerun at 150,000 (107 failures, from 952)
+showed what the person put on the device in a folder Hearth holds, below
+such a folder on Hearth's side, shut out with it and never sent (#128151,
+#2177): `Departed` was passed down through the Hearth-held folder. It no
+longer is: a folder Hearth holds in a synced mount is planned as any
+item, and so is what is in it. Both added to the same test, failing at
+98ddfe5 (z9-departed-before.log).
+
+## 2026-12-05: the fourteenth review (origin/review-core20, a85670a): the engine author's share
+
+F1 is the earlier entry (an upload given up when its mount leaves).
+F2, F3 and the circle survivors of F6 are the circles helper's.
+
+- F4, the lead's ruling: the kit's guarantees do not trust the engine's
+  wait records. I8 is converged or listed: `inside_listings` excuses
+  nothing there any more. I10 counts a node that waits behind a listing
+  as covered, trusted only where the runner checks the waits itself: the
+  kit's runner (`run_cut`, so every property and circle family) now ends
+  with the review's oracle, `waits_hold_when_decided_again` (every
+  waiting node marked to be planned again at rest and run to rest: the
+  two trees must not change; with no operation in the journal no node
+  waits for itself). The engine's `list_stuck` no longer spares a node
+  by its old record alone: once per stall every waiting node decides
+  again, covered or not, so a wait behind a listing stands only where
+  its way passes that listing as decided now; any other wait is `Stuck`
+  at the next stall. Every test passes with both (y5-core.log). The
+  review's mutant `wait-any-listed` (a wait for any operation recorded on
+  some listed node) is a written survivor, accepted by the lead's ruling
+  for the next review to judge: with the stall's decision again and the
+  kit's oracle at rest, a wrong wait delays its node's convergence by at
+  most one stall (the stall decides it again, and it moves once what it
+  waited for is done) and can never stay unlisted at rest (the oracle
+  would see the trees change). The outcome is equal, and both checks
+  guard the bound. Two scenes hold the ordinary case
+  (`props::regression_a_wait_for_any_operation_is_not_covered_by_an_unrelated_listing`,
+  `..._a_circle_waiting_for_a_move_is_not_covered_by_an_unrelated_listing`).
+- F5, the lead's ruling: a folder the person moved into a share that
+  leaves before the move is carried out stays where the person put it
+  (R6: the share's folder is the person's now); its content left home,
+  a removal there like any item's that left home (R1 counts it). The
+  planner splits the device's picture off into the departed folder
+  before anything else is asked of the node, and the delete at home no
+  longer waits for a copy in a departed mount (`moved_copy_not_sent`:
+  never sent; the bytes stay on the device). The review's P8 fails at
+  284ffdc (y4-f5f7-before.log) and passes (y4-f5f7-after.log).
+- F7, traced with the review's replay (case 154, seed 949418): a
+  folder's making refused 423 `locked` was listed for the slow retry,
+  and a child's removal ending marked the folder dirty: the same making
+  went out again at once. An item listed for a slow-retry cause now
+  sends no write to Hearth before its slow period has passed since the
+  listing, or the lock's end, whatever marks it dirty meanwhile; decided
+  from the listing, which is durable (a first form held the refused
+  request in memory, and the rc20 family at 150,000 found 14 cases where
+  a stop lost it and the making went out again). Scene
+  `rc20_f7_a_locked_folder_making_waits_for_its_slow_retry` (with a
+  stop after the refusal) fails at 284ffdc and passes; case 154 replays
+  clean (y4-case154.log).
+- F6, R13rest: `props::the_at_rest_check_catches_a_store_written_by_a_round_that_ends_idle`
+  (a settled node marked dirty behind the engine's back; the round plans
+  it and writes the mark away; the check must fail) kills it
+  (y5-rest-mutant.log).
+
+## 2026-12-05: the fourteenth review (origin/review-core20, a85670a): ways woken after a start and through the folder to enter (F2, F3), the round's survivors (F6)
+
+- F2 (the lead's ruling): at a start the nodes waiting behind a listing
+  of any kind are planned again (`start_recover`), since the ways that
+  wake them are memory; nothing is sent for the listed item itself. An
+  item listed for a lock, a full quota or a scan is not planned again at
+  a start (E23), and its waiters stayed apart until the slow timer's
+  hour. Scene P1 (`tests::rc20_probes`), with a lock and a start, fails
+  at the merge of 284ffdc (c23-before.log). The texts at
+  `Engine::watching` and the thirteenth review's entry below said every
+  listed item was planned again; corrected.
+- F3: a wait behind a listing watches every start of its walk (the
+  folder that should leave, the folders on the way down to the folder
+  to enter, and that folder) as well as the way walked
+  (`Planner::watch_way`). A walk that found the listed item at once
+  watched nothing, and a third device's move of the folder to enter woke
+  nothing. The review's `known_stale_waits` (five cases of its search,
+  on its oracle `waits_hold_when_decided_again`) fail at the merge of
+  284ffdc and pass now.
+- `held_where_it_is` taken out: with the ways watched, a wait stops at
+  any listed node on its way. Its mutant "every listed node holds" was
+  no worse anywhere and better in the review's search at 150,000 cases:
+  two cases (2528, 62776) ended `Stuck` with the rule, none without
+  (f6-rc20.log against mutlogs3/z4-full.log); in 2528 the folder was
+  kept where it stands, listed, because Hearth has it in a folder this
+  device cannot hold, so its place on the disk read as its place, and the
+  folder waiting behind it was listed `Stuck`. 2528 is in the family's
+  known list.
+- F6: the ways' upkeep and the stall's reset have tests now:
+  `Engine::stale_ways` (memory naming a node gone or no longer waiting)
+  is empty at rest in O1, O2, P3 and P4; `a_stall_replan_is_reset_by_a_planned_operation`;
+  and `known_mutant_cases` (six cases of the review's search: five end
+  with stale waits when every listed node holds, one `Stuck` when the
+  walk follows Hearth's side alone).
+- Mutants (mutlogs3/z*): the start's wake (z7) is killed by P1, the
+  watch of the starts (z6, z8) by `known_stale_waits`, the unwatch at a
+  plan (z1) by O1, O2 and P4 (`stale_ways`), the stall's reset (z3) by
+  its scene, the walk on Hearth's side alone (z5) by `known_mutant_cases`.
+  The watches dropped when a node goes (`forget_node`, z2) survive every
+  test and search: a waiter and the nodes of its way are planned again
+  before they go, which drops their watches. Kept, as the same upkeep of
+  `listed_for` is (the mutant RC27 of that record): memory that named a
+  node gone would mark it dirty, which the store refuses (E20).
+- The review's search is `tests::props::rc20_circles` (`sampled`, run by
+  name with `HEARTH_CIRCLE_CASES`; `replay`; the two known lists in every
+  run), with its own oracle until the kit's (F4) is merged. At 150,000
+  cases it fails 6,963 (f6-rc20.log, z4-full.log): 6,779 with a share
+  leaving (the review's F5, the engine author's), 183 the refused
+  `make_folder` sent again after 423 (F7), and one (130363) with a share
+  leaving in the third device's changes; none is a stale wait.
+
 ## 2026-12-05: an upload given up when its mount leaves leaves the journal once its abort is answered (the fourteenth review, blocking)
 
 When a share left while an upload's session was open, the departure gave
@@ -77,8 +267,8 @@ circles helper's (core-fix-circles). This entry is the rest.
   waits for that item, inside its listing (E10), and is woken as well by
   a change of any node on the way before it (`Planner::take_ways`, kept
   by the engine as `watching` and `watched_by`, woken in
-  `Engine::commit`; memory only: at a start every listed item is planned
-  again, which wakes those waiting for it). The way is walked on
+  `Engine::commit`; memory only: at a start every node waiting behind a
+  listing is planned again, the fourteenth review's F2). The way is walked on
   whichever side each node moves (`blocker_on_either_side`), ends at the
   waiting node itself (a circle, never a wait for itself) and at a node
   already waiting inside a listing. The observation shows the nodes
@@ -143,9 +333,10 @@ name here, listed (R10), and syncs on where it stands. `a`, waiting for
 the folders inside it to move out, met `p`'s listing on the way and,
 by the twelfth review's F5 rule, waited for `p` alone; `b` and `c`
 moved, `p` never changed, and `a` stayed, listed nowhere (I10). The
-rule now stops only at a listed node its listing holds from a place it
-should go to (`Planner::held_where_it_is`: its place on the disk is not
-Hearth's for it): a node listed only for a note holds nothing up.
+rule then stopped only at a listed node its listing held from a place it
+should go to (`held_where_it_is`); since the fourteenth review's F3 the
+waiting node is woken when the folders around it move, and the rule is
+gone (see that entry).
 Scene `circles_deep::a_wait_past_a_folder_listed_for_its_name_alone`
 (fails at 0f52b2e: c20-old-scene.log). Full size afterwards, every
 family on both volumes: 0 failures (c20-next-full.log: 150,000 each of
