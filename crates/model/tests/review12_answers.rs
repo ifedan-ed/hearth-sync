@@ -99,8 +99,8 @@ fn engine_moves_d1(t: &mut Trace, drop_hearth_listing: bool) {
     );
 }
 
-/// The words of I10's untouched rule.
-const UNTOUCHED: &str = "left untouched";
+/// The words of I10's untouched rule for `A`'s listed `d1`.
+const UNTOUCHED: &str = "listed item (other_name:X) left untouched";
 
 /// The twelfth review's mutant `pair-ended-any`: an item whose pair
 /// stands (both listings through the run) is held untouched, also where
@@ -167,4 +167,29 @@ fn rows_under_an_other_name_folder_are_asked_after_a_resync() {
     });
     let found = all_found(&t);
     assert!(found.contains("the synced tree to record"), "{found}");
+}
+
+/// The file a fault `in-use` names is the one of the fault's own spelling
+/// where the disk holds both names of one NFC path (NTFS keeps
+/// `\u{c5}` and `\u{212b}` apart), never the first of them by sort (the
+/// twelfth review's mutant `in-use-first-spelling`; every judge reads
+/// the same function, so only it can tell).
+#[test]
+fn the_file_in_use_is_the_one_the_fault_spells() {
+    let mut disk = PathTree::new();
+    for name in ["d1/\u{c5}ngstr\u{f6}m", "d1/\u{212b}ngstr\u{f6}m"] {
+        disk.entries.insert(
+            name.into(),
+            hearth_sync_model::tree::Kind::File {
+                hash: "c1".into(),
+                mtime: 0,
+            },
+        );
+    }
+    for name in ["d1/\u{c5}ngstr\u{f6}m", "d1/\u{212b}ngstr\u{f6}m"] {
+        assert_eq!(
+            hearth_sync_model::listing::file_in_use_spelled(&disk, name).as_deref(),
+            Some(name)
+        );
+    }
 }

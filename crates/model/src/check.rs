@@ -7296,11 +7296,13 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                     let ListedAt::Hearth(hp) = h else {
                         return false;
                     };
-                    // (The entry by the device's row at Hearth's place, or
-                    // Hearth's own there: it may be gone before this step.)
+                    // (The entry by the device's row at Hearth's place or at
+                    // its own, or Hearth's own there: it may be gone before
+                    // this step.)
                     let entry = was
                         .synced
                         .id_at(&nfc_path(hp))
+                        .or_else(|| was.synced.id_at(&nfc_path(path)))
                         .or_else(|| before_server.id_at(&nfc_path(hp)));
                     c.strip_prefix("other_name:") == Some(path.as_str())
                         && still.get(h) != Some(c)
