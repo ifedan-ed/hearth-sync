@@ -1,0 +1,18 @@
+# E85 (quick 23185 on sim-final 9204253, engine core-fix 284ffdc; the
+# engine's, the world and the model agree): a file synced as c2 in a
+# share without versions is edited on the web (c5: the share keeps no
+# version of c2) and then moved by the web into home, which keeps
+# versions. A device that held c2 follows the move, then downloads c5
+# over its c2 without putting c2 in the computer's trash, as if home had
+# kept a version of it: c2 is nowhere any more (I1). The version that
+# c5 replaced was made in the share, which keeps none.
+hearth-sync-scenario 2
+seed 23185
+device "Desk" ntfs +46800
+device "Phone-1" apfs +46800
+mount "Team (2)" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+web create "Team (2)/f3.txt" c2
+settle
+web edit "Team (2)/f3.txt" c5
+web rename "Team (2)/f3.txt" "f5.txt"

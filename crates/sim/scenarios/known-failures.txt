@@ -10,3 +10,7 @@ names/from-hearth-to-every-volume M10 I10 unsyncable items listed and untouched[
 # listed; the world and the engine find nothing. For the model's author
 # (the engine's slow look, or the model's period).
 regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name M7 I10 unsyncable items listed and untouched[Model] @"n1.md/n2.txt"
+# E85: a download over a synced file whose replaced version Hearth kept
+# nowhere (made in a share without versions, the file since moved into
+# home) does not keep the old content in the computer's trash. The engine's.
+regressions/e85-a-replace-made-in-a-share-without-versions-then-moved-home E85 I1[World]+I1 no saved bytes lost[Model] @"f5.txt"

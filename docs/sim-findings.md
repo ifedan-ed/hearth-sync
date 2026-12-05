@@ -50,6 +50,16 @@ quick set's classes below are this tree's own.
   questions as not due.
 - E80 (quick 20607, the world): the engine pauses counting 61 files of a
   mount that has 5 (the world's check that a pause's own numbers hold).
+- E85 (quick 23185 on 9204253, engine core-fix 284ffdc; the engine's,
+  world and model agree): a file synced in a share without versions is
+  edited on the web and then moved into home; the device follows the
+  move and downloads the new content over its old one without keeping
+  the old one in the computer's trash, which no version on Hearth holds
+  (I1). Scene regressions/e85-a-replace-made-in-a-share-without-
+  versions-then-moved-home (.work/logs/m7-s23185.log).
+- E83 is gone on core-fix 284ffdc (the engine lists the APFS pairs
+  name_clash; the model holds those untrue: M10). M9 passes on
+  model-fix cd3c5bd.
 - E83 (world/names-as-real-disks-measured-them, on 226a12e): with the
   simulated volumes comparing names as real disks answered (GitHub run
   47503601807: APFS folds case fully), an APFS device takes Straße and
