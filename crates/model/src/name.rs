@@ -323,14 +323,29 @@ pub fn name_key(volume: Volume, name: &str) -> String {
 ///
 /// - ext4 (and NFS, an ext4 server's names): case sensitive, bytes as
 ///   given: the name itself.
-/// - NTFS, FAT: case insensitive, bytes as given: case folded, not
-///   normalised.
+/// - NTFS, FAT: case insensitive through the volume's upcase table, one
+///   UTF-16 unit to one, not normalised: the lead's ruling of 2026-12-05
+///   on the simulator's seed 22117 ("NTFS compares names through its
+///   upcase table, a per-UTF-16-unit simple uppercase mapping, not Unicode
+///   case folding": `K\u{212a}` and `kk` are two names; before, the model
+///   folded the Kelvin sign to `k`).
 /// - APFS, HFS+: case insensitive, compare normalised: NFC, case folded.
 pub fn volume_key(volume: Volume, name: &str) -> String {
     match volume {
         Volume::Ext4 | Volume::Nfs => name.to_string(),
-        Volume::Ntfs | Volume::Fat => name.chars().map(simple_fold).collect(),
+        Volume::Ntfs | Volume::Fat => name.chars().map(upcase).collect(),
         Volume::Apfs | Volume::HfsPlus => nfc(name).chars().map(simple_fold).collect(),
+    }
+}
+
+/// NTFS's upcase of one character: its uppercase where that is one
+/// character of the same number of UTF-16 units, else the character
+/// itself (a unit maps to a unit; `ß` stays, the Kelvin sign stays).
+fn upcase(c: char) -> char {
+    let mut up = c.to_uppercase();
+    match (up.next(), up.next()) {
+        (Some(u), None) if u.len_utf16() == c.len_utf16() => u,
+        _ => c,
     }
 }
 
