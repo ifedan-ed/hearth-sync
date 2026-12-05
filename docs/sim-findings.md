@@ -25,6 +25,50 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The reading on core-fix 6947237 and model-fix 0ba826b (sim-final, 2026-12-05)
+
+The quick sets on e063950 (the two merges, the judges unchanged; the
+log .work/logs/r1-e063950-quick-named.log of the simulator's worktree):
+seeds 0 to 199 none failing, seed 129 (E62) among them; 20400 to 20799
+one failing, 20619; seeds 20471 (E62), 20511 (E65) and 20645 (E70) pass
+and leave the list. The named set (2,540 scenes): two failing,
+`races/local-move-mount-remake[-then-scan]-nfs` by the world's I3 (a
+share's folder made again under its number, read by the engine as
+emptied: limit 1 of "A folder's identity", which the lead's rule for
+the final set accepts; the world's rule follows in 596fb20). Of the
+five nfs scenes of the last reading the other three pass, and the
+three `rights-edit-*-back` pass too.
+
+- M1 (quick 20619, the model's checker alone; the world's judge finds
+  nothing): Lap pauses for 62 files of home replaced on the web and the
+  person's "go on" answers it; after the answer Phone-1's rename of the
+  folder `d11` to `d9/d11` reaches Hearth (Phone-1 had paused for its
+  own count first); Lap then carries out the approved replaces, now of
+  entries at `d9/d11/...` (on its disk still `d11/...`). The model counts
+  51 of them as replaced since the last confirmation without a pause
+  (3.11). By the lead's word in MR1 ("count by item: its identity, not
+  its path; a file that is moved ... is still one item") and the ruling
+  of 2026-12-02 (an approved item is skipped when the same kind of
+  operation is planned for it again), a move of the folder above is no
+  new change of these files, so the reading here is the model's (to be
+  confirmed by its author). Not the engine's: bisected on the engine
+  alone (the simulator and model at e063950), the seed passes on
+  core-fix d91558d and fails from 6be663d (the birth-time merge), which
+  only moved the timing: before it Phone-1's move reached Hearth before
+  Lap paused, so the approval already covered the new place
+  (.work/logs/r22-seed20619-core-*.log, r25-s20619-full-replay-*.log).
+  Replay: `hearth-sim replay <the shrunk text of the quick run> --model`
+  with `# status: open` as its first line (.work/s20619-archived.txt).
+- R18b (named `races/rights-rename-refused-1`,
+  `races/rights-move-refused-2`): the lead's ruling of 2026-12-05 on a
+  person's move or rename refused 403 `no_permission` against the rights
+  the device holds: one read of the mounts per refusal, then planned on
+  the answer (rights back: sent again; rights confirmed gone: R18; a
+  second 403 against rights just read: R18, no timer). On 6947237 the
+  move is undone though the read finds the rights back: Hearth keeps
+  `Team/f.txt`, the person's `Team/g.txt` (`Team/d/f.txt`) is gone. The
+  engine's change is being built; the scenes leave the list with it.
+
 ## The readings on sim-final (2026-12-04; core-fix cfe0c13, model-fix 99026c6 at the last)
 
 Readings, not the final set: the lists of expected failures are not yet
