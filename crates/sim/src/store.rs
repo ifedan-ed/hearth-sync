@@ -407,6 +407,9 @@ impl Store for SimStore {
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
         self.inner.mass_counted_nodes(mount, side)
     }
+    fn mass_approved_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        self.inner.mass_approved_nodes(mount, side)
+    }
     fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>> {
         self.inner.removal_approval(node)
     }
