@@ -519,6 +519,88 @@ Not yet done (next):
 6. Clippy with dependencies fails in crates/core on core-fix b0e8897
    (plan_pass.rs:705, `map(..).unwrap_or_default()`): the engine's; the
    simulator's own (`--no-deps`) is clean.
+## 2026-12-05 (night): the eleventh review answered (sync-model, branch model-fix, not merged)
+
+The review (origin/review-model11 fd6d9bf, docs/reviews/2026-12-05-model-delta-4.md)
+merged with its probes; each finding's probe failed on fd6d9bf (the
+model at 9dd6134; .work/logs5/probes-old.log) and passes here. The lead's
+rulings are quoted in docs/model.md.
+
+- 1: R1 counts by the mount's identity (`MountPlaces` answers
+  `MountView::id`; crossings still name places, read through the mounts
+  of the moment). 2: the person's moves out of a mount leave its line
+  (`moved_out_on_the_disk`, from the device's last look). 5: the count's
+  own departed counted by item (`Items::has_left`); by the lead's ruling a
+  heard, unsynced arrival is not in the line, so the review's scene is
+  kept as the case where a question is due, and the synced case is
+  `line_a_departed_item_whose_name_holds_a_synced_new_file_stays_departed`.
+- 3: R19 takes a hash-null entry's unknown content as agreed only on a
+  device whose download was altered in flight (a `corrupt` fault); a torn
+  file is I4. `sim_e82_*` now shows the alteration as that fault.
+- 4: the adopt check hears a path only from a read of its mount's feed to
+  the last page (new `RequestKind::MountRead`; a bare `Changes`/`Tree`
+  tells of no path). The simulator's adapter maps every read to
+  `Changes`, so E84 is not judged in its runs until it names the mount.
+- 6: NTFS keys map only characters of one UTF-16 unit. 7: the swap's
+  mark ends when the content leaves the temporary place. 8 (seed 54821):
+  a removal before a leave ends when the root syncs again. 9 (seed
+  57715): R8's move out is found by the volume's spelling of the name.
+- Notes 12 and 15 probed: both false greens, fixed (`entries_misplaced`
+  reports an entry the outcome keeps that an engine's delete took;
+  `taken_back` compares a folder's contents). The six unnoticed mutants
+  each fail a test now (.work/logs5/mut-*.log).
+- The lead's ruling on a restore while a mount's folder waits: rows stay
+  off while it waits (I8, `waiting_mount_folders`).
+- Span 58000 on c71d250 found two faults older than the range: 59779
+  (every watch of files in use keyed by NFC; now by the disk's spelling)
+  and 58489 (a listed item whose entry Hearth deleted held untouched).
+
+Spans (release, MODEL_REQUIRE_CELLS=1) on bd58e1d, all green: 0-1999,
+54000-55999, 56000-57999, 58000-59999, 60000-61999
+(.work/spans-bd58e1d); release suites 1,143 tests, clippy and fmt clean.
+
+## 2026-12-05 (late): seed 44307, the R1 ruling on case e2 (the disk's side), three checker faults of span 48000 (sync-model, branch model-fix, not merged)
+
+From 2b3c164. Every fix with a test run first on the older code and
+seen to fail there (logs in the worktree's .work/logs4).
+
+- Seed 44307 (I10, a checker fault, failing the same on 78394f8 and
+  4f5710f): Hearth moved a share onto the person's own `n1`, a restore
+  took the device's synced row of the share's root, and the share left.
+  `History::note_mounts` found the root synced nowhere and took Hearth's
+  place for the device's folder: `n1` read as the departed share's.
+  Where no row holds the root, the folder the device knows as the
+  mount's (`known_folders`, which a restore keeps) is where it left from.
+  `seed_44307_a_restore_keeps_which_folder_a_departed_mount_left_behind`.
+- The lead's R1 ruling on case e2 ("a counted change belongs to the
+  mount the file is in when the change is carried out"): Hearth's side
+  followed it already; the disk's did not. A removal or overwrite on the
+  disk was placed by its disk path in Hearth's tree, so after Hearth moved
+  a mount, while the device's folder was still at the old place
+  (removals go before moves), the mount's files counted in home, and the
+  line held them in no mount. Now a disk path, a row of the line, and an
+  item of a pause's plan are in the mount their synced rows say
+  (`MountPlaces::of_row`), for the checker and the stand-in alike.
+  `r1_a_removal_in_a_mount_hearth_moved_counts_in_that_mount` (silent on
+  2b3c164: no question asked, none reported) and its twin
+  `r1_the_line_of_a_mount_hearth_moved_holds_its_files_where_the_device_has_them`
+  (2b3c164 asked, 60 against no line). docs/model.md, the guard's
+  rulings.
+- Span 48000-49999 on 1b0933a, three checker faults (the same on
+  2b3c164): 48541, `check_mount_moves` found a deleted entry's item on
+  the disk by Hearth's place of it, where another device's swap of two
+  names had put the other file (`moved_item_place`: by the device's
+  row); 48178, `from_the_mounts_own_folder` looked for the composed name
+  of a file HFS+ holds decomposed in a mount's waiting folder; 48134, the
+  exact statement set a file in use aside at the fault's place only,
+  and the engine's move of the mount took it elsewhere
+  (`SetAside::follow_engine_move`). One regression each.
+
+Spans (release, MODEL_REQUIRE_CELLS=1): on 1b0933a 0-1999, 44000-45999,
+46000-47999 green, 48000-49999 red (above). Round two on 0a4cc77: all
+four spans green (.work/spans-0a4cc77), with every release suite (1,115
+tests), clippy -D warnings and fmt clean on the same head.
+
 ## 2026-12-05: the mass-change guard's wrong runs and the lead's rulings on R1's line, an approval's end, a backend act and overtaking (sync-model, branch model-fix-guard, for model-fix; not merged)
 
 On fcbab0d. docs/model.md, "The mass-change guard's rulings of
@@ -571,7 +653,15 @@ with model-fix 40c1e7e, every suite green (regressions 679), clippy and
 fmt clean. Then C10, new since 2d15e0e (spans on 48b8f13: 1696, 2530,
 3410): the merge's name-clash loop undid stage 8's keeping of a folder
 Hearth moved into one the device cannot hold; its test fails on model-fix
-0032a5e and passes here, every suite green. Open: C9, a pause shown during an approval naming a count
+0032a5e and passes here, every suite green. And C11 (seed 2530 again,
+after a restore): `check_kept_out_of_unheld_folders` now forgets the rows
+held before a restore, as before a lost database. Merged model-fix
+4f5710f; the trimmed spans (4000-9999, 40000-41999) on 9d836de found C12
+(5385, 40397: stage 8 took a rename to a spelling the volume holds apart
+for a holder of the name) and C13 (40309: `settled_base` lost a kept
+file's row beside a waiting name clash), both in the merge, both failing
+the same on model-fix 4f5710f; tests fail on 7ee3f2c, every suite green
+on the fix. Open: C9, a pause shown during an approval naming a count
 under the line (10411, 16037, 30253), the guard's (model-fix-guard).
 Built against the contract pin in `CONTRACT`. Logs and the seed table in
 the worktree's .work (seeds-table.md, REPORT-final.md).
