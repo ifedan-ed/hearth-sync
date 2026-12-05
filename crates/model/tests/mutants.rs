@@ -988,3 +988,96 @@ fn i10_keeps_an_unsent_edit_waiting_behind_a_mount() {
         ),
     );
 }
+
+/// `n` lines of `line(i)` for `i` in `from..from + n`.
+fn lines(from: usize, n: usize, line: impl Fn(usize) -> String) -> String {
+    (from..from + n).fold(String::new(), |mut all, i| {
+        let _ = writeln!(all, "{}", line(i));
+        all
+    })
+}
+
+/// `n` files `M/f<i>` on the web, settled, then the device away while
+/// `first` happens, back (it asks), away again while it is confirmed and
+/// `then` happens, and back, confirmed, settled.
+fn approved_then(n: usize, first: &str, then: &str) -> Scenario {
+    let ops = format!(
+        "web mkdir \"M\"\n{}settle\nfault \"A\" offline\n{first}fault \"A\" online\nfault \"A\" offline\nconfirm \"A\"\n{then}fault \"A\" online\nconfirm \"A\"\nsettle",
+        lines(0, n, |i| format!("web create \"M/f{i}\" c{i}")),
+    );
+    scenario(ONE, "", &ops)
+}
+
+/// R1's denominator (the lead's ruling of 2026-12-05): 500 of 1,000
+/// files approved for removal, then 240 of the 500 kept removed on the
+/// web while they wait: 240 of the 500 to stay is past the line. The
+/// mutant counts against all 1,000 and asks nothing.
+#[test]
+fn a_line_that_counts_approved_removals_is_caught() {
+    bites(
+        Mutant::LineCountsApprovedRemovals,
+        Guarantee::MassChange,
+        "a pause before",
+        &approved_then(
+            1000,
+            &lines(0, 500, |i| format!("web delete \"M/f{i}\"")),
+            &lines(500, 240, |i| format!("web delete \"M/f{i}\"")),
+        ),
+    );
+}
+
+/// An approval's end (the lead's ruling of 2026-12-05): 60 of 80 removed
+/// on the web, asked, put back before the answer is used; three days
+/// later the same 60 are removed again. The mutant still holds the old
+/// approval and removes them unasked.
+#[test]
+fn an_approval_that_outlives_its_change_is_caught() {
+    let ops = format!(
+        "web mkdir \"M\"\n{}settle\nfault \"A\" offline\n{}fault \"A\" online\nfault \"A\" offline\nconfirm \"A\"\n{}fault \"A\" online\nwait 259200\nfault \"A\" offline\n{}fault \"A\" online\nconfirm \"A\"\nsettle",
+        lines(0, 80, |i| format!("web create \"M/f{i}\" c{i}")),
+        lines(0, 60, |i| format!("web delete \"M/f{i}\"")),
+        lines(0, 60, |i| format!("web create \"M/f{i}\" c{i}")),
+        lines(0, 60, |i| format!("web delete \"M/f{i}\"")),
+    );
+    bites(
+        Mutant::ApprovalIgnoresLaterNews,
+        Guarantee::MassChange,
+        "a pause before",
+        &scenario(ONE, "", &ops),
+    );
+}
+
+/// A backend act counts by the entry's version (the lead's ruling of
+/// 2026-12-05): 60 files edited behind Hearth's back, asked, confirmed,
+/// then edited again to the same content. The mutant, blind to the news
+/// since its confirmation, carries the replaces out unasked.
+#[test]
+fn a_backend_act_read_by_content_alone_is_caught() {
+    bites(
+        Mutant::ApprovalIgnoresLaterNews,
+        Guarantee::MassChange,
+        "a pause before",
+        &approved_then(
+            80,
+            &lines(0, 60, |i| format!("admin backend-edit \"M/f{i}\" d{i}")),
+            &lines(0, 60, |i| format!("admin backend-edit \"M/f{i}\" d{i}")),
+        ),
+    );
+}
+
+/// Overtaking (the lead's ruling of 2026-12-05): 60 approved replaces
+/// wait and the web removes the same 60. The mutant takes the removals as
+/// part of the replaces' approval and asks nothing.
+#[test]
+fn removals_riding_on_approved_replaces_are_caught() {
+    bites(
+        Mutant::CountsOvertakingAsApproved,
+        Guarantee::MassChange,
+        "a pause before",
+        &approved_then(
+            80,
+            &lines(0, 60, |i| format!("web edit \"M/f{i}\" d{i}")),
+            &lines(0, 60, |i| format!("web delete \"M/f{i}\"")),
+        ),
+    );
+}

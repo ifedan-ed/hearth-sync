@@ -28,7 +28,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hearth_sync_model::apply::{Namespace, apply_act, lookup};
 use hearth_sync_model::check::{
     ApprovalWatch, CheckConfig, DiskChange, ItemNo, Items, Loss, QUIET_DAY_US, Sides,
-    approved_loss, disk_change, disk_losses, files_changed_at, hearth_losses,
+    approved_loss, disk_change, disk_losses, files_changed_at, hearth_losses, line_total,
+    outcome_of, pending_removals,
 };
 use hearth_sync_model::name::{
     Stamp, conflict_name, hearth_refuses_local, name_key, nfc, swap_name, volume_key,
@@ -118,6 +119,20 @@ pub(crate) enum Mutant {
     /// restarts them all: a count under the thresholds starts again, and
     /// the removals that follow in it go unasked.
     NamesEveryCount,
+    /// 3.11, R1's denominator (the lead's ruling of 2026-12-05): counts
+    /// the files a running approval is still removing among those to
+    /// stay, so a burst while they wait is judged against too many.
+    LineCountsApprovedRemovals,
+    /// 3.11, an approval's end and a backend act (the lead's rulings of
+    /// 2026-12-05): reads nothing that happened after the confirmation
+    /// into its approval, so a change that went away, or an item changed
+    /// again (a backend act of the same content among them), stays
+    /// approved.
+    ApprovalIgnoresLaterNews,
+    /// 3.11, overtaking (the lead's ruling of 2026-12-05): takes a
+    /// removal of an item whose replace was approved as part of that
+    /// approval.
+    CountsOvertakingAsApproved,
     /// Decides conflicts by modification time: the newer wins, no copy.
     TrustMtimes,
     /// I10 (a listing must be true): does not send a local edit and
@@ -1343,7 +1358,13 @@ impl World {
         for counts in [&approval.approved, approved] {
             add_mass(&mut total, counts);
         }
-        self.past_thresholds(&approval.base, &total)
+        self.past_thresholds(
+            &approval.base,
+            &PathTree::default(),
+            &Items::new(),
+            &total,
+            &BTreeMap::new(),
+        )
     }
 
     fn admin(&mut self, a: &AdminOp) {
@@ -2634,15 +2655,16 @@ impl World {
         }
         let (planned, plan_moves) = self.mass_losses(name, &dev.tree, &s, &self.server);
         let upto = self.trace.steps.len();
-        if let Some(a) = self
-            .devs
-            .get_mut(name)
-            .and_then(|d| d.mass.approval.as_mut())
+        if self.mutant != Mutant::ApprovalIgnoresLaterNews
+            && let Some(a) = self
+                .devs
+                .get_mut(name)
+                .and_then(|d| d.mass.approval.as_mut())
         {
             a.watch.catch_up(&self.trace, upto);
         }
-        let (approved, afresh) = self.sort_plan(name, &dev, &planned, &plan_moves);
-        let crossings = self.mass_change(&dev, &approved, &afresh);
+        let (approved, afresh) = self.sort_plan(name, &dev, &planned, &plan_moves, &s);
+        let crossings = self.mass_change(name, &dev, &approved, &afresh);
         if !crossings.is_empty() {
             // The plan was judged on the counts after any quiet day; they
             // stay so while the pause asks.
@@ -5096,6 +5118,7 @@ impl World {
         dev: &Dev,
         planned: &[(Loss, usize, ItemNo)],
         plan_moves: &[(String, String)],
+        s: &Settled,
     ) -> (MassCounts, MassCounts) {
         let mut approved = MassCounts::new();
         let mut afresh = MassCounts::new();
@@ -5111,6 +5134,22 @@ impl World {
             synced: &synced,
         };
         let mut taken = approval.map_or_else(BTreeSet::new, |a| a.taken.clone());
+        // What each loss's place holds when the plan is done, as the
+        // checker reads it after the step (`check::outcome_of`): the disk's
+        // path, or the entry on Hearth.
+        let disk_after = s.device.to_paths();
+        let hearth_after = s.server.to_paths_with_ids();
+        let outcome = |loss: &Loss| -> Option<Hash> {
+            if loss.side == "hearth" {
+                let place = hearth
+                    .id_at(&loss.path)
+                    .and_then(|id| hearth_after.path_of(id))
+                    .unwrap_or(&loss.path);
+                hearth_after.hash_at(place).cloned()
+            } else {
+                disk_after.hash_at(&loss.path).cloned()
+            }
+        };
         for (loss, moves_before, item) in planned {
             let is_approved = shown.is_some_and(|(a, shown)| {
                 let moves: Vec<(String, String)> = a
@@ -5120,7 +5159,10 @@ impl World {
                     .chain(&plan_moves[..*moves_before])
                     .cloned()
                     .collect();
-                !taken.contains(loss) && approved_loss(shown, now, &a.watch, &moves, loss)
+                !taken.contains(loss)
+                    && (approved_loss(shown, now, &a.watch, &moves, loss, outcome(loss).as_ref())
+                        || (self.mutant == Mutant::CountsOvertakingAsApproved
+                            && overtakes_shown(&a.shown, name, loss)))
             });
             let key = (loss.side == "hearth", loss.mount.clone());
             if is_approved {
@@ -5135,23 +5177,37 @@ impl World {
 
     /// The sides and mounts whose count in `counted` passes both of the
     /// guard's thresholds (3.11: above 50 and above a quarter of the
-    /// mount's files in the synced tree `base`), with the checker's own
-    /// settings (`CheckConfig::plan_defaults`, the review's note 19).
-    fn past_thresholds(&self, base: &IdTree, counted: &MassCounts) -> Vec<(bool, String)> {
+    /// mount's line), with the checker's own settings
+    /// (`CheckConfig::plan_defaults`, the review's note 19) and its own
+    /// line (`check::line_total`, the lead's rulings of 2026-12-05): the
+    /// files of the synced tree `base` that are to stay, less those its
+    /// view of Hearth `heard` has moved out of the mount and the `pending`
+    /// removals a running approval let go, with the count's own items
+    /// (`items`) that have left.
+    fn past_thresholds(
+        &self,
+        base: &IdTree,
+        heard: &PathTree,
+        items: &Items,
+        counted: &MassCounts,
+        pending: &BTreeMap<String, usize>,
+    ) -> Vec<(bool, String)> {
         let cfg = CheckConfig::plan_defaults();
-        let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
-        let synced = base.to_paths();
+        let mount_of = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
+        let synced = base.to_paths_with_ids();
         counted
             .iter()
             .filter(|((_, m), files)| {
-                let n = files.len();
-                let total = synced
-                    .entries
-                    .iter()
-                    .filter(|(p, k)| !k.is_folder() && mount(p) == *m)
-                    .count()
-                    .max(1);
-                n > cfg.mass_files && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0
+                let total = line_total(
+                    &synced,
+                    heard,
+                    &mount_of,
+                    m,
+                    pending.get(m).copied().unwrap_or(0),
+                    Some(files),
+                    items,
+                );
+                n_over(files.len(), total, &cfg)
             })
             .map(|(key, _)| key.clone())
             .collect()
@@ -5168,7 +5224,13 @@ impl World {
     /// before it and the approved files in any other. Returns the
     /// crossings, each side and mount with its items (empty: no pause),
     /// which the pause names (the lead's MR2).
-    fn mass_change(&self, dev: &Dev, approved: &MassCounts, afresh: &MassCounts) -> MassCounts {
+    fn mass_change(
+        &self,
+        name: &str,
+        dev: &Dev,
+        approved: &MassCounts,
+        afresh: &MassCounts,
+    ) -> MassCounts {
         if self.mutant == Mutant::NoMassGuard {
             return MassCounts::new();
         }
@@ -5191,7 +5253,13 @@ impl World {
             // Only a count the plan adds to can be what this plan crosses
             // (a file already counted adds nothing: MR1).
             let mut crossings: MassCounts = self
-                .past_thresholds(&dev.base, &total)
+                .past_thresholds(
+                    &dev.base,
+                    &dev.remote_view,
+                    &dev.mass.items,
+                    &total,
+                    &BTreeMap::new(),
+                )
                 .into_iter()
                 .filter(|key| mass_len(&total, key) > mass_len(&standing, key))
                 .map(|key| {
@@ -5218,12 +5286,30 @@ impl World {
             return MassCounts::new();
         }
         let named = self.named(approval, approved);
+        // The removals the approval let go and that are still pending, as
+        // the device's last recorded state has them.
+        let now = self
+            .trace
+            .steps
+            .last()
+            .map_or(&self.trace.start, |s| &s.after);
+        let pending = if self.mutant == Mutant::LineCountsApprovedRemovals {
+            BTreeMap::new()
+        } else {
+            pending_removals(&approval.shown, now, name, &approval.watch, usize::MAX)
+        };
         let none = MassCounts::new();
         let without = approval.standing(&named, &none, &none);
         let with = approval.standing(&named, approved, afresh);
         // Only a count the plan adds to can be what this plan crosses.
         let crossing: Vec<(bool, String)> = self
-            .past_thresholds(&dev.base, &with)
+            .past_thresholds(
+                &dev.base,
+                &dev.remote_view,
+                &dev.mass.items,
+                &with,
+                &pending,
+            )
             .into_iter()
             .filter(|key| mass_len(&with, key) > mass_len(&without, key))
             .collect();
@@ -5286,10 +5372,11 @@ impl World {
             {
                 continue;
             }
-            if let Some(a) = self
-                .devs
-                .get_mut(name)
-                .and_then(|d| d.mass.approval.as_mut())
+            if self.mutant != Mutant::ApprovalIgnoresLaterNews
+                && let Some(a) = self
+                    .devs
+                    .get_mut(name)
+                    .and_then(|d| d.mass.approval.as_mut())
             {
                 a.watch.catch_up(&self.trace, i);
             }
@@ -5317,9 +5404,19 @@ impl World {
             let losses: Vec<(Loss, bool, ItemNo)> = files_changed_at(before, after, name)
                 .into_iter()
                 .map(|loss| {
+                    let outcome = outcome_of(before, after, name, &loss);
                     let approved = shown.zip(at_start).is_some_and(|((a, shown), now)| {
                         !a.taken.contains(&loss)
-                            && approved_loss(shown, now, &a.watch, a.watch.moves(), &loss)
+                            && ((self.mutant == Mutant::CountsOvertakingAsApproved
+                                && overtakes_shown(&a.shown, name, &loss))
+                                || approved_loss(
+                                    shown,
+                                    now,
+                                    &a.watch,
+                                    a.watch.moves(),
+                                    &loss,
+                                    outcome.as_ref(),
+                                ))
                     });
                     let item = items.item(&loss, &before.server.tree);
                     (loss, approved, item)
@@ -7031,6 +7128,37 @@ fn moved_shape(now: &IdTree, outcome: &IdTree) -> IdTree {
 /// 2026-12-02: a file replaced, or moved, and later removed is one file
 /// of the count; "count by item, its identity, not its path").
 type MassCounts = BTreeMap<(bool, String), BTreeSet<ItemNo>>;
+
+/// Whether `n` files changed of `total` passes both thresholds of `cfg`
+/// (3.11, R1), as the checker judges them.
+fn n_over(n: usize, total: usize, cfg: &CheckConfig) -> bool {
+    n > cfg.mass_files && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0
+}
+
+/// Whether `loss` removes an item whose replace the pause in `shown`
+/// showed (the mutant `CountsOvertakingAsApproved` takes it as approved):
+/// on the disk, a synced file whose entry Hearth then held with another
+/// content; on Hearth, an entry whose file the disk then held with another
+/// content.
+fn overtakes_shown(shown: &Snapshot, name: &str, loss: &Loss) -> bool {
+    let Some(d) = shown.device(name) else {
+        return false;
+    };
+    let row = nfc(&loss.path);
+    let Some(id) = d.synced.id_at(&row) else {
+        return false;
+    };
+    let synced = d.synced.hash_at(&row);
+    if loss.side == "hearth" {
+        d.tree.hash_at(&row).is_some_and(|h| Some(h) != synced)
+    } else {
+        let server = &shown.server.tree;
+        server
+            .path_of(id)
+            .and_then(|p| server.hash_at(p))
+            .is_some_and(|h| Some(h) != synced)
+    }
+}
 
 /// Adds every file of `more` to `counts`.
 fn add_mass(counts: &mut MassCounts, more: &MassCounts) {
