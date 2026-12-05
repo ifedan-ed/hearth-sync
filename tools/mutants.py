@@ -368,7 +368,7 @@ MUTANTS = {
     # again under its number, so these are held by their scenes' expect
     # lines, the written limits (docs/core-design.md, "A folder's identity").
     "nb-old-name-not-known": (
-        "limit 2 gone: a share's folder made again holding a file under a name the share had is not read as the known folder",
+        "limits 2 and 4 gone: a share's folder (or a left share's leftover) made again holding a file under a name it had is not read as the known folder",
         ["expect"],
         [(SCAN, "if is_known_child(&known, &x.meta) || has_known_name(&known, x, &self.cfg.volume) {",
                 "if is_known_child(&known, &x.meta) {")],
@@ -378,12 +378,6 @@ MUTANTS = {
         ["expect"],
         [(SCAN, "        if known.is_empty() {\n            return Ok(true);\n        }",
                 "        if known.is_empty() {\n            return Ok(false);\n        }")],
-    ),
-    "nb-leftover-not-known": (
-        "limit 4 gone: a folder that is no synced mount's (a left share's leftover among them) made again under its number is never the known one",
-        ["expect"],
-        [(SCAN, "        if !self.is_synced_mount_folder(l.node)? {\n            return Ok(true);\n        }",
-                "        if !self.is_synced_mount_folder(l.node)? {\n            return Ok(false);\n        }")],
     ),
     "d-remade-by-number": (
         "area (d): on a volume with birth times a left share's leftover deleted and made again is taken for the leftover by its reused number",
@@ -399,9 +393,12 @@ MUTANTS = {
 # elsewhere but not so by its scenario means the scenario stopped meeting
 # it, or meets it by another judge only.
 REQUIRED = {
-    "nb-old-name-not-known": ["outside-check/nb-a-shares-folder-made-again-with-an-old-name-reads-as-known"],
+    # Limits 2 and 4 are one rule: a name the folder had (`has_known_name`).
+    "nb-old-name-not-known": [
+        "outside-check/nb-a-shares-folder-made-again-with-an-old-name-reads-as-known",
+        "outside-check/nb-a-left-shares-leftover-made-again-with-an-old-name",
+    ],
     "nb-empty-share-not-known": ["outside-check/nb-a-share-synced-empty-made-again-with-files-sends-them"],
-    "nb-leftover-not-known": ["outside-check/nb-a-left-shares-leftover-made-again-with-an-old-name"],
     "d-remade-by-number": ["outside-check/d-a-left-shares-leftover-made-again-goes-into-home"],
     # The lead's rule for the final set (2026-12-05): an edit refused in
     # flight while the share was read-only for a moment.
