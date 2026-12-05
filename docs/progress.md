@@ -2,6 +2,79 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (evening): the engine author's rounds after 4d69ff4 (n16, names2, R1's open cases, the tenth and eleventh reviews)
+
+Built against the contract at the `CONTRACT` pin (unchanged). Logs in
+the engine author's worktree `.work`, each with its exact command as its
+first line.
+
+- The ninth review's n16: the kit's store fails the reads of the
+  guard's marks on demand (`MemStore::fail_counted_item_reads`).
+  `tests/rc15_guard_reads.rs`: a failed read stops the engine and never
+  ends a count whose item waits in the journal (the swallowing mutant
+  fails it: g1-n16-mutant.log; passes: g5-n16-head.log), and the pass
+  that would count sixty removals stops with nothing journaled. A
+  mutant that swallows the reads of `mass_line` alone survives it
+  (g5-n16-line-mutant.log): an earlier read of the marks in the same
+  pass stops it first, so with a store failing every read of the marks
+  that code is not reached.
+- A folder read while anything is listed read the mount table once per
+  mount (the square of the mounts); it reads it once, and so does the
+  slow look at denied writes. Counts before and after in
+  docs/performance.md (g4-probe-g4b.log, g4-probe-g4a.log).
+- `SyncedView::checked` says `SizeAndEtagOnly` while Hearth's hash for
+  the base's own etag is not the base's, until R19's second download is
+  verified (`observe::checked_by`): the test fails first
+  (g6-r19-checked-before.log), passes (g6-r19-checked-after.log).
+- core-fix-names2 (34e193c) merged after its GitHub run 47515630604
+  (core 924, fs, clippy, fmt: g8-*.log).
+- R1, the property's open cases, fixed by the triage's findings and
+  the lead's ruling on e2 (docs/decisions.md, "a counted change belongs
+  to the mount it is carried out in"): the engine looks for an
+  approval's mark in every mount (c); a counted change not yet begun
+  whose item is heard in another mount leaves its count and is counted
+  afresh where it is (e2); a begun one carried out stamps the count that
+  holds its mark (scene `r1_a_begun_change_carried_out_after_a_move_stamps_the_count_it_was_counted_in`,
+  g12-stamp-before.log fails). The judge: base paths in the line (a2,
+  d), no window ends by its quiet day while a counted change of its side
+  waits in the journal (a1, w1), files keyed by node and path (e1).
+  Seven cases are named regressions beside the property, all failing
+  first (g9-r1-regs-before.log, g11-e1e2-before.log; c and e2 with the
+  judge's fixes alone: g9-r1-c-judge-only.log, g11-e2-judge-only.log).
+- The tenth review (docs/decisions.md, its entry): point 5 across a
+  stop (one batch for a turn back and its marks; every overtaken
+  operation turned back together at a start), the key rebuild past a
+  let-go folder, a creation's backoff kept by its operation, a circle of
+  folder moves the walk missed (found by a search of every small
+  circle), scenes for the review's surviving mutants, N2 measured.
+- The eleventh review (docs/decisions.md, its entry): a departed mount
+  takes its uncarried changes and approvals out of its counts (F2); an
+  operation keeps the count it was planned in (F3, `OpRow::counted_in`,
+  schema 19); N3's ruling written into the guard's point 6; N4 (one
+  batch), N5, m5. Its F1 (circles three deep), m10, m11, m13 and g2 are
+  the circles helper's (branch core-fix-circles); this branch waits for
+  that merge before the end-head runs.
+
+For the owners of `crates/sim`, `crates/model`, `crates/fs` and
+`crates/remote` (public types of the core changed, AGENTS.md):
+
+- `tree::OpRow` has a new field, `counted_in: Option<MountId>` (the
+  mount whose count an operation of a counted kind was planned in;
+  schema 19 of the store). Code that builds an `OpRow` sets it (None for
+  kinds the guard does not count).
+- The test kit's `Fault` has a new variant, `LoseAnswerTo(String)`.
+- `MemStore::fail_counted_item_reads` (new, the kit's read fault).
+
+Runs at the heads of the rounds: the properties at 20,000 on seeds
+1101 2202 3303 4404 8675309 4242 at e14e907 (g14-props-*.log) and on
+1101 2202 3303 4404 at ee790c3 (i1-props-*.log, all 58 each); the
+end-head chain at ee790c3's exact tree (i2-*.log: fmt, clippy, core
+944, fs, store with STORE_SEEDS=2000). This round's head: core 958,
+clippy, fmt clean (j7-*.log), store (j5-store.log). Next, after the
+circles branch is merged: the properties at 20,000 on four seeds, the
+end-head runs at the exact tree and the whole mutant list
+(.work/gmut/mutants26.py, 208 ids with this round's).
+
 ## 2026-12-05: the ninth review's names and key rebuild (branch core-fix-names2, from core-fix 89f5935)
 
 The ninth review's F1, F2, F5, F6 and F7 (n2, n7), each with its test

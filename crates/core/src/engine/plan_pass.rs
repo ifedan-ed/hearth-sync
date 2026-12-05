@@ -584,6 +584,10 @@ impl<S: Store> Engine<S> {
             // that steps aside first, with every member (R53 point 3); each
             // is no longer dirty while it is in the journal.
             let node = op.swap.first().map_or(n, |m| m.node);
+            let counted_in = match mass_side(op.kind) {
+                Some(_) => self.store.node(n)?.map(|r| r.mount),
+                None => None,
+            };
             writes.push(Write::PutOp(OpRow {
                 id,
                 kind: op.kind,
@@ -596,6 +600,7 @@ impl<S: Store> Engine<S> {
                 target_name: op.target_name,
                 expect_hash: op.expect_hash,
                 created_ns: now,
+                counted_in,
             }));
             for mut m in op.swap {
                 m.op = id;
@@ -1261,9 +1266,16 @@ impl<S: Store> Engine<S> {
     /// approved items whose place changed, to unapproved ones; it errs
     /// toward more questions, never fewer.)
     ///
-    /// Only an item the mount it is in now does not count: one counted
-    /// there too holds this change there, and its old mark is of a change
-    /// already carried out in the old mount, which stays that count's.
+    /// The count the change was planned in is the operation's own
+    /// (`OpRow::counted_in`, schema 19): the item leaves that count, and
+    /// no other, when it is in another mount now. A mark the mount it is
+    /// in now holds is of another change of the same file, carried out
+    /// there before, and stays that count's (the eleventh review, F3: read
+    /// as this change's, a change counted in the share and carried out in
+    /// home stayed in the share's count, and the share asked "7 of 13"
+    /// naming a file no longer in it). An operation journaled before
+    /// schema 19 has no such mount: only an item the mount it is in now
+    /// does not count leaves the other counts, as before.
     /// Asked, as `approvals_no_longer_as_shown`, before the operation has
     /// begun; a begun one finishes in the count it was counted in.
     pub(super) fn counted_in_a_mount_left(
@@ -1276,29 +1288,103 @@ impl<S: Store> Engine<S> {
         if super::exec::begun_for_mass(op) || self.store.node(op.node)?.is_none() {
             return Ok(Vec::new());
         }
+        let own = |mark: Option<crate::tree::MassItem>| {
+            mark.is_some_and(|m| !m.approved && m.kind == Some(op.kind))
+        };
         let mounts = self.store.mounts()?;
         let mut left = Vec::new();
         for item in self.op_items(op)? {
             let Some(here) = self.store.node(item)?.map(|r| r.mount) else {
                 continue;
             };
+            if let Some(planned) = &op.counted_in {
+                if *planned != here && own(self.store.mass_counted(planned, side, item)?) {
+                    left.push((planned.clone(), item));
+                }
+                continue;
+            }
             if self.store.mass_counted(&here, side, item)?.is_some() {
                 continue;
             }
             for m in &mounts {
-                if m.id == here {
-                    continue;
-                }
-                if self
-                    .store
-                    .mass_counted(&m.id, side, item)?
-                    .is_some_and(|mark| !mark.approved && mark.kind == Some(op.kind))
-                {
+                if m.id != here && own(self.store.mass_counted(&m.id, side, item)?) {
                     left.push((m.id.clone(), item));
                 }
             }
         }
         Ok(left)
+    }
+
+    /// What a mount that leaves takes out of its mass-change counts (the
+    /// eleventh review, F2): every change counted there that is not
+    /// carried out, its operation leaving the journal with the mount
+    /// (`drop_held_of_mount`; one begun on the disk finishes, and stays
+    /// counted), and every approval (what an approval carries is not yet
+    /// carried out: an operation done ends its approval). Kept, the
+    /// count asked, when the mount came back, about files on both sides
+    /// and being removed nowhere ("7 of 12" for two removals). What was
+    /// carried out stays counted: those files left, and a share that
+    /// leaves and comes back in the middle of a count is still asked
+    /// about once it is over the line (the seventh review's M3). A count
+    /// left with no mark ends.
+    pub(super) fn counts_of_a_departed_mount(&self, mount: &MountId) -> EngineResult<Vec<Write>> {
+        let mut writes = Vec::new();
+        let mut gone: BTreeMap<Side, BTreeSet<NodeId>> = BTreeMap::new();
+        for op in self.store.ops()? {
+            let Some(side) = mass_side(op.kind) else {
+                continue;
+            };
+            if super::startup::begun_on_disk(&op) {
+                continue;
+            }
+            let planned_here = match &op.counted_in {
+                Some(m) => m == mount,
+                None => self.store.node(op.node)?.is_some_and(|r| &r.mount == mount),
+            };
+            if !planned_here {
+                continue;
+            }
+            for item in self.op_items(&op)? {
+                if self
+                    .store
+                    .mass_counted(mount, side, item)?
+                    .is_some_and(|m| !m.approved)
+                {
+                    gone.entry(side).or_default().insert(item);
+                }
+            }
+        }
+        for row in self.store.mass_counts()? {
+            if &row.mount != mount {
+                continue;
+            }
+            let side = row.side;
+            let leaving = gone.remove(&side).unwrap_or_default();
+            for n in &leaving {
+                writes.push(Write::DelMassCounted(mount.clone(), side, *n));
+            }
+            for n in self.store.mass_approved_nodes(mount, side)? {
+                writes.push(Write::DelMassCounted(mount.clone(), side, n));
+            }
+            let stays = self
+                .store
+                .mass_counted_nodes(mount, side)?
+                .into_iter()
+                .filter(|n| !leaving.contains(n))
+                .count();
+            if stays == 0 {
+                writes.push(Write::DelMassCount(mount.clone(), side));
+            } else {
+                let lowered = row
+                    .count
+                    .saturating_sub(u64::try_from(leaving.len()).unwrap_or(u64::MAX));
+                writes.push(Write::PutMassCount(MassCountRow {
+                    count: lowered,
+                    ..row
+                }));
+            }
+        }
+        Ok(writes)
     }
 
     /// The writes that end what news overtook of `op`'s counted items
@@ -1560,7 +1646,7 @@ impl<S: Store> Engine<S> {
         }
         self.commit(vec![Write::DelMassCount(mount.clone(), side)])?;
         for op in back {
-            self.turn_back(env, op)?;
+            self.turn_back(env, op, Vec::new())?;
         }
         Ok(())
     }

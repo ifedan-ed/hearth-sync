@@ -351,3 +351,186 @@ fn rc16_f7_a_folder_whose_answer_was_lost_is_adopted_where_it_stands() {
     assert!(w.remote.repeated.is_empty(), "{:?}", w.remote.repeated);
     assert_converged(&w, &e);
 }
+
+/// The eleventh review's F4 (m5): a new file's creation reaches Hearth
+/// and its answer is lost while the engine runs on (no stop). Its next
+/// try comes before the feed has brought the creation's echo (the feed's
+/// reads are refused 503 three times): it waits for the feed, finds the
+/// file Hearth made and adopts it. Sent again at
+/// once, the create would be refused 409 `exists`.
+#[test]
+fn rc17_m5_a_creation_whose_answer_is_lost_waits_for_the_feed() {
+    let (mut w, mut e) = synced(16_115, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    w.remote
+        .faults
+        .push_back(Fault::LoseAnswerTo("create_file".into()));
+    // The feed is not read for a while after: the creation's retry comes
+    // first.
+    for _ in 0..3 {
+        w.remote.faults.push_back(Fault::RefuseRequest(
+            "changes".into(),
+            503,
+            "unavailable".into(),
+        ));
+    }
+    w.fs.write(&["d", "new.txt"], b"new");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    let sent = w.remote.log[from..]
+        .iter()
+        .filter(|r| *r == "create_file")
+        .count();
+    assert_eq!(sent, 1, "{:?}", &w.remote.log[from..]);
+    assert!(w.remote.repeated.is_empty(), "{:?}", w.remote.repeated);
+    assert!(w.remote.faults.is_empty(), "the answer was lost");
+    assert_converged(&w, &e);
+}
+
+/// The eleventh review's N4: `d/h000.txt`'s upload, counted in home's
+/// count, waits (refused once) when Hearth moves `d` into the share; at
+/// its step it goes back to the plan and its mark leaves home's count. A
+/// stop at every write of that step, then a start and a run to rest: the
+/// file is counted once, in the share, and home's count holds no mark of
+/// it. In two commits (going back, then the marks' end) a stop between
+/// left the mark standing in home's count, a false number there.
+#[test]
+fn rc17_n4_a_stop_inside_the_turn_back_leaves_no_mark_in_the_count_left() {
+    let setup_moved = |seed| {
+        let (mut w, mut e, cfg) = two_mounts(seed);
+        let node = node_at(&e, "d/h000.txt");
+        w.remote.faults.push_back(Fault::RefuseRequest(
+            "replace_content".into(),
+            503,
+            "unavailable".into(),
+        ));
+        w.fs.write(&["d", "h000.txt"], b"dev 1");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+        let mut waiting = false;
+        for _ in 0..200 {
+            e.step(&mut w.env()).expect("ok");
+            waiting = uploads(&e)
+                .iter()
+                .any(|o| o.node == node && o.state == OpState::Planned && o.attempt > 0);
+            if waiting {
+                break;
+            }
+        }
+        assert!(waiting, "the upload waits");
+        w.remote.client_move(&["d"], &["Team", "d"]);
+        e.notify(Event::RemoteHint);
+        for _ in 0..200 {
+            if e.store()
+                .node(node)
+                .expect("ok")
+                .is_some_and(|r| r.mount == MountId("team:1".into()))
+            {
+                break;
+            }
+            assert!(
+                !uploads(&e).is_empty(),
+                "the upload ran before the move was heard"
+            );
+            e.step(&mut w.env()).expect("ok");
+        }
+        (w, e, cfg, node)
+    };
+    let home = MountId("home".into());
+    let mut stale = Vec::new();
+    let mut swept = false;
+    for cut in 0..200 {
+        let (mut w, mut e, cfg, node) = setup_moved(16_116);
+        e.store_mut().fail_writes_after(Some(cut));
+        let mut crashed = false;
+        for _ in 0..400 {
+            if uploads(&e).is_empty() {
+                break;
+            }
+            match e.step(&mut w.env()) {
+                Err(_) => {
+                    crashed = true;
+                    break;
+                }
+                Ok(StepOutcome::Idle { wake_at: Some(t) }) => {
+                    use crate::env::Clock;
+                    if t > w.clock.now_ns() {
+                        w.clock.set(t);
+                    }
+                }
+                Ok(_) => {}
+            }
+        }
+        if !crashed {
+            swept = true;
+            break;
+        }
+        let mut store = e.into_store();
+        store.fail_writes_after(None);
+        let mut e = Engine::new(store, cfg).expect("ok");
+        let _ = super::e54_e61::run_to_question(&mut w, &mut e);
+        let marked = e
+            .store()
+            .mass_counted(&home, crate::tree::Side::Remote, node)
+            .expect("ok")
+            .is_some_and(|m| !m.approved);
+        if marked {
+            stale.push(cut);
+        }
+    }
+    assert!(swept, "the sweep reached a run with no stop");
+    assert!(
+        stale.is_empty(),
+        "home's count kept the mark of a change carried out in the share, after a stop at writes {stale:?}"
+    );
+}
+
+/// The eleventh review's N5: a new file's creation is refused 503 once;
+/// before the retry the person renames it to `b.txt` and writes a new
+/// `a.txt`. Nothing was made, and the file is no longer where its
+/// creation was planned: it is planned again from where it is, as a
+/// folder is. Two creations in all after the rename, one per file; sent
+/// at the name it left, the old operation made a third.
+#[test]
+fn rc17_n5_a_file_renamed_between_two_tries_is_planned_again() {
+    let (mut w, mut e) = synced(16_117, VolumeRules::LINUX, &[(&["d", "x.txt"], b"x")]);
+    w.remote.faults.push_back(Fault::RefuseRequest(
+        "create_file".into(),
+        503,
+        "unavailable".into(),
+    ));
+    w.fs.write(&["d", "a.txt"], b"first");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    let mut tried = false;
+    for _ in 0..200 {
+        e.step(&mut w.env()).expect("ok");
+        tried = e
+            .store()
+            .ops()
+            .expect("ok")
+            .iter()
+            .any(|o| o.kind == OpKind::UploadNew && o.attempt > 0);
+        if tried {
+            break;
+        }
+    }
+    assert!(tried, "the creation was refused once");
+    let from = w.remote.log.len();
+    w.fs.rename(&["d", "a.txt"], &["d", "b.txt"]);
+    w.fs.write(&["d", "a.txt"], b"second");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    settle(&mut w, &mut e);
+    let created = w.remote.log[from..]
+        .iter()
+        .filter(|r| *r == "create_file")
+        .count();
+    assert_eq!(created, 2, "{:?}", &w.remote.log[from..]);
+    assert_eq!(
+        w.remote.read_path(&["d", "b.txt"]).as_deref(),
+        Some(&b"first"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["d", "a.txt"]).as_deref(),
+        Some(&b"second"[..])
+    );
+    assert_converged(&w, &e);
+}

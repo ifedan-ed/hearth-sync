@@ -950,7 +950,10 @@ A hold keeps names and moves, never unsent content.
      is carried out (the lead's ruling of 2026-12-05 on the R1
      property's case e2): one not yet begun whose item has since been
      heard in another mount leaves its count (`Write::DelMassCounted`,
-     the count's number with it) and goes back to the plan, which counts
+     the count's number with it; the count is the one the operation was
+     planned in, `OpRow::counted_in`, schema 19, so a mark of an older
+     change of the file carried out in the mount it is in now stays
+     there: the eleventh review, F3) and goes back to the plan, which counts
      it afresh in the mount it is in, so the question, if due, names the
      mount where the person sees the file go (point 5,
      `counted_in_a_mount_left`). One begun finishes in the count it was
@@ -1006,9 +1009,10 @@ A hold keeps names and moves, never unsent content.
      approval's mark is looked for in every mount, as the item may have
      left the one it was approved in, `overtaken_marks`; and so is an
      operation whose counted item left the mount it was counted in,
-     point 1; each goes back to the plan before its marks end, and the
-     operations a stop left in the journal so overtaken go back together
-     at the next start, `start_recover`: the tenth review's F1), and
+     point 1; each goes back to the plan in the batch that ends its marks,
+     `Engine::turn_back`, and the operations a stop left in the journal so
+     overtaken go back together at the next start, `start_recover`: the
+     tenth review's F1, the eleventh's N4), and
      the pass
      journals no counted change while one of them is still leaving the
      journal (a download's temp file being cleared): what overtook them
@@ -1020,7 +1024,17 @@ A hold keeps names and moves, never unsent content.
      alone, before it journals anything; what it counts is recorded, so
      the next cut pass of the same burst finds nothing new and does not
      plan ahead again.
-  6. A count ends after `mass_change_quiet_s` (at least a day) since its
+  6. (The lead's ruling of 2026-12-05 on the eleventh review's N3, in
+     its words: a count does not run out while counted, unapproved
+     changes of it wait in the journal. An approval ends by its quiet day
+     even if the removals it approved still wait in the journal; then the
+     question is asked again.) A mount that leaves takes out of its
+     counts every change not carried out (its operation leaves the
+     journal with the mount) and every approval; what was carried out
+     stays counted, and a count left with no mark ends
+     (`counts_of_a_departed_mount`; the eleventh review, F2, and the
+     seventh's M3).
+     A count ends after `mass_change_quiet_s` (at least a day) since its
      last counted change carried out (its reading starts with its first
      item and again at every operation done that carries one of its
      items, `carried_out_for_a_count`), and never while an item it counts

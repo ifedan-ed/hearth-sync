@@ -6,6 +6,15 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: a mount that leaves, read for its counts (the eleventh review, F2): not measured, the cost by reading
+
+When a mount leaves, `counts_of_a_departed_mount` walks the journal
+once (up to `max_ops_in_flight` operations, a mark read for each item of
+a counted kind planned in that mount) and the mount's marks (two indexed
+queries per side). Once per departure, which is rare; nothing at any
+other time. A turned-back operation now writes its marks' end in its
+own batch (one commit fewer than before).
+
 ## 2026-12-05: the look for a counted item that left its mount, at each counted operation's step (the tenth review's N2; counts, not times)
 
 `overtaken_marks` runs at the step of every counted operation not yet

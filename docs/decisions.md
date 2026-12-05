@@ -2,6 +2,64 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the eleventh review (origin/review-core17, 8cc9ead): a departed mount's counts, the count a change was planned in, one batch for a turn back
+
+The review's scenes are kept as `tests/rc17_probes.rs` (as written
+there, but for `rc17_f1_a_start_on_the_old_orders_state`, its N2, which
+fails by design: see below). F1 (circles of folder moves three deep) is
+another helper's (branch core-fix-circles), as are m10, m11, m13 and the
+tenth review's g2 (F5).
+
+- F2: a mount that leaves takes out of its mass-change counts, on both
+  sides, every change not carried out (its operation leaves the journal
+  with the mount; one begun on the disk finishes and stays) and every
+  approval; a count left with no mark ends (`counts_of_a_departed_mount`,
+  from `mount_left`). Not the whole count, as the review's direction
+  read: what was carried out stays counted, since those files did go,
+  and the seventh review's M3 (`rc13_m3_a_share_leaves_and_returns_mid_count`:
+  45 removed, the share leaves and returns, 10 more, asked) holds a
+  count across a departure; ending the counts whole failed it
+  (j4-core.log). `rc17_b2_a_mount_leaving_while_its_count_waits` fails at
+  ee790c3 (j2-before.log).
+- F3: an operation of a counted kind keeps the mount whose count it was
+  planned in (`OpRow::counted_in`, schema 19, a column of `op` with its
+  migration test). A change whose item was heard in another mount leaves
+  that count and no other; a mark the mount it is in now holds is of an
+  older change carried out there and stays. An operation journaled
+  before schema 19 is judged by the marks alone, as before.
+  `rc17_b1b_a_change_counted_in_team_carried_out_back_in_home` fails at
+  ee790c3 (j2-before.log).
+- N4: a turned-back operation leaves the journal in the same batch that
+  ends its marks (`Engine::turn_back`, `Fail::also`): no stop falls
+  between them. Of the tenth review's two orders, marks first let an
+  operation run in no count, and going back first left the old mark in
+  the count the item had left. Scene
+  `rc17_n4_a_stop_inside_the_turn_back_leaves_no_mark_in_the_count_left`
+  (a cut at every write) fails at ee790c3 (j2-before.log).
+- N3, the lead's ruling, in its words: a count does not run out while
+  counted, unapproved changes of it wait in the journal. An approval
+  ends by its quiet day even if the removals it approved still wait in
+  the journal; then the question is asked again (`rc17_b3`, the seventh
+  review's F2 and q2). Written in docs/core-design.md, the guard's
+  point 6.
+- N5: a new file renamed or moved between two tries of its creation is
+  planned again from where it is, as a folder is:
+  `rc17_n5_a_file_renamed_between_two_tries_is_planned_again` (two
+  creations after the rename; three at ee790c3: j6-n5-m5-before.log).
+- F4, m5: `rc17_m5_a_creation_whose_answer_is_lost_waits_for_the_feed`,
+  with a new fault of the kit (`Fault::LoseAnswerTo`: the answer to the
+  next request of a name is lost while the engine runs on) and the
+  feed's reads refused three times after it, so the retry comes before
+  the echo; m5 fails it (j6-m5-mutant.log). m7 and m9 are killed by the
+  review's scenes, kept. Mutants of this round: j3m/out.txt (f2, f3, n4
+  killed; n5's parent half survives, the name half of the same check
+  holding the scene).
+- N2 (the state the old order left at e14e907): not mended by the start
+  sweep, as the review says; e14e907 never ran on anyone's files, so no
+  store holds that state. Its scene is not kept (a test that fails by
+  design).
+- N1, N6: nothing to change.
+
 ## 2026-12-05: the tenth review (origin/review-core16, 201a01c): point 5 across a stop, the rebuild past a let-go folder, a creation's backoff
 
 The review's scenes are kept as `tests/rc16_probes.rs` (as written
