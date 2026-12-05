@@ -138,6 +138,12 @@ impl MemStore {
                     st.temps.insert(o.id, t);
                 }
             }
+            // And its pictures of Hearth's entries, with their folders.
+            for rec in self.nodes.values() {
+                if let Some(r) = &rec.remote {
+                    st.pictured_parents.insert(r.id.clone(), r.parent.clone());
+                }
+            }
             self.witness = Some(DurabilityWitness(std::sync::Arc::new(
                 std::sync::Mutex::new(st),
             )));
@@ -261,6 +267,9 @@ impl MemStore {
                     st.pending_temps.push((o.id, temp));
                 }
                 Write::DelOp(id) => st.pending_temps.push((*id, None)),
+                Write::PutRemote(r) => {
+                    st.pictured_parents.insert(r.id.clone(), r.parent.clone());
+                }
                 // The place a download's file goes aside to, written before
                 // the rename: the temp exception ends (the engine's rule).
                 Write::PutTransfer(t) if t.aside.is_some() => st.pending_temps.push((t.op, None)),
@@ -674,14 +683,15 @@ impl MemStore {
                 let old = self.mass_counts.remove(&k);
                 undo.push(Undo::MassCount(k, old));
             }
-            Write::PutMassCounted(m, side, n, kind) => {
+            Write::PutMassCounted(m, side, n, kind, place) => {
                 let k = (m, side, n);
-                let old = self.mass_counted.get(&k).copied();
-                if old.is_none_or(|i| i.approved) {
+                let old = self.mass_counted.get(&k).cloned();
+                if old.as_ref().is_none_or(|i| i.approved) {
                     let item = MassItem {
                         kind: Some(kind),
                         approved: false,
                         shown: None,
+                        place: Some(place),
                     };
                     self.mass_counted.insert(k.clone(), item);
                     undo.push(Undo::MassCounted(k, old));
@@ -689,15 +699,23 @@ impl MemStore {
             }
             Write::ApproveMassItem(m, side, n, kind, shown) => {
                 let k = (m, side, n);
+                let place = self.mass_counted.get(&k).and_then(|i| i.place.clone());
                 let old = self.mass_counted.insert(
                     k.clone(),
                     MassItem {
                         kind: Some(kind),
                         approved: true,
                         shown: Some(shown),
+                        place,
                     },
                 );
                 undo.push(Undo::MassCounted(k, old));
+            }
+            Write::DelMassCounted(m, side, n) => {
+                let k = (m, side, n);
+                if let Some(was) = self.mass_counted.remove(&k) {
+                    undo.push(Undo::MassCounted(k, Some(was)));
+                }
             }
             Write::DelApprovedMassCounted(n) => {
                 let items: Vec<_> = self
@@ -1045,7 +1063,7 @@ impl Store for MemStore {
         side: Side,
         node: NodeId,
     ) -> StoreResult<Option<MassItem>> {
-        Ok(self.mass_counted.get(&(mount.clone(), side, node)).copied())
+        Ok(self.mass_counted.get(&(mount.clone(), side, node)).cloned())
     }
 
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
@@ -1053,6 +1071,30 @@ impl Store for MemStore {
             .mass_counted
             .iter()
             .filter(|((m, s, _), i)| m == mount && *s == side && !i.approved)
+            .map(|((_, _, n), _)| *n)
+            .collect())
+    }
+
+    fn mass_counted_at(
+        &self,
+        mount: &MountId,
+        side: Side,
+        place: &str,
+    ) -> StoreResult<Option<NodeId>> {
+        Ok(self
+            .mass_counted
+            .iter()
+            .find(|((m, s, _), i)| {
+                m == mount && *s == side && !i.approved && i.place.as_deref() == Some(place)
+            })
+            .map(|((_, _, n), _)| *n))
+    }
+
+    fn mass_approved_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        Ok(self
+            .mass_counted
+            .iter()
+            .filter(|((m, s, _), i)| m == mount && *s == side && i.approved)
             .map(|((_, _, n), _)| *n)
             .collect())
     }

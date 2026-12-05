@@ -984,13 +984,11 @@ pub struct MassCountRow {
     /// The side.
     pub side: Side,
     /// Files planned for removal or a plain overwrite since the counting
-    /// began (not counting those the person approved).
+    /// began (not counting those the person approved). The line it is
+    /// judged against is not kept: it is read from the store at every
+    /// pass that judges it (docs/core-design.md, the mass-change guard,
+    /// point 2).
     pub count: u64,
-    /// The mount's files in the synced tree when the count first went
-    /// over the absolute threshold since the counting began (R1's
-    /// denominator, "when the plan is made"); kept, so that removals
-    /// carried out meanwhile do not shrink it. `None` until then.
-    pub total: Option<u64>,
     /// The first few paths counted, for the person.
     pub examples: Vec<String>,
     /// How long the count has been quiet, as of its last reading: `None`
@@ -1013,7 +1011,7 @@ pub struct MassCountRow {
 /// its entry, contents and places); any other change of it, and the same
 /// change of a file whose content or place changed since, is new and
 /// counts afresh (E59, MQ12).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MassItem {
     /// The kind of the operation it was counted for; `None` for an item
     /// of a database older than schema 14, which recorded none.
@@ -1025,6 +1023,14 @@ pub struct MassItem {
     /// sides; `Engine`'s `mass_print`). `None` for an item no approval
     /// carries, and for one of a database older than schema 15.
     pub shown: Option<u64>,
+    /// The file the item is, by its place: its whole path within the
+    /// mount as the side it was counted on names it (NFC, as Hearth
+    /// compares names). R1 counts files: a file removed, put back and
+    /// removed again is one file, though it comes back as a new node
+    /// (the seventh review, F3); a new node counted at the place of an
+    /// item the count holds is that item (`Store::mass_counted_at`).
+    /// `None` for an item of a database older than schema 18.
+    pub place: Option<String>,
 }
 
 /// How long a mass-change count has gone without a counted change (R1's

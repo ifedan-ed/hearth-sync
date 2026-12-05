@@ -331,6 +331,19 @@ impl<S: Store> Engine<S> {
     ///   (the simulator's regression e61 on a volume without birth
     ///   times). The limits of this are in docs/core-design.md.
     ///
+    /// - once the mount's folder has been seen missing (`absent_roots`),
+    ///   only a known child by number and content is evidence: the
+    ///   person's delete was read, so a folder found at the place
+    ///   afterwards, empty or holding only names the mount had, is theirs
+    ///   (the lead's ruling of 2026-12-02: "full or empty, is theirs").
+    ///   The rule's "the person emptied it" and "a name the mount had"
+    ///   stand for a change made between two looks, where the delete was
+    ///   never seen. Taken for the mount's, the empty folder read as the
+    ///   share emptied and its files were deleted on Hearth, or, with
+    ///   news of only one of the two folders, the mount stayed listed
+    ///   missing with its files neither here nor covered (the outside
+    ///   check's nb-a-shares-folder-made-again-empty scenes).
+    ///
     /// A folder the disk will not list is taken as the known one: nothing
     /// inside it is read, so nothing of it reads as deleted or new, and the
     /// read that succeeds decides.
@@ -350,9 +363,12 @@ impl<S: Store> Engine<S> {
         if !self.is_synced_mount_folder(l.node)? {
             return Ok(true);
         }
+        // Read gone and not found since: the scans' note, which a start
+        // takes back from the mount's listing (`start_recover`).
+        let seen_missing = self.absent_roots.contains(&l.node);
         let known = self.known_children(l.node)?;
         if known.is_empty() {
-            return Ok(true);
+            return Ok(!seen_missing);
         }
         let Ok(inside) = self.outside(env)?.fs.list_dir(path) else {
             return Ok(true);
@@ -368,12 +384,25 @@ impl<S: Store> Engine<S> {
             {
                 continue;
             }
-            if is_known_child(&known, &x.meta) || has_known_name(&known, x, &self.cfg.volume) {
+            if is_known_child(&known, &x.meta)
+                || (!seen_missing && has_known_name(&known, x, &self.cfg.volume))
+            {
                 return Ok(true);
             }
             holds_something = true;
         }
-        Ok(!holds_something)
+        Ok(!holds_something && !seen_missing)
+    }
+
+    /// Whether a folder found at its own place under its number was known
+    /// there by what it holds, not by a birth time: a synced mount's
+    /// folder where either reading has none (`folder_known_here`). Such a
+    /// folder may have been deleted and made again between two looks
+    /// (limits 1 and 2 of docs/core-design.md, "A folder's identity"), and
+    /// only a read of it shows what is gone from it.
+    fn known_by_contents(&self, l: &LocalRow, found: &Meta) -> EngineResult<bool> {
+        Ok((l.birth_ns.is_none() || found.birth_ns.is_none())
+            && self.is_synced_mount_folder(l.node)?)
     }
 
     /// The local pictures of the items the tree has in folder `n`: what a
@@ -470,6 +499,19 @@ impl<S: Store> Engine<S> {
                     self.scan_queue.entry(up).or_insert(false);
                 }
                 return Ok(());
+            }
+            // A mount's folder read gone and found back at its place as
+            // itself (news of the folder alone): as when the read of the
+            // folder above finds it (rule 1), it is planned again, so its
+            // listing ends, and read through, since nothing told what
+            // changed in it while it was away. Left noted, the mount
+            // stayed listed `mount_root_missing` for good with its folder
+            // there.
+            if self.absent_roots.remove(&dir) {
+                batch.push(Write::MarkDirty(dir));
+                if !recursive {
+                    self.scan_queue.insert(dir, true);
+                }
             }
             p
         };
@@ -746,6 +788,21 @@ impl<S: Store> Engine<S> {
             {
                 claimed[i] = Some(n);
                 seen.insert(n);
+                // A mount's folder found back after it was read gone: it
+                // is planned again (its listing ends) and read through,
+                // since nothing told what changed in it while it was
+                // away. One known by what it holds, not by a birth time,
+                // is read as well: the news may name only this folder's
+                // parent, and its own read is what shows the mount's
+                // files gone from it (limit 1).
+                if *kind == Kind::Folder {
+                    if self.absent_roots.remove(&n) {
+                        batch.push(Write::MarkDirty(n));
+                        self.scan_queue.insert(n, true);
+                    } else if self.known_by_contents(&l, &e.meta)? {
+                        self.scan_queue.entry(n).or_insert(false);
+                    }
+                }
             }
         }
         for (i, (e, _, kind)) in cands.iter().enumerate() {

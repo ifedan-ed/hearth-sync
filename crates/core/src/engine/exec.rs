@@ -154,6 +154,17 @@ struct Fail {
     no_permission: bool,
 }
 
+/// Whether a counted operation has begun its change, for the mass-change
+/// guard: a download from its swap, any other kind after its first step.
+/// One that has begun finishes the change it was counted or approved for
+/// (point 5); one that has not can go back to the plan.
+pub(super) fn begun_for_mass(op: &OpRow) -> bool {
+    match op.kind {
+        OpKind::Download => op.state >= OpState::Swapping,
+        _ => op.state != OpState::Planned,
+    }
+}
+
 impl Fail {
     fn new(failure: Failure) -> Fail {
         Fail {
@@ -528,7 +539,7 @@ impl<S: Store> Engine<S> {
     /// the batch that records what it changed (`w`), and its node is
     /// planned again. A transfer that verified ends the count of failed
     /// ones; a request that went through ends a refusal's hold.
-    fn op_done(&mut self, op: &OpRow, w: Batch) -> EngineResult<()> {
+    fn op_done(&mut self, op: &OpRow, w: Batch, clock: &dyn crate::env::Clock) -> EngineResult<()> {
         // A transfer that verified ends the count of failed ones;
         // a request that went through ends a refusal's hold.
         self.mismatches.remove(&op.node);
@@ -549,6 +560,9 @@ impl<S: Store> Engine<S> {
         // Taken before the batch is committed: the node's place as it was.
         let freed = self.name_freed_for_a_waiting_spelling(op, &w)?;
         let mut b = vec![Write::DelOp(op.id)];
+        // A counted change carried out: its count's quiet day starts again
+        // from here (the lead's ruling on the seventh review's F1).
+        b.extend(self.carried_out_for_a_count(op, clock)?);
         b.extend(covered.into_iter().map(Write::DelApprovedMassCounted));
         let gone = w
             .iter()
@@ -573,6 +587,9 @@ impl<S: Store> Engine<S> {
             self.refused_moves.remove(&op.node);
         }
         self.refused_against_held_rights.remove(&op.node);
+        for (n, change) in std::mem::take(&mut self.circle_refused_first) {
+            self.refused_against_held_rights.insert(n, change);
+        }
         // The step the outside held up has gone through: the next save
         // is counted as on any file (the fourth review, N4).
         self.held_up_outside.remove(&op.node);
@@ -664,20 +681,78 @@ impl<S: Store> Engine<S> {
         // folder above it, say), it is a new decision: planned again and
         // counted afresh, before anything of it is done (the simulator's
         // seed 20619: the answer's downloads, journaled, then ran into a
-        // folder Hearth had moved).
-        let stale = self.approvals_no_longer_as_shown(&op)?;
-        let outcome = if stale.is_empty() {
-            self.run_op_kind(env, &op)?
-        } else {
+        // folder Hearth had moved). Every other operation the same news
+        // overtook goes back with it (`turn_back_overtaken_approvals`).
+        if !self.approvals_no_longer_as_shown(&op)?.is_empty() {
+            self.turn_back_overtaken_approvals(env)?;
+            return Ok(());
+        }
+        let outcome = self.run_op_kind(env, &op)?;
+        self.after_outcome(env, &op, outcome)
+    }
+
+    /// The mass-change guard's point 5 (docs/core-design.md): every
+    /// operation in the journal that has not begun and whose approved
+    /// change is no longer as the question showed it
+    /// (`approvals_no_longer_as_shown`) loses that approval and goes back
+    /// to the plan, all of them at once, so that the next pass counts
+    /// what overtook them together and asks before the first of it runs.
+    /// Turned back one at a time, at each one's own step, each was
+    /// planned again alone, counted as the count's next item and carried
+    /// out: the question came at the 51st with 21 to 39 already removed
+    /// (the sixth review, F5).
+    ///
+    /// Called at the step of the first such operation found: news that
+    /// overtakes an approval reaches the plan pass, which plans nothing of
+    /// a node in the journal, and the first step after it finds the
+    /// first one. One still leaving the journal afterwards (a download's
+    /// temp file being cleared) holds the passes back until it has left
+    /// (`turned_back_still_leaving`).
+    fn turn_back_overtaken_approvals(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+        for op in self.store.ops()? {
+            if self.turned_back.contains(&op.id) {
+                continue;
+            }
+            let stale = self.approvals_no_longer_as_shown(&op)?;
+            if stale.is_empty() {
+                continue;
+            }
             self.commit(
                 stale
                     .into_iter()
                     .map(Write::DelApprovedMassCounted)
                     .collect(),
             )?;
-            Outcome::Fail(Box::new(Fail::replan()))
-        };
-        self.after_outcome(env, &op, outcome)
+            self.turn_back(env, op)?;
+        }
+        Ok(())
+    }
+
+    /// Turns an operation that has not begun back to the plan, for the
+    /// mass-change guard (point 5): its node is planned again and counted
+    /// afresh; one still leaving the journal (a download's temp file being
+    /// cleared) holds the passes back (`turned_back_still_leaving`).
+    pub(super) fn turn_back(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
+        let id = op.id;
+        self.fail_op(env, op, Fail::replan())?;
+        if self.store.op(id)?.is_some() {
+            self.turned_back.insert(id);
+        }
+        Ok(())
+    }
+
+    /// Whether an operation turned back by `turn_back_overtaken_approvals`
+    /// is still leaving the journal: until it has, no pass plans, so that
+    /// the change that overtook it is counted with the others it overtook.
+    pub(super) fn turned_back_still_leaving(&mut self) -> EngineResult<bool> {
+        let mut leaving = false;
+        for id in std::mem::take(&mut self.turned_back) {
+            if self.store.op(id)?.is_some() {
+                self.turned_back.insert(id);
+                leaving = true;
+            }
+        }
+        Ok(leaving)
     }
 
     /// The step of `op` by its kind.
@@ -710,7 +785,7 @@ impl<S: Store> Engine<S> {
     ) -> EngineResult<()> {
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
-            Outcome::Done(w) => self.op_done(op, w)?,
+            Outcome::Done(w) => self.op_done(op, w, env.clock)?,
             Outcome::Listed(w, kind, why) => {
                 self.runtime.remove(&op.id);
                 let mut b = vec![Write::DelOp(op.id)];
@@ -1309,7 +1384,7 @@ impl<S: Store> Engine<S> {
             }
             self.aborts_answered.remove(&op.id);
             if let Outcome::Done(w) = self.own_write_settled(&op, &rec, rec.local.as_ref())? {
-                return self.op_done(&op, w);
+                return self.op_done(&op, w, env.clock);
             }
         }
         self.leave_after_giving_up(env, &op)

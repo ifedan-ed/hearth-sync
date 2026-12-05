@@ -2753,9 +2753,11 @@ fn seed_20556_a_folder_that_stays_wakes_the_file_waiting_for_it_to_go() {
         // The file decides again as soon as the folder stays, and steps
         // aside itself (E38): nothing is put under one of the engine's
         // parking names, as the planner's break of a circle of waits
-        // would. (Mutant W1, the planner's wake of the file removed,
-        // still ends so, by another wake not traced here: an open item
-        // of docs/progress.md.)
+        // would, and nothing is ever listed `Stuck`. Without the
+        // planner's wake of the file (mutant W1) the two waited for each
+        // other until the engine's net for a fault of its reasoning
+        // (`list_stuck`) listed both `Stuck` and so planned them again:
+        // the same end, through a listing that says the engine erred.
         let parking = format!(".moving{}", crate::names::TEMP_SUFFIX);
         for _ in 0..BOUND {
             assert!(
@@ -2765,6 +2767,11 @@ fn seed_20556_a_folder_that_stays_wakes_the_file_waiting_for_it_to_go() {
                     .iter()
                     .any(|n| n.display().ends_with(&parking))),
                 "birth times {birth_times}: an item was parked"
+            );
+            assert!(
+                !listed(&e).iter().any(|(k, _)| *k == ProblemKind::Stuck),
+                "birth times {birth_times}: {:?}",
+                listed(&e)
             );
             if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
                 e.wait_remote(&mut w.env(), 0).expect("ok");

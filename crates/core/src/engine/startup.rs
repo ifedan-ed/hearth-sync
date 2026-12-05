@@ -440,6 +440,21 @@ impl<S: Store> Engine<S> {
                 if p.kind == crate::tree::ProblemKind::NameClash {
                     self.clash_not_decided.insert(n);
                 }
+                // A mount's folder read gone and not found since: the
+                // scans' note of it (`absent_roots`) is memory, and comes
+                // back from its listing, so that a folder made at the
+                // place while the engine was stopped is judged as one made
+                // after the folder was seen missing (`folder_known_here`).
+                // Without it, a start took a share's folder made again
+                // empty for the share's, emptied, and deleted its files on
+                // Hearth. Only while the folder has a base: one whose
+                // base was dropped (a replaced root confirmed, a lost
+                // database) is a folder of Hearth's to make again (E56).
+                if p.kind == crate::tree::ProblemKind::MountRootMissing
+                    && self.store.node(n)?.is_some_and(|r| r.synced.is_some())
+                {
+                    self.absent_roots.insert(n);
+                }
                 if !p.kind.waits_for_the_slow_retry() && self.store.node(n)?.is_some() {
                     batch.push(Write::MarkDirty(n));
                 }

@@ -1,0 +1,200 @@
+//! The lead's rulings of 2026-12-05 on the sixth review's notes N5 and N6
+//! (docs/reviews/2026-12-05-core-fixes-6.md; docs/decisions.md).
+//!
+//! - N5: a circle (R53 point 4: its first refusal "as a single move's")
+//!   refused 403 though the rights the device holds allow it gets what a
+//!   single move gets: one read of the mounts, the circle sent once more,
+//!   and R18 after a second refusal. Before, the first refusal undid the
+//!   person's swap at once.
+//! - N6: an undo by R18 never moves a person's new item aside. Where the
+//!   old name of the refused move is held by a file the person made
+//!   there, the moved item stays where the person put it, listed
+//!   `read_only_move`, and the person's file is left as it is, listed for
+//!   the name Hearth keeps. Before, the new file was renamed to a conflict
+//!   copy and uploaded, and the rename then undone.
+
+use super::*;
+use crate::engine::Event;
+use crate::names::LocalPath;
+use crate::tree::ProblemKind;
+
+const HOUR: i64 = 3_600_000_000_000;
+
+fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
+    e.observe()
+        .expect("observable")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect()
+}
+
+fn sent(w: &World, from: usize, name: &str) -> usize {
+    w.remote.log[from..].iter().filter(|r| *r == name).count()
+}
+
+fn refuse_moves(w: &mut World, times: usize) {
+    for _ in 0..times {
+        w.remote
+            .faults
+            .push_back(crate::testkit::Fault::RefuseRequest(
+                "move".into(),
+                403,
+                "no_permission".into(),
+            ));
+    }
+}
+
+fn told(e: &mut Engine<MemStore>) {
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    e.notify(Event::FolderChanged(LocalPath::root()));
+}
+
+/// A device synced to the share `Team` (every right) with `x.txt`,
+/// `y.txt` and `f.txt`.
+fn share(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "f.txt"], b"c1");
+    w.remote.client_write(&["Team", "x.txt"], b"X");
+    w.remote.client_write(&["Team", "y.txt"], b"Y");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// N5: the person swaps two files' names; Hearth refuses the circle's
+/// first move once, though the mounts give every right. The mounts are
+/// read once, the circle is sent again, and Hearth takes it: the swap
+/// stands on both sides, nothing listed.
+#[test]
+fn n5_a_circle_refused_once_against_the_rights_held_is_sent_once_more() {
+    let (mut w, mut e) = share(61_300);
+    w.fs.rename(&["Team", "x.txt"], &["Team", "t"]);
+    w.fs.rename(&["Team", "y.txt"], &["Team", "x.txt"]);
+    w.fs.rename(&["Team", "t"], &["Team", "y.txt"]);
+    refuse_moves(&mut w, 1);
+    let from = w.remote.log.len();
+    told(&mut e);
+    settle(&mut w, &mut e);
+    assert_eq!(sent(&w, from, "mounts"), 1, "{:?}", &w.remote.log[from..]);
+    assert_eq!(
+        w.remote.read_path(&["Team", "x.txt"]).as_deref(),
+        Some(&b"Y"[..]),
+        "{:?}",
+        &w.remote.log[from..]
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "y.txt"]).as_deref(),
+        Some(&b"X"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Team", "x.txt"]).as_deref(),
+        Some(&b"Y"[..])
+    );
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+}
+
+/// N5's other half: refused twice, the circle is undone by R18 (the
+/// device's names go back), and nothing more is sent for days.
+#[test]
+fn n5_a_circle_refused_twice_is_undone_and_rests() {
+    let (mut w, mut e) = share(61_301);
+    w.fs.rename(&["Team", "x.txt"], &["Team", "t"]);
+    w.fs.rename(&["Team", "y.txt"], &["Team", "x.txt"]);
+    w.fs.rename(&["Team", "t"], &["Team", "y.txt"]);
+    refuse_moves(&mut w, 400);
+    let from = w.remote.log.len();
+    told(&mut e);
+    settle(&mut w, &mut e);
+    for _ in 0..72 {
+        w.clock.advance(HOUR);
+        settle(&mut w, &mut e);
+    }
+    assert_eq!(sent(&w, from, "mounts"), 1, "{:?}", &w.remote.log[from..]);
+    assert_eq!(sent(&w, from, "move"), 2, "{:?}", &w.remote.log[from..]);
+    assert_eq!(
+        w.fs.read_file(&["Team", "x.txt"]).as_deref(),
+        Some(&b"X"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Team", "y.txt"]).as_deref(),
+        Some(&b"Y"[..])
+    );
+}
+
+/// N6: the person renames `f.txt` to `g.txt` and makes a new `f.txt`;
+/// Hearth refuses the rename every time though the rights are there.
+/// After one read of the mounts and the rename sent once more, R18 would
+/// put `g.txt` back at `f.txt`, which the person's new file holds: the
+/// moved file stays at `g.txt`, listed `read_only_move`; the new `f.txt`
+/// is left as it is (not renamed, not uploaded), listed for the name
+/// Hearth keeps; Hearth's file is unchanged. Three days later nothing
+/// more was sent.
+#[test]
+fn n6_an_undo_never_moves_the_persons_new_file_aside() {
+    let (mut w, mut e) = share(61_310);
+    w.fs.rename(&["Team", "f.txt"], &["Team", "g.txt"]);
+    w.fs.write(&["Team", "f.txt"], b"new at the old name");
+    refuse_moves(&mut w, 400);
+    let from = w.remote.log.len();
+    told(&mut e);
+    settle(&mut w, &mut e);
+    for _ in 0..72 {
+        w.clock.advance(HOUR);
+        settle(&mut w, &mut e);
+    }
+    let sent_here = &w.remote.log[from..];
+    assert!(sent(&w, from, "move") <= 2, "{sent_here:?}");
+    for kind in ["create_file", "upload_start", "replace_content"] {
+        assert_eq!(sent(&w, from, kind), 0, "{sent_here:?}");
+    }
+    let disk = w.fs.user_files();
+    assert_eq!(
+        disk.get("Team/f.txt").map(Vec::as_slice),
+        Some(&b"new at the old name"[..]),
+        "{disk:?}"
+    );
+    assert_eq!(disk.get("Team/g.txt").map(Vec::as_slice), Some(&b"c1"[..]));
+    assert!(
+        !disk.keys().any(|k| k.contains(" (conflict ")),
+        "no conflict copy of the person's file: {disk:?}"
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "f.txt"]).as_deref(),
+        Some(&b"c1"[..])
+    );
+    assert!(w.remote.read_path(&["Team", "g.txt"]).is_none());
+    let l = listed(&e);
+    assert!(
+        l.contains(&(ProblemKind::ReadOnly, "Team/g.txt".into())),
+        "{l:?}"
+    );
+    assert!(
+        l.iter().any(|(_, p)| p == "Team/f.txt"),
+        "the person's file is listed: {l:?}"
+    );
+}
+
+/// N6's neighbour: once the person's file at the old name is gone, the
+/// undo goes through and nothing stays listed.
+#[test]
+fn n6_the_undo_goes_through_once_the_old_name_is_free() {
+    let (mut w, mut e) = share(61_311);
+    w.fs.rename(&["Team", "f.txt"], &["Team", "g.txt"]);
+    w.fs.write(&["Team", "f.txt"], b"new at the old name");
+    refuse_moves(&mut w, 400);
+    told(&mut e);
+    settle(&mut w, &mut e);
+    w.fs.remove(&["Team", "f.txt"]);
+    told(&mut e);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "f.txt"]).as_deref(),
+        Some(&b"c1"[..])
+    );
+    assert!(!w.fs.exists(&["Team", "g.txt"]));
+    assert_empty(&listed(&e));
+}
