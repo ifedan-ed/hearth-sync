@@ -1,10 +1,4 @@
 # Quick seeds 20400 to 20799 (the fresh range of review 2026-12-01 P1),
 # run with `quick --model --first 20400 --count 400 --expect crates/sim/quick-expected-20400.txt`.
-# seed-20619: an engine fault by the lead's ruling under MQ12, being fixed
-# (E75 in docs/sim-findings.md); it leaves the list with the engine's fix.
-seed-20619 E75 3.11 mass change pauses[Model] @""
-# seed-20700: the model's readings on nfs (M3); seed-20711: the model's
-# rule for an item moved into a folder the device cannot hold, after a
-# replaced root the person accepted (M4).
-seed-20700 M3 I1 no saved bytes lost[Model] @"n2.pdf"
-seed-20711 M4 I8 equal after convergence[Model] @"trailing./  lead"
+# seed-20607: the engine's pause counts more files than the mount has (E80).
+seed-20607 E80 pause[World]
