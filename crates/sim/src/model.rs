@@ -148,7 +148,7 @@ fn no_words(op: &Op) -> Option<&'static str> {
             Admin::BackendChange(..) | Admin::HashAll => {
                 Some("a file changed behind Hearth's back")
             }
-            Admin::ShareMove(..) | Admin::SharePerms(..) => Some("a mount changed"),
+            Admin::ShareMove(..) => Some("a mount changed"),
             Admin::Maintenance(_) => Some("maintenance"),
             Admin::BackendRename(..) | Admin::Scan => Some("a storage's far side"),
             Admin::LegacyName(_) => Some("a name made before changelog (o)"),
@@ -200,11 +200,6 @@ fn model_op(a: &Admin) -> Option<Admin> {
 /// The scenario as the model can read it.
 #[must_use]
 pub fn model_view(sc: &Scenario) -> ModelView {
-    // The model's volumes all keep birth times; a volume without them is
-    // not in its list yet (docs/model-needs.md).
-    if sc.devices.iter().any(|d| !d.volume.has_birth_times()) {
-        return ModelView::NoWords("a volume without birth times");
-    }
     // The model's mounts are shares of the primary store; it has no word
     // for a storage outside it (docs/model-needs.md, `server.mounts`).
     if sc.mounts.iter().any(|m| m.kind.is_outside()) {
@@ -883,6 +878,13 @@ fn model_admin(a: &Admin) -> Option<ms::AdminOp> {
         Admin::MountMove(mount, to) => ms::AdminOp::MountMove { mount, to },
         Admin::E2eeRequired(on) => ms::AdminOp::E2eeRequired { on },
         Admin::ShareTopRename(share, name) => ms::AdminOp::ShareTopRename { share, name },
+        // The model's word since model-fix 3f54258 (docs/model-needs.md,
+        // `admin share-perms`). Its parser refuses rights above its bits,
+        // so a scenario `model_view` read has them in a byte.
+        Admin::SharePerms(mount, bits) => ms::AdminOp::SharePerms {
+            mount,
+            perms: u8::try_from(bits).ok()?,
+        },
         _ => return None,
     })
 }
@@ -2228,6 +2230,45 @@ mod tests {
         let mut stripped = both;
         each_device_view(&mut stripped, |d| d.pause_crossings = None);
         let found = check_trace(&stripped, &CheckConfig::plan_defaults());
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    /// The model's words since model-fix 3f54258 (docs/model-needs.md):
+    /// `admin share-perms` is the trace's `Admin(SharePerms)` step, and a
+    /// device on `nfs` is judged like any other. Before, both were runs
+    /// the model had no words for.
+    #[test]
+    fn share_perms_and_nfs_are_the_models_words() {
+        let trace_of = |head: &str, ops: &str| {
+            let sc = Scenario::parse(&format!(
+                "{}\nseed 3\n{head}---\n{ops}",
+                crate::scenario::HEADER
+            ))
+            .expect("the test's scenario parses");
+            let ModelView::Reads(m) = model_view(&sc) else {
+                panic!("the model reads {head}{ops}")
+            };
+            let mut rec = TraceRecorder::new(m, Names::of(&sc));
+            let report = run(&sc, &RunConfig::named(), &mut rec);
+            assert!(!report.failed(), "{}", report.summary(5));
+            rec.finish()
+        };
+        let perms = trace_of(
+            "device \"Lap\" ext4 +0\nmount \"Team\" kind=share trash=yes versions=yes perms=31 at-start=yes\n",
+            "web create \"Team/f.txt\" c1\nsettle\nadmin share-perms \"Team\" 1\nsettle\n",
+        );
+        assert!(perms.steps.iter().any(|s| matches!(
+            &s.event,
+            mt::Event::Admin(ms::AdminOp::SharePerms { mount, perms: 1 }) if mount == "Team"
+        )));
+        let found = check_trace(&perms, &CheckConfig::plan_defaults());
+        assert!(found.is_empty(), "{found:?}");
+
+        let nfs = trace_of(
+            "device \"Lap\" nfs +0\n",
+            "web mkdir \"D\"\nweb create \"D/f.txt\" c1\nsettle\n\"Lap\" edit \"D/f.txt\" c2\nsettle\n",
+        );
+        let found = check_trace(&nfs, &CheckConfig::plan_defaults());
         assert!(found.is_empty(), "{found:?}");
     }
 

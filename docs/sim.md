@@ -80,8 +80,8 @@ one confirmation than once per mount and side is found (`pause[World]`).
   person's move between home and a share is one move by id with both
   epochs (the lead's ruling); into or out of an `external` or `remote`
   mount it is a copy and a delete (below, "Storage outside the primary
-  store"); the model has no volume without birth times, so an NFS run is
-  not judged by it.
+  store"); the model judges an NFS run too, with its own `nfs` volume
+  (model-fix 3f54258), and `admin share-perms` is its `SharePerms` step.
 - Durability as a directory flush promises it and no more (the
   invariants at the top of `disk.rs`): a change of names is certain to
   survive only after `sync_dir` of a folder that gains or loses a name by
@@ -1119,9 +1119,9 @@ should know:
   | `fault duplicate`, `watcher-overflow`, `watcher-miss` | left out | no event |
   | `fault reboot <s>` | left out | `EngineAction::Died` where the reboot stops the process (its restart is a new life: hello and the feed are a start-up's, R25); the time off shows as time passing without the device's `on_time` |
   | `fault reuse-number` | left out | no event: a reused number is the disk's own doing |
-  | a device on NFS | the model has no words (no volume without birth times) | the run is not judged by the model |
+  | a device on NFS | the model's `nfs` (model-fix 3f54258): judged as any other, its checker accepting the readings the plan's limits leave open | judged |
   | `run <n>`, `expect ...` | left out | no event |
-  | `admin backend-change`, `hash-all`; `symlink`, `touch`, `web restore`; `admin new-instance`, `quota`, `unrefuse`, `refuse ... forbidden`, `share-move`, `share-perms`, `maintenance`; the faults that stop Hearth serving a device; `corrupt-upload`, `change-during-read`, `volume-changed`, `read-only` | the model has no words | the run is not judged by the model and is counted so |
+  | `admin backend-change`, `hash-all`; `symlink`, `touch`, `web restore`; `admin new-instance`, `quota`, `unrefuse`, `refuse ... forbidden`, `share-move`, `maintenance`; the faults that stop Hearth serving a device; `corrupt-upload`, `change-during-read`, `volume-changed`, `read-only` | the model has no words | the run is not judged by the model and is counted so |
 
 - Two of these could be first-class in the model if its author wants
   them judged: `admin backend-change` with `hash-all` (a file's bytes
