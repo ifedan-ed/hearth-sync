@@ -22,6 +22,11 @@ rustix = { version = "1.1", features = ["fs", "std"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
+# macOS, the tests only: `statfs`, for the name of the file system a
+# test ran on (std has no call for it).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rustix = { version = "1.1", features = ["fs", "std"] }
+
 [dev-dependencies]
 # Scratch folders for the real-disk tests, made under the build directory.
 tempfile = "3"

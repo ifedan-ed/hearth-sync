@@ -24,6 +24,12 @@
 //!   128-byte inodes). With the variable unset those tests say on the
 //!   error stream that they did not run, and why; with it set, a folder
 //!   that does report birth times fails them.
+//! - On Windows each scene runs again in `on_the_system_drive`, in a
+//!   folder of the drive Windows is on: the build directory of a runner
+//!   may be on another drive with another file system, and NTFS's own
+//!   answers are wanted whatever that one is.
+//! - Every line of the log names the run and the volume: its file
+//!   system's name as the system gives it, and on Windows its drive.
 //! - Where the three systems rightly differ, the expected answer of each
 //!   is asserted for that system. Nothing is asserted as "either".
 //!
@@ -86,36 +92,52 @@ struct Volume {
     scratch: tempfile::TempDir,
     /// What the volume must answer for a birth time.
     births: Births,
+    /// Which run this is and what the volume is (its file system's name
+    /// as the system gives it, and on Windows its drive), for every line
+    /// of the log.
+    label: String,
 }
 
 impl Volume {
+    /// A scratch folder in `dir` for the run called `role`, said once in
+    /// the log with the folder and its volume.
+    fn in_folder(dir: &Path, births: Births, role: &str) -> std::io::Result<Volume> {
+        static SAID: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+        let scratch = tempfile::tempdir_in(dir)?;
+        let label = format!("{role} [{}]", volume_type(dir));
+        if SAID.lock().unwrap().insert(label.clone()) {
+            say(&format!("{label}: {}", dir.display()));
+        }
+        Ok(Volume {
+            scratch,
+            births,
+            label,
+        })
+    }
+
+    /// The birth time the volume reports for a file made now.
+    fn probe_birth(&self) -> Option<i64> {
+        let probe = self.path("probe");
+        fs::write(&probe, b"x").unwrap();
+        let birth = self.look(&probe).birth_ns;
+        fs::remove_file(&probe).unwrap();
+        birth
+    }
+
     /// A scratch folder under the build directory, whose volume must keep
     /// birth times.
     fn of_the_build() -> Volume {
-        let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let v = Volume::in_folder(dir, Births::Kept, "with birth times")
             .expect("a scratch folder under the build directory");
-        let v = Volume {
-            scratch,
-            births: Births::Kept,
-        };
-        let probe = v.path("probe");
-        fs::write(&probe, b"x").unwrap();
         assert!(
-            v.look(&probe).birth_ns.is_some(),
-            "the build directory ({}) is on a volume that reports no birth time: these tests \
-             need ext4, btrfs or xfs (Linux), APFS (macOS) or NTFS (Windows) under it; the \
-             scenes without birth times run on the folder {NOBIRTH_DIR} names",
-            env!("CARGO_TARGET_TMPDIR"),
+            v.probe_birth().is_some(),
+            "the build directory ({}) is on a volume that reports no birth time ({}): these \
+             tests need ext4, btrfs or xfs (Linux), APFS (macOS) or NTFS (Windows) under it; \
+             the scenes without birth times run on the folder {NOBIRTH_DIR} names",
+            dir.display(),
+            v.label,
         );
-        fs::remove_file(&probe).unwrap();
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            say(&format!(
-                "with birth times: {} ({})",
-                env!("CARGO_TARGET_TMPDIR"),
-                volume_type(Path::new(env!("CARGO_TARGET_TMPDIR")))
-            ));
-        });
         v
     }
 
@@ -135,34 +157,59 @@ impl Volume {
             return None;
         };
         let dir = PathBuf::from(dir);
-        let scratch = tempfile::tempdir_in(&dir).unwrap_or_else(|e| {
-            panic!(
-                "{NOBIRTH_DIR} is set to {}, where no folder can be made: {e}",
-                dir.display()
-            )
-        });
-        let v = Volume {
-            scratch,
-            births: Births::NotKept,
-        };
-        let probe = v.path("probe");
-        fs::write(&probe, b"x").unwrap();
+        let v =
+            Volume::in_folder(&dir, Births::NotKept, "without birth times").unwrap_or_else(|e| {
+                panic!(
+                    "{NOBIRTH_DIR} is set to {}, where no folder can be made: {e}",
+                    dir.display()
+                )
+            });
         assert_eq!(
-            v.look(&probe).birth_ns,
+            v.probe_birth(),
             None,
-            "{NOBIRTH_DIR} is set to {}, but that volume ({}) reports birth times",
+            "{NOBIRTH_DIR} is set to {}, but that volume reports birth times ({})",
             dir.display(),
-            volume_type(&dir),
+            v.label,
         );
-        fs::remove_file(&probe).unwrap();
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            say(&format!(
-                "without birth times: {} ({})",
-                dir.display(),
-                volume_type(&dir)
-            ));
-        });
+        Some(v)
+    }
+
+    /// A scratch folder on the system drive (Windows), so that every
+    /// scene is also answered by the drive Windows itself is on, whatever
+    /// the build directory's drive is: in the temporary folder when that
+    /// is on the system drive, else in the drive's root. None, said
+    /// aloud, when the drive is not named or no folder can be made there.
+    #[cfg(windows)]
+    fn on_the_system_drive(test: &str) -> Option<Volume> {
+        let not_run = |why: String| {
+            say(&format!("NOT RUN: on_the_system_drive::{test}: {why}"));
+            None
+        };
+        let Some(drive) = std::env::var_os("SystemDrive") else {
+            return not_run(String::from("the variable SystemDrive is not set"));
+        };
+        let drive = drive.to_string_lossy().into_owned();
+        let temp = std::env::temp_dir();
+        let on_drive = temp
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .starts_with(&drive.to_ascii_lowercase());
+        let dir = if on_drive {
+            temp
+        } else {
+            PathBuf::from(format!("{drive}\\"))
+        };
+        let v = match Volume::in_folder(&dir, Births::Kept, "on the system drive") {
+            Ok(v) => v,
+            Err(e) => {
+                return not_run(format!("no folder can be made in {}: {e}", dir.display()));
+            }
+        };
+        assert!(
+            v.probe_birth().is_some(),
+            "the system drive reports no birth time ({})",
+            v.label
+        );
         Some(v)
     }
 
@@ -235,31 +282,96 @@ impl Volume {
     }
 }
 
-/// The volume's type, for the log: the file system's magic number on
-/// Linux, the system's usual one elsewhere (these tests cannot ask).
+/// The volume a folder is on, for the log, as the system names it: the
+/// file system's magic number on Linux (with its usual name), its type
+/// name on macOS, and on Windows the volume's root, its file system's
+/// name, its serial number and its flags.
+#[cfg(target_os = "linux")]
 fn volume_type(dir: &Path) -> String {
-    #[cfg(target_os = "linux")]
-    {
-        let magic = rustix::fs::statfs(dir).expect("statfs").f_type;
-        let name = match u64::try_from(magic).unwrap_or(0) {
-            0xEF53 => "ext2/ext3/ext4",
-            0x9123_683E => "btrfs",
-            0x5846_5342 => "xfs",
-            0x0102_1994 => "tmpfs",
-            0x794C_7630 => "overlayfs",
-            _ => "another file system",
-        };
-        format!("{name}, statfs type {magic:#x}")
+    let magic = rustix::fs::statfs(dir).expect("statfs").f_type;
+    let name = match u64::try_from(magic).unwrap_or(0) {
+        0xEF53 => "ext2/ext3/ext4",
+        0x9123_683E => "btrfs",
+        0x5846_5342 => "xfs",
+        0x0102_1994 => "tmpfs",
+        0x794C_7630 => "overlayfs",
+        _ => "another file system",
+    };
+    format!("{name}, statfs type {magic:#x}")
+}
+
+/// See the Linux one: `statfs`'s type name (`apfs`, `hfs`, `msdos`).
+#[cfg(target_os = "macos")]
+fn volume_type(dir: &Path) -> String {
+    let st = rustix::fs::statfs(dir).expect("statfs");
+    // The name is ASCII in a fixed array, ended by a zero.
+    let name: String = st
+        .f_fstypename
+        .iter()
+        .take_while(|c| **c != 0)
+        .map(|c| char::from(c.unsigned_abs()))
+        .collect();
+    format!("{name}, statfs type {:#x}", st.f_type)
+}
+
+/// See the Linux one: `GetVolumePathNameW` for the root of the volume
+/// the folder is on, `GetVolumeInformationW` for what that volume is.
+#[cfg(windows)]
+fn volume_type(dir: &Path) -> String {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+
+    /// Room for any volume root and any file system name (`MAX_PATH`
+    /// and one more, as the documentation of both calls asks).
+    const ROOM: u32 = 261;
+    /// The text in a buffer up to its ending zero.
+    fn text(buffer: &[u16]) -> String {
+        let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+        String::from_utf16_lossy(&buffer[..end])
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = dir;
-        String::from(if cfg!(target_os = "macos") {
-            "expected APFS"
-        } else {
-            "expected NTFS"
-        })
-    }
+
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut root = [0u16; ROOM as usize];
+    // SAFETY: `path` is a live buffer ending in a zero, as the call
+    // reads a string; `root` is a live, writable buffer of exactly the
+    // `ROOM` characters the call is told it may write.
+    let ok = unsafe { GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), ROOM) };
+    assert!(
+        ok != 0,
+        "the volume of {}: {}",
+        dir.display(),
+        std::io::Error::last_os_error()
+    );
+    let mut name = [0u16; ROOM as usize];
+    let (mut serial, mut longest_name, mut flags) = (0u32, 0u32, 0u32);
+    // SAFETY: `root` holds the zero-ended string the call above wrote;
+    // no volume label is asked for (a null buffer of length 0, which the
+    // call allows); the three numbers are live, writable `u32`s; `name`
+    // is a live, writable buffer of exactly the `ROOM` characters the
+    // call is told it may write.
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            &raw mut serial,
+            &raw mut longest_name,
+            &raw mut flags,
+            name.as_mut_ptr(),
+            ROOM,
+        )
+    };
+    assert!(
+        ok != 0,
+        "what the volume {} is: {}",
+        text(&root),
+        std::io::Error::last_os_error()
+    );
+    format!(
+        "{} {}, serial {serial:08x}, flags {flags:#x}",
+        text(&root),
+        text(&name)
+    )
 }
 
 /// Nanoseconds since 1970 now, by the computer's clock.
@@ -503,10 +615,12 @@ fn an_items_number_and_birth_time_never_change_while_it_lives(v: &Volume) {
 /// - Linux (ext4) and Windows (NTFS): the number and the birth time are
 ///   unchanged by all three.
 /// - macOS (APFS): the rule's assumption does not hold. Measured on
-///   CI's runner (2026-12-05): a modification time set before the birth
-///   time moves the birth time back to it, as HFS+ did. What is true,
-///   and what a rule can stand on, is asserted: the number is unchanged,
-///   and the birth time is never later than it was.
+///   CI's runner (2026-12-05), for a file and for a folder: a
+///   modification time set before the birth time moves the birth time
+///   back to it, as HFS+ did, and one set after it leaves it (2001,
+///   then 1999, then 2010 leaves 1999). Asserted exactly so: the number
+///   is unchanged, and the birth time is the earlier of what it was and
+///   the modification time set, so it never moves forward.
 fn a_modification_time_set_back_and_the_birth_time(v: &Volume) {
     const YEAR_2001: i64 = 978_307_200 * 1_000_000_000;
     const YEAR_1999: i64 = 915_148_800 * 1_000_000_000;
@@ -517,7 +631,9 @@ fn a_modification_time_set_back_and_the_birth_time(v: &Volume) {
     fs::write(&file, b"content").unwrap();
     for (what, path) in [("a file", &file), ("a folder", &folder)] {
         let made = v.who(path);
-        let mut seen = vec![("as made", made)];
+        // Each reading with the modification time set just before it
+        // (the first: none was set, so a time no birth time is before).
+        let mut seen = vec![("as made", i64::MAX, made)];
         for (label, to) in [
             ("set to 2001", YEAR_2001),
             ("set to 1999", YEAR_1999),
@@ -525,29 +641,29 @@ fn a_modification_time_set_back_and_the_birth_time(v: &Volume) {
         ] {
             set_mtime(path, to);
             assert_eq!(v.look(path).mtime_ns, to, "the time {label} on {what}");
-            seen.push((label, v.who(path)));
+            seen.push((label, to, v.who(path)));
         }
         let births: Vec<String> = seen
             .iter()
-            .map(|(label, who)| format!("{label}: {:?}", who.birth))
+            .map(|(label, _, who)| format!("{label}: {:?}", who.birth))
             .collect();
         say(&format!(
-            "{what}, its modification time set back, {:?}: birth time {}",
-            v.births,
+            "{what}, its modification time set back, {}: birth time {}",
+            v.label,
             births.join("; ")
         ));
         for pair in seen.windows(2) {
-            let ((_, before), (label, after)) = (pair[0], pair[1]);
+            let ((_, _, before), (label, set_to, after)) = (pair[0], pair[1]);
             assert_eq!(
                 after.number, before.number,
                 "the number of {what} after its modification time was {label}"
             );
             if cfg!(target_os = "macos") {
-                assert!(
-                    after.birth <= before.birth,
-                    "APFS: the birth time of {what} moved forward when its modification time \
-                     was {label}: {:?} after {:?}",
+                assert_eq!(
                     after.birth,
+                    before.birth.map(|born| born.min(set_to)),
+                    "APFS: the birth time of {what} after its modification time was {label} is \
+                     not the earlier of the birth time it had ({:?}) and that time",
                     before.birth
                 );
             } else {
@@ -597,8 +713,8 @@ fn a_birth_time_moves_by_no_other_act(v: &Volume) {
             check("an attribute set", &path);
         } else {
             say(&format!(
-                "NOT RUN: an attribute set on {what}, {:?}: this volume takes none",
-                v.births
+                "NOT RUN: an attribute set on {what}, {}: this volume takes none",
+                v.label
             ));
         }
 
@@ -622,8 +738,8 @@ fn a_birth_time_moves_by_no_other_act(v: &Volume) {
         check("renamed", &path);
 
         say(&format!(
-            "{what}, acts that must not move a birth time, {:?}: {}",
-            v.births,
+            "{what}, acts that must not move a birth time, {}: {}",
+            v.label,
             log.join("; ")
         ));
     }
@@ -640,16 +756,16 @@ fn a_birth_time_moves_by_no_other_act(v: &Volume) {
 /// logged for every system.
 ///
 /// Rule: none of the engine's yet. On APFS the birth time moves (the
-/// scene above the last), so a rule there would have to stand on the
-/// number alone, and can only if APFS never hands one out again.
+/// scene above the last), and on NTFS a remade item can carry the old
+/// creation time (tunnelling), so a rule there would have to stand on
+/// the number alone, and can only if neither ever hands one out again.
 ///
 /// Asserted for each system:
 ///
-/// - macOS (APFS): no number is ever seen twice.
-/// - Linux (ext4, ext2): numbers come back (the count is logged); the
-///   engine's rule already assumes so.
-/// - Windows (NTFS): logged, not asserted here; what the rule needs
-///   there is asserted where an item is made again at its name.
+/// - macOS (APFS) and Windows (NTFS): no number is ever seen twice
+///   (measured 2026-12-05: 0 of 4,021 on both).
+/// - Linux (ext4, ext2): numbers come back (the count is logged: nearly
+///   every time); the engine's rule already assumes so.
 fn a_number_handed_out_again_over_two_thousand_lives(v: &Volume) {
     const LIVES: usize = 2000;
     let holder = v.path("holder");
@@ -680,13 +796,14 @@ fn a_number_handed_out_again_over_two_thousand_lives(v: &Volume) {
     let made = 2 * LIVES + holders;
     say(&format!(
         "{made} items made one after another at three names ({LIVES} files, {LIVES} folders, \
-         their folder {holders} times), {:?}: a number seen before was handed out {again} times",
-        v.births
+         their folder {holders} times), {}: a number seen before was handed out {again} times",
+        v.label
     ));
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         assert_eq!(
             again, 0,
-            "APFS handed out a number it had handed out before, {again} times in {made} items"
+            "a number handed out before was handed out again, {again} times in {made} items; \
+             APFS and NTFS were expected never to"
         );
     }
 }
@@ -731,8 +848,8 @@ fn a_rename_keeps_the_number_and_birth_time_and_a_copy_has_its_own(v: &Volume) {
     fs::copy(&file, &system_copy).unwrap();
     // On APFS this call clones the file (`fclonefileat`).
     say(&format!(
-        "a copy by the system's copy call, {:?}: the original {the_file:?}; the copy {:?}",
-        v.births,
+        "a copy by the system's copy call, {}: the original {the_file:?}; the copy {:?}",
+        v.label,
         v.who(&system_copy)
     ));
     assert_ne!(
@@ -740,6 +857,16 @@ fn a_rename_keeps_the_number_and_birth_time_and_a_copy_has_its_own(v: &Volume) {
         the_file.number,
         "the number of a copy made by the system's copy call"
     );
+    // Measured on APFS (2026-12-05): the clone carries the original's
+    // birth time, so there a birth time alone does not tell a copy from
+    // its original; the number does.
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            v.who(&system_copy).birth,
+            the_file.birth,
+            "APFS: a clone was expected to carry the original's birth time"
+        );
+    }
     let folder_copy = here.join("box copy");
     fs::create_dir(&folder_copy).unwrap();
     assert_ne!(v.who(&folder_copy).number, the_folder.number);
@@ -812,9 +939,9 @@ fn a_save_by_replacement_gives_the_name_another_item_and_a_save_in_place_keeps_i
     fs::rename(&temp, &target).unwrap();
     let at_name = v.who(&target);
     say(&format!(
-        "a save by replacement, {:?}: the old file {old:?}; the new file {new:?}; at the name \
+        "a save by replacement, {}: the old file {old:?}; the new file {new:?}; at the name \
          after the rename {at_name:?}{}",
-        v.births,
+        v.label,
         if at_name.birth.is_some() && at_name.birth == old.birth {
             " (the old file's birth time: tunnelled)"
         } else {
@@ -927,11 +1054,11 @@ fn an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step(v: &Vo
         }
         unmake(&path, is_folder);
         say(&format!(
-            "{what} deleted and made again at once, {REMAKES} times, {:?}: the old number \
+            "{what} deleted and made again at once, {REMAKES} times, {}: the old number \
              came back {reused} times; the old number and birth time together {pairs} times, \
              {} of them after a step of the volume's clock; the old birth time under another \
              number {tunnelled} times",
-            v.births,
+            v.label,
             pairs_after_a_step.len()
         ));
         assert!(
@@ -1076,9 +1203,9 @@ fn a_file_and_a_folder_under_one_name_are_never_confused(v: &Volume) {
     let again = v.look(&name);
     assert_eq!(again.kind, EntryKind::File);
     say(&format!(
-        "a name retyped file, folder, file, {:?}: the folder {} the file's number; the second \
+        "a name retyped file, folder, file, {}: the folder {} the file's number; the second \
          file {} the folder's",
-        v.births,
+        v.label,
         if as_folder.file_id == as_file.file_id {
             "got"
         } else {
@@ -1282,8 +1409,9 @@ fn the_engines_swap_moves_both_items_whole(v: &Volume) {
 }
 
 /// Each scene as a test on the volume of the build directory, which
-/// keeps birth times, and, on Linux, as a second test on the volume
-/// without them that `HEARTH_FS_NOBIRTH_DIR` names.
+/// keeps birth times; on Linux, as a second test on the volume without
+/// them that `HEARTH_FS_NOBIRTH_DIR` names; on Windows, as a second test
+/// on the system drive.
 macro_rules! on_real_disks {
     ($($(#[$attr:meta])* $scene:ident,)*) => {
         mod with_birth_times {
@@ -1292,6 +1420,19 @@ macro_rules! on_real_disks {
                 #[test]
                 fn $scene() {
                     super::$scene(&super::Volume::of_the_build());
+                }
+            )*
+        }
+
+        #[cfg(windows)]
+        mod on_the_system_drive {
+            $(
+                $(#[$attr])*
+                #[test]
+                fn $scene() {
+                    if let Some(v) = super::Volume::on_the_system_drive(stringify!($scene)) {
+                        super::$scene(&v);
+                    }
                 }
             )*
         }

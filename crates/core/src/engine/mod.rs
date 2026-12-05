@@ -342,6 +342,12 @@ pub struct Engine<S: Store> {
     /// mismatches are: a restart costs one more try.
     in_use: BTreeMap<NodeId, u32>,
     hash_tries: BTreeMap<NodeId, u32>,
+    /// How many times in a row a read of its folder found a file
+    /// changed again before it was in sync (a step turned back by the
+    /// look at the file is followed by such a read). Ended by a plan
+    /// that finds the file clean, which follows every step of its that
+    /// is done (`Engine::changed_again`).
+    changed_again: BTreeMap<NodeId, u32>,
     absent_roots: BTreeSet<NodeId>,
     /// Transfers whose bytes did not hash to what they should, per node:
     /// what was being moved and how often in a row (`exec::Mismatch`).
@@ -376,6 +382,16 @@ pub struct Engine<S: Store> {
     /// name: when the holder changes or goes, they are planned again at
     /// once (rebuilt at a start, when every listed node is planned again).
     blocked_on: BTreeMap<NodeId, NodeId>,
+    /// `blocked_on` the other way round: for each holder, the nodes
+    /// listed against it, so that a changed node finds them without a
+    /// walk of the whole map (kept by `list_against` and `unlist`).
+    listed_for: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    /// The roots of the mounts, each with whether its mount has left,
+    /// as the store has them; read once and kept until a batch writes a
+    /// mount (`durable`). A read of a folder asks of every folder it
+    /// meets whether it is a mount's, and the store's answer is the
+    /// whole mounts table each time.
+    mount_roots: std::cell::RefCell<Option<BTreeMap<NodeId, bool>>>,
     /// The nodes found listed `name_clash` at the start and not planned
     /// again yet: `blocked_on` is memory, so until its plan runs it is
     /// not known whether such a node is listed for a reason of its own
@@ -425,7 +441,9 @@ pub struct Engine<S: Store> {
     /// changed since, with the feed round at which each began to wait
     /// for the feed to say what Hearth holds (`settle_own_upload`).
     awaiting_echo: BTreeMap<OpId, u64>,
-    mass_approved: Option<u64>,
+    /// The mass change the person approved, until the next count takes
+    /// the answer or asks anew (`plan_pass`).
+    mass_approved: Option<MassChangeView>,
     /// The dirty nodes past an operations budget were counted for the
     /// mass-change guard in this counting period (`plan_pass`). In memory:
     /// a start counts ahead once more, which counts nothing twice.
@@ -495,6 +513,7 @@ impl<S: Store> Engine<S> {
             refused_reads: BTreeSet::new(),
             in_use: BTreeMap::new(),
             hash_tries: BTreeMap::new(),
+            changed_again: BTreeMap::new(),
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
             refused: BTreeMap::new(),
@@ -504,6 +523,8 @@ impl<S: Store> Engine<S> {
             with_problem: BTreeSet::new(),
             durability: durable::Durability::at_start(),
             blocked_on: BTreeMap::new(),
+            listed_for: BTreeMap::new(),
+            mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeSet::new(),
             orphan_temps_pending: false,
@@ -694,13 +715,14 @@ impl<S: Store> Engine<S> {
         self.remote_wait(env, wait_s)
     }
 
-    /// Lets a paused mass change go on: exactly the plan whose token is
-    /// given (from `PauseReason::MassChange`).
+    /// Lets a paused mass change go on: the plan whose token is given
+    /// (from `PauseReason::MassChange`), or less of it. A count that
+    /// names more than was shown is asked about anew (`plan_pass`).
     pub fn approve_mass_change(&mut self, token: u64) {
         if let Some(PauseReason::MassChange(v)) = &self.pause
             && v.token == token
         {
-            self.mass_approved = Some(token);
+            self.mass_approved = Some(v.clone());
             self.pause = None;
         }
     }
@@ -859,6 +881,7 @@ impl<S: Store> Engine<S> {
         self.refused_reads.clear();
         self.in_use.clear();
         self.hash_tries.clear();
+        self.changed_again.clear();
         self.pause = None;
         self.stage = Stage::Root;
         Ok(())
@@ -997,8 +1020,10 @@ impl<S: Store> Engine<S> {
     /// store refuses a write for a node it does not have: the engine
     /// stopped with `dirty mark on missing nN` (the simulator's E20).
     fn forget_node(&mut self, n: NodeId) {
-        self.blocked_on.remove(&n);
-        self.blocked_on.retain(|_, holder| *holder != n);
+        Self::unlist(&mut self.blocked_on, &mut self.listed_for, n);
+        for listed in self.listed_for.remove(&n).unwrap_or_default() {
+            self.blocked_on.remove(&listed);
+        }
         self.clash_not_decided.remove(&n);
         self.scan_queue.remove(&n);
         self.missing.remove(&n);
@@ -1007,6 +1032,7 @@ impl<S: Store> Engine<S> {
         self.refused_reads.remove(&n);
         self.in_use.remove(&n);
         self.hash_tries.remove(&n);
+        self.changed_again.remove(&n);
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);
         self.ignored_names.remove(&n);
@@ -1115,12 +1141,7 @@ impl<S: Store> Engine<S> {
             // not sync for a reason of its own, and the two were listed
             // each for the other for good (the simulator's seed 20556).
             if changed.contains(t) {
-                ws.extend(
-                    self.blocked_on
-                        .iter()
-                        .filter(|(_, holder)| *holder == t)
-                        .map(|(listed, _)| *listed),
-                );
+                ws.extend(self.listed_for.get(t).into_iter().flatten().copied());
             }
             for w in ws {
                 // A node listed and taken off the dirty set by this very
@@ -1330,6 +1351,91 @@ impl<S: Store> Engine<S> {
     }
 
     /// Removes a node's problem, if it has one.
+    /// Notes that a file was found changed again before anything of it
+    /// was synced, and says whether that is now as many times in a row
+    /// as a file is read while it changes (`Config::hash_attempts`):
+    /// then it is listed `still_changing`, so that a file a program
+    /// rewrites without end is on the list while nothing of it goes up
+    /// (I10). Each write between two steps of the engine is read whole
+    /// and planned, and the look before the step turns it back when the
+    /// next write has come: without the count nothing was sent and
+    /// nothing was listed, for as long as the program wrote (review of
+    /// 2026-12-04, second round, finding 8). The listing ends with the
+    /// file's next step that is done.
+    ///
+    /// The test kit writes only between two steps of the engine, so
+    /// there the count is what lists such a file. On a real disk a
+    /// write during the read of the file is the other way to the same
+    /// listing (`retry_hash`).
+    fn changed_again(&mut self, n: NodeId) -> bool {
+        let count = self.changed_again.entry(n).or_insert(0);
+        *count = count.saturating_add(1);
+        *count >= self.cfg.hash_attempts
+    }
+
+    /// Records that `n` is listed `name_clash` against `holder`, in
+    /// `blocked_on` and `listed_for` (given as the two maps: the plan
+    /// pass holds the store while it calls this).
+    fn list_against(
+        blocked_on: &mut BTreeMap<NodeId, NodeId>,
+        listed_for: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
+        n: NodeId,
+        holder: NodeId,
+    ) {
+        Self::unlist(blocked_on, listed_for, n);
+        blocked_on.insert(n, holder);
+        listed_for.entry(holder).or_default().insert(n);
+    }
+
+    /// Ends the record of the holder `n` is listed against, if any.
+    fn unlist(
+        blocked_on: &mut BTreeMap<NodeId, NodeId>,
+        listed_for: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
+        n: NodeId,
+    ) {
+        if let Some(holder) = blocked_on.remove(&n)
+            && let Some(set) = listed_for.get_mut(&holder)
+        {
+            set.remove(&n);
+            if set.is_empty() {
+                listed_for.remove(&holder);
+            }
+        }
+    }
+
+    /// Whether a node is a mount's root, and if so whether that mount
+    /// has left (`mount_roots`).
+    fn mount_root(&self, n: NodeId) -> EngineResult<Option<bool>> {
+        let mut roots = self.mount_roots.borrow_mut();
+        if roots.is_none() {
+            *roots = Some(
+                self.store
+                    .mounts()?
+                    .into_iter()
+                    .map(|m| (m.root_node, m.has_left()))
+                    .collect(),
+            );
+        }
+        Ok(roots.as_ref().and_then(|r| r.get(&n).copied()))
+    }
+
+    /// Whether a file is counted as one that keeps changing.
+    fn keeps_changing(&self, n: NodeId) -> bool {
+        self.changed_again
+            .get(&n)
+            .is_some_and(|c| *c >= self.cfg.hash_attempts)
+    }
+
+    /// The listing of a file that keeps changing.
+    fn still_changing(&mut self, n: NodeId, now: i64) -> EngineResult<Write> {
+        self.problem_write(
+            Subject::Node(n),
+            ProblemKind::StillChanging,
+            "still being written: not uploaded until it settles".into(),
+            now,
+        )
+    }
+
     fn clear_problem(&mut self, n: NodeId, batch: &mut Batch) {
         if self.with_problem.remove(&n) {
             batch.push(Write::DelProblem(Subject::Node(n)));

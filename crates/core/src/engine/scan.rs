@@ -213,7 +213,7 @@ impl<S: Store> Engine<S> {
 
     /// Whether a node is some mount's root.
     fn is_mount_root(&self, n: NodeId) -> EngineResult<bool> {
-        Ok(self.store.mounts()?.iter().any(|m| m.root_node == n))
+        Ok(self.mount_root(n)?.is_some())
     }
 
     /// Whether `n` is the folder of a mount (not the sync root) that this
@@ -228,10 +228,10 @@ impl<S: Store> Engine<S> {
         if Some(n) == self.root {
             return Ok(false);
         }
-        let Some(mount) = self.store.mounts()?.into_iter().find(|m| m.root_node == n) else {
+        let Some(has_left) = self.mount_root(n)? else {
             return Ok(false);
         };
-        Ok(mount.has_left() || self.store.node(n)?.is_some_and(|r| r.synced.is_some()))
+        Ok(has_left || self.store.node(n)?.is_some_and(|r| r.synced.is_some()))
     }
 
     /// Notes a mount's folder gone from the disk (`absent_roots`): the
@@ -845,6 +845,10 @@ impl<S: Store> Engine<S> {
             if row != l {
                 if row.hash.is_none() && kind == Kind::File {
                     self.hash_queue.insert(n);
+                    // Changed again before anything of it was synced.
+                    if self.changed_again(n) {
+                        batch.push(self.still_changing(n, now)?);
+                    }
                 }
                 if row.parent != l.parent || row.key != l.key {
                     // Names may pass between nodes of this folder in one
@@ -1446,7 +1450,11 @@ impl<S: Store> Engine<S> {
         self.refused_reads.remove(&n);
         self.in_use.remove(&n);
         let mut b = vec![Write::PutLocal(row), Write::MarkDirty(n)];
-        self.clear_problem(n, &mut b);
+        // A file that keeps changing stays listed until it is in sync
+        // (`Engine::changed_again`).
+        if !self.keeps_changing(n) {
+            self.clear_problem(n, &mut b);
+        }
         self.commit(b)?;
         Ok(())
     }
@@ -1685,12 +1693,7 @@ impl<S: Store> Engine<S> {
         *tries += 1;
         if *tries >= self.cfg.hash_attempts {
             self.hash_tries.remove(&n);
-            let w = self.problem_write(
-                Subject::Node(n),
-                ProblemKind::StillChanging,
-                "still being written: not uploaded until it settles".into(),
-                now,
-            )?;
+            let w = self.still_changing(n, now)?;
             self.commit(vec![w])?;
         } else {
             self.hash_queue.insert(n);

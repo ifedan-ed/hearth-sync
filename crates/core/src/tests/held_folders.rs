@@ -3031,3 +3031,123 @@ fn seed_21351_a_file_the_disk_refuses_stays_listed_denied_inside_a_ring_of_names
     );
     assert_converged(&w, &e);
 }
+
+/// Finding 5 of the second review of 2026-12-04, as the lead ruled it:
+/// the person edits a file of the share `Club` and moves it into a
+/// folder of theirs that is held out of sync (it stands at an arriving
+/// share's place); Hearth deletes the file's entry in `Club`. A hold
+/// never keeps unsent content: by row B the edit goes up new in its
+/// last synced folder, in the share and under the share's rights, with
+/// the name it has now; on the device it stays where the person put it
+/// (their move waits with the held folder). Where the share gives no
+/// right to create it stays where it is, listed `read_only`. Before,
+/// the node was passed to the mount around the held folder and waited
+/// behind the hold, unsent and unlisted.
+#[test]
+fn rv8_q5_a_shares_edited_file_moved_below_a_hold_whose_entry_hearth_deleted() {
+    // With `held_later` the folder is not held yet when the file is
+    // moved into it (Hearth refuses to make it for a while), the node
+    // passes to the mount around it (seed 20841's step), and only then
+    // does the share arrive at the folder's place.
+    for (seed, may_create, held_later) in [
+        (48_600, true, false),
+        (48_601, false, false),
+        (48_602, true, true),
+        (48_603, false, true),
+    ] {
+        let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+        w.remote
+            .add_mount("club:1", "share", "club:1", "Club", "ada");
+        w.remote.client_write(&["Club", "g.txt"], b"g");
+        w.remote.client_write(&["Club", "keep.txt"], b"keep");
+        settle(&mut w, &mut e);
+        let hold = (ProblemKind::MountPlaceTaken, "Team".to_owned());
+        let the_share_arrives = |w: &mut World| {
+            w.remote
+                .add_mount("team:1", "share", "team:1", "Team", "bob");
+            w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+        };
+        if !held_later {
+            w.fs.mkdir_all(&["Team"]);
+            w.fs.write(&["Team", "mine.txt"], b"mine");
+            the_share_arrives(&mut w);
+            look_at_both(&mut w, &mut e);
+            assert_eq!(listed(&e), vec![hold.clone()]);
+        }
+        if !may_create {
+            // Read only.
+            w.remote.mount_mut("club:1").perms = 1;
+            look_at_both(&mut w, &mut e);
+        }
+        if held_later {
+            w.fs.mkdir_all(&["Team"]);
+            w.fs.write(&["Team", "mine.txt"], b"mine");
+            w.remote
+                .faults
+                .push_back(crate::testkit::Fault::RefuseRequest(
+                    "make_folder".into(),
+                    503,
+                    "unavailable".into(),
+                ));
+        }
+        w.fs.write(&["Club", "g.txt"], b"g edited here");
+        w.fs.rename(&["Club", "g.txt"], &["Team", "g.txt"]);
+        w.remote.client_delete(&["Club", "g.txt"]);
+        if held_later {
+            // One look: the folder is refused, the file passes to home
+            // and waits for it. Then the share arrives.
+            e.notify(Event::WatcherOverflow);
+            e.notify(Event::RemoteHint);
+            for _ in 0..BOUND {
+                if w.remote.faults.is_empty() {
+                    break;
+                }
+                let _ = step_or_wake(&mut w, &mut e);
+            }
+            assert!(w.remote.faults.is_empty(), "the folder was refused");
+            for _ in 0..40 {
+                let _ = e.step(&mut w.env()).expect("no store failure");
+            }
+            assert!(
+                w.remote.id_at(&["Team"]).is_none(),
+                "the folder is not made yet"
+            );
+            the_share_arrives(&mut w);
+        }
+        look_at_both(&mut w, &mut e);
+        look_at_both(&mut w, &mut e);
+        look_at_both(&mut w, &mut e);
+        let tag = format!("may_create {may_create}, held_later {held_later}");
+        assert_eq!(
+            w.fs.read_file(&["Team", "g.txt"]).as_deref(),
+            Some(&b"g edited here"[..]),
+            "{tag}: it stays where the person put it"
+        );
+        let club = in_club(&w);
+        if may_create {
+            assert_eq!(
+                club.get("Club/g.txt").map(Vec::as_slice),
+                Some(&b"g edited here"[..]),
+                "{tag}: {club:?}"
+            );
+            assert_eq!(listed(&e), vec![hold], "{tag}");
+        } else {
+            assert_eq!(club.len(), 1, "{tag}: {club:?}");
+            let mut want = vec![hold, (ProblemKind::ReadOnly, "Team/g.txt".to_owned())];
+            want.sort();
+            let mut got = listed(&e);
+            got.sort();
+            assert_eq!(got, want, "{tag}");
+        }
+        // Nothing of the person's went into the share whose place the
+        // held folder stands at.
+        let team: Vec<String> = w
+            .remote
+            .files()
+            .into_keys()
+            .filter(|k| k.starts_with("Team/"))
+            .collect();
+        assert_eq!(team, ["Team/theirs.txt"], "{tag}");
+        assert_nothing_lost(&w, &[b"g edited here", b"keep", b"mine", b"theirs"]);
+    }
+}
