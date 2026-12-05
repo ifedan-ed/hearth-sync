@@ -25873,3 +25873,215 @@ fn sim_22117_ntfs_compares_names_by_its_upcase_table() {
         all_found(&t)
     );
 }
+
+/// The simulator's E82 (its seed 22798) and the lead's ruling on R19
+/// (the model's M9): a download of an entry whose hash Hearth does not
+/// know (a folder made a file behind Hearth's back: `hash: null` until the
+/// hashing job) is verified by size and etag only, so bytes altered in
+/// flight are placed and recorded as synced, the plan's written limit;
+/// while the hash is unknown that content is the agreed one (R27, I5, I8).
+/// `made`: the scene's lines that give Lap's `n3.md`; the stand-in's run,
+/// with Lap's downloaded bytes told as altered (`cX`, same size) from the
+/// step that places them.
+fn hash_null_download_altered(made: &str) -> Trace {
+    let text = format!(
+        "hearth-sync-scenario 2\nseed 22798\ndevice \"Lap\" ext4 +19800\n---\n{made}settle\n"
+    );
+    let mut t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let placed = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(&s.event, Event::Engine { device, .. } if device == "Lap")
+                && s.after.devices["Lap"]
+                    .tree
+                    .hash_at("n3.md")
+                    .is_some_and(|h| h == "c2")
+        })
+        .expect("the download placed");
+    for s in &mut t.steps[placed..] {
+        let d = s.after.devices.get_mut("Lap").expect("Lap");
+        let alter = |tree: &Shared| {
+            edited(tree, |t| {
+                if let Some(Kind::File { hash, .. }) = t.entries.get_mut("n3.md")
+                    && hash == "c2"
+                {
+                    *hash = "cX".into();
+                }
+            })
+        };
+        d.tree = alter(&d.tree);
+        d.synced = alter(&d.synced);
+    }
+    t
+}
+
+#[test]
+fn sim_e82_a_hash_null_download_altered_in_flight_is_the_agreed_content() {
+    let t = hash_null_download_altered(
+        "web mkdir \"n3.md\"\nsettle\nadmin backend-retype \"n3.md\" c2\n",
+    );
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: the same altered bytes of a file whose hash Hearth knows
+/// (made through the web) are reported.
+#[test]
+fn sim_e82_companion_an_altered_download_of_a_known_hash_is_reported() {
+    let t = hash_null_download_altered("web create \"n3.md\" c2\n");
+    let v = check_trace(&t, &CheckConfig::plan_defaults());
+    assert!(
+        v.iter()
+            .any(|v| matches!(v.guarantee, Guarantee::I4 | Guarantee::I5 | Guarantee::I3)),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The simulator's seed 22756: offline, the person renames the folder `d`
+/// to `e` and then makes `e` a file. An engine that looked between the two
+/// acts sends the rename (the folder's entry moved to `e`) and then the
+/// folder's delete there and the new file. The move is the person's own,
+/// before the delete: no folder was made anew under the old entry (3.4
+/// rule 3). Built from the stand-in's run (which sends the delete at `d`
+/// and the file), with the move put in before the delete and the delete
+/// sent at `e`.
+#[test]
+fn sim_22756_a_folder_renamed_then_made_a_file_may_be_moved_first() {
+    use hearth_sync_model::trace::{Outcome, Request, RequestKind, Step, Write, WriteOp};
+    let text = "hearth-sync-scenario 2\nseed 22756\ndevice \"Desk\" ext4 +0\n---\n\
+        web mkdir \"d\"\nsettle\nfault \"Desk\" offline\n\"Desk\" rename \"d\" \"e\"\n\
+        \"Desk\" retype \"e\" c11\nfault \"Desk\" online\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let at = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(&s.event, Event::Engine { action: EngineAction::Request(Request {
+                kind: RequestKind::Write(w), outcome: Outcome::Done }), .. }
+                if w.op == WriteOp::DeleteFolder && w.path == "d")
+        })
+        .expect("the folder's delete");
+    let Event::Engine {
+        action:
+            EngineAction::Request(Request {
+                kind: RequestKind::Write(del),
+                ..
+            }),
+        ..
+    } = t.steps[at].event.clone()
+    else {
+        unreachable!()
+    };
+    let mut after = t.steps[at - 1].after.clone();
+    after.server.tree = edited(&after.server.tree, |tree| {
+        if let Some(k) = tree.entries.remove("d") {
+            tree.entries.insert("e".into(), k);
+        }
+        if let Some(id) = tree.ids.remove("d") {
+            tree.ids.insert("e".into(), id);
+        }
+    });
+    let moved = Write {
+        op: WriteOp::Move("e".into()),
+        ..del.clone()
+    };
+    t.steps.insert(
+        at,
+        Step::new(
+            Event::Engine {
+                device: "Desk".into(),
+                action: EngineAction::Request(Request {
+                    kind: RequestKind::Write(moved),
+                    outcome: Outcome::Done,
+                }),
+            },
+            after,
+        ),
+    );
+    if let Event::Engine {
+        action:
+            EngineAction::Request(Request {
+                kind: RequestKind::Write(w),
+                ..
+            }),
+        ..
+    } = &mut t.steps[at + 1].event
+    {
+        w.path = "e".into();
+    }
+    let v = check_trace(&t, &CheckConfig::plan_defaults());
+    assert!(
+        !v.iter().any(|v| v.guarantee == Guarantee::I1),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The simulator's seed 22768 and the lead's ruling (E84): after a store
+/// cut took the record of its upload, Work's new life reads the changes
+/// (Hearth holds `n3` with `c9`, its disk `n3` with `c9`, no row) and
+/// sends the bytes again (refused 409). The creation row of 3.5 adopts
+/// equal files as one node with no transfer. Built from the stand-in's
+/// run of Work's new file: its row then dropped (the lost record), a
+/// changes answer, and the upload again.
+#[test]
+fn sim_22768_an_equal_file_with_no_row_is_adopted_not_sent_again() {
+    use hearth_sync_model::trace::{Outcome, Request, RequestKind, Step};
+    let text = "hearth-sync-scenario 2\nseed 22768\ndevice \"Work\" hfsplus -18000\n---\n\
+        \"Work\" create \"n3\" c9\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let mut after = t.steps.last().expect("a step").after.clone();
+    assert_eq!(
+        after.server.tree.hash_at("n3").map(String::as_str),
+        Some("c9")
+    );
+    let d = after.devices.get_mut("Work").expect("Work");
+    d.synced = edited(&d.synced, |s| {
+        s.entries.remove("n3");
+        s.ids.remove("n3");
+    });
+    let step = |action: RequestKind, outcome: Outcome, after: &Snapshot| {
+        Step::new(
+            Event::Engine {
+                device: "Work".into(),
+                action: EngineAction::Request(Request {
+                    kind: action,
+                    outcome,
+                }),
+            },
+            after.clone(),
+        )
+    };
+    t.steps.push(Step::new(
+        Event::Engine {
+            device: "Work".into(),
+            action: EngineAction::Died,
+        },
+        after.clone(),
+    ));
+    t.steps
+        .push(step(RequestKind::Changes, Outcome::Done, &after));
+    t.steps.push(step(
+        RequestKind::Upload {
+            path: "n3".into(),
+            entry: None,
+            hash: "c9".into(),
+        },
+        Outcome::Refused(409, "exists".into()),
+        &after,
+    ));
+    let v = check_trace(&t, &CheckConfig::plan_defaults());
+    assert!(
+        v.iter().any(|v| v
+            .expected
+            .starts_with("a file equal on both sides with no row adopted as one node")),
+        "{}",
+        all_found(&t)
+    );
+}

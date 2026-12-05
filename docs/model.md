@@ -2671,6 +2671,65 @@ replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
 
+### An equal file with no row is adopted, not sent again (the simulator's seed 22768; 2026-12-05)
+
+The lead (E84 for the engine): "the engine must adopt, not send again":
+after a store cut took the record of an upload, the new life read
+changes in which Hearth held `n3` with `c9`, its disk `n3` with `c9`,
+and no row, the state after a lost record (I12), and sent the bytes
+again (refused 409). The plan's 3.5 creation row (sync.md:518, "file and
+file, equal hash -> adopt as one node, no transfer"), and its lines on
+equal contents adopted after a lost database. `check_equal_adopted`: a
+device that has heard (a changes or tree answer) that Hearth holds at a
+path, under the same entry still, the content its own file there holds,
+and has no synced row there, never uploads that content there (I11 kept
+strict beside it). `sim_22768_an_equal_file_with_no_row_is_adopted_not_sent_again`
+(failing on 6cb72d2: .work/logs3/s22768-old.log).
+
+### A folder renamed, then made a file (the simulator's seed 22756; 2026-12-05)
+
+Offline, Desk's person renamed the folder `.hidden` to `a*b` and then
+made `a*b` a file. The engine, which looked between the two acts, sent
+the rename (the folder's entry moved to `a*b`) before the folder's
+delete and the new file. `check_folder_deletes` reported every move of a
+folder its person deleted ("what is made after it is a new folder"), but
+this move is the person's own, made before the delete: the entry goes to
+a place its item had (`EntryPlaces`), and no folder made anew takes it.
+Now such a move passes; a move to any other place stays the finding.
+`sim_22756_a_folder_renamed_then_made_a_file_may_be_moved_first`
+(failing on d189c46: .work/logs3/s22756-old.log).
+
+### Names on real disks (the lead, 2026-12-05, GitHub run 47503601807)
+
+Measured on real NTFS and APFS: NTFS keeps apart `K\u{212a}`/`kk`,
+`ſ`/`s`, `Straße`/`STRASSE`, `ẞ`/`ss`, `ẞ`/`ß` and the dotted and
+dotless i's; APFS holds the first five as one name each (normalisation
+and full case folding) and keeps the i's apart. The ruling: NTFS
+compares by per-unit uppercase from its own table, which merges none of
+these. `name::volume_key` now: NTFS and FAT, a lowercase letter to its
+uppercase only where that lowercases back to it (one unit to one); APFS
+and HFS+, NFC, full case folding (C and F), NFC again. This replaces the
+mapping of b568b6d below, which joined `ſ` and `s`, and `ı` and `I`, on
+NTFS. `name::tests::volume_keys_agree_with_the_real_disks` (failing on
+1c6a1ef: .work/logs3/keys-old.log).
+
+### R19, a download of an entry whose hash Hearth does not know (the simulator's E82, seed 22798; the model's M9; 2026-12-05)
+
+The lead's ruling on 22798: such a download is checked by size and
+etag only, so bytes altered in flight (size kept) may be placed and
+become the synced content; the model takes them as agreed while Hearth's
+hash is unknown and holds the device to Hearth's bytes once it is known.
+`check::hash_unknown_by_step`: a file a backend act made of a folder
+(`admin backend-retype`) has no hash on Hearth until a write through the
+API sends its bytes (the hashing job has no word in the model). For such
+an entry R27's row (I3), I4/I5's "content nobody saved" at the device's
+file, I8 (the item and its row) and the exact outcome take the device's
+verified bytes as Hearth's. `sim_e82_a_hash_null_download_altered_in_flight_is_the_agreed_content`
+(failing on 1c6a1ef: .work/logs3/e82-old.log), and its companion (a
+file whose hash Hearth knows, altered the same way, is reported). M6
+(the R1 line, mass-guard mg-1 and mg-5) passes with the guard merged
+(.work/logs3/sim-m9.log).
+
 ### NTFS compares names by its upcase table (the simulator's seed 22117; 2026-12-05)
 
 The lead: "NTFS compares names through its upcase table, a
