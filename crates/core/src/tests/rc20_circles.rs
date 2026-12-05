@@ -453,10 +453,16 @@ fn known_mutant_cases() {
 /// one of its pictures' parents: its synced copy was removed from the
 /// device and Hearth's entry never came back down, unlisted (#2433, the
 /// I10 class of the rc20 family at 150,000 on 124c744), or listed `Stuck`
-/// (#472). Decided as any item where Hearth holds it (`Exclusion::Departed`).
+/// (#472); and what the person put in a folder Hearth holds, below such a
+/// folder on Hearth's side, was shut out with it and never sent (#128151,
+/// #2177, on 98ddfe5). Decided as any item where Hearth holds it, and so is
+/// what is in it (`Exclusion::Departed`).
 #[test]
 fn known_departed_exclusion() {
-    let all = sampled_cases(2_434);
-    let cases: Vec<Case> = [2_433usize, 472].iter().map(|i| all[*i].clone()).collect();
+    let all = sampled_cases(128_152);
+    let cases: Vec<Case> = [2_433usize, 472, 128_151, 2_177]
+        .iter()
+        .map(|i| all[*i].clone())
+        .collect();
     assert_cases("departed", &cases);
 }

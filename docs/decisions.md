@@ -21,7 +21,13 @@ one that Hearth holds in a mount this device syncs is planned as any item
 (its copy is there only because the device has not followed Hearth yet).
 Both cases are kept as `props::rc20_circles::known_departed_exclusion`,
 failing at 124c744 (z6-departed-before.log) and passing
-(z6-departed-after.log).
+(z6-departed-after.log). The rerun at 150,000 (107 failures, from 952)
+showed what the person put on the device in a folder Hearth holds, below
+such a folder on Hearth's side, shut out with it and never sent (#128151,
+#2177): `Departed` was passed down through the Hearth-held folder. It no
+longer is: a folder Hearth holds in a synced mount is planned as any
+item, and so is what is in it. Both added to the same test, failing at
+98ddfe5 (z9-departed-before.log).
 
 ## 2026-12-05: the fourteenth review (origin/review-core20, a85670a): the engine author's share
 
