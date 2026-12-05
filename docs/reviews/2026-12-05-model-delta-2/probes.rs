@@ -1436,3 +1436,69 @@ fn review9_holds_a_refused_write_left_unlisted_or_listed_for_rights_is_reported(
     }
     assert_eq!(found(&move_run(RIGHTS_MOVE_BACK, "rmru", &[])), vec![]);
 }
+
+/// The run of finding 7 on `volume`: the share `Team` left, and the
+/// device was told. The person deletes the folder it left behind and
+/// makes a folder of that name with a file of their own. The device
+/// goes on listing the folder as the share's leftover, sends nothing to
+/// home, and when the share returns puts the person's file into it.
+fn a_folder_made_after_the_leftover_was_removed_goes_into_the_share(volume: &str) -> Trace {
+    let head = format!(
+        "hearth-sync-scenario 2\nseed 97\ndevice \"Lap\" {volume} +0\n\
+         mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=share\n---\n\
+         web create \"Team/a\" c1\nsettle\nadmin share-leave \"Team\"\nsettle\n"
+    );
+    told_as(
+        &head,
+        "settle\nadmin share-arrive \"Team\"\nsettle\n",
+        "\"Lap\" delete \"Team/a\"\n\"Lap\" create \"Team/n\" c5\n",
+        "\"Lap\" delete \"Team\"\n\"Lap\" mkdir \"Team\"\n\"Lap\" create \"Team/n\" c5\n",
+        Mutant::None,
+    )
+}
+
+#[test]
+fn review9_show_n5b_the_leftover_run_step_by_step() {
+    let t = a_folder_made_after_the_leftover_was_removed_goes_into_the_share("ext4");
+    for (i, s) in t.steps.iter().enumerate() {
+        eprintln!("   {i}: {:?}", s.event);
+        if matches!(s.event, Event::Settled) {
+            state(&s.after);
+        }
+    }
+    show("ext4", &t);
+}
+
+/// Finding 7 (not of this range; ext4). The lead on seed 20837: "Only
+/// the folder the share left behind is taken up by content when the
+/// share returns; a folder made after the leftover was removed is the
+/// person's", and seen before any return "is an ordinary folder of
+/// home: it goes up into home, nothing listed".
+#[test]
+#[ignore = "finding 7: fails on 2d15e0e"]
+fn review9_finding_7_a_folder_made_after_the_leftover_was_removed_does_not_enter_the_share() {
+    let t = a_folder_made_after_the_leftover_was_removed_goes_into_the_share("ext4");
+    // The person's file is in the share.
+    assert_eq!(
+        end(&t).server.tree.hash_at("Team/n").map(String::as_str),
+        Some("c5")
+    );
+    assert!(end(&t).server.mounts.contains_key("Team"));
+    assert!(!found(&t).is_empty(), "nothing found");
+}
+
+#[test]
+fn review9_show_n7b_a_mount_moved_below_a_folder() {
+    let text = "hearth-sync-scenario 2\nseed 98\ndevice \"Lap\" nfs +0\n\
+        mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=team\n---\n\
+        web create \"Team/a\" c1\nweb mkdir \"d\"\nweb mkdir \"x\"\nweb mkdir \"x/Team\"\nweb create \"x/Team/p\" c9\n\
+        settle\nadmin mount-move \"Team\" \"d/Team\"\nsettle\n";
+    match Scenario::parse(text) {
+        Ok(sc) => {
+            let t = run(&sc, Mutant::None);
+            state(end(&t));
+            show("a mount moved below a folder", &t);
+        }
+        Err(e) => eprintln!("== not a scenario: {e}"),
+    }
+}
