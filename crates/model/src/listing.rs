@@ -553,6 +553,7 @@ impl History {
         self.seen += 1;
         self.note_removals(event, before, after);
         self.note_refusals(event, before);
+        self.note_denials(event);
         self.note_item_acts(event, before, after);
         self.note_mounts(before, after);
         // (The start before the first step is judged: seed 1375.)
@@ -569,12 +570,6 @@ impl History {
                 self.refused.insert((nfc_path(path), code.clone()));
             }
             Event::Admin(AdminOp::E2eeRequired { on }) => self.e2ee_on = *on,
-            Event::Fault {
-                device,
-                fault: FaultOp::Deny(path),
-            } => {
-                self.denied.insert((device.clone(), nfc_path(path)));
-            }
             Event::Fault {
                 device,
                 fault: FaultOp::DbDeleted,
@@ -1384,12 +1379,40 @@ impl History {
             .contains_key(&(device.to_string(), id.to_string()))
     }
 
+    /// The places (NFC) on `device`'s disk of the folders the device knows
+    /// as mount `id`'s root (`known_folders`).
+    #[must_use]
+    pub fn known_folders_of(&self, device: &str, id: &str) -> Vec<String> {
+        self.known_folders
+            .iter()
+            .filter(|((d, _), m)| d == device && *m == id)
+            .map(|((_, place), _)| place.clone())
+            .collect()
+    }
+
     /// Whether the folder at `place` (NFC) on `device`'s disk is one the
     /// device knows as mount `id`'s root (`known_folders`).
     fn knows_folder(&self, device: &str, place: &str, id: &str) -> bool {
         self.known_folders
             .get(&(device.to_string(), place.to_string()))
             .is_some_and(|known| known == id)
+    }
+
+    /// The denials' part of [`History::note`]: a path its disk denies,
+    /// until the denial ends (`deny-end`).
+    fn note_denials(&mut self, event: &Event) {
+        let Event::Fault { device, fault } = event else {
+            return;
+        };
+        match fault {
+            FaultOp::Deny(path) => {
+                self.denied.insert((device.clone(), nfc_path(path)));
+            }
+            FaultOp::DenyEnd(path) => {
+                self.denied.remove(&(device.clone(), nfc_path(path)));
+            }
+            _ => {}
+        }
     }
 
     /// The refusals' part of [`History::note`]: what each device was last

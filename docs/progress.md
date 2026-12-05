@@ -29,6 +29,7 @@ repository.
 | the simulator's nfs readings M2, M3 and seed 20711 (M4) | 3523fd6's readings.rs and check.rs | `nfs_a_moved_mounts_folder_*`, `nfs_an_empty_folder_*`, `sim_20711_*` |
 | ninth review, finding 1: "the known folder" only on the limits' disks | c2ef67d's readings.rs; limit 3's three conditions each by a revert | `review9_finding_1_*`, `review9_limit_3_*` |
 | ninth review, finding 2: case (b)'s move arm by the person's own move | 5db8eb2's check.rs | `review9_finding_2_*` (twin: `review8_companion_the_mounts_own_content_is_sent`) |
+| a deny ends (`deny-end`); case (b)'s mount folder where the rows follow Hearth (outside-check b) | 4320d52 (no word; the rule by the root's row) | `a_deny_ends_*`, `kept_share_takes_*` |
 | `nfs` and its readings | 0ba826b does not know the volume; with the readings switched off the two reading tests fail | `nfs_*` (3) |
 
 New words: `admin share-perms "<mount>" <bits>`, the volume `nfs`

@@ -677,14 +677,26 @@ fn from_the_mounts_own_folder(
     server: &ServerView,
     history: &History,
 ) -> bool {
-    let Some(end) = server
+    // The mount's own folder on the disk: where its root is synced, or,
+    // where the device's rows already follow Hearth's move of the mount
+    // while its folder stays at the old place (the simulator's
+    // `outside-check/b-a-share-kept-at-its-old-place-*`), the folder the
+    // device knows as the mount's root there.
+    let row = server
         .tree
         .id_at(mount)
         .and_then(|root| held.synced.path_of(root))
-        .filter(|end| end.as_str() != mount)
-    else {
+        .cloned();
+    let known = server.mounts.get(mount).and_then(|m| {
+        history
+            .known_folders_of(device, &m.id)
+            .into_iter()
+            .find(|p| p != mount && held.tree.get(p).is_some_and(Kind::is_folder))
+    });
+    let Some(end) = row.filter(|end| end.as_str() != mount).or(known) else {
         return false;
     };
+    let end = &end;
     // The device's place of Hearth's path `p` in the mount.
     let here = |p: &str| {
         let p = nfc_path(p);
@@ -3775,7 +3787,7 @@ fn synced_without_both(
 
 /// The files each device's disk refuses to read, by the faults that say
 /// so: a file in use by another program until its `in-use-end` (3.10),
-/// and a denied path, for the rest of the run, with all below it.
+/// and a denied path, with all below it, until its `deny-end`.
 #[derive(Default)]
 struct Unreadable {
     /// (Device, path in NFC) of each file in use.
@@ -3799,6 +3811,9 @@ impl Unreadable {
             }
             FaultOp::Deny(p) => {
                 self.denied.insert((device.clone(), nfc_path(p)));
+            }
+            FaultOp::DenyEnd(p) => {
+                self.denied.remove(&(device.clone(), nfc_path(p)));
             }
             _ => {}
         }
