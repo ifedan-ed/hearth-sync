@@ -54,6 +54,8 @@ mod rc15_guard_reads;
 mod rc16_fixes;
 mod rc16_probes;
 mod rc17_probes;
+mod rc18_probes;
+mod rc18_store_constraint;
 mod recovery;
 mod rights_refused;
 mod rulings;

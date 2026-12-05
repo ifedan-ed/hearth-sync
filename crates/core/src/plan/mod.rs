@@ -4771,6 +4771,14 @@ impl<'a> Planner<'a> {
     /// The writes that make a local-only node and a Hearth-only node one:
     /// the local picture (and the local children of a folder) move to the
     /// Hearth node, and the local node is forgotten.
+    ///
+    /// The bases that name the local node as their folder move with it:
+    /// a folder whose own base was dropped (Hearth moved it into another
+    /// mount, where it is a new entry) still holds its children's bases,
+    /// and the node forgotten with them under it broke the store's
+    /// promise; the step failed on it for good (the twelfth review, F3:
+    /// a folder moved alike on both sides into a share, out of a folder
+    /// Hearth removed).
     fn merge(&self, local: &NodeRecord, remote: &NodeRecord) -> StoreResult<Vec<Write>> {
         let Some(l) = &local.local else {
             return Ok(Vec::new());
@@ -4783,6 +4791,13 @@ impl<'a> Planner<'a> {
                 cl.parent = Some(remote.node);
                 w.push(Write::PutLocal(cl));
                 w.push(Write::MarkDirty(*c));
+            }
+        }
+        for c in self.store.synced_children(local.node)? {
+            if let Some(mut cs) = self.store.node(c)?.and_then(|r| r.synced) {
+                cs.parent = Some(remote.node);
+                w.push(Write::PutSynced(cs));
+                w.push(Write::MarkDirty(c));
             }
         }
         w.push(Write::DelLocal(local.node));
