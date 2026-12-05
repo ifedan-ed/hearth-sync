@@ -208,7 +208,6 @@ fn review10_refuse_holds_each_wrong_run_is_reported_without_a_refusal() {
 /// The finding: one refusal of an unrelated path, before anything else,
 /// and the same wrong runs pass.
 #[test]
-#[ignore = "finding: one admin refuse turns the exact outcome off for the run; fails on 3c02761"]
 fn review10_refuse_finding_one_unrelated_refusal_lets_each_wrong_run_pass() {
     let mut passed = Vec::new();
     for (name, t) in [

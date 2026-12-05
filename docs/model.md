@@ -2418,6 +2418,31 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### One lasting step no longer ends the exact outcome (the tenth review's must-fix; 2026-12-05)
+
+docs/reviews/2026-12-05-model-delta-3.md (review-model9): one `admin
+refuse` anywhere in a run (and `e2ee-required on`, `deny`, `deny-end`,
+`no-trash`, `in-use`, `in-use-end`) turned off the exact settled outcome
+for the rest of the run (`blocked_ever`), and the generator draws all of
+them. Now `outcome::exact_windows` keeps the exact outcome beside such a
+step and sets aside, for the rest of the run, only what the merge knows
+nothing of (`SetAside`): for a refused, denied or in-use path, the item
+there, what is below it, the folders above it (R44 keeps them for it)
+and its conflict copies beside it; for the encryption policy, the items
+of home (the mount it binds); for a device without a trash, the items it
+lists `no_trash` (its removals kept on the device, R52) and what is
+related to them. A rename, move or copy that touches a set-aside place,
+or goes between home and a mount while home is set aside, makes its
+window inexact. Before, such a step also made its own window inexact;
+now the window is judged beside it.
+`review10_refuse_finding_one_unrelated_refusal_lets_each_wrong_run_pass`
+(the review's probe, failing on 664d048),
+`review10_refuse_every_lasting_step_keeps_the_exact_outcome_beside_it`
+(each other step; failing there too), and the allowed twins
+`review10_refuse_the_stand_ins_runs_with_a_refusal_first_pass`. With a
+model mutant that forces the old behaviour, those two tests fail; no
+test of the mutants suite (0 of 57) and no regression (0 of 678) does.
+
 ### A denial's listing after its end (2026-12-05; the simulator's named scene `sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name` and its seed 21900)
 
 The simulator's adapter now records `deny-end` where a settle lifts a

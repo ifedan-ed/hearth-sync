@@ -197,7 +197,7 @@ fn review10_readings_show_e_base_alone() {
 // surgery.
 
 use hearth_sync_model::trace::{
-    Condition, EngineAction, ListedAt, Outcome, Request, RequestKind, Write, WriteOp,
+    Condition, EngineAction, Outcome, Request, RequestKind, Write, WriteOp,
 };
 use hearth_sync_model::tree::PathTree;
 
