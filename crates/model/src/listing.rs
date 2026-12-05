@@ -378,8 +378,28 @@ pub struct History {
     /// device received for an upload or a write there, until a request
     /// of its for that path gets through.
     last_refusal: std::collections::BTreeMap<(String, String), String>,
-    /// (Device, mount) for which the device received a 507 `quota`.
+    /// (Device, mount) for which the device received a 507 `quota`, and
+    /// has had no upload of its into that mount carried out since: an
+    /// upload that gets through shows the owner's room is no longer used
+    /// up, and what the 507 said ends with it (the review of 2026-12-05,
+    /// its finding 2: kept for the rest of the run, it made every later
+    /// quota listing in the mount true).
     quota_told: BTreeSet<(String, String)>,
+    /// The rights each device holds for each mount, by (device, the
+    /// mount's identity): those of the run's start and of the last mounts
+    /// answer it received (sync-api 4). The lead's ruling of 2026-12-05
+    /// on a 403 against them reads a refusal against these, never against
+    /// Hearth's rights of the moment.
+    held_rights: std::collections::BTreeMap<(String, String), u8>,
+    /// Per (device, Hearth path in NFC), each write Hearth refused 403
+    /// `no_permission` although the rights the device held for its mount
+    /// allowed it, with where it stands ([`RightsRefusal`]), until the
+    /// mounts answer after it takes the rights away, or a write there is
+    /// carried out: the lead's rulings of 2026-12-05, "the device reads
+    /// the mounts again at once, one read a refusal, and plans on that
+    /// answer" (writes; and moves, R18 with R46). For a move, its source
+    /// and its target.
+    rights_refusals: std::collections::BTreeMap<(String, String), (RequestKind, RightsRefusal)>,
     /// The entries that left Hearth's current files by a delete on a
     /// mount with a trash and without versions (reported `trashed`; the
     /// lead's E61).
@@ -405,6 +425,21 @@ pub struct History {
     /// The entries a device made on Hearth by a create of its own:
     /// (device, entry, the step's number).
     uploads: Vec<(String, EntryId, usize)>,
+}
+
+/// Where a write refused 403 `no_permission` against the rights the
+/// device held stands (the lead's rulings of 2026-12-05 on R46 and R18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightsRefusal {
+    /// The device has received no mounts answer since the refusal.
+    Unread,
+    /// The mounts answer after it gives the rights the write needs: the
+    /// write is sent again; neither a listing for rights nor a move's undo
+    /// is due.
+    Confirmed,
+    /// Refused again after the answer confirmed the rights: "a second
+    /// 403 against rights just confirmed": listed, or a move undone (R18).
+    Again,
 }
 
 /// One rename or move a person carried out on a device, with the synced
@@ -700,6 +735,10 @@ impl History {
             start.server.mounts.values().map(|m| m.id.clone()).collect();
         for name in start.devices.keys() {
             self.told_mounts.insert(name.clone(), present.clone());
+            for m in start.server.mounts.values() {
+                self.held_rights
+                    .insert((name.clone(), m.id.clone()), m.perms);
+            }
         }
     }
 
@@ -721,6 +760,30 @@ impl History {
         else {
             return;
         };
+        // The answer gives each mount's rights, which the device holds
+        // from now on; it is the read every refusal against the rights
+        // held before it asked for.
+        for m in after.server.mounts.values() {
+            self.held_rights
+                .insert((device.clone(), m.id.clone()), m.perms);
+        }
+        // Each refusal of this device against the rights it held is read:
+        // confirmed where the answer gives the rights it needs, ended
+        // where it takes them away (R18 and the listing by rights hold).
+        let refusals: Vec<((String, String), RequestKind)> = self
+            .rights_refusals
+            .iter()
+            .filter(|((d, _), (_, state))| d == device && *state == RightsRefusal::Unread)
+            .map(|(k, (kind, _))| (k.clone(), kind.clone()))
+            .collect();
+        for (key, kind) in refusals {
+            if self.held_rights_allow(device, &kind, &after.server) {
+                self.rights_refusals
+                    .insert(key, (kind, RightsRefusal::Confirmed));
+            } else {
+                self.rights_refusals.remove(&key);
+            }
+        }
         let now: BTreeSet<String> = after.server.mounts.values().map(|m| m.id.clone()).collect();
         let gone: Vec<String> = self
             .told_mounts
@@ -1346,18 +1409,70 @@ impl History {
             _ => return,
         };
         let key = (device.clone(), nfc_path(path));
+        let mount = || {
+            (
+                device.clone(),
+                before
+                    .server
+                    .mount_of(&key.1)
+                    .map_or_default(|(m, _)| m.clone()),
+            )
+        };
+        // Whether the request carries bytes that count against the
+        // owner's room: an upload, a create or a replace (a delete, a
+        // move or a new folder says nothing of the quota).
+        let takes_room = match &r.kind {
+            RequestKind::Upload { .. } => true,
+            RequestKind::Write(w) => matches!(
+                w.op,
+                crate::trace::WriteOp::CreateFile | crate::trace::WriteOp::Replace
+            ),
+            _ => false,
+        };
+        // The places a refusal for rights stands at: a move's source and
+        // its target, any other write's path.
+        let places: Vec<String> = match &r.kind {
+            RequestKind::Write(w) => match &w.op {
+                crate::trace::WriteOp::Move(to) => vec![key.1.clone(), nfc_path(to)],
+                _ => vec![key.1.clone()],
+            },
+            _ => vec![key.1.clone()],
+        };
+        match &r.outcome {
+            crate::trace::Outcome::Refused(403, code)
+                if code == "no_permission"
+                    && self.held_rights_allow(device, &r.kind, &before.server) =>
+            {
+                for place in &places {
+                    let key = (device.clone(), place.clone());
+                    let state = match self.rights_refusals.get(&key) {
+                        Some((_, RightsRefusal::Confirmed | RightsRefusal::Again)) => {
+                            RightsRefusal::Again
+                        }
+                        _ => RightsRefusal::Unread,
+                    };
+                    self.rights_refusals.insert(key, (r.kind.clone(), state));
+                }
+            }
+            crate::trace::Outcome::Done | crate::trace::Outcome::AnswerLost => {
+                for place in &places {
+                    self.rights_refusals
+                        .remove(&(device.clone(), place.clone()));
+                }
+            }
+            _ => {}
+        }
         match &r.outcome {
             crate::trace::Outcome::Refused(_, code) => {
                 if code == "quota" {
-                    let mount = before
-                        .server
-                        .mount_of(&key.1)
-                        .map_or_default(|(m, _)| m.clone());
-                    self.quota_told.insert((device.clone(), mount));
+                    self.quota_told.insert(mount());
                 }
                 self.last_refusal.insert(key, code.clone());
             }
             crate::trace::Outcome::Done | crate::trace::Outcome::AnswerLost => {
+                if takes_room {
+                    self.quota_told.remove(&mount());
+                }
                 self.last_refusal.remove(&key);
             }
             crate::trace::Outcome::Failed => {}
@@ -1370,7 +1485,9 @@ impl History {
     /// changing its reason meanwhile does not make it untrue", and "a 507
     /// names the owner, and the owner's other uploads wait: a quota
     /// listing on another upload of the SAME owner is true from the
-    /// moment the device received a 507 for that owner". Whether `device`
+    /// moment the device received a 507 for that owner ... until its
+    /// retry is due" (an upload of the device in that mount carried out
+    /// since ends it, `quota_told`). Whether `device`
     /// was so told `code` for Hearth's path `path` (NFC). (A trace names
     /// no owner: the mount stands for it, which is never more than the
     /// owner's.)
@@ -1383,6 +1500,63 @@ impl History {
                     device.to_string(),
                     server.mount_of(path).map_or_default(|(m, _)| m.clone()),
                 )))
+    }
+
+    /// Whether the rights `device` holds allow the request `kind` as
+    /// Hearth was (`server`): what a write needs (sync-api 5.2: to replace
+    /// content, update; to make a file or folder, create; to delete,
+    /// delete; to move, delete at the source and create at the target),
+    /// each bit in the rights held for the mount of its place. A mount
+    /// the device holds no rights for (it was never told of it) allows
+    /// nothing.
+    fn held_rights_allow(&self, device: &str, kind: &RequestKind, server: &ServerView) -> bool {
+        let holds = |path: &str, bit: u8| {
+            server.mount_of(&nfc_path(path)).is_some_and(|(_, m)| {
+                self.held_rights
+                    .get(&(device.to_string(), m.id.clone()))
+                    .is_some_and(|held| held & bit != 0)
+            })
+        };
+        match kind {
+            RequestKind::Upload { path, entry, .. } => holds(
+                path,
+                if entry.is_some() {
+                    perms::UPDATE
+                } else {
+                    perms::CREATE
+                },
+            ),
+            RequestKind::Write(w) => match &w.op {
+                crate::trace::WriteOp::Replace => holds(&w.path, perms::UPDATE),
+                crate::trace::WriteOp::CreateFile | crate::trace::WriteOp::Mkdir => {
+                    holds(&w.path, perms::CREATE)
+                }
+                crate::trace::WriteOp::DeleteFile | crate::trace::WriteOp::DeleteFolder => {
+                    holds(&w.path, perms::DELETE)
+                }
+                crate::trace::WriteOp::Move(to) => {
+                    holds(&w.path, perms::DELETE) && holds(to, perms::CREATE)
+                }
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether Hearth refused `device`'s write at Hearth's path `path`
+    /// (NFC) 403 `no_permission` against the rights the device held, and
+    /// the device has received no mounts answer since.
+    #[must_use]
+    pub fn refused_against_held_rights_unread(&self, device: &str, path: &str) -> bool {
+        self.rights_refusal(device, path) == Some(RightsRefusal::Unread)
+    }
+
+    /// Where `device`'s write at Hearth's path `path` (NFC), refused 403
+    /// `no_permission` against the rights it held, stands, if there is one.
+    #[must_use]
+    pub fn rights_refusal(&self, device: &str, path: &str) -> Option<RightsRefusal> {
+        self.rights_refusals
+            .get(&(device.to_string(), path.to_string()))
+            .map(|(_, state)| *state)
     }
 
     /// Whether Hearth refuses writes at `path` (NFC) with `code`.
@@ -1799,13 +1973,13 @@ impl<'a> Listings<'a> {
         }
     }
 
-    /// Whether the device lists a folder kept for the ignored files in
-    /// it (3.14).
-    #[must_use]
-    pub fn keeps_a_folder_for_ignored(&self) -> bool {
+    /// The device's folders it lists kept for the ignored files in them
+    /// (3.14), each as the disk spells its path.
+    pub fn kept_for_ignored(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.device
             .iter()
-            .any(|(_, r)| *r == Reason::KeptForIgnored)
+            .filter(|(_, r)| *r == Reason::KeptForIgnored)
+            .map(|(path, _)| *path)
     }
 
     /// The lead's ruling of 2026-12-04 on seed 21045, case (b): whether
@@ -2659,15 +2833,28 @@ fn e2ee_refused(path: &str, facts: &Facts<'_>) -> bool {
 }
 
 /// The truth of a Hearth item's `in_use` listing (3.10): the device's
-/// place it stands for holds a file in use, refused twice for it; or it is
+/// place it stands for holds a file in use, refused twice for it, and the
+/// entry is that file's own (the device has a synced row of it); or it is
 /// the Hearth folder whose move the device could not follow: its device
 /// end holds such a file, and the system refused the move for it, so the
 /// move waits (the lead's ruling on seed 3669's reading, NTFS and a file
 /// in use).
 fn hearth_item_in_use(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> bool {
-    facts
-        .history
-        .listed_in_use(facts.device_name, &all.to_device(path))
+    // (Hearth's entry is the file's own only where the device has a
+    // synced row for it: after a lost database the file in use is of no
+    // known entry, and Hearth's entry at its name is another item, a
+    // `name_clash` beside the file's own listing; the lead's ruling of
+    // 2026-12-05 on an unread file: "two listings on one path are two
+    // items".)
+    let the_files_own = facts
+        .server
+        .tree
+        .id_at(path)
+        .is_some_and(|id| facts.device.synced.path_of(id).is_some());
+    (the_files_own
+        && facts
+            .history
+            .listed_in_use(facts.device_name, &all.to_device(path)))
         || all.pairs.iter().any(|(device, hearth)| {
             *hearth == path
                 && facts

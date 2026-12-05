@@ -1,0 +1,363 @@
+//! The readings a volume without birth times leaves open: a trace told
+//! again with the person's acts on a mount's folder as the engine may
+//! have seen them.
+//!
+//! On such a volume (the simulator's `nfs`: an ext4 server's export,
+//! [`Volume::has_birth_times`] false) a freed file number is handed to the
+//! next new item, and a folder is known by its number alone. The engine
+//! looks at its disk now and then; between two looks a mount's folder
+//! deleted and made again has the old number and no birth time to tell it
+//! from the known one, and a folder whose known files all went and whose
+//! names are all new looks like one made again. The plan accepts both
+//! readings there (docs/core-design.md, "A folder's identity", its five
+//! limits; the lead's ruling of 2026-12-04 on the simulator's e61):
+//!
+//! - the folder made again read as the known one (limits 1, 2, 4 and 5:
+//!   made again empty it reads as emptied; with names the mount had, as
+//!   the known folder whose files changed; a departed share's leftover so
+//!   made again is taken up when the share returns; an empty mount's
+//!   folder made again with files has them sent);
+//! - a folder whose known files all went and that holds only new names,
+//!   never deleted, read as made again (limit 3: the mount stops, listed).
+//!
+//! Each reading is the same run with the person's acts on that folder,
+//! between two looks of the device's engine, replaced by acts that leave
+//! the same disk: deletes and creates inside the folder kept, or the
+//! folder deleted and made again with what it holds at the end. A run
+//! is judged against the exact reading first; it passes when that or one
+//! of these readings passes ([`crate::check::check_trace`]).
+//!
+//! Invariants: a reading changes only the person's acts of one device
+//! on one folder inside one window between two engine steps of that
+//! device, and the device's disk in the steps of that window; every
+//! snapshot outside the window, and the disk at the window's end, is the
+//! exact trace's. A window in which an act moves or copies something
+//! across the folder's edge, or changes the folder's kind, has no
+//! reading: what crossed has an identity of its own.
+
+use crate::name::Volume;
+use crate::scenario::{Act, Side};
+use crate::trace::{Event, ListedAt, Shared, Snapshot, Step, Trace};
+use crate::tree::{Kind, PathTree, is_within, nfc_path};
+
+/// Every reading of `trace` that a device without birth times leaves
+/// open, one folder and one window each. Empty when every device's
+/// volume keeps birth times.
+#[must_use]
+pub fn readings(trace: &Trace) -> Vec<Trace> {
+    let mut out = Vec::new();
+    for spec in &trace.scenario.devices {
+        if spec.volume.has_birth_times() {
+            continue;
+        }
+        for (first, end) in windows(trace, &spec.name) {
+            for folder in mount_folders(trace.before(first), &spec.name) {
+                out.extend(reading(trace, &spec.name, spec.volume, &folder, first, end));
+            }
+        }
+    }
+    out
+}
+
+/// The windows between two looks of `device`'s engine: each as the index
+/// of its first step and the index one past its last, holding no engine
+/// step of that device.
+fn windows(trace: &Trace, device: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, step) in trace.steps.iter().enumerate() {
+        if matches!(&step.event, Event::Engine { device: d, .. } if d == device) {
+            if i > start {
+                out.push((start, i));
+            }
+            start = i + 1;
+        }
+    }
+    if trace.steps.len() > start {
+        out.push((start, trace.steps.len()));
+    }
+    out
+}
+
+/// The folders on `device`'s disk that are a mount's, as `at` shows the
+/// device's synced rows: where a present mount's root is synced, and a
+/// departed share's folder the device lists `no_longer_shared`.
+fn mount_folders(at: &Snapshot, device: &str) -> Vec<String> {
+    let Some(d) = at.device(device) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = at
+        .server
+        .mounts
+        .keys()
+        .filter(|m| !m.is_empty())
+        .filter_map(|m| at.server.tree.id_at(m))
+        .filter_map(|root| d.synced.path_of(root))
+        .map(|p| nfc_path(p))
+        .collect();
+    out.extend(d.listed.iter().filter_map(|(at, why)| match at {
+        ListedAt::Device(p) if why == "no_longer_shared" => Some(nfc_path(p)),
+        _ => None,
+    }));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The paths (NFC) an applied act of the person's touches, the first its
+/// source where it has one.
+fn touched(act: &Act) -> Vec<String> {
+    match act {
+        Act::Create { path, .. }
+        | Act::Edit { path, .. }
+        | Act::Mkdir { path }
+        | Act::Delete { path }
+        | Act::Retype { path, .. } => vec![nfc_path(path)],
+        Act::Rename { from, to } | Act::Copy { from, to } => vec![nfc_path(from), nfc_path(to)],
+    }
+}
+
+/// `tree` restricted to what lies strictly inside `folder` (NFC), each
+/// path as the tree spells it.
+fn inside(tree: &PathTree, folder: &str) -> Vec<(String, Kind)> {
+    tree.entries
+        .iter()
+        .filter(|(p, _)| {
+            let p = nfc_path(p);
+            p != folder && is_within(&p, folder)
+        })
+        .map(|(p, k)| (p.clone(), k.clone()))
+        .collect()
+}
+
+/// The reading of `device`'s acts on `folder` in the window `first..end`,
+/// if the window allows one (see the module's text).
+fn reading(
+    trace: &Trace,
+    device: &str,
+    volume: Volume,
+    folder: &str,
+    first: usize,
+    end: usize,
+) -> Option<Trace> {
+    let acts: Vec<usize> = (first..end)
+        .filter(|i| match &trace.steps[*i].event {
+            Event::Person {
+                side: Side::Device(d),
+                act,
+                applied: true,
+            } if d == device => touched(act).iter().any(|p| is_within(p, folder)),
+            _ => false,
+        })
+        .collect();
+    let (&k1, &k2) = (acts.first()?, acts.last()?);
+    let mut deleted = false;
+    let mut renamed_inside = false;
+    for i in &acts {
+        let Event::Person { act, .. } = &trace.steps[*i].event else {
+            continue;
+        };
+        let paths = touched(act);
+        let crossing =
+            paths.len() == 2 && is_within(&paths[0], folder) != is_within(&paths[1], folder);
+        // (A copy from outside into the folder is a new file there.)
+        let copied_in = matches!(act, Act::Copy { .. }) && !is_within(&paths[0], folder);
+        if (crossing && !copied_in)
+            || matches!(act, Act::Retype { path, .. } if nfc_path(path) == folder)
+        {
+            return None;
+        }
+        deleted |= matches!(act, Act::Delete { path } if nfc_path(path) == folder);
+        renamed_inside |= matches!(act, Act::Rename { .. });
+    }
+    let start = trace.before(first).device(device)?;
+    let finish = trace.steps[end - 1].after.device(device)?;
+    if !finish.tree.get(folder).is_some_and(Kind::is_folder) {
+        return None;
+    }
+    let (s0, s1) = (inside(&start.tree, folder), inside(&finish.tree, folder));
+    let made_again_acts = || {
+        let mut v = vec![
+            Act::Delete {
+                path: folder.to_string(),
+            },
+            Act::Mkdir {
+                path: folder.to_string(),
+            },
+        ];
+        v.extend(creates(&s1));
+        v
+    };
+    let new_acts = if deleted {
+        // Made again: read as the known folder, its content changed.
+        same_folder_acts(&s0, &s1)
+    } else {
+        // Every known file gone, only new names: read as made again.
+        let key = |p: &str| crate::check::side_key(Some(volume), p);
+        let known: Vec<String> = inside(&start.synced, folder)
+            .into_iter()
+            .map(|(p, _)| key(&p))
+            .collect();
+        let all_new = !s1.is_empty() && s1.iter().all(|(p, _)| !known.contains(&key(p)));
+        if renamed_inside || known.is_empty() || !all_new {
+            return None;
+        }
+        made_again_acts()
+    };
+    Some(retold(trace, device, folder, &acts, k1, k2, &s0, &new_acts))
+}
+
+/// Acts that turn the folder's content `s0` into `s1` with the folder
+/// kept: what went or changed kind is deleted (the topmost of it), then
+/// what is new is made, parents first, and what changed content is
+/// edited.
+fn same_folder_acts(s0: &[(String, Kind)], s1: &[(String, Kind)]) -> Vec<Act> {
+    let at = |s: &[(String, Kind)], p: &str| s.iter().find(|(q, _)| q == p).map(|(_, k)| k.clone());
+    let mut out = Vec::new();
+    let gone: Vec<&String> = s0
+        .iter()
+        .filter(|(p, k)| at(s1, p).is_none_or(|n| n.is_folder() != k.is_folder()))
+        .map(|(p, _)| p)
+        .collect();
+    for p in &gone {
+        if !gone.iter().any(|q| q != p && is_within(p, q)) {
+            out.push(Act::Delete { path: (*p).clone() });
+        }
+    }
+    let made: Vec<(String, Kind)> = s1
+        .iter()
+        .filter(|(p, k)| at(s0, p).is_none_or(|o| o.is_folder() != k.is_folder()))
+        .cloned()
+        .collect();
+    out.extend(creates(&made));
+    for (p, k) in s1 {
+        if let (Some(old), Some(h)) = (at(s0, p), k.hash())
+            && !old.is_folder()
+            && !old.same_content(k)
+        {
+            out.push(Act::Edit {
+                path: p.clone(),
+                content: h.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// Acts that make `items`, parents first (paths sort parents first).
+fn creates(items: &[(String, Kind)]) -> Vec<Act> {
+    let mut sorted = items.to_vec();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    sorted
+        .into_iter()
+        .map(|(path, k)| match k.hash() {
+            Some(h) => Act::Create {
+                path,
+                content: h.clone(),
+            },
+            None => Act::Mkdir { path },
+        })
+        .collect()
+}
+
+/// `trace` with the person's acts at `acts` (inside `k1..=k2`) replaced
+/// by `new_acts` at the place of the last of them; from `k1` to there the
+/// device's disk shows the folder's content as `s0` had it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one retelling's inputs: the trace, the device and folder, the acts replaced and where, the content before"
+)]
+fn retold(
+    trace: &Trace,
+    device: &str,
+    folder: &str,
+    acts: &[usize],
+    k1: usize,
+    k2: usize,
+    s0: &[(String, Kind)],
+    new_acts: &[Act],
+) -> Trace {
+    let with_folder = |tree: &PathTree, content: &[(String, Kind)], folder_kind: Option<Kind>| {
+        let mut t = tree.clone();
+        t.entries.retain(|p, _| !is_within(&nfc_path(p), folder));
+        if let Some(k) = folder_kind {
+            t.entries.insert(folder.to_string(), k);
+            for (p, k) in content {
+                t.entries.insert(p.clone(), k.clone());
+            }
+        }
+        std::sync::Arc::new(t)
+    };
+    let set_disk = |s: &mut Snapshot, tree: Shared| {
+        if let Some(d) = s.devices.get_mut(device) {
+            d.tree = tree;
+        }
+    };
+    let folder_kind0 = trace
+        .before(k1)
+        .device(device)
+        .and_then(|d| d.tree.get(folder).cloned());
+    let mut steps: Vec<Step> = Vec::with_capacity(trace.steps.len() + new_acts.len());
+    for (i, step) in trace.steps.iter().enumerate() {
+        if i < k1 || i > k2 {
+            steps.push(step.clone());
+            continue;
+        }
+        if !acts.contains(&i) {
+            // The window before the retold acts: the folder as it was.
+            let mut s = step.clone();
+            if let Some(d) = s.after.device(device) {
+                let t = with_folder(&d.tree, s0, folder_kind0.clone());
+                set_disk(&mut s.after, t);
+            }
+            steps.push(s);
+        }
+        if i == k2 {
+            let mut after = trace.steps[k2].after.clone();
+            let mut disk = after
+                .device(device)
+                .map_or_else(PathTree::default, |d| d.tree.as_ref().clone());
+            let ending = disk.clone();
+            // The disk as the window began, for the folder, then each act.
+            disk = with_folder(&disk, s0, folder_kind0.clone())
+                .as_ref()
+                .clone();
+            for (n, act) in new_acts.iter().enumerate() {
+                apply_act(&mut disk, &ending, act);
+                // (The last leaves the disk as the window ended, times
+                // and all.)
+                if n + 1 == new_acts.len() {
+                    disk = ending.clone();
+                }
+                set_disk(&mut after, std::sync::Arc::new(disk.clone()));
+                steps.push(Step::new(
+                    Event::Person {
+                        side: Side::Device(device.to_string()),
+                        act: act.clone(),
+                        applied: true,
+                    },
+                    after.clone(),
+                ));
+            }
+        }
+    }
+    Trace {
+        steps,
+        ..trace.clone()
+    }
+}
+
+/// One of the retold acts on `disk`, each item made as `ending` (the
+/// disk at the window's end) has it, so the last act leaves that disk.
+fn apply_act(disk: &mut PathTree, ending: &PathTree, act: &Act) {
+    let made = |p: &str| ending.get(p).cloned();
+    match act {
+        Act::Delete { path } => disk.entries.retain(|p, _| !is_within(&nfc_path(p), path)),
+        Act::Mkdir { path } | Act::Create { path, .. } | Act::Edit { path, .. } => {
+            if let Some(k) = made(path) {
+                disk.entries.insert(path.clone(), k);
+            }
+        }
+        Act::Rename { .. } | Act::Copy { .. } | Act::Retype { .. } => {}
+    }
+}

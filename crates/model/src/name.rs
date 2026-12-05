@@ -147,10 +147,18 @@ pub enum Volume {
     /// exFAT, FAT32: case insensitive, Windows names ("fewer characters":
     /// the model applies the Windows rules, which is the documented part).
     Fat,
+    /// An ext4 server's export seen through NFS (the simulator's `nfs`):
+    /// ext4's names, but no birth times, and a freed file number is handed
+    /// to the next new item. A folder deleted and made again between two
+    /// looks cannot be told from the known one there (sync.md 3.4 rule 3;
+    /// docs/model.md, "A volume without birth times").
+    Nfs,
 }
 
 impl Volume {
-    /// Every volume, for generators and tests.
+    /// Every volume with birth times: the ones the generator draws, so
+    /// that a seed's run stays what it was ([`Volume::Nfs`] is named by
+    /// scenarios, the simulator's among them).
     pub const ALL: [Volume; 5] = [
         Volume::Ext4,
         Volume::Apfs,
@@ -168,19 +176,31 @@ impl Volume {
             Volume::HfsPlus => "hfsplus",
             Volume::Ntfs => "ntfs",
             Volume::Fat => "fat",
+            Volume::Nfs => "nfs",
         }
     }
 
     /// The volume named `code`, the inverse of [`Volume::code`].
     #[must_use]
     pub fn from_code(code: &str) -> Option<Volume> {
-        Volume::ALL.into_iter().find(|v| v.code() == code)
+        Volume::ALL
+            .into_iter()
+            .chain([Volume::Nfs])
+            .find(|v| v.code() == code)
     }
 
     /// Whether `a` and `A` are one name here (sync.md 3.8 table).
     #[must_use]
     pub fn case_insensitive(self) -> bool {
-        !matches!(self, Volume::Ext4)
+        !matches!(self, Volume::Ext4 | Volume::Nfs)
+    }
+
+    /// Whether the volume gives each item a birth time (sync.md 3.4 rule
+    /// 3): every one but NFS, where a folder made again under a number
+    /// handed back reads as the known one.
+    #[must_use]
+    pub fn has_birth_times(self) -> bool {
+        !matches!(self, Volume::Nfs)
     }
 
     /// Whether names Windows refuses are refused here (sync.md 3.8,
@@ -301,13 +321,14 @@ pub fn name_key(volume: Volume, name: &str) -> String {
 /// given (ext4; NTFS and FAT apart from case) holds a composed and a
 /// decomposed spelling as two names, which the engine's key calls one.
 ///
-/// - ext4: case sensitive, bytes as given: the name itself.
+/// - ext4 (and NFS, an ext4 server's names): case sensitive, bytes as
+///   given: the name itself.
 /// - NTFS, FAT: case insensitive, bytes as given: case folded, not
 ///   normalised.
 /// - APFS, HFS+: case insensitive, compare normalised: NFC, case folded.
 pub fn volume_key(volume: Volume, name: &str) -> String {
     match volume {
-        Volume::Ext4 => name.to_string(),
+        Volume::Ext4 | Volume::Nfs => name.to_string(),
         Volume::Ntfs | Volume::Fat => name.chars().map(simple_fold).collect(),
         Volume::Apfs | Volume::HfsPlus => nfc(name).chars().map(simple_fold).collect(),
     }

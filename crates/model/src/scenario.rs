@@ -254,6 +254,18 @@ pub enum AdminOp {
         /// Whether the policy is on.
         on: bool,
     },
+    /// A share's owner changes the rights it gives (sync-api 4 and 5.2:
+    /// rights are per mount, and the mounts tag changes with them; the
+    /// simulator's `admin share-perms`). A device learns the rights from
+    /// its next mounts answer; until then it holds the old ones, and a
+    /// write planned on them may be refused 403 `no_permission` (the
+    /// lead's ruling of 2026-12-05, R46).
+    SharePerms {
+        /// The mount, by its scenario name.
+        mount: String,
+        /// The rights bits it gives from now on (sync-api 4, `perms`).
+        perms: u8,
+    },
 }
 
 /// A fault on one device. "At n" means: at the device's n-th request (or
@@ -563,6 +575,9 @@ pub fn op_text(op: &Op) -> String {
             AdminOp::ShareTopRename { share, name } => {
                 format!("admin share-top-rename {} {}", quote(share), quote(name))
             }
+            AdminOp::SharePerms { mount, perms } => {
+                format!("admin share-perms {} {perms}", quote(mount))
+            }
         },
         Op::Fault { device, fault } => {
             let d = quote(device);
@@ -713,6 +728,14 @@ fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
             },
             ["e2ee-required", "on"] => AdminOp::E2eeRequired { on: true },
             ["e2ee-required", "off"] => AdminOp::E2eeRequired { on: false },
+            ["share-perms", m, bits] => AdminOp::SharePerms {
+                mount: (*m).to_string(),
+                perms: bits
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|b| *b <= crate::reconcile::perms::ALL)
+                    .ok_or_else(|| format!("bad rights {bits:?}"))?,
+            },
             _ => return Err(format!("unknown admin op {rest:?}")),
         }),
         (Some("fault"), ["fault", d, rest @ ..]) if quoted(1) => Op::Fault {

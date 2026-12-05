@@ -29,6 +29,8 @@
 //! - [`check`]: one checker per guarantee.
 //! - [`outcome`]: the settled outcome, exact where the plan fixes it and
 //!   as a set where order is free.
+//! - [`readings`]: the other readings of a run that a volume without
+//!   birth times leaves open.
 //! - [`generate`], [`corpus`], [`rng`]: random scenarios from a seed.
 //! - [`shrink`]: a failing scenario reduced to a short one.
 //!
@@ -48,6 +50,7 @@ pub mod generate;
 pub mod listing;
 pub mod name;
 pub mod outcome;
+pub mod readings;
 pub mod reconcile;
 pub mod rng;
 pub mod scenario;
