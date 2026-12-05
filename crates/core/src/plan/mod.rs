@@ -2964,17 +2964,25 @@ impl<'a> Planner<'a> {
         // folder between the two moved on Hearth too, the two moves meet:
         // Hearth's place wins (C, the cycle case). If not, the folder that
         // holds the target inside this one on Hearth is itself waiting to
-        // move out, by a move the person made on the device: this one
-        // waits for that one (the device's tree has no cycle, so such a
-        // folder is always there, and its move goes first).
+        // move out, by a move the person made on the device that will be
+        // sent: this one waits for that one; with no such folder, Hearth's
+        // place wins as well (`remote_cycle`).
         match self.remote_cycle(rec.node, place.parent)? {
             RemoteCycle::None => {}
             RemoteCycle::MovedOnHearth => return self.move_local(rec),
             RemoteCycle::WaitsFor(n) => {
+                // It waits for any operation to end, not for that folder
+                // alone: whether that folder's move will be sent rests on
+                // folders further down on Hearth, whose moves change
+                // nothing of its own rows. Woken by it alone, this node
+                // kept waiting for a move that had since become one to
+                // undo, and was listed `Stuck` (the three-by-three search,
+                // seed 915400: `p`'s move was sent until `q`'s, carried
+                // out, put `b`, moved on Hearth, on its way).
                 return Ok(
                     match self.wait_or_break_remote_cycle(rec, n, Blocked::Inside)? {
                         Target::Instead(d) => d,
-                        Target::Free | Target::Wait(_) => Decision::Wait(Some(n)),
+                        Target::Free | Target::Wait(_) => Decision::Wait(None),
                     },
                 );
             }
@@ -5086,12 +5094,15 @@ impl<'a> Planner<'a> {
         if !reached {
             return Ok(None);
         }
+        // A folder at its place on Hearth has its folder on the disk there
+        // too, `node` or one inside it, so "out of `node`" alone tells the
+        // ones that leave (the eleventh review's m13: a test that its place
+        // differs as well was this one again).
         for &c in way.iter().rev() {
             let Some(rec) = self.store.node(c)? else {
                 continue;
             };
             if let Some(there) = self.remote_place(&rec)?
-                && self.local_place(&rec).as_ref() != Some(&there)
                 && !self.local_cycle(node, there.parent)?
             {
                 return Ok(Some(c));
@@ -5152,8 +5163,9 @@ impl<'a> Planner<'a> {
     /// into itself, and if so what the folders on the way up from
     /// `parent` to `node` (in Hearth's picture) say about it: one that
     /// Hearth moved since the base makes it a move against a move; else
-    /// the nearest one that the device moved elsewhere is the one to wait
-    /// for.
+    /// the nearest one that the device moved elsewhere, by a move that
+    /// will be sent, is the one to wait for; with none such, Hearth's
+    /// place wins as for a move against a move.
     fn remote_cycle(&self, node: NodeId, parent: Option<NodeId>) -> StoreResult<RemoteCycle> {
         let mut chain = Vec::new();
         let mut cur = parent;
@@ -5190,11 +5202,23 @@ impl<'a> Planner<'a> {
         }) {
             return Ok(RemoteCycle::MovedOnHearth);
         }
+        // The folder to wait for is one whose move on the device will be
+        // sent, so that it leaves on Hearth: Hearth has it where the base
+        // has it (renamed there too, the two moves meet and Hearth's place
+        // wins), and the move is not undone (`local_move_is_sent`). Any
+        // other never leaves there: waiting for it was waiting for ever (the
+        // eleventh review's F1: the person moves `b/r` into `a/p` and `b`
+        // into it, Hearth moves `a` into `b/r`; `r` goes back into `b` on
+        // the device, `b` waited for `r` on Hearth and `r` for `b` on the
+        // disk, three folders listed `Stuck`). With none such, the cycle
+        // stands against Hearth's tree and Hearth's place wins (3.5, C).
+        // This asks the same of folders strictly below `node` on Hearth,
+        // each asking only of folders below itself, so it ends.
         for (p, rec, rp) in &chain {
-            if rec
-                .as_ref()
-                .and_then(|r| r.local.as_ref())
-                .is_some_and(|l| l.parent != *rp)
+            if let Some(rec) = rec
+                && rec.local.as_ref().is_some_and(|l| l.parent != *rp)
+                && self.remote_place(rec)? == view::base_place(rec)
+                && self.local_move_is_sent(rec)?
             {
                 return Ok(RemoteCycle::WaitsFor(*p));
             }
@@ -5208,11 +5232,13 @@ impl<'a> Planner<'a> {
 enum RemoteCycle {
     /// No cycle: the move can be sent.
     None,
-    /// A folder on the way moved on Hearth since the base (or nothing on
-    /// the device explains the cycle): Hearth's place wins (3.5, C).
+    /// A folder on the way moved on Hearth since the base (or no move on
+    /// the device that will be sent explains the cycle): Hearth's place
+    /// wins (3.5, C).
     MovedOnHearth,
-    /// This folder, moved by the person on the device, still holds the
-    /// target inside the moving one on Hearth: its move goes first.
+    /// This folder, moved by the person on the device by a move that will
+    /// be sent, still holds the target inside the moving one on Hearth:
+    /// its move goes first.
     WaitsFor(NodeId),
 }
 

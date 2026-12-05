@@ -731,7 +731,16 @@ the cell into its first step and checks that step's preconditions:
   `read_only_create` before Hearth made an entry of exactly its name is
   planned again by that entry when it arrives, and paired then (E66 in
   two rounds, seed 21177, `Planner::stale_read_only_holder`);
-- no cycle (Hearth's move wins, the local one is undone);
+- no cycle (Hearth's move wins, the local one is undone). A move the
+  person made that would put a folder into itself on Hearth waits for a
+  folder on the way that leaves there, and only for one whose own move
+  on the device will be sent (Hearth has it where the base has it, and
+  its move is not undone); with none such, Hearth's place wins for this
+  one too (`Planner::remote_cycle`; the eleventh review's F1: waiting
+  for a folder whose move was being undone, while that folder waited on
+  the disk for this one to leave it, listed both `Stuck`). Such a wait is
+  for any operation to end, not for that folder's own changes: whether
+  its move will be sent rests on folders further down on Hearth;
 - not excluded by selective sync, end-to-end encryption or ignore rules.
 
 A folder deleted on one side (3.5, row F) takes with it everything in it
@@ -745,6 +754,12 @@ A server copy (9.6) refused for its source (gone, no longer holding the
 bytes, a folder, other storage, an encryption boundary) is followed by
 the upload; any other refusal is the upload's own, so a 409 `exists` is
 settled from its entry (8.5) and never sent again as a create (E43).
+
+A move on the disk is checked against the disk's tree once more when it
+is carried out: when the folder it goes into is by then inside the item
+(a move carried out since the plan put it there), the plan is stale and
+the node is planned again (`op_move_local`), never retried as a passing
+failure of the disk, which tried it for ever.
 
 When the step completes, the base records what both sides now agree on
 (a place, a content, or both), the node is dirty again, and the next pass
