@@ -285,7 +285,9 @@ pub struct History {
     /// of that step: a device that did not see Hearth move the mount knows
     /// its folder where it last synced it (seed 28987: offline, Lap held
     /// the share at `n2` while Desk moved it into `d1`, and it left from
-    /// there).
+    /// there). Where no synced row holds the root then (a restore's resync
+    /// without history), the folders the device knows as the mount's
+    /// (`known_folders`) stand in its place (seed 44307 at 2b3c164).
     left_on_devices: std::collections::BTreeMap<(String, String), (String, usize)>,
     /// How many steps have been noted: each rename and departure carries
     /// its number, so that a rule can tell which came first.
@@ -901,6 +903,21 @@ impl History {
                     if let Some(row) = root.and_then(|id| d.synced.path_of(id)) {
                         self.left_on_devices
                             .insert((name.clone(), nfc_path(row)), (mount.id.clone(), self.seen));
+                    } else {
+                        // No row holds the root (a restore's resync without
+                        // history took it): the device still knows which
+                        // local folder is the mount's (`known_folders`; R22
+                        // part 2 drops what it held from Hearth, not that),
+                        // and that folder is the one left behind, never
+                        // Hearth's place (seed 44307 of the generator at
+                        // 2b3c164: Hearth had moved the mount onto the
+                        // person's own `n1`, which then read as the share's).
+                        for ((dev, at), id) in &self.known_folders {
+                            if dev == name && *id == mount.id {
+                                self.left_on_devices
+                                    .insert((dev.clone(), at.clone()), (mount.id.clone(), self.seen));
+                            }
+                        }
                     }
                 }
             }
