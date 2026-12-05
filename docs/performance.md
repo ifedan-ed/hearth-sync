@@ -6,6 +6,46 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: the rebuild of the name keys at a million rows (the ninth review's F6; branch core-fix-names2)
+
+How: `BUDGET_NODES=1000000 cargo test --release -p hearth-sync-store
+--test budgets -- key_rebuild_at_a_million_files --ignored --nocapture`
+(crates/store/tests/budgets.rs), on the sync test machine, which takes
+no timings that count for a budget (the times below are an order of
+size, for comparing the two forms with each other). A device on NTFS,
+its SQLite store on disk, with 1,000,000 local rows in folders of 1,000,
+each keyed by its bytes, so every key changes (the worst case: the first
+start after an engine whose NTFS key rule differs). The resident memory
+is the process's, reset to its level at rest just before the start's
+first step, which does the rebuild.
+
+| form | resident before | peak during the step | after | time |
+| --- | --- | --- | --- | --- |
+| one batch of every changed row (89f5935) | 14 MB | 389 MB | 114 MB | 7.6 s |
+| chunks of 10,000 writes, not flushed between | 14 MB | 312 MB | 305 MB | 22.1 s |
+| chunks of 10,000 writes, each made durable (this branch) | 14 MB | 26 MB | 19 MB | 31.3 s |
+
+Budgets (7.9): 400 MB peak, 150 MB idle. The one batch was at 389 MB
+for the rebuild alone, with nothing else of a client running. The
+chunks alone were not enough: the durability boundary keeps every node
+and place a batch wrote until the next flush, and the rebuild makes no
+call to the outside between its chunks, so the whole tree was held
+again (305 MB after the step). Each chunk is now made durable before
+the next is built (a hundred flushes for a million rows), and the
+memory stays at the level of one chunk.
+
+Time: the chunks read each node twice (itself, and as its folder's
+child) and each changed row a third time, and the engine's commit notes
+each written node's places for the durability boundary; with a flush
+per chunk the step took 31 to 34 s (bench-new3.log, bench-new2.log) against 7.6 s for the one batch (the same
+machine, not a timing machine). Once per change of the key rule, at a
+start; no budget of 7.9 covers it. If a timing run shows it too slow,
+the third read can go (the folder's rows kept from the second) at the
+price of a folder's rows in memory.
+
+Logs (helper's `.work`): bench-old.log (89f5935), bench-new.log
+(chunks not flushed), bench-new2.log and bench-new3.log (this branch).
+
 ## 2026-12-05: the seventh review's F4: the sweep for overtaken approvals, before and after (counts, not times)
 
 The reviewer's speed probe (`review-core13/.work/tools/rc13_speed.rs`,

@@ -33,8 +33,25 @@
 use super::{Engine, EngineResult, PauseReason, Stage};
 use crate::env::Env;
 use crate::fs::{FsError, layout};
+use crate::ids::{Kind, NodeId};
+use crate::names::NameKey;
+use crate::store::Batch;
 use crate::store::{MetaKey, Store, Write};
 use crate::tree::{OpKind, OpState};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// How many writes the rebuild of the name keys commits at once
+/// (`Engine::name_keys_for_these_rules`): a few megabytes of rows in
+/// memory, and a hundred commits for a million changed rows.
+const KEY_REBUILD_CHUNK: usize = 10_000;
+
+/// A key no name can have (a name never holds NUL), unique to its node:
+/// where a row waits while the keys of its folder are exchanged
+/// (`Engine::name_keys_of_folder`). A crash leaves it to the next start's
+/// rebuild, which gives the row its key.
+fn parking_key(n: NodeId) -> NameKey {
+    NameKey(format!("\0{}", n.0))
+}
 
 /// What `Engine::volume_at_start` found.
 enum VolumeAtStart {
@@ -135,35 +152,179 @@ impl<S: Store> Engine<S> {
 
     /// The stored name keys, built by this start's rules (`MetaKey::NameKeys`):
     /// where the stored rule is another (or none), every local row's key
-    /// is built again, in one batch with the new rule, before the scan or
-    /// a plan reads a row by key. A folder holds no two names the volume
-    /// takes as one, so keys built by the volume's own comparison never
-    /// meet in one folder; where they do, the batch fails and the start
-    /// with it, loudly (the rule would be wrong for this volume).
+    /// is built again before the scan or a plan reads a row by key, folder
+    /// by folder (`name_keys_of_folder`), and the rule is stored last.
     ///
-    /// Cost: one read of every node, once per change of rule; nothing at
-    /// any other start but the read of one meta value.
+    /// In chunks (`KEY_REBUILD_CHUNK` writes a commit, each made durable
+    /// before the next is built), so the memory it
+    /// takes is bounded whatever the tree (one batch of every changed row
+    /// was over 300 MB at a million files, against the plan's 7.9 peak of
+    /// 400 MB: the ninth review's F6). Every chunk leaves the store
+    /// consistent (each folder's keys unique), and a crash between two
+    /// leaves the rule unstored: the stored one is taken away in the first
+    /// chunk, so the next start, whatever its rules, builds the keys again
+    /// and finishes (a row already built is left as it is). I11, I12.
+    ///
+    /// Cost: two reads of every node (its own, and as its folder's child)
+    /// and a third of each whose key changes, once per change of rule;
+    /// nothing at any other start but the read of one meta value. Measured
+    /// at a million rows in docs/performance.md.
     fn name_keys_for_these_rules(&mut self) -> EngineResult<()> {
         let rule = self.cfg.volume.key_rule();
-        if self.store.meta(MetaKey::NameKeys)?.as_deref() == Some(rule.as_str()) {
+        let stored = self.store.meta(MetaKey::NameKeys)?;
+        if stored.as_deref() == Some(rule.as_str()) {
             return Ok(());
         }
-        let mut b = Vec::new();
+        let mut pending = Vec::new();
+        if stored.is_some() {
+            pending.push(Write::DelMeta(MetaKey::NameKeys));
+        }
         for n in self.store.all_nodes()? {
-            let Some(mut local) = self.store.node(n)?.and_then(|r| r.local) else {
+            let Some(local) = self.store.node(n)?.and_then(|r| r.local) else {
                 continue;
             };
-            // A row holds only a name the scanner could key (UTF-8).
-            let Some(key) = crate::names::name_key(&local.name, &self.cfg.volume) else {
-                continue;
-            };
-            if key != local.key {
+            // The sync root: alone at its level, no other name to meet.
+            if local.parent.is_none()
+                && let Some(key) = crate::names::name_key(&local.name, &self.cfg.volume)
+                && key != local.key
+            {
+                let mut local = local.clone();
                 local.key = key;
-                b.push(Write::PutLocal(local));
+                self.rebuild_write(&mut pending, Write::PutLocal(local))?;
+            }
+            if local.kind == Kind::Folder {
+                self.name_keys_of_folder(n, &mut pending)?;
             }
         }
-        b.push(Write::PutMeta(MetaKey::NameKeys, rule));
-        self.commit(b)
+        pending.push(Write::PutMeta(MetaKey::NameKeys, rule));
+        self.commit_now(pending)
+    }
+
+    /// The keys of one folder's local rows, built again by this start's
+    /// rules (`name_keys_for_these_rules`), written in an order that keeps
+    /// the folder's keys unique after every write, so a chunk may end
+    /// anywhere:
+    ///
+    /// 1. Where several rows meet one new key (two names the old rule kept
+    ///    apart and this one takes as one: a raise of the Unicode version,
+    ///    or rows that outlived their files), one is kept by the scanner's
+    ///    own rule (`scan_folder`: one with an operation in the journal,
+    ///    else the synced one, else the one NFC on disk, else the first by
+    ///    bytes), and every other row lets go of its local picture and its
+    ///    base, and so does everything below it, deepest first. Its file is
+    ///    read again by the scan, which lists the second spelling (I10),
+    ///    and what Hearth has of it comes down as Hearth's new item, which
+    ///    meets the name held and is listed too: nothing is deleted on
+    ///    either side, nothing is placed twice. Failing the whole start on
+    ///    the store's unique key instead stopped every start for good (the
+    ///    ninth review's F5).
+    /// 2. Where a row's new key is another row's old one (a swap of keys a
+    ///    new rule could make), every changed row of the folder first
+    ///    moves to a parking key no name can have (`parking_key`), then to
+    ///    its new key.
+    /// 3. Otherwise each changed row takes its new key.
+    fn name_keys_of_folder(&mut self, folder: NodeId, pending: &mut Batch) -> EngineResult<()> {
+        // (node, old key, new key) of each child the scanner could key; a
+        // name that is not UTF-8 never has a row.
+        let mut rows: Vec<(NodeId, NameKey, NameKey)> = Vec::new();
+        for c in self.store.local_children(folder)? {
+            if let Some(l) = self.store.node(c)?.and_then(|r| r.local)
+                && let Some(new) = crate::names::name_key(&l.name, &self.cfg.volume)
+            {
+                rows.push((c, l.key, new));
+            }
+        }
+        let mut by_new: BTreeMap<&NameKey, Vec<NodeId>> = BTreeMap::new();
+        for (n, _, new) in &rows {
+            by_new.entry(new).or_default().push(*n);
+        }
+        let mut let_go = BTreeSet::new();
+        for (_, mut met) in by_new.into_iter().filter(|(_, v)| v.len() > 1) {
+            let mut ranked = Vec::with_capacity(met.len());
+            for n in met.drain(..) {
+                ranked.push((self.kept_first(n)?, n));
+            }
+            ranked.sort();
+            let_go.extend(ranked.into_iter().skip(1).map(|(_, n)| n));
+        }
+        for &n in &let_go {
+            self.let_go_of_local_below(n, pending)?;
+        }
+        let changed: Vec<(NodeId, NameKey, NameKey)> = rows
+            .into_iter()
+            .filter(|(n, old, new)| old != new && !let_go.contains(n))
+            .collect();
+        let old_keys: BTreeSet<&NameKey> = changed.iter().map(|(_, old, _)| old).collect();
+        if changed.iter().any(|(_, _, new)| old_keys.contains(new)) {
+            for (n, _, _) in &changed {
+                self.rekey(*n, parking_key(*n), pending)?;
+            }
+        }
+        for (n, _, new) in changed {
+            self.rekey(n, new, pending)?;
+        }
+        Ok(())
+    }
+
+    /// Where a row stands in the scanner's order of which spelling keeps
+    /// the name (`name_keys_of_folder`): lower is kept.
+    fn kept_first(&self, n: NodeId) -> EngineResult<(bool, bool, bool, Vec<u8>)> {
+        let rec = self.store.node(n)?;
+        let name = rec
+            .as_ref()
+            .and_then(|r| r.local.as_ref())
+            .map_or_default(|l| l.name.0.clone());
+        let nfc = std::str::from_utf8(&name).is_ok_and(unicode_normalization::is_nfc);
+        Ok((
+            self.store.ops_of_node(n)?.is_empty(),
+            rec.is_none_or(|r| r.synced.is_none()),
+            !nfc,
+            name,
+        ))
+    }
+
+    /// A row's local picture and base let go, and those of everything
+    /// below it, deepest first (a row's folder always has its own while
+    /// the row has one: the store's promise, kept at every write), each
+    /// node marked to be planned again.
+    fn let_go_of_local_below(&mut self, top: NodeId, pending: &mut Batch) -> EngineResult<()> {
+        let mut order = Vec::new();
+        let mut stack = vec![top];
+        while let Some(n) = stack.pop() {
+            order.push(n);
+            stack.extend(self.store.local_children(n)?);
+        }
+        for n in order.into_iter().rev() {
+            self.rebuild_write(pending, Write::DelLocal(n))?;
+            self.rebuild_write(pending, Write::DelSynced(n))?;
+            self.rebuild_write(pending, Write::MarkDirty(n))?;
+        }
+        Ok(())
+    }
+
+    /// A row's local picture under another key (`name_keys_of_folder`):
+    /// the row as the store holds it, which differs from one a write
+    /// still waiting in the chunk makes (a parking key) by its key alone.
+    fn rekey(&mut self, n: NodeId, key: NameKey, pending: &mut Batch) -> EngineResult<()> {
+        if let Some(mut l) = self.store.node(n)?.and_then(|r| r.local) {
+            l.key = key;
+            self.rebuild_write(pending, Write::PutLocal(l))?;
+        }
+        Ok(())
+    }
+
+    /// One write of the rebuild of the keys, committed with the others
+    /// once `KEY_REBUILD_CHUNK` are waiting, and made durable at once: the
+    /// durability boundary keeps every node and place a batch wrote until
+    /// the next flush, and with no call to the outside between the chunks
+    /// that was the whole tree again (305 MB at a million rows, the first
+    /// measurement of the chunks: docs/performance.md).
+    fn rebuild_write(&mut self, pending: &mut Batch, w: Write) -> EngineResult<()> {
+        pending.push(w);
+        if pending.len() >= KEY_REBUILD_CHUNK {
+            self.commit_now(std::mem::take(pending))?;
+        }
+        Ok(())
     }
 
     /// The volume's facts at a start (docs/sync.md 3.8; docs/core-design.md,

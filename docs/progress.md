@@ -2,6 +2,64 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: the ninth review's names and key rebuild (branch core-fix-names2, from core-fix 89f5935)
+
+The ninth review's F1, F2, F5, F6 and F7 (n2, n7), each with its test
+failing first (docs/decisions.md, "the NTFS key is the simple upper
+case ..."). Built against the contract at the `CONTRACT` pin
+(unchanged). Not touched: the R1 guard (plan_pass.rs, props_r1.rs: F3,
+F4) and E84, which the core-fix branch carries.
+
+- The NTFS key (`CaseRule::Upcase`): the decomposed name, each character
+  to its simple upper case (UnicodeData field 12, `names::simple_upper`),
+  composed again; combining marks and letters beyond the Basic
+  Multilingual Plane kept. The rule's name is now "nfd simple-upcase nfc
+  <version>", so every NTFS store rebuilds its keys at its next start.
+- The rebuild of the keys: folder by folder, in durable chunks of 10,000
+  writes; rows that meet one key keep one (the scanner's order), the
+  others let go of their local picture and base and are read again;
+  rows that exchange keys are parked first.
+- Data kept as published or listed: crates/core/data/ntfs-upcase-windows-7.txt
+  (Windows 7's table, 973 entries), crates/core/data/UnicodeData-18.0.0-uppercase.txt
+  (UnicodeData.txt's lines with a simple uppercase mapping).
+- The real-disk letters scene: ten more pairs, each with the volume's
+  and the key's expected answer per system. Needs a CI run on macOS and
+  Windows (the Windows runner's table is later than Windows 7's).
+- Benchmark `budgets::key_rebuild_at_a_million_files` (docs/performance.md).
+
+Tests (new): `names::tests::{simple_upper_is_field_12_of_the_named_unicode_version,
+the_ntfs_key_never_keeps_apart_what_windows_7s_table_takes_as_one,
+every_unit_and_its_upper_case_have_one_ntfs_key,
+the_upper_case_of_the_key_keeps_every_combining_class,
+a_raise_of_the_unicode_version_alone_changes_the_key_rule}`,
+`tests::ntfs_upcase` (three scenes), `tests::key_rebuild` (four), ten
+pairs in `each_system_compares_case_as_measured`. Logs in the helper's
+`.work`: old-1.log (89f5935 with the new tests: six fail), new-1.log,
+mut-n2-n7.log (the review's two surviving mutants killed), new-core2.log
+(core, 910 passed), new-fs3.log, new-clippy3.log, new-fmt3.log,
+bench-old.log, bench-new.log, bench-new2.log, bench-new3.log (memory at a
+million rows: peak 389 MB before, 26 MB now; docs/performance.md).
+
+For the owners of `crates/sim`, `crates/model` and `crates/fs` (public
+behaviour of the core changed, AGENTS.md):
+
+- `names::key_of_str` / `name_key` on `CaseRule::Upcase` give other keys
+  (the decomposed name upper-cased by the simple mapping): `ᾳ`/`ᾼ`,
+  `j`+U+030C/`J`+U+030C and `ǰ`/`J`+U+030C are one key; the final sigma
+  is one with the sigmas; U+0345 is not upper-cased. A model of NTFS
+  names that follows the old key differs here.
+- `VolumeRules::key_rule` gives "nfd simple-upcase nfc <version>" for
+  `Upcase`.
+- The test kit's NTFS (`testkit::fs::NameCompare::CodePoints`) compares
+  by Windows 7's table (`testkit::fs::windows_7_upcase`, new, public in
+  the kit), no longer by `char::to_uppercase`: it now keeps the final
+  sigma and the micro sign apart from their capitals and joins `ᾳ`/`ᾼ`.
+- No type changed; no schema change.
+
+Open: the CI run of the real-disk letters scene on macOS and Windows;
+the review's N4 (the probe does not ask a pair that tells Windows
+tables apart) stays open.
+
 ## 2026-12-05: letters the systems compare otherwise, a real-disk scene (branch core-fix-hash)
 
 `crates/fs/tests/real_disk_identity.rs`: the scene of names takes its

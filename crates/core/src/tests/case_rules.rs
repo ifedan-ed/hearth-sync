@@ -148,9 +148,10 @@ fn a_start_builds_the_keys_of_an_older_rule_again() {
 }
 
 /// The rebuild cut by a power cut at every step of the start that does
-/// it (the lead's I11 and I12 ask): the rebuild is one batch, so the store
-/// holds either the old keys and no rule, or the new keys and the rule;
-/// a cut before the batch is durable loses it whole. The next start
+/// it (the lead's I11 and I12 ask): the rebuild commits in chunks, each
+/// leaving the store consistent, and stores the rule last, so a cut leaves
+/// some keys built and no rule (a cut inside a chunk:
+/// `key_rebuild::a_rebuild_of_many_chunks_cut_anywhere_finishes`). The next start
 /// builds the keys again where they are old, and nothing is lost: the
 /// file stays on the device and on Hearth as it was, nothing of it is
 /// written to Hearth, and the keys end built by the rule.
