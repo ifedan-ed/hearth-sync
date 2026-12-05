@@ -29,6 +29,11 @@ mutants: 31c9bd1 and fa74156 (each probe failed on 35264b3,
   and `heard_kept`). The review's shrink of 65625 had dropped the
   confirmations (the runner rule was its kind), so the test runs a
   narrowing by hand that keeps them, and both seeds also run whole.
+- Seeds 66895 and 67303 of span 66000 on fe7d7da (a fault of the
+  merge, older than the range): a second spelling (R4) that Hearth keeps
+  under its old name kept both sides' contents as they were; only the
+  name waits, the content syncs through the pair (the ruling on seed
+  3861), and the synced row records it at Hearth's place.
 - Mutant `pair-ended-any`: in R42's scene no Hearth listing points back
   at the device's item, so `pair_ended` is never asked and the review's
   test could not tell; `a_refused_name_whose_pair_stands_is_held_untouched`

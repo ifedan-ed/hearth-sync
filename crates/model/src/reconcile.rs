@@ -444,13 +444,14 @@ fn settled_base(out: &Settled, old_base: &IdTree) -> IdTree {
     let mut base = IdTree::new();
     for (id, s) in &out.server.nodes {
         // An item whose new Hearth name this device cannot hold, or
-        // cannot take because another item here holds it (R10): synced
-        // under the name it keeps here, with the content both
-        // sides agree on, so that next time neither the kept name nor an
-        // agreed content reads as a change.
+        // cannot take because another item here holds it (R10), or a
+        // second spelling Hearth has under another name (R4, the lead's
+        // ruling on seed 3861; seed 66895): synced under the name it keeps
+        // here, with the content both sides agree on, so that next time
+        // neither the kept name nor an agreed content reads as a change.
         if matches!(
             out.listed.get(id),
-            Some(Listing::DeviceRefused(_) | Listing::NameClash)
+            Some(Listing::DeviceRefused(_) | Listing::NameClash | Listing::SecondSpelling)
         ) && let Some(d) = out.device.get(*id)
         {
             // Under the name it keeps here, unless that place on Hearth
@@ -2045,16 +2046,25 @@ fn resolve_server_clashes(
                 // A new item stays on the device only, with what is in it.
                 // One that Hearth has under another name (the person
                 // renamed a synced item into the second spelling, seed
-                // 2208) stays as it is on both sides: the rename cannot
-                // go up, and nothing of it is deleted there.
+                // 2208) stays where it is on both sides: the rename cannot
+                // go up, and nothing of it is deleted there. Only the name
+                // waits: its content syncs through the pair both ways, as
+                // the rows decided it (the lead's ruling on seed 3861;
+                // seeds 66895 and 67303 of the spans on fe7d7da: the web's
+                // edit of Hearth's end never came down, and with an edit
+                // on each side the round made the same conflict for ever).
                 if let (Some(d), Some(l)) = (decided.get_mut(f), local.get(*f)) {
                     match remote.get(*f) {
                         Some(r) => {
-                            d.server = r.clone();
+                            d.server = Node {
+                                parent: r.parent,
+                                name: r.name.clone(),
+                                kind: d.server.kind.clone(),
+                            };
                             d.device = Node {
                                 parent: l.parent,
                                 name: nfc(&l.name),
-                                kind: l.kind.clone(),
+                                kind: d.device.kind.clone(),
                             };
                         }
                         None => d.device_only = true,
