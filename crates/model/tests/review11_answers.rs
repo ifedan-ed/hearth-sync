@@ -268,3 +268,58 @@ fn review11_note_15_a_refused_folder_move_is_not_taken_back_by_another_folder() 
         "{found}"
     );
 }
+
+/// The tenth review's mutant `known-any-place` (its note 15; the eleventh
+/// review's note 13): `from_the_mounts_own_folder` takes the folder the
+/// device knows as the mount's only where the disk the engine held has
+/// it. Hearth moved the share `Club` onto Lap's own `n1`; a restore took
+/// Lap's rows, and Lap still knows `Club` as the share's folder, which
+/// holds the share's `f`. A wrong engine, whose disk as it held it at
+/// the step had no `Club` (the runner's `Step::held`, the engine's view
+/// lagging its own move of the folder), replaces the share's `f` from the
+/// person's `n1`: a write into the mount from a folder that takes its
+/// place, which the rule reports. Taking any known place, gone from that
+/// disk, as the share's folder let the write through as the share's own
+/// (an entry Hearth has in the mount).
+#[test]
+fn a_known_mount_folder_counts_only_where_the_held_disk_has_it() {
+    let text = "hearth-sync-scenario 2\nseed 44307\ndevice \"Lap\" apfs +3600\n\
+        mount \"Club\" trash=yes versions=no perms=31 at-start=yes kind=team\n---\n\
+        confirm \"Lap\"\nweb create \"Club/f\" c5\nsettle\nfault \"Lap\" offline\n\"Lap\" mkdir \"n1\"\n\
+        \"Lap\" create \"n1/n2\" c246\nadmin mount-move \"Club\" \"n1\"\nsettle\nadmin restore\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    // (The stand-in's own run is not clean here: after the restore Lap's
+    // waiting `Club/f` has no row, which I8 reports; open, in the report
+    // of this work. Only the rule's own finding is asked below.)
+    let rule = "nothing in a folder that takes a mount's place uploaded or written into the mount";
+    assert!(!all_found(&t).contains(rule), "the stand-in's own run");
+    let after = t.steps.last().map_or(&t.start, |s| &s.after).clone();
+    let entry = after.server.tree.id_at("n1/f");
+    assert!(entry.is_some(), "the share's f on Hearth");
+    let mut held = after.devices["Lap"].clone();
+    let mut disk: PathTree = (*held.tree).clone();
+    disk.entries
+        .retain(|p, _| p != "Club" && !p.starts_with("Club/"));
+    held.tree = Shared::new(disk);
+    let mut step = Step::new(
+        Event::Engine {
+            device: "Lap".into(),
+            action: EngineAction::Request(Request {
+                kind: RequestKind::Write(Write {
+                    op: WriteOp::Replace,
+                    path: "n1/f".into(),
+                    entry,
+                    condition: Some(Condition::Version("c5".into())),
+                    before: Some("c5".into()),
+                    epochs: None,
+                }),
+                outcome: Outcome::Done,
+            }),
+        },
+        after,
+    );
+    step.held = Some(held);
+    t.steps.push(step);
+    let found = all_found(&t);
+    assert!(found.contains(rule), "{found}");
+}
