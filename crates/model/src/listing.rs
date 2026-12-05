@@ -374,6 +374,12 @@ pub struct History {
     /// `deleted` (R37, R52: a backend act, a delete on a mount without a
     /// trash), not `trashed`.
     reported_deleted: BTreeSet<EntryId>,
+    /// Per (device, Hearth path in NFC), the code of the last refusal the
+    /// device received for an upload or a write there, until a request
+    /// of its for that path gets through.
+    last_refusal: std::collections::BTreeMap<(String, String), String>,
+    /// (Device, mount) for which the device received a 507 `quota`.
+    quota_told: BTreeSet<(String, String)>,
     /// The entries that left Hearth's current files by a delete on a
     /// mount with a trash and without versions (reported `trashed`; the
     /// lead's E61).
@@ -511,6 +517,7 @@ impl History {
     pub fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
         self.seen += 1;
         self.note_removals(event, before, after);
+        self.note_refusals(event, before);
         self.note_item_acts(event, before, after);
         self.note_mounts(before, after);
         // (The start before the first step is judged: seed 1375.)
@@ -1288,6 +1295,62 @@ impl History {
             .is_some_and(|known| known == id)
     }
 
+    /// The refusals' part of [`History::note`]: what each device was last
+    /// told by Hearth about each path it sent, and for which mounts it
+    /// was told the quota is used up.
+    fn note_refusals(&mut self, event: &Event, before: &Snapshot) {
+        let Event::Engine {
+            device,
+            action: crate::trace::EngineAction::Request(r),
+        } = event
+        else {
+            return;
+        };
+        let path = match &r.kind {
+            RequestKind::Upload { path, .. } => path,
+            RequestKind::Write(w) => &w.path,
+            _ => return,
+        };
+        let key = (device.clone(), nfc_path(path));
+        match &r.outcome {
+            crate::trace::Outcome::Refused(_, code) => {
+                if code == "quota" {
+                    let mount = before
+                        .server
+                        .mount_of(&key.1)
+                        .map_or_default(|(m, _)| m.clone());
+                    self.quota_told.insert((device.clone(), mount));
+                }
+                self.last_refusal.insert(key, code.clone());
+            }
+            crate::trace::Outcome::Done | crate::trace::Outcome::AnswerLost => {
+                self.last_refusal.remove(&key);
+            }
+            crate::trace::Outcome::Failed => {}
+        }
+    }
+
+    /// The lead's ruling on the simulator's seeds 21301 and 21545: "a
+    /// listing for a refusal of Hearth's is true when it is the last such
+    /// refusal the device received for that item, until its retry; Hearth
+    /// changing its reason meanwhile does not make it untrue", and "a 507
+    /// names the owner, and the owner's other uploads wait: a quota
+    /// listing on another upload of the SAME owner is true from the
+    /// moment the device received a 507 for that owner". Whether `device`
+    /// was so told `code` for Hearth's path `path` (NFC). (A trace names
+    /// no owner: the mount stands for it, which is never more than the
+    /// owner's.)
+    fn told_refused(&self, device: &str, path: &str, code: &str, server: &ServerView) -> bool {
+        self.last_refusal
+            .get(&(device.to_string(), path.to_string()))
+            .is_some_and(|c| c == code)
+            || (code == "quota"
+                && self.quota_told.contains(&(
+                    device.to_string(),
+                    server.mount_of(path).map_or_default(|(m, _)| m.clone()),
+                )))
+    }
+
     /// Whether Hearth refuses writes at `path` (NFC) with `code`.
     fn refuses(&self, path: &str, code: &str) -> bool {
         self.refused
@@ -2026,6 +2089,9 @@ fn device_listing_is_true(
         Reason::Refused(code) => {
             facts.history.refuses(&nfc_path(path), code)
                 || facts.history.refuses(&hearth_path, code)
+                || facts
+                    .history
+                    .told_refused(facts.device_name, &hearth_path, code, facts.server)
         }
         // The device's end of a pair whose reason is on Hearth's side.
         Reason::OtherName(hearth) => {
@@ -2429,6 +2495,23 @@ pub fn place_taken<'f>(path: &str, facts: &Facts<'f>) -> Option<&'f String> {
     {
         return Some(mount);
     }
+    // The lead's ruling of 2026-12-05 (the simulator's scene
+    // `races/place-mount-file`): "A person's FILE at an arriving (or
+    // moved, or returning) mount's place is treated as their folder there
+    // is: it stays untouched, listed mount_place_taken, nothing sent, the
+    // mount waits ... One rule for every item of the person's at a
+    // mount's place".
+    let file = facts.device.tree.get(path).is_some_and(|k| !k.is_folder());
+    if file {
+        let synced_here = facts
+            .device
+            .synced
+            .id_at(&at)
+            .is_some_and(|id| facts.server.tree.path_of(id).is_some());
+        return (!synced_here
+            && !crate::check::outside_sync(&facts.device.tree, path, facts.volume))
+        .then_some(mount);
+    }
     let folder = facts
         .device
         .tree
@@ -2565,6 +2648,19 @@ fn mount_root_is_true(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> bool
     })
 }
 
+/// Whether Hearth's item at `path` is truly listed as refused with
+/// `code`: Hearth refuses writes there (for a folder, also below it), or
+/// that is what the device was last told ([`History::told_refused`]).
+fn hearth_refusal_is_true(path: &str, code: &str, folder: bool, facts: &Facts<'_>) -> bool {
+    if folder {
+        return facts.history.refuses_folder(path, code);
+    }
+    facts.history.refuses(path, code)
+        || facts
+            .history
+            .told_refused(facts.device_name, &nfc_path(path), code, facts.server)
+}
+
 /// The truth of a Hearth item's listing.
 fn hearth_listing_is_true(
     path: &str,
@@ -2609,8 +2705,7 @@ fn hearth_listing_is_true(
             .history
             .denies(facts.device_name, &all.to_device(path)),
         Reason::InUse => hearth_item_in_use(path, all, facts),
-        Reason::Refused(code) if there.is_folder() => facts.history.refuses_folder(path, code),
-        Reason::Refused(code) => facts.history.refuses(path, code),
+        Reason::Refused(code) => hearth_refusal_is_true(path, code, there.is_folder(), facts),
         // A mount's root whose folder the device's person moved (the
         // lead, 2026-12-02): the folder the device knows as that mount's
         // stands at another place, and points at the root.
