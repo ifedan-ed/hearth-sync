@@ -2,6 +2,46 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (night): the eleventh review answered (sync-model, branch model-fix, not merged)
+
+The review (origin/review-model11 fd6d9bf, docs/reviews/2026-12-05-model-delta-4.md)
+merged with its probes; each finding's probe failed on fd6d9bf (the
+model at 9dd6134; .work/logs5/probes-old.log) and passes here. The lead's
+rulings are quoted in docs/model.md.
+
+- 1: R1 counts by the mount's identity (`MountPlaces` answers
+  `MountView::id`; crossings still name places, read through the mounts
+  of the moment). 2: the person's moves out of a mount leave its line
+  (`moved_out_on_the_disk`, from the device's last look). 5: the count's
+  own departed counted by item (`Items::has_left`); by the lead's ruling a
+  heard, unsynced arrival is not in the line, so the review's scene is
+  kept as the case where a question is due, and the synced case is
+  `line_a_departed_item_whose_name_holds_a_synced_new_file_stays_departed`.
+- 3: R19 takes a hash-null entry's unknown content as agreed only on a
+  device whose download was altered in flight (a `corrupt` fault); a torn
+  file is I4. `sim_e82_*` now shows the alteration as that fault.
+- 4: the adopt check hears a path only from a read of its mount's feed to
+  the last page (new `RequestKind::MountRead`; a bare `Changes`/`Tree`
+  tells of no path). The simulator's adapter maps every read to
+  `Changes`, so E84 is not judged in its runs until it names the mount.
+- 6: NTFS keys map only characters of one UTF-16 unit. 7: the swap's
+  mark ends when the content leaves the temporary place. 8 (seed 54821):
+  a removal before a leave ends when the root syncs again. 9 (seed
+  57715): R8's move out is found by the volume's spelling of the name.
+- Notes 12 and 15 probed: both false greens, fixed (`entries_misplaced`
+  reports an entry the outcome keeps that an engine's delete took;
+  `taken_back` compares a folder's contents). The six unnoticed mutants
+  each fail a test now (.work/logs5/mut-*.log).
+- The lead's ruling on a restore while a mount's folder waits: rows stay
+  off while it waits (I8, `waiting_mount_folders`).
+- Span 58000 on c71d250 found two faults older than the range: 59779
+  (every watch of files in use keyed by NFC; now by the disk's spelling)
+  and 58489 (a listed item whose entry Hearth deleted held untouched).
+
+Spans (release, MODEL_REQUIRE_CELLS=1) on bd58e1d, all green: 0-1999,
+54000-55999, 56000-57999, 58000-59999, 60000-61999
+(.work/spans-bd58e1d); release suites 1,143 tests, clippy and fmt clean.
+
 ## 2026-12-05 (late): seed 44307, the R1 ruling on case e2 (the disk's side), three checker faults of span 48000 (sync-model, branch model-fix, not merged)
 
 From 2b3c164. Every fix with a test run first on the older code and
