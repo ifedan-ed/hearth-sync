@@ -38,6 +38,44 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: where the model stands (sync-model, branch model-fix, not merged; HALF DONE)
+
+The head of the work described in the entries below is e9bb3ff; at it
+the property test with its default seeds passed too (2 passed; debug,
+the test machine).
+
+Not run on any head since d9009f4: the release suites and the proof of
+record (seeds 0 to 53999 with the coverage gate, and the three
+determinism pairs). The lead holds the proof back until the rules are
+final. A reading of the proof on d9009f4 ran on the bench machine for
+seeds 0 to 47999 with one red seed, 21285 (I9), in a scene the
+told-by-the-mounts-answer rule has since changed; it was not run again.
+
+Ruled and not built:
+
+- "while a file is unread (the disk refuses the read), Hearth's
+  different entry at its name is a listed name_clash beside the file's
+  own listing; two listings on one path are two items": the lead's
+  scene is a device with its database lost and a file whose read the
+  disk refuses (or a program holds open), Hearth holding another
+  content at the name; when the read succeeds, equal content is one
+  item, different a conflict copy sent and Hearth's file at the name.
+- A write refused 403 `no_permission` against rights the device holds:
+  the device reads the mounts again at once, one read a refusal, and
+  plans on that answer; `read_only` listed for a file whose mount, by
+  the last mounts answer the device received, allows the write, with no
+  mounts request after the 403, is a finding.
+- The volume without birth times ("nfs": ext4's name rules; a flag "no
+  birth times, numbers handed back"), on which five readings of a
+  mount's folder made again are accepted beside the exact one. The
+  model does not know the volume at all and cannot read the simulator's
+  scenes that name it.
+- Point 3's copy on the device side in the person's-folder shape (the
+  lead's decision (1); a patch against d9009f4 is kept outside the
+  repository), the delete-and-recreate scene behind a hold, and the
+  simulator's seed 43 (a conflict copy of a conflict copy passes I9;
+  not looked into).
+
 ## 2026-12-05: a folder moved into a folder the device cannot hold stays too (sync-model, branch model-fix, not merged)
 
 On top of 28fba8e, by the lead's answer (quoted in docs/model.md with
