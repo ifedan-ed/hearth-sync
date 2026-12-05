@@ -9,7 +9,7 @@
 hearth-sync-scenario 2
 seed 20387
 device "Lap" ntfs +0
-device "Desk" hfsplus +3600
+device "Desk" apfs +3600
 ---
 web mkdir "d1"
 web mkdir "d2"

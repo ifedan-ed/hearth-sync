@@ -9,7 +9,7 @@ hearth-sync-scenario 2
 seed 30
 device "Lap" apfs +3600
 device "Desk" nfs +3600
-device "Work" hfsplus -18000
+device "Work" apfs -18000
 mount "Ext" trash=no versions=no perms=31 at-start=yes kind=remote
 ---
 web mkdir "Ext/n1.pdf"

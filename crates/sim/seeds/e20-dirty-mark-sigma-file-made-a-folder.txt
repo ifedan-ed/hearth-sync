@@ -7,7 +7,7 @@ hearth-sync-scenario 1
 seed 173
 device "Lap" fat +3600
 device "Desk" ntfs +3600
-device "Phone-1" hfsplus +46800
+device "Phone-1" apfs +46800
 ---
 web mkdir "d1"
 web mkdir "d2"

@@ -5,7 +5,7 @@
 # status: fixed
 hearth-sync-scenario 1
 seed 147
-device "Lap" hfsplus +19800
+device "Lap" apfs +19800
 device "Desk" ext4 +0
 device "Phone-1" ext4 +46800
 ---

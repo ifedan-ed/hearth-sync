@@ -5,9 +5,9 @@
 hearth-sync-scenario 2
 seed 138
 device "Lap" ext4 +46800
-device "Desk" hfsplus -18000
-device "Work" hfsplus +19800
-device "Old" hfsplus +19800
+device "Desk" apfs -18000
+device "Work" apfs +19800
+device "Old" apfs +19800
 device "Tab" ntfs +0
 ---
 web mkdir "n1"

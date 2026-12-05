@@ -5,7 +5,7 @@
 # status: fixed
 hearth-sync-scenario 2
 seed 7097
-device "Desk" hfsplus +19800
+device "Desk" apfs +19800
 ---
 web mkdir "p0"
 settle

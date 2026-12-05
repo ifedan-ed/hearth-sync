@@ -5,7 +5,7 @@
 # status: fixed
 hearth-sync-scenario 1
 seed 158
-device "Desk" hfsplus +19800
+device "Desk" apfs +19800
 ---
 web mkdir "n1.jpg"
 web mkdir "n1.jpg/n2.pdf"

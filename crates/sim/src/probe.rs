@@ -174,9 +174,10 @@ mod tests {
     use super::*;
 
     /// Every simulated volume answers the probe, and the engine syncs on
-    /// each; on the kinds the core states facts for, the probe measures
-    /// those (ext4, APFS, NTFS; NFS reads as a volume without birth
-    /// times).
+    /// each but HFS+, which it refuses at set-up until a real disk is
+    /// measured (the lead's ruling on the eighth review's N2), by the
+    /// Angstrom answer (TN1150: U+2000 to U+2FFF are not decomposed). On
+    /// the kinds the core states facts for, the probe measures those.
     #[test]
     fn the_probe_reads_every_simulated_volume() {
         use hearth_sync_core::volume::Fact;
@@ -189,8 +190,13 @@ mod tests {
             VolumeKind::Fat,
         ] {
             let facts = sim_facts(kind).unwrap_or_else(|e| panic!("{}: {e}", kind.code()));
-            if let Err(e) = Volume::from_facts(facts.clone()) {
-                panic!("{}: {e}; facts {facts:?}", kind.code());
+            match Volume::from_facts(facts.clone()) {
+                Err(e) if kind == VolumeKind::HfsPlus => {
+                    assert_eq!(e.fact, "angstrom_one_name", "{e}");
+                    continue;
+                }
+                Err(e) => panic!("{}: {e}; facts {facts:?}", kind.code()),
+                Ok(_) => assert_ne!(kind, VolumeKind::HfsPlus, "HFS+ is refused"),
             }
             let one = |f: &Fact<bool>| matches!(f, Fact::Measured(true));
             match kind {

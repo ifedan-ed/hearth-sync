@@ -5,7 +5,7 @@
 # folder as on the device, not on Hearth.
 hearth-sync-scenario 2
 seed 21264
-device "Lap" hfsplus -18000
+device "Lap" apfs -18000
 mount "Team" trash=yes versions=yes perms=7 at-start=yes kind=share
 ---
 web mkdir "Team/n1"
