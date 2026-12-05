@@ -1,4 +1,4 @@
-# Review of the model's fourth stretch (0ba826b to b7d62d4 on model-fix)
+# Review of the model's fourth stretch (0ba826b to 3523fd6 on model-fix)
 
 2026-12-05. The ninth review of crates/model, by a reviewer who wrote
 none of it and changed none of it. Scope: `git diff 0ba826b b7d62d4`.
@@ -6,11 +6,15 @@ The head was 2d15e0e when the review began and moved twice while it
 ran: by three commits to d2e8cc7 (8c07b4a, cdbecaf, d2e8cc7: the eighth
 review's notes, a denied path in the unread file's rule, E36's
 inversion as a third reading), then by b7d62d4 (point 3's copy on the
-device side, a held delete-and-recreate). The review went on to
-b7d62d4, the head at 05:15 on 2026-12-05, and this branch holds it
-(merged, nothing else changed). Findings 1 to 7 were found at 2d15e0e,
-finding 8 is of d2e8cc7, finding 9 of b7d62d4; all were run again at
-b7d62d4. Line numbers are as at d2e8cc7 unless said.
+device side, a held delete-and-recreate), then by 3523fd6 (MQ12: an
+approval is bound by another's change from the moment the device hears
+of it). This branch holds 3523fd6, the head at 05:45 on 2026-12-05
+(merged, nothing else changed). Reviewed by runs: to b7d62d4. Of
+3523fd6: its rule was read and broken once (below), the suites and
+every probe were run on it, and no wrong run was built against it
+(note 17). Findings 1 to 7 were found at 2d15e0e, finding 8 is of
+d2e8cc7, finding 9 of b7d62d4; all were run again at 3523fd6. Line
+numbers are as at d2e8cc7 unless said.
 Judged against docs/sync.md, the lead's rulings as docs/model.md quotes
 them, and, for the volume without birth times, the section "A folder's
 identity" of docs/core-design.md on core-fix (0626390), read as a
@@ -19,7 +23,7 @@ crates/core was opened.
 
 Probes: docs/reviews/2026-12-05-model-delta-2/probes.rs, built as
 crates/model/tests/review9.rs (which includes it). `review9_show_*`
-print runs; `review9_finding_*` are ignored tests that fail on b7d62d4
+print runs; `review9_finding_*` are ignored tests that fail on 3523fd6
 (twelve, each run and seen failing for its own reason; the first ten
 on 2d15e0e as well, the eleventh on d2e8cc7); `review9_holds_*` pass
 (five).
@@ -39,7 +43,7 @@ All runs on the test machine; the logs are in the reviewer's worktree,
 | 7 | Must fix, false green, not of this range | ext4: a folder made after a departed share's leftover was removed is listed `no_longer_shared` and merged into the returning share: 0 findings |
 | 8 | Must fix, false green | `nfs`, of d2e8cc7: the inversion's reading is given by the disk at the moment of the rename, not at the look: a folder renamed with its known child back inside it at the look, deleted on Hearth and made anew, passes |
 | 9 | Must fix, false green | of b7d62d4: any file in a folder listed `mount_place_taken` may take a conflict copy's name where Hearth holds a copy of that content anywhere: the person's own never-synced file renamed and sent to home, 0 findings |
-| 10 to 16 | Notes | the readings' edges; what the 403 state leaves open; tests that do not pin; the documents |
+| 10 to 17 | Notes | the readings' edges; what the 403 state leaves open; tests that do not pin; the documents |
 
 ## Findings
 
@@ -422,8 +426,8 @@ Logs: .work/logs/probe-16.log, probe-16-control-d2e8cc7.log.
 15. docs/model.md says of the readings "made again, it may read as the
     known folder (emptied; with names the mount had; ...)"; the code
     reads every folder made again so (finding 1). The progress entry
-    gives regressions 634; d2e8cc7 has 640 and b7d62d4 641 (the other
-    counts match),
+    gives regressions 634; d2e8cc7 has 640, b7d62d4 641 and 3523fd6
+    642 (the other counts match),
     and its entry "where the model stands" still lists as "ruled and
     not built" the unread file, the 403 rule, `nfs` and seed 43, all
     built above it. Neither says that a `share-perms`
@@ -431,6 +435,21 @@ Logs: .work/logs/probe-16.log, probe-16-control-d2e8cc7.log.
 16. docs/progress.md, "what is left": none of the above is in it, nor
     the limits of 3.4 rule 3 outside a mount's folder on `nfs` (said in
     docs/model.md, "What the model does not cover").
+
+17. 3523fd6, read and not attacked. crates/model/src/check/guard.rs
+    (`ApprovalWatch::unheard`): what others wrote on Hearth binds an
+    approval from the device's next `Changes` or `Tree` answer. The
+    ruling's word is "heard". A device also hears of a change by the
+    answer to its own write (R46: "One answered 404, 409 or 412 shows
+    that the device's picture is old: that answer is an event like a
+    wait's") and by its own download of the changed content; neither
+    brings the news in the model, so a device that asks for no changes
+    keeps every approval, whatever it has learned. Whether a removal
+    past the thresholds can go unasked that way was not tried by a
+    run (the conditions of I3 and R27 stand in the way of a delete of
+    a content the device has not recorded). With the news never
+    brought, the unit test `mq12_an_approval_holds_each_item_as_its_pause_showed_it`
+    fails (.work/mut/logs/news-never-binds.log).
 
 ## The earlier review's findings
 
@@ -444,13 +463,17 @@ Logs: .work/logs/probe-16.log, probe-16-control-d2e8cc7.log.
 
 ## What ran (debug, the test machine)
 
-- The crate's suites at b7d62d4: lib 110, decision_table 92, mutants
-  57, properties 2, regressions 641, replay 1, rulings 34 passed
-  (.work/logs/suites-b7d62d4.log). At d2e8cc7 the same with regressions
+- The crate's suites at 3523fd6: lib 110, decision_table 92, mutants
+  57, properties 2, regressions 642, replay 1, rulings 34 passed
+  (.work/logs/suites-3523fd6.log). At b7d62d4: lib 110, decision_table
+  92, mutants 57, properties 2, regressions 641, replay 1, rulings 34
+  passed (suites-b7d62d4.log); at d2e8cc7 the same with regressions
   640, at 2d15e0e with 634 (suites-d2e8cc7.log, suites-2d15e0e.log).
-- The probes at b7d62d4: review9, 5 `holds` and 21 `show` pass, 12
-  `finding` fail (.work/logs/review9-all-b7d62d4.log). At d2e8cc7: 11
-  `finding` fail; at 2d15e0e: 10 (review9-all-d2e8cc7.log,
+- The probes at 3523fd6: review9, 5 `holds` and 21 `show` pass, 12
+  `finding` fail
+  (.work/logs/review9-all-3523fd6.log). At b7d62d4: 5 `holds` and 21
+  `show` pass, 12 `finding` fail (review9-all-b7d62d4.log); at d2e8cc7:
+  11 `finding` fail; at 2d15e0e: 10 (review9-all-d2e8cc7.log,
   review9-all-2d15e0e.log).
 - The eighth review's own probes at 2d15e0e: its two finding tests,
   its quota controls and its departed-folder test pass
