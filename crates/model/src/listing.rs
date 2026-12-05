@@ -365,8 +365,12 @@ pub struct History {
     lost_database: BTreeSet<String>,
     /// Per (device, file path in NFC) the disk reports in use (`fault
     /// <device> in-use`, until `in-use-end`), how many of the engine's
-    /// disk operations on it the disk refused for that since (3.10).
-    in_use: std::collections::BTreeMap<(String, String), usize>,
+    /// disk operations on it the disk refused for that since (3.10), and
+    /// the path the fault named: the file keeps its watch where an
+    /// engine's move of a folder above it takes it, and `in-use-end` names
+    /// it by the path its fault named (the simulator's seed 21973: the
+    /// folder renamed `d2` to `D2`, the end naming `d2/f4.txt`).
+    in_use: std::collections::BTreeMap<(String, String), (usize, String)>,
     /// Whether an organisation's encryption policy is on now (`admin
     /// e2ee-required`; contract (p)). Its change is an item of the home
     /// feed on which every refused create is retried (contract (q)), so
@@ -615,14 +619,16 @@ impl History {
                     .get(device)
                     .is_some_and(|d| has_file(&d.tree, &path))
                 {
-                    self.in_use.insert((device.clone(), path), 0);
+                    self.in_use.insert((device.clone(), path.clone()), (0, path));
                 }
             }
             Event::Fault {
                 device,
                 fault: FaultOp::InUseEnd(path),
             } => {
-                self.in_use.remove(&(device.clone(), nfc_path(path)));
+                let end = nfc_path(path);
+                self.in_use
+                    .retain(|(d, at), (_, named)| !(d == device && (*at == end || *named == end)));
             }
             Event::Engine {
                 device,
@@ -634,7 +640,7 @@ impl History {
                 // lead's ruling on seed 3669's reading): each file in use
                 // at or below the path counts the failure.
                 let at = nfc_path(path);
-                for ((d, file), n) in &mut self.in_use {
+                for ((d, file), (n, _)) in &mut self.in_use {
                     if d == device && is_within(file, &at) {
                         *n += 1;
                     }
@@ -1738,7 +1744,7 @@ impl History {
     fn listed_in_use(&self, device: &str, path: &str) -> bool {
         self.in_use
             .get(&(device.to_string(), path.to_string()))
-            .is_some_and(|n| *n >= 2)
+            .is_some_and(|(n, _)| *n >= 2)
     }
 
     /// Whether a file at or below `folder` (NFC) on `device`'s disk is in
@@ -1746,7 +1752,7 @@ impl History {
     fn in_use_within(&self, device: &str, folder: &str) -> bool {
         self.in_use
             .iter()
-            .any(|((d, file), n)| d == device && is_within(file, folder) && *n >= 2)
+            .any(|((d, file), (n, _))| d == device && is_within(file, folder) && *n >= 2)
     }
 
     /// Whether `device`'s disk denies access at `path` (NFC).

@@ -2418,6 +2418,30 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### A file in use whose folder moved, and its end (the simulator's seed 21973; 2026-12-05)
+
+The scene: a file held open by another program in `d2` on Desk (apfs);
+Lap renames `d2` to `D2` by case only; Desk's engine follows the
+folder's rename; the program lets go and Phone deletes `D2/f4.txt`, and
+Desk deletes it too. The plan's row, sync.md 3.10 ("File in use: an item
+the disk reports in use is listed "in use" after two failures ... A
+retry never writes a download into a file in use (I2)") and the lead's
+ruling on seed 3669 ("NTFS and a file in use" above: "the folder moved
+with the file, where the system allows it, or the move waiting ...
+report any outcome where the file in use is changed, lost or
+overwritten") speak of the file; a move of a folder above it is no
+touching of it, and the model already took the file along with such a
+move. The plan reads as the lead reads it. The finding was the model's
+own: the watch moved to `D2/f4.txt`, and the simulator's `in-use-end`
+names the file by the path its fault named, `d2/f4.txt`, so the model
+held the file in use for ever and read Desk's delete after the end as
+"the file in use left its path" (I2). Now `check_in_use`,
+`History::in_use` and the stand-in keep with each watch the path its
+fault named, and `in-use-end` ends the watch named by either path.
+`sim_21973_a_file_in_use_ends_by_the_path_its_fault_named_after_its_folder_moved`
+(the old checker: the simulator's I2 at `D2/f4.txt`); its companion, the
+file deleted while still in use after the move, is reported.
+
 ### The 403 rules' end and their window (2026-12-05)
 
 Three items of the lead on the merged 403 work (140d7b8, "The ninth
