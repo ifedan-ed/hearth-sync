@@ -381,3 +381,34 @@ fn review11_finding_8_seed_54821_a_team_folder_deleted_then_left_twice() {
     }
     assert_eq!(all_found(&t), "");
 }
+
+/// Finding 9. The property span 56000-57999 at 9dd6134 (release,
+/// `MODEL_REQUIRE_CELLS=1`) fails on seed 57715, shrunk to this: Lap
+/// (FAT) moves the file out of a deep folder to the root, by a spelling
+/// its volume holds as the file's; Desk's person, offline, deletes a
+/// folder that on Desk still holds the file. By R8 the file moved out of
+/// the deleted folder survives where Lap put it, and every side ends with
+/// `report.pdf` at the root (the stand-in's run). The checker reports I7
+/// ("c10 gone: a person replaced or deleted it after seeing it"): it
+/// takes the delete of the folder for a delete of the file (a false red).
+/// The probe prints the end state.
+#[test]
+#[ignore = "review11 probe: fails at 9dd6134 (finding 9, seed 57715)"]
+fn review11_finding_9_seed_57715_a_file_moved_out_while_an_offline_device_deleted_its_folder() {
+    let text = "hearth-sync-scenario 2\nseed 57715\ndevice \"Lap\" fat -18000\n\
+        device \"Desk\" ntfs -18000\ndevice \"Phone-1\" ext4 -18000\n---\n\
+        web mkdir \"d11\"\nweb mkdir \"d11/n2\"\nweb mkdir \"d11/n2/n3\"\nweb mkdir \"d11/n2/n3/n4\"\n\
+        web mkdir \"d11/n2/n3/n4/n5\"\nweb mkdir \"d11/n2/n3/n4/n5/n6\"\n\
+        web mkdir \"d11/n2/n3/n4/n5/n6/n7\"\nweb mkdir \"d11/n2/n3/n4/n5/n6/n7/n8\"\n\
+        \"Phone-1\" rename \"d11\" \"d12\"\n\
+        web create \"d12/n2/n3/n4/n5/n6/n7/n8/Report.pdf\" c10\nfault \"Desk\" offline\n\
+        \"Lap\" rename \"d12/n2/n3/n4/n5/n6/n7/n8/report.pdf\" \"report.pdf\"\n\
+        \"Desk\" delete \"d12/n2/n3\"\nsettle\n";
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("a step").after;
+    eprintln!("Hearth: {:?}", end.server.tree.entries);
+    for (name, d) in &end.devices {
+        eprintln!("{name}: disk {:?} online {}", d.tree.entries, d.online);
+    }
+    assert_eq!(all_found(&t), "");
+}
