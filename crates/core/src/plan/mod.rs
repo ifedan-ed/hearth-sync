@@ -2791,6 +2791,21 @@ impl<'a> Planner<'a> {
                     None => wait,
                 });
             }
+            // The item cannot be made on Hearth (its name refused, held,
+            // and so on) and is listed. Where its entry is gone (Hearth
+            // deleted it, the device changed it: a new item, 3.5 row B),
+            // the base of that entry goes first: it is no longer what both
+            // sides hold, and kept it stood in the synced tree for good,
+            // a file neither side has (the simulator's seed 21612). The
+            // item is then planned as the new item it is, and listed so.
+            Target::Instead(Decision::Problem(..))
+                if rec.remote.is_none() && rec.synced.is_some() =>
+            {
+                return Ok(Decision::Record(vec![
+                    Write::DelSynced(rec.node),
+                    Write::MarkDirty(rec.node),
+                ]));
+            }
             Target::Instead(d) => return Ok(d),
         }
         let hash = rec.local.as_ref().and_then(|l| l.hash);

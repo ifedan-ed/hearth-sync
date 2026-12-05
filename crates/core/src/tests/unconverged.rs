@@ -1149,3 +1149,66 @@ fn seed_21773_a_second_spelling_goes_up_when_the_holder_of_its_name_leaves() {
         assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
     }
 }
+
+/// The simulator's seed 21612: the person's edit of `n1` is going up in a
+/// session when another device makes `n1` a folder on Hearth (the file's
+/// entry deleted, a folder made at its name); the person then renames the
+/// file to a blank name (a no-break space), which Hearth refuses. By the
+/// rows the edited file is a new item under a name Hearth refuses
+/// (listed, kept), the deleted entry's base goes, and Hearth's folder
+/// comes down at the name the file left.
+#[test]
+fn seed_21612_an_edit_renamed_to_a_blank_name_while_hearth_made_its_name_a_folder() {
+    let mut cfg = World::config(VolumeRules::MACOS);
+    cfg.small_file_max = 8;
+    cfg.chunk_size = 4;
+    let mut w = World::new(21_612, VolumeRules::MACOS);
+    let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
+    w.remote.client_write(&["n1"], b"c1 the first content");
+    settle(&mut w, &mut e);
+    w.fs.write(&["n1"], b"c2 the device's edit, long enough");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let from = w.remote.log.len();
+    for _ in 0..BOUND {
+        if w.remote.log[from..].iter().any(|r| r == "upload_chunk") {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert!(
+        w.remote.log[from..].iter().any(|r| r == "upload_chunk"),
+        "a session is open"
+    );
+    w.remote.client_delete(&["n1"]);
+    w.remote.client_write(&["n1", "inner.txt"], b"c3");
+    w.fs.rename(&["n1"], &["\u{a0}"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    let stale: Vec<_> = obs
+        .nodes
+        .iter()
+        .filter(|n| n.synced.is_some() && n.remote.is_none())
+        .collect();
+    // No base of the entry Hearth deleted is left: not on a node of its
+    // own, nor on the node of the edited file (now a new item).
+    assert!(stale.is_empty(), "{stale:#?}");
+    assert_eq!(
+        w.fs.read_file(&["n1", "inner.txt"]).as_deref(),
+        Some(&b"c3"[..]),
+        "Hearth's folder came down\n{}",
+        shown(&w, &e)
+    );
+    assert_eq!(
+        w.fs.read_file(&["\u{a0}"]).as_deref(),
+        Some(&b"c2 the device's edit, long enough"[..]),
+        "the edit is kept"
+    );
+    assert!(
+        listed(&e).iter().any(|(_, p, _)| p == "\u{a0}"),
+        "{:?}",
+        listed(&e)
+    );
+    assert_empty(&guarantees::i8_converged(&obs));
+}
