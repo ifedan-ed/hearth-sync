@@ -841,6 +841,26 @@ impl<'a> Planner<'a> {
                 Decision::Clean
             });
         }
+        // Moved by the person into the folder of a mount that has left
+        // since (the lead's ruling on the fourteenth review's F5): the item
+        // stays where the person put it, in a folder that is the person's
+        // own now (R6: shut out of sync, listed once at its top), and its
+        // content left this mount: here that is a removal like any item's
+        // that left (R1 counts it). The device's picture becomes a node of
+        // its own in that folder; this node keeps its entry and base, with
+        // no picture on the disk, and the ordinary rows remove it on
+        // Hearth. Taken for a move by id below the departed folder, it
+        // waited for a place in a mount no longer synced and was listed
+        // `Stuck` (the review's largest class).
+        if let (Some(l), Some(_)) = (&rec.local, &rec.synced)
+            && let Some(p) = l.parent
+            && let Some(prec) = self.store.node(p)?
+            && prec.mount != rec.mount
+            && self.mounts.get(&prec.mount).is_some_and(MountRow::has_left)
+            && self.local_place(&rec) != view::base_place(&rec)
+        {
+            return self.split_local(&rec);
+        }
         match self.exclusion(&rec)? {
             view::Exclusion::None => {}
             view::Exclusion::E2ee => {
@@ -985,10 +1005,10 @@ impl<'a> Planner<'a> {
                 false
             };
             if !gone {
+                let into = self.mounts.get(&prec.mount);
                 // Out of a mount without the right to delete, or into one
                 // without the right to create: undone on the device (R18),
                 // so the file's synced place is never the one it left.
-                let into = self.mounts.get(&prec.mount);
                 if !mount.perms.allows(Perms::DELETE)
                     || into.is_none_or(|m| !m.perms.allows(Perms::CREATE))
                 {
@@ -2563,6 +2583,10 @@ impl<'a> Planner<'a> {
     /// number holds a number the volume reused for a new file. Waited for,
     /// that file, made at the deleted file's own name, waited in turn for
     /// the name the delete frees, and both were listed for good (E73).
+    /// Not a copy in the folder of a mount that has left: it is never sent
+    /// (R6), and the bytes stay on the device there (I1); the delete waits
+    /// for nothing (the lead's ruling on the fourteenth review's F5: the
+    /// content left this mount, a removal here).
     fn moved_copy_not_sent(&self, rec: &NodeRecord) -> StoreResult<Option<NodeId>> {
         let Some(s) = &rec.synced else {
             return Ok(None);
@@ -2577,6 +2601,7 @@ impl<'a> Planner<'a> {
             if let Some(crec) = self.store.node(c)?
                 && crec.synced.is_none()
                 && crec.mount != rec.mount
+                && !self.mounts.get(&crec.mount).is_some_and(MountRow::has_left)
                 && crec
                     .local
                     .as_ref()

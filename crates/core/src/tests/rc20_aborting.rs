@@ -253,3 +253,121 @@ fn rc20_p7_an_upload_in_flight_when_its_share_leaves() {
         "did not come to rest (leave): {failures:?}"
     );
 }
+
+/// P8 (from the search's cases with a share leaving and plain moves, e.g.
+/// #20879 and #9973): home's `a/p` and the share's `Team/s/v` synced; the
+/// person moves `a/p` into `Team/s/v` as `m1` (a move into a share:
+/// a copy there and a removal here, E58); the share leaves (variant 0:
+/// before the engine has seen the move; 1: after `steps` steps). The run
+/// comes to rest, nothing `Stuck`, nothing lost, every difference listed.
+#[test]
+fn rc20_p8_a_folder_moved_into_a_share_that_leaves() {
+    let mut failures = Vec::new();
+    for steps in [0usize, 2, 5, 10, 25] {
+        let mut w = World::new(20_130, VolumeRules::LINUX);
+        let store = new_store(&mut w);
+        w.remote
+            .add_mount("share:1", "share", "home:9", "Team", "ada");
+        w.remote.client_write(&["a", "f.txt"], b"a");
+        w.remote.client_write(&["a", "p", "f.txt"], b"p");
+        w.remote.client_write(&["Team", "s", "v", "f.txt"], b"v");
+        let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+        settle(&mut w, &mut e);
+        w.fs.rename(&["a", "p"], &["Team", "s", "v", "m1"]);
+        e.notify(Event::WatcherOverflow);
+        for _ in 0..steps {
+            if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+                e.wait_remote(&mut w.env(), 0).expect("ok");
+            }
+        }
+        w.remote.mount_mut("share:1").listed = false;
+        e.notify(Event::RemoteHint);
+        let out = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+        let obs = e.observe().expect("ok");
+        let i10 = guarantees::i10_problems_listed(&obs);
+        let p = listed(&e);
+        println!(
+            "RC20 P8 after {steps} steps: {out:?}; listed {p:?}; I10 {i10:?}; disk {:?}; hearth {:?}",
+            w.fs.user_files().keys().collect::<Vec<_>>(),
+            w.remote.files().keys().collect::<Vec<_>>()
+        );
+        assert_nothing_lost(&w, &[b"a", b"p", b"v"]);
+        if !matches!(out, Settled::Idle { .. })
+            || p.iter().any(|(k, _)| *k == ProblemKind::Stuck)
+            || !i10.is_empty()
+        {
+            failures.push(steps);
+        }
+    }
+    assert!(failures.is_empty(), "failed after steps {failures:?}");
+}
+
+/// The fourteenth review's F7 (its search's case 154, seed 949418,
+/// traced): Hearth removes `d`, whose `y.txt` the person had edited, so
+/// the device keeps `d` and makes it again on Hearth; that making is
+/// refused 423 `locked` (listed, for R46's slow retry). `x.txt`, not
+/// edited, goes from the device as Hearth removed it, and that removal's
+/// end marks `d` to be planned again. The making is not sent again,
+/// unchanged, before the slow period has passed (R46, E23); once it has,
+/// it goes once more.
+#[test]
+fn rc20_f7_a_locked_folder_making_waits_for_its_slow_retry() {
+    let (mut w, mut e) = synced(
+        20_140,
+        VolumeRules::LINUX,
+        &[(&["d", "x.txt"], b"x"), (&["d", "y.txt"], b"y")],
+    );
+    w.fs.write(&["d", "y.txt"], b"y edited here");
+    w.remote.client_delete(&["d"]);
+    for _ in 0..3 {
+        w.remote.faults.push_back(Fault::RefuseRequest(
+            "make_folder".into(),
+            423,
+            "locked".into(),
+        ));
+    }
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    e.notify(Event::RemoteHint);
+    let from = w.remote.log.len();
+    let made = |w: &World| {
+        w.remote.log[from..]
+            .iter()
+            .filter(|r| *r == "make_folder")
+            .count()
+    };
+    for _ in 0..400 {
+        if made(&w) > 0 && !w.fs.exists(&["d", "x.txt"]) {
+            break;
+        }
+        if e.step(&mut w.env()).expect("ok") != StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    assert!(
+        !w.fs.exists(&["d", "x.txt"]),
+        "x.txt went as Hearth removed it"
+    );
+    for _ in 0..200 {
+        if e.step(&mut w.env()).expect("ok") != StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    assert_eq!(
+        made(&w),
+        1,
+        "sent again before its slow retry: {:?}",
+        &w.remote.log[from..]
+    );
+    assert!(w.remote.repeated.is_empty(), "{:?}", w.remote.repeated);
+    w.remote.faults.clear();
+    let period = i64::try_from(e.config().problem_retry_s).expect("small");
+    w.clock.advance(period * 1_000_000_000 + 1);
+    let out = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    assert!(matches!(out, Settled::Idle { .. }), "{out:?}");
+    assert_eq!(made(&w), 2, "tried once more at its slow retry");
+    assert_eq!(
+        w.remote.read_path(&["d", "y.txt"]).as_deref(),
+        Some(&b"y edited here"[..])
+    );
+    assert!(w.remote.repeated.is_empty(), "{:?}", w.remote.repeated);
+}

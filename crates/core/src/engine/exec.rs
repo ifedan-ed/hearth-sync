@@ -275,6 +275,26 @@ fn same_request(a: &OpRow, b: &OpRow) -> bool {
         && a.expect_hash == b.expect_hash
 }
 
+impl<S: Store> Engine<S> {
+    /// Whether the slow retry of an item held by `slow_held` is due: a
+    /// whole slow period since its listing was written (or a listing
+    /// written later than now, by a run whose clock was set back since),
+    /// as `slow_retries_due` has it; no listing left; or the lock's end
+    /// reached (that wake forgets the hold itself).
+    fn slow_retry_due(&self, n: NodeId, now: i64) -> EngineResult<bool> {
+        let Some(p) = self.store.problem(&Subject::Node(n))? else {
+            return Ok(true);
+        };
+        if !p.kind.waits_for_the_slow_retry() {
+            return Ok(true);
+        }
+        let due = p
+            .last_ns
+            .saturating_add(super::secs(self.cfg.problem_retry_s));
+        Ok(now >= due || p.last_ns > now)
+    }
+}
+
 /// A request Hearth refused for the state it assumed (E23): the
 /// operation as it was planned and the node's entry id at that moment.
 #[derive(Clone, Debug)]
@@ -674,6 +694,20 @@ impl<S: Store> Engine<S> {
         if super::plan_pass::needs_root_check(op.kind) && !self.root_is_ours(env)? {
             return Ok(());
         }
+        // R46 and E23: a write refused for a cause the slow retry waits
+        // out is not sent again, unchanged, before it is due.
+        if op.state == OpState::Planned
+            && self
+                .slow_held
+                .get(&op.node)
+                .is_some_and(|held| same_request(held, &op))
+        {
+            if !self.slow_retry_due(op.node, self.timeline.now(env.clock))? {
+                self.runtime.remove(&op.id);
+                return self.commit(vec![Write::DelOp(op.id), Write::ClearDirty(op.node)]);
+            }
+            self.slow_held.remove(&op.node);
+        }
         if op.state == OpState::Planned
             && self
                 .refused
@@ -1028,6 +1062,9 @@ impl<S: Store> Engine<S> {
                 self.commit(vec![Write::PutOp(op)])?;
             }
             Failure::WaitForChange(kind, why) => {
+                if kind.waits_for_the_slow_retry() {
+                    self.slow_held.insert(op.node, op.clone());
+                }
                 if kind == ProblemKind::Quota {
                     self.note_quota_full(&op, f.quota_owner)?;
                 }

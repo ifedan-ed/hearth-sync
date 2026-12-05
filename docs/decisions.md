@@ -2,6 +2,52 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the fourteenth review (origin/review-core20, a85670a): the engine author's share
+
+F1 is the earlier entry (an upload given up when its mount leaves).
+F2, F3 and the circle survivors of F6 are the circles helper's.
+
+- F4, the lead's ruling: the kit's guarantees do not trust the engine's
+  wait records. I8 is converged or listed: `inside_listings` excuses
+  nothing there any more. I10 counts a node that waits behind a listing
+  as covered, trusted only where the runner checks the waits itself: the
+  kit's runner (`run_cut`, so every property and circle family) now ends
+  with the review's oracle, `waits_hold_when_decided_again` (every
+  waiting node marked to be planned again at rest and run to rest: the
+  two trees must not change; with no operation in the journal no node
+  waits for itself). The engine's `list_stuck` no longer spares a node
+  by its old record alone: once per stall every waiting node decides
+  again, covered or not, so a wait behind a listing stands only where
+  its way passes that listing as decided now; any other wait is `Stuck`
+  at the next stall. Every test passes with both (y5-core.log). The
+  review's mutant `wait-any-listed` (a wait for any operation recorded on
+  some listed node) is not killed: the stall's decision again moves such
+  a node once the operation it waited for is done, so its outcome is the
+  right one a stall later. Two scenes hold the ordinary case
+  (`props::regression_a_wait_for_any_operation_is_not_covered_by_an_unrelated_listing`,
+  `..._a_circle_waiting_for_a_move_is_not_covered_by_an_unrelated_listing`).
+- F5, the lead's ruling: a folder the person moved into a share that
+  leaves before the move is carried out stays where the person put it
+  (R6: the share's folder is the person's now); its content left home,
+  a removal there like any item's that left home (R1 counts it). The
+  planner splits the device's picture off into the departed folder
+  before anything else is asked of the node, and the delete at home no
+  longer waits for a copy in a departed mount (`moved_copy_not_sent`:
+  never sent; the bytes stay on the device). The review's P8 fails at
+  284ffdc (y4-f5f7-before.log) and passes (y4-f5f7-after.log).
+- F7, traced with the review's replay (case 154, seed 949418): a
+  folder's making refused 423 `locked` was listed for the slow retry,
+  and a child's removal ending marked the folder dirty: the same making
+  went out again at once. A write refused for a slow-retry cause is now
+  held (`Engine::slow_held`) and not sent again, unchanged, before its
+  slow period or the lock's end, whatever marks it dirty meanwhile. Scene
+  `rc20_f7_a_locked_folder_making_waits_for_its_slow_retry` fails at
+  284ffdc and passes; case 154 replays clean (y4-case154.log).
+- F6, R13rest: `props::the_at_rest_check_catches_a_store_written_by_a_round_that_ends_idle`
+  (a settled node marked dirty behind the engine's back; the round plans
+  it and writes the mark away; the check must fail) kills it
+  (y5-rest-mutant.log).
+
 ## 2026-12-05: an upload given up when its mount leaves leaves the journal once its abort is answered (the fourteenth review, blocking)
 
 When a share left while an upload's session was open, the departure gave

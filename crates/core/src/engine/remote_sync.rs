@@ -807,6 +807,7 @@ impl<S: Store> Engine<S> {
             batch.push(Write::MarkDirty(*n));
             self.refused.remove(n);
             self.lock_ends.remove(n);
+            self.slow_held.remove(n);
             self.refused_moves.remove(n);
             self.swap_refused.remove(n);
             self.mismatches.remove(n);

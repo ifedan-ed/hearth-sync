@@ -321,7 +321,72 @@ fn run_checked(
 /// the store every batch but the first `keep` of those not yet durable
 /// (`MemStore::lose_unsynced`), and the engine starts again. With `saved`,
 /// I1, I4 and I5 are checked after every step as well.
+///
+/// At rest, the engine is held quiet (`quiet_at_rest`), and its waits are
+/// checked without asking it (`waits_hold_when_decided_again`).
 fn run_cut(
+    w: &mut World,
+    e: Engine<MemStore>,
+    crash_at: Option<usize>,
+    cuts: &[(usize, usize)],
+    rules: VolumeRules,
+    saved: Option<&[Vec<u8>]>,
+) -> Result<Engine<MemStore>, TestCaseError> {
+    let mut e = run_to_rest(w, e, crash_at, cuts, rules, saved)?;
+    quiet_at_rest(w, &mut e)?;
+    waits_hold_when_decided_again(w, e, rules, saved)
+}
+
+/// The fourteenth review's oracle of waits, which asks the engine nothing
+/// (the lead's ruling on its F4: the kit does not trust the engine's wait
+/// records): at rest, every waiting node is marked to be planned again, as
+/// a wake would, and the engine runs to rest again. The device's files and
+/// Hearth's must be as they were. A wait that was stale (its way changed,
+/// the listing it named no longer on it, a restart lost what would wake
+/// it) lets its node sync now, and the trees change. With no operation in
+/// the journal, no node waits for itself.
+fn waits_hold_when_decided_again(
+    w: &mut World,
+    mut e: Engine<MemStore>,
+    rules: VolumeRules,
+    saved: Option<&[Vec<u8>]>,
+) -> Result<Engine<MemStore>, TestCaseError> {
+    use crate::store::Write;
+    let waiting = e.store().waiting(usize::MAX).expect("ok");
+    if e.store().op_count().expect("ok") == 0 {
+        for n in &waiting {
+            prop_assert!(
+                !e.store().waiters_on(*n).expect("ok").contains(n),
+                "{:?} waits for itself at rest",
+                n
+            );
+        }
+    }
+    if waiting.is_empty() {
+        return Ok(e);
+    }
+    let before = (w.fs.user_files(), w.remote.files());
+    e.store_mut()
+        .apply(waiting.iter().map(|n| Write::MarkDirty(*n)).collect())
+        .expect("ok");
+    let mut e = run_to_rest(w, e, None, &[], rules, saved)?;
+    let after = (w.fs.user_files(), w.remote.files());
+    prop_assert!(
+        before == after,
+        "stale waits: decided again, {:?} synced (disk {:?} -> {:?}; hearth {:?} -> {:?})",
+        waiting,
+        before.0.keys().collect::<Vec<_>>(),
+        after.0.keys().collect::<Vec<_>>(),
+        before.1.keys().collect::<Vec<_>>(),
+        after.1.keys().collect::<Vec<_>>()
+    );
+    quiet_at_rest(w, &mut e)?;
+    Ok(e)
+}
+
+/// The runner's loop: steps to rest (idle twice with nothing near to wake
+/// it), with `run_cut`'s checks at every step and its crash and cuts.
+fn run_to_rest(
     w: &mut World,
     mut e: Engine<MemStore>,
     crash_at: Option<usize>,
@@ -381,7 +446,6 @@ fn run_cut(
     }
     let c = check_consistency(e.store()).expect("ok");
     prop_assert!(c.is_empty(), "I11: {c:?}");
-    quiet_at_rest(w, &mut e)?;
     Ok(e)
 }
 
@@ -1456,4 +1520,123 @@ fn regression_at_rest_a_folder_waiting_behind_a_listed_name_writes_nothing() {
     e.notify(Event::RemoteHint);
     let r = run_checked(&mut w, e, None, VolumeRules::WINDOWS);
     assert!(r.is_ok(), "{:?}", r.err());
+}
+
+/// The fourteenth review's F4, by an ordinary test: a node that waits for
+/// any operation (E82's circle of folder moves on both sides) while an
+/// unrelated item is listed (a name NTFS cannot hold, written on Hearth).
+/// When the operation it waits for ends, the node is woken and the circle
+/// converges; the listing covers nothing of it. A wait recorded on the
+/// listed item instead (the review's mutant `wait-any-listed`) is never
+/// woken; the kit's oracle (every waiting node decided again at rest)
+/// sees the trees change, and I10 sees a node apart and unlisted.
+#[test]
+fn regression_a_wait_for_any_operation_is_not_covered_by_an_unrelated_listing() {
+    let rules = VolumeRules::WINDOWS;
+    let mut w = World::new(0, rules);
+    let mut saved = initial(&mut w);
+    let e = Engine::new(new_store(&mut w), World::config(rules)).expect("ok");
+    let e = run_checked(&mut w, e, None, rules).expect("synced");
+    for c in [Change::MoveFolder(0, 1), Change::MoveFolder(1, 2)] {
+        apply_local(&mut w, &c, &mut saved);
+    }
+    saved.extend(w.fs.user_files().into_values());
+    for c in [
+        Change::MoveFolder(2, 0),
+        Change::Write(2, 0, 0),
+        Change::MoveFolder(1, 2),
+    ] {
+        apply_remote(&mut w, &c, &mut saved);
+    }
+    w.remote
+        .client_write(&["x:y.txt"], b"a name NTFS cannot hold");
+    let mut e = e;
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    let e = run_checked(&mut w, e, None, rules).expect("comes to rest, its waits holding");
+    let obs = e.observe().expect("ok");
+    let listed: Vec<String> = obs.problems.iter().map(|p| p.path.clone()).collect();
+    assert_eq!(
+        listed,
+        vec!["x:y.txt".to_owned()],
+        "only the unholdable name is listed"
+    );
+    assert_empty(&guarantees::i10_problems_listed(&obs));
+    let mut hearth = w.remote.files();
+    hearth.remove("x:y.txt");
+    assert_eq!(w.fs.user_files(), hearth, "the circle converged");
+}
+
+/// The same with the review's L3 world, where the wait is for any
+/// operation through the circle's walk (`Planner::wait_on_the_way`): on
+/// NTFS the person moves `a/b` to the top and `a` into it; Hearth's
+/// moves are refused for a while, and an unrelated file with a name NTFS
+/// cannot hold is listed. `a` waits for the move of `b`, not for that
+/// listing: when the move goes, `a` follows, and all but the listed file
+/// converge.
+#[test]
+fn regression_a_circle_waiting_for_a_move_is_not_covered_by_an_unrelated_listing() {
+    let (mut w, e) = synced(
+        19_015,
+        VolumeRules::WINDOWS,
+        &[(&["a", "f.txt"], b"a"), (&["a", "b", "g.txt"], b"b")],
+    );
+    w.fs.rename(&["a", "b"], &["b"]);
+    w.fs.rename(&["a"], &["b", "a"]);
+    w.remote
+        .client_write(&["x:y.txt"], b"a name NTFS cannot hold");
+    for _ in 0..40 {
+        w.remote
+            .faults
+            .push_back(crate::testkit::Fault::RefuseRequest(
+                "move".into(),
+                503,
+                "unavailable".into(),
+            ));
+    }
+    let mut e = e;
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    let e = run_checked(&mut w, e, None, VolumeRules::WINDOWS)
+        .expect("comes to rest, its waits holding");
+    let obs = e.observe().expect("ok");
+    let listed: Vec<String> = obs.problems.iter().map(|p| p.path.clone()).collect();
+    assert_eq!(
+        listed,
+        vec!["x:y.txt".to_owned()],
+        "only the unholdable name is listed"
+    );
+    let mut hearth = w.remote.files();
+    hearth.remove("x:y.txt");
+    assert_eq!(w.fs.user_files(), hearth, "the circle converged");
+}
+
+/// The kit's at-rest check itself (the fourteenth review's F6, R13rest):
+/// an engine at rest whose store is written in a round that ends idle is
+/// caught. A synced world at rest; one of its settled nodes is marked to
+/// be planned again behind the engine's back, as a self-wake would: the
+/// round plans it (Clean, nothing sent) and writes the mark away. The check
+/// must fail; with no rounds it saw nothing.
+#[test]
+fn the_at_rest_check_catches_a_store_written_by_a_round_that_ends_idle() {
+    use crate::store::Write;
+    let (mut w, e) = synced(19_016, VolumeRules::LINUX, &[(&["d", "f.txt"], b"f")]);
+    let mut e = e;
+    let n = e
+        .observe()
+        .expect("ok")
+        .nodes
+        .iter()
+        .find(|v| {
+            v.local_path
+                .as_ref()
+                .map(crate::names::LocalPath::display)
+                .as_deref()
+                == Some("d/f.txt")
+        })
+        .expect("synced")
+        .node;
+    e.store_mut().apply(vec![Write::MarkDirty(n)]).expect("ok");
+    let r = quiet_at_rest(&mut w, &mut e);
+    assert!(r.is_err(), "a write at rest passed the at-rest check");
 }

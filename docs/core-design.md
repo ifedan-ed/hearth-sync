@@ -1097,6 +1097,16 @@ A hold keeps names and moves, never unsent content.
   between two answers taken for a mount and side, no more than the line
   is removed or overwritten there without a question, and no question
   is asked again and again for the same plan.
+- The guard against a stall (`list_stuck`): with nothing in the journal
+  and nodes waiting, every waiting node decides again once per stall;
+  at the next stall a node still waiting is listed `Stuck` unless it
+  waits behind a listed item (its way, decided now, passes that listing;
+  E10). A wait record alone never spares a node (the lead's ruling on
+  the fourteenth review's F4).
+- A write refused for a cause R46's slow retry waits out (423 `locked`,
+  507 `quota`, 503 `scan_unavailable`) is held (`slow_held`): not sent
+  again, unchanged, before the slow period since its listing or the
+  lock's end, whatever marks its item dirty meanwhile (R46, E23).
 - A folder Hearth said to list (`list: true`, or a folder that crossed
   from another mount) is a row (`FolderListRow`) from the batch that
   applies its upsert, with the cursor past it, to the batch that applies
