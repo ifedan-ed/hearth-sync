@@ -319,7 +319,6 @@ fn review10_rights_show_person_takes_it_back() {
 /// The finding (a false red): nothing is owed once the person took the
 /// act back; the device that settles is correct.
 #[test]
-#[ignore = "fails on 0edef9f and 3c02761: the finding of the review"]
 fn review10_rights_finding_2_a_write_its_person_took_back_is_owed_no_more() {
     for edit in [false, true] {
         let t = person_takes_it_back(edit);

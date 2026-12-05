@@ -662,6 +662,14 @@ fn refusals_owed(
             {
                 continue;
             }
+            // Nothing is left to send where the person took the act back:
+            // the device's item at the place is Hearth's, and a refused
+            // move's target holds nothing of it (the tenth review's
+            // finding 8, a false red). An engine's own undo is judged at
+            // its step (`check_moves_undone_unread`).
+            if taken_back(&kind, &place, d, &after.server.tree) {
+                continue;
+            }
             out.push(violation(
                 Guarantee::I10,
                 i,
@@ -680,6 +688,27 @@ fn refusals_owed(
         }
     }
     out
+}
+
+/// For [`refusals_owed`]: whether the write `kind` refused at `place`
+/// (NFC) has nothing left to send at the settled point: the device holds
+/// at the place what Hearth holds there, and for a move, nothing at its
+/// target.
+fn taken_back(kind: &RequestKind, place: &str, d: &DeviceView, hearth: &PathTree) -> bool {
+    let same = |p: &str| match (find_on_side(&d.tree, None, p), hearth.get(p)) {
+        (Some(a), Some(b)) => a.is_folder() == b.is_folder() && a.hash() == b.hash(),
+        _ => false,
+    };
+    match kind {
+        RequestKind::Write(w) => match &w.op {
+            WriteOp::Move(to) => {
+                same(place) && find_on_side(&d.tree, None, &nfc_path(to)).is_none()
+            }
+            _ => same(place),
+        },
+        RequestKind::Upload { .. } => same(place),
+        _ => false,
+    }
 }
 
 /// Keeps `offline` to the devices a `fault <device> offline` cut off from
