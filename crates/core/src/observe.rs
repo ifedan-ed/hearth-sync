@@ -300,6 +300,10 @@ pub struct Observation {
     /// How many items on disk the ignore rules keep out of sync, as the
     /// last scans found them (R16: shown as a count, never as problems).
     pub ignored: u64,
+    /// The nodes inside a listing by their wait: each waits for a listed
+    /// node, directly or through other waiting nodes, and that listing
+    /// covers it (E10: not listed again, never `Stuck`). Sorted.
+    pub inside_listings: Vec<NodeId>,
 }
 
 impl Observation {
@@ -480,5 +484,27 @@ pub fn observe(
         mass_change,
         absent_roots: absent_roots.iter().copied().collect(),
         ignored,
+        inside_listings: waiting_inside_listings(store)?.into_iter().collect(),
     })
+}
+
+/// The waiting nodes covered by a listing: those that wait for a listed
+/// node, and, through them, those that wait for those (E10). The engine's
+/// `list_stuck` lists none of them; the observation shows them
+/// (`Observation::inside_listings`).
+pub(crate) fn waiting_inside_listings(store: &dyn Store) -> StoreResult<BTreeSet<NodeId>> {
+    let mut todo: Vec<NodeId> = store
+        .problems()?
+        .into_iter()
+        .filter_map(|p| p.subject.node())
+        .collect();
+    let mut covered = BTreeSet::new();
+    while let Some(n) = todo.pop() {
+        for w in store.waiters_on(n)? {
+            if covered.insert(w) {
+                todo.push(w);
+            }
+        }
+    }
+    Ok(covered)
 }

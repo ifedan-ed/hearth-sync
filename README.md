@@ -152,7 +152,7 @@ The random tests take their size from the environment:
 | `STORE_SEEDS` | 200 | Random batches compared between the SQLite store and the in-memory one |
 | `MODEL_SEEDS` | 100 | Seeds the model's property run tries |
 | `MODEL_FIRST_SEED` | 0 | The first of them, to spread long runs |
-| `HEARTH_CIRCLE_CASES` | 2,000 | Cases of each search of circles of folder moves (crates/core/src/tests/circles_deep.rs and rc18_circles.rs, each on a Linux and a Windows volume); 150,000 is the full search |
+| `HEARTH_CIRCLE_CASES` | 2,000 | Cases of each search of circles of folder moves (crates/core/src/tests/circles_deep.rs, rc18_circles.rs and rc19_circles.rs, on Linux and Windows volumes); 150,000 is the full search |
 
 For `PROPTEST_CASES`, the CI on every push uses 2,048 and the nightly
 run 200,000; a failing case prints its seed and shrunk input, and is kept
@@ -163,7 +163,7 @@ as a named regression test (crates/core/src/tests/props.rs).
 The searches of circles of folder moves run by name, each over all
 threads of the machine:
 
-    HEARTH_CIRCLE_CASES=150000 ci/cargo.sh test -p hearth-sync-core --release --lib -- circles_deep rc18_circles --include-ignored
+    HEARTH_CIRCLE_CASES=150000 ci/cargo.sh test -p hearth-sync-core --release --lib -- circles_deep rc18_circles rc19_circles --include-ignored
 
 ## Licence
 

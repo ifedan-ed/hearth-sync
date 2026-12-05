@@ -1391,3 +1391,8 @@ mod circles_deep;
 /// review's F4 and its wide search).
 #[path = "rc18_circles.rs"]
 mod rc18_circles;
+
+/// Circles with odd names, two shares, removals and writes (the
+/// thirteenth review's search).
+#[path = "rc19_circles.rs"]
+mod rc19_circles;

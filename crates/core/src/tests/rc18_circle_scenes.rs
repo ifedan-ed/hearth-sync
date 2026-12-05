@@ -422,3 +422,59 @@ fn two_noted_waits_for_any_operation_do_not_wake_each_other() {
         rows.iter().map(|p| (p.kind, p.count)).collect::<Vec<_>>()
     );
 }
+
+/// The world of J2 at rest: `a/b` synced; the person makes `x\y` (a name
+/// Hearth refuses), moves `b` into it and `a` into `b`. `a` waits behind
+/// `b`, behind the listed `x\y`.
+fn j2_at_rest(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = synced(
+        seed,
+        VolumeRules::LINUX,
+        &[(&["a", "f.txt"], b"a"), (&["a", "b", "g.txt"], b"b")],
+    );
+    w.fs.mkdir_all(&["x\\y"]);
+    w.fs.rename(&["a", "b"], &["x\\y", "b"]);
+    w.fs.rename(&["a"], &["x\\y", "b", "a"]);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    (w, e)
+}
+
+/// After a change of the way, the run comes to rest with every item that
+/// differs on the two sides listed or inside a listing (I10), nothing
+/// `Stuck`.
+fn assert_at_rest_and_listed(w: &mut World, e: &mut Engine<MemStore>) {
+    let out = run_to_idle(e, w, BOUND).expect("no store failure");
+    assert!(matches!(out, Settled::Idle { .. }), "{out:?}");
+    let v = guarantees::i10_problems_listed(&e.observe().expect("observable"));
+    assert!(v.is_empty(), "apart and listed nowhere: {v:#?}");
+    let problems = listed(e);
+    assert!(
+        !problems.iter().any(|(k, _)| *k == ProblemKind::Stuck),
+        "{problems:?}"
+    );
+}
+
+/// O1 (the thirteenth review's F2, Hearth's side): J2 at rest; another
+/// device moves `b` out of `a` on Hearth, to the top as `c`. `b` leaves
+/// `x\y` on the disk with `a` in it, and `a`'s move into `b` can be sent.
+/// A wait for the listed `x\y` alone was never woken: `a` stayed apart on
+/// the two sides, listed nowhere.
+#[test]
+fn a_wait_behind_a_listing_whose_way_hearth_changes() {
+    let (mut w, mut e) = j2_at_rest(19_001);
+    w.remote.client_move(&["a", "b"], &["c"]);
+    e.notify(Event::RemoteHint);
+    assert_at_rest_and_listed(&mut w, &mut e);
+}
+
+/// O2 (F2, the device's side): J2 at rest; the person moves `b`, with `a`
+/// in it, out of `x\y` to the top. `b`'s move is sent; `a`'s after it.
+#[test]
+fn a_wait_behind_a_listing_whose_way_the_person_changes() {
+    let (mut w, mut e) = j2_at_rest(19_002);
+    w.fs.rename(&["x\\y", "b"], &["b"]);
+    e.notify(Event::WatcherOverflow);
+    assert_at_rest_and_listed(&mut w, &mut e);
+}

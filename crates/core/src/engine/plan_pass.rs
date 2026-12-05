@@ -360,6 +360,7 @@ impl<S: Store> Engine<S> {
                     // difference: it needs that later listing to come
                     // by another route than a holder's.
                     Self::unlist(&mut self.blocked_on, &mut self.listed_for, n);
+                    Self::unwatch(&mut self.watching, &mut self.watched_by, n);
                     self.clash_not_decided.remove(&n);
                     // R10, R42: a name this device cannot hold, or that
                     // another item here holds, is listed while everything
@@ -506,6 +507,9 @@ impl<S: Store> Engine<S> {
             for (listed, holder) in planner.take_blockers() {
                 Self::list_against(&mut self.blocked_on, &mut self.listed_for, listed, holder);
             }
+            for (waiter, way) in planner.take_ways() {
+                Self::watch(&mut self.watching, &mut self.watched_by, waiter, way);
+            }
             self.split_off.extend(planner.take_split_off());
         }
         if next_node.get() != self.ids.node {
@@ -575,6 +579,7 @@ impl<S: Store> Engine<S> {
         writes.extend(counted.rows.into_iter().map(Write::PutMassCount));
         writes.extend(counted.items);
         let progressed = !writes.is_empty() || !planned.is_empty();
+        let planned_any = !planned.is_empty();
         for (n, op) in planned {
             let id = self.alloc_op();
             if let Some((k, why)) = &op.problem {
@@ -610,6 +615,9 @@ impl<S: Store> Engine<S> {
             writes.push(Write::ClearDirty(n));
         }
         let changed = !writes.is_empty();
+        if planned_any {
+            self.stall_replanned = false;
+        }
         self.commit(writes)?;
         // Waiting while an item is missing, not yet confirmed, is not
         // stuck: the scanner finds it or confirms it gone, and that wakes
@@ -647,6 +655,29 @@ impl<S: Store> Engine<S> {
         if stuck.is_empty() {
             return Ok(false);
         }
+        // Once per stall, the nodes waiting for any operation decide again
+        // first: such a wait may have been decided before another node's
+        // wait put the way it is behind inside a listing, and nothing woke
+        // it since (a wait record is no change). Decided again, it waits
+        // inside that listing (`Planner::wait_on_the_way`), or still for
+        // any operation and is listed below at the next stall.
+        if !self.stall_replanned {
+            self.stall_replanned = true;
+            let any: BTreeSet<NodeId> = self
+                .store
+                .waiters_on(crate::store::WAIT_ANY)?
+                .into_iter()
+                .collect();
+            let again: Vec<Write> = stuck
+                .iter()
+                .filter(|n| any.contains(n))
+                .map(|n| Write::MarkDirty(*n))
+                .collect();
+            if !again.is_empty() {
+                self.commit(again)?;
+                return Ok(true);
+            }
+        }
         let mut b = Vec::new();
         for n in stuck {
             if self.store.node(n)?.is_none() {
@@ -667,24 +698,7 @@ impl<S: Store> Engine<S> {
     /// The waiting nodes covered by a listing: those that wait for a
     /// listed node, and, through them, those that wait for those.
     fn inside_listed(&self) -> EngineResult<BTreeSet<NodeId>> {
-        let mut todo: Vec<NodeId> = self
-            .store
-            .problems()?
-            .into_iter()
-            .filter_map(|p| match p.subject {
-                Subject::Node(n) => Some(n),
-                Subject::Path(_) => None,
-            })
-            .collect();
-        let mut covered = BTreeSet::new();
-        while let Some(n) = todo.pop() {
-            for w in self.store.waiters_on(n)? {
-                if covered.insert(w) {
-                    todo.push(w);
-                }
-            }
-        }
-        Ok(covered)
+        Ok(crate::observe::waiting_inside_listings(&self.store)?)
     }
 
     /// The mass-change guard (3.11, R1): the files this pass would delete

@@ -8,6 +8,11 @@ Newest first. What was done, what is half done, what is next.
   wait for any operation only when it is new, never a `Stuck` one, never
   the listed node itself (`Engine::commit`, `listed_in`). Pushed at
   0f52b2e.
+- The thirteenth review's F2: a wait behind a listing is woken by its
+  way, and shown inside the listing (`Observation::inside_listings`, a
+  new public field: hosts and the simulator see it; nothing to do for
+  them but read it); the review's search as `tests::props::rc19_circles`;
+  its 11 older `Stuck` cases fixed; N3's comment.
 - The circle families: Hearth renames to a name Windows cannot hold,
   and every search on a Windows volume too; one fault found and fixed
   (`Planner::held_where_it_is`). docs/decisions.md has both.

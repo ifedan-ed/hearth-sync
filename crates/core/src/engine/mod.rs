@@ -415,6 +415,21 @@ pub struct Engine<S: Store> {
     /// listed against it, so that a changed node finds them without a
     /// walk of the whole map (kept by `list_against` and `unlist`).
     listed_for: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    /// The nodes that wait for a listed item at the end of a way of waits
+    /// (`Planner::wait_on_the_way`), each with the nodes on that way before
+    /// the item: a change of any of them wakes it (the thirteenth review's
+    /// F2). Memory only: at a start every listed item is planned again,
+    /// which wakes those waiting for it, and their ways are found again.
+    watching: BTreeMap<NodeId, Vec<NodeId>>,
+    /// `watching` the other way round: for each node on a way, the nodes
+    /// that watch it (kept by `watch` and `unwatch`).
+    watched_by: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    /// Whether the nodes waiting for any operation were planned once more
+    /// since the last pass that planned an operation (`list_stuck`): a
+    /// wait for any operation decided before another node's wait put it
+    /// inside a listing is decided again once before anything is listed
+    /// `Stuck` (the thirteenth review's search, seed 633689).
+    stall_replanned: bool,
     /// The roots of the mounts, each with whether its mount has left,
     /// as the store has them; read once and kept until a batch writes a
     /// mount (`durable`). A read of a folder asks of every folder it
@@ -609,6 +624,9 @@ impl<S: Store> Engine<S> {
             durability: durable::Durability::at_start(),
             blocked_on: BTreeMap::new(),
             listed_for: BTreeMap::new(),
+            watching: BTreeMap::new(),
+            watched_by: BTreeMap::new(),
+            stall_replanned: false,
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeMap::new(),
@@ -1116,6 +1134,14 @@ impl<S: Store> Engine<S> {
         for listed in self.listed_for.remove(&n).unwrap_or_default() {
             self.blocked_on.remove(&listed);
         }
+        // A node that is gone watches no way; those that watched it were
+        // woken by its removal and find their ways again.
+        Self::unwatch(&mut self.watching, &mut self.watched_by, n);
+        for waiter in self.watched_by.remove(&n).unwrap_or_default() {
+            if let Some(way) = self.watching.get_mut(&waiter) {
+                way.retain(|m| *m != n);
+            }
+        }
         self.clash_not_decided.remove(&n);
         self.scan_queue.remove(&n);
         self.missing.remove(&n);
@@ -1238,6 +1264,7 @@ impl<S: Store> Engine<S> {
             // each for the other for good (the simulator's seed 20556).
             if changed.contains(t) {
                 ws.extend(self.listed_for.get(t).into_iter().flatten().copied());
+                ws.extend(self.watched_by.get(t).into_iter().flatten().copied());
             }
             for w in ws {
                 // A node listed and taken off the dirty set by this very
@@ -1495,6 +1522,37 @@ impl<S: Store> Engine<S> {
         Self::unlist(blocked_on, listed_for, n);
         blocked_on.insert(n, holder);
         listed_for.entry(holder).or_default().insert(n);
+    }
+
+    /// Records that `waiter` waits on a way of waits through `way`: a
+    /// change of any node of it wakes `waiter` (`Engine::commit`).
+    fn watch(
+        watching: &mut BTreeMap<NodeId, Vec<NodeId>>,
+        watched_by: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
+        waiter: NodeId,
+        way: Vec<NodeId>,
+    ) {
+        Self::unwatch(watching, watched_by, waiter);
+        for n in &way {
+            watched_by.entry(*n).or_default().insert(waiter);
+        }
+        watching.insert(waiter, way);
+    }
+
+    /// Ends the record of the way `waiter` watches, if any.
+    fn unwatch(
+        watching: &mut BTreeMap<NodeId, Vec<NodeId>>,
+        watched_by: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
+        waiter: NodeId,
+    ) {
+        for n in watching.remove(&waiter).unwrap_or_default() {
+            if let Some(set) = watched_by.get_mut(&n) {
+                set.remove(&waiter);
+                if set.is_empty() {
+                    watched_by.remove(&n);
+                }
+            }
+        }
     }
 
     /// Ends the record of the holder `n` is listed against, if any.
@@ -1934,5 +1992,34 @@ mod tests {
         e.commit(vec![listing(w, ProblemKind::NameNotHoldable)])
             .expect("committed");
         assert!(!dirty(&e, w), "nor its own listing");
+    }
+
+    /// A node that waits behind a listed item is woken by a change of any
+    /// node on its way (the thirteenth review's F2), and no longer once
+    /// its way is dropped.
+    #[test]
+    fn a_wait_behind_a_listing_is_woken_by_its_way() {
+        let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX))
+            .expect("valid settings");
+        let (listed, on_way, w) = (NodeId(10), NodeId(11), NodeId(12));
+        let mount = MountId("home".into());
+        e.commit(vec![
+            Write::PutNode(listed, mount.clone()),
+            Write::PutNode(on_way, mount.clone()),
+            Write::PutNode(w, mount),
+            listing(listed, ProblemKind::NameRefused),
+        ])
+        .expect("committed");
+        e.commit(vec![Write::ClearDirty(on_way), Write::Wait(w, listed)])
+            .expect("committed");
+        Engine::<MemStore>::watch(&mut e.watching, &mut e.watched_by, w, vec![on_way]);
+        assert!(!dirty(&e, w));
+        e.commit(vec![Write::MarkDirty(on_way)]).expect("committed");
+        assert!(dirty(&e, w), "a change on its way wakes it");
+        e.commit(vec![Write::ClearDirty(on_way), Write::Wait(w, listed)])
+            .expect("committed");
+        Engine::<MemStore>::unwatch(&mut e.watching, &mut e.watched_by, w);
+        e.commit(vec![Write::MarkDirty(on_way)]).expect("committed");
+        assert!(!dirty(&e, w), "its way dropped, that change does not");
     }
 }
