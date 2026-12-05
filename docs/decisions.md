@@ -2,6 +2,90 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: R1's line after the sixth review: E80 (seed 20607), the lead's rulings on the line pinned, and the rewrite's mutants
+
+- E80, the simulator's seed 20607 at 6f067cd: the device asked about
+  "60 of 1". The person removed a folder of 60 files while offline and
+  the web renamed it; the device asked, the person answered; online, the
+  rename made the approved delete no longer as shown, and its 60 files
+  were counted afresh, while their approved marks (a question writes
+  nothing of its pass) were taken for files an approval is still
+  removing and left out of the line. The line now leaves out only
+  approved removals that this count does not hold afresh (`mass_line`).
+  Scene `mass_guard_edges::seed_20607_a_question_never_names_more_files_than_its_line`
+  (fails at 77aa78c: f3-e80-before.log). The property checks the same
+  for every question it meets (a question never names more files than
+  its line); its random runs have no folders and did not meet this shape.
+- The lead's rulings on the line, as the code has them: (b) the line is
+  the files that stay now plus the count's own that left; 99 of 400 asks
+  nothing, 100 of 400 is a quarter and not above it, 101 asks
+  (`tests/r1_line_rulings.rs`); (a) files moved out of the mount, once
+  heard of, do not stay: the one-read form asked 191 of 200 at 6f067cd
+  (f3-r1rulings-1.log), not kept as a scene; `rc12_a3b` is its read-apart
+  form. E79 (the simulator's mg-1c) was the simulator's world's own fault
+  (its count did not end with its quiet day); the engine asked "140 of
+  149" before any went (f4-e79-replay.log).
+- The rewrite's mutants: MG1 to MG5, MG7, MG9 and N5a to N6d, SM1 to SM10
+  as the end-head list says. Two pieces were taken out as redundant
+  (above). Three survive, with the scene written for each in
+  `tests/mass_guard_edges.rs`, which passes with them too:
+  - MG12 (a count's items counted already though the count ran out): an
+    untested branch. A count that ran out is ended by the slow timer's
+    reading of the quiet periods, which runs before planning whenever it
+    is due (a start, and every `problem_retry_s`); only a pass in the
+    hour between a quiet day's end and that reading that plans an item of
+    the ended count again reaches it, and no scene builds that hour.
+  - MG8 (the passes not held back while a turned-back download leaves
+    the journal) and MG13 (an approval of a folder's delete kept by the
+    files' own plans): the scenes reach the shapes and end the same with
+    the mutants; what else ends them was not traced. Written down, not
+    shown equivalent.
+
+## 2026-12-05: a share's folder made again empty without birth times: limit 1 when unseen, the person's when seen missing, whatever the watcher names (the outside check's nb-a-shares-folder-made-again-empty scenes; the lead's reading)
+
+On a volume without birth times that hands numbers out again, a share's
+folder (files synced) deleted by the person and made again EMPTY. The
+simulator's outside check found that the engine did neither written
+reading: only `mount_root_missing`, the files on Hearth, not on the
+device, nothing covering them. Run in the test kit with every form of
+the watcher's news (the folder above alone, the folder alone, both),
+the end hung on the news, in both cases:
+
+- Not seen in between (limit 1): news of the folder above alone took
+  the folder for the mount's under its number (empty, so the rule's
+  "the person emptied it") and never read it; the pictures of the files
+  stood as if on the disk, nothing was sent or listed. Now a mount's
+  folder known by what it holds, not by a birth time, is read whenever
+  the folder above is read (`Engine::known_by_contents`), and limit 1
+  holds as written whatever the news: the removals go, behind R1's
+  question over the line.
+- Seen missing in between (the simulator's replay had the engine list
+  `mount_root_missing` before the remake): the documents give one end,
+  which the lead confirmed: the folder made afterwards is the person's,
+  full or empty (the ruling of 2026-12-02, point 2), `mount_root_missing`
+  on the mount and `mount_place_taken` on the folder, nothing sent or
+  deleted. docs/core-design.md said such a folder "needs no rule", which
+  was not true of an empty one: `folder_known_here` took it for the
+  mount's emptied (news of both folders: the files deleted on Hearth;
+  of one: only `mount_root_missing`). Now, once the folder is read gone
+  (`absent_roots`), only a known child by number and content makes a
+  folder at its place the mount's again; an empty one, or one holding
+  only names the mount had, is the person's. The note comes back at a
+  start from the mount's listing while the folder has a base (a start
+  took the folder made while it was stopped for the mount's, emptied).
+  A folder found back as itself by its own read (news of the folder
+  alone) is planned again and read through, as when the folder above
+  finds it; before, its listing stayed for good, with and without birth
+  times.
+
+Limit 1's text stands (an empty remake between two looks cannot be told
+from the folder emptied); it now says that a folder read gone in
+between is the person's, and core-design.md's "seen missing" paragraph
+says what is done. Scenes: `tests/mount_folder_seen_missing.rs`, seven,
+each over the three forms of news: all seven fail at 84e1758
+(f1-seen-before2.log). The neighbour that must not stop (the folder put
+back whole, with and without birth times) is one of them.
+
 ## 2026-12-05: the sixth review (origin/review-core12, 60757ab): the mass-change guard computed from the store at every pass; the lead's rulings on R1's line, N5, N6 and the fifth review's N7
 
 The review's 19 scenes are kept as `tests/rc12_probes.rs` (the count's
@@ -31,16 +115,21 @@ points 1 to 6), and the code computes from the store at every pass:
   it (ended there, an item that waits would be asked about, approved
   and asked about again with no end; the lead accepted this), and loses
   it when its print changes or its count ends. The answer is taken at
-  the start of the pass, before anything is planned, and an item it
-  showed that the plan no longer holds (its node gone, or neither dirty
-  nor in the journal) is not approved.
+  the start of the pass, before anything is planned, so that pass's
+  decisions end what went away. (A first form also ended at the answer
+  the approval of an item neither dirty nor in the journal: mutant MG10
+  survived the suite, and by reading it changes nothing, since such an
+  item's change was carried out and its print with it; the code is
+  gone.)
 - F3: the print holds the entry's etag (a file whose hash Hearth does
   not know has no other mark of its content there).
 - F5: every operation in the journal that has not begun and whose
   approved change is no longer as shown is turned back together
-  (`turn_back_overtaken_approvals`), at the start of the next pass and
-  at the first such step, and no pass plans while one of them is still
-  leaving the journal (a download's temp file). The count ahead is no
+  (`turn_back_overtaken_approvals`), at the step of the first one
+  found, and no pass plans while one of them is still leaving the
+  journal (a download's temp file). (A first form swept at the start of
+  each pass as well: mutants MG6 and MG7 each survived because the
+  other place covered it; the sweep at the pass is gone.) The count ahead is no
   longer a flag kept per burst: a cut pass whose plan holds a counted
   change of an item no count holds plans the rest of the dirty nodes
   (`holds_a_change_no_count_holds`). The flag, set for one burst, hid

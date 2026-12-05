@@ -154,18 +154,6 @@ struct Fail {
     no_permission: bool,
 }
 
-/// What `Engine::turn_back_overtaken_approvals` found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TurnedBack {
-    /// Operations were turned back now: the next pass plans them.
-    Now,
-    /// One turned back earlier is still leaving the journal; nothing is
-    /// planned until it has.
-    Leaving,
-    /// Nothing is turned back.
-    None,
-}
-
 impl Fail {
     fn new(failure: Failure) -> Fail {
         Fail {
@@ -644,14 +632,13 @@ impl<S: Store> Engine<S> {
     /// out: the question came at the 51st with 21 to 39 already removed
     /// (the sixth review, F5).
     ///
-    /// Answers whether one was turned back now (`Now`), whether one turned
-    /// back earlier is still leaving the journal (`Leaving`: a download's
-    /// temp file being cleared, during which no pass plans), or neither.
-    pub(super) fn turn_back_overtaken_approvals(
-        &mut self,
-        env: &mut Env<'_>,
-    ) -> EngineResult<TurnedBack> {
-        let mut now = false;
+    /// Called at the step of the first such operation found: news that
+    /// overtakes an approval reaches the plan pass, which plans nothing of
+    /// a node in the journal, and the first step after it finds the
+    /// first one. One still leaving the journal afterwards (a download's
+    /// temp file being cleared) holds the passes back until it has left
+    /// (`turned_back_still_leaving`).
+    fn turn_back_overtaken_approvals(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
         for op in self.store.ops()? {
             if self.turned_back.contains(&op.id) {
                 continue;
@@ -670,8 +657,14 @@ impl<S: Store> Engine<S> {
             if self.store.op(op.id)?.is_some() {
                 self.turned_back.insert(op.id);
             }
-            now = true;
         }
+        Ok(())
+    }
+
+    /// Whether an operation turned back by `turn_back_overtaken_approvals`
+    /// is still leaving the journal: until it has, no pass plans, so that
+    /// the change that overtook it is counted with the others it overtook.
+    pub(super) fn turned_back_still_leaving(&mut self) -> EngineResult<bool> {
         let mut leaving = false;
         for id in std::mem::take(&mut self.turned_back) {
             if self.store.op(id)?.is_some() {
@@ -679,13 +672,7 @@ impl<S: Store> Engine<S> {
                 leaving = true;
             }
         }
-        Ok(if now {
-            TurnedBack::Now
-        } else if leaving {
-            TurnedBack::Leaving
-        } else {
-            TurnedBack::None
-        })
+        Ok(leaving)
     }
 
     /// The step of `op` by its kind.
