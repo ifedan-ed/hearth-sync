@@ -54,6 +54,7 @@ mod rc15_guard_reads;
 mod rc16_fixes;
 mod rc16_probes;
 mod rc17_probes;
+mod rc18_circle_scenes;
 mod recovery;
 mod rights_refused;
 mod rulings;

@@ -169,8 +169,10 @@ fn remote_options() -> Vec<Option<Deep>> {
 
 /// Runs every case on all the machine's threads and returns the failing
 /// ones, each with the start of its error, in the order of `cases` (so the
-/// output of a run is the same whatever the threads do).
-fn run_all<C: Sync>(
+/// output of a run is the same whatever the threads do). A case that
+/// panics (the engine's step returned an error) is a failure of its own,
+/// and the search goes on.
+pub(super) fn run_all<C: Sync>(
     cases: &[C],
     run: impl Fn(&C) -> Result<(), TestCaseError> + Sync,
 ) -> Vec<(usize, String)> {
@@ -186,8 +188,12 @@ fn run_all<C: Sync>(
                         let Some(c) = cases.get(i) else {
                             break;
                         };
-                        if let Err(e) = run(c) {
-                            mine.push((i, format!("{e}").chars().take(240).collect()));
+                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(c))) {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => {
+                                mine.push((i, format!("{e}").chars().take(240).collect()));
+                            }
+                            Err(_) => mine.push((i, "panicked".into())),
                         }
                     }
                     mine
@@ -196,7 +202,7 @@ fn run_all<C: Sync>(
             .collect();
         workers
             .into_iter()
-            .flat_map(|h| h.join().expect("a case panicked"))
+            .flat_map(|h| h.join().expect("a worker of the search"))
             .collect()
     });
     failed.sort();
@@ -258,7 +264,7 @@ fn sampled_cases(n: usize, on_device: usize, mut state: u64) -> Vec<Case> {
 /// The number of sampled cases: `HEARTH_CIRCLE_CASES` when set (150,000
 /// is the review's full search), else 2,000, a few seconds of an
 /// ordinary run.
-fn sample_size() -> usize {
+pub(super) fn sample_size() -> usize {
     match std::env::var("HEARTH_CIRCLE_CASES") {
         Ok(v) => v.parse().expect("HEARTH_CIRCLE_CASES is a number of cases"),
         Err(_) => 2_000,
