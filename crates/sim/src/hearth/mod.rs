@@ -1315,6 +1315,28 @@ impl Hearth {
         self.state.kept.values().flatten().copied().collect()
     }
 
+    /// The contents of the current files on outside storage (mounts of
+    /// kind `external` or `remote`).
+    #[must_use]
+    pub fn outside_hashes(&self) -> BTreeSet<Hash> {
+        self.state
+            .entries
+            .values()
+            .filter(|e| e.kind == Kind::File && self.mount_of(e).is_some_and(MountDef::is_outside))
+            .map(|e| Hash::of(&e.bytes))
+            .collect()
+    }
+
+    /// Whether Hearth's path `path` lies in a present outside storage.
+    #[must_use]
+    pub fn on_outside_storage(&self, path: &str) -> bool {
+        self.state.mounts.iter().any(|m| {
+            m.present
+                && m.is_outside()
+                && (path == m.path || path.starts_with(&format!("{}/", m.path)))
+        })
+    }
+
     /// Contents a backend act replaced on a mount with versions since the
     /// last call (R52's accepted risk).
     pub fn take_outside_changed(&mut self) -> Vec<Hash> {
