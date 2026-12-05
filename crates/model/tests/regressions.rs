@@ -22330,8 +22330,16 @@ fn sim_20995_a_file_hearth_renamed_out_of_sync_keeps_its_content() {
 /// against its row and keeps the person's content as a conflict copy
 /// beside `c3`. Built from the stand-in's run of the scene in which the
 /// person edits before the download (the same conflict): a step that
-/// puts `c3` on the disk, the row unchanged, goes in before the edit.
+/// puts `c3` on the disk, the row unchanged, and the engine's death go
+/// in before the edit.
 fn an_edit_over_a_download_the_record_did_not_hold() -> Trace {
+    an_edit_over_a_download_unrecorded(true)
+}
+
+/// As [`an_edit_over_a_download_the_record_did_not_hold`], with the
+/// engine's death (`died`) or without it (an answer lost, say: the record
+/// behind with no crash).
+fn an_edit_over_a_download_unrecorded(died: bool) -> Trace {
     let text = "hearth-sync-scenario 2\nseed 24\ndevice \"Lap\" ext4 +0\n---\n\
                 web mkdir \"D\"\nweb create \"D/f.txt\" c1\nsettle\nfault \"Lap\" offline\n\
                 web edit \"D/f.txt\" c3\n\"Lap\" edit \"D/f.txt\" c9\nfault \"Lap\" online\nsettle\n";
@@ -22354,8 +22362,28 @@ fn an_edit_over_a_download_the_record_did_not_hold() -> Trace {
     lap.tree = edited(&lap.tree, |tree| {
         tree.entries.insert("D/f.txt".into(), hearths);
     });
+    let mut death = placed.clone();
+    death.event = Event::Engine {
+        device: "Lap".into(),
+        action: EngineAction::Died,
+    };
     t.steps.insert(edit, placed);
+    if died {
+        t.steps.insert(edit + 1, death);
+    }
     t
+}
+
+/// The eighth review's note 4: the allowance is "after a crash"; without
+/// one the person's replaced `c3` staying as a copy is reported.
+#[test]
+fn review8_note_4_the_copy_after_a_download_unrecorded_needs_a_crash() {
+    let t = an_edit_over_a_download_unrecorded(false);
+    assert!(
+        reported(&t, Guarantee::I7, "content c3 gone"),
+        "{}",
+        all_found(&t)
+    );
 }
 
 /// The lead: "where its own record did not yet hold that the file had
@@ -24024,4 +24052,112 @@ fn ruling_403_move_undone_although_the_read_confirms_the_rights_is_reported() {
     // (The rule's other inputs: refused once against rights then taken
     // away, the undo is R18's.)
     assert_eq!(check_moves_undone_unread(&rights_403_move(true)), vec![]);
+}
+
+/// The eighth review's note 5: the kept folder's row was excused at any
+/// path while the device listed some folder `kept_for_ignored`. The row
+/// excused is that folder's own (at its place, or one its person moved
+/// it from). Seed 21407's scene with a file `x` synced beside it, whose
+/// synced row is shown as the gone folder's: a stale row the kept folder
+/// `trailing.` (once `d2`) does not answer for.
+#[test]
+fn review8_note_5_a_kept_folder_excuses_its_own_row_only() {
+    let text = SEED_21407.replace(
+        "web create \"d2/f7.txt\" c4\n",
+        "web create \"d2/f7.txt\" c4\nweb create \"x\" c50\n",
+    );
+    let sc = Scenario::parse(&text).expect("the scenario");
+    let folder = run(&sc, Mutant::None)
+        .steps
+        .iter()
+        .find(|s| matches!(s.event, Event::Settled))
+        .and_then(|s| s.after.devices["Lap"].synced.id_at("d2"))
+        .expect("the folder's entry");
+    let t = last_settled_changed(&sc, |s| {
+        let lap = s.devices.get_mut("Lap").expect("the device");
+        assert!(lap.tree.hash_at("x").is_some_and(|h| h == "c50"));
+        assert!(lap.listed.values().any(|why| why == "kept_for_ignored"));
+        lap.synced = edited(&lap.synced, |t| {
+            t.entries.insert("x".into(), Kind::Folder);
+            t.ids.insert("x".into(), folder);
+        });
+    });
+    assert!(
+        check_trace(&t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8
+                && v.path.as_deref() == Some("x")
+                && v.expected.starts_with("the synced tree to record")),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The eighth review's note 6: the ruling of 2026-12-05 on a FOLDER
+/// Hearth moves into a folder the device cannot hold ("stays at its
+/// synced place with what is in it, listed `other_name`, its contents
+/// syncing by identity") had a decision-table test only. The checker's
+/// side: the folder `g` moved by the web into `what?` (FAT cannot hold
+/// the name) stays on Phone-1 with `k.txt`; a device that takes them away
+/// instead is reported.
+const FOLDER_INTO_AN_UNHELD_FOLDER: &str = r#"hearth-sync-scenario 2
+seed 20984
+device "Phone-1" fat -18000
+---
+web mkdir "g"
+web create "g/k.txt" c5
+settle
+web mkdir "what?"
+web rename "g" "what?/g"
+settle
+"#;
+
+#[test]
+fn review8_note_6_a_folder_moved_into_a_folder_the_device_cannot_hold_stays() {
+    let sc = Scenario::parse(FOLDER_INTO_AN_UNHELD_FOLDER).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    let (_, phone) = trees_at_settled(&t, 1, "Phone-1");
+    assert_eq!(phone.hash_at("g/k.txt").map(String::as_str), Some("c5"));
+    // The device that takes the folder and its file away, its listing
+    // with them.
+    let away = settled_changed(&sc, 1, |s| {
+        let phone = s.devices.get_mut("Phone-1").expect("the device");
+        phone.tree = edited(&phone.tree, |tree| {
+            tree.entries.remove("g/k.txt");
+            tree.entries.remove("g");
+        });
+        phone.listed.retain(|at, _| at.path() != "g");
+    });
+    assert!(
+        check_trace(&away, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8
+                && v.path.as_deref() == Some("what?/g/k.txt")
+                && v.expected.starts_with("an item this device synced that Hearth moved into a folder it cannot hold stays")),
+        "{}",
+        all_found(&away)
+    );
+    // And so it is with no listing left but the folder's (the model's
+    // reading before the ruling, which nothing reported).
+    let old_reading = settled_changed(&sc, 1, |s| {
+        let phone = s.devices.get_mut("Phone-1").expect("the device");
+        phone.tree = edited(&phone.tree, |tree| {
+            tree.entries.remove("g/k.txt");
+            tree.entries.remove("g");
+        });
+        phone.listed.retain(|at, _| at.path() == "what?");
+    });
+    assert!(
+        check_trace(&old_reading, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8 && v.path.as_deref() == Some("what?/g")),
+        "{}",
+        all_found(&old_reading)
+    );
 }

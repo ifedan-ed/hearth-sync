@@ -21,6 +21,7 @@ repository.
 | the same for a move (R18/R46) | 0ba826b's checker | `ruling_403_move_*` (2) |
 | a move undone although the read after the 403 confirms the rights | 3f54258's checker; the second 403's allowance by a revert | `ruling_403_move_undone_although_the_read_confirms_the_rights_is_reported` |
 | an unread file: no row, `name_clash` beside it, the copy after the read | 0ba826b's checker; 0ba826b's stand-in | `ruling_unread_*` (2) |
+| review notes 4, 5, 6 (a crash for the copy's allowance; a kept folder's own row; a folder kept out of an unheld folder) | 2d15e0e's checker | `review8_note_4_*`, `review8_note_5_*`, `review8_note_6_*` |
 | `nfs` and its readings | 0ba826b does not know the volume; with the readings switched off the two reading tests fail | `nfs_*` (3) |
 
 New words: `admin share-perms "<mount>" <bits>`, the volume `nfs`
@@ -31,42 +32,6 @@ lib 110, decision_table 92, mutants 57, properties 2 (default seeds),
 regressions 634, replay 1, rulings 34 passed. Not run on this head yet
 when this entry was written: the release suites and the proof of
 record.
-
-## 2026-12-05 (early): case (b) of a mount moved onto the person's folder, mounts by what the device was told (sync-model, branch model-fix, not merged; HALF DONE, the proof of record not run)
-
-On top of d9009f4. Rulings quoted in docs/model.md, "A mount synced
-here, moved onto the person's folder" and "Mounts by what the device
-was told". Reverts as in the entry below (a scratch copy of the tree
-with a build of its own, debug, the test machine).
-
-| Change | Reverted | Fails without it |
-| --- | --- | --- |
-| case (b), stand-in: the hold has the mount's root and the person's folder only | the case's branch in `hold_back` | `seed_21045_case_b_a_synced_mount_moved_onto_the_persons_folder_syncs_through_the_pair` |
-| the synced mount's root covers nothing below it | `synced_roots` | both `seed_10299_*` |
-| I3 lets the mount's own content through | `from_the_mounts_own_folder` | `seed_21045_case_b_*`, `ruling_holds_point_1_an_edit_*` |
-| the place's listings explain the root alone | `holds_the_place_alone` | `seed_21045_companion_*`, `seed_21031_companion_*`, `seed_10299_companion_*`, `ruling_holds_point_1_companion_*` |
-| such a mount is no waiting mount | both `!synced_at_old_place` | six `ruling_holds_*` companions (`frozen_share_reported`: no "edit behind a hold") |
-| told, stand-in: a share back at its place before the device's next round never left for it | the arm in `tell_share_back` | `seed_113_a_returning_mount_keeps_its_versions` |
-| told, stand-in: an untold leave's root is a present mount's | the chain in `mount_roots_as_told` | `seed_20837_a_mount_is_judged_by_what_the_device_was_told` |
-| told, history: a removal before the device is told makes the root missing | `believed` in `note_roots_missing` | both `seed_20837_*` |
-| told, outcome: a change waits in a departed folder only on a told device | the filter on `departed_folders` | `seed_113_companion_a_second_copy_is_reported` |
-| a newly listed departed folder is judged by the folder | the `departed_folder` call in `listed_gone_while_present` | `seed_22635_the_departed_folder_is_where_the_device_knew_it` |
-| a told leave ends the removed root's hold, stand-in | the removal after `share_left_on` | `ruling_a_removed_roots_hold_ends_when_the_device_is_told_the_mount_left` |
-| the same, history | the removal in `note_told` | that test and its companion |
-
-Assertions changed in older regressions, scenarios untouched, as the
-lead's decision requires (listed in docs/model.md): 18 tests of
-`seed_14152_*`, `ruling_holds_*`, `review6_finding_2_*`,
-`seed_10299_companion_*`.
-
-Run on the test machine at this commit's tree (debug): `ci/cargo.sh
-test -p hearth-sync-model --locked --lib --test mutants --test rulings
---test decision_table --test replay --test regressions`: 110, 56, 34,
-92, 1 and 584 passed, 0 failed; `ci/cargo.sh clippy -p
-hearth-sync-model --all-targets --locked -- -D warnings` and `ci/cargo.sh
-fmt --all --check` clean. `--test properties` with its default seeds
-passed before the last two changes (the hold's end, the lints) and was
-not run again. Not run: the release suites, the proof.
 
 ## 2026-12-05: where the model stands (sync-model, branch model-fix, not merged; HALF DONE)
 
@@ -105,6 +70,42 @@ Ruled and not built:
   repository), the delete-and-recreate scene behind a hold, and the
   simulator's seed 43 (a conflict copy of a conflict copy passes I9;
   not looked into).
+
+## 2026-12-05 (early): case (b) of a mount moved onto the person's folder, mounts by what the device was told (sync-model, branch model-fix, not merged; HALF DONE, the proof of record not run)
+
+On top of d9009f4. Rulings quoted in docs/model.md, "A mount synced
+here, moved onto the person's folder" and "Mounts by what the device
+was told". Reverts as in the entry below (a scratch copy of the tree
+with a build of its own, debug, the test machine).
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| case (b), stand-in: the hold has the mount's root and the person's folder only | the case's branch in `hold_back` | `seed_21045_case_b_a_synced_mount_moved_onto_the_persons_folder_syncs_through_the_pair` |
+| the synced mount's root covers nothing below it | `synced_roots` | both `seed_10299_*` |
+| I3 lets the mount's own content through | `from_the_mounts_own_folder` | `seed_21045_case_b_*`, `ruling_holds_point_1_an_edit_*` |
+| the place's listings explain the root alone | `holds_the_place_alone` | `seed_21045_companion_*`, `seed_21031_companion_*`, `seed_10299_companion_*`, `ruling_holds_point_1_companion_*` |
+| such a mount is no waiting mount | both `!synced_at_old_place` | six `ruling_holds_*` companions (`frozen_share_reported`: no "edit behind a hold") |
+| told, stand-in: a share back at its place before the device's next round never left for it | the arm in `tell_share_back` | `seed_113_a_returning_mount_keeps_its_versions` |
+| told, stand-in: an untold leave's root is a present mount's | the chain in `mount_roots_as_told` | `seed_20837_a_mount_is_judged_by_what_the_device_was_told` |
+| told, history: a removal before the device is told makes the root missing | `believed` in `note_roots_missing` | both `seed_20837_*` |
+| told, outcome: a change waits in a departed folder only on a told device | the filter on `departed_folders` | `seed_113_companion_a_second_copy_is_reported` |
+| a newly listed departed folder is judged by the folder | the `departed_folder` call in `listed_gone_while_present` | `seed_22635_the_departed_folder_is_where_the_device_knew_it` |
+| a told leave ends the removed root's hold, stand-in | the removal after `share_left_on` | `ruling_a_removed_roots_hold_ends_when_the_device_is_told_the_mount_left` |
+| the same, history | the removal in `note_told` | that test and its companion |
+
+Assertions changed in older regressions, scenarios untouched, as the
+lead's decision requires (listed in docs/model.md): 18 tests of
+`seed_14152_*`, `ruling_holds_*`, `review6_finding_2_*`,
+`seed_10299_companion_*`.
+
+Run on the test machine at this commit's tree (debug): `ci/cargo.sh
+test -p hearth-sync-model --locked --lib --test mutants --test rulings
+--test decision_table --test replay --test regressions`: 110, 56, 34,
+92, 1 and 584 passed, 0 failed; `ci/cargo.sh clippy -p
+hearth-sync-model --all-targets --locked -- -D warnings` and `ci/cargo.sh
+fmt --all --check` clean. `--test properties` with its default seeds
+passed before the last two changes (the hold's end, the lints) and was
+not run again. Not run: the release suites, the proof.
 
 ## 2026-12-05: a folder moved into a folder the device cannot hold stays too (sync-model, branch model-fix, not merged)
 

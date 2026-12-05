@@ -1385,8 +1385,23 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         .iter()
         .map(|(name, d)| (name.clone(), d.tree.clone()))
         .collect();
+    // The devices whose engine died since the last settled point: the
+    // lead's allowance on `crash-replace-file-*` is "after a crash" (the
+    // eighth review's note 4: without one it let a needless copy stay
+    // where a lost answer alone left the record behind).
+    let mut died: BTreeSet<String> = BTreeSet::new();
     for (i, step) in trace.steps.iter().enumerate() {
         note_mount_folders(&mut mount_folders, trace.before(i));
+        match &step.event {
+            Event::Settled => died.clear(),
+            Event::Engine {
+                device,
+                action: crate::trace::EngineAction::Died,
+            } => {
+                died.insert(device.clone());
+            }
+            _ => {}
+        }
         if let Event::Engine {
             device,
             action:
@@ -1636,6 +1651,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // needless conflict copy after a crash is acceptable; a
                 // lost edit never is."
                 if let Side::Device(d) = &side
+                    && died.contains(d)
                     && before
                         .device(d)
                         .is_some_and(|dv| held_unrecorded(dv, &before.server.tree, &file))

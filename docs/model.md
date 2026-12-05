@@ -2428,6 +2428,24 @@ more of the same kind were found and pinned the same way:
 `plan_ruling_companion_a_kept_creates_*`, the companion inside
 `sim_21031_*`, `sim_20983_companion_*`.
 
+The review's notes. Note 4: the allowance for a conflict copy after a
+download the record did not hold (`outcome::held_unrecorded`) is "after
+a crash", and now asks for one: the device's engine died since the last
+settled point (`review8_note_4_*`; the scene of
+`race_a_conflict_copy_*` now carries the death it described). Note 5:
+the row a kept folder keeps at its last agreed place is excused only as
+that folder's own: at the place the listed folder stands for or one its
+person moved it from (`check::row_of_a_kept_folder`,
+`review8_note_5_*`). Note 6: the checker's side of the ruling on a
+folder Hearth moves into a folder the device cannot hold: an item the
+device synced that Hearth has inside a folder it lists `device_refused`
+is held on the device, through its pair (`check_kept_out_of_unheld_folders`;
+`review8_note_6_*`: the folder taken away with its file, under its own
+listings or under the folder's alone, the model's reading before the
+ruling, which nothing reported). Note 7 (the pause rule read, not
+attacked) names no fault, and none was found; nothing changed. Note 8:
+docs/progress.md is newest first again.
+
 The simulator's seed 43 (and 21101): a conflict copy of a conflict copy
 passed the model's I9, which checked a copy's name for its form and its
 device only; a trace with the engine's one copy named as a copy of a
