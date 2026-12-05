@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::engine::{Event, PauseReason};
-use crate::testkit::Fault;
 use crate::tree::ProblemKind;
 
 fn kinds(e: &Engine<MemStore>) -> Vec<ProblemKind> {
@@ -37,7 +36,10 @@ fn r18_a_read_only_move_is_undone_and_not_listed() {
 }
 
 /// R18: a 403 that comes late (the rights changed and the device has not
-/// read the mounts yet) also undoes the move.
+/// read the mounts yet) also undoes the move, once the mounts read shows
+/// the rights gone (the lead's ruling of 2026-12-05: a 403 against the
+/// rights held reads them first; tests/rights_refused.rs has the other
+/// ends).
 #[test]
 fn r18_a_late_refusal_undoes_the_move() {
     let (mut w, mut e) = synced(101, VolumeRules::LINUX, &[(&["a", "f.txt"], b"f")]);
@@ -45,11 +47,7 @@ fn r18_a_late_refusal_undoes_the_move() {
     run(&mut w, &mut e);
     w.fs.rename(&["a", "f.txt"], &["b", "f.txt"]);
     // The move's request meets the new rights first.
-    w.remote.faults.push_back(Fault::RefuseRequest(
-        "move".into(),
-        403,
-        "no_permission".into(),
-    ));
+    w.remote.home_mut().perms = 1;
     run(&mut w, &mut e);
     assert!(w.fs.exists(&["a", "f.txt"]) && !w.fs.exists(&["b", "f.txt"]));
     assert_converged(&w, &e);

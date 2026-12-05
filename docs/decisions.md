@@ -2,6 +2,87 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the fourth review (origin/review-core10): three must-fix items and the lead's ruling on R18 and R46
+
+Each fix with a scene that fails on the code before it (logs in the
+engine author's `.work`, e6-*). The review's own scenes are kept as
+`tests/rc10_probes.rs`.
+
+Must fix 1 (R22). The note that a write was refused for rights the
+device holds (`refused_against_held_rights`) is a fact about Hearth's
+rights, and outlived `epoch`, `ahead` and `invalid`: the first refusal
+after a restore counted as the second, and the item stayed listed
+`read_only` and unsent for good with every right given.
+`drop_held_of_mount` drops it with the rest. Scenes:
+`rights_refused::a_refusal_against_held_rights_is_forgotten_at_a_restore`,
+`..._at_a_cursor_ahead`, `..._at_an_invalid_cursor` (all three fail
+before: e6-mf1-before.log; pass: e6-mf1-after.log), and the review's
+`rc10_a1`. The other memory added since 25b7cf4, looked at for the
+same mistake: `old_places` (the engine's own renames on the disk),
+`listed_for` (who is listed against whom, decided again when each node
+is planned, and a resync marks every node of the mount dirty),
+`mount_roots` (dropped at every batch that writes a mount) and
+`held_up_outside` (that the outside did not take a step: it changes
+only what a later save counts for `still_changing`, never a request;
+dropped by the next read that finds the file changed). None is a fact
+of Hearth that a decision about Hearth uses after a resync.
+
+Must fix 2 and N1 (R1). The pass after the person's answer took the
+answer for whatever plan it held, judged by the counts per mount and
+side, and set those counts to nothing: the files shown put back and as
+many others changed before that pass went with no question, and so
+did a different plan of the same size (the token named only the
+counts). Now the question keeps the items it counted
+(`ShownMassChange`); the answer approves exactly those, the counts it
+named start afresh, and anything planned beyond them is counted from
+there, and asked about over the line (`approve_what_was_shown`). The
+token names the items too. Seed 21253's case (the plan shrank before
+the pass after the answer) holds: the items still planned are among
+those shown. A test that wanted a grown plan asked about as a whole
+(`an_approval_is_not_taken_for_a_count_that_names_more_than_was_shown`)
+is rewritten to the lead's rule: the nineteen not shown run on, and the
+count goes on from them
+(`an_approval_covers_the_items_shown_and_what_was_planned_beyond_them_counts_on`,
+fails before: e6-mf2-rv8-before.log). The review's `rc10_a2` scenes
+fail before (e6-rc10-old.log) and pass (e6-mf2-after.log).
+`MassChangeView::token` is public: its meaning changed (it names the
+items), its type did not.
+
+Must fix 3 (I10). A file that must come back under the name it had
+(seed 21045's rule), where another item holds that name exactly and
+Hearth has that item there too, waited for the holder for good and was
+listed `Stuck`, the engine's fault word. The holder has nowhere to go:
+the item is a name another item holds (R42), listed `name_clash`
+against it and planned again when it changes or goes; the entry stays
+on Hearth (`Planner::check_local_target`). The executor's look needs
+nothing more: the steps that make an item at a new name look at the
+disk and the store first (`name_taken_locally`); a check added there
+was told by no scene and is not kept. Scenes: the review's `rc10_a3`
+(a file and a folder holding the name) and
+`unconverged::seed_21045_a_file_whose_old_name_is_taken_after_the_plan_is_listed_as_a_name_clash`
+(the name taken after the plan); both fail before
+(e6-mf3-n2-before.log).
+
+The lead's ruling of 2026-12-05 on R18 and R46 (the review's N2). A
+move or rename the person made, refused 403 `no_permission` though the
+rights the device holds allow it, has not shown that the rights
+changed until the mounts are read: R18 speaks of a refusal "after the
+rights changed". So it follows the rule of a write: the mounts are read
+once and the move planned again on the answer. Rights confirmed gone:
+R18 as written (undone, or listed `read_only_move` where the item
+cannot go back). Rights allow it: sent again, once. A second 403
+against rights just confirmed: undone by R18, with no further request
+and no timer (R46). A refusal the held rights already explain is
+undone at once, as before (`op_move_remote`). Scenes in
+tests/rights_refused.rs: sent again after one read
+(`a_rename_refused_against_the_rights_held_is_sent_again_after_one_read_of_the_mounts`),
+refused again and undone (`a_rename_refused_again_against_rights_just_confirmed_is_undone`),
+both failing before; rights truly gone, undone after the read (a
+neighbour that passed before); and the review's `rc10_a5`. The older
+`rulings::r18_a_late_refusal_undoes_the_move` injected a refusal with
+the rights unchanged on Hearth; it now takes the rights away on Hearth,
+which is what it describes.
+
 ## 2026-12-05: the survivors at 6947237 (MH5, MH9, RR10, SD3, SD4; HB1 and SP3 of the round before; NB2 and NB4 again)
 
 Each mutant of the list that survived the whole core library suite at

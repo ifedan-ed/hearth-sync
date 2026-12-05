@@ -798,6 +798,59 @@ fn seed_21045_a_deleted_file_hearth_moved_to_a_name_the_volume_cannot_hold_comes
     }
 }
 
+/// Seed 21045's file coming back under the name it had, where the
+/// person makes a file of that name after the plan and the engine reads
+/// it before the download's step. The step does not go (the name is no
+/// longer free: `hearth_still_holds_it_there`); the item is planned
+/// again and listed as a name another item holds (R42, the fourth
+/// review's must fix 3), the person's file untouched, Hearth's entry
+/// kept.
+#[test]
+fn seed_21045_a_file_whose_old_name_is_taken_after_the_plan_is_listed_as_a_name_clash() {
+    let (mut w, mut e) = seed_21045_scene(21_048);
+    w.fs.remove(&["Team (2)", "f4.txt"]);
+    w.remote
+        .client_move(&["Team (2)", "f4.txt"], &["Team", "time 10:30"]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team (2)"])));
+    e.notify(Event::RemoteHint);
+    let planned = |e: &Engine<MemStore>| {
+        e.observe()
+            .expect("observable")
+            .ops
+            .iter()
+            .any(|o| o.kind == crate::tree::OpKind::Download)
+    };
+    for _ in 0..BOUND {
+        if planned(&e) {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert!(planned(&e), "the file is to come back\n{}", shown(&w, &e));
+    w.fs.write(&["Team", "f4.txt"], b"mine");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "f4.txt"]).as_deref(),
+        Some(&b"mine"[..]),
+        "{}",
+        shown(&w, &e)
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "time 10:30"]).as_deref(),
+        Some(&b"c2"[..])
+    );
+    let l = listed(&e);
+    assert!(
+        l.iter()
+            .any(|(k, p, _)| *k == ProblemKind::NameClash && p == "Team/time 10:30"),
+        "{l:?}\n{}",
+        shown(&w, &e)
+    );
+    assert!(l.iter().all(|(k, _, _)| *k != ProblemKind::Stuck), "{l:?}");
+    assert_nothing_lost(&w, &[b"c2", b"mine"]);
+}
+
 /// Seed 21045's shape for a folder, with Hearth's rename coming between
 /// the plan that brings the folder back and its step (the executor's
 /// look before a folder is made, `hearth_still_holds_it_there`). A

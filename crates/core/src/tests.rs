@@ -32,6 +32,7 @@ mod r1_quiet;
 mod r42_r51;
 mod r52;
 mod r53;
+mod rc10_probes;
 mod recovery;
 mod rights_refused;
 mod rulings;

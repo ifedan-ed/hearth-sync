@@ -1421,9 +1421,10 @@ impl<S: Store> Engine<S> {
             OpKind::UploadNew | OpKind::MkdirRemote => Perms::CREATE,
             OpKind::DeleteRemote | OpKind::DeleteRemoteFolder => Perms::DELETE,
             // A conflict copy's rename and a circle's moves come here
+            // through `fail_op`
             // (`a_refused_rename_the_held_rights_explain_reads_no_mounts`);
-            // a move the person made has its own answer to 403, in
-            // `op_move_remote`, and never does.
+            // a move the person made through `op_move_remote`, whose
+            // answer to 403 ends in R18.
             OpKind::MoveRemote | OpKind::ConflictAsideRemote | OpKind::SwapRemote => {
                 Perms::DELETE | Perms::CREATE
             }
@@ -1578,6 +1579,10 @@ impl<S: Store> Engine<S> {
         // told here for a folder made again; a file's download meets
         // the etag check first, as Hearth's move gives a new etag
         // (`seed_21045_a_folder_whose_return_was_planned_...`).
+        // Whether that name is still free is not asked here: the steps
+        // that make an item at a new name look at the disk and the store
+        // first (`op_download`, `op_mkdir_local`: `name_taken_locally`),
+        // and the planner lists the clash (R42).
         let base_name = rec.synced.as_ref().map(|s| to_nfc(&s.name));
         Ok(target.is_some()
             && target == base_name
@@ -4045,10 +4050,26 @@ impl<S: Store> Engine<S> {
                 }
             }
             Err(e) if e.code() == Some(&ErrorCode::NoPermission) => {
-                // Refused for lack of rights (they changed meanwhile): the
-                // local move is undone (R18), and the mounts read again.
-                self.refused_moves.insert(op.node);
-                self.mounts_stale = true;
+                // A refusal the rights the device holds do not explain, the first since
+                // they were confirmed, has not shown that the rights
+                // changed until that read says so (the lead's ruling of
+                // 2026-12-05 on R18 and R46): the move is planned again on
+                // the answer, sent once more where the rights allow it, and
+                // undone by R18 where they are gone. Otherwise (the rights
+                // held explain it, or they were just confirmed and Hearth
+                // refuses again) the local move is undone (R18); the
+                // mounts are read for a refusal the rights held explain,
+                // as before, and not for the repeat (no further request).
+                if self.held_rights_allow(op)? {
+                    if self.refused_against_held_rights.insert(op.node) {
+                        self.mounts_stale = true;
+                    } else {
+                        self.refused_moves.insert(op.node);
+                    }
+                } else {
+                    self.refused_moves.insert(op.node);
+                    self.mounts_stale = true;
+                }
                 fail(Fail::replan())
             }
             Err(e) => fail(Fail::remote(&e)),
