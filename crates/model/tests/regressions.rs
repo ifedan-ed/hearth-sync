@@ -25543,3 +25543,127 @@ fn sim_21612_the_folders_row_wins_once_hearth_deleted_the_old_entry() {
         kept.steps[settled].after.devices["Desk"].tree.entries
     );
 }
+
+/// The readings' guard against a move across the folder's edge (the
+/// lead, on the ninth review's mutant `reading-crossing-allowed`): on
+/// `nfs`, the person deletes the mount's folder, makes it again and moves
+/// home's `x` into it under the name the mount had (`Team/a`). The moved
+/// file has an identity of its own: no reading is given, and by the exact
+/// reading the folder made again is the person's. An engine that reads
+/// it as limit 2 (the known folder, `Team/a` edited) puts the person's
+/// home file into the share over its file and deletes it from home: it
+/// is reported.
+#[test]
+fn nfs_a_move_across_the_folders_edge_gives_no_reading() {
+    // (Also with a refusal of Hearth's before, after which no window of
+    // the run is exact: the retelling is then judged by the general
+    // statement only.)
+    for before in ["", "web create \"z\" c8\nadmin refuse \"z\" locked\n"] {
+        let scene = |acts: &str| {
+            let text = format!(
+                "hearth-sync-scenario 2\nseed 95\ndevice \"Lap\" nfs +0\n\
+                 mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=team\n---\n\
+                 web create \"Team/a\" c1\nweb create \"x\" c7\n{before}settle\nfault \"Lap\" offline\n\
+                 {acts}fault \"Lap\" online\nsettle\n"
+            );
+            Scenario::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"))
+        };
+        let t = told_on(
+            &scene,
+            "\"Lap\" delete \"x\"\n\"Lap\" edit \"Team/a\" c7\n",
+            "\"Lap\" delete \"Team\"\n\"Lap\" mkdir \"Team\"\n\"Lap\" rename \"x\" \"Team/a\"\n",
+        );
+        let end = &t.steps.last().expect("a step").after;
+        assert_eq!(
+            end.server.tree.hash_at("Team/a").map(String::as_str),
+            Some("c7")
+        );
+        assert!(
+            !check_trace(&t, &CheckConfig::plan_defaults()).is_empty(),
+            "{before}: nothing found"
+        );
+    }
+}
+
+/// The readings' guard that a folder stands at the place at the window's
+/// end (the mutant `reading-of-any-folder-kind-at-the-end`): on `nfs`,
+/// the person deletes the mount's folder, or puts a file at its place;
+/// no reading is given. An engine that reads the folder as emptied
+/// (limit 1) and deletes the share's `Team/a` on Hearth is reported.
+#[test]
+fn nfs_no_reading_where_no_folder_stands_at_the_place() {
+    use hearth_sync_model::trace::{Condition, Outcome, Request, RequestKind, Write, WriteOp};
+    // (Also with the web's changes in the window, and with a refusal of
+    // Hearth's, after which no window of the run is exact: a reading
+    // that keeps the folder in its acts while the disk lacks it is then
+    // judged by the general statement only.)
+    for acts in [
+        "\"Lap\" delete \"Team\"\n",
+        "\"Lap\" delete \"Team\"\n\"Lap\" create \"Team\" c9\n",
+        "\"Lap\" delete \"Team\"\nweb create \"Team/b\" c8\n",
+        "\"Lap\" delete \"Team\"\nweb create \"z\" c8\nadmin refuse \"z\" locked\n",
+    ] {
+        let mut t = run(&nfs_scene("nfs", acts), Mutant::None);
+        // At once when Lap comes back, before its engine's first step.
+        let at = 1 + t
+            .steps
+            .iter()
+            .position(|s| {
+                matches!(
+                    s.event,
+                    Event::Fault {
+                        fault: hearth_sync_model::scenario::FaultOp::Online,
+                        ..
+                    }
+                )
+            })
+            .expect("Lap comes back");
+        let entry = t.steps[at].after.server.tree.id_at("Team/a");
+        assert!(entry.is_some(), "{acts}: the share's file on Hearth");
+        let delete = EngineAction::Request(Request {
+            kind: RequestKind::Write(Write {
+                op: WriteOp::DeleteFile,
+                path: "Team/a".into(),
+                entry,
+                condition: Some(Condition::Version("c1".into())),
+                before: Some("c1".into()),
+                epochs: None,
+            }),
+            outcome: Outcome::Done,
+        });
+        let mut after = t.steps[at - 1].after.clone();
+        // (Hearth keeps the content in its trash, R52.)
+        let id = entry.expect("the entry");
+        let gone = |s: &mut Snapshot| {
+            s.server.tree = edited(&s.server.tree, |tree| {
+                tree.entries.remove("Team/a");
+                tree.ids.remove("Team/a");
+            });
+            s.server.kept.entry(id).or_default().insert("c1".into());
+            for d in s.devices.values_mut() {
+                d.synced = edited(&d.synced, |tree| {
+                    tree.entries.remove("Team/a");
+                    tree.ids.remove("Team/a");
+                });
+            }
+        };
+        gone(&mut after);
+        for s in &mut t.steps[at..] {
+            gone(&mut s.after);
+        }
+        t.steps.insert(
+            at,
+            hearth_sync_model::trace::Step::new(
+                Event::Engine {
+                    device: "Lap".into(),
+                    action: delete,
+                },
+                after,
+            ),
+        );
+        assert!(
+            !check_trace(&t, &CheckConfig::plan_defaults()).is_empty(),
+            "{acts}: nothing found"
+        );
+    }
+}
