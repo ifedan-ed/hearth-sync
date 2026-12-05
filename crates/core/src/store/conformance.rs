@@ -73,8 +73,8 @@ pub fn dump(store: &dyn Store) -> String {
             let _ = writeln!(
                 out,
                 "  {kind:?} bytes left {:?}, but op 1 {:?}",
-                store.transfer_bytes_left(kind, state, OpId(u64::MAX >> 1)),
-                store.transfer_bytes_left(kind, state, OpId(1))
+                store.transfer_bytes_left(kind, state, None),
+                store.transfer_bytes_left(kind, state, Some(OpId(1)))
             );
         }
     }
@@ -1208,10 +1208,12 @@ pub fn journal_reads_agree_with_the_whole_journal<S: Store>(
         );
         for kind in OpKind::ALL {
             for state in OpState::ALL {
-                let except = OpId(1 + rng.below(ops + 1));
+                // Every op once, and none left out (`None`).
+                let pick = rng.below(ops + 2);
+                let except = (pick <= ops).then(|| OpId(1 + pick));
                 let mut left: u64 = 0;
                 for o in &all {
-                    if o.id != except
+                    if Some(o.id) != except
                         && o.kind == kind
                         && o.state == state
                         && let Some(t) = s.transfer(o.id).expect("reads")
@@ -1222,7 +1224,7 @@ pub fn journal_reads_agree_with_the_whole_journal<S: Store>(
                 assert_eq!(
                     s.transfer_bytes_left(kind, state, except).expect("reads"),
                     left,
-                    "seed {seed}: {kind:?} {state:?} but {except}"
+                    "seed {seed}: {kind:?} {state:?} but {except:?}"
                 );
             }
         }

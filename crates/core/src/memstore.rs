@@ -957,10 +957,15 @@ impl Store for MemStore {
             .collect())
     }
 
-    fn transfer_bytes_left(&self, kind: OpKind, state: OpState, except: OpId) -> StoreResult<u64> {
+    fn transfer_bytes_left(
+        &self,
+        kind: OpKind,
+        state: OpState,
+        except: Option<OpId>,
+    ) -> StoreResult<u64> {
         let mut left: u64 = 0;
         for o in self.ops.values() {
-            if o.id == except || o.kind != kind || o.state != state {
+            if Some(o.id) == except || o.kind != kind || o.state != state {
                 continue;
             }
             if let Some(t) = self.transfers.get(&o.id) {

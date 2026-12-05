@@ -533,16 +533,22 @@ pub trait Store {
     /// not one this engine wrote.
     fn ops_in_states(&self, states: &[OpState]) -> StoreResult<Vec<OpRow>>;
     /// The bytes the transfers of the operations of `kind` in `state`,
-    /// other than `except`, have still to move: each transfer's `total`
-    /// less its `done` (never below zero), summed without overflow. An
-    /// operation without a transfer row adds nothing. A download's
-    /// free-space check asks it for the downloads under way.
+    /// other than `except` (none left out when `None`), have still to
+    /// move: each transfer's `total` less its `done` (never below zero),
+    /// summed without overflow. An operation without a transfer row adds
+    /// nothing. A download's free-space check asks it for the other
+    /// downloads under way, the space timer for all of them.
     ///
     /// # Errors
     ///
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
-    fn transfer_bytes_left(&self, kind: OpKind, state: OpState, except: OpId) -> StoreResult<u64>;
+    fn transfer_bytes_left(
+        &self,
+        kind: OpKind,
+        state: OpState,
+        except: Option<OpId>,
+    ) -> StoreResult<u64>;
     /// The operations on one node, lowest ids first (index `op_node`): to
     /// ask whether a node is in flight without reading the journal.
     ///

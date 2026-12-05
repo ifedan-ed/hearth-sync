@@ -2,6 +2,51 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the fourth review's notes N3 to N5
+
+N4 (`held_up_outside`). The mark that the outside did not take a step
+stayed when a later try went through, until the next read found the
+file changed, and that save was then not counted toward
+`still_changing`. A done operation now takes it out
+(`op_done`). Scene `rv9::rv9_n4_a_held_up_step_that_went_through_leaves_the_count_as_it_was`:
+listed after 5 saves instead of 4 before (e6-n4-before.log), the same
+count as a file never held up after (e6-n4-after.log).
+
+N5 (`check_space`). The space timer measured the room without the
+bytes the downloads under way still have to write, which a download's
+own look (`no_room_for`) counts: an item a running download kept out
+was ended at every period and listed again by its download's look (the
+disk measured twice a period, the listing written anew each time). The
+timer now takes those bytes off too. To ask for all of them,
+`Store::transfer_bytes_left` takes `except: Option<OpId>` (a public
+trait of the core: both stores and the conformance check changed with
+it). Scene `rv9::rv9_n5_the_space_timer_counts_the_bytes_promised_to_downloads_under_way`:
+"measured once a period: 10 in 5" before (e6-n5-before.log), passes
+after (e6-n5-after.log); the store package at 200 seeds passes
+(e6-n5-store.log).
+
+N3, the review's surviving mutants:
+
+- M12 and M22, M33 are this author's SD3, NB4 and NB2: killed (the
+  entry "The survivors at 6947237").
+- M14 (the `other_name` note of `place_with_no_place_here` dropped).
+  In a share without the right to delete the item's own listing
+  (`read_only`, the delete that cannot go) stands over the note while
+  it waits, so no scene of that shape tells; in home, where Hearth's
+  edit wins over the person's delete, the note is the only listing.
+  Killed (as RC14) by
+  `unconverged::seed_21045_a_file_coming_back_is_listed_with_hearths_name_while_it_waits`.
+- M27 (`forget_node` leaves the records of the nodes listed against a
+  forgotten holder) and M28 (`list_against` without `unlist`): both
+  survive the whole suite (RC27, RC28). Neither changes an end: the
+  holder's removal wakes every node listed against it in the batch
+  that removes it (`commit`, `listed_for`), and each such node, planned
+  in the next pass, has its record taken out and written anew
+  (`plan_pass`); a stale reverse entry (M28) costs a node one more plan
+  when its old holder changes. What they can change is the reason a
+  third item's listing gives for one pass. No scene was built for that;
+  they are written down, not shown equivalent.
+
 ## 2026-12-05: the fourth review (origin/review-core10): three must-fix items and the lead's ruling on R18 and R46
 
 Each fix with a scene that fails on the code before it (logs in the

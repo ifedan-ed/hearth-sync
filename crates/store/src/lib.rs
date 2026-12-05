@@ -687,13 +687,18 @@ impl Store for SqliteStore {
         )
     }
 
-    fn transfer_bytes_left(&self, kind: OpKind, state: OpState, except: OpId) -> StoreResult<u64> {
+    fn transfer_bytes_left(
+        &self,
+        kind: OpKind,
+        state: OpState,
+        except: Option<OpId>,
+    ) -> StoreResult<u64> {
         let mut st = self
             .conn
             .prepare_cached(
                 "SELECT transfer.total, transfer.done \
                  FROM op INDEXED BY op_state JOIN transfer ON transfer.op = op.id \
-                 WHERE op.state = ?1 AND op.kind = ?2 AND op.id != ?3",
+                 WHERE op.state = ?1 AND op.kind = ?2 AND (?3 IS NULL OR op.id != ?3)",
             )
             .map_err(sql_err)?;
         let rows = st
@@ -701,7 +706,7 @@ impl Store for SqliteStore {
                 params![
                     i64::from(state.code()),
                     i64::from(kind.code()),
-                    int(except.0, "id")?
+                    except.map(|o| int(o.0, "id")).transpose()?
                 ],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
             )

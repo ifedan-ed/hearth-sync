@@ -358,7 +358,9 @@ pub struct Engine<S: Store> {
     /// no answer or refused, the disk would not): what holds their
     /// change up is that, not the file. The next read that finds such a
     /// file changed does not count it as changing under the engine
-    /// (`changed_again`), and takes it out. In memory, as the count is.
+    /// (`changed_again`), and takes it out; so does an operation of the
+    /// node that is done (the step went through after all). In memory,
+    /// as the count is.
     held_up_outside: BTreeSet<NodeId>,
     absent_roots: BTreeSet<NodeId>,
     /// Transfers whose bytes did not hash to what they should, per node:

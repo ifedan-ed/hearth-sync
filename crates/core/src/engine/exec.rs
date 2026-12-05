@@ -571,6 +571,9 @@ impl<S: Store> Engine<S> {
             self.refused_moves.remove(&op.node);
         }
         self.refused_against_held_rights.remove(&op.node);
+        // The step the outside held up has gone through: the next save
+        // is counted as on any file (the fourth review, N4).
+        self.held_up_outside.remove(&op.node);
         self.commit(b)?;
         Ok(())
     }
@@ -2011,7 +2014,7 @@ impl<S: Store> Engine<S> {
                 )));
             }
         };
-        let promised = self.bytes_promised_to_downloads(op)?;
+        let promised = self.bytes_promised_to_downloads(Some(op))?;
         let needed = size
             .saturating_add(self.cfg.disk_reserve_bytes)
             .saturating_add(promised);
@@ -2027,7 +2030,7 @@ impl<S: Store> Engine<S> {
 
     /// The bytes the downloads under way, other than `except`, have still
     /// to write to their temp files.
-    fn bytes_promised_to_downloads(&self, except: crate::ids::OpId) -> EngineResult<u64> {
+    fn bytes_promised_to_downloads(&self, except: Option<crate::ids::OpId>) -> EngineResult<u64> {
         Ok(self
             .store
             .transfer_bytes_left(OpKind::Download, OpState::Transferring, except)?)
@@ -2063,12 +2066,19 @@ impl<S: Store> Engine<S> {
             return Ok(());
         }
         waiting.sort_by_key(|p| (p.first_ns, p.subject.clone()));
+        // Measured as a download's own look measures it (`no_room_for`):
+        // less the reserve and the bytes the downloads under way have
+        // still to write. Without them, an item a running download keeps
+        // out was ended here and listed again by its download's look at
+        // every period (the fourth review, N5).
+        let promised = self.bytes_promised_to_downloads(None)?;
         let mut room = self
             .outside(env)?
             .fs
             .free_space()
             .unwrap_or(0)
-            .saturating_sub(self.cfg.disk_reserve_bytes);
+            .saturating_sub(self.cfg.disk_reserve_bytes)
+            .saturating_sub(promised);
         let mut b = Vec::new();
         let mut still_waiting = false;
         for p in waiting {

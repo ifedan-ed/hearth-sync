@@ -798,6 +798,61 @@ fn seed_21045_a_deleted_file_hearth_moved_to_a_name_the_volume_cannot_hold_comes
     }
 }
 
+/// Seed 21045's rule while a file is on its way back, where nothing else
+/// lists it: in home, the person deletes `f4.txt` while Hearth edits it
+/// and renames it to a name this volume cannot hold. The edit wins over
+/// the delete (3.5), so the file comes back, under the name it had. From
+/// the plan that brings it back it is listed `other_name` with Hearth's
+/// name, also while its download waits (here Hearth does not answer the
+/// read); the listing is not left to the moment the file is back (the
+/// fourth review's mutant M14: the planner's note dropped, nothing was
+/// listed while it waited).
+#[test]
+fn seed_21045_a_file_coming_back_is_listed_with_hearths_name_while_it_waits() {
+    let (mut w, mut e) = synced(21_049, VolumeRules::WINDOWS, &[(&["f4.txt"], b"c1")]);
+    w.fs.remove(&["f4.txt"]);
+    w.remote.client_write(&["f4.txt"], b"c2 edited on the web");
+    w.remote.client_move(&["f4.txt"], &["time 10:30"]);
+    for _ in 0..3 {
+        w.remote.faults.push_back(Fault::RefuseRequest(
+            "read".into(),
+            503,
+            "unavailable".into(),
+        ));
+    }
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    for _ in 0..BOUND {
+        if w.remote.faults.is_empty() {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert!(w.remote.faults.is_empty(), "the reads were refused");
+    assert!(!w.fs.exists(&["f4.txt"]), "not back yet");
+    let l = listed(&e);
+    assert!(
+        l.iter()
+            .any(|(k, p, word)| *k == ProblemKind::NameNotHoldable
+                && p == "time 10:30"
+                && word == "other_name"),
+        "{l:?}\n{}",
+        shown(&w, &e)
+    );
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["f4.txt"]).as_deref(),
+        Some(&b"c2 edited on the web"[..]),
+        "{}",
+        shown(&w, &e)
+    );
+    let l = listed(&e);
+    assert!(
+        l.len() == 1 && l[0].0 == ProblemKind::NameNotHoldable && l[0].2 == "other_name",
+        "{l:?}"
+    );
+}
+
 /// Seed 21045's file coming back under the name it had, where the
 /// person makes a file of that name after the plan and the engine reads
 /// it before the download's step. The step does not go (the name is no
