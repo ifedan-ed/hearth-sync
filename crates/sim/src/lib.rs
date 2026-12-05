@@ -57,6 +57,7 @@ pub mod judge;
 pub mod link;
 #[cfg(feature = "model")]
 pub mod model;
+pub mod probe;
 pub mod record;
 pub mod rng;
 pub mod run;

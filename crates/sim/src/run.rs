@@ -250,7 +250,7 @@ impl RunReport {
 /// paths a large file takes (sessions, chunks, ranges, the hash check).
 #[must_use]
 pub fn sim_config(spec: &DeviceSpec) -> Config {
-    let mut c = Config::recommended(&spec.name, spec.volume.rules());
+    let mut c = Config::recommended(&spec.name, crate::probe::sim_volume(spec.volume));
     c.small_file_max = 4 << 10;
     c.chunk_size = 2 << 10;
     c.range_size = 4 << 10;
@@ -4186,6 +4186,7 @@ pub fn pause_word(p: &PauseReason) -> &'static str {
         PauseReason::Forbidden(_) => "forbidden",
         PauseReason::ApiVersion => "api_version",
         PauseReason::TempFolderUnreadable(_) => "temp_folder",
+        PauseReason::VolumeChanged(_) => "volume_changed",
     }
 }
 
