@@ -2,6 +2,85 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (night): the engine author's round after 6947237 (survivors, the real-disk merge, the fourth review)
+
+Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin).
+docs/decisions.md has each point in full, with the scene names; every
+log named here is in the engine author's worktree, `.work/`, and opens
+with its exact command line.
+
+- The survivors at 6947237: RR10, SD3, SD4 killed by new scenes (a
+  conflict copy's rename refused for rights; a folder renamed on Hearth
+  between the plan that brings it back and its step); SP3 at this head
+  (the space look with nothing listed) killed; NB2 and NB4, which the
+  redirect of `moved` had come to hide, killed again by scenes with the
+  watcher's news of the folder above only; MH5 and MH9 written down as
+  equivalent (MH5 with a probe over the core suite and the properties
+  at 20,000 cases: e6-mh5-probe-core.log, e6-mh5-probe-props.log). HB1
+  was handled in the third round (branch removed). Mutant logs
+  e6mut-<ID>.log.
+- Merged origin/core-fix-realdisk (01019a3) with a merge commit; the
+  docs keep both sides' facts and now read APFS's moving birth time
+  through `same_birth`. The fs crate's tests on the test machine:
+  e6-fs.log (28 passed then; the tests without birth times printed NOT
+  RUN, see N6 below).
+- The written limits gathered in plain words in docs/core-design.md,
+  "The written limits, in plain words": limits 1 to 5 of volumes
+  without birth times (the 5th: a share synced empty whose folder is
+  made again with files sends them into the share), 6, 7, 8, and the
+  consequence after a crash of a save over a downloaded file not yet
+  recorded.
+- The fourth review (origin/review-core10, 0d936b6), each with a scene
+  that fails before (logs in decisions.md's entries):
+  - Must fix 1, the note of a refusal against the rights held dropped
+    at `epoch`, `ahead` and `invalid` (three scenes).
+  - Must fix 2 and N1, a mass-change answer approves exactly the items
+    its question showed; the token names them.
+  - Must fix 3, a file brought back under a name another item holds is
+    listed `name_clash`, not `Stuck`.
+  - N2, the lead's ruling on R18 and R46: a rename refused 403 against
+    the rights held reads the mounts once and is sent again where they
+    allow it; a second refusal is undone by R18.
+  - N3: M12, M22, M33 are SD3, NB4, NB2 (killed); M14 killed by a new
+    scene (RC14); M27 and M28 survive, written down (no end differs; no
+    scene built: open).
+  - N4: a held-up step that went through leaves no mark (scene, fixed).
+  - N5: the space timer counts the bytes promised to running downloads
+    (scene, fixed).
+  - N6: the real-disk tests without birth times are ignored unless
+    asked for, never reported passed; asked for without the variable
+    they fail (e6-fs2.log: 14 passed, 14 ignored;
+    e6-fs2-ignored-unset.log: 14 failed). The test machine cannot make
+    such a volume: no loop mount, and its tmpfs keeps birth times
+    (e6-fs-nobirth-probe.log). The docs say which table cells are only
+    printed, give 0 to 199, and write down FAT/exFAT and a creation
+    time set by a program as untested.
+  - N7 (MH5): as above. N8: no action.
+- For the owners of `crates/sim` and `crates/model`: `Store::transfer_bytes_left`
+  takes `except: Option<OpId>`; `MassChangeView::token` names the
+  items as well as the counts, and an answer approves exactly the
+  items shown; a rename the person made, refused 403 against the
+  rights held, is sent again after one read of the mounts (the lead's
+  ruling), no longer undone at once.
+- The review's scenes are kept as `tests/rc10_probes.rs`.
+- The mutant list (core-mutants/mutants26.py) gained MH9 and SP3 in
+  their forms at this head and RC1, RC3a, RC14, RC27, RC28, RC-N4,
+  RC-N5.
+
+End-head runs at the final head's exact tree (a clean export,
+`.work/e6final`): e6-final-core.log, e6-final-props.log
+(PROPTEST_CASES=20000; e6-final-props-cases1.log at 1 case, to show the
+setting takes), e6-final-store.log (STORE_SEEDS=2000), e6-final-fs.log,
+e6-final-clippy.log, e6-final-fmt.log, and the whole mutant list in
+e6-final-mut-*.txt with each mutant's log e6mut-<ID>-final.log.
+
+Open: W1 (the planner's wake of a file parked on a folder that comes to
+stay) survives the whole suite; it is reached by the seed 20556 scene
+(a probe, e6-w1-probe.log), which ends the same without it by another
+wake not traced; not shown equivalent, no scene that needs it. M27 and
+M28 as above. The earlier survivors written down at the code (the
+table of the round of 2026-12-04 night) stand as written.
+
 ## 2026-12-05 (later): the engine author's round on core-fix after 2721066 (a new author; the list of the lead)
 
 Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin).
