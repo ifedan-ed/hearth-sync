@@ -2418,6 +2418,19 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### The folder's row wins once Hearth deleted the old entry (the simulator's seed 21612; 2026-12-05)
+
+The lead: "the folder's row wins. When Hearth has DELETED the entry
+(101 replaced by folder 102), the device's edited file has no base any
+more (row B: it is a new item of the person's, here under a name Hearth
+refuses: listed name_refused, kept on the device); its old synced row
+must go, and the row at n1 is the folder's (entry 102). Seed 1367's
+allowance (the old row of a listed item its person renamed is kept)
+holds only while Hearth still has that entry." The model already judged
+so (I8 on the engine's trace before the engine's 84e1758; origin/sim-final
+42ea2e5 passes). Pinned: `sim_21612_the_folders_row_wins_once_hearth_deleted_the_old_entry`
+(the stand-in's run passes; the old row kept at `n1` is reported, I8).
+
 ### What a device wrote itself, under a denial (the simulator's seed 21844; 2026-12-05)
 
 The lead: "a row may take up content the device ITSELF downloaded and
