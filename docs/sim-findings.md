@@ -39,24 +39,25 @@ the final set accepts; the world's rule follows in 596fb20). Of the
 five nfs scenes of the last reading the other three pass, and the
 three `rights-edit-*-back` pass too.
 
-- M1 (quick 20619, the model's checker alone; the world's judge finds
-  nothing): Lap pauses for 62 files of home replaced on the web and the
-  person's "go on" answers it; after the answer Phone-1's rename of the
-  folder `d11` to `d9/d11` reaches Hearth (Phone-1 had paused for its
-  own count first); Lap then carries out the approved replaces, now of
-  entries at `d9/d11/...` (on its disk still `d11/...`). The model counts
-  51 of them as replaced since the last confirmation without a pause
-  (3.11). By the lead's word in MR1 ("count by item: its identity, not
-  its path; a file that is moved ... is still one item") and the ruling
-  of 2026-12-02 (an approved item is skipped when the same kind of
-  operation is planned for it again), a move of the folder above is no
-  new change of these files, so the reading here is the model's (to be
-  confirmed by its author). Not the engine's: bisected on the engine
-  alone (the simulator and model at e063950), the seed passes on
-  core-fix d91558d and fails from 6be663d (the birth-time merge), which
-  only moved the timing: before it Phone-1's move reached Hearth before
-  Lap paused, so the approval already covered the new place
+- E75 (quick 20619, found by the model's checker alone; the world's
+  judge finds nothing): Lap pauses for 62 files of home replaced on the
+  web and the person's "go on" answers it; after the answer Phone-1's
+  rename of the folder `d11` to `d9/d11` reaches Hearth (Phone-1 had
+  paused for its own count first); Lap then carries out the approved
+  replaces, now of entries at `d9/d11/...` (on its disk still
+  `d11/...`), and 51 of them go with no new pause (3.11). The lead's
+  ruling (2026-12-05, under MQ12): an approved item that another person
+  moved after the confirmation counts afresh, so a pause was due: the
+  engine's fault, the model is right (first sent as M1, the model's, by
+  my reading of MR1; that reading was wrong). Being fixed in the engine;
+  the seed leaves quick-expected-20400.txt with the fix. Bisected on the
+  engine alone: it passes on core-fix d91558d only because there
+  Phone-1's move reached Hearth before Lap paused; from 6be663d (the
+  birth-time merge, which only moved the timing) it fails
   (.work/logs/r22-seed20619-core-*.log, r25-s20619-full-replay-*.log).
+  The world's own count of R1 has the same gap (it does not take an
+  approved item moved by another side as fresh) and is to be made to
+  follow the ruling with the engine's fix.
   Replay: `hearth-sim replay <the shrunk text of the quick run> --model`
   with `# status: open` as its first line (.work/s20619-archived.txt).
 - R18b (named `races/rights-rename-refused-1`,
