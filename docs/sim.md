@@ -555,8 +555,15 @@ Rules of the judging that the review of 2026-11-27 asked for:
   compares names (`.hearthsync` at the root, `*.hearthtmp` anywhere).
   An item only Hearth has, listed with all below it, is left out by
   Hearth's own path also below a folder compared through a pair.
-  `read_only` is true also by the last `no_permission` refusal the
-  device received for the item, with the same retry bound;
+  `read_only` is true also by a `no_permission` refusal (403) the
+  device received for the item, but only until the answer to `mounts`
+  that must follow it: a 403 against the rights the device holds has
+  the mounts read again, once, and from that answer the rights decide;
+  a second 403 after that answer stands until a write there goes
+  through. No timer bounds a `read_only` listing (R46); an item listed
+  `read_only` where the mount gives every right, on a first 403 that
+  no answer to `mounts` followed, is a finding (the lead's rule for the
+  final set, 2026-12-05; docs/decisions.md of that day);
   `mount_place_taken` also of a person's file at a mount's place. I9
   leaves out a file a person made, copied or wrote under a name of a
   conflict copy's form.
@@ -585,14 +592,14 @@ Rules of the judging that the review of 2026-11-27 asked for:
 | --- | --- | --- | --- |
 | I1 | | every step, the dying step and the first after a lost database included: a saved content that was on the device (at a real name, or under an engine name after having been at one) is still on it, among Hearth's files, versions or trash or in what Hearth's writes ever kept, or in the computer's trash (AGENTS.md I1 since R52); a content a device's write removed from Hearth for good is still on that device or in its computer's trash unless its person removed it there; a person's own file at an engine name is still on the device, unless an operation of the journal names its path (MQ5); the disk's own contract; R52: no file in `.hearthsync/` but the marker, the temporary places and `recovered/` (no copy kept) | every step; "the last copy everywhere", per entry |
 | I2 | | every step: a content not recorded as synced stays at a real name, or waits under a temporary name (R24), never elsewhere in the engine's folder and never only in the computer's trash; at every settled point it is at a real name again | every step |
-| I3 | `i3_condition_seen` at every conditional write (R27: "not the guarantee") | every write Hearth carried out: what it removed from Hearth's current files is the device's synced content for that entry, by the entry's id (R27), for every file of a deleted folder too; and the synced content of an entry changes only to one the device's disk and Hearth both had; every request: none asks to delete, move or replace a mount's root (Hearth's 403 `mount_root`), and none removes anything inside a mount whose folder that device's person deleted or made a file (the lead's ruling of 2026-12-02) | every write |
+| I3 | `i3_condition_seen` at every conditional write (R27: "not the guarantee") | every write Hearth carried out: what it removed from Hearth's current files is the device's synced content for that entry, by the entry's id (R27), for every file of a deleted folder too; and the synced content of an entry changes only to one the device's disk and Hearth both had; every request: none asks to delete, move or replace a mount's root (Hearth's 403 `mount_root`), and none removes anything inside a mount whose folder that device's person deleted or made a file (the lead's ruling of 2026-12-02), except where the person made the folder again at the mount's place under the number it had on a volume without birth times (limits 1 and 2 of "A folder's identity", docs/core-design.md: the engine cannot tell it; the lead's rule for the final set, 2026-12-05, accepts either reading) | every write |
 | I4 | every step: a file at a real name holds a content that was whole somewhere | (Hearth is atomic by construction) | every step |
 | I5 | | every step: a file recorded as synced and unchanged since (id, size, both times) holds the recorded content; every upload: the hash announced is the hash of the bytes the engine handed over | with I4 |
 | I6 | every step: no delete in flight while the root is missing | every step: no delete sent while the root is missing, replaced or another volume's | while the root is missing |
 | I7 | | the settle bound (20,000 steps), or sooner one request for one path answered the same way a thousand times in a row (a loop); four quiet steps after every settle; quiet after a network change at a settled point (R25); an error or pause in those steps | after each settled point |
 | I8 | settle: the engine's three pictures | every step: a folder a device deletes on Hearth is at or below one its person took away since the last settled point (a delete, a rename's or move's old place, a change of kind; the lead's rule after E33: an empty folder counts too), and never one whose entry is an item the person moved and did not delete (the lead's ruling on E36: its file id is on a folder at a real name); settle: every disk against Hearth's tree; a person's move or rename on a device since the last settled point is not undone (the item back at its old place, by file id), unless somebody else may have moved it or a move was refused 403 (R18) | settle |
 | I9 | settle: the engine's own conflict rows | settle, on Hearth's tree: no copy of a copy, no losing version copied twice, no copy equal to its file | settle |
-| I10 | settle: derived from its I8 | settle: every listing is checked against the world by kind, and only a true one excuses its path from I8 (`MountRootMissing` is true only at the present place of a mount whose folder, one the device knew as the mount's, its person deleted or made a file since the device's history began: the lead's rulings after E56 and of 2026-12-02); a folder of the person's own holding something at a present mount's place, never known as the mount's, is listed `mount_place_taken` and nothing of it goes up (`mount_places_kept`, the lead's rulings on E49 and E62); every step: a person's own file at an engine name is not changed or moved by the engine, except into `recovered/` (MQ5; removed is I1) | settle and every step |
+| I10 | settle: derived from its I8 | settle: every listing is checked against the world by kind, and only a true one excuses its path from I8 (`MountRootMissing` is true only at the present place of a mount whose folder, one the device knew as the mount's, its person deleted or made a file since the device's history began: the lead's rulings after E56 and of 2026-12-02); a folder of the person's own holding something at a present mount's place, never known as the mount's, is listed `mount_place_taken` and nothing of it goes up (`mount_places_kept`, the lead's rulings on E49 and E62); neither listing is asked for where the person made the mount's folder again at its place under the number it had on a volume without birth times (limits 1 and 2 of "A folder's identity", docs/core-design.md; the lead's rule for the final set, 2026-12-05: converged or listed); every step: a person's own file at an engine name is not changed or moved by the engine, except into `recovered/` (MQ5; removed is I1) | settle and every step |
 | I11 | store consistency after every crash and at settle | the dying step's I1, I2, I3, I5, I6 | no completed transfer redone |
 | I12 | | the step after a deleted database is judged with nothing recorded as synced | no transfer of content both sides hold |
 | I13 | | tests/determinism.rs, `hearth-sim determinism` | `check_i13` |
@@ -851,9 +858,14 @@ More families of the same kind, each a table in generate.rs (2026-12-05):
 folder's rename or delete with a transfer of a file in it in flight),
 `races/two-*` (two devices change one item offline, one is cut by a
 crash when it comes online), `<scene>-nfs|-ntfs|-apfs|-fat` (the local
-race, place and seven crash families with Lap's volume changed),
+race, place and seven crash families with Lap's volume changed; on nfs
+`races/local-move-mount-remake[-then-scan]` carries no `expect` line:
+its end is "converged or listed", either reading of the written limits,
+held by the judges),
 `races/rights-*` (a share made read-only under an operation, and
-writable again with two hours passing), `races/restore-*` (Hearth
+writable again twenty steps later with no time given for a retry; an
+edit refused in flight, `rights-edit-6/7/8-back`, is up with nothing
+listed), `races/restore-*` (Hearth
 restored under an operation), `races/late-answer-*` (a mass-change
 pause answered after the plan changed), `races/full-*` (the disk full
 at each write of an operation) and `races/clock-*` (the device's clock
