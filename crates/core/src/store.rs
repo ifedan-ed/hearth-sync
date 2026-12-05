@@ -44,8 +44,16 @@ pub enum MetaKey {
     /// (R26), and a new store after a lost one draws its own, so its
     /// operation ids, which start again at 1, never name an old session.
     SessionTag,
-    /// The sync root's volume, as probed at set-up.
+    /// The sync root's volume id (`Fs::volume`), as found at set-up.
     Volume,
+    /// What the sync root's volume answered to the probe
+    /// (`volume::VolumeFacts::record`), stored at the first start and
+    /// compared at every start (docs/sync.md 3.8): changed facts stop the
+    /// engine (`PauseReason::VolumeChanged`) until the person sets the
+    /// root up again (`Engine::confirm_replaced_root`), which stores the
+    /// new ones. A store without it (one of schema 16 or older, or a lost
+    /// database) takes the facts of its next start.
+    VolumeFacts,
     /// The device id Hearth gave (sync-api.md 3).
     DeviceId,
     /// The last `mountsTag` read.
@@ -101,11 +109,12 @@ pub enum MetaKey {
 
 impl MetaKey {
     /// Every key, for storage and dumps.
-    pub const ALL: [MetaKey; 18] = [
+    pub const ALL: [MetaKey; 19] = [
         MetaKey::InstanceId,
         MetaKey::RootMarker,
         MetaKey::SessionTag,
         MetaKey::Volume,
+        MetaKey::VolumeFacts,
         MetaKey::DeviceId,
         MetaKey::MountsTag,
         MetaKey::NextNode,
@@ -130,6 +139,7 @@ impl MetaKey {
             MetaKey::RootMarker => "root_marker",
             MetaKey::SessionTag => "session_tag",
             MetaKey::Volume => "volume",
+            MetaKey::VolumeFacts => "volume_facts",
             MetaKey::DeviceId => "device_id",
             MetaKey::MountsTag => "mounts_tag",
             MetaKey::NextNode => "next_node",

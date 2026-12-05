@@ -52,6 +52,9 @@ use hearth_sync_core::ids::FileId;
 use hearth_sync_core::names::{VolumeRules, key_of_str};
 use hearth_sync_fs::identity;
 
+mod common;
+use common::{say, volume_type};
+
 /// The variable naming a folder on a volume without birth times (Linux).
 const NOBIRTH_DIR: &str = "HEARTH_FS_NOBIRTH_DIR";
 
@@ -62,13 +65,6 @@ const REMAKES: usize = 200;
 /// in case for one name: APFS and NTFS as the runners have them do, ext4
 /// and ext2 do not.
 const CASE_BLIND: bool = cfg!(any(target_os = "macos", windows));
-
-/// One line on the error stream, written past the test harness's capture
-/// so that it shows in the log of a passing run too.
-fn say(line: &str) {
-    let mut err = std::io::stderr().lock();
-    writeln!(err, "real-disk: {line}").expect("the error stream");
-}
 
 /// Whether the volume under test keeps birth times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,98 +279,6 @@ impl Volume {
             );
         }
     }
-}
-
-/// The volume a folder is on, for the log, as the system names it: the
-/// file system's magic number on Linux (with its usual name), its type
-/// name on macOS, and on Windows the volume's root, its file system's
-/// name, its serial number and its flags.
-#[cfg(target_os = "linux")]
-fn volume_type(dir: &Path) -> String {
-    let magic = rustix::fs::statfs(dir).expect("statfs").f_type;
-    let name = match u64::try_from(magic).unwrap_or(0) {
-        0xEF53 => "ext2/ext3/ext4",
-        0x9123_683E => "btrfs",
-        0x5846_5342 => "xfs",
-        0x0102_1994 => "tmpfs",
-        0x794C_7630 => "overlayfs",
-        _ => "another file system",
-    };
-    format!("{name}, statfs type {magic:#x}")
-}
-
-/// See the Linux one: `statfs`'s type name (`apfs`, `hfs`, `msdos`).
-#[cfg(target_os = "macos")]
-fn volume_type(dir: &Path) -> String {
-    let st = rustix::fs::statfs(dir).expect("statfs");
-    // The name is ASCII in a fixed array, ended by a zero.
-    let name: String = st
-        .f_fstypename
-        .iter()
-        .take_while(|c| **c != 0)
-        .map(|c| char::from(c.unsigned_abs()))
-        .collect();
-    format!("{name}, statfs type {:#x}", st.f_type)
-}
-
-/// See the Linux one: `GetVolumePathNameW` for the root of the volume
-/// the folder is on, `GetVolumeInformationW` for what that volume is.
-#[cfg(windows)]
-fn volume_type(dir: &Path) -> String {
-    use std::os::windows::ffi::OsStrExt as _;
-    use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
-
-    /// Room for any volume root and any file system name (`MAX_PATH`
-    /// and one more, as the documentation of both calls asks).
-    const ROOM: u32 = 261;
-    /// The text in a buffer up to its ending zero.
-    fn text(buffer: &[u16]) -> String {
-        let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
-        String::from_utf16_lossy(&buffer[..end])
-    }
-
-    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
-    let mut root = [0u16; ROOM as usize];
-    // SAFETY: `path` is a live buffer ending in a zero, as the call
-    // reads a string; `root` is a live, writable buffer of exactly the
-    // `ROOM` characters the call is told it may write.
-    let ok = unsafe { GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), ROOM) };
-    assert!(
-        ok != 0,
-        "the volume of {}: {}",
-        dir.display(),
-        std::io::Error::last_os_error()
-    );
-    let mut name = [0u16; ROOM as usize];
-    let (mut serial, mut longest_name, mut flags) = (0u32, 0u32, 0u32);
-    // SAFETY: `root` holds the zero-ended string the call above wrote;
-    // no volume label is asked for (a null buffer of length 0, which the
-    // call allows); the three numbers are live, writable `u32`s; `name`
-    // is a live, writable buffer of exactly the `ROOM` characters the
-    // call is told it may write.
-    let ok = unsafe {
-        GetVolumeInformationW(
-            root.as_ptr(),
-            std::ptr::null_mut(),
-            0,
-            &raw mut serial,
-            &raw mut longest_name,
-            &raw mut flags,
-            name.as_mut_ptr(),
-            ROOM,
-        )
-    };
-    assert!(
-        ok != 0,
-        "what the volume {} is: {}",
-        text(&root),
-        std::io::Error::last_os_error()
-    );
-    format!(
-        "{} {}, serial {serial:08x}, flags {flags:#x}",
-        text(&root),
-        text(&name)
-    )
 }
 
 /// Nanoseconds since 1970 now, by the computer's clock.
@@ -1412,10 +1316,11 @@ fn the_engines_swap_moves_both_items_whole(v: &Volume) {
 }
 
 /// The engine's rules for names on the volumes of this system, as the
-/// engine is given them: Linux's (ext4, btrfs, xfs), macOS's (APFS) or
-/// Windows' (NTFS). Nothing in the engine probes a volume yet (docs/sync.md
-/// 3.8 plans the probe); a client passes the constant of its system, and
-/// these are what the scene of names below holds the disk to.
+/// constants give them: Linux's (ext4, btrfs, xfs), macOS's (APFS) or
+/// Windows' (NTFS). On a real host the engine's rules are built from the
+/// facts the set-up probe measures (`hearth_sync_fs::probe`,
+/// `tests/real_disk_probe.rs`); the constants are what the tests compare
+/// those with, and what the scene of names below holds the disk to.
 const RULES: VolumeRules = if cfg!(target_os = "macos") {
     VolumeRules::MACOS
 } else if cfg!(windows) {

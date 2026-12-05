@@ -36,6 +36,17 @@ use crate::fs::{FsError, layout};
 use crate::store::{MetaKey, Store, Write};
 use crate::tree::{OpKind, OpState};
 
+/// What `Engine::volume_at_start` found.
+enum VolumeAtStart {
+    /// The facts differ from the stored ones: the engine is paused.
+    Changed,
+    /// As stored: nothing to write.
+    AsStored,
+    /// This record to be stored (`MetaKey::VolumeFacts`), once the root
+    /// is found to be this store's.
+    ToRecord(String),
+}
+
 impl<S: Store> Engine<S> {
     /// Hearth's hello: the contract version and the instance.
     pub(super) fn start_hello(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
@@ -92,8 +103,16 @@ impl<S: Store> Engine<S> {
     pub(super) fn start_root(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         self.load_counters()?;
         self.load_refused()?;
+        let record = match self.volume_at_start(env)? {
+            VolumeAtStart::Changed => return Ok(true),
+            VolumeAtStart::AsStored => None,
+            VolumeAtStart::ToRecord(record) => Some(record),
+        };
         if !self.root_is_ours(env)? {
             return Ok(true);
+        }
+        if let Some(record) = record {
+            self.commit(vec![Write::PutMeta(MetaKey::VolumeFacts, record)])?;
         }
         for dir in [
             layout::engine_dir(),
@@ -111,6 +130,43 @@ impl<S: Store> Engine<S> {
         self.take_stock_of_recovered(env)?;
         self.stage = Stage::Recover;
         Ok(true)
+    }
+
+    /// The volume's facts at a start (docs/sync.md 3.8; docs/core-design.md,
+    /// "The volume probe"): the facts the host measured for this start
+    /// (`Config::volume`) against those stored with the root.
+    ///
+    /// - Stored and different, on the facts both records hold: the engine
+    ///   pauses (`PauseReason::VolumeChanged`, each change named). Nothing
+    ///   is written; the stored facts stay until the person sets the root
+    ///   up again (`confirm_replaced_root`).
+    /// - Stored and the same: nothing to do, unless the stored record is
+    ///   of an older question set, which is then replaced by this one.
+    /// - None stored (a first start, a database of schema 16 or older, a
+    ///   lost database): this start's are recorded.
+    ///
+    /// A root that cannot be read is no answer here: the root guard that
+    /// follows pauses for it (I6), and nothing is recorded.
+    fn volume_at_start(&mut self, env: &mut Env<'_>) -> EngineResult<VolumeAtStart> {
+        if self.outside_to_read_root(env)?.fs.read_marker().is_err() {
+            return Ok(VolumeAtStart::AsStored);
+        }
+        let facts = self.cfg.volume.facts();
+        let now = facts.record();
+        Ok(match self.store.meta(MetaKey::VolumeFacts)? {
+            Some(stored) => {
+                let changes = facts.changes_from(&stored);
+                if !changes.is_empty() {
+                    self.pause = Some(PauseReason::VolumeChanged(changes));
+                    VolumeAtStart::Changed
+                } else if stored == now {
+                    VolumeAtStart::AsStored
+                } else {
+                    VolumeAtStart::ToRecord(now)
+                }
+            }
+            None => VolumeAtStart::ToRecord(now),
+        })
     }
 
     /// What `.hearthsync/recovered/` holds, at a start (R52): an older
