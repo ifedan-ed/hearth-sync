@@ -313,3 +313,67 @@ fn a_change_of_the_rights_ends_what_was_confirmed() {
     assert_empty(&listed(&e));
     assert_converged(&w, &e);
 }
+
+/// The same for a rename on Hearth: the person makes a folder `x` while
+/// Hearth gets a file `x`, so Hearth's file is to step aside under a
+/// conflict copy's name there (R11), which needs both the right to
+/// delete and the right to create (sync-api.md 5.3). The device hears
+/// that the share lost one of them after the rename was planned; the
+/// rename is refused. The held rights explain it: no mounts are read
+/// for it, and when the feed reports the right back the file steps
+/// aside and the folder goes up. Before this scene no rename on Hearth
+/// was refused for rights (mutant RR10: a rename judged by the right to
+/// read alone read the mounts again here).
+#[test]
+fn a_refused_rename_the_held_rights_explain_reads_no_mounts() {
+    for (lost, perms) in [("delete", 31 - 8), ("create", 31 - 4)] {
+        let (mut w, mut e) = share(51_070, b"c1");
+        w.fs.mkdir_all(&["Team", "x"]);
+        w.remote.client_write(&["Team", "x"], b"hearth's");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        e.notify(Event::RemoteHint);
+        for _ in 0..BOUND {
+            if e.observe()
+                .expect("observable")
+                .ops
+                .iter()
+                .any(|o| o.kind == crate::tree::OpKind::ConflictAsideRemote)
+            {
+                break;
+            }
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        assert!(
+            e.observe()
+                .expect("observable")
+                .ops
+                .iter()
+                .any(|o| o.kind == crate::tree::OpKind::ConflictAsideRemote),
+            "{lost}: Hearth's file is to step aside"
+        );
+        w.remote.mount_mut("team:1").perms = perms;
+        let from = w.remote.log.len();
+        // The feed's news of the mounts comes first, then the rename's
+        // step.
+        e.wait_remote(&mut w.env(), 0).expect("no store failure");
+        settle(&mut w, &mut e);
+        assert_eq!(
+            sent(&w, from, "move"),
+            1,
+            "{lost}: the planned rename went and was refused: {:?}",
+            &w.remote.log[from..]
+        );
+        assert_eq!(
+            sent(&w, from, "mounts"),
+            1,
+            "{lost}: the feed's, and no other"
+        );
+        w.remote.mount_mut("team:1").perms = 31;
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_converged(&w, &e);
+        assert!(w.remote.id_at(&["Team", "x"]).is_some(), "{lost}");
+        assert!(w.fs.exists(&["Team", "x"]), "{lost}");
+        assert_eq!(w.remote.files().len(), 2, "{lost}: f.txt and the copy");
+    }
+}

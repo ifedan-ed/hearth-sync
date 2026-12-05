@@ -2,6 +2,62 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the survivors at 6947237 (MH5, MH9, RR10, SD3, SD4; HB1 and SP3 of the round before)
+
+Each mutant of the list that survived the whole core library suite at
+6947237 is now killed by a scene that fails with it applied and passes
+without, or is shown equivalent by a run. Logs in the engine author's
+`.work` (e6-*).
+
+- RR10 (the rights a rename on Hearth needs, judged by the right to
+  read alone). Killed by
+  `rights_refused::a_refused_rename_the_held_rights_explain_reads_no_mounts`:
+  a conflict copy's rename on Hearth (R11) planned, the share losing
+  the right to delete, or to create, before the step; the rename is
+  refused and the held rights explain it, so no mounts are read. With
+  the mutant the mounts were read a second time. A move the person made
+  never reaches this test (`op_move_remote` answers its own 403).
+- SD3 and SD4 (either half of the executor's test that lets a step
+  bring an item back under its old name). A file's download cannot
+  tell them: Hearth's rename gives the file a new etag, and the etag
+  check before the step plans it again first. A folder has no etag.
+  Killed by two scenes of seed 21045's shape for an empty folder
+  renamed on Hearth between the plan that brings it back and the step:
+  `unconverged::seed_21045_a_folder_whose_return_was_planned_under_its_old_name_takes_hearths_new_name`
+  (SD3 made it at its old name and moved it after) and
+  `..._under_hearths_name_comes_back_under_its_old_name` (SD4 made it
+  at a name it never had here and Hearth no longer gives).
+- SP3. The mutant of the round before (a start's space timer set
+  whatever waits) survived because that is the right rule: the commit
+  that followed made the timer due at every start. Its other half, that
+  the first look with nothing listed asks the disk nothing, had no
+  scene; SP3 now removes that look (`check_space`), and
+  `rv9::rv9_a_start_with_nothing_listed_for_space_does_not_measure_the_disk`
+  kills it.
+- HB1 (the planner's branch of 5652339). Handled in the third round:
+  the branch was removed, since no scene needed it (entry below).
+- MH5, equivalent. It forgets also the moves made while the finished
+  full scan ran. The engine renames a folder only in an operation's
+  step (`note_folder_moved_by_the_engine` has two callers, both in the
+  executor's rename steps). A running engine takes an operation
+  (`op_work`) only after `scan_work` found the scan queue empty in the
+  same step, which ends the running full scan first; R24's window runs
+  only downloads and local removals, which rename no folder, and it is
+  the only operation a start's stages run (`start_window`). So no
+  rename is
+  ever recorded while a full scan runs, and `>=` and `>` keep the same
+  moves. The run: a probe that panics when a folder rename is recorded
+  while a full scan runs, over the whole core library (749 tests) and
+  the properties at PROPTEST_CASES=20000: never hit
+  (e6-mh5-probe-core.log, e6-mh5-probe-props.log).
+- MH9, equivalent. Its old text (a return for a path with no keys) is
+  no longer in the code; at this head MH9 removes the early return of
+  `places_now_of_a_hint` for an empty list of moves. The walk after it
+  asks `one_move_on`, whose loop over that empty list finds nothing,
+  so the answer is the same empty list: the return is speed only, for
+  every hint of a run in which the engine moved no folder. It survives
+  the whole suite (e6mut-MH9.log), as it must.
+
 ## 2026-12-05: a write refused for rights the device holds has the mounts read again, once (the simulator's scenes races/rights-edit-6-back to -8-back; the lead's ruling; R46 as written)
 
 A share turns read-only on Hearth while a device's upload is under
@@ -87,8 +143,9 @@ try at the person's next save); a later refusal of the same item (no
 second mounts read); a refusal the held rights explain, for update,
 create and delete (no mounts read; a neighbour in its end); a change
 of the rights ending what was confirmed. Mutants RR1 to RR11: RR10
-survives (the rights a rename on Hearth needs: no scene refuses one
-for rights the device holds; said at the code).
+survived at 6947237 (the rights a rename on Hearth needs) and is
+killed since by `a_refused_rename_the_held_rights_explain_reads_no_mounts`
+(the entry "The survivors at 6947237" below).
 
 The test kit: a session's finish judged the session's epochs against
 the home storage's epoch alone, so a session into a share could never
@@ -132,8 +189,9 @@ in both orders (everything seen at one look; the delete sent and
 refused first), then a stop, then Hearth's rename to a name that can
 be held, which the file takes. Fails before in both orders. Mutants
 SD1, SD2 killed; SD3 and SD4 (either half of the executor's test of
-the name alone) survive: the two together are killed, and no scene has
-Hearth rename the entry between the plan and the step.
+the name alone) survived at 6947237 and are killed since by two scenes
+of a folder renamed on Hearth between the plan and the step (the
+entry "The survivors at 6947237" below).
 
 The lead's question: a FOLDER with files that Hearth moves into a
 folder this device cannot hold. The engine does what R10 and R42's
@@ -308,7 +366,8 @@ full scan finds it); and the end (two folders listed for a hint before
 a full scan, one after). Mutants MH1 to MH8; MH5 survives (forgetting
 also the moves made while the finished full scan was under way: no
 scene has the engine rename a folder while a full scan runs, since a
-read of the disk goes before an operation's step).
+read of the disk goes before an operation's step; equivalent, shown in
+the entry "The survivors at 6947237" below).
 
 ## 2026-12-05: the store's crash test writes the mount of its nodes (the check of 0242c07 stands)
 

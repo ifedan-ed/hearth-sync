@@ -1420,9 +1420,10 @@ impl<S: Store> Engine<S> {
             OpKind::Upload => Perms::UPDATE,
             OpKind::UploadNew | OpKind::MkdirRemote => Perms::CREATE,
             OpKind::DeleteRemote | OpKind::DeleteRemoteFolder => Perms::DELETE,
-            // (No scene refuses a rename on Hearth for rights the
-            // device holds: mutant RR10 survives. A move the person
-            // made has its own answer to 403, in `op_move_remote`.)
+            // A conflict copy's rename and a circle's moves come here
+            // (`a_refused_rename_the_held_rights_explain_reads_no_mounts`);
+            // a move the person made has its own answer to 403, in
+            // `op_move_remote`, and never does.
             OpKind::MoveRemote | OpKind::ConflictAsideRemote | OpKind::SwapRemote => {
                 Perms::DELETE | Perms::CREATE
             }
@@ -1573,7 +1574,10 @@ impl<S: Store> Engine<S> {
         // place planned, though it is not Hearth's. Held to Hearth's
         // name here, such a download was planned again at every step,
         // for ever (the simulator's seed 21045, once its file was to
-        // come back).
+        // come back). Hearth's rename between the plan and the step is
+        // told here for a folder made again; a file's download meets
+        // the etag check first, as Hearth's move gives a new etag
+        // (`seed_21045_a_folder_whose_return_was_planned_...`).
         let base_name = rec.synced.as_ref().map(|s| to_nfc(&s.name));
         Ok(target.is_some()
             && target == base_name

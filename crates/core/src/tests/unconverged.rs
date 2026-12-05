@@ -798,6 +798,105 @@ fn seed_21045_a_deleted_file_hearth_moved_to_a_name_the_volume_cannot_hold_comes
     }
 }
 
+/// Seed 21045's shape for a folder, with Hearth's rename coming between
+/// the plan that brings the folder back and its step (the executor's
+/// look before a folder is made, `hearth_still_holds_it_there`). A
+/// folder has no etag, so that look is all that tells the step its plan
+/// is stale. The person deletes the empty folder `Team (2)/dir` while
+/// the web moves it into `Team` (no right to delete) as `from`; the
+/// device plans to make it again; then Hearth renames it to `to`, and
+/// the feed tells of it before the step. Returns the world and engine
+/// once that news is in, the step not yet taken.
+fn seed_21045_folder_renamed_after_the_plan(
+    seed: u64,
+    from: &str,
+    to: &str,
+) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = seed_21045_scene(seed);
+    w.remote.client_mkdir(&["Team (2)", "dir"]);
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team (2)", "dir"]));
+    w.fs.remove(&["Team (2)", "dir"]);
+    w.remote.client_move(&["Team (2)", "dir"], &["Team", from]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team (2)"])));
+    e.notify(Event::RemoteHint);
+    let planned = |e: &Engine<MemStore>| {
+        e.observe()
+            .expect("observable")
+            .ops
+            .iter()
+            .any(|o| o.kind == crate::tree::OpKind::MkdirLocal)
+    };
+    for _ in 0..BOUND {
+        if planned(&e) {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert!(
+        planned(&e),
+        "the folder is to be made again\n{}",
+        shown(&w, &e)
+    );
+    w.remote.client_move(&["Team", from], &["Team", to]);
+    e.wait_remote(&mut w.env(), 0).expect("no store failure");
+    (w, e)
+}
+
+/// Hearth's name could not be held when the folder's return was planned
+/// (under the name it had, `dir`), and can be by its step: the step is
+/// planned again and the folder is made at Hearth's name, never at the
+/// old one. Mutant SD3 (the base's name taken whatever Hearth's is) made
+/// it at `dir` and then moved it.
+#[test]
+fn seed_21045_a_folder_whose_return_was_planned_under_its_old_name_takes_hearths_new_name() {
+    let (mut w, mut e) = seed_21045_folder_renamed_after_the_plan(21_046, "what?", "what");
+    for _ in 0..BOUND {
+        assert!(
+            !w.fs.exists(&["Team", "dir"]),
+            "made under a name Hearth no longer gives it\n{}",
+            shown(&w, &e)
+        );
+        if matches!(
+            step_or_wake(&mut w, &mut e),
+            crate::engine::StepOutcome::Idle { .. }
+        ) {
+            break;
+        }
+    }
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team", "what"]), "{}", shown(&w, &e));
+    assert!(!w.fs.exists(&["Team", "dir"]), "{}", shown(&w, &e));
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+}
+
+/// The other way: Hearth's name could be held when the return was
+/// planned (`what`), and by the step it is one the volume cannot hold.
+/// The step is planned again and the folder comes back under the name
+/// it had (`dir`), listed `other_name`, as seed 21045's file does.
+/// Mutant SD4 (any planned name taken where Hearth's cannot be held)
+/// made it at `what`, a name it never had here and Hearth no longer
+/// gives.
+#[test]
+fn seed_21045_a_folder_whose_return_was_planned_under_hearths_name_comes_back_under_its_old_name() {
+    let (mut w, mut e) = seed_21045_folder_renamed_after_the_plan(21_047, "what", "what?");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team", "dir"]), "{}", shown(&w, &e));
+    assert!(!w.fs.exists(&["Team", "what"]), "{}", shown(&w, &e));
+    assert_eq!(
+        listed(&e),
+        [(
+            ProblemKind::NameNotHoldable,
+            "Team/dir".to_owned(),
+            "other_name".to_owned()
+        )],
+        "{}",
+        shown(&w, &e)
+    );
+    assert!(w.remote.id_at(&["Team", "what?"]).is_some());
+}
+
 /// The lead's question of 2026-12-05, pinned as the engine answers it
 /// (it passed before): a FOLDER with files that Hearth moves into a
 /// folder this device cannot hold stays at its synced place with what

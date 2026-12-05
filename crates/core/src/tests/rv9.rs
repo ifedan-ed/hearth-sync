@@ -153,6 +153,24 @@ fn rv9_a_download_listed_for_space_stays_listed_while_the_disk_is_full() {
     }
 }
 
+/// The other side of the start's measure: with nothing listed for
+/// space, the timer a start makes due stops at its first look, and the
+/// disk is not asked for its room (`check_space`). Mutant SP3 (the look
+/// for listed items removed) asked it at every start.
+#[test]
+fn rv9_a_start_with_nothing_listed_for_space_does_not_measure_the_disk() {
+    let (mut w, e) = synced(49_706, VolumeRules::LINUX, &[(&["D", "f.txt"], b"c1")]);
+    let mut e = restart(e);
+    let from = w.fs.calls.len();
+    settle(&mut w, &mut e);
+    assert!(
+        !w.fs.calls[from..].contains(&"free_space"),
+        "{:?}",
+        &w.fs.calls[from..]
+    );
+    assert_converged(&w, &e);
+}
+
 /// A neighbour that passed before: the person saves into the file
 /// instead. Their content is kept as a conflict copy, Hearth's comes
 /// down, nothing is listed.
