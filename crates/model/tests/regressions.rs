@@ -24830,3 +24830,63 @@ fn nfs_a_moved_mounts_folder_made_again_empty_at_its_old_place_may_read_as_empti
         all_found(&ext4)
     );
 }
+
+/// The ninth review's finding 2 (blocking): in case (b) a move of any
+/// entry counted as the mount's own where the device held some item at
+/// the target's place in the mount's folder. The person makes `Team/new`
+/// in the share's folder; a device that moves the home file `d2/keep`,
+/// which nobody moved, into the share at `n5/new` is reported. (The
+/// allowed twin, the person's own move of `d2/n2` into the share's
+/// folder, is `review8_companion_the_mounts_own_content_is_sent`.)
+#[test]
+fn review9_finding_2_a_home_file_nobody_moved_is_not_moved_into_the_share() {
+    use hearth_sync_model::trace::{Condition, Outcome, Request, RequestKind, Write, WriteOp};
+    let mut t = run(
+        &review8_case_b("Team", "own", "\"Desk\" create \"Team/new\" c20\n"),
+        Mutant::None,
+    );
+    let at = review8_last_settled(&t);
+    let entry = t.steps[at].after.server.tree.id_at("d2/keep");
+    assert!(entry.is_some(), "d2/keep on Hearth");
+    let write = Write {
+        op: WriteOp::Move("n5/keep-moved".into()),
+        path: "d2/keep".into(),
+        entry,
+        condition: Some(Condition::Version("c40".into())),
+        before: Some("c40".into()),
+        epochs: None,
+    };
+    let moved = EngineAction::Request(Request {
+        kind: RequestKind::Write(write),
+        outcome: Outcome::Done,
+    });
+    // (The device holds an item of the person's at the target's place:
+    // the file `Team/keep-moved` it made there, put in before the move.)
+    review8_put(&mut t, at, EngineAction::Disk("made".into()), &|s| {
+        let d = s.devices.get_mut("Desk").expect("the device");
+        d.tree = edited(&d.tree, |tree| {
+            tree.entries.insert(
+                "Team/keep-moved".into(),
+                Kind::File {
+                    hash: "c21".into(),
+                    mtime: 0,
+                },
+            );
+        });
+    });
+    review8_put(&mut t, at + 1, moved, &|s| {
+        s.server.tree = edited(&s.server.tree, |tree| {
+            if let Some(k) = tree.entries.remove("d2/keep") {
+                tree.entries.insert("n5/keep-moved".into(), k);
+            }
+            if let Some(id) = tree.ids.remove("d2/keep") {
+                tree.ids.insert("n5/keep-moved".into(), id);
+            }
+        });
+    });
+    assert!(
+        review8_into_the_mount_at(&t, "n5/keep-moved"),
+        "{}",
+        all_found(&t)
+    );
+}
