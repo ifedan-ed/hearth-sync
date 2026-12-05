@@ -2,6 +2,80 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the tenth review (origin/review-core16, 201a01c): point 5 across a stop, the rebuild past a let-go folder, a creation's backoff
+
+The review's scenes are kept as `tests/rc16_probes.rs` (as written
+there); this round's own as `tests/rc16_fixes.rs` and in
+`tests/key_rebuild.rs`. Each fails at e14e907 or on the mutant the
+review found surviving (logs in the engine author's `.work`: h4-new-before.log,
+h4m/out.txt).
+
+- F1 (point 5 across a stop): an overtaken operation goes back to the
+  plan first and its marks end after (`turn_back_overtaken_approvals`).
+  A stop between the two now leaves the operation out of the journal and
+  its old mark standing: the plan counts the item afresh where it is,
+  and an approval whose print no longer matches carries nothing; one more
+  question at most. The other order left an operation in the journal in
+  no count, carried out with no question. The twin, the approvals' half,
+  showed a second fault under a cut: of seven overtaken uploads, those
+  turned back before the stop were planned at the next start alone,
+  under the line, and carried out before the rest were turned back. So
+  the start (`start_recover`) turns back every overtaken operation
+  together before any pass (once per start; the step of each operation
+  still looks only at itself). Scenes with a cut at every write:
+  `rc16_r1_a_stop_between_leaving_the_old_count_and_the_turn_back`,
+  `rc16_f1_a_stop_between_ending_approvals_and_the_turn_back` (the
+  reorder alone fails it: h2-f1-reorder-only.log).
+- F2 (the rebuild past a let-go folder): the rebuild keeps the set of
+  nodes it let go of and keys nothing below them; the store does not see
+  the writes still waiting in the chunk. Scenes: the review's two (APFS)
+  and `a_rebuild_letting_go_of_a_folder_keys_nothing_below_it_on_ntfs`
+  (NTFS at this upgrade: `ǰ` and `J` + U+030C meet under the new key).
+- F3 (a creation's backoff): a creation tried before is settled from the
+  feed and, with nothing made, sent again by the same operation with its
+  count of tries (`settle_creation_before_sending`); planned again only
+  when the file changed or the folder moved since. 23 creates in an hour
+  of 503s, as an edit (the review's `rc16_e84_a_creation_refused_503_keeps_its_backoff`).
+- F4 (E82's walk half, mutant g2): a search of every circle of up to
+  two folder moves on the device and three changes on Hearth over the
+  three folders, two seeds (97,872 cases), found a new fault, not the
+  mutant's: the person moves `a` into `b` and `b` into `c`, Hearth moves
+  `c` into `a`, makes a new `c` and moves `a` (not `b`) into it; `b`
+  stays in the old `c`, and the folder waited on as the one to leave,
+  `b`, never moved: four nodes listed `Stuck` (12 of the cases, one shape;
+  h6-walk-search-head.log, at e14e907 and at this round's code alike).
+  `child_on_the_way` now gives the first folder on the way down that
+  Hearth places out of the moving folder (here `a`), else the child on
+  the way as before. Regression
+  `props::regression_folder_moves_crossing_on_both_sides_seen_by_the_walk`
+  (fails first: h6-e82-walk-before.log); the search passes every case
+  (h7-walk-search-fix.log). The mutant g2 still survives the search, the
+  regressions and the convergence property at 50,000 cases twice
+  (h7-g2-mutant.log, h3-g2-search-*.log): with `move_local`'s own wait
+  each circle is seen from the member that enters its own subfolder, and
+  no scene was found where only another member's walk sees it. Written
+  down as a survivor; the walk's step stays for the circle's other
+  members.
+- F5: scenes for g3 (`rc16_f5_a_change_carried_out_in_the_old_mount_stays_in_its_count`),
+  g4 (`..._a_count_left_by_an_item_counts_one_fewer`) and g8
+  (`..._a_change_in_another_count_does_not_keep_a_count_running`).
+- F6: scenes for g12 (`a_rebuild_keeps_the_row_an_operation_waits_on`),
+  g13 (`a_row_let_go_by_the_rebuild_never_reads_as_a_delete`: the claim
+  below, on the base let go with the local picture, now has its test)
+  and g14 (`a_rebuild_cut_after_its_first_chunk_leaves_no_rule_stored`:
+  no rule is stored once a chunk is, so a start on any rules builds the
+  keys again).
+- F7 (E84's folder half): `rc16_f7_a_folder_whose_answer_was_lost_is_adopted_where_it_stands`.
+- N1: the doc comments of `child_on_the_way` and `local_cycle` are each
+  at their own function again.
+- N2: measured (docs/performance.md).
+- N3: noted; the judge is the stricter for a change begun before a heard
+  move, never the more lenient. Nothing to change.
+- N4: g5 (approved marks taken as left too) is equivalent where reached,
+  as the review reads it; g7 as the ninth review's n15; g15 is held by
+  the ignored benchmark only (crates/store/tests/budgets.rs).
+- N5: the NTFS shape now has its scene (F2 above).
+
 ## 2026-12-05: a counted change belongs to the mount it is carried out in (the lead's ruling on the R1 property's case e2), and the property's open cases
 
 The R1 property at 20,000 cases failed in 3 of 4 runs at 4d69ff4, and at

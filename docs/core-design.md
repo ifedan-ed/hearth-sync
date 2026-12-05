@@ -1006,7 +1006,9 @@ A hold keeps names and moves, never unsent content.
      approval's mark is looked for in every mount, as the item may have
      left the one it was approved in, `overtaken_marks`; and so is an
      operation whose counted item left the mount it was counted in,
-     point 1), and
+     point 1; each goes back to the plan before its marks end, and the
+     operations a stop left in the journal so overtaken go back together
+     at the next start, `start_recover`: the tenth review's F1), and
      the pass
      journals no counted change while one of them is still leaving the
      journal (a download's temp file being cleared): what overtook them

@@ -1357,3 +1357,27 @@ fn regression_folder_moves_crossing_on_both_sides() {
     );
     assert!(r.is_ok(), "{r:?}");
 }
+
+/// E82's second half (the tenth review, F4): the circle seen through the
+/// walk alone (`local_blocker`). The person moves `a` into `b` and `b`
+/// into `c`; Hearth moves `c` into `a`, writes `c/f.txt` (a new `c`) and
+/// moves `a` into the new `c`. The member that must step aside is reached
+/// only by another member's walk, through the folder's child on the way
+/// down; walked to the inner folder itself, the circle is not seen and
+/// three nodes are listed `Stuck`. Found by a search of every small
+/// circle with the walk's old form (the review's mutant g2).
+#[test]
+fn regression_folder_moves_crossing_on_both_sides_seen_by_the_walk() {
+    let r = random_case(
+        VolumeRules::LINUX,
+        0,
+        &[Change::MoveFolder(0, 1), Change::MoveFolder(1, 2)],
+        &[
+            Change::MoveFolder(2, 0),
+            Change::Write(2, 0, 0),
+            Change::MoveFolder(0, 2),
+        ],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}

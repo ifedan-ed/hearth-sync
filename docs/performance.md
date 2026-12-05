@@ -6,6 +6,31 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: the look for a counted item that left its mount, at each counted operation's step (the tenth review's N2; counts, not times)
+
+`overtaken_marks` runs at the step of every counted operation not yet
+begun: the approval's look (`approvals_no_longer_as_shown`, a mark read
+per mount per item) and the look for a mark in a mount the item left
+(`counted_in_a_mount_left`). The second reads the item's mark in the
+mount it is in first and stops there when that mount counts it (the
+common case), so it adds one read per item; only an item counted in a
+mount it has left reads the other mounts. A probe (a counter on the
+in-memory store's reads of the marks; `.work/probe/overtaken_reads_probe.rs`
+in the engine author's worktree, not kept in the tree), 40 files of
+home removed on the device, one by one or as their folder, release, on
+the test machine (counts):
+
+| mounts | 40 removals, without the look | with it | folder's delete, without | with |
+| --- | --- | --- | --- | --- |
+| 1 | 320 | 360 | 123 | 163 |
+| 10 | 680 | 720 | 483 | 523 |
+| 40 | 1,880 | 1,920 | 1,683 | 1,723 |
+
+The look adds one read per item carried out, whatever the mounts; the
+reads that grow with the mounts are the approval's look, a point read
+each. Logs: `.work/h5-reads-h5b.log` (without), `.work/h5-reads-h5a.log`
+(with).
+
 ## 2026-12-05: an approval looked for in every mount at its operation's step (the R1 property's case c): not measured, the cost by reading
 
 At the step of an operation of a counted kind not yet begun, the check
