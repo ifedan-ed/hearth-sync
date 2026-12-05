@@ -142,10 +142,10 @@ pub enum NameCompare {
     /// volume that holds one form (none of the measured systems with
     /// Windows' rules does).
     ///
-    /// The upper-case table is the kit's own reading of NTFS's
-    /// (`upcase_code_points`), measured on two NTFS drives (2026-12-05):
-    /// no letter outside ASCII is upper-cased into it, and none beyond
-    /// the Basic Multilingual Plane.
+    /// The upper-case table is the one Windows 7 writes when it formats
+    /// a volume (`windows_7_upcase`), not the engine's key: no letter
+    /// outside ASCII is upper-cased into it, and none beyond the Basic
+    /// Multilingual Plane, as measured on two NTFS drives (2026-12-05).
     CodePoints,
 }
 
@@ -1540,31 +1540,52 @@ impl Fs for FakeFs {
 }
 
 /// A name as a volume with an upper-case table compares it (NTFS, FAT;
-/// `NameCompare::CodePoints`): each character replaced by its upper
-/// case where that is one character, kept where it is several (the table
-/// maps one unit to one), and nothing normalised, so two forms of one name
-/// stay two. None for a name that is not UTF-8.
+/// `NameCompare::CodePoints`): each UTF-16 unit replaced by its entry in
+/// Windows 7's table (`windows_7_upcase`), and nothing normalised, so two
+/// forms of one name stay two, and a character beyond the Basic
+/// Multilingual Plane (two units, which the table leaves as they are)
+/// stays itself. None for a name that is not UTF-8.
 fn upcase_code_points(name: &[u8]) -> Option<String> {
     let s = std::str::from_utf8(name).ok()?;
     Some(
         s.chars()
-            .map(|c| {
-                let mut up = c.to_uppercase();
-                match (up.next(), up.next()) {
-                    // Measured on NTFS: the dotless i and the long s stay
-                    // apart from `I` and `S` (nothing outside ASCII is
-                    // upper-cased into it), and the table holds one entry
-                    // per UTF-16 unit, so a character of two units stays.
-                    (Some(u), None)
-                        if (c.is_ascii() || !u.is_ascii()) && u32::from(c) <= 0xFFFF =>
-                    {
-                        u
-                    }
-                    _ => c,
-                }
+            .map(|c| match u16::try_from(u32::from(c)) {
+                Ok(unit) => char::from_u32(u32::from(windows_7_upcase(unit))).unwrap_or(c),
+                Err(_) => c,
             })
             .collect(),
     )
+}
+
+/// One UTF-16 unit as the upper-case table Windows 7 writes into an NTFS
+/// volume maps it (crates/core/data/ntfs-upcase-windows-7.txt, read once):
+/// the kit's NTFS compares names by it, a reading of a real table and not
+/// of the engine's key, so a scene shows where the two differ (the ninth
+/// review's F1: by the kit's own former reading, which upper-cased as the
+/// key did, `ᾳ` and `ᾼ` were two names, and the loop the engine made on a
+/// real volume could not be seen). Windows 8 and later write another
+/// table; this one is the floor of what a Windows volume maps.
+///
+/// # Panics
+///
+/// When the data file kept in the repository is not a list of
+/// `unit;upper case` lines in hexadecimal (it is checked in, so never
+/// at a test's run).
+#[must_use]
+pub fn windows_7_upcase(unit: u16) -> u16 {
+    static TABLE: std::sync::OnceLock<BTreeMap<u16, u16>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let hex = |h: &str| u16::from_str_radix(h, 16).expect("a unit in hexadecimal");
+        include_str!("../../data/ntfs-upcase-windows-7.txt")
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .map(|l| {
+                let (from, to) = l.split_once(';').expect("unit;upper case");
+                (hex(from), hex(to))
+            })
+            .collect()
+    });
+    table.get(&unit).copied().unwrap_or(unit)
 }
 
 /// A name as APFS compares it (`NameCompare::Folded`): decomposed, each

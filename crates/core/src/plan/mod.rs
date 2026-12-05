@@ -2739,10 +2739,13 @@ impl<'a> Planner<'a> {
             return Ok(Decision::Wait(None));
         };
         if self.local_cycle(rec.node, place.parent)? {
-            // The folder it should go into is, on disk, inside it: that
-            // folder moves out first. It may itself be waiting, through
-            // others, for a name this node holds.
-            let Some(inside) = place.parent else {
+            // The folder it should go into is, on disk, inside it: what
+            // holds that folder inside it, its own child on the way down
+            // (the folder itself where it is a direct child), moves out
+            // first. It may itself be waiting, through others, for a name
+            // this node holds (E82: a child further up the way moving out
+            // was not followed, and the circle was not seen).
+            let Some(inside) = self.child_on_the_way(rec.node, place.parent)? else {
                 return Ok(Decision::Wait(None));
             };
             // Unless this node is the one to step aside, it waits for any
@@ -3457,7 +3460,11 @@ impl<'a> Planner<'a> {
         // when that member is the one to step aside, nothing else breaks
         // the circle (finding 41, `faults::finding_41_...`).
         if rec.local.is_some() && self.local_cycle(n, Some(parent))? {
-            return Ok(Some((parent, Blocked::Inside)));
+            // What must leave it is its child on the way down to that
+            // folder (E82), not the folder itself where it is deeper.
+            return Ok(self
+                .child_on_the_way(n, Some(parent))?
+                .map(|c| (c, Blocked::Inside)));
         }
         let on_disk = self
             .store
@@ -5038,6 +5045,33 @@ impl<'a> Planner<'a> {
 
     /// Whether putting `node` into `parent` on disk would put a folder
     /// into itself.
+    /// The child of `node` on disk on the way down to `inside` (a folder
+    /// that is, on disk, inside it; `local_cycle`): the folder that must
+    /// leave `node` for `node` to go into `inside`. None where `inside` is
+    /// not inside it.
+    fn child_on_the_way(
+        &self,
+        node: NodeId,
+        inside: Option<NodeId>,
+    ) -> StoreResult<Option<NodeId>> {
+        let mut cur = inside;
+        for _ in 0..100_000 {
+            let Some(c) = cur else {
+                return Ok(None);
+            };
+            let up = self
+                .store
+                .node(c)?
+                .and_then(|r| r.local)
+                .and_then(|l| l.parent);
+            if up == Some(node) {
+                return Ok(Some(c));
+            }
+            cur = up;
+        }
+        Ok(None)
+    }
+
     fn local_cycle(&self, node: NodeId, parent: Option<NodeId>) -> StoreResult<bool> {
         let mut cur = parent;
         let mut guard = 0;

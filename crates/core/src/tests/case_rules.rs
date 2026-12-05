@@ -78,9 +78,11 @@ fn on_ntfs_letters_its_table_keeps_apart_are_four_files() {
 /// removed or sent; Hearth's `STRASSE.txt`, one name with it on APFS, is
 /// listed. Left with the old key, the scan reads the file under its new
 /// key as another item.
-#[test]
-fn a_start_builds_the_keys_of_an_older_rule_again() {
-    let (mut w, mut e) = setup(65_120, VolumeRules::MACOS);
+/// A device on APFS that synced `d/Straße.txt`, its store as an engine
+/// before the keys followed the measurement left it: the file keyed
+/// `straße.txt` (Unicode's simple folding) and no rule stored.
+fn keyed_by_an_older_rule(seed: u64) -> (World, MemStore) {
+    let (mut w, mut e) = setup(seed, VolumeRules::MACOS);
     w.remote.client_write(&["d", "Stra\u{df}e.txt"], b"one");
     settle(&mut w, &mut e);
     let mut store = e.into_store();
@@ -96,6 +98,12 @@ fn a_start_builds_the_keys_of_an_older_rule_again() {
     assert_eq!(old.len(), 1);
     old.push(Write::DelMeta(MetaKey::NameKeys));
     store.apply(old).expect("applied");
+    (w, store)
+}
+
+#[test]
+fn a_start_builds_the_keys_of_an_older_rule_again() {
+    let (mut w, store) = keyed_by_an_older_rule(65_120);
     let from = w.remote.log.len();
     let mut e = Engine::new(store, World::config(VolumeRules::MACOS)).expect("ok");
     w.remote.client_write(&["d", "STRASSE.txt"], b"two");
@@ -137,4 +145,59 @@ fn a_start_builds_the_keys_of_an_older_rule_again() {
         e.store().meta(MetaKey::NameKeys).expect("ok"),
         Some(VolumeRules::MACOS.key_rule())
     );
+}
+
+/// The rebuild cut by a power cut at every step of the start that does
+/// it (the lead's I11 and I12 ask): the rebuild commits in chunks, each
+/// leaving the store consistent, and stores the rule last, so a cut leaves
+/// some keys built and no rule (a cut inside a chunk:
+/// `key_rebuild::a_rebuild_of_many_chunks_cut_anywhere_finishes`). The next start
+/// builds the keys again where they are old, and nothing is lost: the
+/// file stays on the device and on Hearth as it was, nothing of it is
+/// written to Hearth, and the keys end built by the rule.
+#[test]
+fn a_power_cut_in_the_rebuild_of_the_keys_loses_nothing() {
+    for cut_at in 1..16 {
+        let (mut w, store) = keyed_by_an_older_rule(65_130);
+        let from = w.remote.log.len();
+        let mut e = Engine::new(store, World::config(VolumeRules::MACOS)).expect("ok");
+        for _ in 0..cut_at {
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        let mut store = e.into_store();
+        store.lose_unsynced(0);
+        w.fs.power_cut();
+        let mut e = Engine::new(store, World::config(VolumeRules::MACOS)).expect("ok");
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.fs.read_file(&["d", "Stra\u{df}e.txt"]).as_deref(),
+            Some(&b"one"[..]),
+            "cut at step {cut_at}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["d", "Stra\u{df}e.txt"]).as_deref(),
+            Some(&b"one"[..]),
+            "cut at step {cut_at}"
+        );
+        for kind in [
+            "delete",
+            "create_file",
+            "upload_start",
+            "replace_content",
+            "move",
+        ] {
+            assert_eq!(
+                w.remote.log[from..].iter().filter(|r| *r == kind).count(),
+                0,
+                "cut at step {cut_at}, {kind}: {:?}",
+                &w.remote.log[from..]
+            );
+        }
+        assert_eq!(
+            e.store().meta(MetaKey::NameKeys).expect("ok"),
+            Some(VolumeRules::MACOS.key_rule()),
+            "cut at step {cut_at}"
+        );
+    }
 }
