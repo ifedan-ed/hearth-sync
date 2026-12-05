@@ -1258,11 +1258,17 @@ fn finding_7_a_device_only_file_keeps_its_folder_when_hearth_moves_it_away() {
         entries(&s.server),
         want(&[("what?", ""), ("what?/g", ""), ("what?/g/k.txt", "c0")])
     );
+    // The lead's ruling of 2026-12-05 (R42's fourth point and R10)
+    // replaces what this test pinned for `g` and `k.txt`: "a FOLDER
+    // Hearth moves into a folder the device cannot hold stays at its
+    // synced place with what is in it, listed other_name, its contents
+    // syncing by identity". Before: `k.txt` left the device, and `g`
+    // stayed only for the file Hearth refuses, listed `holds_listed`.
     assert_eq!(
         entries(&s.device),
-        want(&[("g", ""), ("g/.htaccess", "c9")])
+        want(&[("g", ""), ("g/.htaccess", "c9"), ("g/k.txt", "c0")])
     );
-    assert_eq!(s.listed.get(&G), Some(&Listing::HoldsListed));
+    assert!(matches!(s.listed.get(&G), Some(Listing::DeviceRefused(_))));
     assert!(matches!(s.listed.get(&30), Some(Listing::HearthRefused(_))));
     // Decided the same way next time.
     let next = reconcile(&s.base, &s.device, &s.server, &ntfs, 200).expect("ok");

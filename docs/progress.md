@@ -511,6 +511,94 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: where the model stands (sync-model, branch model-fix, not merged; HALF DONE)
+
+The head of the work described in the entries below is e9bb3ff; at it
+the property test with its default seeds passed too (2 passed; debug,
+the test machine).
+
+Not run on any head since d9009f4: the release suites and the proof of
+record (seeds 0 to 53999 with the coverage gate, and the three
+determinism pairs). The lead holds the proof back until the rules are
+final. A reading of the proof on d9009f4 ran on the bench machine for
+seeds 0 to 47999 with one red seed, 21285 (I9), in a scene the
+told-by-the-mounts-answer rule has since changed; it was not run again.
+
+Ruled and not built:
+
+- "while a file is unread (the disk refuses the read), Hearth's
+  different entry at its name is a listed name_clash beside the file's
+  own listing; two listings on one path are two items": the lead's
+  scene is a device with its database lost and a file whose read the
+  disk refuses (or a program holds open), Hearth holding another
+  content at the name; when the read succeeds, equal content is one
+  item, different a conflict copy sent and Hearth's file at the name.
+- A write refused 403 `no_permission` against rights the device holds:
+  the device reads the mounts again at once, one read a refusal, and
+  plans on that answer; `read_only` listed for a file whose mount, by
+  the last mounts answer the device received, allows the write, with no
+  mounts request after the 403, is a finding.
+- The volume without birth times ("nfs": ext4's name rules; a flag "no
+  birth times, numbers handed back"), on which five readings of a
+  mount's folder made again are accepted beside the exact one. The
+  model does not know the volume at all and cannot read the simulator's
+  scenes that name it.
+- Point 3's copy on the device side in the person's-folder shape (the
+  lead's decision (1); a patch against d9009f4 is kept outside the
+  repository), the delete-and-recreate scene behind a hold, and the
+  simulator's seed 43 (a conflict copy of a conflict copy passes I9;
+  not looked into).
+
+## 2026-12-05: a folder moved into a folder the device cannot hold stays too (sync-model, branch model-fix, not merged)
+
+On top of 28fba8e, by the lead's answer (quoted in docs/model.md with
+plan ruling (2)). The regression is the decision-table test
+`finding_7_a_device_only_file_keeps_its_folder_when_hearth_moves_it_away`,
+whose assertions changed as the ruling requires; at 28fba8e, where only
+files stay, the tree it now asserts is not what the merge gives (the
+test passed there with the old assertion). Debug, the test machine:
+lib 110, decision_table 92, mutants 57, rulings 34, regressions 617
+passed; clippy and fmt clean; the property test not run on it.
+
+## 2026-12-05: plan ruling (2) and seed 20983; seed 21031's rows (sync-model, branch model-fix, not merged)
+
+On top of 17432f8; docs/model.md, "A file Hearth moved into a folder
+the device cannot hold; the rows of a moved mount".
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| the merge keeps a file moved into a folder the device cannot hold | the call of `keep_what_moved_into_an_unheld_folder` | `sim_20983_a_file_moved_into_a_folder_the_device_cannot_hold_stays_and_syncs` |
+| its listing on Hearth's path is true by the folder above | `in_a_folder_the_device_cannot_hold` | the same test |
+| a folder at a moved mount's new place is not the mount's while the known one is on the disk | `known_elsewhere` and `paired` | `sim_21031_the_rows_of_a_moved_mount_follow_hearth_and_its_folder_does_not` |
+
+Debug, the test machine, at this commit: every target of the crate
+passed (lib 110, decision_table 92, mutants 57, properties 2 with its
+default seeds, regressions 617, replay 1, rulings 34); clippy and fmt
+clean.
+
+On the engine's traces (the simulator's replay with this tree, its
+branch at dcceda7): the shrunk scenes of 21031 and 20983 pass. Seed
+21045's shrunk scene stays reported and is classed as not the
+checker's (told the lead).
+
+## 2026-12-05: plan ruling (1), a kept create whose name Hearth later holds; row B.1's name (sync-model, branch model-fix, not merged)
+
+Row B.1's name: reverted, the stand-in's leaf and the checker's name
+test, each alone; both fail
+`plan_ruling_an_edit_of_a_gone_entry_goes_up_under_the_files_present_name`.
+Debug, the test machine: with plan ruling (1) every target of the crate
+passed (lib 110, decision_table 92, mutants 57, properties 2 with its
+default seeds, regressions 613, replay 1, rulings 34); with row B.1's
+name on top mutants 57, rulings 34, regressions 614; clippy and fmt
+clean.
+
+On top of 76e2486; docs/model.md, "A kept create whose name Hearth
+later holds". Reverted: the file's joining of its name's clash
+(`kept_create` in `resolve_server_clashes`); fails without it:
+`plan_ruling_a_kept_create_whose_name_hearth_later_holds`, its
+companion and `seed_10299_companion_*` (assertion changed, scenario
+untouched).
+
 ## 2026-12-05: a refusal's listing by what the device was told; a lost approval (sync-model, branch model-fix, not merged)
 
 On top of 98fdb16; docs/model.md, "A refusal's listing by what the
