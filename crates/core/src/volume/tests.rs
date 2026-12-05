@@ -241,11 +241,14 @@ fn the_changed_volume_message_has_no_runs_of_spaces() {
 /// two names while composed and decomposed `é` are one. The engine's rules
 /// fold every form or none (`forms_distinct`), so such a volume is refused,
 /// naming the fact, never synced with a rule that is wrong for some names.
-/// Ruling-ready: whether the engine is to learn a rule for it (fold forms
-/// but keep that block apart) waits for a measurement on a real HFS+ disk
-/// and the lead's ruling (docs/decisions.md).
+/// The lead's ruling: HFS+ stays refused at set-up, the person told why
+/// in plain words, until a real HFS+ disk is measured (docs/decisions.md).
 #[test]
 fn hfs_plus_as_documented_is_refused_for_its_angstrom_answer() {
     let refused = VolumeRules::from_facts(&expected::hfs_plus()).expect_err("refused");
     assert_eq!(refused.fact, "angstrom_one_name", "{refused:?}");
+    let told = refused.to_string();
+    assert!(told.contains("HFS+ (Mac OS Extended)"), "{told}");
+    assert!(told.contains("does not support HFS+ yet"), "{told}");
+    assert!(!told.contains("  "), "{told}");
 }

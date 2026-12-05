@@ -16,6 +16,7 @@
 use super::*;
 use crate::engine::Event;
 use crate::names::LocalPath;
+use crate::store::Store;
 use crate::tree::ProblemKind;
 
 const HOUR: i64 = 3_600_000_000_000;
@@ -199,9 +200,8 @@ fn n6_the_undo_goes_through_once_the_old_name_is_free() {
     assert_empty(&listed(&e));
 }
 
-/// N5 with the eighth review's F5 (mutant C2): a circle's note is of each
-/// member and the place the circle gives that member, not of any member's
-/// place. Three files are turned round (x to y's name, y to z's, z to
+/// N5: a circle's note is of each member and the place the circle gives
+/// that member. Three files are turned round (x to y's name, y to z's, z to
 /// x's) and Hearth refuses once, though the rights are there: the mounts
 /// are read. Before the circle is sent again the person turns them the
 /// other way round: every member now goes where another one was noted to
@@ -242,6 +242,97 @@ fn n5_a_circle_turned_the_other_way_after_a_first_refusal_has_its_own_first_try(
         &w.remote.log[from..]
     );
     let disk = w.fs.user_files();
+    let hearth = w.remote.files();
+    for name in ["Team/x.txt", "Team/y.txt", "Team/z.txt"] {
+        assert_eq!(
+            disk.get(name),
+            hearth.get(name),
+            "{name}: {disk:?} {hearth:?}"
+        );
+    }
+}
+
+/// Whether the journal holds a circle that moves Hearth's `from` to `to`.
+fn circle_journaled(e: &Engine<MemStore>, from: &str, to: &str) -> bool {
+    let st = e.store();
+    st.ops().expect("ok").iter().any(|o| {
+        o.kind == crate::tree::OpKind::SwapRemote
+            && st
+                .swap_members(o.id)
+                .expect("ok")
+                .iter()
+                .any(|m| m.from_name.as_deref() == Some(from) && m.to_name == to)
+    })
+}
+
+/// N5 with the eighth review's F5 (mutant C2): a note of a circle's
+/// refusal speaks for that circle only, member by member. Three files are
+/// turned round (circle A) and Hearth refuses once: the mounts are read.
+/// Before A is sent again the person turns them the other way round
+/// (circle B), and a pass plans B: A's note of the member that carries the
+/// operation ends, though B sends another member to the place A gave it.
+/// The person turns them back as in A before B is sent, and Hearth refuses
+/// A once more: a first refusal of A planned anew, so the mounts are read
+/// again, A is sent once more and the person's names stand. (Mutant C2,
+/// the note kept because any member of B goes to the noted place, is
+/// reached here and survives: A planned anew is noted for none of its
+/// members as a whole, see `RefusedChange::is`.)
+#[test]
+fn n5_a_circle_planned_otherwise_in_between_has_its_own_first_try_again() {
+    let (mut w, mut e) = share(61_330);
+    w.remote.client_write(&["Team", "z.txt"], b"Z");
+    told(&mut e);
+    settle(&mut w, &mut e);
+    let turn = |w: &mut World, order: [&str; 3]| {
+        w.fs.rename(&["Team", order[0]], &["Team", "t"]);
+        w.fs.rename(&["Team", order[1]], &["Team", order[0]]);
+        w.fs.rename(&["Team", order[2]], &["Team", order[1]]);
+        w.fs.rename(&["Team", "t"], &["Team", order[2]]);
+    };
+    // A: x.txt's file goes to y.txt, y.txt's to z.txt, z.txt's to x.txt.
+    turn(&mut w, ["x.txt", "z.txt", "y.txt"]);
+    refuse_moves(&mut w, 1);
+    let from = w.remote.log.len();
+    told(&mut e);
+    for _ in 0..BOUND {
+        if sent(&w, from, "mounts") >= 1 {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert_eq!(sent(&w, from, "move"), 1);
+    // B, the other way round: x.txt's file goes to z.txt.
+    turn(&mut w, ["x.txt", "y.txt", "z.txt"]);
+    turn(&mut w, ["x.txt", "y.txt", "z.txt"]);
+    told(&mut e);
+    let mut planned_b = false;
+    for _ in 0..BOUND {
+        if circle_journaled(&e, "x.txt", "z.txt") {
+            planned_b = true;
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert!(planned_b, "B is planned: {:?}", &w.remote.log[from..]);
+    assert_eq!(sent(&w, from, "move"), 1, "nothing sent since A's refusal");
+    // Back as in A, before B is sent.
+    turn(&mut w, ["x.txt", "z.txt", "y.txt"]);
+    turn(&mut w, ["x.txt", "z.txt", "y.txt"]);
+    refuse_moves(&mut w, 1);
+    told(&mut e);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        sent(&w, from, "mounts"),
+        2,
+        "A planned anew reads the mounts at its first refusal: {:?}",
+        &w.remote.log[from..]
+    );
+    let disk = w.fs.user_files();
+    assert_eq!(
+        disk.get("Team/x.txt").map(Vec::as_slice),
+        Some(&b"Z"[..]),
+        "{disk:?}"
+    );
     let hearth = w.remote.files();
     for name in ["Team/x.txt", "Team/y.txt", "Team/z.txt"] {
         assert_eq!(

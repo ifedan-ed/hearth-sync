@@ -211,13 +211,9 @@ impl<S: Store> Engine<S> {
         // back to the plan together (`turn_back_overtaken_approvals`);
         // nothing is planned while one of them is still leaving the
         // journal, so that one pass counts them all (point 5).
-        // (Untested branch, mutant T1 of the eighth review and MG8: the
-        // one scene with a download turned back part way,
-        // `mass_guard_edges::a_download_turned_back_part_way_holds_the_plan_until_it_has_left`,
-        // ends the same without the hold; no pass of it was found meeting
-        // one still leaving, which was not traced further. Where a temp
-        // file's removal must wait, the hold keeps "before the first
-        // removal".)
+        // Only a download whose temp file's removal failed stays to leave
+        // (only operations not yet swapped are turned back): scene
+        // `mass_guard_edges::a_download_turned_back_whose_temp_file_waits_holds_the_plan`.
         if self.turned_back_still_leaving()? {
             return Ok(false);
         }
@@ -973,12 +969,8 @@ impl<S: Store> Engine<S> {
             return Ok(None);
         }
         // Only a node that is gone: one still in the tree under another name
-        // is another file, which a new file at its old place is not.
-        // (Untested branch, mutant P4 of the eighth review: no scene has a
-        // counted file moved away and another file at its old place then
-        // counted for a change of its own in the same count; dropped, the
-        // new file is taken for the moved one and not counted, the unsafe
-        // side, so the check stays though nothing reaches it.)
+        // is another file, which a new file at its old place is not
+        // (`mass_guard_edges::a_new_file_at_the_place_of_a_counted_file_moved_away_is_counted`).
         let Some(old) = self.store.mass_counted_at(mount, side, place)? else {
             return Ok(None);
         };

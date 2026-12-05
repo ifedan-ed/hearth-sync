@@ -8,11 +8,16 @@
 //! - removals that overtake approved downloads, one part way through, are
 //!   asked about together, before any goes;
 //! - a question never names more files than its line (E80, the
-//!   simulator's seed 20607; fails at 6f067cd: f3-e80-before.log).
+//!   simulator's seed 20607; fails at 6f067cd: f3-e80-before.log);
+//! - a new file at the place of a counted file moved away is counted
+//!   (the eighth review's mutant P4);
+//! - a download turned back whose temp file's removal waits holds the
+//!   plan (its mutant T1, which is MG8).
 //!
 //! The first three were written for mutants of the rewrite (MG13, MG12,
 //! MG8) and pass with them as well: what each mutant changes is not
-//! reached by them (docs/decisions.md says why for each).
+//! reached by them (docs/decisions.md says why for each); MG8 is killed by
+//! the last.
 
 use super::e54_e61::run_to_question;
 use super::*;
@@ -243,4 +248,118 @@ fn seed_20607_a_question_never_names_more_files_than_its_line() {
             );
         }
     }
+}
+
+/// The eighth review's F5, mutant P4: a counted file only moved away is
+/// still a file of its own, so a new file later at its old place is
+/// another file, counted for a change of its own. The web replaces 50 of
+/// 200 files (50 is not above the absolute threshold: no question), moves
+/// one of them to another name, puts a new file at the old name, and
+/// replaces that new file: 51 replaces against a line of 201, above both
+/// thresholds, asked before it is carried out. Taken for the moved file,
+/// the new file is not counted and its replace goes with no question.
+#[test]
+fn a_new_file_at_the_place_of_a_counted_file_moved_away_is_counted() {
+    let (mut w, mut e, names) = super::e54_e61::many_in_d(62_140, 200);
+    for nm in &names[..50] {
+        w.remote
+            .client_write(&["d", nm.as_str()], format!("web {nm}").as_bytes());
+    }
+    e.notify(Event::RemoteHint);
+    assert!(
+        run_to_question(&mut w, &mut e).is_none(),
+        "50 is not above 50"
+    );
+    let first = names[0].as_str();
+    w.remote
+        .client_move(&["d", first], &["d", "moved away.txt"]);
+    w.remote
+        .client_write(&["d", first], b"a new file at the old name");
+    e.notify(Event::RemoteHint);
+    assert!(
+        run_to_question(&mut w, &mut e).is_none(),
+        "a move and a new file"
+    );
+    w.remote
+        .client_write(&["d", first], b"the new file replaced");
+    e.notify(Event::RemoteHint);
+    let v = run_to_question(&mut w, &mut e).expect("51 of 201: R1 asks");
+    assert_eq!(
+        v.items.iter().map(|i| i.count).collect::<Vec<_>>(),
+        vec![51],
+        "{v:?}"
+    );
+    assert_eq!(
+        w.fs.read_file(&["d", first]).as_deref(),
+        Some(&b"a new file at the old name"[..]),
+        "asked before the replace was carried out"
+    );
+}
+
+/// The eighth review's F5, mutant T1: a download turned back part way
+/// whose temp file cannot be removed yet stays in the journal, clearing
+/// it, and until it has left no pass plans. As
+/// `a_download_turned_back_part_way_holds_the_plan_until_it_has_left`, with
+/// the first removal of a temp file failing: without the hold, the pass
+/// planned before that download had left counts the other 59 removals
+/// and asks about them alone.
+#[test]
+fn a_download_turned_back_whose_temp_file_waits_holds_the_plan() {
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.range_size = 4;
+    cfg.small_file_max = 8;
+    let mut w = World::new(62_150, VolumeRules::LINUX);
+    let store = new_store(&mut w);
+    let names: Vec<String> = (0..80).map(|i| format!("f{i:02}.txt")).collect();
+    for nm in &names {
+        w.remote.client_write(&["d", nm.as_str()], nm.as_bytes());
+    }
+    let mut e = Engine::new(store, cfg).expect("ok");
+    settle(&mut w, &mut e);
+    for nm in &names[..60] {
+        w.remote.client_write(
+            &["d", nm.as_str()],
+            format!("replaced on the web {nm}").as_bytes(),
+        );
+    }
+    e.notify(Event::RemoteHint);
+    let v = run_to_question(&mut w, &mut e).expect("60 replaces of 80: R1 asks");
+    e.approve_mass_change(v.token);
+    let mut part_way = false;
+    for _ in 0..4000 {
+        let ops = e.store().ops().expect("ok");
+        if ops
+            .iter()
+            .any(|o| o.kind == OpKind::Download && o.state == OpState::Transferring)
+            && !ops
+                .iter()
+                .any(|o| o.kind == OpKind::Download && o.state >= OpState::Swapping)
+            && w.fs.user_files().len() == 80
+        {
+            part_way = true;
+            break;
+        }
+        step_or_wake(&mut w, &mut e);
+    }
+    assert!(part_way, "a download part way through, none swapped");
+    w.fs.fail_call = Some(("remove_temp", crate::fs::FsError::Io("busy".into())));
+    for nm in &names[..60] {
+        w.remote.client_delete(&["d", nm.as_str()]);
+    }
+    e.notify(Event::RemoteHint);
+    let asked = run_to_question(&mut w, &mut e).expect("60 removals of 80: R1 asks");
+    assert!(
+        w.fs.fail_call.is_none(),
+        "a temp file's removal failed once"
+    );
+    assert_eq!(
+        asked.items.iter().map(|i| i.count).collect::<Vec<_>>(),
+        vec![60],
+        "{asked:?}"
+    );
+    assert_eq!(
+        w.fs.user_files().len(),
+        80,
+        "nothing removed before the question"
+    );
 }

@@ -1801,6 +1801,18 @@ impl RefusedChange {
             return false;
         }
         if self.kind == OpKind::SwapRemote {
+            // (Untested branch, mutant C2 of the eighth review: `m.node ==
+            // n` dropped, a note outlives a circle that sends another
+            // member to the noted place. Reached by
+            // `rc12_rulings::n5_a_circle_planned_otherwise_in_between_has_its_own_first_try_again`
+            // (f9-tr2-c2.log: the note kept where the head drops it), and
+            // without effect there: the first refusal reads its notes
+            // member by member, each against the place this circle gives
+            // it (exec/swap.rs), and the circle planned anew matched for
+            // not every member though all three were noted, so it had its
+            // first try either way. A kept note tells only where the very
+            // same circle is refused again before any of it is done; no
+            // scene was found that plans it so.)
             return op.swap.iter().any(|m| {
                 m.node == n
                     && m.to_parent == self.target_parent

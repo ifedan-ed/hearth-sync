@@ -33,13 +33,24 @@ Choices with lasting effect, and why. Newest first.
 - F5, the mutants that survived the suite: V6 (the volume compared on a
   root that cannot be read) killed by
   `volume_probe::a_root_that_cannot_be_read_at_a_start_is_no_change_of_its_volume`
-  (f8-mut-v6.log). C2 (any member's place taken for this member's)
-  still survives: the scene built for it,
-  `rc12_rulings::n5_a_circle_turned_the_other_way_after_a_first_refusal_has_its_own_first_try`
-  (a circle of three refused once, then turned the other way), passes
-  with it as well (f8-mut-c2.log); why was not traced: written down, not
-  shown equivalent, open. P4 and T1 written at the code as untested
-  branches with their reasons; Q5, Q6 as the review says (N4).
+  (f8-mut-v6.log). P4 (a new file at a counted file's place taken for it
+  though that file was only moved away) killed by
+  `mass_guard_edges::a_new_file_at_the_place_of_a_counted_file_moved_away_is_counted`
+  (f9-mut-p4.log). T1 (no hold while a turned-back download leaves the
+  journal) killed by
+  `mass_guard_edges::a_download_turned_back_whose_temp_file_waits_holds_the_plan`,
+  its temp file's removal failing once: without the hold the question
+  names 59, not 60 (f9-mut-t1.log; the turned-back download stays only
+  when its temp removal fails, as only operations not yet swapped are
+  turned back). C2 survives, traced: the scene
+  `rc12_rulings::n5_a_circle_planned_otherwise_in_between_has_its_own_first_try_again`
+  reaches it (the note of the circle's carrier kept where the head drops
+  it, f9-tr2-c2.log and f9-tr2-head.log), and the first refusal of the
+  circle planned anew still reads as a first one, its notes compared
+  member by member against the places this circle gives (not all
+  matched, though all three were noted). Written at `RefusedChange::is`
+  as an untested branch; not shown equivalent. Q5, Q6 as the review says
+  (N4).
 - F6: docs/progress.md lists schema 18's public changes and the probe's.
 - N2 is folded into the HFS+ item (below). N3 went to the helper of
   core-fix-hash with the lead's ruling (NTFS compares by its upcase
@@ -73,10 +84,13 @@ undecomposed, so on HFS+ the Angstrom sign and a composed `Å` are two
 names while composed and decomposed `é` are one. The engine's rules fold
 every form or none, so `from_facts` refuses such a volume, naming
 `angstrom_one_name` (scene `volume::tests::hfs_plus_as_documented_is_refused_for_its_angstrom_answer`),
-though the plan's 3.8 lists HFS+. For the lead, ruling-ready: either the
-rules learn "forms folded except that block" (a key that decomposes all
-but U+2000 to U+2FFF, as HFS+ does), or HFS+ stays refused and the plan
-says so; a measurement on a real HFS+ disk first.
+though the plan's 3.8 lists HFS+. The lead's ruling (2026-12-05): HFS+
+stays refused at set-up, with the person shown the reason, until a real
+HFS+ volume is measured. `from_facts` names it: forms one name and the
+Angstrom sign apart is refused as HFS+ (Mac OS Extended), "not supported
+yet", in words a host shows as they are. Owner item, for the owner's
+report: the plan's 3.8 table lists HFS+; the plan should say HFS+ is
+not supported yet.
 
 Not yet measured: no HFS+ volume on the test machines. GitHub's macOS
 runners could make one (`hdiutil create -fs HFS+`, mounted), which a
@@ -312,7 +326,8 @@ the owner's question, not built now.
     the journal) and MG13 (an approval of a folder's delete kept by the
     files' own plans): the scenes reach the shapes and end the same with
     the mutants; what else ends them was not traced. Written down, not
-    shown equivalent.
+    shown equivalent. (MG8 is the eighth review's T1, killed since: see
+    that review below.)
 
 ## 2026-12-05: a share's folder made again empty without birth times: limit 1 when unseen, the person's when seen missing, whatever the watcher names (the outside check's nb-a-shares-folder-made-again-empty scenes; the lead's reading)
 

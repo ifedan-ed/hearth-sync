@@ -544,6 +544,20 @@ impl VolumeRules {
         }
         let forms_one = *needed("forms_one_name", &f.forms_one_name)?;
         let angstrom_one = *needed("angstrom_one_name", &f.angstrom_one_name)?;
+        // HFS+ (Mac OS Extended) answers so: forms one name, but U+2000 to
+        // U+2FFF left undecomposed (Apple's TN1150). Refused at set-up with
+        // that said, until a real HFS+ disk is measured (the lead's ruling
+        // of 2026-12-05 on the eighth review's N2; docs/decisions.md).
+        if forms_one && !angstrom_one {
+            return Err(Unsupported {
+                fact: "angstrom_one_name",
+                why: "the disk answers as HFS+ (Mac OS Extended) does: a composed and a \
+                      decomposed name are one, the Angstrom sign and a composed A with its \
+                      ring are two. Sync does not support HFS+ yet: use a disk formatted \
+                      APFS, or another disk"
+                    .into(),
+            });
+        }
         if angstrom_one != forms_one {
             return Err(Unsupported {
                 fact: "angstrom_one_name",
