@@ -233,10 +233,19 @@ pub struct Witness {
     /// refused 409 `exists` for, with no read of Hearth since
     /// (`planned_again_after_exists`).
     exists_refused: BTreeSet<String>,
-    /// Paths (NFC) whose item a person, on this device or on the web,
-    /// changed in content or place since this device's last confirmation
-    /// of a mass change (`mass_change_window`, MQ12).
+    /// Paths (NFC) whose item this device's person changed in content or
+    /// place, or whose change by the web or another device this device
+    /// heard of (`unheard`), since its last confirmation of a mass change
+    /// (`mass_change_window`, MQ12).
     changed_since_confirmed: BTreeSet<String>,
+    /// Paths (NFC) whose item the web or another device changed in
+    /// content or place on Hearth, of which this device has not yet heard:
+    /// they join `changed_since_confirmed` at its next answer from
+    /// Hearth's feed or listing (`changes`, `tree`, `entry`). The lead's
+    /// ruling on quick 20619 (2026-12-05): an approved item counts afresh
+    /// only from the moment the device has heard of the change; what it
+    /// carries out under the approval before that is covered.
+    unheard: Vec<String>,
     /// The lead's ruling on R-E2EE-MOVE (review 2026-12-01 P11): the
     /// synced items this device moved into a top folder refused
     /// `e2ee_required`, as the last settled point found them waiting, by
@@ -625,10 +634,17 @@ impl Witness {
         self.mass_answered.clear();
     }
 
-    /// A person (on this device, or on the web) changed the content or
-    /// the place of the item at this path.
+    /// This device's person changed the content or the place of the item
+    /// at this path (others' changes go through `others_changed`).
     pub fn item_changed(&mut self, path: &str) {
         self.changed_since_confirmed.insert(path.nfc().collect());
+    }
+
+    /// The web or another device changed the item at this path on Hearth
+    /// (content or place): this device hears of it at its next read of
+    /// Hearth (`unheard`).
+    pub fn others_changed(&mut self, path: &str) {
+        self.unheard.push(path.nfc().collect());
     }
 
     /// The person made a folder, or moved one into place (its disk item).
@@ -989,6 +1005,12 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     for l in f.requests {
         if told(l) {
             w.mounts_answered();
+        }
+        // An answer of Hearth's feed or listing: the device has heard of
+        // what others changed there (`Witness::unheard`).
+        if matches!(l.name, "changes" | "tree" | "entry") && matches!(l.outcome, Outcome::Done) {
+            let heard = std::mem::take(&mut w.unheard);
+            w.changed_since_confirmed.extend(heard);
         }
         let Some(path) = &l.path else { continue };
         match &l.outcome {
@@ -6671,6 +6693,49 @@ mod tests {
         assert_eq!(untrue, 0, "a folder above it cannot be held");
         assert_eq!(differ, ["what?"], "the file is compared through the pair");
         assert_eq!(judged("what").0, 1, "every folder above it can be held");
+    }
+
+    /// The lead's rulings on quick 20619 (2026-12-05): another side's
+    /// change of an approved item counts afresh only from the moment the
+    /// device has heard of it, at an answer of Hearth's feed or listing;
+    /// a lost answer tells nothing, and the person's own change counts at
+    /// once.
+    #[test]
+    fn another_sides_change_counts_from_the_answer_that_tells_it() {
+        let d = disk();
+        let before = d.files();
+        let mut read = request("changes", WriteFacts::DeleteFolder, "", b"");
+        read.write = None;
+        read.removed.clear();
+        let mut lost = read.clone();
+        lost.outcome = Outcome::AnswerLost;
+        let mut w = Witness::default();
+        w.others_changed("M/f.txt");
+        let heard = |w: &Witness| w.changed_since_confirmed.contains("M/f.txt");
+        judged(&mut w, &d, &before, &obs(&[]), &[], RootState::Present, &[]);
+        assert!(!heard(&w), "no answer yet");
+        judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[]),
+            &[lost],
+            RootState::Present,
+            &[],
+        );
+        assert!(!heard(&w), "a lost answer tells nothing");
+        judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[]),
+            &[read],
+            RootState::Present,
+            &[],
+        );
+        assert!(heard(&w), "heard at the feed's answer");
+        w.item_changed("own.txt");
+        assert!(w.changed_since_confirmed.contains("own.txt"));
     }
 
     /// The lead on quick 20837 (2026-12-04): which mounts are present is

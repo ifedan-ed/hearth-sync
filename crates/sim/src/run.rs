@@ -1930,9 +1930,10 @@ impl<'r> World<'r> {
         // What this device's writes changed on Hearth is another side's
         // change to every other device: an item one of them approved in a
         // mass-change pause and whose place or content this write changed
-        // after that confirmation counts afresh there (the lead's ruling
-        // on quick 20619 under MQ12, 2026-12-05). A move names both
-        // places; a create changes no item that was approved.
+        // counts afresh there from the moment that device hears of it
+        // (the lead's rulings on quick 20619 under MQ12, 2026-12-05;
+        // `Witness::others_changed`). A move names both places; a create
+        // changes no item that was approved.
         let changed: Vec<String> = seen
             .requests
             .iter()
@@ -1951,7 +1952,7 @@ impl<'r> World<'r> {
         for (i, other) in self.devices.iter_mut().enumerate() {
             if i != d {
                 for p in &changed {
-                    other.witness.item_changed(p);
+                    other.witness.others_changed(p);
                 }
             }
         }
@@ -2244,7 +2245,8 @@ impl<'r> World<'r> {
 
     /// A person's change of an item's content or place, for the world's
     /// R1 count (MQ12: an approved item changed since its confirmation
-    /// counts afresh): the web's reaches every device, a device's its own.
+    /// counts afresh): the web's reaches every device when it hears of it,
+    /// a device's own at once (and the others through its writes).
     fn note_item_changed(&mut self, side: &Side, act: &Act) {
         // The person's edit of a synced file whose replace by Hearth's
         // content is already waiting on Hearth: the device may have
@@ -2282,11 +2284,22 @@ impl<'r> World<'r> {
                     dev.witness.others_acted(Some(p));
                 }
             }
-            if matches!(side, Side::Device(n) if *n != dev.spec.name) {
-                continue;
-            }
-            for p in &paths {
-                dev.witness.item_changed(p);
+            // Another device's act reaches this one through its writes on
+            // Hearth (`judge_step`); the web's is on Hearth now and is
+            // heard at this device's next read of Hearth; the person's own
+            // act counts at once.
+            match side {
+                Side::Device(n) if *n != dev.spec.name => {}
+                Side::Web => {
+                    for p in &paths {
+                        dev.witness.others_changed(p);
+                    }
+                }
+                Side::Device(_) => {
+                    for p in &paths {
+                        dev.witness.item_changed(p);
+                    }
+                }
             }
         }
     }

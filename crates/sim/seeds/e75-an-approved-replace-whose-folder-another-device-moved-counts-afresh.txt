@@ -1,6 +1,6 @@
 # found: on sim-final with core-fix 6947237 and model-fix 0ba826b (quick 20400 range, seed 20619, unshrunk: 257 ops; the shrinker reaches another finding first), as E75 in docs/sim-findings.md:
 # Lap pauses for the web's replaces in d11 and the person's go-on answers it; Phone-1's rename of d11 to d9/d11 reaches Hearth after that answer; Lap carries out the approved replaces with no new pause, where the lead's ruling under MQ12 counts them afresh (R1).
-# outcome: pause[World]+3.11 mass change pauses[Model]
+# outcome: 3.11 mass change pauses[Model] @""
 # status: open
 hearth-sync-scenario 2
 seed 20619
