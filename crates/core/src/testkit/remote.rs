@@ -133,6 +133,11 @@ pub enum Fault {
     RefuseRequest(String, u16, String),
     /// As `RefuseRequest`, with the refusal's `details`.
     RefuseWith(String, u16, String, Box<Details>),
+    /// The next request of this name takes effect and its answer is lost
+    /// (as `LostAfter`); other requests pass until it comes. For a write
+    /// whose answer is lost while the engine runs on, so that its retry
+    /// comes before the feed has brought the write's echo.
+    LoseAnswerTo(String),
 }
 
 /// The fake Hearth.
@@ -565,8 +570,11 @@ impl FakeRemote {
     /// Runs the fault queue for one request: Some(answer) to give instead.
     fn fault(&mut self, name: &str) -> Option<Result<(), RemoteError>> {
         self.log.push(name.to_owned());
-        if let Some(Fault::RefuseRequest(target, _, _) | Fault::RefuseWith(target, _, _, _)) =
-            self.faults.front()
+        if let Some(
+            Fault::RefuseRequest(target, _, _)
+            | Fault::RefuseWith(target, _, _, _)
+            | Fault::LoseAnswerTo(target),
+        ) = self.faults.front()
             && target != name
         {
             return None;
@@ -580,7 +588,7 @@ impl FakeRemote {
                 Some(Err(api(status, &code, *details)))
             }
             Some(Fault::LostBefore) => Some(Err(RemoteError::Lost("cut before".into()))),
-            Some(Fault::LostAfter) => Some(Ok(())),
+            Some(Fault::LostAfter | Fault::LoseAnswerTo(_)) => Some(Ok(())),
             Some(Fault::Refuse(status, code)) => Some(Err(api(status, &code, Details::default()))),
         }
     }

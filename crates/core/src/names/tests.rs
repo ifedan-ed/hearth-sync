@@ -168,7 +168,7 @@ fn case_shares_a_key_only_on_insensitive_volumes() {
 }
 
 #[test]
-fn simple_folding_cases() {
+fn folding_cases_on_apfs() {
     let mac = VolumeRules::MACOS;
     // Greek sigmas fold together.
     assert_eq!(
@@ -176,8 +176,8 @@ fn simple_folding_cases() {
         key_of_str("\u{3c2}", &mac),
         "capital and final sigma"
     );
-    // Sharp s stays itself under simple folding: not equal to "ss".
-    assert_ne!(key_of_str("stra\u{df}e", &mac), key_of_str("strasse", &mac));
+    // APFS folds fully (measured, 2026-12-05): sharp s is "ss".
+    assert_eq!(key_of_str("stra\u{df}e", &mac), key_of_str("strasse", &mac));
     assert_eq!(key_of_str("\u{1e9e}", &mac), key_of_str("\u{df}", &mac));
     // Kelvin sign folds to k.
     assert_eq!(key_of_str("\u{212a}", &mac), key_of_str("k", &mac));
@@ -526,4 +526,226 @@ fn fold_char_is_the_simple_case_folding_of_the_named_unicode_version() {
         })
         .collect();
     assert!(differ.is_empty(), "{} differ: {differ:?}", differ.len());
+}
+
+/// The keys follow each system's measured comparison of case (the real-
+/// disk letters scene, GitHub run 47503601807; the lead's ruling of
+/// 2026-12-05). Fails at 3547d03, where every insensitive volume folded
+/// by Unicode's simple folding: on APFS `Straße` and `STRASSE`, `ẞ` and
+/// `ss` were two names (the volume holds one: the second create
+/// collides), and on NTFS the long s and `s`, `ẞ` and `ß` were one (the
+/// volume keeps two: needless clashes).
+#[test]
+fn each_system_compares_case_as_measured() {
+    let one = |a: &str, b: &str, r: &VolumeRules| key_of_str(a, r) == key_of_str(b, r);
+    // (first, second, APFS, NTFS, ext4): true for one name.
+    let pairs = [
+        ("\u{17f}.txt", "s.txt", true, false, false),
+        ("Stra\u{df}e", "STRASSE", true, false, false),
+        ("\u{1e9e}.txt", "ss.txt", true, false, false),
+        ("\u{1e9e}.txt", "\u{df}.txt", true, false, false),
+        ("\u{131}.txt", "I.txt", false, false, false),
+        ("\u{131}.txt", "i.txt", false, false, false),
+        ("\u{130}.txt", "i.txt", false, false, false),
+        ("\u{130}.txt", "I.txt", false, false, false),
+        // The Kelvin sign is canonically the letter K: one name with `K`
+        // in NFC everywhere, and so with `k` wherever case is folded,
+        // though NTFS keeps it apart (the engine's rule for names one in
+        // NFC, as Hearth holds them: the second is listed as a clash).
+        ("\u{212a}.txt", "k.txt", true, true, false),
+        ("\u{212a}.txt", "K.txt", true, true, true),
+        // What every insensitive volume folds.
+        ("a.txt", "A.TXT", true, true, false),
+        ("\u{e9}t\u{e9}", "\u{c9}T\u{c9}", true, true, false),
+        // The ninth review's letters (F1, F2, F7). A small Greek letter
+        // with ypogegrammeni and its capital: one by Windows' table (the
+        // simple upper case), one by APFS's folding.
+        ("\u{1fb3}.txt", "\u{1fbc}.txt", true, true, false),
+        ("\u{3b1}\u{345}.txt", "\u{1fbc}.txt", true, true, false),
+        // A decomposed small letter and its capital with the same mark:
+        // one on NTFS, which upper-cases the units as held; the composed
+        // `ǰ` has no one-letter capital and is two there, one here (names
+        // one in NFC are one: listed, the safe side).
+        ("j\u{30c}.txt", "J\u{30c}.txt", true, true, false),
+        ("\u{1f0}.txt", "J\u{30c}.txt", true, true, false),
+        ("h\u{331}.txt", "H\u{331}.txt", true, true, false),
+        // The final sigma: NTFS (Windows 7's table) keeps it apart from
+        // the sigmas; the key takes it as one (over, listed).
+        ("\u{3c2}.txt", "\u{3c3}.txt", true, true, false),
+        ("\u{3c2}.txt", "\u{3a3}.txt", true, true, false),
+        // A ligature: no one-letter capital, two on NTFS, `ff` on APFS.
+        ("\u{fb00}.txt", "ff.txt", true, false, false),
+        // Beyond the Basic Multilingual Plane: two units, which no table
+        // entry maps; APFS folds them.
+        ("\u{10428}.txt", "\u{10400}.txt", true, false, false),
+        // The long s with a dot above: through the long s, which NTFS
+        // keeps apart from `S`, it stays apart from `Ṡ` (Windows 7's
+        // table maps neither).
+        ("\u{1e9b}.txt", "\u{1e60}.txt", true, false, false),
+        // The combining ypogegrammeni is kept, not upper-cased to iota.
+        ("x\u{345}.txt", "x\u{399}.txt", true, false, false),
+    ];
+    for (a, b, apfs, ntfs, ext4) in pairs {
+        assert_eq!(one(a, b, &VolumeRules::MACOS), apfs, "APFS: {a} / {b}");
+        assert_eq!(one(a, b, &VolumeRules::WINDOWS), ntfs, "NTFS: {a} / {b}");
+        assert_eq!(one(a, b, &VolumeRules::LINUX), ext4, "ext4: {a} / {b}");
+    }
+}
+
+/// The full folding of every scalar value is CaseFolding.txt's status C
+/// and F mapping (one character to several where F has one), and itself
+/// where the file has none.
+#[test]
+fn full_fold_is_the_full_case_folding_of_the_named_unicode_version() {
+    let data = include_str!("../../data/CaseFolding-18.0.0.txt");
+    let mut full = std::collections::BTreeMap::new();
+    for line in data.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(';').map(str::trim).collect();
+        if fields[1] != "C" && fields[1] != "F" {
+            continue;
+        }
+        let ch =
+            |h: &str| char::from_u32(u32::from_str_radix(h, 16).expect("hex")).expect("a char");
+        full.insert(
+            ch(fields[0]),
+            fields[2].split(' ').map(ch).collect::<String>(),
+        );
+    }
+    let differ: Vec<String> = (0..=u32::from(char::MAX))
+        .filter_map(char::from_u32)
+        .filter(|c| {
+            full_fold(*c).collect::<String>()
+                != full.get(c).cloned().unwrap_or_else(|| c.to_string())
+        })
+        .map(|c| format!("U+{:04X}", c as u32))
+        .collect();
+    assert!(differ.is_empty(), "{} differ: {differ:?}", differ.len());
+}
+
+/// The ninth review's F1: Unicode's simple uppercase mapping, which the
+/// NTFS key is built on, is field 12 of UnicodeData.txt of the version the
+/// keys name, for every scalar value (the file's lines with that field,
+/// kept in the repository as published: crates/core/data). The standard
+/// library gives the full mapping, which differs for the 27 small Greek
+/// letters with ypogegrammeni.
+#[test]
+fn simple_upper_is_field_12_of_the_named_unicode_version() {
+    let data = include_str!("../../data/UnicodeData-18.0.0-uppercase.txt");
+    assert!(data.starts_with("# UnicodeData-18.0.0-uppercase.txt"));
+    assert_eq!(
+        char::UNICODE_VERSION,
+        (18, 0, 0),
+        "the version the keys are built on"
+    );
+    let hex = |h: &str| char::from_u32(u32::from_str_radix(h, 16).expect("hex")).expect("a char");
+    let field_12: std::collections::BTreeMap<char, char> = data
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| {
+            let f: Vec<&str> = l.split(';').collect();
+            (hex(f[0]), hex(f[12]))
+        })
+        .collect();
+    assert!(field_12.len() > 1_400, "the whole file: {}", field_12.len());
+    let differ: Vec<String> = (0..=u32::from(char::MAX))
+        .filter_map(char::from_u32)
+        .filter(|c| simple_upper(*c) != field_12.get(c).copied().unwrap_or(*c))
+        .map(|c| format!("U+{:04X}", u32::from(c)))
+        .collect();
+    assert!(differ.is_empty(), "{} differ: {differ:?}", differ.len());
+}
+
+/// The ninth review's F1, letter by letter: every unit of the Basic
+/// Multilingual Plane that Windows 7's upper-case table maps to another
+/// has one NTFS key with it (else NTFS holds the two as one name while
+/// the engine places both, and never settles). Fails at 89f5935 for the
+/// 27 small Greek letters with ypogegrammeni (the key took the full upper
+/// case, two letters). Where the key takes as one two units the table
+/// keeps apart (the final sigma, the micro sign, the titlecase digraphs:
+/// N2), the second name is listed: counted and printed, not refused.
+#[test]
+fn the_ntfs_key_never_keeps_apart_what_windows_7s_table_takes_as_one() {
+    use crate::testkit::fs::windows_7_upcase;
+    let rules = VolumeRules::WINDOWS;
+    let key = |c: char| key_of_str(&c.to_string(), &rules);
+    let mut under = Vec::new();
+    let mut over = 0usize;
+    for unit in 0..=u16::MAX {
+        let Some(c) = char::from_u32(u32::from(unit)) else {
+            continue; // a surrogate: no name holds one alone as text
+        };
+        let table = windows_7_upcase(unit);
+        let up = char::from_u32(u32::from(table)).expect("the table maps letters to letters");
+        if table != unit && key(c) != key(up) {
+            under.push(format!("U+{unit:04X} -> U+{table:04X}"));
+        }
+        if table == unit && upcase_unit(c) != c {
+            over += 1;
+        }
+    }
+    println!("units the key upper-cases and Windows 7's table keeps: {over}");
+    assert!(under.is_empty(), "{} kept apart: {under:?}", under.len());
+}
+
+/// The NTFS key upper-cases the decomposed name: for every unit of the
+/// Basic Multilingual Plane, the unit and its own upper case by the key's
+/// mapping (`upcase_unit`, the table the key stands for) have one key, so
+/// decomposing first never keeps apart what upper-casing as held joins.
+#[test]
+fn every_unit_and_its_upper_case_have_one_ntfs_key() {
+    let rules = VolumeRules::WINDOWS;
+    let key = |c: char| key_of_str(&c.to_string(), &rules);
+    let apart: Vec<String> = (0..=0xFFFF_u32)
+        .filter_map(char::from_u32)
+        .filter(|c| key(*c) != key(upcase_unit(*c)))
+        .map(|c| format!("U+{:04X}", u32::from(c)))
+        .collect();
+    assert!(apart.is_empty(), "{apart:?}");
+}
+
+/// The NTFS key upper-cases a decomposed name character by character
+/// (`upcase_unit`), so it must never move a letter into a mark or a mark
+/// into a letter (the composition after it would then join or split
+/// otherwise than the volume): for every scalar value the canonical
+/// combining class stays. And the one mark with an upper case, the
+/// ypogegrammeni, is the one `upcase_unit` keeps.
+#[test]
+fn the_upper_case_of_the_key_keeps_every_combining_class() {
+    use unicode_normalization::char::canonical_combining_class as ccc;
+    let moved: Vec<String> = (0..=u32::from(char::MAX))
+        .filter_map(char::from_u32)
+        .filter(|c| ccc(upcase_unit(*c)) != ccc(*c))
+        .map(|c| format!("U+{:04X}", u32::from(c)))
+        .collect();
+    assert!(moved.is_empty(), "{moved:?}");
+    let marks_with_a_case: Vec<u32> = (0..=u32::from(char::MAX))
+        .filter_map(char::from_u32)
+        .filter(|c| ccc(*c) != 0 && simple_upper(*c) != *c)
+        .map(u32::from)
+        .collect();
+    assert_eq!(marks_with_a_case, [0x345]);
+}
+
+/// The ninth review's F7 (mutant n7): the rule stored with the keys names
+/// the Unicode version, so a raise of it alone builds every key again (a
+/// newer version may case more letters). Built for two versions, the
+/// rules differ, on every system.
+#[test]
+fn a_raise_of_the_unicode_version_alone_changes_the_key_rule() {
+    for rules in [VolumeRules::LINUX, VolumeRules::MACOS, VolumeRules::WINDOWS] {
+        assert_ne!(
+            rules.key_rule_of_unicode((17, 0, 0)),
+            rules.key_rule_of_unicode((18, 0, 0)),
+            "{:?}",
+            rules.case
+        );
+        assert_eq!(
+            rules.key_rule(),
+            rules.key_rule_of_unicode(char::UNICODE_VERSION)
+        );
+    }
 }

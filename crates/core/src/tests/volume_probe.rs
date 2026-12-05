@@ -76,7 +76,10 @@ fn a_folder_moved_to_a_disk_that_answers_otherwise_stops_naming_the_changes() {
             "accented_case_one_name",
             "forms_one_name",
             "angstrom_one_name",
-            "name_lengths"
+            "long_s_one_name",
+            "sharp_s_one_name",
+            "name_lengths",
+            "three_byte_255"
         ]
     );
     assert_eq!(
@@ -170,4 +173,24 @@ fn facts_of_an_older_question_set_are_compared_on_what_both_hold() {
     settle(&mut w, &mut e2);
     assert_converged(&w, &e2);
     assert_eq!(stored_facts(&e2), Some(now));
+}
+
+/// A root that cannot be read at a start is no answer about its volume
+/// (the eighth review's F5, mutant V6): the engine pauses for the root
+/// (`RootUnavailable`, I6), not for a changed volume, though the facts the
+/// host gives this start differ from those stored; and nothing is
+/// recorded over the stored facts.
+#[test]
+fn a_root_that_cannot_be_read_at_a_start_is_no_change_of_its_volume() {
+    let (mut w, mut e) = setup(64_010, VolumeRules::LINUX);
+    w.remote.client_write(&["a.txt"], b"a");
+    settle(&mut w, &mut e);
+    let before = stored_facts(&e);
+    assert!(before.is_some());
+    let store = e.into_store();
+    w.fs.set_root_present(false);
+    let mut e2 = Engine::new(store, World::config(VolumeRules::MACOS)).expect("ok");
+    let r = run_to_idle(&mut e2, &mut w, BOUND).expect("no store failure");
+    assert_eq!(r, Settled::Paused(PauseReason::RootUnavailable), "{r:?}");
+    assert_eq!(stored_facts(&e2), before);
 }
