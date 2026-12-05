@@ -4084,6 +4084,10 @@ fn synced_without_both(
 struct EngineWritten {
     /// (Device, path in NFC) to the content the engine wrote there.
     at: BTreeMap<(String, String), Hash>,
+    /// (Device, content) of each file the engine moved from the disk into
+    /// its temporary places (a swap's first half): putting it back is no
+    /// download (the tenth review's finding 9).
+    aside: BTreeSet<(String, Hash)>,
 }
 
 impl EngineWritten {
@@ -4097,15 +4101,32 @@ impl EngineWritten {
                 // (A content that came from the engine's temporary places,
                 // its download, and that the disk held nowhere before: no
                 // file the engine moved or put back.)
+                for k in b.tree.entries.values() {
+                    if let Some(h) = k.hash()
+                        && !a.tree.holds(h)
+                        && a.temporary.contains(h)
+                    {
+                        self.aside.insert((device.clone(), h.clone()));
+                    }
+                }
                 for (p, k) in &a.tree.entries {
                     let Some(h) = k.hash() else { continue };
                     if b.tree.get(p).and_then(Kind::hash) != Some(h)
                         && b.temporary.contains(h)
                         && !b.tree.holds(h)
+                        && !self.aside.contains(&(device.clone(), h.clone()))
                     {
                         self.at.insert((device.clone(), nfc_path(p)), h.clone());
                     }
                 }
+            }
+            // A lost database forgets what the engine wrote: its record of
+            // the download went with it (the tenth review's finding 9).
+            Event::Fault {
+                device,
+                fault: FaultOp::DbDeleted,
+            } => {
+                self.at.retain(|(d, _), _| d != device);
             }
             Event::Person {
                 side: Side::Device(device),
