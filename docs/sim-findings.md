@@ -50,6 +50,15 @@ quick set's classes below are this tree's own.
   questions as not due.
 - E80 (quick 20607, the world): the engine pauses counting 61 files of a
   mount that has 5 (the world's check that a pause's own numbers hold).
+- E83 (world/names-as-real-disks-measured-them, on 226a12e): with the
+  simulated volumes comparing names as real disks answered (GitHub run
+  47503601807: APFS folds case fully), an APFS device takes Straße and
+  STRASSE from Hearth as two names where its disk holds one, and reads
+  STRASSE again a thousand times (I7). The engine's author is changing
+  its keys to the measured table.
+- Off the list on e5dde1a (engine 226a12e, model 0032a5e): E77, E78
+  (outside-check nb- scenes) and M7 pass
+  (.work/logs/h4-e5dde1a-named.log).
 - E81 (quick 22248 and 22598 on 8d4f553, the engine's;
   regressions/e81-a-folder-the-disk-refused-is-made-once-the-permission-is-back):
   a folder whose making the disk refused stays listed `denied` after the

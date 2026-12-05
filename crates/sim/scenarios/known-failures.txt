@@ -1,16 +1,4 @@
 # Named scenes that fail for a written-up reason (docs/sim-findings.md).
-# E77: on a volume without birth times a share's folder made again empty
-# between two looks is neither read as emptied (limit 1: its files deleted
-# on Hearth, behind R1's question over the line) nor brought back: the
-# files stay on Hearth, missing on the device, unlisted. With the engine's
-# author.
-outside-check/nb-a-shares-folder-made-again-empty-reads-as-emptied E77 I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model] @"Team/a.txt"
-outside-check/nb-a-shares-folder-made-again-empty-over-the-line-asks-first E77 expect[Run]
-# E78: the engine saw the share's folder missing, then the person made an
-# empty folder there: the documents give both listings (mount_root_missing
-# and mount_place_taken, nothing sent or deleted); the engine lists only
-# mount_root_missing (the lead: its fault, being fixed).
-outside-check/nb-a-shares-folder-seen-missing-then-made-again-empty E78 expect[Run]+I10 unsyncable items listed and untouched[Model]
 # M6: the model's R1 line leaves out the count's own removed files, which
 # the lead's ruling (b) counts as there (sim-final-out/mass-guard-1-dcd8fc1.txt).
 mass-guard/mg-1-the-line-is-the-mounts-present-size M6 3.11 mass change pauses[Model] @""
@@ -21,12 +9,13 @@ mass-guard/mg-5-the-line-counts-what-is-to-stay M6 3.11 mass change pauses[Model
 # model takes 949 for the line and reports both questions as not due.
 mass-guard/mg-1c-a-move-out-heard-in-one-read-lowers-the-line M8 3.11 mass change pauses[Model]
 mass-guard/mg-1d-a-quiet-day-ends-the-count-before-the-move-out M8 3.11 mass change pauses[Model]
-# M7: with deny-end in the trace the model holds a listing of a folder kept
-# for a listed item untrue (a deny lifted at a settle); for the model's author.
-regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name M7 I10 unsyncable items listed and untouched[Model] @"n1.md/n2.txt"
 # E81: a folder whose making the disk refused (listed denied) is not
 # looked at again once the permission is back; the engine's.
 regressions/e81-a-folder-the-disk-refused-is-made-once-the-permission-is-back E81 I10[World]+I8[World] @"Ext"
 # M9: R19, a hash-null download is checked by size and etag only (the
 # lead's ruling on 22798); the model holds the placed bytes to R27 and I5.
 regressions/e82-a-hash-null-download-altered-in-flight M9 I3 no remote write without a seen condition[Model]+I5 verified end to end[Model]+I8 equal after convergence[Model] @"n3.md"
+# E83: on APFS the engine holds Straße and STRASSE as two names, where
+# the disk (full case folding, measured) holds one: it reads the second
+# again and again (a sync loop). The engine's author is changing its keys.
+world/names-as-real-disks-measured-them E83 I7[World]+I7 convergence and quiescence[Model] @"loop: read Some(\"STRASSE.txt\") Done"
