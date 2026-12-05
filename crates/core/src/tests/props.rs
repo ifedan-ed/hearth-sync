@@ -1386,3 +1386,8 @@ fn regression_folder_moves_crossing_on_both_sides_seen_by_the_walk() {
 /// review's F1 and its search).
 #[path = "circles_deep.rs"]
 mod circles_deep;
+
+/// Circles of folder moves with removals, writes and a share (the twelfth
+/// review's F4 and its wide search).
+#[path = "rc18_circles.rs"]
+mod rc18_circles;

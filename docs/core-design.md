@@ -740,7 +740,21 @@ the cell into its first step and checks that step's preconditions:
   for a folder whose move was being undone, while that folder waited on
   the disk for this one to leave it, listed both `Stuck`). Such a wait is
   for any operation to end, not for that folder's own changes: whether
-  its move will be sent rests on folders further down on Hearth;
+  its move will be sent rests on folders further down on Hearth. The
+  answer of "will this folder's move be sent" is kept for the pass
+  (`Planner::sent`): asked of every folder below on the way, it cost
+  twice as much for every level of a chain (the twelfth review's F2).
+  A wait for any operation (here, and in `move_local`'s circle branch)
+  whose waits lead to a listed item is a wait for that item instead
+  (`Planner::listed_on_the_way`): the waiting node is inside its listing
+  (E10), never listed `Stuck` (the twelfth review's F5); a new listing
+  (not `Stuck`) wakes those waiting for any operation, so a node planned
+  in the pass that listed the item decides again. A move to a name
+  Hearth refuses is not sent. And a folder the
+  person removed keeps, for what stays in it on Hearth, a child the
+  person moved away by a move the device undoes (Hearth's place wins for
+  it): that child comes back into the folder, which is made again
+  (`remote_child_survives`; the twelfth review's F4);
 - not excluded by selective sync, end-to-end encryption or ignore rules.
 
 A folder deleted on one side (3.5, row F) takes with it everything in it

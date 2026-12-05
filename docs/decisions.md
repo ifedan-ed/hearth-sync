@@ -2,6 +2,56 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the twelfth review (origin/review-core18, 13acbe9): the walk's cost down a chain, circles with a folder removed, a wait behind a listed item (F2, F4, F5, N1)
+
+The review's wide search is the core's own family
+(`tests::props::rc18_circles`: the 71 cases that ended `Stuck` at
+6b0b52f and 2,000 sampled in every run, the 150,000 with
+`HEARTH_CIRCLE_CASES`), and its scenes C, D (with D larger, timed), H and
+I are `tests::rc18_circle_scenes`. Failing first at 6b0b52f
+(c18-before.log): 71 of 71, one of the 2,000, D at k = 20 (8.6 s in a
+debug build), H listed `Stuck` behind `in_use`. F3's two cases (the
+store refusing a batch) are the engine author's, fixed on core-fix
+(f867562, merged here): in the family they are ordinary cases.
+
+- F2: `local_move_is_sent` is kept for the pass (`Planner::sent`), as
+  `local_child_survives` is: a pass changes no row before it ends. The
+  question asks itself only of folders strictly below on Hearth, so the
+  memory is filled bottom up and each folder is worked out once per
+  pass. Figures in docs/performance.md (k = 40: 14 ms to rest).
+- F4: every one of the 71 had the same cause. A folder the person
+  removed asks of each child Hearth holds in it whether it stays there
+  (`remote_child_survives`). A child the person had moved away was
+  taken to be leaving Hearth's folder; but where the device undoes that
+  move (Hearth's place wins for it, the eleventh review's rule), the
+  child comes back into the folder. The folder then waited for the child
+  to leave, and the child for the folder to be made again: a circle of
+  waits that only the `Stuck` listing woke, and the node that waited for
+  any operation in the meantime stayed listed. Such a child now stays,
+  so the folder is made again on the device. One rule, all 71 (c18-fix2.log).
+- F5: a node that waits for any operation to end (`move_local`'s circle
+  branch, `move_remote`'s wait for a folder's move) and whose waits lead
+  to a listed item waits for that item (`Planner::listed_on_the_way`):
+  it is inside that listing (E10), woken when the item changes; while
+  the item is listed, the waits that end at it cannot end. Scene H:
+  `[(InUse, "c/m0/m3")]` alone. A listing (other than `Stuck`) also
+  wakes the nodes that wait for any operation (`Engine::commit`): planned
+  in the pass that listed the item, they had waited for any operation
+  and were then listed `Stuck` (scene J2: a new folder with a name Hearth
+  refuses, a moved folder in it, and a folder moved into that). A
+  `Stuck` listing wakes nobody: it only reports nodes that wait, and
+  waking them would plan them again for ever. Open: a wait through a
+  listed item whose way also runs past a folder that could still move
+  of its own accord wakes only with the listed item (no scene of this
+  was found; the searches pass).
+- J (found writing F5's scenes): a move to a name Hearth refuses is not
+  sent (`local_move_is_sent`): the item stays where the person put it,
+  listed, and keeps its place on Hearth. A folder moved into it would go
+  into itself on Hearth, so Hearth's place wins for that one; it waited
+  for the move that is never sent and was listed `Stuck`.
+- N1: `a` is woken 304 times under 300 downloads, as before; each wake
+  now costs lookups (docs/performance.md).
+
 ## 2026-12-05: the twelfth review (origin/review-core18, 13acbe9): one rule for a departed mount's counts, a merged folder's bases, a lowered count's examples
 
 The review's scenes A, B, E, F and G are kept as `tests/rc18_probes.rs`

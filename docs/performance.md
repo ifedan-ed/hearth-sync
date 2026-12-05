@@ -6,6 +6,51 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: the walk on Hearth's side down a deep chain (the twelfth review's F2; branch core-fix-circles)
+
+`remote_cycle` asks `local_move_is_sent` of each folder on its way, which
+asks `remote_cycle` again for that folder. Unremembered, a chain of `k`
+folders cost `2^k`; the answer is now kept for the pass (`Planner::sent`,
+as `survives` is), so each folder's question is worked out once per pass
+and a pass costs at most the chain's length per folder planned
+(`k^2` lookups for the scene's chain, nothing for a tree without moves
+against Hearth's).
+
+The review's scene D (`rc18_circle_scenes::a_deep_chain_flattened_*`):
+`g0/.../g{k}` and `w`; Hearth moves `w` into `g{k}`, the person flattens
+the chain into `g{k}` inside `w`. Time to rest (every pass of the run),
+release build. Before: the review's run on x86run (dlarge-scn.log,
+scn-probes2.log in its .work). After: `a_deep_chain_flattened_timed`,
+best of three, on the sync machine (c18-dtimed.log in the helper's
+.work). Neither machine measures time for a budget: the shape is the
+point.
+
+| k | before | after |
+| --- | --- | --- |
+| 10 | 4.5 ms | 2.6 ms |
+| 15 | between 32 ms (14) and 98 ms (16) | 2.9 ms |
+| 20 | 1.5 s | 4.4 ms |
+| 24 | 24.8 s | 6.3 ms (one run) |
+| 25 | | 7.4 ms |
+| 30 | about half an hour (by the growth) | 8.4 ms |
+| 35 | | 11.7 ms |
+| 40 | weeks (by the growth) | 14.2 ms |
+
+A second run on the merged head, the machine busier (f2-scenes-rel.log):
+2.5, 8.7, 7.1, 13.8, 18.7, 20.7 and 24.1 ms for k = 10 to 40 by 5; the
+same shape, at most a few milliseconds per level.
+
+Against 7.9's "planner, 1,000,000 nodes, 100 changed: 50 ms": a whole
+run to rest of a 41-folder chain flattened against Hearth's move now
+takes well under one budget; before, one pass at 24 levels took 500
+times it. The ordinary test holds every `k` from 6 to 40 under 5 s in a
+debug build.
+
+N1 (the wait for any operation under 300 downloads, scene C): `a` is
+woken 304 times in 1,532 steps, as at 6b0b52f; each wake now reruns a
+walk whose answers are kept for the pass, so the wakes cost a lookup
+each (c18-dtimed.log).
+
 ## 2026-12-05: a mount that leaves, read for its counts (the eleventh review, F2): not measured, the cost by reading
 
 When a mount leaves, `counts_of_a_departed_mount` reads the mount's

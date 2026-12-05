@@ -2,6 +2,27 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: the twelfth review's circles (branch core-fix-circles, from core-fix 6b0b52f, f867562 merged)
+
+The twelfth review's F2, F4, F5 and N1, each failing first at 6b0b52f
+(docs/decisions.md, "the twelfth review ... the walk's cost down a
+chain"). Built against the contract at the `CONTRACT` pin (unchanged).
+
+- `Planner::sent`: `local_move_is_sent` kept for the pass (F2; figures
+  in docs/performance.md: k = 40 in 14 ms, was 2^k).
+- `remote_child_survives`: a child whose move the device undoes stays
+  in a folder the person removed (F4: all 71 cases).
+- `Planner::listed_on_the_way` and the wake of waits for any operation
+  by a new listing (`Engine::commit`): a wait behind a listed item is
+  inside its listing (F5).
+- `local_move_is_sent`: a move to a name Hearth refuses is not sent
+  (scene J, found writing F5's scenes).
+- Tests: `tests::props::rc18_circles` (the review's wide search: the 71
+  cases and 2,000 sampled in every run, 150,000 by setting) and
+  `tests::rc18_circle_scenes` (C, D with its timed form, H, I, J, J2).
+  Logs in the helper's `.work` (core-fix-circles/.work), listed in the
+  hand-back.
+
 ## 2026-12-05 (evening): the engine author's rounds after 4d69ff4 (n16, names2, R1's open cases, the tenth and eleventh reviews)
 
 Built against the contract at the `CONTRACT` pin (unchanged). Logs in

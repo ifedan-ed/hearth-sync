@@ -1189,7 +1189,19 @@ impl<S: Store> Engine<S> {
                 }
                 // A node listed as a problem will not move: those waiting
                 // for it decide again (they become problems themselves).
-                Write::PutProblem(p) => targets.extend(p.subject.node()),
+                // So do those waiting for any operation: their waits may
+                // lead to it, and decided again they wait inside its
+                // listing (`Planner::listed_on_the_way`; the twelfth
+                // review's F5, scene J2: planned in the pass that listed
+                // it, such a node was listed `Stuck`). Not for a `Stuck`
+                // listing, which only reports nodes that wait: waking them
+                // would plan them again for ever.
+                Write::PutProblem(p) => {
+                    targets.extend(p.subject.node());
+                    if p.kind != crate::tree::ProblemKind::Stuck {
+                        targets.insert(crate::store::WAIT_ANY);
+                    }
+                }
                 // A node whose own listing ended may move again: the
                 // nodes listed as clashing with its name decide again. A
                 // listing whose only reason is another item's listing
