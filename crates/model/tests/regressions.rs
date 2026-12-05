@@ -14755,6 +14755,33 @@ fn seed_44307_a_restore_keeps_which_folder_a_departed_mount_left_behind() {
     );
 }
 
+/// The lead's ruling of 2026-12-05 on a restore while a mount's folder
+/// waits (I8 reported wrongly): Hearth moved `Club` onto Lap's own `n1`,
+/// so Club's folder waits at `Club` (listed `other_name:n1`, `n1` listed
+/// `mount_place_taken`); a restore takes Lap's rows. "The files under the
+/// waiting, listed folder STAY ROWLESS while it waits ... a resync without
+/// history (R22) rebuilds rows only where the device and Hearth meet at
+/// the same place." Then the person deletes their `n1`: the folder takes
+/// its place, and equal content is adopted (3.5), its rows required again.
+#[test]
+fn restore_a_waiting_mount_folder_stays_rowless_until_it_moves() {
+    let text = "hearth-sync-scenario 2\nseed 44307\ndevice \"Lap\" apfs +3600\n\
+        mount \"Club\" trash=yes versions=no perms=31 at-start=yes kind=team\n---\n\
+        confirm \"Lap\"\nweb create \"Club/f\" c5\nsettle\nfault \"Lap\" offline\n\"Lap\" mkdir \"n1\"\n\
+        \"Lap\" create \"n1/n2\" c246\nadmin mount-move \"Club\" \"n1\"\nsettle\nadmin restore\nsettle\n\
+        \"Lap\" delete \"n1\"\nsettle\n";
+    passes_text(text);
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.devices["Lap"]
+            .synced
+            .hash_at("n1/f")
+            .map(String::as_str),
+        Some("c5")
+    );
+}
+
 /// Seed 48541 of the generator at 1b0933a (I1 reported wrongly; a
 /// checker fault, the same on 2b3c164): offline, Desk's person deleted
 /// `Team/n2`; meanwhile Lap swapped the names of `n2` and `n3` in the

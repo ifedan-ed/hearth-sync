@@ -4473,6 +4473,31 @@ fn agreed_while_hash_unknown(
             .is_some_and(|r| r.hash().is_some() && r.hash() == kind.hash())
 }
 
+/// For [`check_i8`]: the device's folders (NFC) of a mount waiting at
+/// their old place while the person's folder holds the mount's new one:
+/// listed `other_name:<the mount's place>`, that place listed
+/// `mount_place_taken` on Hearth's side. What is under such a folder
+/// stays rowless while it waits (the lead's ruling of 2026-12-05 on the
+/// restore case: "a resync without history (R22) rebuilds rows only where
+/// the device and Hearth meet at the same place"); once the folder has
+/// moved, the listing is gone and the rows are required again.
+fn waiting_mount_folders(d: &DeviceView) -> Vec<String> {
+    d.listed
+        .iter()
+        .filter_map(|(at, why)| {
+            let ListedAt::Device(p) = at else {
+                return None;
+            };
+            let target = why.strip_prefix("other_name:")?;
+            let waits = d
+                .listed
+                .get(&ListedAt::Hearth(target.to_string()))
+                .is_some_and(|code| code == "mount_place_taken");
+            waits.then(|| nfc_path(p))
+        })
+        .collect()
+}
+
 /// For [`check_i8`] at settled point `i`: every name on Hearth in NFC.
 fn names_not_nfc(i: usize, server: &PathTree) -> Vec<Violation> {
     server
@@ -5595,7 +5620,10 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                     continue;
                 }
                 let recorded = synced_as_held(d, &listings, path, &hearth, kind)
-                    || row_of_a_kept_folder(name, d, &listings, &history, server, &hearth);
+                    || row_of_a_kept_folder(name, d, &listings, &history, server, &hearth)
+                    || waiting_mount_folders(d)
+                        .iter()
+                        .any(|folder| is_within(&nfc_path(path), folder));
                 if !recorded {
                     out.push(violation(
                         Guarantee::I8,
