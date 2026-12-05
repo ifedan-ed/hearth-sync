@@ -471,8 +471,8 @@ fn files_to_stay(
 
 /// The mounts and sides with an operation in the journal that would
 /// remove or replace one of their files (on the device's side Download,
-/// DeleteLocal, RemoveLocalFolder; on Hearth's Upload, DeleteRemote,
-/// DeleteRemoteFolder): review-core13 F1/F2, the lead's ruling: a count
+/// `DeleteLocal`, `RemoveLocalFolder`; on Hearth's `Upload`, `DeleteRemote`,
+/// `DeleteRemoteFolder`): review-core13 F1/F2, the lead's ruling: a count
 /// with removals still waiting in the journal never runs out.
 fn journal_waiting(obs: &Observation) -> BTreeSet<(String, &'static str)> {
     use hearth_sync_core::tree::OpKind;
@@ -2612,13 +2612,10 @@ fn world_mass_count(
         .collect();
     // A count with nothing counted for a quiet day has ended (R1, option
     // (b)), though the world forgets it only when it counts the next file.
-    let count = w
-        .mass
-        .get(&(mount.to_owned(), side))
-        .filter(|c| {
-            let waited = w.mass_waited.get(&(mount.to_owned(), side)).copied();
-            !quiet_since(c.last_ns, waited, w.now_ns)
-        });
+    let count = w.mass.get(&(mount.to_owned(), side)).filter(|c| {
+        let waited = w.mass_waited.get(&(mount.to_owned(), side)).copied();
+        !quiet_since(c.last_ns, waited, w.now_ns)
+    });
     let done = count.map_or(0, |c| {
         let fresh = c.fresh.len() as u64;
         // An edit kept aside that the device may have counted before it
@@ -6252,7 +6249,7 @@ mod tests {
             reason: String::new(),
             count: 1,
         });
-        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
         let names = BTreeSet::new();
         let f = SettledFacts {
             device: "Lap",
@@ -6351,7 +6348,7 @@ mod tests {
                 count: 1,
             });
         }
-        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
         let names = BTreeSet::new();
         let f = SettledFacts {
             device: "Lap",
@@ -6566,7 +6563,7 @@ mod tests {
         let ours = holding(&h, "Team", &d, "Ours");
         assert_none(&settled_on(&d, &h, &o, &ours));
         let ex = {
-            let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+            let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
             let names = BTreeSet::new();
             let facts = SettledFacts {
                 device: "Lap",
@@ -6655,7 +6652,7 @@ mod tests {
                 ..MassCount::default()
             },
         );
-        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
         let item = |mount: &str, count, total| MassChangeItem {
             mount: MountId(mount.to_owned()),
             side: TreeSide::Local,
@@ -6816,7 +6813,7 @@ mod tests {
         if let Some(c) = w.mass.get_mut(&share) {
             c.items = (0..60).chain(100..130).map(|i| format!("e{i}")).collect();
         }
-        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
         let item = |mount: &str, count, total| MassChangeItem {
             mount: MountId(mount.to_owned()),
             side: TreeSide::Local,
@@ -6873,7 +6870,7 @@ mod tests {
                 reason: "blank".to_owned(),
                 count: 1,
             });
-            let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+            let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
             let names = BTreeSet::new();
             let f = SettledFacts {
                 device: "Lap",
@@ -6920,7 +6917,7 @@ mod tests {
                 reason: format!("other_name: Hearth has it at \"{there}\""),
                 count: 1,
             });
-            let cfg = Config::recommended("Lap", VolumeKind::Fat.rules());
+            let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Fat));
             let names = BTreeSet::new();
             let facts = SettledFacts {
                 device: "Lap",
@@ -7158,10 +7155,29 @@ mod tests {
         kept.mass_waited.insert(key.clone(), QUIET_DAY_NS / 2);
         NOW_NS.with(|t| t.set(QUIET_DAY_NS));
         let before = d.files();
-        judged(&mut answered, &d, &before, &obs(&[]), &[], RootState::Present, &[]);
-        judged(&mut kept, &d, &before, &obs(&[]), &[], RootState::Present, &[]);
+        judged(
+            &mut answered,
+            &d,
+            &before,
+            &obs(&[]),
+            &[],
+            RootState::Present,
+            &[],
+        );
+        judged(
+            &mut kept,
+            &d,
+            &before,
+            &obs(&[]),
+            &[],
+            RootState::Present,
+            &[],
+        );
         NOW_NS.with(|t| t.set(0));
-        assert!(!answered.mass_answered.contains_key(&key), "the answer ended");
+        assert!(
+            !answered.mass_answered.contains_key(&key),
+            "the answer ended"
+        );
         assert!(kept.mass_answered.contains_key(&key), "a removal waited");
     }
 
@@ -7268,7 +7284,7 @@ mod tests {
                     count: 1,
                 });
             }
-            let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+            let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
             let names = BTreeSet::new();
             let f = SettledFacts {
                 device: "Lap",
@@ -7367,7 +7383,7 @@ mod tests {
             listing(Some(NodeId(2)), "Team", ProblemKind::NameClash, ""),
         ];
         let differences = |o: &Observation| {
-            let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+            let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
             let names = BTreeSet::new();
             let facts = SettledFacts {
                 device: "Lap",
@@ -7408,7 +7424,7 @@ mod tests {
                 count: 1,
             });
         }
-        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
         let names = BTreeSet::new();
         let untrue_of_d = |h: &Hearth| {
             let f = SettledFacts {
@@ -7450,7 +7466,7 @@ mod tests {
         hearth.settled();
         let lap = disk();
         let o = obs(&[]);
-        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
         let names = BTreeSet::new();
         let f = SettledFacts {
             device: "Lap",
@@ -7512,7 +7528,7 @@ mod tests {
         assert!(hearth.web_mkdir("d1/sub/new"));
         let lap = disk();
         let o = obs(&[]);
-        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
         let names = BTreeSet::new();
         let f = SettledFacts {
             device: "Lap",
@@ -7574,7 +7590,7 @@ mod tests {
 
     /// The paths the comparison of trees reports, in its order.
     fn tree_differences(d: &SimDisk, h: &Hearth, o: &Observation, ex: &Excused) -> Vec<String> {
-        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
         let names = BTreeSet::new();
         let f = SettledFacts {
             device: "Lap",
@@ -7798,7 +7814,7 @@ mod tests {
 
     /// The listings' findings at a settled point on a given disk.
     fn settled_on(disk: &SimDisk, h: &Hearth, o: &Observation, w: &Witness) -> Vec<Found> {
-        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
         let names = BTreeSet::new();
         let f = SettledFacts {
             device: "Lap",

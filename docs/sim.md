@@ -62,12 +62,17 @@ one confirmation than once per mount and side is found (`pause[World]`).
 - Names by the volume's rules, written from the operating systems'
   documented behaviour, not from the engine's name code: ext4 (case
   sensitive, bytes as given), APFS (case insensitive, normalisation
-  insensitive, preserving), HFS+ (as APFS, stores names decomposed), NTFS
+  insensitive, preserving), HFS+ (as APFS, stores names decomposed, its
+  255 UTF-16 units counted in that form), NTFS
   and FAT (case insensitive by an upper-case table, no normalisation,
   Windows' refused characters, trailing dots and spaces, device names),
   and NFS (an ext4 server's names through an NFS mount, without birth
-  times). Each kind tells the engine the rules a real probe would
-  (`VolumeKind::rules`).
+  times). The engine is given what its own set-up probe
+  (`hearth_sync_core::volume::probe`) measures when it asks its questions
+  of a fresh simulated disk of the device's kind (`probe::sim_volume`),
+  so the simulated volume reaches the engine only through the probe, as
+  a real disk does; a kind the probe misreads or the engine refuses
+  stops the run at set-up, named.
 - File ids that stay with an item across renames; on ext4 and NFS a
   freed number is given to the next new item, and `fault reuse-number`
   gives the next new item the number removed last on any volume.
