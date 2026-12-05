@@ -1,8 +1,12 @@
 # Named scenes that fail for a written-up reason (docs/sim-findings.md).
-# M9: R19, a hash-null download is checked by size and etag only (the
-# lead's ruling on 22798); the model holds the placed bytes to R27 and I5.
-regressions/e82-a-hash-null-download-altered-in-flight M9 I3 no remote write without a seen condition[Model]+I5 verified end to end[Model]+I8 equal after convergence[Model] @"n3.md"
-# E83: on APFS the engine holds Straße and STRASSE as two names, where
-# the disk (full case folding, measured) holds one: it reads the second
-# again and again (a sync loop). The engine's author is changing its keys.
-world/names-as-real-disks-measured-them E83 I7[World]+I7 convergence and quiescence[Model] @"loop: read Some(\"STRASSE.txt\") Done"
+# M10: on APFS (full case folding, measured) "Straße"/"STRASSE" and
+# "ẞ"/"ss" are one name; the engine lists the second of each pair
+# name_clash, and the model holds those listings untrue. For the model's
+# author (its APFS key).
+world/names-as-real-disks-measured-them M10 I10 unsyncable items listed and untouched[Model] @"STRASSE.txt"
+names/from-hearth-to-every-volume M10 I10 unsyncable items listed and untouched[Model] @"names/STRASSE"
+# M7: a denied listing whose denial a settle lifted: the model holds it
+# untrue once a slow-timer period has passed (7199 s) with the item still
+# listed; the world and the engine find nothing. For the model's author
+# (the engine's slow look, or the model's period).
+regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name M7 I10 unsyncable items listed and untouched[Model] @"n1.md/n2.txt"

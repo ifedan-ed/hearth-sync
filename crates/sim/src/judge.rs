@@ -324,6 +324,11 @@ pub struct Witness {
     /// Only what the device held as synced: none inside a mount it did
     /// not sync then (`settled`).
     settled_ids: BTreeMap<String, u64>,
+    /// The same ids by Hearth's own path (NFC): two entries one volume key
+    /// holds (a name clash, one of them listed) are told apart here, where
+    /// `settled_ids` keeps one of them (`regressions/sim-a-folder-delete-
+    /// keeps-what-the-device-did-not-sync` on APFS: "Straße" and "STRAẞE").
+    settled_exact: BTreeMap<String, u64>,
     /// The places (NFC, as the listing gave them) of the items this
     /// device listed as ones it does not sync at the moment its person
     /// took away a folder above them (`unsynced_below_taken`): a name it
@@ -773,6 +778,7 @@ impl Witness {
     fn base_lost(&mut self) {
         self.history_lost = true;
         self.settled_ids.clear();
+        self.settled_exact.clear();
         self.mounts_folder_removed.clear();
         self.mount_folders.clear();
         self.made_again.clear();
@@ -2955,12 +2961,16 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
         .filter(|m| m.present && m.is_outside() && !w.allowed_mounts.contains(&m.path))
         .map(|m| m.path.as_str())
         .collect();
-    w.settled_ids = f
+    w.settled_exact = f
         .hearth
         .person_ids()
         .into_iter()
         .filter(|(p, _)| !not_synced_here.iter().any(|m| within(p, m)))
-        .map(|(p, id)| (key(kind, &p), id))
+        .collect();
+    w.settled_ids = w
+        .settled_exact
+        .iter()
+        .map(|(p, id)| (key(kind, p), *id))
         .collect();
     out.extend(i9_conflict_copies(&tree, f.person_names));
     out.extend(transient_names_listed(w, f, &tree));
@@ -4554,7 +4564,12 @@ fn folder_deletes_keep_what_f_keeps(w: &Witness, f: &SettledFacts<'_>) -> Vec<Fo
         // below it, and the folders up to the deleted one.
         let below = hearth.subtree(entry);
         for listed in &w.unsynced_when_taken {
-            let Some(&id) = w.settled_ids.get(&key(kind, listed)) else {
+            let nfc: String = listed.nfc().collect();
+            let Some(&id) = w
+                .settled_exact
+                .get(&nfc)
+                .or_else(|| w.settled_ids.get(&key(kind, listed)))
+            else {
                 continue;
             };
             if !below.contains(&id) {
