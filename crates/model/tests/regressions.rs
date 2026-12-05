@@ -25840,3 +25840,36 @@ fn sim_prop_3560_the_exact_outcome_compares_names_in_nfc() {
         all_found(&t)
     );
 }
+
+/// The simulator's seed 22117 (shrunk), and the lead's ruling of
+/// 2026-12-05: NTFS compares names through its upcase table, so
+/// `Club/K\u{212a}` (with the Kelvin sign) and `Club/kk` are two names;
+/// the person's delete of `Club/KK` takes `kk`. The model folded the
+/// Kelvin sign to `k`: its own run never made `kk`, and the engine's run,
+/// which did, read `c5` as lost (I1).
+#[test]
+fn sim_22117_ntfs_compares_names_by_its_upcase_table() {
+    let dev = "My:PC|with a name over thirty characters";
+    let text = format!(
+        "hearth-sync-scenario 2\nseed 22117\ndevice \"{dev}\" ntfs -18000\n\
+         mount \"Club\" trash=yes versions=yes perms=1 at-start=yes kind=share\n---\nsettle\n\
+         \"{dev}\" create \"Club/K\\u{{212a}}\" c4\n\"{dev}\" create \"Club/kk\" c5\n\
+         \"{dev}\" delete \"Club/KK\"\nsettle\n"
+    );
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    assert!(
+        t.steps
+            .iter()
+            .any(|s| s.after.devices[dev].tree.holds("c5")),
+        "kk is made beside K\\u{{212a}}"
+    );
+    let end = &t.steps.last().expect("a step").after;
+    assert!(!end.devices[dev].tree.holds("c5"));
+    assert!(end.devices[dev].tree.holds("c4"));
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}

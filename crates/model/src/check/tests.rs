@@ -2993,6 +2993,7 @@ fn mq12_an_approval_holds_each_item_as_its_pause_showed_it() {
             &watch,
             &moves,
             l,
+            None,
         )
     };
     let with_hearth = |hearth: Vec<Entry>| World {
@@ -3082,6 +3083,81 @@ fn mq12_an_approval_holds_each_item_as_its_pause_showed_it() {
         },
     )];
     assert!(!judge(put_back, &loss("hearth", "e", "c9"), true));
+}
+
+/// The ninth review's note 17 on MQ12's "heard": besides a changes or
+/// tree answer, an answer about one entry tells the device of it: its own
+/// download of the entry, or its own write refused 404, 409 or 412. Hearth
+/// edited `f` (the pause showed the replace by `c2`), and after the
+/// confirmation the web edited it again to `c3`. Unheard, the approved
+/// replace is covered (the lead's ruling of 2026-12-05 on MQ12); after a
+/// download of `f`, or a write about `f` refused 412, it counts afresh. A
+/// refusal about another entry tells nothing of `f`.
+#[test]
+fn mq12_a_refusal_or_a_download_of_the_entry_is_news_of_it() {
+    let shown = World {
+        hearth: vec![("f", "c2", 2), ("g", "c5", 5)],
+        disk: vec![("f", "c1"), ("g", "c5")],
+        synced: vec![("f", "c1", 2), ("g", "c5", 5)],
+        ..World::default()
+    };
+    let edited = World {
+        hearth: vec![("f", "c3", 2), ("g", "c5", 5)],
+        ..shown.clone()
+    };
+    let loss = Loss {
+        side: "device",
+        mount: String::new(),
+        path: "f".into(),
+        hash: "c1".into(),
+    };
+    let refused = |entry: EntryId, path: &str| {
+        sends_with(
+            RequestKind::Write(Write {
+                op: WriteOp::Replace,
+                path: path.into(),
+                entry: Some(entry),
+                condition: Some(Condition::Version("c5".into())),
+                before: Some("c5".into()),
+                epochs: None,
+            }),
+            Outcome::Refused(412, "precondition".into()),
+        )
+    };
+    let judge = |news: Option<Event>| {
+        let mut steps = vec![
+            (
+                Event::Confirm {
+                    device: DEVICE.into(),
+                },
+                shown.clone(),
+            ),
+            (web_edit("f", "c3"), edited.clone()),
+        ];
+        steps.extend(news.map(|e| (e, edited.clone())));
+        let t = trace(&shown, steps);
+        let mut watch = ApprovalWatch::new(DEVICE, 0);
+        watch.catch_up(&t, t.steps.len());
+        let now = t.steps.last().map_or(&t.start, |s| &s.after);
+        // (The outcome as the pause showed it: only what was heard
+        // decides here.)
+        approved_loss(
+            Sides::of(t.before(0), DEVICE).expect("A"),
+            Sides::of(now, DEVICE).expect("A"),
+            &watch,
+            &[],
+            &loss,
+            Some(&"c2".to_string()),
+        )
+    };
+    assert!(judge(None));
+    assert!(!judge(Some(sends(RequestKind::Download {
+        path: "f".into(),
+        entry: Some(2),
+        hash: "c3".into(),
+    }))));
+    assert!(!judge(Some(refused(2, "f"))));
+    assert!(judge(Some(refused(5, "g"))));
 }
 
 /// `path_before_moves` undoes the engine's own moves, last first.
@@ -3177,6 +3253,7 @@ fn seed_11710_an_entry_moved_out_of_sync_is_due_and_an_ordinary_rename_is_not() 
             &watch,
             &[],
             &loss,
+            None,
         )
     };
     assert!(judge(shown(".DS_Store/g")));
