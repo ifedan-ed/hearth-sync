@@ -2,6 +2,56 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: a deleted file that must come back, under a name of Hearth's the volume cannot hold, comes back under the name it had (the simulator's seed 21045); a folder moved into a folder the device cannot hold (the lead's question)
+
+Seed 21045, on a volume with Windows' names: the person deletes
+`Team (2)/f4.txt` while the web moves that file into the share `Team`,
+which gives no right to delete, as `time 10:30`. The rows: the delete
+cannot go, so the file is brought back (3.9); Hearth's name cannot be
+held, so only the name stays behind (R10): it stands in `Team`'s
+folder under the name it had, listed `other_name` with Hearth's name.
+The device instead held nothing of it and listed Hearth's name (as a
+name it cannot hold; or `read_only`, "no permission", where its delete
+had gone out and been refused before the feed told of the move), for
+good.
+
+Two causes. The planner's place on the device for Hearth's entry
+(`remote_place`) kept the device's own name for an entry whose name
+cannot be held only while the item stood on the device; an item the
+person had deleted here has no place, so Hearth's name was given, and
+the download that brings the file back was refused at its target as a
+name that cannot be held. It now takes the base's name there
+(`place_with_no_place_here`). And the executor's look before a
+download (`hearth_still_holds_it_there`) held the target to Hearth's
+name: with the first cause fixed alone the download was planned again
+at every step, for ever (run). The name may now be the base's where
+Hearth's is one the volume cannot hold; the folder and the kind are
+checked as before.
+
+Only that case is built. Where Hearth's name is one another item here
+holds (R42) and the item is deleted here, the entry is listed as the
+name clash it was (probed: `.work` scene, a share without rights; not
+ruled, not changed).
+
+Regression, tests/unconverged.rs:
+`seed_21045_a_deleted_file_hearth_moved_to_a_name_the_volume_cannot_hold_comes_back_under_its_old_name`,
+in both orders (everything seen at one look; the delete sent and
+refused first), then a stop, then Hearth's rename to a name that can
+be held, which the file takes. Fails before in both orders. Mutants
+SD1, SD2 killed; SD3 and SD4 (either half of the executor's test of
+the name alone) survive: the two together are killed, and no scene has
+Hearth rename the entry between the plan and the step.
+
+The lead's question: a FOLDER with files that Hearth moves into a
+folder this device cannot hold. The engine does what R10 and R42's
+fourth point give, and did before this change: the folder stays at
+its synced place with what is in it, listed `other_name` with
+Hearth's place; edits and new files sync both ways by identity; the
+move is followed when the folder above gets a name the device can
+hold. Pinned:
+`seed_20983_a_folder_moved_into_a_folder_the_device_cannot_hold_stays_and_syncs_what_it_holds`
+(passes before and after).
+
 ## 2026-12-05: `still_changing` is true of the file: a save that follows a step the outside did not take is not counted (the third review's note N3; the lead's ruling)
 
 A file saved several times while Hearth could not be reached was

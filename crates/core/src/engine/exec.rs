@@ -1470,7 +1470,9 @@ impl<S: Store> Engine<S> {
     ///
     /// `check_name`: false for a move on disk, whose target may be a name
     /// this device holds in place of Hearth's (R10) or one of the engine's
-    /// parking names; its folder is still checked unless it parks.
+    /// parking names; its folder is still checked unless it parks. With
+    /// it, the name is Hearth's, or the base's where Hearth's is one
+    /// this volume cannot hold.
     fn hearth_still_holds_it_there(
         &self,
         rec: &NodeRecord,
@@ -1510,7 +1512,22 @@ impl<S: Store> Engine<S> {
         if place.parent != Some(target_parent) {
             return Ok(false);
         }
-        Ok(!check_name || op.target_name.as_deref().map(to_nfc) == Some(place.name))
+        let target = op.target_name.as_deref().map(to_nfc);
+        if !check_name || target.as_deref() == Some(place.name.as_str()) {
+            return Ok(true);
+        }
+        // An item brought back under the name it had on this device
+        // (the base's), because Hearth's name is one the volume cannot
+        // hold (R10; the planner's `remote_place`): that name is the
+        // place planned, though it is not Hearth's. Held to Hearth's
+        // name here, such a download was planned again at every step,
+        // for ever (the simulator's seed 21045, once its file was to
+        // come back).
+        let base_name = rec.synced.as_ref().map(|s| to_nfc(&s.name));
+        Ok(target.is_some()
+            && target == base_name
+            && crate::names::hold_refusal(&place.name, &self.cfg.volume, target_parent == root)
+                .is_some())
     }
 
     /// The path an operation puts something at: its target folder's path

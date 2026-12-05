@@ -40,6 +40,14 @@ docs/decisions.md has each point in full. One commit per item.
   save that follows a step the outside did not take (six saves while
   Hearth cannot be reached: not listed). `tests/rv9.rs`, 2 more
   scenes, 1 fails before. Mutants HU1 to HU3 killed.
+- Seed 21045: a file deleted here that must come back (no right to
+  delete where Hearth moved it), under a name of Hearth's the volume
+  cannot hold, comes back under the name it had, listed `other_name`
+  (`Planner::place_with_no_place_here`, and the executor's look before
+  a download). `tests/unconverged.rs`, 1 scene in both orders, fails
+  before. Mutants SD1, SD2 killed; SD3, SD4 survive (below). The
+  lead's question on a folder moved into a folder the device cannot
+  hold: already as ruled, pinned by a scene.
 - The heavy run's one red test, `crates/store/tests/crash.rs`: its
   writer made nodes without their mount, which `check_consistency`
   refuses since 0242c07; the check is right, the fixture now writes the
