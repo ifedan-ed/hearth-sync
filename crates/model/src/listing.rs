@@ -698,13 +698,26 @@ impl History {
     /// device lists `no_longer_shared`, kept while its disk has a folder
     /// at that place (a root that is away hides its disk; the folder is
     /// not gone).
+    ///
+    /// A listing the device has not yet dropped does not bring back a
+    /// folder its person removed since the mount left: a folder made at
+    /// the place after that is the person's (the simulator's seed 21813;
+    /// the lead on seed 20837, and the ninth review's finding 7).
     fn note_departed_folders(&mut self, after: &Snapshot) {
         for (name, d) in &after.devices {
             for (at, why) in &d.listed {
                 if let ListedAt::Device(p) = at
                     && why == "no_longer_shared"
                 {
-                    self.departed_folders.insert((name.clone(), nfc_path(p)));
+                    let place = nfc_path(p);
+                    let left = self.left_at.get(&place).map_or(0, |(step, _)| *step);
+                    let removed_since = self
+                        .person_removals
+                        .iter()
+                        .any(|(dv, q, step)| dv == name && is_within(&place, q) && *step > left);
+                    if !removed_since {
+                        self.departed_folders.insert((name.clone(), place));
+                    }
                 }
             }
         }

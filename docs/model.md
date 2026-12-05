@@ -2418,6 +2418,23 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### A leftover's listing not yet dropped (the simulator's seed 21813; 2026-12-05)
+
+The scene: the share `p20` leaves and Desk is told; offline, its person
+deletes the folder and makes a new `p20` with a file; the share arrives
+again and Desk lists `p20` `mount_place_taken`. Right by the lead's
+rulings on seed 20837 ("a folder made after the leftover was removed is
+the person's (if the device meets it only at the return:
+mount_place_taken, nothing of it into the share)"). The model read the
+listing as untrue: an offline engine writes nothing down, so its record
+still listed `p20` `no_longer_shared` when the person made the new
+folder, and `History::note_departed_folders` took the new folder back as
+the leftover from that listing. Now a listing brings no folder back that
+its person removed since the mount left (`person_removals`, as for
+finding 7). `sim_21813_a_folder_made_after_the_leftover_was_removed_is_listed_at_the_return`
+(the old checker: the simulator's I10 at `p20`); the leftover kept is
+still the share's at its return (`seed_20837_*` and its companion).
+
 ### A file in use whose folder moved, and its end (the simulator's seed 21973; 2026-12-05)
 
 The scene: a file held open by another program in `d2` on Desk (apfs);
