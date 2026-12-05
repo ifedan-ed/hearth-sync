@@ -593,10 +593,16 @@ impl FakeRemote {
         let mut chain = Vec::new();
         let mut folder = false;
         for id in ids.iter().copied().chain(places.iter().map(|(p, _)| *p)) {
+            // The folders above, as the device's pictures have them where
+            // it has a picture of the entry (the engine's rule reads them
+            // so), else as Hearth has them.
             let mut cur = Self::parse_id(id);
             while let Some(c) = cur {
                 chain.push(Self::rid(c));
-                cur = self.entries.get(&c).and_then(|e| e.parent);
+                cur = match w.pictured_parent(&Self::rid(c)) {
+                    Some(p) => p.as_ref().and_then(Self::parse_id),
+                    None => self.entries.get(&c).and_then(|e| e.parent),
+                };
             }
         }
         if changes && matches!(name, "move" | "delete_folder") {

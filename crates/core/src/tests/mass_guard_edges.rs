@@ -1,0 +1,246 @@
+//! The mass-change guard's invariants (docs/core-design.md, "The guards
+//! around a pass") at edges the review's scenes do not reach:
+//!
+//! - a folder removed, put back before the answer and removed again days
+//!   later is asked about again;
+//! - a count whose quiet day ran out counts afresh what is planned again
+//!   after a start;
+//! - removals that overtake approved downloads, one part way through, are
+//!   asked about together, before any goes;
+//! - a question never names more files than its line (E80, the
+//!   simulator's seed 20607; fails at 6f067cd: f3-e80-before.log).
+//!
+//! The first three were written for mutants of the rewrite (MG13, MG12,
+//! MG8) and pass with them as well: what each mutant changes is not
+//! reached by them (docs/decisions.md says why for each).
+
+use super::e54_e61::run_to_question;
+use super::*;
+use crate::engine::Event;
+use crate::names::LocalPath;
+use crate::store::Store;
+use crate::tree::{OpKind, OpState};
+
+const HOUR: i64 = 3_600_000_000_000;
+
+/// The person removes a folder of 60 files on the device (one delete
+/// on Hearth, its 60 files counted); the device asks; before the answer
+/// the person puts the folder back as it was; the answer is taken and
+/// nothing is removed. Three days later the person removes the folder
+/// again: a removal of today, asked about. Carried by the old approval,
+/// the 60 would go with no question.
+#[test]
+fn a_folder_put_back_before_the_answer_is_asked_about_when_removed_again() {
+    let (mut w, mut e) = setup(62_100, VolumeRules::LINUX);
+    for i in 0..60 {
+        w.remote.client_write(
+            &["big", &format!("b{i:02}.txt")],
+            format!("b{i}").as_bytes(),
+        );
+    }
+    for i in 0..20 {
+        w.remote
+            .client_write(&["d", &format!("o{i:02}.txt")], format!("o{i}").as_bytes());
+    }
+    settle(&mut w, &mut e);
+    w.fs.remove(&["big"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let v = run_to_question(&mut w, &mut e).expect("60 of 80 files: R1 asks");
+    for i in 0..60 {
+        w.fs.write(
+            &["big", &format!("b{i:02}.txt")],
+            format!("b{i}").as_bytes(),
+        );
+    }
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["big"])));
+    e.approve_mass_change(v.token);
+    assert!(run_to_question(&mut w, &mut e).is_none());
+    assert_eq!(w.remote.files().len(), 80, "nothing was removed");
+    for _ in 0..72 {
+        w.clock.advance(HOUR);
+        settle(&mut w, &mut e);
+    }
+    w.fs.remove(&["big"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    assert!(
+        run_to_question(&mut w, &mut e).is_some(),
+        "60 of 80 files removed three days after an answer whose removal never took place"
+    );
+    assert_eq!(w.remote.files().len(), 80);
+}
+
+/// The person removes 30 of 80 files; the engine's pass is cut at
+/// its budget of 5 operations, so it counts the 30 ahead (recorded with
+/// the count) and journals 5; the engine stops there. A day and more
+/// passes; at its start the 25 not journaled are planned again, and the
+/// person removes 30 more. The count of the first 30 ran out with its
+/// quiet day, so the plan's 55 or more are one new count, over the line:
+/// the device asks before any of the 30 new ones goes.
+#[test]
+fn a_count_that_ran_out_counts_its_items_afresh_when_they_are_planned_again() {
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.max_ops_in_flight = 5;
+    let mut w = World::new(62_110, VolumeRules::LINUX);
+    let store = new_store(&mut w);
+    let names: Vec<String> = (0..80).map(|i| format!("f{i:02}.txt")).collect();
+    for nm in &names {
+        w.remote.client_write(&["d", nm.as_str()], nm.as_bytes());
+    }
+    let mut e = Engine::new(store, cfg.clone()).expect("ok");
+    settle(&mut w, &mut e);
+    for nm in &names[..30] {
+        w.fs.remove(&["d", nm.as_str()]);
+    }
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    // The engine stops as soon as its first pass journaled its removals,
+    // before any of them is sent.
+    let mut journaled = false;
+    for _ in 0..2000 {
+        if e.store()
+            .ops()
+            .expect("ok")
+            .iter()
+            .any(|o| o.kind == OpKind::DeleteRemote)
+        {
+            journaled = true;
+            break;
+        }
+        step_or_wake(&mut w, &mut e);
+    }
+    assert!(journaled, "the first removals are journaled");
+    assert_eq!(w.remote.files().len(), 80, "none was sent");
+    assert!(
+        e.store()
+            .mass_counts()
+            .expect("ok")
+            .iter()
+            .any(|c| c.count == 30),
+        "the 30 were counted ahead"
+    );
+    w.clock.advance(25 * HOUR);
+    let mut e = Engine::new(e.into_store(), cfg).expect("ok");
+    for nm in &names[30..60] {
+        w.fs.remove(&["d", nm.as_str()]);
+    }
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    let asked = run_to_question(&mut w, &mut e);
+    let v = asked.expect("55 or more of 80 in one count: R1 asks");
+    assert!(v.items.iter().any(|i| i.count >= 55), "{v:?}");
+    let left = w.remote.files();
+    assert!(
+        names[30..60]
+            .iter()
+            .all(|nm| left.contains_key(&format!("d/{nm}"))),
+        "none of the 30 new removals went before the question"
+    );
+}
+
+/// Sixty replaces of eighty files are approved, and their downloads
+/// run in small ranges; while one is part way through, the web removes the
+/// sixty. Every download is turned back at once; the one part way through
+/// leaves the journal only once its temp file is cleared, and until then
+/// nothing is planned: the question names all sixty.
+#[test]
+fn a_download_turned_back_part_way_holds_the_plan_until_it_has_left() {
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.range_size = 4;
+    cfg.small_file_max = 8;
+    let mut w = World::new(62_120, VolumeRules::LINUX);
+    let store = new_store(&mut w);
+    let names: Vec<String> = (0..80).map(|i| format!("f{i:02}.txt")).collect();
+    for nm in &names {
+        w.remote.client_write(&["d", nm.as_str()], nm.as_bytes());
+    }
+    let mut e = Engine::new(store, cfg).expect("ok");
+    settle(&mut w, &mut e);
+    for nm in &names[..60] {
+        w.remote.client_write(
+            &["d", nm.as_str()],
+            format!("replaced on the web {nm}").as_bytes(),
+        );
+    }
+    e.notify(Event::RemoteHint);
+    let v = run_to_question(&mut w, &mut e).expect("60 replaces of 80: R1 asks");
+    e.approve_mass_change(v.token);
+    let mut part_way = false;
+    for _ in 0..4000 {
+        let ops = e.store().ops().expect("ok");
+        if ops
+            .iter()
+            .any(|o| o.kind == OpKind::Download && o.state == OpState::Transferring)
+            && !ops
+                .iter()
+                .any(|o| o.kind == OpKind::Download && o.state >= OpState::Swapping)
+            && w.fs.user_files().len() == 80
+        {
+            part_way = true;
+            break;
+        }
+        step_or_wake(&mut w, &mut e);
+    }
+    assert!(part_way, "a download part way through, none swapped");
+    for nm in &names[..60] {
+        w.remote.client_delete(&["d", nm.as_str()]);
+    }
+    e.notify(Event::RemoteHint);
+    let asked = run_to_question(&mut w, &mut e).expect("60 removals of 80: R1 asks");
+    assert_eq!(
+        asked.items.iter().map(|i| i.count).collect::<Vec<_>>(),
+        vec![60],
+        "{asked:?}"
+    );
+    assert_eq!(
+        w.fs.user_files()
+            .values()
+            .filter(|c| !c.starts_with(b"replaced"))
+            .count(),
+        80,
+        "nothing replaced or removed before the question"
+    );
+}
+
+/// E80 (the simulator's seed 20607): a question never names more files
+/// than its line. Offline, the person removes the folder `d8` (sixty
+/// files) and the web renames it `d9`; the device asks about the delete
+/// and the person answers. Online, the device hears of the rename: the
+/// approved delete is no longer as shown (its place changed) and its
+/// sixty files are counted afresh. Their approved marks, not yet replaced
+/// (a question writes nothing), were taken for files an approval is still
+/// removing and left out of the line: the device asked "60 of 1".
+#[test]
+fn seed_20607_a_question_never_names_more_files_than_its_line() {
+    let (mut w, mut e) = setup(62_130, VolumeRules::LINUX);
+    for i in 0..60 {
+        w.remote
+            .client_write(&["d8", &format!("m{i:02}.txt")], format!("m{i}").as_bytes());
+    }
+    w.remote.client_write(&["f3.txt"], b"c3");
+    settle(&mut w, &mut e);
+    for _ in 0..200 {
+        w.remote.faults.push_back(crate::testkit::Fault::LostBefore);
+    }
+    w.fs.remove(&["d8"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let first = run_to_question(&mut w, &mut e).expect("60 of 61 files: R1 asks");
+    w.remote.client_move(&["d8"], &["d9"]);
+    e.approve_mass_change(first.token);
+    w.remote.faults.clear();
+    e.notify(Event::RemoteHint);
+    let mut questions = vec![first];
+    while let Some(v) = run_to_question(&mut w, &mut e) {
+        assert!(questions.len() < 6, "asked without end: {questions:?}");
+        e.approve_mass_change(v.token);
+        questions.push(v);
+    }
+    for v in &questions {
+        for i in &v.items {
+            assert!(
+                i.count <= i.total,
+                "{} of {}: {questions:?}",
+                i.count,
+                i.total
+            );
+        }
+    }
+}

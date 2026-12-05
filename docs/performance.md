@@ -6,6 +6,15 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: a mount's folder known by what it holds is read with the folder above (volumes without birth times): not measured
+
+On a volume that keeps no birth times, every read of a folder that
+holds a synced mount's folder queues a read of that mount's folder (one
+listing of it, nothing below it, no file read), besides the listing its
+identity look already makes. Mounts are few, and the folder above is
+read only when news names it or at a full scan. On a volume with birth
+times nothing is added.
+
 ## 2026-12-05: the mass-change guard read from the store at every pass (the sixth review): not measured, the cost by reading
 
 The test machine takes no timings; the cost by reading:
@@ -25,12 +34,9 @@ The test machine takes no timings; the cost by reading:
 - Each node planned reads its marks on both sides (two point reads) to
   end an approval that the plan no longer holds; with an approved mark,
   its print (a walk up Hearth's path).
-- An answer pages through the dirty nodes once, and the journal.
-- The sweep for operations whose approval news overtook
-  (`turn_back_overtaken_approvals`) runs at the start of every pass:
-  the look of the previous section, once per operation in the journal
-  (up to `max_ops_in_flight`), where before it ran only at each
-  operation's own step.
+- When one operation's approval is found overtaken at its step, the
+  look of the previous section runs once for every operation in the
+  journal (up to `max_ops_in_flight`), once per such news.
 
 ## 2026-12-05: the rounds after 6947237 (core-fix, 57b151c and after): not measured, the cost by reading
 

@@ -118,6 +118,10 @@ struct Judge {
     /// if it is removed meanwhile, so such a file is not judged (moves are
     /// not counted; its removal is judged once it rests in its mount).
     moved: BTreeSet<Vec<u8>>,
+    /// The paths those files had (the same on the device until it follows
+    /// the move): what leaves such a path, the device's own older content
+    /// included, is not judged either.
+    moved_from: BTreeSet<String>,
 }
 
 /// The contents of a side, each with the path it is at.
@@ -159,6 +163,7 @@ impl Judge {
         }
         if idle {
             self.moved.clear();
+            self.moved_from.clear();
         }
     }
 
@@ -200,7 +205,11 @@ impl Judge {
             (Side::Remote, &hearth, &hearth_after),
         ] {
             for (c, path) in before {
-                if after.contains_key(c) || path.contains(" (conflict ") || self.moved.contains(c) {
+                if after.contains_key(c)
+                    || path.contains(" (conflict ")
+                    || self.moved.contains(c)
+                    || self.moved_from.contains(path)
+                {
                     continue;
                 }
                 let team = path.starts_with("Team/");
@@ -263,6 +272,16 @@ fn drive(
         match judge.step(w, e)? {
             StepOutcome::Worked => idle_wakes = 0,
             StepOutcome::Paused(PauseReason::MassChange(v)) => {
+                // A question never names more files than its line: the
+                // files that stay and the count's own that left.
+                for i in &v.items {
+                    prop_assert!(
+                        i.count <= i.total,
+                        "a question names {} files against a line of {}: {v:?}",
+                        i.count,
+                        i.total
+                    );
+                }
                 judge.rest(w, false);
                 return Ok(Some(v));
             }
@@ -331,8 +350,13 @@ thread_local! {
 }
 
 fn template() -> Template {
+    // Built without the durability witness: a witness is shared by every
+    // copy of the store that carries it, so each case's copy gets its own
+    // (`from_template`). Shared, one case's batches not yet durable were
+    // judged in the next case's calls.
     let rules = VolumeRules::LINUX;
-    let (mut w, mut e) = setup(1, rules);
+    let mut w = World::new(1, rules);
+    let mut e = Engine::new(MemStore::new(), World::config(rules)).expect("valid settings");
     w.remote
         .add_mount("team:1", "share", "team:1", "Team", "ada");
     for i in 0..HOME_FILES {
@@ -426,6 +450,7 @@ fn r1_case(
                     if let Some(c) = w.remote.read_path(&parts(&p)) {
                         judge.moved.insert(c);
                     }
+                    judge.moved_from.insert(p.clone());
                     let name = p.rsplit('/').next().expect("a name").to_owned();
                     let to = if *into_team { "Team" } else { "d" };
                     w.remote.client_move(&parts(&p), &[to, name.as_str()]);
@@ -566,6 +591,24 @@ fn regression_r1_files_removed_on_both_sides_stay_in_the_tree_at_a_question() {
         Act::WebRemove(false, 15),
     ];
     if let Err(e) = r1_case(5_146_725_175_461_280_460, 1000, &acts, true) {
+        panic!("{e}");
+    }
+}
+
+/// A shrunk case of the property that broke the durability boundary:
+/// Hearth was asked to replace a file's content while a batch it may
+/// depend on was not yet durable.
+#[test]
+fn regression_r1_an_answer_then_hearth_not_reached_keeps_the_durability_boundary() {
+    let acts = [
+        Act::WebRemove(false, 1),
+        Act::LocalEdit(true, 7),
+        Act::Settle,
+        Act::WebMove(false, 1),
+        Act::Answer,
+        Act::Unreached(1, 1),
+    ];
+    if let Err(e) = r1_case(2_171_437_048_930_165_735, 1000, &acts, false) {
         panic!("{e}");
     }
 }

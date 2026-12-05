@@ -94,6 +94,17 @@ pub(super) struct WitnessState {
     pub(super) pending_temps: Vec<(OpId, Option<TempFile>)>,
     /// What the batches since the store was last durable wrote.
     pub(super) pending: Touched,
+    /// Each entry's folder on Hearth as the device's pictures have it
+    /// (the last remote row written of it). The engine's rule reads the
+    /// folders above a call's entry from its pictures (`durable`'s
+    /// footprint), and so does this check: an entry Hearth moved that the
+    /// device has not heard of is in a folder it cannot know, and a batch
+    /// about that folder is none its call depends on. Judged by Hearth's
+    /// own tree, the check held an upload back for a batch about a folder
+    /// the file had been moved into unheard (a shrunk case of the R1
+    /// property). Forgotten at a power cut (what is left is judged by
+    /// Hearth's tree, the stricter).
+    pub(super) pictured_parents: BTreeMap<RemoteId, Option<RemoteId>>,
 }
 
 impl WitnessState {
@@ -114,6 +125,7 @@ impl WitnessState {
         self.unsynced = 0;
         self.pending = Touched::default();
         self.pending_temps.clear();
+        self.pictured_parents.clear();
     }
 }
 
@@ -173,6 +185,13 @@ impl WitnessState {
 }
 
 impl DurabilityWitness {
+    /// The folder of an entry on Hearth as the device's pictures have it,
+    /// when it has a picture of the entry (`WitnessState::pictured_parents`).
+    #[must_use]
+    pub fn pictured_parent(&self, id: &RemoteId) -> Option<Option<RemoteId>> {
+        self.state().pictured_parents.get(id).cloned()
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, WitnessState> {
         self.0
             .lock()
