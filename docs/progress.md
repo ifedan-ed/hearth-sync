@@ -519,6 +519,42 @@ Not yet done (next):
 6. Clippy with dependencies fails in crates/core on core-fix b0e8897
    (plan_pass.rs:705, `map(..).unwrap_or_default()`): the engine's; the
    simulator's own (`--no-deps`) is clean.
+## 2026-12-05: the mass-change guard's wrong runs and the lead's rulings on R1's line, an approval's end, a backend act and overtaking (sync-model, branch model-fix-guard, for model-fix; not merged)
+
+On fcbab0d. docs/model.md, "The mass-change guard's rulings of
+2026-12-05". Touched: `check/guard.rs` (the guard), `check.rs` (its
+exports), `check/tests.rs` (`approved_loss`'s new argument, one unit
+test), the stand-in (tests/common: the same line and outcome, three
+mutants), tests/mass_guard.rs (new), tests/mutants.rs. Each regression
+was run on fcbab0d's sources first and failed there with the checker
+silent (logs in the worktree's .work/logs: `o1-*`, `o2-*`, `o3-*` on
+fcbab0d; `b*` on the branch).
+
+| Rule | Failing on fcbab0d | Twin |
+| --- | --- | --- |
+| R1's line: pending approved removals out | `denominator_a_burst_while_approved_removals_wait`, `mg5_the_line_counts_what_is_to_stay` | `mg5_twin_under_the_line_of_what_is_to_stay` |
+| R1's line (b): the count's own departed items in | `line_the_counts_own_departed_items_stay_in_the_line` (99 of 400 reported there) | the same, 102 asks |
+| R1's line (a): moves out heard in one read out | `line_moves_out_heard_in_one_read_are_out_of_the_line` | the same, the run that asks |
+| an approval's end: a replace with a later content | `mg3_an_approval_covers_the_content_it_showed` (the unheard form) | `mg3_twin_the_approved_content_goes_unasked` |
+| a backend act by the entry's version | `backend_act_a_new_version_of_the_same_content_counts_afresh` | the run that asks |
+| overtaking | `mg4_removals_that_overtake_approved_replaces_ask_first` (unheard; the late question), `overtaking_uploads_removed_by_the_person_ask_first` (the late question) | the runs that ask; `mg4b_*` (cell E: none due) |
+| heard through its own answers (the ninth review's note 17) | `heard_a_refusal_of_its_own_write_is_news_of_the_entry` | the run that asks |
+
+| the quiet day ends an answered approval (the lead, from the seventh engine review) | `quiet_day_ends_an_answered_approval` | - |
+| each file once: removed, put back, removed again | `a_file_removed_restored_and_removed_again_counts_once` | - |
+
+| proof seed 30253: a removal after the approved replace was carried out is no overtaking | `proof_seed_30253_a_removal_after_the_replace_is_no_overtaking` (failing on 87bb1ab) | - |
+| C9 of the proof seeds (10411, 16037, 30253): the stand-in named an approval's window under the line | `proof_seed_10411_a_pause_during_an_approval_names_only_counts_over_the_line` (failing on 87bb1ab) | - |
+
+The simulator's mass-guard scenes replay clean with this model on
+sim-final dcd8fc1 (all seven) and 7acd5d2 (mg-1c, mg-1d: the finding M8
+was of the model merged there, without ruling (a)).
+
+Pinned, already reported on fcbab0d: `mg1_*`, `mg1b_*`,
+`approval_end_a_change_that_went_away_covers_nothing_later`. Mutants:
+`LineCountsApprovedRemovals`, `ApprovalIgnoresLaterNews`,
+`CountsOvertakingAsApproved`.
+
 ## 2026-12-05 (night): the proof seeds of 2d15e0e (sync-model, branch model-proof-seeds, not merged)
 
 The proof's dry run at 2d15e0e failed in every span (69 seeds over 0 to
@@ -532,7 +568,10 @@ row at a refused path; C7 a known mount's folder after a restore, with
 its consequence for `check_mount_moves`, seed 38581). Each with a test in
 tests/proof_seeds.rs (12), all failing on 3b3f891, passing here; merged
 with model-fix 40c1e7e, every suite green (regressions 679), clippy and
-fmt clean. Open: C9, a pause shown during an approval naming a count
+fmt clean. Then C10, new since 2d15e0e (spans on 48b8f13: 1696, 2530,
+3410): the merge's name-clash loop undid stage 8's keeping of a folder
+Hearth moved into one the device cannot hold; its test fails on model-fix
+0032a5e and passes here, every suite green. Open: C9, a pause shown during an approval naming a count
 under the line (10411, 16037, 30253), the guard's (model-fix-guard).
 Built against the contract pin in `CONTRACT`. Logs and the seed table in
 the worktree's .work (seeds-table.md, REPORT-final.md).

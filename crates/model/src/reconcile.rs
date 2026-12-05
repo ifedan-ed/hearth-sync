@@ -2471,11 +2471,11 @@ fn resolve_device_names(
         if !changed {
             break;
         }
-        propagate_flag(
-            decided,
-            |d| d.server_only || d.device_only,
-            |d| d.server_only = true,
-            |d| &d.server,
-        );
+        // (By the same rule as the first spread, which keeps what Hearth
+        // moved into a folder the device cannot hold: a bare spread here
+        // took such a folder off the device whenever a name clash
+        // anywhere changed the round; seeds 1696, 2530 and 3410 of the
+        // proof on 48b8f13.)
+        spread_what_is_hearths_alone(decided, local, ctx, out);
     }
 }
