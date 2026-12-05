@@ -279,6 +279,8 @@ impl<S: Store> Engine<S> {
         };
         for n in self.store.mount_nodes(&left.id)? {
             batch.push(Write::PutNode(n, home.id.clone()));
+            // A mount that left keeps nothing for this device (E85).
+            batch.push(Write::MarkOutsideVersions(n));
             batch.push(Write::MarkDirty(n));
         }
         // The pictures of the folder and of what was in it go with it:

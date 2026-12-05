@@ -89,13 +89,29 @@ impl<'a> Overlay<'a> {
         self.writes.push(Write::PutNode(n, mount));
     }
 
-    /// Adds a write that moves a node to another mount.
+    /// Adds a write that moves a node to another mount. When the mount it
+    /// leaves keeps no versions for this device (`keeps_versions`), its
+    /// base is marked `outside_versions` (E85).
     pub(super) fn set_mount(&mut self, n: NodeId, mount: crate::ids::MountId) -> StoreResult<()> {
+        let mut marked = None;
         if let Some(mut rec) = self.node(n)? {
+            if !super::keeps_versions(&self.store.mounts()?, &rec.mount) {
+                marked = rec
+                    .synced
+                    .clone()
+                    .filter(|s| !s.outside_versions)
+                    .map(|s| SyncedRow {
+                        outside_versions: true,
+                        ..s
+                    });
+            }
             rec.mount = mount.clone();
             self.nodes.insert(n, Some(rec));
         }
         self.writes.push(Write::PutNode(n, mount));
+        if let Some(s) = marked {
+            self.put_synced(s)?;
+        }
         Ok(())
     }
 
