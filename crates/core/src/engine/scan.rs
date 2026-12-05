@@ -93,15 +93,15 @@
 //! when it completes (`op_done`, seed 21773), so the spelling is decided
 //! afresh and goes up once the name is free.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Engine, EngineResult, PauseReason, secs};
 use crate::env::Env;
 use crate::fs::{DirEntry, EntryKind, FsError, Meta};
-use crate::ids::{Kind, NodeId};
+use crate::ids::{Kind, MountId, NodeId};
 use crate::names::{LocalName, LocalPath, VolumeRules, is_engine_name, name_key};
 use crate::store::{Store, Write};
-use crate::tree::{LocalRow, ProblemKind, Subject};
+use crate::tree::{LocalRow, MountRow, ProblemKind, Subject};
 use crate::view;
 
 /// An item a read found gone from its folder, not yet confirmed gone.
@@ -595,7 +595,7 @@ impl<S: Store> Engine<S> {
             }
         }
         let existing = self.store.local_children(dir)?;
-        let mut by_key = std::collections::BTreeMap::new();
+        let mut by_key = BTreeMap::new();
         let mut synced_names = BTreeSet::new();
         // The engine's own names here that hold an item of the person's
         // on its way between two places: a node's parking name (R15) or
@@ -642,7 +642,7 @@ impl<S: Store> Engine<S> {
         let mut ignored_here = 0u64;
         // The ignored items' names here, by key: they hold their names on
         // the disk like any item (R42), so the planner must see them.
-        let mut ignored_names_here = std::collections::BTreeMap::new();
+        let mut ignored_names_here = BTreeMap::new();
         // ... and the names an operation in the journal is moving an item
         // to: a crash between the disk's rename and its record leaves the
         // item there with its node still at its old place, and the kept
@@ -1009,10 +1009,14 @@ impl<S: Store> Engine<S> {
             if let Some(folder) = self.store.node(dir)?.and_then(|r| r.remote) {
                 here.extend(self.store.remote_children(&folder.id)?);
             }
-            for m in self.store.mounts()? {
+            // The mounts are read once for the folder, not once per mount
+            // (a read per mount made each folder read cost the square of
+            // the mounts while anything is listed; docs/performance.md).
+            let mounts = self.mounts_by_id()?;
+            for m in mounts.values() {
                 if let Some(rec) = self.store.node(m.root_node)?
                     && self
-                        .hearth_place(&rec)?
+                        .hearth_place(&mounts, &rec)?
                         .is_some_and(|p| p.parent == Some(dir))
                 {
                     here.push(m.root_node);
@@ -1697,6 +1701,7 @@ impl<S: Store> Engine<S> {
             return Ok(());
         }
         let mut batch = Vec::new();
+        let mounts = self.mounts_by_id()?;
         for p in self.store.problems()? {
             let Subject::Node(n) = p.subject else {
                 continue;
@@ -1707,7 +1712,7 @@ impl<S: Store> Engine<S> {
             {
                 continue;
             }
-            let Some(place) = self.denied_place(n)? else {
+            let Some(place) = self.denied_place(&mounts, n)? else {
                 continue;
             };
             if place_open(self.outside(env)?, &place) {
@@ -1727,8 +1732,12 @@ impl<S: Store> Engine<S> {
     /// no such write to wait for (nothing on Hearth, a folder the device
     /// holds, or Hearth's the content the device holds as synced, so the
     /// refusal was of something else), or whose folder the device does
-    /// not hold.
-    fn denied_place(&self, n: NodeId) -> EngineResult<Option<(LocalPath, LocalPath)>> {
+    /// not hold. `mounts` as `hearth_place` takes them.
+    fn denied_place(
+        &self,
+        mounts: &BTreeMap<MountId, MountRow>,
+        n: NodeId,
+    ) -> EngineResult<Option<(LocalPath, LocalPath)>> {
         let Some(rec) = self.store.node(n)? else {
             return Ok(None);
         };
@@ -1751,7 +1760,7 @@ impl<S: Store> Engine<S> {
             };
             return Ok(path.parent().map(|folder| (folder, path)));
         }
-        let Some(place) = self.hearth_place(&rec)? else {
+        let Some(place) = self.hearth_place(mounts, &rec)? else {
             return Ok(None);
         };
         let Some(folder_node) = place.parent else {
@@ -1767,24 +1776,33 @@ impl<S: Store> Engine<S> {
     /// Hearth's place of a node on the device (`view::remote_place`): the
     /// node of its parent and its name, a mount's root at its mount's
     /// path. None before the sync root is known, or where the folder
-    /// above is not held.
-    fn hearth_place(&self, rec: &crate::tree::NodeRecord) -> EngineResult<Option<view::Place>> {
+    /// above is not held. `mounts` is the store's mounts by id
+    /// (`mounts_by_id`), read once by a caller that asks of many nodes.
+    fn hearth_place(
+        &self,
+        mounts: &BTreeMap<MountId, MountRow>,
+        rec: &crate::tree::NodeRecord,
+    ) -> EngineResult<Option<view::Place>> {
         let Some(root) = self.root else {
             return Ok(None);
         };
-        let mounts = self
-            .store
-            .mounts()?
-            .into_iter()
-            .map(|m| (m.id.clone(), m))
-            .collect();
         Ok(view::remote_place(
             &self.store,
-            &mounts,
+            mounts,
             root,
             &self.cfg.volume,
             rec,
         )?)
+    }
+
+    /// The store's mounts by id, as `hearth_place` reads them.
+    fn mounts_by_id(&self) -> EngineResult<BTreeMap<MountId, MountRow>> {
+        Ok(self
+            .store
+            .mounts()?
+            .into_iter()
+            .map(|m| (m.id.clone(), m))
+            .collect())
     }
 
     /// Whether a second item at the name key `key` in the folder `dir` is

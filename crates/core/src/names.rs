@@ -10,9 +10,13 @@
 //! byte for byte. A disk stores whatever bytes it was given (or, on HFS+, a
 //! decomposed form) and may compare without regard to case or
 //! normalisation. So the local tree keeps the bytes as found on disk and a
-//! comparison key (`NameKey`): NFC, plus simple case folding on a
-//! case-insensitive volume. Two local names with one key are one name on
-//! that volume. A name is written to disk in NFC; a local name found in
+//! comparison key (`NameKey`): the name as the volume compares case
+//! (`CaseRule`: NTFS's upper case unit by unit, APFS's full folding), and
+//! names one in NFC always one. Two local names with one key are one name
+//! on that volume, or one on Hearth; the key never keeps apart two names
+//! the volume takes as one (that would loop: the engine would place both),
+//! and where it takes as one two names the volume keeps apart, the second
+//! is listed as a clash, never synced over the first. A name is written to disk in NFC; a local name found in
 //! another normalisation is uploaded under its NFC form and never renamed
 //! locally.
 
@@ -165,12 +169,40 @@ impl fmt::Debug for LocalPath {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NameKey(pub String);
 
+/// How a volume compares the case of names (docs/sync.md 3.8), as
+/// measured on each system (the real-disk letters scene, GitHub run
+/// 47503601807, 2026-12-05; the lead's ruling of that day).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CaseRule {
+    /// Case is part of the name: `a` and `A` are two names (ext4, btrfs,
+    /// xfs).
+    Sensitive,
+    /// One UTF-16 unit to one by the volume's upper-case table, nothing
+    /// normalised (NTFS, exFAT, FAT): `a` and `A` one name, and so `é`
+    /// and `É`, `ᾳ` and `ᾼ`, and `j` and `J` before a combining caron;
+    /// the Kelvin sign, the long s and `ß`, the dotless and the dotted i
+    /// each a name apart from the letters Unicode folds them to (measured
+    /// on NTFS: the table maps no letter outside ASCII to one inside it,
+    /// and no letter to several). The key follows Unicode's simple upper
+    /// case (`upcase_unit`), which takes as one every pair Windows 7's
+    /// table does (`names/tests.rs`, against crates/core/data/
+    /// ntfs-upcase-windows-7.txt), and some it keeps apart (the final
+    /// sigma, the micro sign: listed, the safe side).
+    Upcase,
+    /// Unicode's full case folding of the normalised name (APFS): `ß`,
+    /// `ẞ` and `ss` one name, the long s one with `s`, the Kelvin sign
+    /// one with `k`; the dotted capital I folds to `i` with its dot, a
+    /// name apart from `i`, and the dotless i stays itself.
+    Folded,
+}
+
 /// What the sync root's volume does with names, as probed at set-up and
 /// re-probed at every start by the file system crate (docs/sync.md 3.8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VolumeRules {
-    /// `a` finds `A` (APFS default, NTFS, HFS+, FAT).
-    pub case_insensitive: bool,
+    /// How the volume compares case (`CaseRule`): `Folded` on APFS (and
+    /// HFS+), `Upcase` on NTFS and FAT, `Sensitive` on ext4.
+    pub case: CaseRule,
     /// The volume refuses the names Windows refuses (NTFS, FAT, and any
     /// volume a Windows host syncs).
     pub windows_names: bool,
@@ -180,6 +212,13 @@ pub struct VolumeRules {
     /// The longest name in UTF-16 units, if the volume limits it so (255 on
     /// NTFS and APFS).
     pub max_name_utf16: Option<usize>,
+    /// The longest name in UTF-16 units of its decomposed form (NFD), if
+    /// the volume limits it so: HFS+ keeps names decomposed and counts the
+    /// units of that form (255, Apple's TN1150). Read as bytes, a name of
+    /// 127 times `ΐ` (254 bytes, 381 units decomposed) was taken as
+    /// holdable and refused by the volume, and 255 CJK letters (765 bytes,
+    /// 255 units) as not holdable (the simulator's finding on the probe).
+    pub max_name_nfd_utf16: Option<usize>,
     /// Two Unicode forms of one name (a composed `Å`, a decomposed `A`
     /// with its ring, the Ångström sign) can stand side by side in one
     /// folder as two names: ext4, btrfs and xfs, which keep names as
@@ -200,29 +239,66 @@ pub struct VolumeRules {
 impl VolumeRules {
     /// ext4, btrfs, xfs: case-sensitive, 255 bytes.
     pub const LINUX: VolumeRules = VolumeRules {
-        case_insensitive: false,
+        case: CaseRule::Sensitive,
         windows_names: false,
         max_name_bytes: Some(255),
         max_name_utf16: None,
+        max_name_nfd_utf16: None,
         forms_distinct: true,
     };
-    /// APFS by default: case-insensitive, 255 UTF-16 units.
+    /// APFS by default: case-insensitive by Unicode's full folding, 255
+    /// UTF-16 units.
     pub const MACOS: VolumeRules = VolumeRules {
-        case_insensitive: true,
+        case: CaseRule::Folded,
         windows_names: false,
         max_name_bytes: None,
         max_name_utf16: Some(255),
+        max_name_nfd_utf16: None,
         forms_distinct: false,
     };
-    /// NTFS: case-insensitive (accented letters too), two Unicode forms
-    /// two names, Windows' name rules, 255 UTF-16 units.
+    /// NTFS: case-insensitive by its upper-case table (accented letters
+    /// too), two Unicode forms two names, Windows' name rules, 255 UTF-16
+    /// units.
     pub const WINDOWS: VolumeRules = VolumeRules {
-        case_insensitive: true,
+        case: CaseRule::Upcase,
         windows_names: true,
         max_name_bytes: None,
         max_name_utf16: Some(255),
+        max_name_nfd_utf16: None,
         forms_distinct: true,
     };
+
+    /// Whether `a` and `A` are one name on the volume (any rule but
+    /// `CaseRule::Sensitive`).
+    #[must_use]
+    pub const fn case_insensitive(&self) -> bool {
+        !matches!(self.case, CaseRule::Sensitive)
+    }
+
+    /// The name of the rule the volume's name keys are built by, stored
+    /// with the keys (`store::MetaKey::NameKeys`): when a start's rules
+    /// build keys otherwise, every stored key is built again before
+    /// anything is read by key. The Unicode version is part of it, since
+    /// a newer one may fold more letters.
+    #[must_use]
+    pub fn key_rule(&self) -> String {
+        self.key_rule_of_unicode(char::UNICODE_VERSION)
+    }
+
+    /// `key_rule` as it reads for a given Unicode version: the version
+    /// apart so a test can show that a raise of it alone changes the
+    /// rule, and so rebuilds the keys.
+    pub(crate) fn key_rule_of_unicode(&self, (major, minor, update): (u8, u8, u8)) -> String {
+        let case = match self.case {
+            CaseRule::Sensitive => "nfc",
+            // "nfd": the upper case is taken of the decomposed name since
+            // the ninth review (F2); "simple-upcase": one unit to one
+            // (F1). The older keys, "nfc upcase", are built again.
+            CaseRule::Upcase => "nfd simple-upcase nfc",
+            CaseRule::Folded => "nfc full-fold",
+        };
+        format!("{case} {major}.{minor}.{update}")
+    }
 }
 
 /// The NFC form of a name.
@@ -251,29 +327,135 @@ pub fn name_key(name: &LocalName, rules: &VolumeRules) -> Option<NameKey> {
 /// The comparison key of a name given as text (a remote name).
 #[must_use]
 pub fn key_of_str(s: &str, rules: &VolumeRules) -> NameKey {
-    let nfc = to_nfc(s);
-    if rules.case_insensitive {
-        NameKey(simple_fold(&nfc))
-    } else {
-        NameKey(nfc)
+    match rules.case {
+        CaseRule::Sensitive => NameKey(to_nfc(s)),
+        CaseRule::Upcase => {
+            // NTFS upper-cases the units of the name as the disk holds it,
+            // and normalises nothing: `j` + U+030C and `J` + U+030C are
+            // one name there. Names one in NFC are one name for sync as
+            // well (they are one on Hearth). The key joins both: the
+            // decomposed name, each character upper-cased as the table
+            // does, composed again. Taken of the NFC name instead, `ǰ`
+            // (which `j` + U+030C composes to, and which has no one-letter
+            // capital) kept its key apart from `J` + U+030C while the
+            // volume took them as one, and the engine placed both for
+            // ever (the ninth review, F2). The price: the precomposed `ǰ`
+            // and `J` + U+030C, two names on NTFS, are one here (the
+            // second listed, never synced over the first).
+            let up: String = s.nfd().map(upcase_unit).collect();
+            NameKey(to_nfc(&up))
+        }
+        CaseRule::Folded => {
+            // Folded as APFS compares: the decomposed name, each character
+            // by its full folding, composed again (a fold may leave a
+            // letter and its accent apart: the dotted capital I folds to
+            // `i` and its dot).
+            let folded: String = s.nfd().flat_map(full_fold).collect();
+            NameKey(to_nfc(&folded))
+        }
     }
 }
 
-/// Unicode simple case folding, one character to one character, as the
-/// insensitive volumes compare (docs/sync.md 3.8). Built on the standard
-/// library's lowercase mapping where that maps one character to one, plus
-/// the characters whose folding differs from their lowercase. Characters
-/// whose lowercase is several characters keep their own form, as simple
-/// folding does (the German sharp s stays itself; full folding would make
-/// it `ss`, which no volume does).
+/// One character of a decomposed name as an upper-case table compares it
+/// (`CaseRule::Upcase`): its simple upper case (`simple_upper`), where
+/// that and the character are each one unit of the Basic Multilingual
+/// Plane (the table maps one UTF-16 unit to one; a character beyond it is
+/// two units, which no entry maps: Deseret's `𐐨` and `𐐀` are two names on
+/// NTFS), except:
 ///
-/// Applied to the NFC name and not normalised again (docs/sync.md 3.17,
-/// R7: statuses C and S of CaseFolding.txt, never T and never F). The
-/// Unicode version is the standard library's (`char::UNICODE_VERSION` of
-/// the pinned compiler, named in docs/decisions.md); changing it is a
-/// migration of the database's keys.
-fn simple_fold(s: &str) -> String {
-    s.chars().map(fold_char).collect()
+/// - a letter whose upper case is reached through one the table keeps:
+///   measured on NTFS, the dotless i and the long s stay apart from `I`
+///   and `S` (nothing outside ASCII is upper-cased into it), and so the
+///   long s with a dot above (`ẛ`, which decomposes to the long s and the
+///   dot) stays apart from `Ṡ`, as Windows 7's table has it. The key
+///   meets only decomposed characters, so for it this is the long s's
+///   rule; asked of a composed one (the tests do) it answers as the key;
+/// - a combining mark (canonical combining class above zero) is kept: the
+///   only one with an upper case, the ypogegrammeni U+0345 (to `Ι`), is
+///   mapped by Windows 7's table to itself, and kept it lets `ᾳ`,
+///   decomposed to `α` and the mark, meet `ᾼ` as the table has them meet,
+///   not `ΑΙ`.
+///
+/// The table of a real volume was written when it was formatted, by its
+/// Windows version; the letters measured are those of the real-disk
+/// letters scene, and the rest follows Unicode's simple mapping of the
+/// version the keys name (docs/decisions.md).
+fn upcase_unit(c: char) -> char {
+    if unicode_normalization::char::canonical_combining_class(c) != 0 {
+        return c;
+    }
+    let first = c.nfd().next().unwrap_or(c);
+    let into_ascii = !first.is_ascii() && simple_upper(first).is_ascii();
+    let u = simple_upper(c);
+    if u32::from(u) <= 0xFFFF && u32::from(c) <= 0xFFFF && !into_ascii {
+        u
+    } else {
+        c
+    }
+}
+
+/// Unicode's simple uppercase mapping of one character (UnicodeData.txt,
+/// field 12): one character to one, itself where there is none. The
+/// standard library gives the full mapping (`char::to_uppercase`), which
+/// is the simple one wherever it is one character; where it is several
+/// (SpecialCasing.txt), the simple one is the character itself, but for
+/// the 27 small Greek letters with ypogegrammeni, whose simple upper case
+/// is their one-letter capital with prosgegrammeni (`ᾳ` to `ᾼ`; the full
+/// mapping is `ΑΙ`). Windows' table maps them so: taken by the full
+/// mapping, the key kept `ᾳ` and `ᾼ` apart, NTFS took them as one, and the
+/// engine placed both for ever (the ninth review, F1). The test
+/// `simple_upper_is_field_12_of_the_named_unicode_version` holds every
+/// scalar value to the published file.
+fn simple_upper(c: char) -> char {
+    let offset = match c {
+        '\u{1F80}'..='\u{1F87}' | '\u{1F90}'..='\u{1F97}' | '\u{1FA0}'..='\u{1FA7}' => 8,
+        '\u{1FB3}' | '\u{1FC3}' | '\u{1FF3}' => 9,
+        _ => {
+            let mut up = c.to_uppercase();
+            return match (up.next(), up.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            };
+        }
+    };
+    char::from_u32(u32::from(c) + offset).unwrap_or(c)
+}
+
+/// The full case folding of one character (`CaseRule::Folded`): the
+/// mappings of status C and F of CaseFolding.txt, of the Unicode version
+/// the keys are built on. Status F (a letter to several: `ß` to `ss`) is
+/// read from the file kept in the repository as published
+/// (crates/core/data), once; every other character folds as `fold_char`
+/// (status C, and S where there is no F).
+fn full_fold(c: char) -> impl Iterator<Item = char> {
+    let several = full_fold_table().get(&c);
+    let one = if several.is_some() {
+        None
+    } else {
+        Some(fold_char(c))
+    };
+    several.into_iter().flatten().copied().chain(one)
+}
+
+/// CaseFolding.txt's status F mappings, read once.
+fn full_fold_table() -> &'static std::collections::BTreeMap<char, Vec<char>> {
+    static TABLE: std::sync::OnceLock<std::collections::BTreeMap<char, Vec<char>>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let hex = |h: &str| u32::from_str_radix(h, 16).ok().and_then(char::from_u32);
+        include_str!("../data/CaseFolding-18.0.0.txt")
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('#').next()?.split(';').map(str::trim);
+                let (code, status, mapping) = (fields.next()?, fields.next()?, fields.next()?);
+                if status != "F" {
+                    return None;
+                }
+                let to: Option<Vec<char>> = mapping.split(' ').map(hex).collect();
+                Some((hex(code)?, to?))
+            })
+            .collect()
+    })
 }
 
 /// One character's simple case fold.
@@ -405,6 +587,14 @@ pub enum HoldRefusal {
     EngineName,
 }
 
+/// A name's length in UTF-16 units of its decomposed form (NFD), as
+/// HFS+ counts it (`VolumeRules::max_name_nfd_utf16`).
+#[must_use]
+pub fn nfd_utf16_len(name: &str) -> usize {
+    use unicode_normalization::UnicodeNormalization;
+    name.nfd().map(char::len_utf16).sum()
+}
+
 /// Whether this device can hold `name` (a remote name, NFC) on its volume.
 /// `at_root` is true for names directly in the sync root, where
 /// `.hearthsync` is the engine's own folder.
@@ -423,6 +613,11 @@ pub fn hold_refusal(name: &str, rules: &VolumeRules, at_root: bool) -> Option<Ho
     }
     if let Some(max) = rules.max_name_utf16
         && name.encode_utf16().count() > max
+    {
+        return Some(HoldRefusal::TooLong);
+    }
+    if let Some(max) = rules.max_name_nfd_utf16
+        && nfd_utf16_len(name) > max
     {
         return Some(HoldRefusal::TooLong);
     }
@@ -501,7 +696,7 @@ impl EngineNames {
         // every entry of a first sync; docs/performance.md).
         if name.is_ascii() {
             let same = |a: &str, b: &str| {
-                if self.rules.case_insensitive {
+                if self.rules.case_insensitive() {
                     a.eq_ignore_ascii_case(b)
                 } else {
                     a == b

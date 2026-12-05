@@ -152,6 +152,12 @@ struct Fail {
     /// the device holds allow the write, the mounts are read again
     /// (`Engine::refused_against_held_rights`).
     no_permission: bool,
+    /// Writes that go in the one batch that takes a `Replan` out of the
+    /// journal: the marks of the mass-change guard a turned-back
+    /// operation ends (`Engine::turn_back`), so that no stop can fall
+    /// between the operation's going back and its marks' ending (the
+    /// tenth review's F1, the eleventh's N4).
+    also: Vec<Write>,
 }
 
 /// Whether a counted operation has begun its change, for the mass-change
@@ -180,6 +186,7 @@ impl Fail {
             lock_until_us: None,
             in_use: false,
             no_permission: false,
+            also: Vec::new(),
         }
     }
 
@@ -683,7 +690,10 @@ impl<S: Store> Engine<S> {
         // seed 20619: the answer's downloads, journaled, then ran into a
         // folder Hearth had moved). Every other operation the same news
         // overtook goes back with it (`turn_back_overtaken_approvals`).
-        if !self.approvals_no_longer_as_shown(&op)?.is_empty() {
+        // A counted item heard in another mount since it was counted (the
+        // lead's ruling on the R1 property's case e2) is overtaken the same
+        // way: it leaves the old count and is counted afresh where it is.
+        if !self.overtaken_marks(&op)?.is_empty() {
             self.turn_back_overtaken_approvals(env)?;
             return Ok(());
         }
@@ -694,7 +704,9 @@ impl<S: Store> Engine<S> {
     /// The mass-change guard's point 5 (docs/core-design.md): every
     /// operation in the journal that has not begun and whose approved
     /// change is no longer as the question showed it
-    /// (`approvals_no_longer_as_shown`) loses that approval and goes back
+    /// (`approvals_no_longer_as_shown`) loses that approval, and every one
+    /// whose counted item has left the mount it was counted in
+    /// (`counted_in_a_mount_left`) leaves that count, and goes back
     /// to the plan, all of them at once, so that the next pass counts
     /// what overtook them together and asks before the first of it runs.
     /// Turned back one at a time, at each one's own step, each was
@@ -702,28 +714,30 @@ impl<S: Store> Engine<S> {
     /// out: the question came at the 51st with 21 to 39 already removed
     /// (the sixth review, F5).
     ///
-    /// Called at the step of the first such operation found: news that
+    /// Called at the step of the first such operation found, and once at
+    /// every start (`start_recover`: a stop in the middle of this loop
+    /// leaves some turned back and the rest in the journal): news that
     /// overtakes an approval reaches the plan pass, which plans nothing of
     /// a node in the journal, and the first step after it finds the
     /// first one. One still leaving the journal afterwards (a download's
     /// temp file being cleared) holds the passes back until it has left
     /// (`turned_back_still_leaving`).
-    fn turn_back_overtaken_approvals(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+    pub(super) fn turn_back_overtaken_approvals(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
         for op in self.store.ops()? {
             if self.turned_back.contains(&op.id) {
                 continue;
             }
-            let stale = self.approvals_no_longer_as_shown(&op)?;
-            if stale.is_empty() {
+            let ends = self.overtaken_marks(&op)?;
+            if ends.is_empty() {
                 continue;
             }
-            self.commit(
-                stale
-                    .into_iter()
-                    .map(Write::DelApprovedMassCounted)
-                    .collect(),
-            )?;
-            self.turn_back(env, op)?;
+            // The operation goes back and its marks end in one batch
+            // (`turn_back`): two commits left a window. Ending the marks
+            // first left, after a stop, an operation in the journal in no
+            // count, carried out with no question (the tenth review, F1);
+            // going back first left the old mark standing in the count the
+            // item had left, a false number (the eleventh review, N4).
+            self.turn_back(env, op, ends)?;
         }
         Ok(())
     }
@@ -732,9 +746,19 @@ impl<S: Store> Engine<S> {
     /// mass-change guard (point 5): its node is planned again and counted
     /// afresh; one still leaving the journal (a download's temp file being
     /// cleared) holds the passes back (`turned_back_still_leaving`).
-    pub(super) fn turn_back(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
+    ///
+    /// `ends` are written in the same batch as the operation's leaving the
+    /// journal (`Fail::also`): the marks its going back ends.
+    pub(super) fn turn_back(
+        &mut self,
+        env: &mut Env<'_>,
+        op: OpRow,
+        ends: Vec<Write>,
+    ) -> EngineResult<()> {
         let id = op.id;
-        self.fail_op(env, op, Fail::replan())?;
+        let mut f = Fail::replan();
+        f.also = ends;
+        self.fail_op(env, op, f)?;
         if self.store.op(id)?.is_some() {
             self.turned_back.insert(id);
         }
@@ -1128,6 +1152,7 @@ impl<S: Store> Engine<S> {
                     b.push(Write::DelOp(op.id));
                     b.push(Write::MarkDirty(op.node));
                 }
+                b.extend(std::mem::take(&mut f.also));
                 if f.rehash
                     && let Some(mut l) = self.store.node(op.node)?.and_then(|r| r.local)
                 {
@@ -1372,10 +1397,16 @@ impl<S: Store> Engine<S> {
         // the node is planned again. Taken for somebody else's change, it
         // made the person's newer edit a conflict copy of the device's own
         // earlier content (E74). A session given up for a refusal made
-        // nothing of its own and leaves as before.
+        // nothing of its own and leaves as before; so does one whose mount
+        // this device no longer syncs (it left, or the person took it out
+        // of the selection): no feed round of it comes, its picture is
+        // gone, and waiting for one held the operation in the journal for
+        // ever, stepped at once again and again (the fourteenth review,
+        // P5 and P7; R26: the abort answered, the operation leaves).
         if matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
             && !self.after_abort.contains_key(&op.id)
             && let Some(rec) = self.rec(op.node)?
+            && self.mount_of(&rec)?.is_some_and(|m| m.selected)
         {
             if !self.feed_read_since_asked(&op, &rec)? {
                 self.aborts_answered.insert(op.id);
@@ -3186,6 +3217,33 @@ impl<S: Store> Engine<S> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
         };
+        // E84 (the lead's ruling): a creation possibly sent before (tried,
+        // or kept by `start_recover` across a stop whose record of the
+        // answer was lost) is settled from the feed first, whatever the
+        // file is now: Hearth may hold it already, and then it is this
+        // device's own file, adopted with no transfer (3.5's creation row,
+        // the state of a lost database), never created again to be
+        // refused 409 `exists`.
+        if op.kind == OpKind::UploadNew && op.state == OpState::Planned && op.attempt > 0 {
+            if let Some(settled) = self.settle_creation_before_sending(&op, &rec, Kind::File)? {
+                return Ok(settled);
+            }
+            // Nothing made, and the file changed, moved or went since the
+            // plan: planned again from what and where it is now, as a
+            // folder is (sent at the name it left, a renamed file was
+            // created a third time: the eleventh review, N5).
+            let as_planned = rec.local.as_ref().is_some_and(|l| {
+                l.hash.is_some()
+                    && l.hash == op.expect_hash
+                    && l.parent == op.target_parent
+                    && op.target_name.as_deref().is_some_and(|t| {
+                        l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(t))
+                    })
+            });
+            if !as_planned {
+                return fail(Fail::replan());
+            }
+        }
         let as_planned = rec
             .local
             .clone()
@@ -3523,6 +3581,7 @@ impl<S: Store> Engine<S> {
     /// hash sent). It joins the creating node, and the base is the place
     /// and content sent. The base's local identity is the device item's
     /// if it is still there (a rename keeps it), else `NOT_ON_DISK`.
+    /// Nothing made: the node is planned again.
     fn adopt_own_creation(
         &mut self,
         op: &OpRow,
@@ -3530,19 +3589,34 @@ impl<S: Store> Engine<S> {
         l: Option<&LocalRow>,
         kind: Kind,
     ) -> EngineResult<Outcome> {
+        match self.own_creation_found(op, rec, l, kind)? {
+            Some(writes) => Ok(Outcome::Done(writes)),
+            None => fail(Fail::replan()),
+        }
+    }
+
+    /// The writes that adopt a creation's echo (`adopt_own_creation`),
+    /// or none when Hearth holds nothing this operation made.
+    fn own_creation_found(
+        &self,
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: Option<&LocalRow>,
+        kind: Kind,
+    ) -> EngineResult<Option<Vec<Write>>> {
         let (Some(parent), Some(name)) =
             (self.remote_id(op.target_parent)?, op.target_name.clone())
         else {
-            return fail(Fail::replan());
+            return Ok(None);
         };
         if rec.remote.is_some() {
-            return fail(Fail::replan());
+            return Ok(None);
         }
         let name = to_nfc(&name);
         let expect = match kind {
             Kind::File => match op.expect_hash {
                 Some(h) => Some(h),
-                None => return fail(Fail::replan()),
+                None => return Ok(None),
             },
             Kind::Folder => None,
         };
@@ -3577,14 +3651,36 @@ impl<S: Store> Engine<S> {
                 trashed: None,
                 removed_alone: false,
             };
-            return Ok(Outcome::Done(vec![
+            return Ok(Some(vec![
                 Write::DelRemote(c),
                 Write::DelNode(c),
                 Write::PutRemote(row),
                 Write::PutSynced(base),
             ]));
         }
-        fail(Fail::replan())
+        Ok(None)
+    }
+
+    /// E84 and the tenth review's F3: a creation tried before is settled
+    /// from the feed before it is sent again (`feed_read_since_asked`,
+    /// then `own_creation_found`). Found: adopted, nothing sent. Not
+    /// found: the try did not make it, and the same operation is sent
+    /// again with its count of tries, so its backoff keeps growing (`None`
+    /// here: the caller goes on to send). Planned again as a new
+    /// operation instead, every try started the backoff from its first
+    /// step: 1,439 creates in an hour of 503s where an edit sends 23.
+    fn settle_creation_before_sending(
+        &mut self,
+        op: &OpRow,
+        rec: &NodeRecord,
+        kind: Kind,
+    ) -> EngineResult<Option<Outcome>> {
+        if !self.feed_read_since_asked(op, rec)? {
+            return fail(Fail::new(Failure::Retry { after_s: None })).map(Some);
+        }
+        Ok(self
+            .own_creation_found(op, rec, rec.local.as_ref(), kind)?
+            .map(Outcome::Done))
     }
 
     /// A file up to the one-request size: read, hashed again, sent with its
@@ -3964,16 +4060,25 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         // Tried before (a lost answer, or a stop: `start_recover` keeps the
-        // operation): the folder may exist on Hearth already. If the
-        // person removed or moved the folder since, what Hearth made is
-        // settled first (8.5), so it is never taken for somebody else's
-        // new folder and made again on the device.
-        let at_target = rec.local.as_ref().is_some_and(|l| {
-            l.parent == op.target_parent
-                && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name))
-        });
-        if op.attempt > 0 && !at_target {
-            return self.settle_own_upload(op, &rec, rec.local.as_ref());
+        // operation): the folder may exist on Hearth already. What Hearth
+        // made is settled first (8.5), wherever the folder is now on the
+        // device: moved or removed since, so it is never taken for
+        // somebody else's new folder and made again on the device; still
+        // there, so it is one folder, never made again (E84).
+        if op.attempt > 0 {
+            if let Some(settled) = self.settle_creation_before_sending(op, &rec, Kind::Folder)? {
+                return Ok(settled);
+            }
+            // Nothing made, and the folder moved or went since the plan:
+            // planned again from where it is now, never made at the place
+            // it left.
+            let at_target = rec.local.as_ref().is_some_and(|l| {
+                l.parent == op.target_parent
+                    && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name))
+            });
+            if !at_target {
+                return fail(Fail::replan());
+            }
         }
         let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
@@ -4148,6 +4253,16 @@ impl<S: Store> Engine<S> {
                 // the second rename on the next try.
                 Err(e) => fail(Fail::fs(&e)),
             };
+        }
+        // The folder it goes into is now, on the disk, inside it: another
+        // move carried out since the plan put it there (the eleventh
+        // review's loop, seed 220606: `a` went into `c` and so brought
+        // `b` inside `c`, and the move of `c` into `b` planned in the same
+        // pass was refused by the disk as a move into itself and tried
+        // again every few minutes for ever, listed nowhere). The plan is
+        // stale, not the disk: planned again, the circle is seen there.
+        if to.0.len() > from.0.len() && to.0.starts_with(&from.0) {
+            return fail(Fail::replan());
         }
         if self.name_taken_locally(&op)? {
             return fail(Fail::replan().rescan(op.target_parent));

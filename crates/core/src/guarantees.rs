@@ -290,7 +290,9 @@ pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
         .map(|m| m.id.clone())
         .collect();
     let problems = listed_nodes(obs);
-    let inside = inside_listed(obs, &problems);
+    let mut inside = inside_listed(obs, &problems);
+    // And the nodes that wait for a listed node (E10).
+    inside.extend(obs.inside_listings.iter().copied());
     // Hearth's id of each node, to compare a local parent with a remote
     // one: the same place is the same folder on all three pictures.
     let remote_ids: BTreeMap<NodeId, &RemoteId> = obs

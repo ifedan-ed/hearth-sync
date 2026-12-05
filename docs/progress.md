@@ -1798,6 +1798,211 @@ seeds 0 to 53999 in 27 spans with the coverage gate, determinism pairs
 0, 17000 and 52000), and the "ready for the delta review" entry only on
 an all-clean result. The proof worktree and its two volumes, and the
 worktree and volume used to replay on feaf097, are removed.
+## 2026-12-05: L3 and names the volume cannot hold in the circle families (branch core-fix-circles, from core-fix e0fca72)
+
+- L3 (the thirteenth review, blocking): a listing wakes the nodes that
+  wait for any operation only when it is new, never a `Stuck` one, never
+  the listed node itself (`Engine::commit`, `listed_in`). Pushed at
+  0f52b2e.
+- The thirteenth review's F2: a wait behind a listing is woken by its
+  way, and shown inside the listing (`Observation::inside_listings`, a
+  new public field: hosts and the simulator see it; nothing to do for
+  them but read it); the review's search as `tests::props::rc19_circles`;
+  its 11 older `Stuck` cases fixed; N3's comment.
+- The circle families: Hearth renames to a name Windows cannot hold,
+  and every search on a Windows volume too; one fault found and fixed
+  (`Planner::held_where_it_is`). docs/decisions.md has both.
+
+## 2026-12-05: the twelfth review's circles (branch core-fix-circles, from core-fix 6b0b52f, f867562 merged)
+
+The twelfth review's F2, F4, F5 and N1, each failing first at 6b0b52f
+(docs/decisions.md, "the twelfth review ... the walk's cost down a
+chain"). Built against the contract at the `CONTRACT` pin (unchanged).
+
+- `Planner::sent`: `local_move_is_sent` kept for the pass (F2; figures
+  in docs/performance.md: k = 40 in 14 ms, was 2^k).
+- `remote_child_survives`: a child whose move the device undoes stays
+  in a folder the person removed (F4: all 71 cases).
+- `Planner::listed_on_the_way` and the wake of waits for any operation
+  by a new listing (`Engine::commit`): a wait behind a listed item is
+  inside its listing (F5).
+- `local_move_is_sent`: a move to a name Hearth refuses is not sent
+  (scene J, found writing F5's scenes).
+- Tests: `tests::props::rc18_circles` (the review's wide search: the 71
+  cases and 2,000 sampled in every run, 150,000 by setting) and
+  `tests::rc18_circle_scenes` (C, D with its timed form, H, I, J, J2).
+  Logs in the helper's `.work` (core-fix-circles/.work), listed in the
+  hand-back.
+
+## 2026-12-05 (evening): the engine author's rounds after 4d69ff4 (n16, names2, R1's open cases, the tenth and eleventh reviews)
+
+Built against the contract at the `CONTRACT` pin (unchanged). Logs in
+the engine author's worktree `.work`, each with its exact command as its
+first line.
+
+- The ninth review's n16: the kit's store fails the reads of the
+  guard's marks on demand (`MemStore::fail_counted_item_reads`).
+  `tests/rc15_guard_reads.rs`: a failed read stops the engine and never
+  ends a count whose item waits in the journal (the swallowing mutant
+  fails it: g1-n16-mutant.log; passes: g5-n16-head.log), and the pass
+  that would count sixty removals stops with nothing journaled. A
+  mutant that swallows the reads of `mass_line` alone survives it
+  (g5-n16-line-mutant.log): an earlier read of the marks in the same
+  pass stops it first, so with a store failing every read of the marks
+  that code is not reached.
+- A folder read while anything is listed read the mount table once per
+  mount (the square of the mounts); it reads it once, and so does the
+  slow look at denied writes. Counts before and after in
+  docs/performance.md (g4-probe-g4b.log, g4-probe-g4a.log).
+- `SyncedView::checked` says `SizeAndEtagOnly` while Hearth's hash for
+  the base's own etag is not the base's, until R19's second download is
+  verified (`observe::checked_by`): the test fails first
+  (g6-r19-checked-before.log), passes (g6-r19-checked-after.log).
+- core-fix-names2 (34e193c) merged after its GitHub run 47515630604
+  (core 924, fs, clippy, fmt: g8-*.log).
+- R1, the property's open cases, fixed by the triage's findings and
+  the lead's ruling on e2 (docs/decisions.md, "a counted change belongs
+  to the mount it is carried out in"): the engine looks for an
+  approval's mark in every mount (c); a counted change not yet begun
+  whose item is heard in another mount leaves its count and is counted
+  afresh where it is (e2); a begun one carried out stamps the count that
+  holds its mark (scene `r1_a_begun_change_carried_out_after_a_move_stamps_the_count_it_was_counted_in`,
+  g12-stamp-before.log fails). The judge: base paths in the line (a2,
+  d), no window ends by its quiet day while a counted change of its side
+  waits in the journal (a1, w1), files keyed by node and path (e1).
+  Seven cases are named regressions beside the property, all failing
+  first (g9-r1-regs-before.log, g11-e1e2-before.log; c and e2 with the
+  judge's fixes alone: g9-r1-c-judge-only.log, g11-e2-judge-only.log).
+- The tenth review (docs/decisions.md, its entry): point 5 across a
+  stop (one batch for a turn back and its marks; every overtaken
+  operation turned back together at a start), the key rebuild past a
+  let-go folder, a creation's backoff kept by its operation, a circle of
+  folder moves the walk missed (found by a search of every small
+  circle), scenes for the review's surviving mutants, N2 measured.
+- The eleventh review (docs/decisions.md, its entry): a departed mount
+  takes its uncarried changes and approvals out of its counts (F2); an
+  operation keeps the count it was planned in (F3, `OpRow::counted_in`,
+  schema 19); N3's ruling written into the guard's point 6; N4 (one
+  batch), N5, m5. Its F1 (circles three deep), m10, m11, m13 and g2 are
+  the circles helper's (branch core-fix-circles); this branch waits for
+  that merge before the end-head runs.
+
+For the owners of `crates/sim`, `crates/model`, `crates/fs` and
+`crates/remote` (public types of the core changed, AGENTS.md):
+
+- `tree::OpRow` has a new field, `counted_in: Option<MountId>` (the
+  mount whose count an operation of a counted kind was planned in;
+  schema 19 of the store). Code that builds an `OpRow` sets it (None for
+  kinds the guard does not count).
+- The test kit's `Fault` has a new variant, `LoseAnswerTo(String)`.
+- `MemStore::fail_counted_item_reads` (new, the kit's read fault).
+
+Runs at the heads of the rounds: the properties at 20,000 on seeds
+1101 2202 3303 4404 8675309 4242 at e14e907 (g14-props-*.log) and on
+1101 2202 3303 4404 at ee790c3 (i1-props-*.log, all 58 each); the
+end-head chain at ee790c3's exact tree (i2-*.log: fmt, clippy, core
+944, fs, store with STORE_SEEDS=2000). This round's head: core 958,
+clippy, fmt clean (j7-*.log), store (j5-store.log). Next, after the
+circles branch is merged: the properties at 20,000 on four seeds, the
+end-head runs at the exact tree and the whole mutant list
+(.work/gmut/mutants26.py, 208 ids with this round's).
+
+## 2026-12-05: circles of folder moves three deep (branch core-fix-circles, from core-fix ee790c3)
+
+The eleventh review's F1 (circles three deep: 357 of 150,000 cases
+`Stuck` or retried for ever), with F4's m10/m11/m13 and F5's g2
+(docs/decisions.md, "circles of folder moves three deep"). Built against
+the contract at the `CONTRACT` pin (unchanged). Not touched: the R1
+guard (plan_pass.rs, remote_sync.rs) and E84, which core-fix carries.
+
+- `Planner::remote_cycle`: a move against Hearth's tree waits only for
+  a folder whose own device move will be sent; else Hearth's place wins.
+  `move_remote` waits for any operation to end there.
+- `op_move_local`: a target folder now inside the item is a stale plan,
+  planned again (never retried as a disk failure).
+- `child_on_the_way`: m13's redundant test removed.
+- Tests: `tests::props::circles_deep` (the review's search as a family:
+  357 known cases, 2,000 sampled, four scenes; the full search, the
+  one-by-two, the three-folder and a three-by-three search by name,
+  `HEARTH_CIRCLE_CASES`). Logs in the helper's `.work`
+  (core-fix-circles/.work), listed in the hand-back.
+
+Open: m11 and g2 survive every run (written down in decisions.md).
+
+## 2026-12-05: the ninth review's names and key rebuild (branch core-fix-names2, from core-fix 89f5935)
+
+The ninth review's F1, F2, F5, F6 and F7 (n2, n7), each with its test
+failing first (docs/decisions.md, "the NTFS key is the simple upper
+case ..."). Built against the contract at the `CONTRACT` pin
+(unchanged). Not touched: the R1 guard (plan_pass.rs, props_r1.rs: F3,
+F4) and E84, which the core-fix branch carries.
+
+- The NTFS key (`CaseRule::Upcase`): the decomposed name, each character
+  to its simple upper case (UnicodeData field 12, `names::simple_upper`),
+  composed again; combining marks and letters beyond the Basic
+  Multilingual Plane kept. The rule's name is now "nfd simple-upcase nfc
+  <version>", so every NTFS store rebuilds its keys at its next start.
+- The rebuild of the keys: folder by folder, in durable chunks of 10,000
+  writes; rows that meet one key keep one (the scanner's order), the
+  others let go of their local picture and base and are read again;
+  rows that exchange keys are parked first.
+- Data kept as published or listed: crates/core/data/ntfs-upcase-windows-7.txt
+  (Windows 7's table, 973 entries), crates/core/data/UnicodeData-18.0.0-uppercase.txt
+  (UnicodeData.txt's lines with a simple uppercase mapping).
+- The real-disk letters scene: ten more pairs, each with the volume's
+  and the key's expected answer per system. Needs a CI run on macOS and
+  Windows (the Windows runner's table is later than Windows 7's).
+- Benchmark `budgets::key_rebuild_at_a_million_files` (docs/performance.md).
+
+Tests (new): `names::tests::{simple_upper_is_field_12_of_the_named_unicode_version,
+the_ntfs_key_never_keeps_apart_what_windows_7s_table_takes_as_one,
+every_unit_and_its_upper_case_have_one_ntfs_key,
+the_upper_case_of_the_key_keeps_every_combining_class,
+a_raise_of_the_unicode_version_alone_changes_the_key_rule}`,
+`tests::ntfs_upcase` (three scenes), `tests::key_rebuild` (four), ten
+pairs in `each_system_compares_case_as_measured`. Logs in the helper's
+`.work`: old-1.log (89f5935 with the new tests: six fail), new-1.log,
+mut-n2-n7.log (the review's two surviving mutants killed), new-core2.log
+(core, 910 passed), new-fs3.log, new-clippy3.log, new-fmt3.log,
+bench-old.log, bench-new.log, bench-new2.log, bench-new3.log (memory at a
+million rows: peak 389 MB before, 26 MB now; docs/performance.md).
+
+For the owners of `crates/sim`, `crates/model` and `crates/fs` (public
+behaviour of the core changed, AGENTS.md):
+
+- `names::key_of_str` / `name_key` on `CaseRule::Upcase` give other keys
+  (the decomposed name upper-cased by the simple mapping): `ᾳ`/`ᾼ`,
+  `j`+U+030C/`J`+U+030C and `ǰ`/`J`+U+030C are one key; the final sigma
+  is one with the sigmas; U+0345 is not upper-cased. A model of NTFS
+  names that follows the old key differs here.
+- `VolumeRules::key_rule` gives "nfd simple-upcase nfc <version>" for
+  `Upcase`.
+- The test kit's NTFS (`testkit::fs::NameCompare::CodePoints`) compares
+  by Windows 7's table (`testkit::fs::windows_7_upcase`, new, public in
+  the kit), no longer by `char::to_uppercase`: it now keeps the final
+  sigma and the micro sign apart from their capitals and joins `ᾳ`/`ᾼ`.
+- No type changed; no schema change.
+
+Open: the CI run of the real-disk letters scene on macOS and Windows;
+the review's N4 (the probe does not ask a pair that tells Windows
+tables apart) stays open.
+
+## 2026-12-05: letters the systems compare otherwise, a real-disk scene (branch core-fix-hash)
+
+`crates/fs/tests/real_disk_identity.rs`: the scene of names takes its
+making and looking from one helper (`TwoSpellings`), and a second scene
+(`letters_systems_compare_otherwise_are_one_name_or_two_as_ruled`) makes
+nine pairs (Kelvin sign, long s, sharp s and its capital, dotless and
+dotted i) held to the lead's ruling per system, the engine's key printed
+beside each (docs/core-design.md). ext4 passes (the helper's
+`.work/logs/cfh-names-fsnames.log`; clippy cfh-names-clippy.log, fmt
+cfh-names-fmt3.log). Next: a CI run on macOS and Windows to measure;
+then, where NTFS or APFS answer otherwise than the engine's key
+(expected at least for `ı`/`I` and `ẞ`/`ß` on NTFS if the ruling holds),
+a ruling on the key, a core test failing first, and the migration of the
+stored keys. The engine's key is simple folding, not full folding (so
+`Straße`/`STRASSE` and `ẞ`/`ss` are two names to it already).
+
 ## 2026-12-05: E81, a denied folder made once the permission is back (branch core-fix-hash)
 
 The slow look at denied writes and the read of a folder now wake a
@@ -1851,6 +2056,20 @@ types of the core changed, AGENTS.md):
   needs it).
 - `Engine::approve_mass_change` and `MassChangeView` are unchanged; the
   view's `total` is the line read at the question.
+- Schema 18 (the seventh review's F3): `Write::PutMassCounted` carries
+  the item's place (a fifth field, a `String`); `Write::DelMassCounted`
+  and `Store::mass_counted_at(mount, side, place)` (required) are new;
+  `MassItem::place` is new and `MassItem` is no longer `Copy`.
+- The keys by each system's case (the lead's ruling after GitHub run
+  47503601807): `VolumeRules::case_insensitive` is now a method; the
+  field is `VolumeRules::case: names::CaseRule` (`Sensitive`, `Upcase`,
+  `Folded`); `VolumeRules::key_rule` is new; `VolumeFacts` has
+  `long_s_one_name` and `sharp_s_one_name`, and `volume::QUESTIONS` is
+  3; `store::MetaKey::NameKeys` is new (`MetaKey::ALL` has 20).
+- The probe (the HFS+ finding): `VolumeRules::max_name_nfd_utf16` and
+  `names::nfd_utf16_len` are new; `VolumeFacts::three_byte_255` is a new
+  fact (question set 2, now 3 with the case questions; a record of an older set is compared on the
+  facts both hold); `volume::expected::hfs_plus` is new.
 - The test kit (`crates/core/src/testkit`, `memstore/witness.rs`): the
   durability witness reads the folders above a Hearth call's entry from
   the device's pictures where it has one, as the engine's rule does

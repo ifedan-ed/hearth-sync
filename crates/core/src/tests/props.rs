@@ -283,14 +283,10 @@ fn mixed_case(
     let saved: BTreeSet<Hash> = saved.iter().map(|b| Hash::of(b)).collect();
     let v = guarantees::i1_saved_bytes_present(&saved, &world);
     prop_assert!(v.is_empty(), "I1: {:?}", v);
-    // Quiescence (I7): one more round asks Hearth nothing but the wait.
-    let before = w.remote.log.len();
+    // Quiescence (I7): at rest, nothing is asked of Hearth but the wait
+    // and nothing is written to the store (`quiet_at_rest`).
     let mut e = e;
-    let _ = e.step(&mut w.env());
-    e.wait_remote(&mut w.env(), 0).expect("ok");
-    let _ = e.step(&mut w.env());
-    let busy = w.remote.busy_requests_since(before);
-    prop_assert!(busy.is_empty(), "requests after convergence: {:?}", busy);
+    quiet_at_rest(&mut w, &mut e)?;
     Ok(())
 }
 
@@ -385,7 +381,43 @@ fn run_cut(
     }
     let c = check_consistency(e.store()).expect("ok");
     prop_assert!(c.is_empty(), "I11: {c:?}");
+    quiet_at_rest(w, &mut e)?;
     Ok(e)
+}
+
+/// How many rounds an engine at rest is watched (`quiet_at_rest`).
+const REST_ROUNDS: usize = 5;
+
+/// I7 at rest, widened (the lead's ask of 2026-12-05, after the
+/// thirteenth review's blocking self-wake, which every property and search
+/// missed): an engine at rest, stepped `REST_ROUNDS` more rounds (a step,
+/// the feed's wait, a step), sends Hearth nothing but the wait, and writes
+/// nothing to its store: its problems, marks, operations and every other
+/// row stay as they were. A node that wakes itself (its own listing
+/// marking it to be planned again, for ever) writes at every round and
+/// fails here, though each round ends idle. The clock does not move: a
+/// timer that is due is the run's, which ends only past the near ones.
+fn quiet_at_rest(w: &mut World, e: &mut Engine<MemStore>) -> Result<(), TestCaseError> {
+    let rows = crate::store::conformance::dump(e.store());
+    let writes = e.store().writes_applied();
+    let asked = w.remote.log.len();
+    for _ in 0..REST_ROUNDS {
+        let _ = e.step(&mut w.env()).expect("no store failure");
+        e.wait_remote(&mut w.env(), 0).expect("ok");
+        let _ = e.step(&mut w.env()).expect("no store failure");
+    }
+    let busy = w.remote.busy_requests_since(asked);
+    prop_assert!(busy.is_empty(), "requests at rest (I7): {:?}", busy);
+    prop_assert_eq!(
+        e.store().writes_applied(),
+        writes,
+        "writes to the store at rest (I7): {} writes in {} rounds",
+        e.store().writes_applied() - writes,
+        REST_ROUNDS
+    );
+    let after = crate::store::conformance::dump(e.store());
+    prop_assert!(after == rows, "the store changed at rest (I7)");
+    Ok(())
 }
 
 /// I1, I4 and I5 between two steps: every saved content is somewhere it
@@ -468,7 +500,7 @@ fn random_case(
     remotes: &[Change],
     crash: Option<usize>,
 ) -> Result<(), TestCaseError> {
-    let strict = !rules.case_insensitive;
+    let strict = !rules.case_insensitive();
     let mut w = World::new(seed, rules);
     let mut saved = initial(&mut w);
     let e = Engine::new(new_store(&mut w), World::config(rules)).expect("ok");
@@ -503,7 +535,7 @@ fn midway_case(
     later: &[Change],
     after: usize,
 ) -> Result<(), TestCaseError> {
-    let strict = !rules.case_insensitive;
+    let strict = !rules.case_insensitive();
     let mut w = World::new(seed, rules);
     let mut saved = initial(&mut w);
     let e = Engine::new(new_store(&mut w), World::config(rules)).expect("ok");
@@ -586,14 +618,10 @@ fn check_settled(
     let saved: BTreeSet<Hash> = saved.iter().map(|b| Hash::of(b)).collect();
     let v = guarantees::i1_saved_bytes_present(&saved, &world);
     prop_assert!(v.is_empty(), "I1: {:?}", v);
-    // Quiescence (I7): one more round asks Hearth nothing but the wait.
-    let before = w.remote.log.len();
+    // Quiescence (I7): at rest, nothing is asked of Hearth but the wait
+    // and nothing is written to the store (`quiet_at_rest`).
     let mut e = e;
-    let _ = e.step(&mut w.env());
-    e.wait_remote(&mut w.env(), 0).expect("ok");
-    let _ = e.step(&mut w.env());
-    let busy = w.remote.busy_requests_since(before);
-    prop_assert!(busy.is_empty(), "requests after convergence: {:?}", busy);
+    quiet_at_rest(w, &mut e)?;
     Ok(())
 }
 
@@ -1334,4 +1362,98 @@ fn regression_seed_4871314954049569935_a_write_and_two_moves_on_hearth() {
         None,
     );
     assert!(r.is_ok(), "{r:?}");
+}
+
+/// Regression E82, shrunk from the 20,000-case run of
+/// `random_changes_converge_and_lose_nothing` (f9-props-a.log): the person
+/// moves folder 0 into 1 and 1 into 2 while Hearth moves 2 into 0, writes
+/// a file in 2 and moves 1 into 2: a circle of folder moves on both
+/// sides, one level deeper than a folder inside the one that enters it.
+/// Fails at 38307d4 (f11-e82-before.log): four nodes listed `Stuck`.
+#[test]
+fn regression_folder_moves_crossing_on_both_sides() {
+    let r = random_case(
+        VolumeRules::LINUX,
+        0,
+        &[Change::MoveFolder(0, 1), Change::MoveFolder(1, 2)],
+        &[
+            Change::MoveFolder(2, 0),
+            Change::Write(2, 0, 0),
+            Change::MoveFolder(1, 2),
+        ],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// E82's second half (the tenth review, F4): the circle seen through the
+/// walk alone (`local_blocker`). The person moves `a` into `b` and `b`
+/// into `c`; Hearth moves `c` into `a`, writes `c/f.txt` (a new `c`) and
+/// moves `a` into the new `c`. The member that must step aside is reached
+/// only by another member's walk, through the folder's child on the way
+/// down; walked to the inner folder itself, the circle is not seen and
+/// three nodes are listed `Stuck`. Found by a search of every small
+/// circle with the walk's old form (the review's mutant g2).
+#[test]
+fn regression_folder_moves_crossing_on_both_sides_seen_by_the_walk() {
+    let r = random_case(
+        VolumeRules::LINUX,
+        0,
+        &[Change::MoveFolder(0, 1), Change::MoveFolder(1, 2)],
+        &[
+            Change::MoveFolder(2, 0),
+            Change::Write(2, 0, 0),
+            Change::MoveFolder(0, 2),
+        ],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// Circles of folder moves three deep on both sides (the eleventh
+/// review's F1 and its search).
+#[path = "circles_deep.rs"]
+mod circles_deep;
+
+/// Circles of folder moves with removals, writes and a share (the twelfth
+/// review's F4 and its wide search).
+#[path = "rc18_circles.rs"]
+mod rc18_circles;
+
+/// Circles with odd names, two shares, removals and writes (the
+/// thirteenth review's search).
+#[path = "rc19_circles.rs"]
+mod rc19_circles;
+
+/// The thirteenth review's blocking self-wake (its scene `rc19_l3`), run
+/// through the kit's runner, which now holds an engine at rest to writing
+/// nothing (`quiet_at_rest`). On NTFS the person moves `a/b` to the top
+/// and `a` into it; Hearth renames `a` to `a:`, a name the volume cannot
+/// hold (listed), and refuses forty moves 503. A node waiting behind the
+/// listed one woke itself through its own listing at every round, for
+/// ever: each round ended idle, so no property or search saw it.
+#[test]
+fn regression_at_rest_a_folder_waiting_behind_a_listed_name_writes_nothing() {
+    let (mut w, e) = synced(
+        19_013,
+        VolumeRules::WINDOWS,
+        &[(&["a", "f.txt"], b"a"), (&["a", "b", "g.txt"], b"b")],
+    );
+    w.fs.rename(&["a", "b"], &["b"]);
+    w.fs.rename(&["a"], &["b", "a"]);
+    w.remote.client_move(&["a"], &["a:"]);
+    for _ in 0..40 {
+        w.remote
+            .faults
+            .push_back(crate::testkit::Fault::RefuseRequest(
+                "move".into(),
+                503,
+                "unavailable".into(),
+            ));
+    }
+    let mut e = e;
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    let r = run_checked(&mut w, e, None, VolumeRules::WINDOWS);
+    assert!(r.is_ok(), "{:?}", r.err());
 }

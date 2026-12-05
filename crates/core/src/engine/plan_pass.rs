@@ -211,6 +211,9 @@ impl<S: Store> Engine<S> {
         // back to the plan together (`turn_back_overtaken_approvals`);
         // nothing is planned while one of them is still leaving the
         // journal, so that one pass counts them all (point 5).
+        // Only a download whose temp file's removal failed stays to leave
+        // (only operations not yet swapped are turned back): scene
+        // `mass_guard_edges::a_download_turned_back_whose_temp_file_waits_holds_the_plan`.
         if self.turned_back_still_leaving()? {
             return Ok(false);
         }
@@ -357,6 +360,7 @@ impl<S: Store> Engine<S> {
                     // difference: it needs that later listing to come
                     // by another route than a holder's.
                     Self::unlist(&mut self.blocked_on, &mut self.listed_for, n);
+                    Self::unwatch(&mut self.watching, &mut self.watched_by, n);
                     self.clash_not_decided.remove(&n);
                     // R10, R42: a name this device cannot hold, or that
                     // another item here holds, is listed while everything
@@ -503,6 +507,9 @@ impl<S: Store> Engine<S> {
             for (listed, holder) in planner.take_blockers() {
                 Self::list_against(&mut self.blocked_on, &mut self.listed_for, listed, holder);
             }
+            for (waiter, way) in planner.take_ways() {
+                Self::watch(&mut self.watching, &mut self.watched_by, waiter, way);
+            }
             self.split_off.extend(planner.take_split_off());
         }
         if next_node.get() != self.ids.node {
@@ -572,6 +579,7 @@ impl<S: Store> Engine<S> {
         writes.extend(counted.rows.into_iter().map(Write::PutMassCount));
         writes.extend(counted.items);
         let progressed = !writes.is_empty() || !planned.is_empty();
+        let planned_any = !planned.is_empty();
         for (n, op) in planned {
             let id = self.alloc_op();
             if let Some((k, why)) = &op.problem {
@@ -581,6 +589,10 @@ impl<S: Store> Engine<S> {
             // that steps aside first, with every member (R53 point 3); each
             // is no longer dirty while it is in the journal.
             let node = op.swap.first().map_or(n, |m| m.node);
+            let counted_in = match mass_side(op.kind) {
+                Some(_) => self.store.node(n)?.map(|r| r.mount),
+                None => None,
+            };
             writes.push(Write::PutOp(OpRow {
                 id,
                 kind: op.kind,
@@ -593,6 +605,7 @@ impl<S: Store> Engine<S> {
                 target_name: op.target_name,
                 expect_hash: op.expect_hash,
                 created_ns: now,
+                counted_in,
             }));
             for mut m in op.swap {
                 m.op = id;
@@ -602,6 +615,9 @@ impl<S: Store> Engine<S> {
             writes.push(Write::ClearDirty(n));
         }
         let changed = !writes.is_empty();
+        if planned_any {
+            self.stall_replanned = false;
+        }
         self.commit(writes)?;
         // Waiting while an item is missing, not yet confirmed, is not
         // stuck: the scanner finds it or confirms it gone, and that wakes
@@ -639,6 +655,29 @@ impl<S: Store> Engine<S> {
         if stuck.is_empty() {
             return Ok(false);
         }
+        // Once per stall, the nodes waiting for any operation decide again
+        // first: such a wait may have been decided before another node's
+        // wait put the way it is behind inside a listing, and nothing woke
+        // it since (a wait record is no change). Decided again, it waits
+        // inside that listing (`Planner::wait_on_the_way`), or still for
+        // any operation and is listed below at the next stall.
+        if !self.stall_replanned {
+            self.stall_replanned = true;
+            let any: BTreeSet<NodeId> = self
+                .store
+                .waiters_on(crate::store::WAIT_ANY)?
+                .into_iter()
+                .collect();
+            let again: Vec<Write> = stuck
+                .iter()
+                .filter(|n| any.contains(n))
+                .map(|n| Write::MarkDirty(*n))
+                .collect();
+            if !again.is_empty() {
+                self.commit(again)?;
+                return Ok(true);
+            }
+        }
         let mut b = Vec::new();
         for n in stuck {
             if self.store.node(n)?.is_none() {
@@ -659,24 +698,7 @@ impl<S: Store> Engine<S> {
     /// The waiting nodes covered by a listing: those that wait for a
     /// listed node, and, through them, those that wait for those.
     fn inside_listed(&self) -> EngineResult<BTreeSet<NodeId>> {
-        let mut todo: Vec<NodeId> = self
-            .store
-            .problems()?
-            .into_iter()
-            .filter_map(|p| match p.subject {
-                Subject::Node(n) => Some(n),
-                Subject::Path(_) => None,
-            })
-            .collect();
-        let mut covered = BTreeSet::new();
-        while let Some(n) = todo.pop() {
-            for w in self.store.waiters_on(n)? {
-                if covered.insert(w) {
-                    todo.push(w);
-                }
-            }
-        }
-        Ok(covered)
+        Ok(crate::observe::waiting_inside_listings(&self.store)?)
     }
 
     /// The mass-change guard (3.11, R1): the files this pass would delete
@@ -772,11 +794,7 @@ impl<S: Store> Engine<S> {
                     row.quiet = Some(QuietStamp::fresh(clock));
                 }
                 if row.examples.len() < MASS_EXAMPLES {
-                    let p = view::local_path(&self.store, item)?
-                        .map(|p| p.display())
-                        .or(view::remote_path(&self.store, mounts, item)?.map(|v| v.join("/")))
-                        .unwrap_or_default();
-                    row.examples.push(p);
+                    row.examples.push(self.example_of(item, mounts)?);
                 }
                 touched.insert(key.clone());
             }
@@ -797,7 +815,7 @@ impl<S: Store> Engine<S> {
                     .map_or_else(BTreeSet::new, |f| f.keys().copied().collect());
                 let moved_on = rekeyed.get(&key).cloned().unwrap_or_default();
                 if !synced_files.contains_key(&row.mount) {
-                    let files = self.synced_files_of(&row.mount)?;
+                    let files = self.synced_files_of(&row.mount, mounts)?;
                     synced_files.insert(row.mount.clone(), files);
                 }
                 let files = synced_files
@@ -966,7 +984,8 @@ impl<S: Store> Engine<S> {
             return Ok(None);
         }
         // Only a node that is gone: one still in the tree under another name
-        // is another file, which a new file at its old place is not.
+        // is another file, which a new file at its old place is not
+        // (`mass_guard_edges::a_new_file_at_the_place_of_a_counted_file_moved_away_is_counted`).
         let Some(old) = self.store.mass_counted_at(mount, side, place)? else {
             return Ok(None);
         };
@@ -1191,6 +1210,16 @@ impl<S: Store> Engine<S> {
     /// longer one the guard counts). An item with no print (approved by
     /// an engine before schema 15) is counted afresh at its next plan,
     /// not here.
+    ///
+    /// An item's mark is looked for in every mount: it stays under the
+    /// mount the item was approved in, and the item may have left it since
+    /// (Hearth moved its folder into a share). Looked for under the node's
+    /// present mount only, the approval of such an item was not found, so
+    /// not checked, and fourteen approved downloads ran at their new place
+    /// with no question (the R1 property's case c, seed
+    /// 71839618025794333; MQ12: an approved item whose place changed
+    /// counts afresh). Its print, which names the whole path on Hearth,
+    /// is then not the one shown.
     pub(super) fn approvals_no_longer_as_shown(&self, op: &OpRow) -> EngineResult<Vec<NodeId>> {
         let Some(side) = mass_side(op.kind) else {
             return Ok(Vec::new());
@@ -1198,42 +1227,301 @@ impl<S: Store> Engine<S> {
         if super::exec::begun_for_mass(op) {
             return Ok(Vec::new());
         }
-        let Some(rec) = self.store.node(op.node)? else {
+        if self.store.node(op.node)?.is_none() {
             return Ok(Vec::new());
-        };
-        let items = if op.kind == OpKind::DeleteRemoteFolder {
-            self.remote_files_below(op.node)?
-        } else {
-            vec![op.node]
-        };
-        let mut mounts = None;
+        }
+        let items = self.op_items(op)?;
+        let mounts: BTreeMap<MountId, crate::tree::MountRow> = self
+            .store
+            .mounts()?
+            .into_iter()
+            .map(|m| (m.id.clone(), m))
+            .collect();
         let mut stale = Vec::new();
         for item in items {
-            let Some(mark) = self.store.mass_counted(&rec.mount, side, item)? else {
-                continue;
-            };
-            let Some(shown) = mark
-                .shown
-                .filter(|_| mark.approved && mark.kind == Some(op.kind))
-            else {
-                continue;
-            };
-            if mounts.is_none() {
-                mounts = Some(
-                    self.store
-                        .mounts()?
-                        .into_iter()
-                        .map(|m| (m.id.clone(), m))
-                        .collect::<BTreeMap<_, _>>(),
-                );
-            }
-            if let Some(m) = &mounts
-                && self.mass_print(item, m)? != shown
-            {
-                stale.push(item);
+            let mut now = None;
+            for mount in mounts.keys() {
+                let Some(mark) = self.store.mass_counted(mount, side, item)? else {
+                    continue;
+                };
+                let Some(shown) = mark
+                    .shown
+                    .filter(|_| mark.approved && mark.kind == Some(op.kind))
+                else {
+                    continue;
+                };
+                if now.is_none() {
+                    now = Some(self.mass_print(item, &mounts)?);
+                }
+                if now != Some(shown) {
+                    stale.push(item);
+                    break;
+                }
             }
         }
         Ok(stale)
+    }
+
+    /// The items of `op` counted, unapproved, in the count of a mount they
+    /// have left since, with that mount: the lead's ruling of 2026-12-05
+    /// on the R1 property's case e2 (seed 15525091295021556792). A
+    /// counted change belongs to the mount the file is in when the change
+    /// is carried out: one counted and journaled whose item has since
+    /// been heard in another mount (Hearth moved its folder into a share)
+    /// leaves the old count and is counted afresh in the new mount's,
+    /// before it is carried out, so a question that is due is asked of
+    /// the mount where the person sees the file go. Left in the old count,
+    /// five overwrites planned in home ran in the share, and the share's
+    /// count, which asked of eleven, never held them. (It extends MQ12,
+    /// approved items whose place changed, to unapproved ones; it errs
+    /// toward more questions, never fewer.)
+    ///
+    /// The count the change was planned in is the operation's own
+    /// (`OpRow::counted_in`, schema 19): the item leaves that count, and
+    /// no other, when it is in another mount now. A mark the mount it is
+    /// in now holds is of another change of the same file, carried out
+    /// there before, and stays that count's (the eleventh review, F3: read
+    /// as this change's, a change counted in the share and carried out in
+    /// home stayed in the share's count, and the share asked "7 of 13"
+    /// naming a file no longer in it). An operation journaled before
+    /// schema 19 has no such mount: only an item the mount it is in now
+    /// does not count leaves the other counts, as before.
+    /// Asked, as `approvals_no_longer_as_shown`, before the operation has
+    /// begun; a begun one finishes in the count it was counted in.
+    pub(super) fn counted_in_a_mount_left(
+        &self,
+        op: &OpRow,
+    ) -> EngineResult<Vec<(MountId, NodeId)>> {
+        let Some(side) = mass_side(op.kind) else {
+            return Ok(Vec::new());
+        };
+        if super::exec::begun_for_mass(op) || self.store.node(op.node)?.is_none() {
+            return Ok(Vec::new());
+        }
+        let own = |mark: Option<crate::tree::MassItem>| {
+            mark.is_some_and(|m| !m.approved && m.kind == Some(op.kind))
+        };
+        let mounts = self.store.mounts()?;
+        let mut left = Vec::new();
+        for item in self.op_items(op)? {
+            let Some(here) = self.store.node(item)?.map(|r| r.mount) else {
+                continue;
+            };
+            if let Some(planned) = &op.counted_in {
+                if *planned != here && own(self.store.mass_counted(planned, side, item)?) {
+                    left.push((planned.clone(), item));
+                }
+                continue;
+            }
+            if self.store.mass_counted(&here, side, item)?.is_some() {
+                continue;
+            }
+            for m in &mounts {
+                if m.id != here && own(self.store.mass_counted(&m.id, side, item)?) {
+                    left.push((m.id.clone(), item));
+                }
+            }
+        }
+        Ok(left)
+    }
+
+    /// What a mount that leaves takes out of the mass-change counts (the
+    /// eleventh review's F2; the lead's ruling on the twelfth review's
+    /// F1, one rule for both directions): every operation that leaves the
+    /// journal with the mount (`drop_held_of_mount`: one of a node of the
+    /// mount, not begun on the disk) takes its marks out of the count it
+    /// was planned in (`OpRow::counted_in`), whatever mount that is; one
+    /// that stays (its item is in another mount now) keeps its marks until
+    /// its own turn back moves them (`counted_in_a_mount_left`). Every
+    /// approval of the departed mount that no staying operation carries
+    /// ends too (what an approval carries is not yet carried out). What
+    /// was carried out stays counted: those files left, and a share that
+    /// leaves and comes back in the middle of a count is still asked
+    /// about once it is over the line (the seventh review's M3). A count
+    /// left with no mark ends; one lowered shows the items it keeps
+    /// (`count_without`).
+    ///
+    /// Judged by the departed mount's counts alone, a change planned in
+    /// the share and heard in home since lost its mark with the share
+    /// while its operation stayed, and ran in no count (seven removed, no
+    /// question); one planned in home and dropped with the share kept its
+    /// mark in home's count for good ("7 of 20", a false number).
+    pub(super) fn counts_of_a_departed_mount(&self, mount: &MountId) -> EngineResult<Vec<Write>> {
+        let nodes: BTreeSet<NodeId> = self.store.mount_nodes(mount)?.into_iter().collect();
+        let mut leaving: BTreeMap<(MountId, Side), BTreeSet<NodeId>> = BTreeMap::new();
+        let mut staying: BTreeMap<Side, BTreeSet<NodeId>> = BTreeMap::new();
+        for op in self.store.ops()? {
+            let Some(side) = mass_side(op.kind) else {
+                continue;
+            };
+            let members = self.nodes_in_flight(std::slice::from_ref(&op))?;
+            // An operation being given up (`Aborting`: an upload's session
+            // being aborted, a download's temp file being cleared) carries
+            // out nothing more; it leaves with the mount, though it stays in
+            // the journal until its abort is answered (the thirteenth
+            // review, F4: taken for a staying one, its marks outlived a
+            // change that would not happen).
+            let leaves = !members.is_disjoint(&nodes) && !super::startup::begun_on_disk(&op);
+            let items = self.op_items(&op)?;
+            if !leaves {
+                staying.entry(side).or_default().extend(items);
+                continue;
+            }
+            let planned = match &op.counted_in {
+                Some(m) => m.clone(),
+                None => match self.store.node(op.node)? {
+                    Some(r) => r.mount,
+                    None => continue,
+                },
+            };
+            for item in items {
+                if self.store.mass_counted(&planned, side, item)?.is_some() {
+                    leaving
+                        .entry((planned.clone(), side))
+                        .or_default()
+                        .insert(item);
+                }
+            }
+        }
+        for side in [Side::Local, Side::Remote] {
+            for n in self.store.mass_approved_nodes(mount, side)? {
+                if !staying.get(&side).is_some_and(|s| s.contains(&n)) {
+                    leaving.entry((mount.clone(), side)).or_default().insert(n);
+                }
+            }
+        }
+        let mounts: BTreeMap<MountId, crate::tree::MountRow> = self
+            .store
+            .mounts()?
+            .into_iter()
+            .map(|m| (m.id.clone(), m))
+            .collect();
+        let rows: BTreeMap<(MountId, Side), MassCountRow> = self
+            .store
+            .mass_counts()?
+            .into_iter()
+            .map(|r| ((r.mount.clone(), r.side), r))
+            .collect();
+        let mut writes = Vec::new();
+        for ((m, side), items) in leaving {
+            for n in &items {
+                writes.push(Write::DelMassCounted(m.clone(), side, *n));
+            }
+            if let Some(row) = rows.get(&(m.clone(), side)) {
+                writes.push(self.lowered_or_ended(row.clone(), &items, &mounts)?);
+            }
+        }
+        Ok(writes)
+    }
+
+    /// The write that takes the items `leaving` out of the count `row`
+    /// (their marks go in writes of their own): the count lowered
+    /// (`count_without`), or ended where no mark of it, counted or
+    /// approved, stays. Ended in one place for both its callers: after a
+    /// turn back that took a count's last item, the count was written
+    /// again with no mark behind it, a reading and examples of nothing (the
+    /// thirteenth review, N4).
+    fn lowered_or_ended(
+        &self,
+        row: MassCountRow,
+        leaving: &BTreeSet<NodeId>,
+        mounts: &BTreeMap<MountId, crate::tree::MountRow>,
+    ) -> EngineResult<Write> {
+        let kept_any = self
+            .store
+            .mass_counted_nodes(&row.mount, row.side)?
+            .into_iter()
+            .chain(self.store.mass_approved_nodes(&row.mount, row.side)?)
+            .any(|n| !leaving.contains(&n));
+        if kept_any {
+            Ok(Write::PutMassCount(
+                self.count_without(row, leaving, mounts)?,
+            ))
+        } else {
+            Ok(Write::DelMassCount(row.mount, row.side))
+        }
+    }
+
+    /// A count with the items `leaving` taken out of it: its number
+    /// lowered by those it counted (not by approved ones, which an answer
+    /// took out of its number already), and its examples those of the
+    /// items it keeps, as they are named now (the twelfth review, F6:
+    /// kept, the question named "7 of 17" with three files on both sides
+    /// and being removed nowhere).
+    fn count_without(
+        &self,
+        row: MassCountRow,
+        leaving: &BTreeSet<NodeId>,
+        mounts: &BTreeMap<MountId, crate::tree::MountRow>,
+    ) -> EngineResult<MassCountRow> {
+        let counted = self.store.mass_counted_nodes(&row.mount, row.side)?;
+        let gone = counted.iter().filter(|n| leaving.contains(n)).count();
+        let mut examples = Vec::new();
+        for n in counted.iter().filter(|n| !leaving.contains(n)) {
+            if examples.len() >= MASS_EXAMPLES {
+                break;
+            }
+            examples.push(self.example_of(*n, mounts)?);
+        }
+        Ok(MassCountRow {
+            count: row
+                .count
+                .saturating_sub(u64::try_from(gone).unwrap_or(u64::MAX)),
+            examples,
+            ..row
+        })
+    }
+
+    /// How a count names an item to the person: its path on the device,
+    /// else its path on Hearth.
+    fn example_of(
+        &self,
+        item: NodeId,
+        mounts: &BTreeMap<MountId, crate::tree::MountRow>,
+    ) -> EngineResult<String> {
+        Ok(view::local_path(&self.store, item)?
+            .map(|p| p.display())
+            .or(view::remote_path(&self.store, mounts, item)?.map(|v| v.join("/")))
+            .unwrap_or_default())
+    }
+
+    /// The writes that end what news overtook of `op`'s counted items
+    /// before it has begun (point 5): the approvals no longer as shown
+    /// (`approvals_no_longer_as_shown`) and the marks of a mount the item
+    /// has left (`counted_in_a_mount_left`, each taken off its count, the
+    /// count's number with it). Empty when nothing was overtaken; else the
+    /// operation goes back to the plan, which counts its items afresh.
+    pub(super) fn overtaken_marks(&self, op: &OpRow) -> EngineResult<Vec<Write>> {
+        let mut writes: Vec<Write> = self
+            .approvals_no_longer_as_shown(op)?
+            .into_iter()
+            .map(Write::DelApprovedMassCounted)
+            .collect();
+        let left = self.counted_in_a_mount_left(op)?;
+        if left.is_empty() {
+            return Ok(writes);
+        }
+        let side = mass_side(op.kind).unwrap_or(Side::Local);
+        let mut by_mount: BTreeMap<MountId, BTreeSet<NodeId>> = BTreeMap::new();
+        for (mount, item) in left {
+            writes.push(Write::DelMassCounted(mount.clone(), side, item));
+            by_mount.entry(mount).or_default().insert(item);
+        }
+        let mounts: BTreeMap<MountId, crate::tree::MountRow> = self
+            .store
+            .mounts()?
+            .into_iter()
+            .map(|m| (m.id.clone(), m))
+            .collect();
+        for row in self.store.mass_counts()? {
+            if row.side != side {
+                continue;
+            }
+            if let Some(items) = by_mount.get(&row.mount) {
+                writes.push(self.lowered_or_ended(row, items, &mounts)?);
+            }
+        }
+        Ok(writes)
     }
 
     /// Ends the note of each refused move whose item no longer stands at
@@ -1361,6 +1649,14 @@ impl<S: Store> Engine<S> {
     /// last counted change carried out (the lead's ruling of 2026-12-05 on
     /// the seventh review's F1). Nothing for an operation of no count, or
     /// of a count with a question standing (it keeps no reading).
+    ///
+    /// The count is the one that holds the item, whatever mount the node
+    /// is in now: an operation begun before Hearth moved its item into
+    /// another mount finishes in the count it was counted in (point 5;
+    /// one not begun leaves it, `counted_in_a_mount_left`). Found by the
+    /// node's present mount, such a change carried out left the count it
+    /// was counted in without its reading (the triage's note on cases c
+    /// and e2).
     pub(super) fn carried_out_for_a_count(
         &self,
         op: &OpRow,
@@ -1369,24 +1665,23 @@ impl<S: Store> Engine<S> {
         let Some(side) = mass_side(op.kind) else {
             return Ok(Vec::new());
         };
-        let Some(rec) = self.store.node(op.node)? else {
-            return Ok(Vec::new());
-        };
-        let Some(row) = self
-            .store
-            .mass_counts()?
-            .into_iter()
-            .find(|r| r.mount == rec.mount && r.side == side)
-        else {
-            return Ok(Vec::new());
-        };
-        if row.quiet.is_none() || !self.op_carries_an_item(op, &rec.mount, side)? {
+        if self.store.node(op.node)?.is_none() {
             return Ok(Vec::new());
         }
-        Ok(vec![Write::PutMassCount(MassCountRow {
-            quiet: Some(QuietStamp::fresh(clock)),
-            ..row
-        })])
+        let mut b = Vec::new();
+        for row in self.store.mass_counts()? {
+            if row.side != side
+                || row.quiet.is_none()
+                || !self.op_carries_an_item(op, &row.mount, side)?
+            {
+                continue;
+            }
+            b.push(Write::PutMassCount(MassCountRow {
+                quiet: Some(QuietStamp::fresh(clock)),
+                ..row
+            }));
+        }
+        Ok(b)
     }
 
     /// Whether an operation in the journal carries an item counted in the
@@ -1397,14 +1692,16 @@ impl<S: Store> Engine<S> {
             if mass_side(op.kind) != Some(side) {
                 continue;
             }
-            if self.op_items(&op)?.into_iter().any(|item| {
-                self.store
-                    .mass_counted(mount, side, item)
-                    .ok()
-                    .flatten()
+            // A failed read is no answer: it goes up (in doubt, the count
+            // goes on, and no read error ends it).
+            for item in self.op_items(&op)? {
+                if self
+                    .store
+                    .mass_counted(mount, side, item)?
                     .is_some_and(|m| !m.approved)
-            }) {
-                return Ok(true);
+                {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -1445,7 +1742,7 @@ impl<S: Store> Engine<S> {
         }
         self.commit(vec![Write::DelMassCount(mount.clone(), side)])?;
         for op in back {
-            self.turn_back(env, op)?;
+            self.turn_back(env, op, Vec::new())?;
         }
         Ok(())
     }
@@ -1457,12 +1754,7 @@ impl<S: Store> Engine<S> {
         mount: &MountId,
         side: Side,
     ) -> EngineResult<bool> {
-        let items = if op.kind == OpKind::DeleteRemoteFolder {
-            self.remote_files_below(op.node)?
-        } else {
-            vec![op.node]
-        };
-        for item in items {
+        for item in self.op_items(op)? {
             if self.store.mass_counted(mount, side, item)?.is_some() {
                 return Ok(true);
             }
@@ -1493,20 +1785,86 @@ impl<S: Store> Engine<S> {
         self.commit(b)
     }
 
-    /// The synced files of a mount: the files of its synced tree.
-    fn synced_files_of(&self, mount: &MountId) -> EngineResult<BTreeSet<NodeId>> {
+    /// The files of a mount's synced tree (point 2; the lead's ruling of
+    /// 2026-12-05 on the eighth review's F1): a file counts in a mount's
+    /// line where its synced base's place is, up the synced tree to the
+    /// mount's root, and the file is still the mount's as heard. A file
+    /// the web moved into another mount, alone or in a folder, which the
+    /// device has not followed yet, is out of the line of the mount it
+    /// left once the move is heard (ruling (a)) and not yet in the line of
+    /// the mount it went to; removed there meanwhile, it is in no line.
+    /// Counted by the mount it was heard in, three such files were in
+    /// home's line (57 where 54 were home's); counted by the mount of the
+    /// folder its base is in, a folder of 200 files moved into a share
+    /// was in the share's line at once (the ninth review's F3: 70 of 240
+    /// removed with no question).
+    ///
+    /// Cost: one read of each file of the mount, and of each folder above
+    /// them once (`places`).
+    fn synced_files_of(
+        &self,
+        mount: &MountId,
+        mounts: &BTreeMap<MountId, crate::tree::MountRow>,
+    ) -> EngineResult<BTreeSet<NodeId>> {
+        let roots: BTreeMap<NodeId, &MountId> =
+            mounts.values().map(|m| (m.root_node, &m.id)).collect();
+        // The mount each synced folder's place is in, as found.
+        let mut places: BTreeMap<NodeId, Option<MountId>> = BTreeMap::new();
         let mut files = BTreeSet::new();
         for x in self.store.mount_nodes(mount)? {
-            if self
-                .store
-                .node(x)?
-                .and_then(|r| r.synced)
-                .is_some_and(|s| s.kind == crate::ids::Kind::File)
-            {
+            let Some(base) = self.store.node(x)?.and_then(|r| r.synced) else {
+                continue;
+            };
+            if base.kind != crate::ids::Kind::File {
+                continue;
+            }
+            let at = match base.parent {
+                Some(p) => self.place_mount(p, &roots, &mut places)?,
+                None => Some(mount.clone()),
+            };
+            if at.as_ref() == Some(mount) {
                 files.insert(x);
             }
         }
         Ok(files)
+    }
+
+    /// The mount whose synced tree holds the synced place of folder `f`:
+    /// the mount whose root is found up its bases' parents. None where
+    /// the walk meets a folder with no base (not synced yet).
+    fn place_mount(
+        &self,
+        f: NodeId,
+        roots: &BTreeMap<NodeId, &MountId>,
+        places: &mut BTreeMap<NodeId, Option<MountId>>,
+    ) -> EngineResult<Option<MountId>> {
+        let mut walked = Vec::new();
+        let mut cur = Some(f);
+        let mut found = None;
+        // Bounded by the depth of the synced tree; a guard against a
+        // circle the store should never hold.
+        for _ in 0..100_000 {
+            let Some(n) = cur else { break };
+            if let Some(m) = places.get(&n) {
+                found.clone_from(m);
+                break;
+            }
+            if let Some(m) = roots.get(&n) {
+                found = Some((*m).clone());
+                walked.push(n);
+                break;
+            }
+            walked.push(n);
+            cur = self
+                .store
+                .node(n)?
+                .and_then(|r| r.synced)
+                .and_then(|s| s.parent);
+        }
+        for n in walked {
+            places.insert(n, found.clone());
+        }
+        Ok(found)
     }
 
     /// The guard's line (point 2), read from the store at the pass that
@@ -1577,10 +1935,11 @@ impl<S: Store> Engine<S> {
             .copied()
             .filter(|x| !files.contains(x))
             .collect();
-        if gone
-            .iter()
-            .any(|x| self.store.node(*x).ok().flatten().is_none())
-        {
+        let mut any_forgotten = false;
+        for x in &gone {
+            any_forgotten |= self.store.node(*x)?.is_none();
+        }
+        if any_forgotten {
             let mut back = BTreeSet::new();
             for x in &gone {
                 if self.store.node(*x)?.is_none()

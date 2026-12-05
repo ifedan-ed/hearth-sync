@@ -6,6 +6,164 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: the walk on Hearth's side down a deep chain (the twelfth review's F2; branch core-fix-circles)
+
+`remote_cycle` asks `local_move_is_sent` of each folder on its way, which
+asks `remote_cycle` again for that folder. Unremembered, a chain of `k`
+folders cost `2^k`; the answer is now kept for the pass (`Planner::sent`,
+as `survives` is), so each folder's question is worked out once per pass
+and a pass costs at most the chain's length per folder planned
+(`k^2` lookups for the scene's chain, nothing for a tree without moves
+against Hearth's).
+
+The review's scene D (`rc18_circle_scenes::a_deep_chain_flattened_*`):
+`g0/.../g{k}` and `w`; Hearth moves `w` into `g{k}`, the person flattens
+the chain into `g{k}` inside `w`. Time to rest (every pass of the run),
+release build. Before: the review's run on x86run (dlarge-scn.log,
+scn-probes2.log in its .work). After: `a_deep_chain_flattened_timed`,
+best of three, on the sync machine (c18-dtimed.log in the helper's
+.work). Neither machine measures time for a budget: the shape is the
+point.
+
+| k | before | after |
+| --- | --- | --- |
+| 10 | 4.5 ms | 2.6 ms |
+| 15 | between 32 ms (14) and 98 ms (16) | 2.9 ms |
+| 20 | 1.5 s | 4.4 ms |
+| 24 | 24.8 s | 6.3 ms (one run) |
+| 25 | | 7.4 ms |
+| 30 | about half an hour (by the growth) | 8.4 ms |
+| 35 | | 11.7 ms |
+| 40 | weeks (by the growth) | 14.2 ms |
+
+A second run on the merged head, the machine busier (f2-scenes-rel.log):
+2.5, 8.7, 7.1, 13.8, 18.7, 20.7 and 24.1 ms for k = 10 to 40 by 5; the
+same shape, at most a few milliseconds per level.
+
+Against 7.9's "planner, 1,000,000 nodes, 100 changed: 50 ms": a whole
+run to rest of a 41-folder chain flattened against Hearth's move now
+takes well under one budget; before, one pass at 24 levels took 500
+times it. The ordinary test holds every `k` from 6 to 40 under 5 s in a
+debug build.
+
+N1 (the wait for any operation under 300 downloads, scene C): `a` is
+woken 304 times in 1,532 steps, as at 6b0b52f; each wake now reruns a
+walk whose answers are kept for the pass, so the wakes cost a lookup
+each (c18-dtimed.log).
+
+## 2026-12-05: a mount that leaves, read for its counts (the eleventh review, F2): not measured, the cost by reading
+
+When a mount leaves, `counts_of_a_departed_mount` reads the mount's
+nodes once, walks the journal once (up to `max_ops_in_flight`
+operations: each one's members, and a mark read for each item of an
+operation of a counted kind that leaves), and the marks of each count it
+lowers (two indexed queries, and each kept item's path for the count's
+examples, at most `MASS_EXAMPLES`; the twelfth review's F1 and F6). Once per departure, which is rare; nothing at any
+other time. A turned-back operation now writes its marks' end in its
+own batch (one commit fewer than before).
+
+## 2026-12-05: the look for a counted item that left its mount, at each counted operation's step (the tenth review's N2; counts, not times)
+
+`overtaken_marks` runs at the step of every counted operation not yet
+begun: the approval's look (`approvals_no_longer_as_shown`, a mark read
+per mount per item) and the look for a mark in a mount the item left
+(`counted_in_a_mount_left`). The second reads the item's mark in the
+mount it is in first and stops there when that mount counts it (the
+common case), so it adds one read per item; only an item counted in a
+mount it has left reads the other mounts. A probe (a counter on the
+in-memory store's reads of the marks; `.work/probe/overtaken_reads_probe.rs`
+in the engine author's worktree, not kept in the tree), 40 files of
+home removed on the device, one by one or as their folder, release, on
+the test machine (counts):
+
+| mounts | 40 removals, without the look | with it | folder's delete, without | with |
+| --- | --- | --- | --- | --- |
+| 1 | 320 | 360 | 123 | 163 |
+| 10 | 680 | 720 | 483 | 523 |
+| 40 | 1,880 | 1,920 | 1,683 | 1,723 |
+
+The look adds one read per item carried out, whatever the mounts; the
+reads that grow with the mounts are the approval's look, a point read
+each. Logs: `.work/h5-reads-h5b.log` (without), `.work/h5-reads-h5a.log`
+(with).
+
+## 2026-12-05: an approval looked for in every mount at its operation's step (the R1 property's case c): not measured, the cost by reading
+
+At the step of an operation of a counted kind not yet begun, the check
+that its approved items are still as shown (`approvals_no_longer_as_shown`)
+now reads the mount table once and each item's mark in every mount (one
+point read per mount per item), where it read the mark under the node's
+present mount only and the table only when a mark was found. For a
+file's operation with a few mounts that is a few point reads; for a
+folder's delete on Hearth, the files below it times the mounts. It runs
+once per such step, not per pass.
+
+## 2026-12-05: the read of a folder while anything is listed: the mounts read once, not once per mount (counts, not times)
+
+A read of a folder, while any item is listed, looks for listed items it
+wakes, among them a mount's own folder placed in it (E81). Each mount's
+place was found through a helper that read the whole mount table again,
+so every folder read cost the square of the mounts in mount rows. It now
+reads the table once per folder read (and once per slow look at denied
+writes, `wake_denied_writes`, which had the same shape per listed item).
+A probe (`.work/probe/scan_mounts_probe.kept.rs` in the engine author's
+worktree, not kept in the tree: a counter on the in-memory store's
+`mounts()`), one full scan of 100 folders with one item listed, release,
+on the test machine (which takes no timings: these are counts):
+
+| mounts | mount-table reads before | rows read before | reads after | rows after |
+| --- | --- | --- | --- | --- |
+| 10 | 1,584 | 17,424 | 352 | 3,872 |
+| 40 | 6,264 | 256,824 | 442 | 18,122 |
+| 160 | 42,984 | 6,920,424 | 802 | 129,122 |
+
+Against the budget of a full scan of 1,000,000 files in 30 s: at 100,000
+folders and 160 mounts the old form read about 2.6 billion mount rows in
+16 million queries for one scan while anything was listed, well past the
+budget on any store; the new one reads 16 million rows in 100,000
+queries. Logs: `.work/g4-probe-g4b.log` (before), `.work/g4-probe-g4a.log`
+(after).
+
+## 2026-12-05: the rebuild of the name keys at a million rows (the ninth review's F6; branch core-fix-names2)
+
+How: `BUDGET_NODES=1000000 cargo test --release -p hearth-sync-store
+--test budgets -- key_rebuild_at_a_million_files --ignored --nocapture`
+(crates/store/tests/budgets.rs), on the sync test machine, which takes
+no timings that count for a budget (the times below are an order of
+size, for comparing the two forms with each other). A device on NTFS,
+its SQLite store on disk, with 1,000,000 local rows in folders of 1,000,
+each keyed by its bytes, so every key changes (the worst case: the first
+start after an engine whose NTFS key rule differs). The resident memory
+is the process's, reset to its level at rest just before the start's
+first step, which does the rebuild.
+
+| form | resident before | peak during the step | after | time |
+| --- | --- | --- | --- | --- |
+| one batch of every changed row (89f5935) | 14 MB | 389 MB | 114 MB | 7.6 s |
+| chunks of 10,000 writes, not flushed between | 14 MB | 312 MB | 305 MB | 22.1 s |
+| chunks of 10,000 writes, each made durable (this branch) | 14 MB | 26 MB | 19 MB | 31.3 s |
+
+Budgets (7.9): 400 MB peak, 150 MB idle. The one batch was at 389 MB
+for the rebuild alone, with nothing else of a client running. The
+chunks alone were not enough: the durability boundary keeps every node
+and place a batch wrote until the next flush, and the rebuild makes no
+call to the outside between its chunks, so the whole tree was held
+again (305 MB after the step). Each chunk is now made durable before
+the next is built (a hundred flushes for a million rows), and the
+memory stays at the level of one chunk.
+
+Time: the chunks read each node twice (itself, and as its folder's
+child) and each changed row a third time, and the engine's commit notes
+each written node's places for the durability boundary; with a flush
+per chunk the step took 31 to 34 s (bench-new3.log, bench-new2.log) against 7.6 s for the one batch (the same
+machine, not a timing machine). Once per change of the key rule, at a
+start; no budget of 7.9 covers it. If a timing run shows it too slow,
+the third read can go (the folder's rows kept from the second) at the
+price of a folder's rows in memory.
+
+Logs (helper's `.work`): bench-old.log (89f5935), bench-new.log
+(chunks not flushed), bench-new2.log and bench-new3.log (this branch).
+
 ## 2026-12-05: the seventh review's F4: the sweep for overtaken approvals, before and after (counts, not times)
 
 The reviewer's speed probe (`review-core13/.work/tools/rc13_speed.rs`,

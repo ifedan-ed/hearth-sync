@@ -121,8 +121,27 @@ pub enum Checked {
     /// the device verified the download by size and etag only, and its
     /// base records the hash the device computed, which Hearth's hash is
     /// compared with when it comes. The plan's words: "verified by size
-    /// and etag only, and says so" (docs/sync.md 4.5 item 2).
+    /// and etag only, and says so" (docs/sync.md 4.5 item 2). Also while
+    /// Hearth's hash, come later for the same etag, is not the base's:
+    /// until the second download is verified (R19, `checked_by`).
     SizeAndEtagOnly,
+}
+
+/// What a synced file's base stands checked by against Hearth's picture
+/// of the entry (R19). By hash when Hearth has one and, for the base's own
+/// etag, it is the base's hash. Hearth's hash for that same etag that is
+/// not the base's says the bytes the device verified by size and etag
+/// were wrong: the copy is downloaded again, and until that download is
+/// verified it stands checked by size and etag only (it was never checked
+/// by hash; read as `Hash`, the observation claimed a check that failed).
+/// A newer etag on Hearth is a change to come, judged as before by
+/// whether Hearth has a hash for it.
+fn checked_by(s: &crate::tree::SyncedRow, r: &crate::tree::RemoteRow) -> Checked {
+    match r.hash {
+        None => Checked::SizeAndEtagOnly,
+        Some(h) if r.etag == s.remote_etag && s.hash != Some(h) => Checked::SizeAndEtagOnly,
+        Some(_) => Checked::Hash,
+    }
 }
 
 /// The base of a node.
@@ -281,6 +300,10 @@ pub struct Observation {
     /// How many items on disk the ignore rules keep out of sync, as the
     /// last scans found them (R16: shown as a count, never as problems).
     pub ignored: u64,
+    /// The nodes inside a listing by their wait: each waits for a listed
+    /// node, directly or through other waiting nodes, and that listing
+    /// covers it (E10: not listed again, never `Stuck`). Sorted.
+    pub inside_listings: Vec<NodeId>,
 }
 
 impl Observation {
@@ -399,11 +422,7 @@ pub fn observe(
                 local_file_id: s.local_file_id,
                 checked: match &rec.remote {
                     Some(r) if s.kind == Kind::File && r.kind == Kind::File => {
-                        Some(if r.hash.is_some() {
-                            Checked::Hash
-                        } else {
-                            Checked::SizeAndEtagOnly
-                        })
+                        Some(checked_by(s, r))
                     }
                     _ => None,
                 },
@@ -465,5 +484,27 @@ pub fn observe(
         mass_change,
         absent_roots: absent_roots.iter().copied().collect(),
         ignored,
+        inside_listings: waiting_inside_listings(store)?.into_iter().collect(),
     })
+}
+
+/// The waiting nodes covered by a listing: those that wait for a listed
+/// node, and, through them, those that wait for those (E10). The engine's
+/// `list_stuck` lists none of them; the observation shows them
+/// (`Observation::inside_listings`).
+pub(crate) fn waiting_inside_listings(store: &dyn Store) -> StoreResult<BTreeSet<NodeId>> {
+    let mut todo: Vec<NodeId> = store
+        .problems()?
+        .into_iter()
+        .filter_map(|p| p.subject.node())
+        .collect();
+    let mut covered = BTreeSet::new();
+    while let Some(n) = todo.pop() {
+        for w in store.waiters_on(n)? {
+            if covered.insert(w) {
+                todo.push(w);
+            }
+        }
+    }
+    Ok(covered)
 }
