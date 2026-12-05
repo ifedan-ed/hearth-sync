@@ -3197,6 +3197,7 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
             w.note_rights(&history, device, action, &trace.before(i).server);
         }
         history.note(&step.event, trace.before(i), &step.after);
+        set_aside.follow_engine_move(trace, i);
         match &step.event {
             Event::Person { side, act, applied } => {
                 if !*applied {
@@ -3320,7 +3321,9 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
 ///
 /// A rename, move or copy that touches a set-aside place (inside it, or a
 /// folder above it), or goes between home and a mount while home is set
-/// aside, makes the window inexact.
+/// aside, makes the window inexact. A place follows an engine's move of
+/// it or of a folder above it on the disk, and stays set aside where it
+/// was too ([`SetAside::follow_engine_move`]).
 #[derive(Default)]
 struct SetAside {
     /// Paths (NFC) of refusals, denials and files in use.
@@ -3376,6 +3379,37 @@ impl SetAside {
                 .any(|q| related(from, q) || related(to, q))
                 && self.in_bound_home(from, after) == self.in_bound_home(to, after)
         })
+    }
+
+    /// Takes note of an engine's move on its disk at step `i` of `trace`:
+    /// a denied path or a file in use at or below the moved item is set
+    /// aside at its new place too (3.10: an engine's move of a folder above
+    /// a file in use takes the file along, as `History` follows it; seed
+    /// 48134 of the generator at 1b0933a: the device followed Hearth's
+    /// move of a mount whose file it held in use, and the file waited at
+    /// its new path). The old place stays set aside: only ever more.
+    fn follow_engine_move(&mut self, trace: &Trace, i: usize) {
+        let Some(dev) = crate::check::engine_device(&trace.steps[i].event) else {
+            return;
+        };
+        let (Some(b), Some(a)) = (
+            trace.before(i).device(dev),
+            trace.steps[i].after.device(dev),
+        ) else {
+            return;
+        };
+        if let crate::check::DiskChange::Moved { from, to } =
+            crate::check::disk_change(&b.tree, &a.tree)
+        {
+            let (from, to) = (nfc_path(&from), nfc_path(&to));
+            let moved: Vec<String> = self
+                .places
+                .iter()
+                .filter(|p| is_within(p, &from))
+                .map(|p| format!("{to}{}", &p[from.len()..]))
+                .collect();
+            self.places.extend(moved);
+        }
     }
 
     /// Whether the violation `v` of the exact statement is of what is set
