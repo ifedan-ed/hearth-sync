@@ -278,7 +278,7 @@ impl<S: Store> Engine<S> {
                     // (`Planner::cannot_sync`). No scene tells the
                     // difference: it needs that later listing to come
                     // by another route than a holder's.
-                    self.blocked_on.remove(&n);
+                    Self::unlist(&mut self.blocked_on, &mut self.listed_for, n);
                     self.clash_not_decided.remove(&n);
                     // R10, R42: a name this device cannot hold, or that
                     // another item here holds, is listed while everything
@@ -422,7 +422,9 @@ impl<S: Store> Engine<S> {
                 }
                 self.mass_counted_ahead = true;
             }
-            self.blocked_on.extend(planner.take_blockers());
+            for (listed, holder) in planner.take_blockers() {
+                Self::list_against(&mut self.blocked_on, &mut self.listed_for, listed, holder);
+            }
             self.split_off.extend(planner.take_split_off());
         }
         if next_node.get() != self.ids.node {
@@ -472,41 +474,78 @@ impl<S: Store> Engine<S> {
         // The counts the person approved in this pass: their items are
         // written as carried by the approval, after this pass's own.
         let mut approved = Vec::new();
-        if let Some(view) = &counted.view {
-            if self.mass_approved == Some(view.token) {
-                // The person approved exactly what is shown: it is not
-                // counted again, and the counting of those mounts and sides
-                // starts afresh (R1: between two confirmations, never more
-                // than the thresholds). Each item approved is carried until
-                // an operation of its node is done, so that the change
-                // approved is not asked about again when it is planned
-                // again, but a later change of the same file counts afresh
-                // (E59).
-                self.mass_approved = None;
-                for row in &mut counted.rows {
-                    if view
-                        .items
-                        .iter()
-                        .any(|i| i.mount == row.mount && i.side == row.side)
-                    {
-                        row.count = 0;
-                        row.examples.clear();
-                        // The next crossing takes the mount's files then
-                        // (R1: "at the time").
-                        row.total = None;
-                        approved.push(Write::ApproveMassCounted(row.mount.clone(), row.side));
-                    }
-                }
-            } else {
+        // The person's answer is for the first count after it. It is
+        // taken where that count asks nothing beyond what was shown:
+        // the same plan, or less of it (a change the answer covered is
+        // no longer planned, so the count is under the line, or names
+        // fewer). Then the counting of the mounts and sides the answer
+        // named starts afresh (R1: between two confirmations, never
+        // more than the thresholds), and each item approved is carried
+        // until an operation of its node is done, so that the change
+        // approved is not asked about again when it is planned again,
+        // but a later change of the same file counts afresh (E59). A
+        // count that names more than was shown is another plan, and is
+        // asked about.
+        //
+        // Taken only for the very count shown, an answer was lost when
+        // the plan shrank before the pass after it (the person had
+        // deleted one of the files to be replaced, and fifty stood
+        // where fifty-one were shown): the count went on from before
+        // the answer, and nine more files brought a second question
+        // naming sixty (the simulator's seed 21253).
+        let answer = self.mass_approved.take();
+        let covered = |view: &MassChangeView, answer: &MassChangeView| {
+            view.items.iter().all(|i| {
+                answer
+                    .items
+                    .iter()
+                    .any(|a| a.mount == i.mount && a.side == i.side && i.count <= a.count)
+            })
+        };
+        let taken = match (&counted.view, answer) {
+            (Some(view), Some(answer)) if covered(view, &answer) => Some(answer),
+            (None, Some(answer)) => Some(answer),
+            (Some(view), _) => {
                 // Nothing of this pass is written, its count ahead
                 // included: the pass after the person's answer counts the
-                // same plan again, so the token it shows is the one
-                // approved.
+                // same plan again, so what it shows is what was approved.
                 self.mass_counted_ahead = false;
                 self.pause = Some(PauseReason::MassChange(view.clone()));
                 let asked = std::mem::take(&mut counted.asked);
                 self.commit(asked.into_iter().map(Write::PutMassCount).collect())?;
                 return Ok(true);
+            }
+            (None, None) => None,
+        };
+        if let Some(answer) = taken {
+            for i in &answer.items {
+                let at = counted
+                    .rows
+                    .iter()
+                    .position(|r| r.mount == i.mount && r.side == i.side);
+                let at = if let Some(at) = at {
+                    at
+                } else {
+                    // Nothing new was counted for it in this pass: the
+                    // count as it is kept.
+                    let kept = self
+                        .store
+                        .mass_counts()?
+                        .into_iter()
+                        .find(|r| r.mount == i.mount && r.side == i.side);
+                    let Some(kept) = kept else {
+                        continue;
+                    };
+                    counted.rows.push(kept);
+                    counted.rows.len() - 1
+                };
+                let row = &mut counted.rows[at];
+                row.count = 0;
+                row.examples.clear();
+                // The next crossing takes the mount's files then (R1: "at
+                // the time").
+                row.total = None;
+                approved.push(Write::ApproveMassCounted(row.mount.clone(), row.side));
             }
         }
         // The counts and their items go in the batch that journals what

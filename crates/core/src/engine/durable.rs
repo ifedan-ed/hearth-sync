@@ -247,6 +247,12 @@ impl<S: Store> Engine<S> {
             self.durability.note_node(n);
         }
         self.note_places(&batch, &about)?;
+        if batch
+            .iter()
+            .any(|w| matches!(w, Write::PutMount(_) | Write::DelMount(_)))
+        {
+            *self.mount_roots.borrow_mut() = None;
+        }
         self.store.apply_unsynced(batch)?;
         self.durability.unsynced = true;
         Ok(())

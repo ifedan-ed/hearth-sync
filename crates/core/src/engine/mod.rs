@@ -382,6 +382,16 @@ pub struct Engine<S: Store> {
     /// name: when the holder changes or goes, they are planned again at
     /// once (rebuilt at a start, when every listed node is planned again).
     blocked_on: BTreeMap<NodeId, NodeId>,
+    /// `blocked_on` the other way round: for each holder, the nodes
+    /// listed against it, so that a changed node finds them without a
+    /// walk of the whole map (kept by `list_against` and `unlist`).
+    listed_for: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    /// The roots of the mounts, each with whether its mount has left,
+    /// as the store has them; read once and kept until a batch writes a
+    /// mount (`durable`). A read of a folder asks of every folder it
+    /// meets whether it is a mount's, and the store's answer is the
+    /// whole mounts table each time.
+    mount_roots: std::cell::RefCell<Option<BTreeMap<NodeId, bool>>>,
     /// The nodes found listed `name_clash` at the start and not planned
     /// again yet: `blocked_on` is memory, so until its plan runs it is
     /// not known whether such a node is listed for a reason of its own
@@ -431,7 +441,9 @@ pub struct Engine<S: Store> {
     /// changed since, with the feed round at which each began to wait
     /// for the feed to say what Hearth holds (`settle_own_upload`).
     awaiting_echo: BTreeMap<OpId, u64>,
-    mass_approved: Option<u64>,
+    /// The mass change the person approved, until the next count takes
+    /// the answer or asks anew (`plan_pass`).
+    mass_approved: Option<MassChangeView>,
     /// The dirty nodes past an operations budget were counted for the
     /// mass-change guard in this counting period (`plan_pass`). In memory:
     /// a start counts ahead once more, which counts nothing twice.
@@ -511,6 +523,8 @@ impl<S: Store> Engine<S> {
             with_problem: BTreeSet::new(),
             durability: durable::Durability::at_start(),
             blocked_on: BTreeMap::new(),
+            listed_for: BTreeMap::new(),
+            mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeSet::new(),
             orphan_temps_pending: false,
@@ -701,13 +715,14 @@ impl<S: Store> Engine<S> {
         self.remote_wait(env, wait_s)
     }
 
-    /// Lets a paused mass change go on: exactly the plan whose token is
-    /// given (from `PauseReason::MassChange`).
+    /// Lets a paused mass change go on: the plan whose token is given
+    /// (from `PauseReason::MassChange`), or less of it. A count that
+    /// names more than was shown is asked about anew (`plan_pass`).
     pub fn approve_mass_change(&mut self, token: u64) {
         if let Some(PauseReason::MassChange(v)) = &self.pause
             && v.token == token
         {
-            self.mass_approved = Some(token);
+            self.mass_approved = Some(v.clone());
             self.pause = None;
         }
     }
@@ -1005,8 +1020,10 @@ impl<S: Store> Engine<S> {
     /// store refuses a write for a node it does not have: the engine
     /// stopped with `dirty mark on missing nN` (the simulator's E20).
     fn forget_node(&mut self, n: NodeId) {
-        self.blocked_on.remove(&n);
-        self.blocked_on.retain(|_, holder| *holder != n);
+        Self::unlist(&mut self.blocked_on, &mut self.listed_for, n);
+        for listed in self.listed_for.remove(&n).unwrap_or_default() {
+            self.blocked_on.remove(&listed);
+        }
         self.clash_not_decided.remove(&n);
         self.scan_queue.remove(&n);
         self.missing.remove(&n);
@@ -1124,12 +1141,7 @@ impl<S: Store> Engine<S> {
             // not sync for a reason of its own, and the two were listed
             // each for the other for good (the simulator's seed 20556).
             if changed.contains(t) {
-                ws.extend(
-                    self.blocked_on
-                        .iter()
-                        .filter(|(_, holder)| *holder == t)
-                        .map(|(listed, _)| *listed),
-                );
+                ws.extend(self.listed_for.get(t).into_iter().flatten().copied());
             }
             for w in ws {
                 // A node listed and taken off the dirty set by this very
@@ -1359,6 +1371,52 @@ impl<S: Store> Engine<S> {
         let count = self.changed_again.entry(n).or_insert(0);
         *count = count.saturating_add(1);
         *count >= self.cfg.hash_attempts
+    }
+
+    /// Records that `n` is listed `name_clash` against `holder`, in
+    /// `blocked_on` and `listed_for` (given as the two maps: the plan
+    /// pass holds the store while it calls this).
+    fn list_against(
+        blocked_on: &mut BTreeMap<NodeId, NodeId>,
+        listed_for: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
+        n: NodeId,
+        holder: NodeId,
+    ) {
+        Self::unlist(blocked_on, listed_for, n);
+        blocked_on.insert(n, holder);
+        listed_for.entry(holder).or_default().insert(n);
+    }
+
+    /// Ends the record of the holder `n` is listed against, if any.
+    fn unlist(
+        blocked_on: &mut BTreeMap<NodeId, NodeId>,
+        listed_for: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
+        n: NodeId,
+    ) {
+        if let Some(holder) = blocked_on.remove(&n)
+            && let Some(set) = listed_for.get_mut(&holder)
+        {
+            set.remove(&n);
+            if set.is_empty() {
+                listed_for.remove(&holder);
+            }
+        }
+    }
+
+    /// Whether a node is a mount's root, and if so whether that mount
+    /// has left (`mount_roots`).
+    fn mount_root(&self, n: NodeId) -> EngineResult<Option<bool>> {
+        let mut roots = self.mount_roots.borrow_mut();
+        if roots.is_none() {
+            *roots = Some(
+                self.store
+                    .mounts()?
+                    .into_iter()
+                    .map(|m| (m.root_node, m.has_left()))
+                    .collect(),
+            );
+        }
+        Ok(roots.as_ref().and_then(|r| r.get(&n).copied()))
     }
 
     /// Whether a file is counted as one that keeps changing.

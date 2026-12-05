@@ -876,12 +876,14 @@ impl<'a> Planner<'a> {
         // the held folder, which waits with the folder, as its
         // original's does. Given home's mount here, it waited behind the
         // hold, unsent.
+        // (The test of the mounts first: it is false for nearly every
+        // item, and the other walks up through the folders above.)
         if local_only
-            && !self.is_a_held_copy_beside_an_entry(&rec)?
             && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
             && let Some(prec) = self.store.node(p)?
             && prec.mount != rec.mount
             && self.mounts.contains_key(&prec.mount)
+            && !self.is_a_held_copy_beside_an_entry(&rec)?
         {
             return Ok(Decision::Record(vec![
                 Write::PutNode(n, prec.mount),
@@ -4237,7 +4239,10 @@ impl<'a> Planner<'a> {
             // `name_clash` against it and `root_held_off` gives the same
             // answer from then on, so no test tells "for good" from a
             // wait here; said here it spares the mount's items a pass of
-            // waiting for an item that will not go.)
+            // waiting for an item that will not go. The same holds for
+            // the half "it stands where the base has it": without it an
+            // item the person moved onto the name is waited for one pass
+            // and then held off as well; the reviewer's mutant M7.)
             let stays = !leaving;
             return Ok(Some(if stays {
                 PlaceHeld::ForGood

@@ -213,7 +213,7 @@ impl<S: Store> Engine<S> {
 
     /// Whether a node is some mount's root.
     fn is_mount_root(&self, n: NodeId) -> EngineResult<bool> {
-        Ok(self.store.mounts()?.iter().any(|m| m.root_node == n))
+        Ok(self.mount_root(n)?.is_some())
     }
 
     /// Whether `n` is the folder of a mount (not the sync root) that this
@@ -228,10 +228,10 @@ impl<S: Store> Engine<S> {
         if Some(n) == self.root {
             return Ok(false);
         }
-        let Some(mount) = self.store.mounts()?.into_iter().find(|m| m.root_node == n) else {
+        let Some(has_left) = self.mount_root(n)? else {
             return Ok(false);
         };
-        Ok(mount.has_left() || self.store.node(n)?.is_some_and(|r| r.synced.is_some()))
+        Ok(has_left || self.store.node(n)?.is_some_and(|r| r.synced.is_some()))
     }
 
     /// Notes a mount's folder gone from the disk (`absent_roots`): the
