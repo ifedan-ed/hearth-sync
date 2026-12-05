@@ -102,11 +102,14 @@ fn engine_moves_d1(t: &mut Trace, drop_hearth_listing: bool) {
 /// The words of I10's untouched rule for `A`'s listed `d1`.
 const UNTOUCHED: &str = "listed item (other_name:X) left untouched";
 
-/// The twelfth review's mutant `pair-ended-any`: an item whose pair
-/// stands (both listings through the run) is held untouched, also where
-/// Hearth has since deleted the entry the device has not yet heard of.
-/// The web deletes `X`; the wrong engine moves `A`'s `d1` with both
-/// listings standing: reported.
+/// An item whose pair stands (both listings through the run) is held
+/// untouched, also where Hearth has since deleted the entry the device
+/// has not yet heard of. The web deletes `X`; the wrong engine moves
+/// `A`'s `d1` with both listings standing: reported. (In R42's scene the
+/// device's `d1` is the end listed `other_name:X` and Hearth's `X` waits
+/// `name_clash`: no Hearth listing points back at `d1`, so `pair_ended`
+/// is never asked here. The twelfth review's mutant `pair-ended-any` is
+/// pinned by [`a_refused_name_whose_pair_stands_is_held_untouched`].)
 #[test]
 fn an_item_whose_pair_stands_is_held_untouched() {
     let mut t = r42();
@@ -192,4 +195,77 @@ fn the_file_in_use_is_the_one_the_fault_spells() {
             Some(name)
         );
     }
+}
+
+/// A rename to a name Hearth refuses (a tab): the device keeps `d1/n3`
+/// at its new name, listed `name_refused:control`, and Hearth's entry
+/// stays at `d1/n3`, listed `other_name:` the device's path: a pair whose
+/// Hearth end points back at the device's item, the shape `pair_ended`
+/// reads (seed 58489).
+const REFUSED: &str = "hearth-sync-scenario 2\nseed 0\ndevice \"A\" ext4 +0\n---\n\
+    web mkdir \"d1\"\nweb create \"d1/n3\" c1\nsettle\n\
+    \"A\" rename \"d1/n3\" \"d1/tab\\u{9}name\"\nsettle\n";
+
+/// The device's end of [`REFUSED`]'s pair.
+const KEPT: &str = "d1/tab\u{9}name";
+
+/// The twelfth review's mutant `pair-ended-any` (every device item with an
+/// `other_name` pair skipped by I10's untouched rule once its entry is
+/// gone from Hearth, whether or not its pair ended): the web deletes
+/// Hearth's end, and the wrong engine of `A`, which has not heard of it
+/// (both listings stand through the run), moves the kept file: reported.
+/// Only a pair that ended in the run lets the item go (seed 58489).
+#[test]
+fn a_refused_name_whose_pair_stands_is_held_untouched() {
+    let mut t = run(
+        &Scenario::parse(REFUSED).expect("the scenario"),
+        Mutant::None,
+    );
+    assert_eq!(all_found(&t), "", "the stand-in's own run");
+    let listed = &t.steps.last().expect("steps").after.devices["A"].listed;
+    assert_eq!(
+        listed
+            .get(&ListedAt::Device(KEPT.into()))
+            .map(String::as_str),
+        Some("name_refused:control")
+    );
+    assert_eq!(
+        listed.get(&ListedAt::Hearth("d1/n3".into())).cloned(),
+        Some(format!("other_name:{KEPT}"))
+    );
+    push(
+        &mut t,
+        Event::Person {
+            side: Side::Web,
+            act: Act::Delete {
+                path: "d1/n3".into(),
+            },
+            applied: true,
+        },
+        |s| {
+            let mut tree: PathTree = (*s.server.tree).clone();
+            tree.entries.remove("d1/n3");
+            tree.ids.remove("d1/n3");
+            s.server.tree = Shared::new(tree);
+        },
+    );
+    push(
+        &mut t,
+        Event::Engine {
+            device: "A".into(),
+            action: EngineAction::Disk("moved".into()),
+        },
+        |s| {
+            let d = s.devices.get_mut("A").expect("A");
+            let mut tree: PathTree = (*d.tree).clone();
+            let k = tree.entries.remove(KEPT).expect("the kept file");
+            tree.entries.insert("d1/moved".into(), k);
+            d.tree = Shared::new(tree);
+        },
+    );
+    let found = all_found(&t);
+    assert!(
+        found.contains("listed item (name_refused:control) left untouched"),
+        "{found}"
+    );
 }

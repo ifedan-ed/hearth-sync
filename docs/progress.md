@@ -2,6 +2,39 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (late night): the twelfth review answered (sync-model, branch model-fix, not merged)
+
+The review: origin/review-model12 35264b3,
+docs/reviews/2026-12-05-model-delta-5.md. Findings 1 to 3, seeds 62121,
+63648 and 65078, notes 5, 7 and 9 and three of the four unnoticed
+mutants: 31c9bd1 and fa74156 (each probe failed on 35264b3,
+.work/logs6/probes-old.log). Then, from fa74156 (logs in .work/logs7):
+
+- Seed 64928 (a stand-in fault, with a checker false green under it):
+  the web moved a folder Lap holds synced into a folder at a path Lap's
+  disk denies. By R42's point 4, as the ruling on seed 20983 reads it,
+  the folder stays where Lap has it, listed `other_name`, Hearth's place
+  `denied`; the hold pass read a denial only by the disk's paths, so the
+  merge's removal of sixty files stood and paused. Hold by Hearth's place
+  too; `check_kept_out_of_unheld_folders` now reports such a removal
+  (it read only a folder the device refuses by name).
+- Seed 65625 (a fault of the approval's reading, shared by the stand-in
+  and the checker): another device moved sixty files into a share whose
+  folder Lap's person removed. By the ruling of 2026-12-03 they leave
+  Lap, asked about first; after the confirmation the stand-in counted
+  them afresh, pause after pause, because a removal was due only where
+  Hearth no longer had the entry, held another content or had it under
+  an ignored name. An entry in a mount listed `mount_root_missing` has
+  left sync too (`left_sync`, in `approved_loss`, the plan a pause shows
+  and `heard_kept`). The review's shrink of 65625 had dropped the
+  confirmations (the runner rule was its kind), so the test runs a
+  narrowing by hand that keeps them, and both seeds also run whole.
+- Mutant `pair-ended-any`: in R42's scene no Hearth listing points back
+  at the device's item, so `pair_ended` is never asked and the review's
+  test could not tell; `a_refused_name_whose_pair_stands_is_held_untouched`
+  (a rename to a name Hearth refuses, the web's delete unheard) fails
+  with the mutant and passes without it.
+
 ## 2026-12-05 (night): the eleventh review answered (sync-model, branch model-fix, not merged)
 
 The review (origin/review-model11 fd6d9bf, docs/reviews/2026-12-05-model-delta-4.md)

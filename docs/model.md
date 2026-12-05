@@ -1235,6 +1235,20 @@ name, and `hold_back` keeps it on Hearth as it is). Regressions
 `seeds_9157_9276_14315_a_folder_moved_into_a_removed_mount_has_left_sync`
 and `seeds_4127_5061_a_file_moved_into_a_removed_mount_leaves_the_device`.
 
+After the confirmation (seed 65625 of the spans on fa74156): sixty
+files another device moved into such a mount leave the device by those
+rows, a mass removal the guard asks about first. The approval's reading
+(`check::approved_loss`, the plan a pause shows, `ApprovalWatch::heard_kept`)
+took a removal as due only where Hearth no longer had the entry, held
+another content in it, or had it under a name outside sync; an entry in
+a mount that has left sync for the device (`left_sync`: listed
+`mount_root_missing` as its root) is the same case, and is read so now.
+Before, the stand-in counted the confirmed removals afresh and paused
+again after every confirmation, and the checker found those pauses not
+due (3.11). Regressions `review12_seed_65625` (narrowed by hand: the
+review's shrink had dropped the confirmations, so the run was no longer
+one a person may play) and `review12_seed_65625_whole`.
+
 ### A mount waiting for a name, and what Hearth moves into it (2026-12-03; seed 46119)
 
 The lead, on the model's proposal, read as the ruling on seeds 9157,
@@ -1261,6 +1275,23 @@ lost edit. Regression
 `seed_46119_an_unsent_edit_of_a_file_moved_into_a_waiting_mount_goes_up_as_new`
 and its companion (without the edit the file leaves the device and
 nothing goes up).
+
+### A synced item Hearth moves into a place the disk denies (2026-12-05; seed 64928)
+
+R42's point 4 ("otherwise it stays where it is"), as the lead's plan
+ruling on seed 20983 reads it for a folder the device cannot hold by its
+name, holds for a place the device's disk denies as well: the item stays
+where the disk has it, listed `other_name` with Hearth's place, and
+Hearth's place is listed `denied` (true through the pair: the place it
+stands for on the device is the denied one). What went along inside a
+moved folder is covered by the folder's pair and listed nothing of its
+own. The stand-in's hold pass read a denial only by the disk's paths, so
+the merge's removal of the folder stood (sixty files: a mass removal the
+guard paused for); it now holds a synced item the disk keeps by Hearth's
+place too. `check_kept_out_of_unheld_folders` reports a device that takes
+such an item away (I8). Regressions `review12_seed_64928`,
+`review12_seed_64928_whole` and
+`review12_seed_64928_a_removal_from_a_denied_place_is_reported`.
 
 ### The web and a mount's top (2026-12-03; seed 7119)
 
