@@ -2815,8 +2815,7 @@ struct Window {
     online_acted: bool,
     /// The mounts (by identity) whose rights some device acted on in the
     /// window holding others than Hearth's (`History::rights_held_otherwise`
-    /// at one of its engine steps), or where Hearth refused a write 403
-    /// `no_permission` in the window: a change of a share's rights reaches
+    /// at one of its engine steps): a change of a share's rights reaches
     /// a device by its next mounts answer, and the planning round after
     /// that answer is in the same window, before its settled point. Their
     /// items are left to the general statement in this window; the rest
@@ -2824,6 +2823,15 @@ struct Window {
     /// step, of any share, to any rights, ended every exact window for
     /// the rest of the run).
     rights_unread: BTreeSet<String>,
+    /// The places (Hearth's paths, NFC) of each write Hearth refused 403
+    /// `no_permission` in the window, a move's source and target: what
+    /// such a write leaves is judged by the 403 rules
+    /// (`check::check_moves_undone_unread`), the item at the place, what
+    /// is below it and its conflict copies beside it, and the rest of its
+    /// mount by the exact outcome. (A 403 set the whole mount aside
+    /// before, and an undo of another rename there passed:
+    /// `ruling_403_companion_a_window_with_a_403_still_reports_an_undo_or_a_loss`.)
+    refused_places: BTreeSet<String>,
     /// Every rename, move and copy of the window, on either side: (from,
     /// to). One across the edge of a mount in `rights_unread` makes the
     /// whole window inexact, its outcome on both sides resting on the
@@ -2921,6 +2929,7 @@ impl Window {
             removed_alone: BTreeSet::new(),
             online_acted: false,
             rights_unread: BTreeSet::new(),
+            refused_places: BTreeSet::new(),
             crossings: Vec::new(),
         }
     }
@@ -2952,13 +2961,14 @@ impl Window {
         }
     }
 
-    /// Takes into `rights_unread` what an engine step of `device`
-    /// (`action`, Hearth as `server` before it) shows of the rights: the
+    /// Takes note of what an engine step of `device` (`action`, Hearth as
+    /// `server` before it) shows of the rights: into `rights_unread` the
     /// mounts whose rights it holds otherwise than Hearth (`history`), and
-    /// the mount of a write Hearth refused 403 `no_permission`, which
-    /// shows rights other than the window's merge reads at its end (taken,
-    /// perhaps given back since): that mount is judged by the 403 rules
-    /// (`check::check_moves_undone_unread`), not by the merge.
+    /// into `refused_places` the places of a write Hearth refused 403
+    /// `no_permission`, which shows rights other than the window's merge
+    /// reads at its end (taken, perhaps given back since): those places
+    /// are judged by the 403 rules (`check::check_moves_undone_unread`),
+    /// not by the merge.
     fn note_rights(
         &mut self,
         history: &crate::listing::History,
@@ -2982,11 +2992,8 @@ impl Window {
                 },
                 _ => Vec::new(),
             };
-            for place in places {
-                if let Some((_, m)) = server.mount_of(&nfc_path(place)) {
-                    self.rights_unread.insert(m.id.clone());
-                }
-            }
+            self.refused_places
+                .extend(places.into_iter().map(|p| nfc_path(p)));
         }
     }
 
@@ -2998,8 +3005,9 @@ impl Window {
     }
 
     /// Whether the window's outcome is exact at its settled point `after`
-    /// once the items of the mounts in `rights_unread` are left out: no
-    /// rename, move or copy crossed the edge of one of them.
+    /// once the items of the mounts in `rights_unread`, and those at the
+    /// `refused_places`, are left out: no rename, move or copy crossed the
+    /// edge of one of them.
     fn exact_beside_rights_unread(&self, after: &Snapshot) -> bool {
         let unread = |p: &str| {
             after
@@ -3007,19 +3015,34 @@ impl Window {
                 .mount_of(p)
                 .is_some_and(|(_, m)| self.rights_unread.contains(&m.id))
         };
+        let refused = |p: &str| self.refused_places.iter().any(|r| is_within(p, r));
         self.crossings
             .iter()
-            .all(|(from, to)| unread(from) == unread(to))
+            .all(|(from, to)| unread(from) == unread(to) && refused(from) == refused(to))
     }
 
     /// Whether the violation `v` of the exact statement is of an item of
-    /// a mount in `rights_unread` (as Hearth's mounts stand at `after`).
+    /// a mount in `rights_unread` (as Hearth's mounts stand at `after`),
+    /// or at one of the `refused_places`: the item there, what is below
+    /// it, or a conflict copy of it beside it (an edit the rights refuse
+    /// becomes one, R9).
     fn of_rights_unread(&self, v: &Violation, after: &Snapshot) -> bool {
         v.path.as_deref().is_some_and(|p| {
+            let p = nfc_path(p);
+            let copy_of = |r: &str| {
+                crate::name::parse_conflict_name(crate::tree::base_name(&p)).is_some()
+                    && crate::tree::parent_path(&p) == crate::tree::parent_path(r)
+                    && crate::name::without_conflict_markers(crate::tree::base_name(&p))
+                        == crate::tree::base_name(r)
+            };
             after
                 .server
-                .mount_of(&nfc_path(p))
+                .mount_of(&p)
                 .is_some_and(|(_, m)| self.rights_unread.contains(&m.id))
+                || self
+                    .refused_places
+                    .iter()
+                    .any(|r| is_within(&p, r) || copy_of(r))
         })
     }
 
