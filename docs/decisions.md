@@ -17,9 +17,8 @@ circles helper's (core-fix-circles). This entry is the rest.
   `props::regression_at_rest_a_folder_waiting_behind_a_listed_name_writes_nothing`
   runs the review's L3 world through the runner; it fails at e0fca72
   (t1-at-rest-e0fca72.log; there by the runner's bound, the self-wake
-  working at every round); it goes in with the merge of the circles fix
-  that makes it pass (kept out of this commit, which would otherwise
-  hold a test failing until then). Every other test passes the new check
+  working at every round); it went in with the merge of the circles fix
+  (c758f28) and passes there (v1-core.log). Every other test passes the new check
   at e0fca72 (t1-core.log, u3-core.log).
 - F3: the twelfth review's entry read f2-begun-dropped as unreachable;
   it is not (corrected there). The review's scene B1 is kept, with its

@@ -1424,3 +1424,36 @@ mod rc18_circles;
 /// thirteenth review's search).
 #[path = "rc19_circles.rs"]
 mod rc19_circles;
+
+/// The thirteenth review's blocking self-wake (its scene `rc19_l3`), run
+/// through the kit's runner, which now holds an engine at rest to writing
+/// nothing (`quiet_at_rest`). On NTFS the person moves `a/b` to the top
+/// and `a` into it; Hearth renames `a` to `a:`, a name the volume cannot
+/// hold (listed), and refuses forty moves 503. A node waiting behind the
+/// listed one woke itself through its own listing at every round, for
+/// ever: each round ended idle, so no property or search saw it.
+#[test]
+fn regression_at_rest_a_folder_waiting_behind_a_listed_name_writes_nothing() {
+    let (mut w, e) = synced(
+        19_013,
+        VolumeRules::WINDOWS,
+        &[(&["a", "f.txt"], b"a"), (&["a", "b", "g.txt"], b"b")],
+    );
+    w.fs.rename(&["a", "b"], &["b"]);
+    w.fs.rename(&["a"], &["b", "a"]);
+    w.remote.client_move(&["a"], &["a:"]);
+    for _ in 0..40 {
+        w.remote
+            .faults
+            .push_back(crate::testkit::Fault::RefuseRequest(
+                "move".into(),
+                503,
+                "unavailable".into(),
+            ));
+    }
+    let mut e = e;
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    let r = run_checked(&mut w, e, None, VolumeRules::WINDOWS);
+    assert!(r.is_ok(), "{:?}", r.err());
+}
