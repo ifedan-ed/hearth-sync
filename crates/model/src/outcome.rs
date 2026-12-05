@@ -156,6 +156,7 @@ fn replaced_by_program(
     after: &Snapshot,
     device: &str,
     content: &Hash,
+    volume: Option<crate::name::Volume>,
 ) -> Option<Hash> {
     let (b, a) = (before.device(device)?, after.device(device)?);
     match crate::check::disk_losses(&b.tree, &a.tree).as_slice() {
@@ -166,11 +167,32 @@ fn replaced_by_program(
                 .synced
                 .id_at(&row)
                 .and_then(|id| before.server.tree.path_of(id))
+                // (Not where Hearth has the entry under a name outside
+                // sync for this device: the device's write never reaches
+                // it, and Hearth's file keeps its content; the
+                // simulator's seed 20995.)
+                .filter(|p| {
+                    volume.is_none_or(|v| !crate::check::outside_sync(&before.server.tree, p, v))
+                })
                 .is_some_and(|p| before.server.tree.hash_at(p) == Some(h));
             (unsent || hearth_has_it).then(|| h.clone())
         }
         _ => None,
     }
+}
+
+/// Whether the device's file `file` (what its person is replacing or
+/// deleting) holds the content Hearth's entry of its synced row holds,
+/// while the row itself records another: Hearth's content was put in
+/// place and the engine's record does not hold that yet (it died in
+/// between).
+fn held_unrecorded(d: &crate::trace::DeviceView, hearth: &PathTree, file: &Replaced) -> bool {
+    let row = nfc_path(&file.path);
+    d.synced.hash_at(&row).is_some_and(|h| *h != file.hash)
+        && d.synced
+            .id_at(&row)
+            .and_then(|id| hearth.path_of(id))
+            .is_some_and(|p| hearth.hash_at(p) == Some(&file.hash))
 }
 
 /// For a backend act: per content Hearth's files hold in `before` and no
@@ -1482,7 +1504,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 .is_some_and(|d| d.temporary.contains(content));
             if shown {
                 *live.entry(content.clone()).or_insert(0) += 1;
-                if let Some(old) = replaced_by_program(before, &step.after, device, content) {
+                let volume = trace.scenario.device(device).map(|spec| spec.volume);
+                if let Some(old) = replaced_by_program(before, &step.after, device, content, volume)
+                {
                     retire(&mut live, &old);
                 }
             }
@@ -1591,6 +1615,22 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 _ => Vec::new(),
             };
             for file in superseded(&trace.scenario.devices, &removal, &side, before) {
+                // The lead on the simulator's race scenes
+                // `crash-replace-file-*`: "After a crash the engine may
+                // not assume what the person saw; where its own record
+                // did not yet hold that the file had Hearth's content,
+                // keeping the person's content as a conflict copy beside
+                // Hearth's is the safe outcome and is allowed (a content
+                // the person replaced may stay once in that case ...). A
+                // needless conflict copy after a crash is acceptable; a
+                // lost edit never is."
+                if let Side::Device(d) = &side
+                    && before
+                        .device(d)
+                        .is_some_and(|dv| held_unrecorded(dv, &before.server.tree, &file))
+                {
+                    excuse(&mut may, &file.hash, 1);
+                }
                 // (Only what the mount holds on Hearth, a file the device
                 // synced there with that content: a file of the person's
                 // own made in the folder and never sent leaves with the
@@ -2535,6 +2575,21 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 )
             };
             let mut pending: BTreeMap<usize, &Hash> = changes.under(&refused).collect();
+            // And a change of a file the device lists as refused by
+            // Hearth (that the listing is true is I10's business: the
+            // last refusal it received, or its owner's used-up quota;
+            // the simulator's seed 21301).
+            let listed_refused: Vec<String> =
+                step.after.device(device).map_or_else(Vec::new, |d| {
+                    d.listed
+                        .iter()
+                        .filter_map(|(at, why)| match at {
+                            ListedAt::Device(p) if why.starts_with("refused:") => Some(nfc_path(p)),
+                            _ => None,
+                        })
+                        .collect()
+                });
+            pending.extend(changes.under(&listed_refused));
             pending.extend(changes.under(&departed_folders));
             pending.extend(changes.held_under(&refused, &step.after.server.tree));
             pending.extend(changes.under_refused_names());
