@@ -2133,12 +2133,30 @@ mod tests {
         assert_eq!((c.side.as_str(), c.mount.as_str()), ("hearth", "Team"));
     }
 
-    /// MR2's witness: the scenario's confirmed plan removes fewer files
-    /// than its pause showed, and five more go afterwards. With the
-    /// engine's crossings in the trace the model finds nothing; with the
-    /// field taken out of the same trace (`None`: "the runner does not
-    /// report it") the model infers that no count restarted and asks for
-    /// a pause, which is how quick seed 20619 failed.
+    /// Every device as the trace shows it: at the start, after each step,
+    /// and as its engine held it where a step says so.
+    fn each_device_view(trace: &mut mt::Trace, mut f: impl FnMut(&mut mt::DeviceView)) {
+        trace.start.devices.values_mut().for_each(&mut f);
+        for s in &mut trace.steps {
+            s.after.devices.values_mut().for_each(&mut f);
+            if let Some(d) = &mut s.held {
+                f(d);
+            }
+        }
+    }
+
+    /// MR2's witness, in two scenes. First: the scenario's confirmed plan
+    /// removes fewer files than its pause showed, and five more go
+    /// afterwards; with the engine's crossings in the trace the model
+    /// finds nothing (quick seed 20619 on f15af99 failed for want of
+    /// them). Second, the model author's scene (the lead's held item of
+    /// 2026-12-05), where the crossings decide the verdict: home's folder
+    /// `e` of 40 files and the share's `Team/d` of 60 are deleted on the
+    /// web, so a pause is due for Team alone. As recorded (the engine
+    /// names Team) the model finds nothing; the same trace with the pause
+    /// made to name home too is reported, a pause naming a count that is
+    /// not due; with the crossings taken out (`None`: "the runner does
+    /// not report it") the model infers Team alone and finds nothing.
     #[test]
     fn a_confirmed_pause_restarts_the_count_the_engine_names() {
         let sc = Scenario::parse(include_str!(
@@ -2151,31 +2169,66 @@ mod tests {
         let mut rec = TraceRecorder::new(m, Names::of(&sc));
         let report = run(&sc, &RunConfig::named(), &mut rec);
         assert!(!report.failed(), "{}", report.summary(5));
-        let mut trace = rec.finish();
+        let found = check_trace(&rec.finish(), &CheckConfig::plan_defaults());
+        assert!(found.is_empty(), "{found:?}");
+
+        let files = |dir: &str, n: usize, first: usize| {
+            (0..n).fold(String::new(), |mut all, i| {
+                writeln!(all, "web create \"{dir}/f{i}.txt\" c{}", first + i).expect("a string");
+                all
+            })
+        };
+        let trace = recorded_with(
+            "mount \"Team\" kind=share trash=yes versions=yes perms=31 at-start=yes\n",
+            &format!(
+                "web mkdir \"e\"\n{}web mkdir \"Team/d\"\n{}settle\nweb delete \"e\"\nweb delete \"Team/d\"\nrun 300\nconfirm \"Lap\"\nsettle\n",
+                files("e", 40, 1),
+                files("Team/d", 60, 101)
+            ),
+        );
+        let named = trace
+            .steps
+            .iter()
+            .find_map(|s| {
+                s.after.devices["Lap"]
+                    .pause_crossings
+                    .clone()
+                    .filter(|c| !c.is_empty())
+            })
+            .expect("the engine paused and named its crossings");
+        let named: Vec<(&str, &str)> = named
+            .iter()
+            .map(|c| (c.side.as_str(), c.mount.as_str()))
+            .collect();
+        assert_eq!(named, [("device", "Team")]);
         let found = check_trace(&trace, &CheckConfig::plan_defaults());
         assert!(found.is_empty(), "{found:?}");
 
-        trace
-            .start
-            .devices
-            .values_mut()
-            .for_each(|d| d.pause_crossings = None);
-        for s in &mut trace.steps {
-            s.after
-                .devices
-                .values_mut()
-                .for_each(|d| d.pause_crossings = None);
-            if let Some(d) = &mut s.held {
-                d.pause_crossings = None;
+        let home = mt::Crossing {
+            side: "device".to_owned(),
+            mount: String::new(),
+            items: (0..40).map(|i| format!("e/f{i}.txt")).collect(),
+        };
+        let mut both = trace.clone();
+        each_device_view(&mut both, |d| {
+            if d.paused.as_deref() == Some("mass_change") {
+                d.pause_crossings
+                    .get_or_insert_with(Vec::new)
+                    .push(home.clone());
             }
-        }
-        let found = check_trace(&trace, &CheckConfig::plan_defaults());
+        });
+        let found = check_trace(&both, &CheckConfig::plan_defaults());
         assert!(
             found
                 .iter()
                 .any(|v| v.guarantee == hearth_sync_model::check::Guarantee::MassChange),
-            "the scenario no longer shows what it is for: {found:?}"
+            "a pause naming home, whose count is not due, is reported: {found:?}"
         );
+
+        let mut stripped = both;
+        each_device_view(&mut stripped, |d| d.pause_crossings = None);
+        let found = check_trace(&stripped, &CheckConfig::plan_defaults());
+        assert!(found.is_empty(), "{found:?}");
     }
 
     /// MR16: a `name_refused` listing's reason is judged on the NFC name, as
