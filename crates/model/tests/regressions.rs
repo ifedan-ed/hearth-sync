@@ -25692,3 +25692,131 @@ fn nfs_a_mounts_folder_made_again_with_only_an_ignored_name_is_made_again_empty(
         "ext4: nothing found"
     );
 }
+
+/// The lead, 2026-12-05 (the simulator's named scene
+/// `sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name` and
+/// its seed 21900): the simulator lifts a denial at a settle, and its
+/// adapter now records the `deny-end` there. "A listing that was true
+/// while the deny stood must not be called untrue at the very settled
+/// point that lifts it, before the device has had a step to read the file
+/// again; and it must be called untrue if it still stands after the
+/// device has read." The disk denies Lap `f`, and its person edits it:
+/// the edit stays, listed `denied`. The `deny-end` is put in
+/// after Lap's last engine step of the settle, as in the simulator's
+/// trace of the named scene (where Lap's engine also ran on after it,
+/// reading nothing).
+fn denial_lifted_at_the_settle() -> Trace {
+    let text = "hearth-sync-scenario 2\nseed 20530\ndevice \"Lap\" ext4 +0\n---\n\
+        web create \"f\" c1\nsettle\nfault \"Lap\" deny \"f\"\n\"Lap\" edit \"f\" c2\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let settled = review8_last_settled(&t);
+    let after = t.steps[settled - 1].after.clone();
+    t.steps.insert(
+        settled,
+        hearth_sync_model::trace::Step::new(
+            Event::Fault {
+                device: "Lap".into(),
+                fault: hearth_sync_model::scenario::FaultOp::DenyEnd("f".into()),
+            },
+            after,
+        ),
+    );
+    t
+}
+
+/// Lap's engine step `action` then a settled point, `later_s` seconds
+/// after the end of `t`.
+fn then_settled(t: &mut Trace, action: EngineAction, later_s: i64) {
+    let mut after = t.steps.last().expect("a step").after.clone();
+    after.time += later_s * 1_000_000;
+    t.steps.push(hearth_sync_model::trace::Step::new(
+        Event::Engine {
+            device: "Lap".into(),
+            action,
+        },
+        after.clone(),
+    ));
+    t.steps
+        .push(hearth_sync_model::trace::Step::new(Event::Settled, after));
+}
+
+fn untrue_or_due(v: &Violation) -> bool {
+    v.guarantee == Guarantee::I10
+        && v.path.as_deref() == Some("f")
+        && (v
+            .expected
+            .starts_with("a listing reason the documents give, true of this item")
+            || v.expected
+                .starts_with("a denied listing whose denial ended"))
+}
+
+#[test]
+fn a_listing_for_a_denial_stays_true_at_the_settled_point_that_lifts_it() {
+    use hearth_sync_model::trace::{Outcome, Request, RequestKind};
+    let mut t = denial_lifted_at_the_settle();
+    let end = &t.steps.last().expect("a step").after;
+    assert_eq!(
+        end.devices["Lap"]
+            .listed
+            .get(&ListedAt::Device("f".into()))
+            .map(String::as_str),
+        Some("denied"),
+        "{:?}",
+        end.devices["Lap"].listed
+    );
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    // And at a later settled point within a period, the device having
+    // read nothing there (only waited).
+    let wait = EngineAction::Request(Request {
+        kind: RequestKind::Wait,
+        outcome: Outcome::Done,
+    });
+    then_settled(&mut t, wait, 600);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companions: the listing untrue once the device has read the path
+/// again (here its engine reads `f` and sends it, and still lists it),
+/// and once its retry is due (two hours on, nothing read).
+#[test]
+fn a_listing_for_a_denial_is_untrue_once_the_device_has_read_again_or_its_retry_is_due() {
+    use hearth_sync_model::trace::{Outcome, Request, RequestKind};
+    let mut read = denial_lifted_at_the_settle();
+    let entry = read
+        .steps
+        .last()
+        .expect("a step")
+        .after
+        .server
+        .tree
+        .id_at("f");
+    let upload = EngineAction::Request(Request {
+        kind: RequestKind::Upload {
+            path: "f".into(),
+            entry,
+            hash: "c2".into(),
+        },
+        outcome: Outcome::Failed,
+    });
+    then_settled(&mut read, upload, 1);
+    let v = check_trace(&read, &CheckConfig::plan_defaults());
+    assert!(v.iter().any(untrue_or_due), "read: {}", all_found(&read));
+    let mut due = denial_lifted_at_the_settle();
+    let wait = EngineAction::Request(Request {
+        kind: RequestKind::Wait,
+        outcome: Outcome::Done,
+    });
+    then_settled(&mut due, wait, 7_200);
+    let v = check_trace(&due, &CheckConfig::plan_defaults());
+    assert!(v.iter().any(untrue_or_due), "due: {}", all_found(&due));
+}
