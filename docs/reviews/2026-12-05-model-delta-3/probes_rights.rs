@@ -171,6 +171,7 @@ fn a_delete(t: &Trace, path: &str) -> RequestKind {
     })
 }
 
+#[allow(dead_code, reason = "used by the probes still ignored, built with them")]
 fn owed(v: &Violation) -> bool {
     v.guarantee == Guarantee::I10
         && v.expected.starts_with(

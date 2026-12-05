@@ -6,7 +6,7 @@
 // ignored tests that fail on 0edef9f; `review10_mounts_holds_*` pass.
 
 use common::{Mutant, run};
-use hearth_sync_model::check::{CheckConfig, Guarantee, Violation, check_trace};
+use hearth_sync_model::check::{CheckConfig, Violation, check_trace};
 use hearth_sync_model::scenario::Scenario;
 use hearth_sync_model::trace::{Event, Shared, Snapshot, Step, Trace};
 
@@ -249,7 +249,7 @@ fn share_at_keeps(t: &Trace, share: &str, hash: &str) -> bool {
 }
 
 #[test]
-#[ignore = "fails on 0edef9f: the review's finding (a home file the person moved through the share's folder and back out goes into the share)"]
+#[ignore = "case (b) fixed (review10_mounts_finding_1_case_b_*); the share at its own place is older than the range and open: the exact outcome does not tell the entries apart"]
 fn review10_mounts_finding_1_a_home_file_moved_through_the_shares_folder_stays_out_of_the_share() {
     // A device that reads the person's acts (d2/n2 into Team/n2, on out to
     // d2/z, a new file Team/n2) as "d2/n2 moved into the share and
@@ -444,7 +444,6 @@ fn review10_mounts_show_an_unheld_folders_entry_taken_away_with_its_rows() {
 }
 
 #[test]
-#[ignore = "fails on 0edef9f: the review's finding (an entry the device synced, taken away with its rows when Hearth moved it into a folder the device cannot hold)"]
 fn review10_mounts_finding_2_an_unheld_folders_entry_stays_when_its_rows_are_dropped() {
     let t = unheld_taken_away(true);
     assert!(!found(&t).is_empty(), "0 findings");
@@ -561,7 +560,6 @@ fn review10_mounts_show_a_new_file_where_a_held_file_passed() {
 }
 
 #[test]
-#[ignore = "fails on 0edef9f: the review's finding (a never-synced file at a place a held file passed takes a copy's name and is sent)"]
 fn review10_mounts_finding_3_a_new_file_where_a_held_file_passed_does_not_take_a_copys_name() {
     let wrong = retold(&held_recreate(HELD_EDITED_BASE), &held_recreate(HELD_MOVED_ON), "Desk");
     // The person's own c9, never synced, in their listed folder, is on

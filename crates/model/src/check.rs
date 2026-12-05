@@ -3996,8 +3996,7 @@ fn synced_without_both(
                     places.contains(&q) || places.contains(&listings.to_hearth(&q))
                 }
             })
-        };
-        // Or the item held it when its latest read in the window took it,
+        }; // Or the item held it when its latest read in the window took it,
         // the read being what Hearth then confirmed (the sequel to MR27,
         // races/upload-edit-12 and upload-delete-12): a later edit or
         // delete is the person's new change, judged at the next settled

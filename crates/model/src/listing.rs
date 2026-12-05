@@ -1164,11 +1164,29 @@ impl History {
     pub fn earlier_places(&self, device: &str, path: &str) -> Vec<String> {
         let mut at = nfc_path(path);
         let mut out = vec![at.clone()];
+        // The step of the move last followed back: the item was at `at`
+        // from the rename looked at to then.
+        let mut since = usize::MAX;
         for r in self.renames.iter().rev() {
-            if r.device == device && is_within(&at, &r.to) {
-                at = format!("{}{}", r.from, &at[r.to.len()..]);
-                out.push(at.clone());
+            if r.device != device || !is_within(&at, &r.to) {
+                continue;
             }
+            // By identity, not by path: where its person took the item at
+            // `at` away between that rename and the later move (moved it
+            // out, deleted it, changed its kind), the item there now is
+            // another one, which came after (the tenth review's findings
+            // 4 and 5: a home file moved through the share's folder and
+            // out again lent its place to a new file made there). An
+            // engine's own move makes no new item.
+            let taken_away = self.person_removals.iter().any(|(d, p, step)| {
+                d == device && *step > r.at && *step < since && is_within(&at, p)
+            });
+            if taken_away {
+                break;
+            }
+            at = format!("{}{}", r.from, &at[r.to.len()..]);
+            out.push(at.clone());
+            since = r.at;
         }
         out
     }
