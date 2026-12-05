@@ -126,13 +126,23 @@ fn print_stats(label: &str, first: u64, st: &Stats) {
 
 /// Ends a set of runs: against a list of expected failures when one is
 /// given (every difference is printed and fails), else any failure fails.
+/// A seed set (`seeds`: the range it ran) is held to the list's lines of
+/// its own seeds only (`Expected::for_seeds`), so a range may be run in
+/// parts side by side, each against the whole range's list.
 fn conclude(
     args: &[String],
     label: &str,
     results: &BTreeMap<String, Outcome>,
+    seeds: Option<&std::ops::Range<u64>>,
 ) -> Result<(), Failed> {
     let list = match arg(args, "--expect")? {
-        Some(path) => Some(read_expected(&path)?),
+        Some(path) => {
+            let whole = read_expected(&path)?;
+            Some(match seeds {
+                Some(r) => whole.for_seeds(r),
+                None => whole,
+            })
+        }
         None => None,
     };
     if let Some(path) = arg(args, "--write-expected")? {
@@ -234,7 +244,7 @@ fn named(args: &[String], model: bool) -> Result<(), Failed> {
         st.results.insert(name.clone(), r.outcome());
     }
     print_stats("named", 0, &st);
-    conclude(args, "named", &st.results)
+    conclude(args, "named", &st.results, None)
 }
 
 /// The scenarios the mutation check runs: every named one, then seeds.
@@ -447,7 +457,13 @@ fn set(
         }
     }
     let pinned = pinned_counts(args, label, &st);
-    conclude(args, label, &st.results).and(pinned)
+    conclude(
+        args,
+        label,
+        &st.results,
+        Some(&(cfg.first_seed..cfg.first_seed.saturating_add(cfg.count))),
+    )
+    .and(pinned)
 }
 
 /// Review N12: how many runs the model judged, and how many times the

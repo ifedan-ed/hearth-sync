@@ -75,6 +75,28 @@ impl Expected {
         Ok(Expected(out))
     }
 
+    /// The list as one part of a seed range sees it (`quick --first N
+    /// --count K` run in chunks side by side): the lines of seeds
+    /// (`seed-<n>`) outside `seeds` are left out, so they are neither
+    /// "not run" nor failures of this part; every other line stays. A
+    /// listed seed inside the part that passes or is not run is still a
+    /// difference (`check`), and the parts of a range together check
+    /// every line once.
+    #[must_use]
+    pub fn for_seeds(&self, seeds: &std::ops::Range<u64>) -> Expected {
+        Expected(
+            self.0
+                .iter()
+                .filter(|(name, _)| {
+                    name.strip_prefix("seed-")
+                        .and_then(|n| n.parse::<u64>().ok())
+                        .is_none_or(|n| seeds.contains(&n))
+                })
+                .map(|(n, l)| (n.clone(), l.clone()))
+                .collect(),
+        )
+    }
+
     /// Compares what was run with the list; one line per difference, none
     /// when every run ended as the list says.
     #[must_use]
@@ -168,5 +190,50 @@ mod tests {
             list,
             "a rewritten list reads back"
         );
+    }
+
+    /// A part of a seed range is held to the lines of its own seeds: one
+    /// outside it is no difference there, one inside that passes or was
+    /// not run still is; a line that names no seed always counts.
+    #[test]
+    fn a_part_of_a_range_is_held_to_its_own_seeds() {
+        let list = Expected::parse(
+            "seed-3 E1 run[Run]
+seed-12 E2 I8[World]
+moves/a E5 I7[Model]
+",
+        )
+        .unwrap();
+        let part = list.for_seeds(&(10..20));
+        assert_eq!(part.0.len(), 2, "seed-3 is another part's");
+        let as_listed = results(&[
+            ("seed-12", "I8[World]"),
+            ("seed-13", "pass"),
+            ("moves/a", "I7[Model]"),
+        ]);
+        assert_none(&part.check(&as_listed));
+        assert_eq!(
+            list.check(&as_listed).len(),
+            1,
+            "the whole list misses seed-3"
+        );
+        let passes = results(&[("seed-12", "pass"), ("moves/a", "I7[Model]")]);
+        assert_eq!(
+            part.check(&passes).len(),
+            1,
+            "a listed seed inside that passes"
+        );
+        let missing = results(&[("seed-13", "pass"), ("moves/a", "I7[Model]")]);
+        assert_eq!(
+            part.check(&missing).len(),
+            1,
+            "a listed seed inside not run"
+        );
+        let new = results(&[
+            ("seed-12", "I8[World]"),
+            ("seed-14", "I1[World]"),
+            ("moves/a", "I7[Model]"),
+        ]);
+        assert_eq!(part.check(&new).len(), 1, "a new failure inside");
     }
 }

@@ -996,7 +996,11 @@ the order first found and the path of the first, for example
   other result.
 
 So a new failure cannot hide behind a known one, and a fixed fault takes
-its line with it. `--write-expected FILE` writes the list a run would
+its line with it. A seed set is held to the lines of its own seeds
+(`--first`, `--count`): a range may run in parts side by side, each part
+against the whole range's list, and the parts together check every line
+once; a listed seed inside a part that passes or was not run is still a
+difference there. `--write-expected FILE` writes the list a run would
 expect, keeping the finding ids of the list given with `--expect`; a
 line with `?` has no write-up yet and must get one in
 docs/sim-findings.md before it is committed.
