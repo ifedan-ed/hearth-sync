@@ -24187,3 +24187,154 @@ fn ruling_unread_a_file_under_a_denied_path_keeps_its_content_until_read() {
     assert_eq!(end.hash_at("g").map(String::as_str), Some("c1"));
     assert_eq!(end.hash_at("d/f").map(String::as_str), Some("c2"));
 }
+
+/// E36's inversion on a volume without birth times (the lead, 2026-12-05,
+/// sync.md 3.4 rule 3: "Where no birth time exists, only the known-child
+/// test applies. A child that moved out is never evidence"). Folders
+/// `A/B` with `A/B/f` (and with `extra`, more in `A`); offline Lap's
+/// person makes `B/A` of `A/B`.
+fn inversion_scene(volume: &str, extra: &str, acts: &str) -> Scenario {
+    let text = format!(
+        "hearth-sync-scenario 2\nseed 96\ndevice \"Lap\" {volume} +0\n---\n\
+         web mkdir \"A\"\nweb mkdir \"A/B\"\nweb create \"A/B/f\" c1\n{extra}settle\n\
+         fault \"Lap\" offline\n{acts}fault \"Lap\" online\nsettle\n"
+    );
+    Scenario::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"))
+}
+
+/// The run of `base`'s acts told with `told`'s (see
+/// [`told_with_other_acts`]), on [`inversion_scene`].
+fn inversion_told(volume: &str, extra: &str, base: &str, told: &str) -> Trace {
+    let run_of = |acts: &str| run(&inversion_scene(volume, extra, acts), Mutant::None);
+    let (b, o) = (run_of(base), run_of(told));
+    let block = |t: &Trace| {
+        let at = |want: &hearth_sync_model::scenario::FaultOp| {
+            t.steps
+                .iter()
+                .position(|s| matches!(&s.event, Event::Fault { fault, .. } if fault == want))
+                .expect("the fault")
+        };
+        let from = at(&hearth_sync_model::scenario::FaultOp::Offline) + 1;
+        let to = at(&hearth_sync_model::scenario::FaultOp::Online);
+        assert!(
+            t.steps[from..to]
+                .iter()
+                .all(|s| matches!(s.event, Event::Person { .. }))
+        );
+        (from, to)
+    };
+    let ((bf, bt), (of, ot)) = (block(&b), block(&o));
+    let end = b.steps[bt - 1].after.devices["Lap"].tree.clone();
+    let names = |t: &Shared| t.entries.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(
+        names(&end),
+        names(&o.steps[ot - 1].after.devices["Lap"].tree)
+    );
+    let mut steps = b.steps[..bf].to_vec();
+    for (j, s) in o.steps[of..ot].iter().enumerate() {
+        let mut after = b.steps[bf - 1].after.clone();
+        after.devices.get_mut("Lap").expect("Lap").tree = if of + j + 1 == ot {
+            end.clone()
+        } else {
+            s.after.devices["Lap"].tree.clone()
+        };
+        steps.push(hearth_sync_model::trace::Step::new(s.event.clone(), after));
+    }
+    steps.extend(b.steps[bt..].iter().cloned());
+    Trace { steps, ..b }
+}
+
+const INVERSION: &str = "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" rename \"A\" \"B/A\"\n";
+const INVERSION_AS_REMADE: &str =
+    "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B/A\"\n";
+
+/// Read on NFS as `A` deleted and made anew at `B/A`: accepted; on ext4
+/// the birth time proves the move, and it is reported.
+#[test]
+fn nfs_an_inversion_may_read_as_the_folder_deleted_and_made_anew() {
+    let is_the_finding = |t: &Trace| {
+        check_trace(t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| {
+                v.guarantee == Guarantee::I1
+                    && v.path.as_deref() == Some("A")
+                    && v.found == "a folder deleted that its person did not delete"
+            })
+    };
+    let ext4 = inversion_told("ext4", "", INVERSION_AS_REMADE, INVERSION);
+    assert!(is_the_finding(&ext4), "{}", all_found(&ext4));
+    let nfs = inversion_told("nfs", "", INVERSION_AS_REMADE, INVERSION);
+    assert_eq!(
+        check_trace(&nfs, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&nfs)
+    );
+}
+
+/// Its companions on NFS: `A` still holding a known file when it moved
+/// (no inversion: the known child is evidence), deleted and made anew,
+/// is reported; so is an inversion read with `A` deleted on Hearth while
+/// `B` was still in it there, `B` and its file made anew (a child lost:
+/// its entry gone with the delete).
+#[test]
+fn nfs_companion_a_folder_with_a_known_child_or_a_child_lost_is_reported() {
+    let holding = inversion_told(
+        "nfs",
+        "web create \"A/g\" c2\n",
+        "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B/A\"\n\"Lap\" create \"B/A/g\" c2\n",
+        INVERSION,
+    );
+    let found = check_trace(&holding, &CheckConfig::plan_defaults());
+    assert!(
+        found.iter().any(|v| v.guarantee == Guarantee::I1
+            && v.path.as_deref() == Some("A")
+            && v.found == "a folder deleted that its person did not delete"),
+        "{}",
+        all_found(&holding)
+    );
+    let lost = inversion_told(
+        "nfs",
+        "",
+        "\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B\"\n\"Lap\" create \"B/f\" c1\n\"Lap\" mkdir \"B/A\"\n",
+        INVERSION,
+    );
+    let deleted_with = |t: &Trace| {
+        check_trace(t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| {
+                v.guarantee == Guarantee::I1
+                    && v.path.as_deref() == Some("A/B")
+                    && v.expected.starts_with(
+                        "a folder deleted on Hearth takes with it only what its person removed",
+                    )
+            })
+    };
+    // (No reading passes it, so the exact reading's finding is what is
+    // reported: `A`, which the person moved, deleted.)
+    assert!(
+        check_trace(&lost, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I1
+                && v.path.as_deref() == Some("A")
+                && v.found == "a folder deleted that its person did not delete"),
+        "{}",
+        all_found(&lost)
+    );
+    assert!(
+        hearth_sync_model::readings::readings(&lost)
+            .iter()
+            .all(&deleted_with),
+        "the inversion's reading of it loses A/B"
+    );
+    // (The same on ext4 with the person's own delete of `A` after the
+    // move: a fault of the checker's own beside the readings, which
+    // passed it.)
+    let lost_ext4 = inversion_told(
+        "ext4",
+        "",
+        "\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B\"\n\"Lap\" create \"B/f\" c1\n\"Lap\" mkdir \"B/A\"\n",
+        INVERSION_AS_REMADE,
+    );
+    assert!(deleted_with(&lost_ext4), "{}", all_found(&lost_ext4));
+}

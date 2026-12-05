@@ -2541,6 +2541,27 @@ passes, and reports the exact reading's findings otherwise.
 `nfs_a_mounts_folder_with_only_new_names_may_be_read_as_made_again`
 (each wrong on ext4, by a named finding).
 
+E36's inversion on such a volume (the lead, 2026-12-05). The plan,
+sync.md 3.4 rule 3: "For folders, at least one known child must still be
+inside, or, where the system gives a folder's birth time ..., the same
+file id with an unchanged birth time: then it is the same folder
+wherever its children went, so turning A/B into B/A moves A on Hearth
+... Where no birth time exists, only the known-child test applies. A
+child that moved out is never evidence". So on `nfs` a person's move of
+a folder that had known children, all gone from it before it moved
+(within one look), may read as that folder deleted and a new one made
+at the target: the third reading (`readings::inversions`), only where
+the folder was empty when it moved. It loses nothing only if every
+former child keeps its entry where its own move put it; a folder
+deleted on Hearth now takes with it only what its person removed
+(`check_folder_deletes`: an entry the device synced inside it that its
+person moved out first is a finding, on every volume; before, an engine
+that deleted `A` with `B` in it and made `B` anew passed, also on
+ext4). `nfs_an_inversion_may_read_as_the_folder_deleted_and_made_anew`
+(on ext4 still reported); its companions: `A` still holding a known file
+when it moved, deleted and made anew; the inversion with `B` lost in
+`A`'s delete (`nfs_companion_a_folder_with_a_known_child_or_a_child_lost_is_reported`).
+
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
 Each with its seed and regression in tests/regressions.rs; each that
@@ -3125,11 +3146,11 @@ there. What the model does not cover is said here, so that nobody takes
 the gap for strength.
 
 A volume without birth times (2026-12-05): the readings cover a
-mount's folder only. The rules of 3.4 rule 3 that rest on birth times
-elsewhere (`check_folder_deletes`: a deleted folder's entry moved to a
-folder made later; a folder the person moved whose entry was deleted,
-E36's inversion) judge an `nfs` device as any other; the plan's limits
-for those on such a volume are not read yet.
+mount's folder made again and E36's inversion. The other rule of 3.4
+rule 3 that rests on birth times (`check_folder_deletes`: a deleted
+folder's entry moved to a folder made later) judges an `nfs` device as
+any other: the known-child test gives no move to a new folder with no
+known child, so no engine should send one there.
 
 From the fifth review (2026-12-04), note 5: two excuses decide that a
 file is the synced file itself by its content alone (`a_move_unseen`,

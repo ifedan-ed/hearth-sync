@@ -22,7 +22,8 @@ repository.
 | a move undone although the read after the 403 confirms the rights | 3f54258's checker; the second 403's allowance by a revert | `ruling_403_move_undone_although_the_read_confirms_the_rights_is_reported` |
 | an unread file: no row, `name_clash` beside it, the copy after the read | 0ba826b's checker; 0ba826b's stand-in | `ruling_unread_*` (2) |
 | review notes 4, 5, 6 (a crash for the copy's allowance; a kept folder's own row; a folder kept out of an unheld folder) | 2d15e0e's checker | `review8_note_4_*`, `review8_note_5_*`, `review8_note_6_*` |
-| the unread file's carry-over under a denied path | 2d15e0e's outcome | `ruling_unread_a_file_under_a_denied_path_*` |
+| the unread file's carry-over under a denied path | 8c07b4a's outcome | `ruling_unread_a_file_under_a_denied_path_*` |
+| `nfs`: E36's inversion as the third reading; a folder's delete takes only what its person removed (all volumes) | cdbecaf's checker | `nfs_an_inversion_*`, `nfs_companion_a_folder_with_a_known_child_or_a_child_lost_is_reported` |
 | `nfs` and its readings | 0ba826b does not know the volume; with the readings switched off the two reading tests fail | `nfs_*` (3) |
 
 New words: `admin share-perms "<mount>" <bits>`, the volume `nfs`

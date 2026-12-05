@@ -3068,6 +3068,33 @@ pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
                     .into(),
                 "a folder deleted that its person did not delete".into(),
             ));
+        } else if by_act {
+            // And what the folder held on Hearth goes with it only where
+            // its person removed that too: an entry this device synced
+            // that its person moved out first (R8's direction on one
+            // side: the move is sent, then the delete) is not deleted
+            // with the folder and made anew, losing its id, versions and
+            // shares (the lead, 2026-12-05, on the inversion read as a
+            // delete: "provided nothing that was in it is deleted or lost
+            // by that").
+            let folder = nfc_path(&w.path);
+            let synced = before.device(dev).map(|d| &d.synced);
+            for (p, id) in &before.server.tree.ids {
+                let inside = *p != folder && is_within(p, &folder);
+                let known = synced.is_some_and(|s| s.path_of(*id).is_some());
+                let taken = removed.get(dev).is_some_and(|ids| ids.contains(id))
+                    || moved_into_departed(before.device(dev), &places.of(dev, *id));
+                if inside && known && !taken {
+                    out.push(violation(
+                        Guarantee::I1,
+                        i,
+                        Some(dev),
+                        Some(p),
+                        "a folder deleted on Hearth takes with it only what its person removed (an item moved out of it keeps its entry)".into(),
+                        format!("deleted with {:?}", w.path),
+                    ));
+                }
+            }
         }
     }
     out
