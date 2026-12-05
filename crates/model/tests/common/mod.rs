@@ -27,9 +27,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hearth_sync_model::apply::{Namespace, apply_act, lookup};
 use hearth_sync_model::check::{
-    ApprovalWatch, CheckConfig, DiskChange, ItemNo, Items, Loss, QUIET_DAY_US, Sides,
-    approved_loss, disk_change, disk_losses, files_changed_at, hearth_losses, line_total,
-    outcome_of, pending_removals,
+    ApprovalWatch, CheckConfig, DiskChange, ItemNo, Items, LineViews, Loss, MountPlaces,
+    QUIET_DAY_US, Sides, approved_loss, disk_change, disk_losses, files_changed_at, hearth_losses,
+    line_total, outcome_of, pending_removals,
 };
 use hearth_sync_model::name::{
     Stamp, conflict_name, hearth_refuses_local, name_key, nfc, swap_name, volume_key,
@@ -329,10 +329,15 @@ struct Dev {
     /// Paths the device may not touch (a denied path).
     denied: BTreeSet<String>,
     /// Files the disk reports in use (3.10), by path in NFC, with how many
-    /// of this engine's operations on each the disk refused since, and the
+    /// of this engine's operations on each the disk refused since, the
     /// path its fault named (`in-use-end` names it so after the engine
-    /// moved a folder above it: the simulator's seed 21973).
-    in_use: BTreeMap<String, (usize, String)>,
+    /// moved a folder above it: the simulator's seed 21973), and the path
+    /// as the disk spells the file: a volume may hold two names one NFC
+    /// path stands for, and the use is of the one file (seed 59779: on
+    /// NTFS the person made the file in use, `\u{c5}ngström`, a folder,
+    /// and the use went on as if `\u{212b}ngström`, another file, were
+    /// it).
+    in_use: BTreeMap<String, (usize, String, String)>,
     /// The files that are the conflict copy of an edit the rights refuse,
     /// kept where they are behind a hold of a mount with no right to
     /// create beside the entry (the lead's ruling of 2026-12-04, point
@@ -454,6 +459,10 @@ struct World {
 /// follow, one quiet round); reaching this bound is a sync loop, and the
 /// run ends with [`Event::Stuck`], which I7's checker reports.
 const ROUND_BOUND: usize = 50;
+
+/// Home's identity in the snapshots (`MountView::id`): the guard counts
+/// by a mount's identity, and home's is this one.
+const HOME_ID: &str = "home";
 
 /// The most steps of one run. Scenarios of the generator's size stay far
 /// below it; a run that reaches it ends with [`Event::Stuck`]. Together
@@ -607,7 +616,7 @@ impl World {
                 perms: perms::ALL,
                 epoch: self.epoch_of(""),
                 kind: "home".into(),
-                id: "home".into(),
+                id: HOME_ID.into(),
             },
         );
         for m in self.mounts.iter().filter(|m| m.present) {
@@ -745,14 +754,21 @@ impl World {
             ) && let hearth_sync_model::check::DiskChange::Moved { from, to } =
                 hearth_sync_model::check::disk_change(&b.tree, &a.tree)
             {
+                let (spelled_from, spelled_to) = (from.clone(), to.clone());
                 let (from, to) = (nfc(&from), nfc(&to));
                 d.in_use = std::mem::take(&mut d.in_use)
                     .into_iter()
-                    .map(|(p, watch)| {
+                    .map(|(p, (n, named, spelled))| {
+                        let spelled =
+                            if is_within(&spelled, &spelled_from) && spelled != spelled_from {
+                                format!("{spelled_to}{}", &spelled[spelled_from.len()..])
+                            } else {
+                                spelled
+                            };
                         if is_within(&p, &from) && p != from {
-                            (format!("{to}{}", &p[from.len()..]), watch)
+                            (format!("{to}{}", &p[from.len()..]), (n, named, spelled))
                         } else {
-                            (p, watch)
+                            (p, (n, named, spelled))
                         }
                     })
                     .collect();
@@ -948,6 +964,45 @@ impl World {
             .max_by_key(|m| m.path.len())
     }
 
+    /// The present mounts as R1 counts in them (`check::MountPlaces`), by
+    /// Hearth's tree `server`.
+    fn mount_places(&self, server: &IdTree) -> MountPlaces {
+        let home = (String::new(), HOME_ID.to_string());
+        MountPlaces::new(
+            &server.to_paths_with_ids(),
+            std::iter::once((&home.0, &home.1)).chain(
+                self.mounts
+                    .iter()
+                    .filter(|m| m.present)
+                    .map(|m| (&m.path, &m.name)),
+            ),
+        )
+    }
+
+    /// The place of the mount whose identity is `id` (home's is `""`), as
+    /// a pause's crossing names it (the trace's `Crossing::mount`).
+    fn place_of_mount(&self, id: &str) -> String {
+        if id == HOME_ID {
+            return String::new();
+        }
+        self.mounts
+            .iter()
+            .find(|m| m.present && m.name == id)
+            .map_or_else(|| id.to_string(), |m| m.path.clone())
+    }
+
+    /// Each present mount's place (`""`: home) to its identity.
+    fn mount_ids(&self) -> BTreeMap<String, String> {
+        std::iter::once((String::new(), HOME_ID.to_string()))
+            .chain(
+                self.mounts
+                    .iter()
+                    .filter(|m| m.present)
+                    .map(|m| (m.path.clone(), m.name.clone())),
+            )
+            .collect()
+    }
+
     /// The path of the mount holding server path `path` ("" for home).
     fn mount_key(&self, path: &str) -> String {
         self.mount_at(path)
@@ -1041,6 +1096,9 @@ impl World {
                     .clone();
                 // (The confirmation is the next step recorded.)
                 let at = self.trace.steps.len();
+                // (A crossing names its mount by its place; the counts by
+                // its identity.)
+                let mount_ids = self.mount_ids();
                 if let Some(d) = self.devs.get_mut(device)
                     && answers
                 {
@@ -1056,7 +1114,10 @@ impl World {
                         let named = (d.paused.as_deref() == Some("mass_change")).then(|| {
                             d.pause_crossings
                                 .iter()
-                                .map(|c| (c.side == "hearth", c.mount.clone()))
+                                .map(|c| {
+                                    let id = mount_ids.get(&c.mount).cloned();
+                                    (c.side == "hearth", id.unwrap_or_else(|| c.mount.clone()))
+                                })
                                 .collect()
                         });
                         d.mass.approval = Some(MassApproval {
@@ -1387,6 +1448,7 @@ impl World {
         }
         self.past_thresholds(
             &approval.base,
+            &PathTree::default(),
             &PathTree::default(),
             &Items::new(),
             &total,
@@ -2056,19 +2118,18 @@ impl World {
                 // Only a file the disk has can be in use; at a path with
                 // none the fault does nothing.
                 FaultOp::InUse(p) => {
-                    if d.tree
-                        .to_paths()
-                        .entries
-                        .iter()
-                        .any(|(q, k)| nfc(q) == nfc(p) && !k.is_folder())
-                    {
-                        d.in_use.insert(nfc(p), (0, nfc(p)));
+                    // (The file as the disk spells it, as the checker
+                    // reads it.)
+                    let spelled =
+                        hearth_sync_model::listing::file_in_use_spelled(&d.tree.to_paths(), p);
+                    if let Some(spelled) = spelled {
+                        d.in_use.insert(nfc(p), (0, nfc(p), spelled));
                     }
                 }
                 FaultOp::InUseEnd(p) => {
                     let end = nfc(p);
                     d.in_use
-                        .retain(|at, (_, named)| *at != end && *named != end);
+                        .retain(|at, (_, named, _)| *at != end && *named != end);
                 }
                 FaultOp::Skew(s) => d.skew += s,
                 FaultOp::Corrupt(_) => d.corrupt_next_download = true,
@@ -2721,6 +2782,12 @@ impl World {
                 .filter(|key| self.quiet_day_since(&dev, key, self.time))
                 .cloned()
                 .collect();
+            // (Each crossing names its mount by its place now: the trace's
+            // `Crossing::mount`; the counts know it by identity.)
+            let places: BTreeMap<String, String> = crossings
+                .keys()
+                .map(|(_, id)| (id.clone(), self.place_of_mount(id)))
+                .collect();
             if let Some(d) = self.devs.get_mut(name) {
                 for key in &quiet {
                     d.mass.counted.remove(key);
@@ -2737,7 +2804,7 @@ impl World {
                     .map(
                         |((hearth, mount), items)| hearth_sync_model::trace::Crossing {
                             side: if hearth { "hearth" } else { "device" }.into(),
-                            mount,
+                            mount: places.get(&mount).cloned().unwrap_or_default(),
                             items: items
                                 .iter()
                                 .filter_map(|no| {
@@ -4048,7 +4115,7 @@ impl World {
     /// refusals, recorded before the listing shows. Later rounds keep the
     /// listing; the stand-in has no slow timer, so it tries no more.
     fn refused_in_use(&mut self, name: &str, dev: &Dev, listed: &BTreeMap<ListedAt, String>) {
-        for (path, (refusals, _)) in &dev.in_use {
+        for (path, (refusals, ..)) in &dev.in_use {
             let held = listed.iter().any(|(at, code)| {
                 code == "in_use" && matches!(at, ListedAt::Device(p) if nfc(p) == *path)
             });
@@ -4068,7 +4135,7 @@ impl World {
                 );
             }
             if let Some(d) = self.devs.get_mut(name)
-                && let Some((n, _)) = d.in_use.get_mut(path)
+                && let Some((n, ..)) = d.in_use.get_mut(path)
             {
                 *n = (*n).max(2);
             }
@@ -5124,7 +5191,14 @@ impl World {
         s: &Settled,
         server_before: &IdTree,
     ) -> (Vec<(Loss, usize, ItemNo)>, DiskMoves) {
-        let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
+        // (A loss on the disk by the device's synced rows, as the checker
+        // reads it: a mount Hearth moved holds its files where the disk
+        // still has them, the lead's ruling on case e2.)
+        let mounts = self.mount_places(server_before);
+        let synced = self
+            .devs
+            .get(name)
+            .map_or_else(PathTree::new, Dev::synced_with_ids);
         let mut losses = Vec::new();
         // Which file each loss is (MR1): the device's own record followed
         // to now, then through the round's stages, on a copy.
@@ -5151,7 +5225,7 @@ impl World {
             for (path, hash) in disk_losses(&prev, &next) {
                 let loss = Loss {
                     side: "device",
-                    mount: mount(&path),
+                    mount: mounts.of_row(&synced, &path),
                     path,
                     hash,
                 };
@@ -5167,7 +5241,7 @@ impl World {
         for (path, hash) in hearth_losses(&hearth_then, &s.server.to_paths_with_ids()) {
             let loss = Loss {
                 side: "hearth",
-                mount: mount(&path),
+                mount: mounts.of_hearth(&nfc(&path)),
                 path,
                 hash,
             };
@@ -5261,20 +5335,24 @@ impl World {
         &self,
         base: &IdTree,
         heard: &PathTree,
+        look: &PathTree,
         items: &Items,
         counted: &MassCounts,
         pending: &BTreeMap<String, usize>,
     ) -> Vec<(bool, String)> {
         let cfg = CheckConfig::plan_defaults();
-        let mount_of = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
+        let mounts = self.mount_places(&self.server);
         let synced = base.to_paths_with_ids();
         counted
             .iter()
             .filter(|((_, m), files)| {
                 let total = line_total(
-                    &synced,
-                    heard,
-                    &mount_of,
+                    &LineViews {
+                        synced: &synced,
+                        remote_view: heard,
+                        local_view: look,
+                    },
+                    &mounts,
                     m,
                     pending.get(m).copied().unwrap_or(0),
                     Some(files),
@@ -5284,6 +5362,16 @@ impl World {
             })
             .map(|(key, _)| key.clone())
             .collect()
+    }
+
+    /// The device's record of which file is which (`check::Items`),
+    /// followed through every step recorded so far: the line reads which
+    /// of a count's items have left (`Items::has_left`), and a removal of
+    /// the round before is followed out only by the steps after it.
+    fn items_now(&self, dev: &Dev) -> Items {
+        let mut items = dev.mass.items.clone();
+        items.catch_up(&self.trace, &dev.ctx.device, self.trace.steps.len());
+        items
     }
 
     /// The guard of 3.11 and 3.17 R1, with the window of R1W: the round
@@ -5329,7 +5417,8 @@ impl World {
                 .past_thresholds(
                     &dev.base,
                     &dev.remote_view,
-                    &dev.mass.items,
+                    &dev.local_view,
+                    &self.items_now(dev),
                     &total,
                     &BTreeMap::new(),
                 )
@@ -5379,7 +5468,8 @@ impl World {
             .past_thresholds(
                 &dev.base,
                 &dev.remote_view,
-                &dev.mass.items,
+                &dev.local_view,
+                &self.items_now(dev),
                 &with,
                 &pending,
             )
@@ -5447,7 +5537,8 @@ impl World {
             .past_thresholds(
                 &dev.base,
                 &dev.remote_view,
-                &dev.mass.items,
+                &dev.local_view,
+                &self.items_now(dev),
                 &window,
                 pending,
             )
@@ -6812,16 +6903,15 @@ impl Dev {
 
     /// Ends the use of every file in use whose path the disk no longer
     /// holds a file at (3.10 speaks of the file the disk reports): the
-    /// person deleted it, moved it away or made it a folder. Once ended,
+    /// person deleted it, moved it away or made it a folder, judged at the
+    /// file as the disk spells it (another name of the same NFC path is
+    /// another file: seed 59779). Once ended,
     /// a file that comes to that path later is not in use. The checker
     /// keeps the same rule after every step (`check_in_use`).
     fn let_go_of_files_gone(&mut self) {
         let disk = self.tree.to_paths();
-        self.in_use.retain(|p, _| {
-            disk.entries
-                .iter()
-                .any(|(q, k)| nfc(q) == *p && !k.is_folder())
-        });
+        self.in_use
+            .retain(|_, (_, _, spelled)| disk.get(spelled).is_some_and(|k| !k.is_folder()));
     }
 
     /// R6's watch of a departed share's folder ends at its person's act

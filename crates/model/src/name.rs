@@ -329,24 +329,81 @@ pub fn name_key(volume: Volume, name: &str) -> String {
 ///   upcase table, a per-UTF-16-unit simple uppercase mapping, not Unicode
 ///   case folding": `K\u{212a}` and `kk` are two names; before, the model
 ///   folded the Kelvin sign to `k`).
-/// - APFS, HFS+: case insensitive, compare normalised: NFC, case folded.
+/// - APFS, HFS+: case insensitive, compare normalised: NFC and full case
+///   folding (status C and F of CaseFolding.txt), normalised again.
+///
+/// Measured on real disks (the lead, 2026-12-05, GitHub run 47503601807):
+/// NTFS keeps apart `K\u{212a}`/`kk`, `ſ`/`s`, `Straße`/`STRASSE`,
+/// `ẞ`/`ss`, `ẞ`/`ß` and the dotted and dotless i's; APFS holds the first
+/// five as one name each and keeps the i's apart.
 pub fn volume_key(volume: Volume, name: &str) -> String {
     match volume {
         Volume::Ext4 | Volume::Nfs => name.to_string(),
         Volume::Ntfs | Volume::Fat => name.chars().map(upcase).collect(),
-        Volume::Apfs | Volume::HfsPlus => nfc(name).chars().map(simple_fold).collect(),
+        Volume::Apfs | Volume::HfsPlus => {
+            let folded: String = nfc(name).chars().flat_map(full_fold).collect();
+            nfc(&folded)
+        }
     }
 }
 
-/// NTFS's upcase of one character: its uppercase where that is one
-/// character of the same number of UTF-16 units, else the character
-/// itself (a unit maps to a unit; `ß` stays, the Kelvin sign stays).
+/// NTFS's upcase of one character (its own table, one UTF-16 unit to
+/// one): the uppercase of a lowercase letter of the basic plane whose
+/// uppercase lowercases back to it and is one unit too; any other
+/// character maps to itself (the Kelvin sign, `ſ`, `ı`, `ß` and `ẞ` stay
+/// as they are). A letter outside the basic plane is two surrogate units,
+/// which the table maps to themselves: it is never one name with its
+/// capital (the eleventh review's finding 6, the lead: "letters beyond
+/// the BMP are never joined"). Not modelled: letters of the basic plane
+/// that Unicode gave an uppercase after the table a volume was formatted
+/// with (Georgian Mtavruli, Unicode 11; Cherokee small letters, Unicode
+/// 8); the corpus has none.
 fn upcase(c: char) -> char {
+    if c.len_utf16() != 1 {
+        return c;
+    }
     let mut up = c.to_uppercase();
-    match (up.next(), up.next()) {
-        (Some(u), None) if u.len_utf16() == c.len_utf16() => u,
+    let (Some(u), None) = (up.next(), up.next()) else {
+        return c;
+    };
+    let mut back = u.to_lowercase();
+    match (back.next(), back.next()) {
+        (Some(l), None) if l == c && u.len_utf16() == 1 => u,
         _ => c,
     }
+}
+
+/// The full case folding of one character: the mappings of status C and
+/// F in [`CASE_FOLDING`] (F, which may give several characters, wins over
+/// S; T is never taken), the character itself where none is listed.
+fn full_fold(c: char) -> Vec<char> {
+    full_folding().get(&c).cloned().unwrap_or_else(|| vec![c])
+}
+
+/// [`full_fold`]'s table, read once from [`CASE_FOLDING`].
+fn full_folding() -> &'static std::collections::BTreeMap<char, Vec<char>> {
+    static TABLE: std::sync::OnceLock<std::collections::BTreeMap<char, Vec<char>>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = std::collections::BTreeMap::new();
+        for line in CASE_FOLDING.lines() {
+            let data = line.split('#').next().unwrap_or("");
+            let fields: Vec<&str> = data.split(';').map(str::trim).collect();
+            let [code, status, mapping, ..] = fields.as_slice() else {
+                continue;
+            };
+            if !matches!(*status, "C" | "F") {
+                continue;
+            }
+            let read = |hex: &str| u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+            let Some(from) = read(code) else { continue };
+            let to: Option<Vec<char>> = mapping.split_whitespace().map(read).collect();
+            if let Some(to) = to {
+                table.insert(from, to);
+            }
+        }
+        table
+    })
 }
 
 /// Unicode's CaseFolding.txt of the pinned version (sync.md 3.17, R7;
@@ -775,6 +832,47 @@ pub fn is_conflict_copy_of(copy: &str, original: &str, device: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names measured on real disks (the lead, 2026-12-05, GitHub run
+    /// 47503601807): one name (true) or two (false), on NTFS and APFS.
+    #[test]
+    fn volume_keys_agree_with_the_real_disks() {
+        let pairs: [(&str, &str, bool, bool); 9] = [
+            ("K\u{212a}", "kk", false, true),
+            ("\u{17f}", "s", false, true),
+            ("Stra\u{df}e", "STRASSE", false, true),
+            ("\u{1e9e}", "ss", false, true),
+            ("\u{1e9e}", "\u{df}", false, true),
+            ("\u{131}", "I", false, false),
+            ("\u{131}", "i", false, false),
+            ("\u{130}", "i", false, false),
+            ("\u{130}", "I", false, false),
+        ];
+        for (a, b, ntfs, apfs) in pairs {
+            let one = |v: Volume| volume_key(v, a) == volume_key(v, b);
+            assert_eq!(one(Volume::Ntfs), ntfs, "NTFS {a:?} {b:?}");
+            assert_eq!(one(Volume::Apfs), apfs, "APFS {a:?} {b:?}");
+            assert!(!one(Volume::Ext4), "ext4 {a:?} {b:?}");
+        }
+        assert_eq!(volume_key(Volume::Ntfs, "k"), volume_key(Volume::Ntfs, "K"));
+    }
+
+    /// APFS compares normalised after the folding too: a fold may leave a
+    /// sequence that composes (U+0390 folds to iota, diaeresis, acute;
+    /// U+03AA with an acute folds to U+03CA with it), and the volume holds
+    /// the two spellings as one name (the eleventh review's mutant
+    /// `apfs-no-nfc-after-fold`). NTFS keeps them apart: two units against
+    /// one.
+    #[test]
+    fn apfs_composes_again_after_the_fold() {
+        let (a, b) = ("\u{390}", "\u{3aa}\u{301}");
+        assert_eq!(volume_key(Volume::Apfs, a), volume_key(Volume::Apfs, b));
+        assert_eq!(
+            volume_key(Volume::HfsPlus, a),
+            volume_key(Volume::HfsPlus, b)
+        );
+        assert_ne!(volume_key(Volume::Ntfs, a), volume_key(Volume::Ntfs, b));
+    }
 
     /// A copy of an engine's copy is a copy of the original (one marker,
     /// the ninth review's finding 5), also without an extension, whose

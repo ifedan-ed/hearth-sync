@@ -405,10 +405,24 @@ pub struct Request {
 pub enum RequestKind {
     /// `/sync/wait` (the only request allowed once quiet, I7).
     Wait,
-    /// `/sync/changes`.
+    /// `/sync/changes`, of a mount and page the trace does not name: it
+    /// tells that something changed, never which of Hearth's paths the
+    /// device has heard (the feed is per mount and paged, sync-api 6.3).
     Changes,
-    /// `/sync/tree`.
+    /// `/sync/tree`, of a mount and page the trace does not name (as
+    /// [`RequestKind::Changes`]; sync-api 6.4).
     Tree,
+    /// `/sync/changes` or `/sync/tree` of one mount, named (sync-api 6.3,
+    /// 6.4: `mount` is required): what the answer tells of that mount's
+    /// paths. Only a read that reached the feed's last page tells all of
+    /// them (the eleventh review's finding 4: a device that read one
+    /// mount's feed has heard nothing of another's).
+    MountRead {
+        /// The mount read, by its identity (`MountView::id`).
+        mount: String,
+        /// Whether the answer was the feed's last page.
+        last_page: bool,
+    },
     /// `/sync/mounts`.
     Mounts,
     /// Reading a file's content.

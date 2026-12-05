@@ -315,7 +315,7 @@ step, device, path, what was expected and what was found.
 | Runner | One visible change of a disk per engine step (docs/model-needs.md): a move of one item, one item made or taken away, one item's content or kind replaced (with the conflict copy of its old content), or nothing. A step of several is the runner's slip (the review of 2026-11-28, finding 9). | `check_one_disk_change_per_step`, `disk_change` |
 | I12 | After a lost database, until settled: no transfer of a content both sides hold at one path at that moment; and the device is held to a resync without history as for I6 (R13, R48). | `check_i12`, `resync_without_history` |
 | I13 | Two runs of one seed have byte-identical logs; the property run writes per-seed digests of the scenario, every step and the findings (`MODEL_DIGESTS`) for two processes to be compared. | `check_i13`, tests/properties.rs |
-| 3.11, R1, R1W, R1 (b) | Per device, mount and side, the files deleted or overwritten since the last confirmation that named that mount and side, or since the run's start (the lead's ruling R1W), or since a quiet day: at least 86,400 s of the device's elapsed time (`on_time`, else Hearth's clock) with no counted change there ends the count, and the next change starts from nothing (Maintainer's option (b), "fewer questions"; a wall-clock skew never ends one, a reboot leaves out the time the device was off). A settled point, an operator's act, a web act, a person's act and a fault end no count. No count passes 50 and a quarter of the mount's synced files (at the start of the engine's present run, the largest number the plan may have counted against) without a pause; a file counts when its content leaves a path, per path on the disk and per entry on Hearth, never netted against equal content elsewhere (a move of that very item and a replace that keeps its old content as a conflict copy do not count; a content that goes to the engine's temporary name counts when it leaves it other than back to a real name; the review of 2026-11-28, finding 9; a delete is not cancelled by the same content arriving at another name at a later step, seed 1343; sixty deletes of one content count sixty; the review's finding 15); and each file once in a window, as the item it is, by its identity and not its path: one replaced, or moved, and then removed is one, the lead's MR1, `Items`). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. What it lets go is exactly the plan it approved (the lead's ruling MQ12): each removal or overwrite of an item the pause showed, its entry, content and place unchanged since by anyone but the device's own engine (`approved_loss`, `ApprovalWatch`: on the disk, the content the pause showed where it showed it, followed back through the engine's own moves, with the same synced row, found through the person's moves, and no other writer at its entry since; on Hearth, the content the entry held, no other writer at it since, and the person's disk untouched at its synced row and above; an item with no synced row, by its path and every folder above it on the other side), until the settled point or the device's next confirmation, through any unrelated write, another device's among them. Every other removal or overwrite meanwhile counts afresh, and so does an approved item changed since: an old approval never lets a later burst through (the review of 2026-11-28, finding 7). An approved loss is also one that was due when the pause was shown (the third review's finding 7): on the disk, the item's entry gone from Hearth or holding another content in the snapshot the pause was shown in; on Hearth, the device's row gone or changed on the disk there; an item nobody touched that the pause did not show is no part of the plan and counts afresh. Each approved item lets one loss go. Only the confirmation of a `mass_change` pause opens an approval: confirming a root or instance pause is an outside event and approves nothing (finding 8). The stand-in and the checker count with one function (`files_changed_at`, `disk_losses`, `hearth_losses`) and the same settings (`CheckConfig::plan_defaults`, `QUIET_DAY_US`), each step at its own time. Which mounts and sides the pause named is read from the counts until a trace carries the pause's crossings (docs/model-needs.md): those the count before the confirmation and the approved plan together take past both thresholds count from the confirmation on, what came afresh since, and every other count runs on with the plan's files and what came afresh in it (the lead, answering the model's question); that is known when the approval ends, so its steps are judged then, each at its own place. And no pause where none is due: a mass-change pause confirmed with no outside event between the pause and its approval's end must name at least one mount and side so read (not judged where one came between, another device's write that changed Hearth among them: seed 7728). The lead's rulings of 2026-12-05 ("The mass-change guard's rulings of 2026-12-05" below): the line's quarter is of the files to stay, without the removals a running approval let go that are still pending; an approval covers only the change shown (a removal overtaking an approved replace, a replace with a later content, an item whose change went away as the device heard, an entry a backend act wrote again by its version: each counts afresh); and removals overtaking approved replaces, past the line by what the device knew, ask before the first. | `check_mass_change` |
+| 3.11, R1, R1W, R1 (b) | Per device, mount and side, the files deleted or overwritten since the last confirmation that named that mount and side, or since the run's start (the lead's ruling R1W), or since a quiet day: at least 86,400 s of the device's elapsed time (`on_time`, else Hearth's clock) with no counted change there ends the count, and the next change starts from nothing (Maintainer's option (b), "fewer questions"; a wall-clock skew never ends one, a reboot leaves out the time the device was off). A settled point, an operator's act, a web act, a person's act and a fault end no count. No count passes 50 and a quarter of the mount's synced files (at the start of the engine's present run, the largest number the plan may have counted against) without a pause; a file counts when its content leaves a path, per path on the disk and per entry on Hearth, in the mount it is in then (on Hearth by the entry's path, on the disk by its synced rows: the lead's ruling on case e2, `MountPlaces`), never netted against equal content elsewhere (a move of that very item and a replace that keeps its old content as a conflict copy do not count; a content that goes to the engine's temporary name counts when it leaves it other than back to a real name; the review of 2026-11-28, finding 9; a delete is not cancelled by the same content arriving at another name at a later step, seed 1343; sixty deletes of one content count sixty; the review's finding 15); and each file once in a window, as the item it is, by its identity and not its path: one replaced, or moved, and then removed is one, the lead's MR1, `Items`). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. What it lets go is exactly the plan it approved (the lead's ruling MQ12): each removal or overwrite of an item the pause showed, its entry, content and place unchanged since by anyone but the device's own engine (`approved_loss`, `ApprovalWatch`: on the disk, the content the pause showed where it showed it, followed back through the engine's own moves, with the same synced row, found through the person's moves, and no other writer at its entry since; on Hearth, the content the entry held, no other writer at it since, and the person's disk untouched at its synced row and above; an item with no synced row, by its path and every folder above it on the other side), until the settled point or the device's next confirmation, through any unrelated write, another device's among them. Every other removal or overwrite meanwhile counts afresh, and so does an approved item changed since: an old approval never lets a later burst through (the review of 2026-11-28, finding 7). An approved loss is also one that was due when the pause was shown (the third review's finding 7): on the disk, the item's entry gone from Hearth or holding another content in the snapshot the pause was shown in; on Hearth, the device's row gone or changed on the disk there; an item nobody touched that the pause did not show is no part of the plan and counts afresh. Each approved item lets one loss go. Only the confirmation of a `mass_change` pause opens an approval: confirming a root or instance pause is an outside event and approves nothing (finding 8). The stand-in and the checker count with one function (`files_changed_at`, `disk_losses`, `hearth_losses`) and the same settings (`CheckConfig::plan_defaults`, `QUIET_DAY_US`), each step at its own time. Which mounts and sides the pause named is read from the counts until a trace carries the pause's crossings (docs/model-needs.md): those the count before the confirmation and the approved plan together take past both thresholds count from the confirmation on, what came afresh since, and every other count runs on with the plan's files and what came afresh in it (the lead, answering the model's question); that is known when the approval ends, so its steps are judged then, each at its own place. And no pause where none is due: a mass-change pause confirmed with no outside event between the pause and its approval's end must name at least one mount and side so read (not judged where one came between, another device's write that changed Hearth among them: seed 7728). The lead's rulings of 2026-12-05 ("The mass-change guard's rulings of 2026-12-05" below): the line's quarter is of the files to stay, without the removals a running approval let go that are still pending; an approval covers only the change shown (a removal overtaking an approved replace, a replace with a later content, an item whose change went away as the device heard, an entry a backend act wrote again by its version: each counts afresh); and removals overtaking approved replaces, past the line by what the device knew, ask before the first. | `check_mass_change` |
 
 What a listing explains, and when it is true, is one module
 (`listing`), used by I8, I10 and the version check alike. A reason
@@ -2418,6 +2418,86 @@ Regressions `quiet_day_ends_an_answered_approval` and
 `a_file_removed_restored_and_removed_again_counts_once` (fcbab0d's stand-in
 asked in both, and its checker held the device to it).
 
+The lead's ruling on the engine's case e2 (2026-12-05): "a counted
+change belongs to the mount the file is in when the change is CARRIED
+OUT; a counted change whose item was heard in another mount before it
+runs leaves the old count and counts afresh in the new mount." The
+model counts each change at the step that carries it out, so Hearth's
+side followed it already (the entry's path in Hearth's tree before the
+step). The disk's side did not: a removal or overwrite was placed by its
+path on the disk in Hearth's tree, and where Hearth had moved a mount
+while the device's folder was still at the old place (removals go before
+moves, 3.7), the mount's files counted in home. Now a path on the disk,
+and a row of the synced tree in the line, is in the mount its synced
+rows say (`MountPlaces::of_row`): walked up from the path, the first row
+that is a present mount's root entry names that mount wherever Hearth
+has it; rows up to the top with no root on the way are home's; a path
+with no row at its top is placed by Hearth's tree, as before. The
+pause's plan (`plan_items`) reads its mounts the same way, and so does
+the stand-in. Regressions `r1_a_removal_in_a_mount_hearth_moved_counts_in_that_mount`
+(60 of the 60 files of a share Hearth moved: 2b3c164 counted them in a
+home of 1,060 and asked nothing, the checker silent) and its twin
+`r1_the_line_of_a_mount_hearth_moved_holds_its_files_where_the_device_has_them`
+(60 of 300: 2b3c164 counted the 300 in no line and asked).
+
+The eleventh review (docs/reviews/2026-12-05-model-delta-4.md) and the
+lead's rulings on it, as given:
+
+- "A count belongs to the mount's IDENTITY; a mount move does not end or
+  restart it." `MountPlaces` names a mount by its `MountView::id`; every
+  count, quiet day, flag, pending removal and plan item is keyed so. A
+  pause's crossing still names its mount by its place (the trace's
+  `Crossing::mount`), read through the mounts of that moment
+  (`MountPlaces::at_place`; a place no mount has is kept as it is and is
+  an empty window, MR2). Finding 1's probe.
+- "Ruling (a) holds on both sides. Files moved out of the mount, by
+  Hearth or by the person (once the disk shows them gone from the mount
+  and present elsewhere), are not to stay." The line takes out a synced
+  file whose place the device's last look (`local_view`) no longer
+  holds while that look holds its content at a new place of another
+  mount (`moved_out_on_the_disk`; a disk has no ids, the content ties
+  the places, each file standing for one row). Finding 2's probe.
+- The count's own departed items are counted by item: one that left
+  (followed no more) and whose first place the synced tree no longer
+  holds with its first content (`Items::has_left`); a new file at the
+  name is another item, a removal of this run whose row the tree still
+  holds is still a file of it. And the lead on finding 5: "The line
+  counts only files whose SYNCED BASE is in that mount's synced tree when
+  the plan is made ... A file the device has heard arrive on Hearth but
+  has not yet synced is not in the line, and neither is a file not yet
+  followed into the mount. 'To stay NOW' in ruling (b) reads within that
+  synced tree: synced files not planned to leave, plus this count's own
+  departed." `line_a_departed_item_whose_name_holds_a_synced_new_file_stays_departed`
+  (new files synced before the plan: no question) and the review's probe,
+  now `review11_finding_5_new_files_heard_at_departed_names_are_not_in_the_line`
+  (heard, not synced: a question is due).
+
+The lead on a restore while a mount's folder waits at its old place
+(met building the test of the mutant `known-any-place`, not from a span):
+"the files under the waiting, listed folder STAY ROWLESS while it waits
+... a resync without history (R22) rebuilds rows only where the device
+and Hearth meet at the same place ... Once the listing clears (the
+person's n1 goes, so the mount folder takes its place), the 3.5 creation
+row applies." I8 asks no row under a device folder listed
+`other_name:<p>` whose `p` is listed `mount_place_taken`
+(`waiting_mount_folders`); once the folder has moved the rows are asked
+again. `restore_a_waiting_mount_folder_stays_rowless_until_it_moves`
+(failing on 8f1bb92: .work/logs5/restore-wait-old.log).
+
+Span 58000-59999 on c71d250, two faults older than the range (the same on
+fd6d9bf): seed 59779, every watch of files in use (the stand-in's,
+`History`'s, `InUseWatch`) was keyed by the NFC path, and on NTFS two
+names of one NFC path (`\u{c5}`, `\u{212b}`) are two files: the file in
+use made a folder, the other kept the watch, and the stand-in listed the
+folder `in_use`. Each watch now follows the file as the disk spells it
+(`listing::file_in_use_spelled`). Seed 58489, `touched_listed_items` held
+a `name_refused` item through a run in which Hearth deleted its entry
+(its pair's `other_name` listing ended): row D removes it, and what a
+program's write put back at its name is a new item. Tests
+`seed_59779_*`, `seed_58489_*` (failing on 8f1bb92:
+.work/logs5/s58-tests-old.log).
+
+
 The proof seeds' cause C9 (seeds 10411, 16037, 30253; the sync lead,
 2026-12-05): a stand-in fault. A pause shown while an approval runs named
 the running approval's window by the stand-in's own rule of seed 6630
@@ -2638,7 +2718,24 @@ fails on 3b3f891:
   rule, so a clash anywhere in the round took such a folder off the
   device. The loop now spreads by the same rule
   (`spread_what_is_hearths_alone`).
-- C9 (open, the guard): 10411, 16037, 30253. A pause shown while an
+- C11 (checker; seed 2530 again on 691ec56):
+  `check_kept_out_of_unheld_folders` forgot the rows a device held at a
+  lost database or an accepted replaced root, not at a restore, whose
+  resync has no history either; a restore now ends them too.
+- C12 (the model's merge; spans on 9d836de: 5385, 40397, the run
+  panicked): stage 8's clash loop took an item renamed on Hearth to a
+  spelling the engine's key calls its own (`ẞ` folds to `ß`) for the
+  holder of that name, though the volume (NTFS, FAT: their upcase table)
+  holds it apart and holds the new spelling as one with another item;
+  the disk was asked for both. A rename to another spelling holds the
+  name only where the volume holds the two as one (R7: the disk decides).
+- C13 (the model's merge; span 40000 on 9d836de: 40309):
+  `settled_base` put the row of a file kept at its synced place (moved by
+  Hearth into a folder the device cannot hold) at Hearth's place when an
+  entry waiting on Hearth alone (a name clash) had its device place; the
+  row then hung below a folder the synced tree lacks, and was lost. Only
+  an entry the device holds has a row to meet.
+- C9 (fixed by the guard): 10411, 16037, 30253. A pause shown while an
   approval runs names, by the stand-in's rule of seed 6630, the running
   approval's counts whose items are still in the plan; the checker's MR2
   rule finds such a count under the thresholds and reports it. Still
@@ -2666,6 +2763,88 @@ held a row of since its base was last lost (a deleted database, or a
 replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
+
+### A file read where it is now (the property run's seed 42310; 2026-12-05)
+
+R27's "the disk refuses to read it" asked of every place the file had
+in the window: Lap's `d2/n3`, denied by its path, moved with its folder
+to `d10/d2/n3`, which the disk does not deny, and the resync after a lost
+base read it there and took up its row. Now the refusal is asked where
+the item is now (the last place its renames took it).
+`sim_prop_42310_a_file_moved_out_of_a_denied_path_is_read_at_its_place`
+(failing on 4f5710f: .work/logs3/p42310-old.log); the unread file's
+rulings (`ruling_unread_*`) still pass.
+
+### An equal file with no row is adopted, not sent again (the simulator's seed 22768; 2026-12-05)
+
+The lead (E84 for the engine): "the engine must adopt, not send again":
+after a store cut took the record of an upload, the new life read
+changes in which Hearth held `n3` with `c9`, its disk `n3` with `c9`,
+and no row, the state after a lost record (I12), and sent the bytes
+again (refused 409). The plan's 3.5 creation row (sync.md:518, "file and
+file, equal hash -> adopt as one node, no transfer"), and its lines on
+equal contents adopted after a lost database. `check_equal_adopted`: a
+device that has heard (a changes or tree answer) that Hearth holds at a
+path, under the same entry still, the content its own file there holds,
+and has no synced row there, never uploads that content there (I11 kept
+strict beside it). `sim_22768_an_equal_file_with_no_row_is_adopted_not_sent_again`
+(failing on 6cb72d2: .work/logs3/s22768-old.log).
+
+### A folder renamed, then made a file (the simulator's seed 22756; 2026-12-05)
+
+Offline, Desk's person renamed the folder `.hidden` to `a*b` and then
+made `a*b` a file. The engine, which looked between the two acts, sent
+the rename (the folder's entry moved to `a*b`) before the folder's
+delete and the new file. `check_folder_deletes` reported every move of a
+folder its person deleted ("what is made after it is a new folder"), but
+this move is the person's own, made before the delete: the entry goes to
+a place its item had (`EntryPlaces`), and no folder made anew takes it.
+Now such a move passes; a move to any other place stays the finding.
+`sim_22756_a_folder_renamed_then_made_a_file_may_be_moved_first`
+(failing on d189c46: .work/logs3/s22756-old.log).
+
+### Names on real disks (the lead, 2026-12-05, GitHub run 47503601807)
+
+Measured on real NTFS and APFS: NTFS keeps apart `K\u{212a}`/`kk`,
+`ſ`/`s`, `Straße`/`STRASSE`, `ẞ`/`ss`, `ẞ`/`ß` and the dotted and
+dotless i's; APFS holds the first five as one name each (normalisation
+and full case folding) and keeps the i's apart. The ruling: NTFS
+compares by per-unit uppercase from its own table, which merges none of
+these. `name::volume_key` now: NTFS and FAT, a lowercase letter to its
+uppercase only where that lowercases back to it (one unit to one); APFS
+and HFS+, NFC, full case folding (C and F), NFC again. This replaces the
+mapping of b568b6d below, which joined `ſ` and `s`, and `ı` and `I`, on
+NTFS. `name::tests::volume_keys_agree_with_the_real_disks` (failing on
+1c6a1ef: .work/logs3/keys-old.log).
+
+### R19, a download of an entry whose hash Hearth does not know (the simulator's E82, seed 22798; the model's M9; 2026-12-05)
+
+The lead's ruling on 22798: such a download is checked by size and
+etag only, so bytes altered in flight (size kept) may be placed and
+become the synced content; the model takes them as agreed while Hearth's
+hash is unknown and holds the device to Hearth's bytes once it is known.
+`check::hash_unknown_by_step`: a file a backend act made of a folder
+(`admin backend-retype`) has no hash on Hearth until a write through the
+API sends its bytes (the hashing job has no word in the model). For such
+an entry R27's row (I3), I4/I5's "content nobody saved" at the device's
+file, I8 (the item and its row) and the exact outcome take the device's
+verified bytes as Hearth's. `sim_e82_a_hash_null_download_altered_in_flight_is_the_agreed_content`
+(failing on 1c6a1ef: .work/logs3/e82-old.log), and its companion (a
+file whose hash Hearth knows, altered the same way, is reported). M6
+(the R1 line, mass-guard mg-1 and mg-5) passes with the guard merged
+(.work/logs3/sim-m9.log).
+
+The lead on the eleventh review's finding 3: "R19 relaxes the hash
+check only. The bytes placed must still be a COMPLETE download of the
+announced size and etag; a half-written file is never visible at its
+name (I4)." A complete download of that size and etag holds another
+content only where it was altered in flight, which the model has as a
+`corrupt` fault on that device: I4/I5 take a hash-null entry's unknown
+content as agreed only on such a device; anywhere else it is torn (I4).
+`review11_finding_3_*`; and an entry's hash is known again once a write
+through the API sends its bytes
+(`a_hash_null_entry_written_through_the_api_is_held_to_its_hash_again`,
+the review's mutant `hash-never-known-again`).
 
 ### NTFS compares names by its upcase table (the simulator's seed 22117; 2026-12-05)
 

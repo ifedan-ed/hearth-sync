@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::name::{
     DeviceRefusal, HEARTH_NAME_BYTES_MAX, HearthRefusal, Stamp, Volume, conflict_name,
-    device_refuses, hearth_refuses_local, is_engine_name, name_key, nfc,
+    device_refuses, hearth_refuses_local, is_engine_name, name_key, nfc, volume_key,
 };
 use crate::tree::{IdTree, Kind, Node, NodeId, ROOT};
 
@@ -461,10 +461,16 @@ fn settled_base(out: &Settled, old_base: &IdTree) -> IdTree {
             // its row at `n3` met the row of the entry Hearth has at `n3`,
             // and was lost). Then it is synced at Hearth's place, which the
             // pair names as well.
-            let place_is_anothers =
-                out.server.nodes.iter().any(|(other, n)| {
-                    other != id && n.parent == d.parent && n.name == nfc(&d.name)
-                });
+            // (Another entry has a row there only where the device holds
+            // it: one that waits on Hearth alone, a name clash, has none; seed 40309 of the span on 9d836de: the file's row
+            // went to Hearth's place inside a folder the device cannot
+            // hold, where the synced tree has no folder, and was lost.)
+            let place_is_anothers = out.server.nodes.iter().any(|(other, n)| {
+                other != id
+                    && n.parent == d.parent
+                    && n.name == nfc(&d.name)
+                    && out.device.has(*other)
+            });
             if d.kind.same_content(&s.kind) {
                 let (parent, name) = if place_is_anothers {
                     (s.parent, s.name.clone())
@@ -2419,9 +2425,20 @@ fn resolve_device_names(
                 let Some(d) = decided.get(id) else {
                     return false;
                 };
+                // (A rename to another spelling holds the name only where
+                // the volume holds the two spellings as one, never by the
+                // engine's key alone: an item renamed on Hearth to a
+                // spelling the key calls its own but the volume holds as
+                // another name is a claimant, not a holder; seeds 5385 and 40397 of the spans
+                // on 9d836de: NTFS keeps `STRA\u{1e9e}E` apart from `stra\u{df}e`, which
+                // it holds as one with `Stra\u{df}e`, and the merge asked the disk
+                // for both.)
                 on_disk_as(*id, local, merged).into_iter().any(|here| {
                     merged_into(merged, here.parent) == d.device.parent
                         && name_key(ctx.volume, &here.name) == name_key(ctx.volume, &d.device.name)
+                        && (nfc(&here.name) == nfc(&d.device.name)
+                            || volume_key(ctx.volume, &here.name)
+                                == volume_key(ctx.volume, &d.device.name))
                 })
             };
             let (holders, claimants): (Vec<NodeId>, Vec<NodeId>) =

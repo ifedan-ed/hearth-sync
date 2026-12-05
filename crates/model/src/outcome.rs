@@ -1888,11 +1888,15 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // the moved item at each end (their entries, and paths).
                 let from_up = places_above(&side, from, before, made_here, volume);
                 let to_up = places_above(&side, to, before, made_here, volume);
-                let from = nfc_path(from);
+                // (The person names the item as the volume finds it, which
+                // may be another spelling of the name the side stores: the
+                // eleventh review's finding 9, seed 57715, Lap's FAT
+                // `report.pdf` for Hearth's `Report.pdf`; the move out of
+                // the folder another device deleted went unrecorded.)
+                let from = side_key(volume, from);
                 for (stored, k) in tree.map(|t| t.entries.iter()).into_iter().flatten() {
-                    let p = nfc_path(stored);
                     if let Some(h) = k.hash()
-                        && is_within(&p, &from)
+                        && is_within(&side_key(volume, stored), &from)
                     {
                         let item = item_places(&side, stored, before, made_here, volume);
                         moved.push((
@@ -2923,6 +2927,12 @@ struct Window {
     /// whole window inexact, its outcome on both sides resting on the
     /// rights.
     crossings: Vec<(String, String)>,
+    /// The entries an engine's write deleted on Hearth in the window
+    /// (a `DeleteFile` or `DeleteFolder` naming its entry, carried out):
+    /// an entry the outcome keeps that one of them took is no entry
+    /// Hearth merely lost (`entries_misplaced`; the eleventh review's
+    /// note 12).
+    engine_deleted: BTreeSet<EntryId>,
 }
 
 impl Window {
@@ -3028,6 +3038,7 @@ impl Window {
             rights_unread: BTreeSet::new(),
             refused_places: BTreeSet::new(),
             crossings: Vec::new(),
+            engine_deleted: BTreeSet::new(),
         }
     }
 
@@ -3187,6 +3198,8 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
     // judged (the tenth review: one `admin refuse` anywhere turned the
     // exact outcome off for the whole run).
     let mut set_aside = SetAside::default();
+    // The entries whose hash Hearth does not know (R19).
+    let unknown_hash = crate::check::hash_unknown_by_step(trace);
     let mut w = Window::from(&trace.start);
     // The rights each device holds, by its mounts answers.
     let mut history = crate::listing::History::default();
@@ -3195,6 +3208,7 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
             w.note_rights(&history, device, action, &trace.before(i).server);
         }
         history.note(&step.event, trace.before(i), &step.after);
+        note_engine_step(&mut set_aside, &mut w, trace, i);
         match &step.event {
             Event::Person { side, act, applied } => {
                 if !*applied {
@@ -3281,7 +3295,7 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 if w.clean
                     && w.changed.len() <= 1
                     && set_aside.crossed_by(&w.crossings, &step.after)
-                    && let Some(found) = compare_exact(trace, &w, i)
+                    && let Some(found) = compare_exact(trace, &w, i, &unknown_hash[i])
                 {
                     compared += 1;
                     out.extend(found.into_iter().filter(|v| {
@@ -3302,6 +3316,16 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
     (out, compared)
 }
 
+/// For [`exact_windows`], an engine's step `i` of `trace`: what is set
+/// aside follows its move on the disk, and the window takes note of an
+/// entry its write deleted.
+fn note_engine_step(set_aside: &mut SetAside, w: &mut Window, trace: &Trace, i: usize) {
+    set_aside.follow_engine_move(trace, i);
+    if let Some(e) = crate::check::carried_delete(&trace.steps[i].event) {
+        w.engine_deleted.insert(e);
+    }
+}
+
 /// What the exact outcome leaves to the general statement for the rest of
 /// the run, because the merge knows nothing of it.
 ///
@@ -3318,7 +3342,9 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
 ///
 /// A rename, move or copy that touches a set-aside place (inside it, or a
 /// folder above it), or goes between home and a mount while home is set
-/// aside, makes the window inexact.
+/// aside, makes the window inexact. A place follows an engine's move of
+/// it or of a folder above it on the disk, and stays set aside where it
+/// was too ([`SetAside::follow_engine_move`]).
 #[derive(Default)]
 struct SetAside {
     /// Paths (NFC) of refusals, denials and files in use.
@@ -3374,6 +3400,37 @@ impl SetAside {
                 .any(|q| related(from, q) || related(to, q))
                 && self.in_bound_home(from, after) == self.in_bound_home(to, after)
         })
+    }
+
+    /// Takes note of an engine's move on its disk at step `i` of `trace`:
+    /// a denied path or a file in use at or below the moved item is set
+    /// aside at its new place too (3.10: an engine's move of a folder above
+    /// a file in use takes the file along, as `History` follows it; seed
+    /// 48134 of the generator at 1b0933a: the device followed Hearth's
+    /// move of a mount whose file it held in use, and the file waited at
+    /// its new path). The old place stays set aside: only ever more.
+    fn follow_engine_move(&mut self, trace: &Trace, i: usize) {
+        let Some(dev) = crate::check::engine_device(&trace.steps[i].event) else {
+            return;
+        };
+        let (Some(b), Some(a)) = (
+            trace.before(i).device(dev),
+            trace.steps[i].after.device(dev),
+        ) else {
+            return;
+        };
+        if let crate::check::DiskChange::Moved { from, to } =
+            crate::check::disk_change(&b.tree, &a.tree)
+        {
+            let (from, to) = (nfc_path(&from), nfc_path(&to));
+            let moved: Vec<String> = self
+                .places
+                .iter()
+                .filter(|p| is_within(p, &from))
+                .map(|p| format!("{to}{}", &p[from.len()..]))
+                .collect();
+            self.places.extend(moved);
+        }
     }
 
     /// Whether the violation `v` of the exact statement is of what is set
@@ -3435,7 +3492,12 @@ fn context(
 /// outcome of window `w`.
 /// `None` where the window's outcome turns out not to be fixed after all
 /// (see `by_names` below).
-fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Option<Vec<Violation>> {
+fn compare_exact(
+    trace: &Trace,
+    w: &Window,
+    i: usize,
+    unknown_hash: &BTreeSet<EntryId>,
+) -> Option<Vec<Violation>> {
     let after = &trace.steps[i].after;
     let mut out = Vec::new();
     let mut next_id = w.next_id;
@@ -3531,7 +3593,8 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Option<Vec<Violation>> 
         let Some(observed) = after.device(name) else {
             continue;
         };
-        let observed_tree = &observed.tree;
+        let agreed = with_unknown_hashes_agreed(&observed.tree, after, unknown_hash);
+        let observed_tree = &agreed;
         let observed = by_hearth_path(observed_tree);
         let candidates = device_candidates(s);
         if !candidates.iter().any(|c| by_hearth_path(c) == observed) {
@@ -3661,6 +3724,30 @@ fn device_candidates(s: &Settled) -> Vec<PathTree> {
     trees.iter().map(IdTree::to_paths).collect()
 }
 
+/// For [`compare_exact`]: a device's tree with each file of an entry
+/// whose hash Hearth does not know taken as Hearth's (the device verified
+/// its etag and size only, R19).
+fn with_unknown_hashes_agreed(
+    tree: &Shared,
+    after: &Snapshot,
+    unknown_hash: &BTreeSet<EntryId>,
+) -> Shared {
+    if unknown_hash.is_empty() {
+        return tree.clone();
+    }
+    let mut t = tree.as_ref().clone();
+    for (p, k) in &mut t.entries {
+        if let Kind::File { hash, .. } = k
+            && let Some(id) = after.server.tree.id_at(&nfc_path(p))
+            && unknown_hash.contains(&id)
+            && let Some(h) = after.server.tree.hash_at(&nfc_path(p))
+        {
+            hash.clone_from(h);
+        }
+    }
+    std::sync::Arc::new(t)
+}
+
 /// For [`compare_exact`] at settled point `i`: each entry of Hearth's
 /// tree at the window's start that the outcome (`server`) keeps is at the
 /// outcome's place (within its mount: a move between mounts may give a
@@ -3678,8 +3765,23 @@ fn entries_misplaced(w: &Window, server: &IdTree, after: &Snapshot, i: usize) ->
         // (An entry Hearth no longer has is no other entry's place: a
         // device's edit of an entry deleted on Hearth goes up as a new
         // file at its last synced path, R52 row B, which the merge
-        // keeps as the same node.)
+        // keeps as the same node. Unless an engine's write deleted it in
+        // the window: the outcome keeps the entry, so the delete took it,
+        // and whatever stands at its place is another entry; the eleventh
+        // review's note 12, a rename sent as a delete and a new file.)
         let Some(at) = after.server.tree.path_of(*entry).map(|p| nfc_path(p)) else {
+            if w.engine_deleted.contains(entry) {
+                out.push(Violation {
+                    guarantee: Guarantee::I7,
+                    step: Some(i),
+                    device: None,
+                    path: Some(want.clone()),
+                    expected: format!(
+                        "the model's settled outcome: Hearth's entry {entry} at this path"
+                    ),
+                    found: "the entry deleted by an engine's write".into(),
+                });
+            }
             continue;
         };
         if at != nfc_path(&want) {
