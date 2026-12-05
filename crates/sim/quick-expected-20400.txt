@@ -1,5 +1,4 @@
 # Quick seeds 20400 to 20799 (the fresh range of review 2026-12-01 P1),
 # run with `quick --model --first 20400 --count 400 --expect crates/sim/quick-expected-20400.txt`.
-seed-20471 E62 I10[World]+I3 no remote write without a seen condition[Model] @"Team"
-seed-20511 E65 I8[Engine]+I8[World]+I8 equal after convergence[Model]
-seed-20645 E70 I10[World]+I3 no remote write without a seen condition[Model] @"Team"
+# seed-20619: the model's checker alone (M1 in docs/sim-findings.md).
+seed-20619 M1 3.11 mass change pauses[Model] @""
