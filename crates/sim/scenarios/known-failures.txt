@@ -15,10 +15,12 @@ outside-check/nb-a-shares-folder-seen-missing-then-made-again-empty E78 expect[R
 # the lead's ruling (b) counts as there (sim-final-out/mass-guard-1-dcd8fc1.txt).
 mass-guard/mg-1-the-line-is-the-mounts-present-size M6 3.11 mass change pauses[Model] @""
 mass-guard/mg-5-the-line-counts-what-is-to-stay M6 3.11 mass change pauses[Model] @""
-# E79: the lead's ruling (a): files moved out of the mount, heard of in one
-# read, are no files that are to stay; the engine removes 51 of the 149 left
-# with no question (engine 6f067cd).
-mass-guard/mg-1c-a-move-out-heard-in-one-read-lowers-the-line E79 pause[World]
+# M8: the lead's ruling (a): files moved out of the mount, once heard of,
+# are no files that are to stay. The engine asks "191 of 200" (mg-1c) and,
+# after a quiet day ended the earlier count, "140 of 149" (mg-1d); the
+# model takes 949 for the line and reports both questions as not due.
+mass-guard/mg-1c-a-move-out-heard-in-one-read-lowers-the-line M8 3.11 mass change pauses[Model]
+mass-guard/mg-1d-a-quiet-day-ends-the-count-before-the-move-out M8 3.11 mass change pauses[Model]
 # M7: with deny-end in the trace the model holds a listing of a folder kept
 # for a listed item untrue (a deny lifted at a settle); for the model's author.
 regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name M7 I10 unsyncable items listed and untouched[Model] @"n1.md/n2.txt"
