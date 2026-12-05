@@ -56,15 +56,24 @@ three `rights-edit-*-back` pass too.
   birth-time merge, which only moved the timing) it fails
   (.work/logs/r22-seed20619-core-*.log, r25-s20619-full-replay-*.log).
   The world's own count of R1 had the same gap: another device's
-  change reached a device's count only as that device's own act. Now a
-  device's write carried out on Hearth (a replace, a delete, a move at
-  both its places) is a change by another side to every other device,
-  and the world finds the seed too (`pause[World]`; on the world before,
-  the model alone: .work/logs/h7-archive-oldworld.log, h1-seed20619-
-  newworld.log). Archived unshrunk as
-  seeds/e75-an-approved-replace-whose-folder-another-device-moved-counts-afresh.txt
-  (status open): the shrinker, keeping `pause[World]`, reaches the
-  finding below first.
+  change reached a device's count only as that device's own act
+  (81f47a1 made every other device take it at once). The lead's second
+  ruling narrows it: an approved item counts afresh only from the
+  moment the device has heard of the change (an answer of Hearth's feed
+  or listing); what it carries out under the approval before that is
+  covered. With the engine's fix (core-fix 57b151c) 48 of the 51
+  approved replaces of seed 20619 come before Lap's next read of the
+  feed and 3 after: under the line. The world now takes the web's and
+  other devices' changes at the device's next `changes`, `tree` or
+  `entry` answer (`Witness::unheard`). Failing first, on core-fix
+  57b151c in a scratch tree: the world of 81f47a1 reports
+  `pause[World]` (.work/logs/r34-20619-core57b151c-oldworld.log), the
+  narrowed world does not (r35-20619-core57b151c-newworld.log); on
+  6947237 the narrowed world does not either, and the model still
+  reports (its author follows the same ruling). Unit test
+  another_sides_change_counts_from_the_answer_that_tells_it. The seed
+  stays listed (and archived open, the model's outcome) until the
+  engine's fix and the model's are both in.
 - The simulator's own (classed by the lead's ruling, as for quick
   21253, 2026-12-05; found by the shrink of seed 20619,
   .work/logs/h2-seed20619-shrink.log, h8-replay-shrunk-world.log):
@@ -91,6 +100,17 @@ three `rights-edit-*-back` pass too.
   its readings of the limits (`crate::readings`) do not cover this race.
   The model's, for its author (.work/logs/p6-named-model-nfs-rights.log).
   Every other nfs twin and every `rights-*` scene passes the model.
+- M3 (quick seed 50, the model judging nfs since f286d2f; the world
+  finds nothing): on Desk (nfs) the web made the synced file `n6` an
+  empty folder, and Desk's person moves that folder to
+  `n1.md/n4.pdf/n8`; the engine makes `n1.md/n4.pdf/n8` and deletes the
+  folder `n6` on Hearth. Without birth times a folder with no known
+  child is never a move (docs/core-design.md, "A folder's identity",
+  rule 3, E36): the move reads as a delete and a new folder, and an
+  empty folder loses nothing. The model reports I1 (a folder deleted
+  that its person did not delete): its readings on nfs do not include
+  this one. The model's, for its author. Replay: .work/s50-archived.txt
+  (.work/logs/q1-681877d-quick.log, q2-s50-replay.log).
 - R18b (named `races/rights-rename-refused-1`,
   `races/rights-move-refused-2`): the lead's ruling of 2026-12-05 on a
   person's move or rename refused 403 `no_permission` against the rights
