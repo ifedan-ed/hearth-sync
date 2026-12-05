@@ -413,7 +413,10 @@ pub struct History {
     /// `no_permission` although the rights the device held for its mount
     /// allowed it, with where it stands ([`RightsRefusal`]), until the
     /// mounts answer after it takes the rights away, or a write there is
-    /// carried out: the lead's rulings of 2026-12-05, "the device reads
+    /// answered (carried out, its answer lost, or refused with another
+    /// code: the lead, 2026-12-05, "the device did send again; the new
+    /// answer is judged by its own rule"): the lead's rulings of
+    /// 2026-12-05, "the device reads
     /// the mounts again at once, one read a refusal, and plans on that
     /// answer" (writes; and moves, R18 with R46). For a move, its source
     /// and its target.
@@ -1529,13 +1532,21 @@ impl History {
                     self.rights_refusals.insert(key, (r.kind.clone(), state));
                 }
             }
-            crate::trace::Outcome::Done | crate::trace::Outcome::AnswerLost => {
+            // The write sent again (or another write there) and answered:
+            // carried out, its answer lost, or refused with another code
+            // (412, 409, 507, or a 403 against rights the device does not
+            // hold). The device did send again; the new answer is judged
+            // by its own rule (the lead, 2026-12-05). Only a request whose
+            // answer never came ends nothing.
+            crate::trace::Outcome::Done
+            | crate::trace::Outcome::AnswerLost
+            | crate::trace::Outcome::Refused(..) => {
                 for place in &places {
                     self.rights_refusals
                         .remove(&(device.clone(), place.clone()));
                 }
             }
-            _ => {}
+            crate::trace::Outcome::Failed => {}
         }
         match &r.outcome {
             crate::trace::Outcome::Refused(_, code) => {

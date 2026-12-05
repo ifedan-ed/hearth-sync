@@ -2418,6 +2418,24 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### The 403 rules' end and their window (2026-12-05)
+
+Three items of the lead on the merged 403 work (140d7b8, "The ninth
+review's findings 3, 4 and 6" below).
+
+(a) What ends an owed refusal. Built: a carried-out write, a lost answer
+or a mounts answer. The lead: a re-sent write answered with another code
+(412, 409, 507) ends it too, "the device did send again; the new answer
+is judged by its own rule", or a correct device is reported. Now any
+answered request at the refusal's places ends it (`History::note_refusals`:
+carried out, answer lost, or refused, other than a 403 `no_permission`
+against the rights held, which is the second refusal); only a request
+whose answer never came ends nothing.
+`ruling_403_a_write_sent_again_and_answered_another_code_owes_nothing`
+(507 then listed `refused:quota`: nothing found; 412 and 409: the 403
+rule owes nothing); its companion `ruling_403_companion_an_unanswered_send_ends_no_owed_refusal`
+(a send whose answer never came, and no send after the read: still owed).
+
 ### The ninth review's findings 5, 7, 8 and 9 (2026-12-05)
 
 docs/reviews/2026-12-05-model-delta-2.md (review-model8). Each probe

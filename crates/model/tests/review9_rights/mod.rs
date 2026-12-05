@@ -202,17 +202,29 @@ fn move_run(text: &str, acts: &str, listed: &[(ListedAt, &str)]) -> Trace {
 }
 
 /// The same for a person's edit: `r` the upload refused 403, `m` a
-/// mounts read; `s`, last, the stand-in's own steps (the upload sent and
-/// carried out).
+/// mounts read; the upload sent again and answered `q` 507 `quota`, `p`
+/// 412, `c` 409, or `f` never answered (the request failed); `s`, last,
+/// the stand-in's own steps (the upload sent and carried out).
 fn edit_run(text: &str, acts: &str, listed: &[(ListedAt, &str)]) -> Trace {
     let (full, at) = last_fault(text);
     let mut t = full.clone();
     t.steps.truncate(at + 1);
     for a in acts.chars() {
+        let again = |status: u16, code: &str| Outcome::Refused(status, code.into());
         match a {
             'r' => {
                 let k = the_upload(&t);
                 request(&mut t, "Desk", k, refused_403());
+            }
+            'q' | 'p' | 'c' | 'f' => {
+                let k = the_upload(&t);
+                let outcome = match a {
+                    'q' => again(507, "quota"),
+                    'p' => again(412, "changed"),
+                    'c' => again(409, "conflict"),
+                    _ => Outcome::Failed,
+                };
+                request(&mut t, "Desk", k, outcome);
             }
             'm' => request(&mut t, "Desk", RequestKind::Mounts, Outcome::Done),
             's' => {
@@ -538,4 +550,45 @@ fn review9_companion_6_a_delete_carried_out_does_not_end_what_the_507_said() {
         "g0's delete was not sent"
     );
     assert_eq!(found(&t), vec![], "{}", shown(&t));
+}
+
+// ---- The 403 rule's end: the write sent again, answered another way ----
+
+/// The lead, 2026-12-05: an owed refusal is ended by a carried-out
+/// write, a lost answer or a mounts answer, and also by the write sent
+/// again and answered with another code (412, 409, 507): "the device did
+/// send again; the new answer is judged by its own rule". Refused 403
+/// against the rights held, the mounts read (they confirm the rights),
+/// the upload sent again: answered 507, listed `refused:quota`, nothing
+/// is found; answered 412 or 409, the 403 rule owes nothing (what the
+/// device then does is the other answer's to judge).
+#[test]
+fn ruling_403_a_write_sent_again_and_answered_another_code_owes_nothing() {
+    let quota = [
+        (dev("Team/x"), "refused:quota"),
+        (hearth("Team/x"), "refused:quota"),
+    ];
+    let t = edit_run(RIGHTS_EDIT_BACK, "rmq", &quota);
+    assert_eq!(found(&t), vec![], "rmq:\n{}", shown(&t));
+    for acts in ["rmp", "rmc"] {
+        let t = edit_run(RIGHTS_EDIT_BACK, acts, &[]);
+        let v = found(&t);
+        assert!(!v.iter().any(owed), "{acts}: found {v:?}");
+    }
+}
+
+/// Its companion: a write sent again whose answer never came ends
+/// nothing, and the refusal is still owed at the settled point; so is
+/// one never sent again after the read.
+#[test]
+fn ruling_403_companion_an_unanswered_send_ends_no_owed_refusal() {
+    for acts in ["rmf", "rm"] {
+        let t = edit_run(RIGHTS_EDIT_BACK, acts, &[]);
+        let v = found(&t);
+        assert!(
+            v.iter()
+                .any(|v| owed(v) && v.path.as_deref() == Some("Team/x")),
+            "{acts}: found {v:?}"
+        );
+    }
 }
