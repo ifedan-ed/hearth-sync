@@ -496,7 +496,7 @@ impl<S: Store> Engine<S> {
         // its question showed, and the count below then counts only what
         // is planned beyond them (`approve_what_was_shown`).
         if let Some(answer) = self.mass_approved.take() {
-            self.approve_what_was_shown(answer)?;
+            self.approve_what_was_shown(answer, env.clock)?;
         }
         let mut counted =
             self.mass_change(planned.iter().chain(ahead.iter()), &mounts, env.clock)?;
@@ -912,10 +912,28 @@ impl<S: Store> Engine<S> {
     /// when the plan shrank before that pass, and nine more files brought
     /// a second question naming sixty (the simulator's seed 21253): the
     /// items still planned are among those shown, so they are approved.
-    fn approve_what_was_shown(&mut self, answer: ShownMassChange) -> EngineResult<()> {
+    ///
+    /// A count whose quiet period had run out when the question was asked
+    /// was counted from zero by that question: its stored row and marks
+    /// are of the count that ended. They end first (`DelMassCount`, in
+    /// the batch before the approvals), and the answered count starts as
+    /// a new one. Written back with the old row's stamp, the count that
+    /// followed found it ended again, set the approvals aside, and asked
+    /// the same question after every answer until the slow timer's next
+    /// reading (the fifth review, F1).
+    fn approve_what_was_shown(
+        &mut self,
+        answer: ShownMassChange,
+        clock: &dyn Clock,
+    ) -> EngineResult<()> {
         let mut b = Vec::new();
         let kept = self.store.mass_counts()?;
         for ((mount, side), items) in answer.items {
+            let row = kept.iter().find(|r| r.mount == mount && r.side == side);
+            let ran_out = row.is_some_and(|r| self.quiet_ran_out(r, clock));
+            if ran_out {
+                b.push(Write::DelMassCount(mount.clone(), side));
+            }
             // Each item shown, as it was shown. One of a database older
             // than schema 14 has no kind to carry: it is left counted, and
             // its next plan counts it afresh (in doubt, the guard asks).
@@ -936,13 +954,16 @@ impl<S: Store> Engine<S> {
             // did not show stays counted, not approved, and stays in the
             // count (none is expected: nothing is counted while the
             // question stands).
+            if ran_out {
+                continue;
+            }
             let unshown = self
                 .store
                 .mass_counted_nodes(&mount, side)?
                 .into_iter()
                 .filter(|n| !items.contains_key(n))
                 .count();
-            if let Some(row) = kept.iter().find(|r| r.mount == mount && r.side == side) {
+            if let Some(row) = row {
                 b.push(Write::PutMassCount(MassCountRow {
                     count: u64::try_from(unshown).unwrap_or(u64::MAX),
                     examples: Vec::new(),
