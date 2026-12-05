@@ -865,7 +865,7 @@ impl<'a> Planner<'a> {
             && let Some(prec) = self.store.node(p)?
             && ((prec.mount != rec.mount
                 && self.mounts.get(&prec.mount).is_some_and(MountRow::has_left))
-                || self.inside_departed_folder(&rec)?)
+                || self.left_with_a_departed_folder(&rec)?)
             && self.local_place(&rec) != view::base_place(&rec)
         {
             return self.split_local(&rec);
@@ -1302,6 +1302,40 @@ impl<'a> Planner<'a> {
                 .node(c)?
                 .and_then(|r| r.local)
                 .and_then(|l| l.parent);
+        }
+        Ok(false)
+    }
+
+    /// Whether a node stays, on the disk, in the folder of a share that has
+    /// left (`inside_departed_folder`), and not only for now: no folder
+    /// between it and the departed folder is one Hearth holds in a mount
+    /// this device syncs. Such a folder follows Hearth's place, out of the
+    /// departed folder, and takes the node with it (Hearth moved it out of
+    /// the share before the share left): a move by the person into it is a
+    /// move into that synced folder (the rc20 family at 150,000: 279 cases
+    /// taken for moves into the departed share, the item's copy kept there
+    /// and listed nowhere, when the folder they were in went home).
+    fn left_with_a_departed_folder(&self, rec: &NodeRecord) -> StoreResult<bool> {
+        let mut cur = rec.local.as_ref().and_then(|l| l.parent);
+        for _ in 0..10_000 {
+            let Some(c) = cur else {
+                return Ok(false);
+            };
+            if self.unselected.contains(&c)
+                && self.problems.get(&c) == Some(&ProblemKind::MountGone)
+            {
+                return Ok(true);
+            }
+            let crec = self.store.node(c)?;
+            if crec
+                .as_ref()
+                .and_then(|r| r.remote.as_ref())
+                .and_then(|r| self.mounts.get(&r.mount))
+                .is_some_and(|m| m.selected && !m.has_left())
+            {
+                return Ok(false);
+            }
+            cur = crec.and_then(|r| r.local).and_then(|l| l.parent);
         }
         Ok(false)
     }
@@ -2651,7 +2685,7 @@ impl<'a> Planner<'a> {
                 // Nor a copy in a folder of another mount inside the
                 // departed mount's folder: never sent either (seed 220727,
                 // the file of `q` moved there, after the rule above).
-                && !self.inside_departed_folder(&crec)?
+                && !self.left_with_a_departed_folder(&crec)?
                 && crec
                     .local
                     .as_ref()

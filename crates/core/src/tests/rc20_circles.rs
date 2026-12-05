@@ -683,3 +683,21 @@ fn known_departed_exclusion() {
         .collect();
     assert_cases("departed", &cases);
 }
+
+/// Cases of the search at 150,000 for this round's rules, each failing
+/// without its rule: 43938, 50074 and 60311 end with a copy kept in the
+/// departed share's folder and listed nowhere when the person's move into a
+/// folder there is taken for a move into the share, though Hearth holds
+/// that folder in a mount still synced (`left_with_a_departed_folder`);
+/// 82452 and 137173, a folder the person removed waiting for one child
+/// while another arrived on Hearth (stale waits: the folder an entry comes
+/// into decides again, `upsert`).
+#[test]
+fn known_departure_round_cases() {
+    let all = sampled_cases(137_174);
+    let cases: Vec<Case> = [43_938usize, 50_074, 60_311, 82_452, 137_173]
+        .iter()
+        .map(|i| all[*i].clone())
+        .collect();
+    assert_cases("departure_round", &cases);
+}
