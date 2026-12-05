@@ -430,9 +430,10 @@ pub struct Engine<S: Store> {
     /// goes once more. A second refusal while the node is in this set
     /// is against rights just confirmed, a server that contradicts
     /// itself: listed `read_only`, and left to a change of the item or
-    /// of the mounts, with no timer and no further request. In memory:
-    /// a start plans a listed item again, which costs one write and
-    /// one mounts read.
+    /// of the mounts, with no timer and no further request. A fact about
+    /// Hearth: dropped with the rest at `epoch`, `ahead` or `invalid`
+    /// (`drop_held_of_mount`, R22). In memory: a start plans a listed
+    /// item again, which costs one write and one mounts read.
     refused_against_held_rights: BTreeSet<NodeId>,
     orphan_temps_pending: bool,
     /// Items found under one of the engine's moving names that no node or

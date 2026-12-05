@@ -377,3 +377,85 @@ fn a_refused_rename_the_held_rights_explain_reads_no_mounts() {
         assert_eq!(w.remote.files().len(), 2, "{lost}: f.txt and the copy");
     }
 }
+
+/// R22 for the note of a refusal against the held rights: it is a fact
+/// about Hearth, so a restore (`epoch`), a cursor `ahead` of Hearth's or
+/// one Hearth calls `invalid` ends it with everything else held of the
+/// mount (`drop_held_of_mount`). A new file refused twice (a server that
+/// contradicts itself) is listed `read_only`; after the restore the
+/// file is sent again and refused once more, which is a FIRST refusal:
+/// one read of the mounts, and it goes up. Before, the note outlived the
+/// restore, that refusal counted as the second, and the file stayed
+/// listed and unsent with every right given (the fourth review, must
+/// fix 1).
+#[test]
+fn a_refusal_against_held_rights_is_forgotten_at_a_restore() {
+    refusal_forgotten_with_the_mounts_past("epoch");
+}
+
+/// The same for a cursor ahead of Hearth's.
+#[test]
+fn a_refusal_against_held_rights_is_forgotten_at_a_cursor_ahead() {
+    refusal_forgotten_with_the_mounts_past("ahead");
+}
+
+/// The same for a cursor Hearth calls invalid.
+#[test]
+fn a_refusal_against_held_rights_is_forgotten_at_an_invalid_cursor() {
+    refusal_forgotten_with_the_mounts_past("invalid");
+}
+
+/// The scene of the three above; `how` is the way the mount's past
+/// ends: `epoch`, or the reason of a `cursor_expired`.
+fn refusal_forgotten_with_the_mounts_past(how: &str) {
+    use crate::remote::Details;
+    let (mut w, mut e) = synced(51_080, VolumeRules::LINUX, &[(&["f.txt"], b"c1")]);
+    w.fs.write(&["new.txt"], b"new here");
+    refuse(&mut w, "create_file");
+    refuse(&mut w, "create_file");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(w.remote.faults.is_empty(), "{how}: refused twice");
+    assert_eq!(
+        listed(&e),
+        [(ProblemKind::ReadOnly, "new.txt".to_owned())],
+        "{how}"
+    );
+    if how == "epoch" {
+        w.remote.new_epoch("restored");
+    } else {
+        w.remote.faults.push_back(Fault::RefuseWith(
+            "changes".into(),
+            410,
+            "cursor_expired".into(),
+            Box::new(Details {
+                reason: Some(how.into()),
+                ..Details::default()
+            }),
+        ));
+    }
+    e.notify(Event::RemoteHint);
+    // The resync's own reading first, then the file's new try,
+    // refused once.
+    for _ in 0..BOUND {
+        if w.remote.faults.is_empty() {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert!(w.remote.faults.is_empty(), "{how}: the resync began");
+    refuse(&mut w, "create_file");
+    let from = w.remote.log.len();
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(w.remote.faults.is_empty(), "{how}: refused after it");
+    assert_eq!(sent(&w, from, "create_file"), 2, "{how}");
+    assert_eq!(
+        w.remote.read_path(&["new.txt"]).as_deref(),
+        Some(&b"new here"[..]),
+        "{how}: up after one refusal since the restore: {:?}",
+        listed(&e)
+    );
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+}
