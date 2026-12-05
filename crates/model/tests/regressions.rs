@@ -26022,3 +26022,66 @@ fn sim_22756_a_folder_renamed_then_made_a_file_may_be_moved_first() {
         all_found(&t)
     );
 }
+
+/// The simulator's seed 22768 and the lead's ruling (E84): after a store
+/// cut took the record of its upload, Work's new life reads the changes
+/// (Hearth holds `n3` with `c9`, its disk `n3` with `c9`, no row) and
+/// sends the bytes again (refused 409). The creation row of 3.5 adopts
+/// equal files as one node with no transfer. Built from the stand-in's
+/// run of Work's new file: its row then dropped (the lost record), a
+/// changes answer, and the upload again.
+#[test]
+fn sim_22768_an_equal_file_with_no_row_is_adopted_not_sent_again() {
+    use hearth_sync_model::trace::{Outcome, Request, RequestKind, Step};
+    let text = "hearth-sync-scenario 2\nseed 22768\ndevice \"Work\" hfsplus -18000\n---\n\
+        \"Work\" create \"n3\" c9\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let mut after = t.steps.last().expect("a step").after.clone();
+    assert_eq!(
+        after.server.tree.hash_at("n3").map(String::as_str),
+        Some("c9")
+    );
+    let d = after.devices.get_mut("Work").expect("Work");
+    d.synced = edited(&d.synced, |s| {
+        s.entries.remove("n3");
+        s.ids.remove("n3");
+    });
+    let step = |action: RequestKind, outcome: Outcome, after: &Snapshot| {
+        Step::new(
+            Event::Engine {
+                device: "Work".into(),
+                action: EngineAction::Request(Request {
+                    kind: action,
+                    outcome,
+                }),
+            },
+            after.clone(),
+        )
+    };
+    t.steps.push(Step::new(
+        Event::Engine {
+            device: "Work".into(),
+            action: EngineAction::Died,
+        },
+        after.clone(),
+    ));
+    t.steps
+        .push(step(RequestKind::Changes, Outcome::Done, &after));
+    t.steps.push(step(
+        RequestKind::Upload {
+            path: "n3".into(),
+            entry: None,
+            hash: "c9".into(),
+        },
+        Outcome::Refused(409, "exists".into()),
+        &after,
+    ));
+    let v = check_trace(&t, &CheckConfig::plan_defaults());
+    assert!(
+        v.iter().any(|v| v
+            .expected
+            .starts_with("a file equal on both sides with no row adopted as one node")),
+        "{}",
+        all_found(&t)
+    );
+}

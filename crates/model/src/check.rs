@@ -236,6 +236,7 @@ fn check_exact(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_i9(trace));
     out.extend(check_i10(trace));
     out.extend(check_i11(trace));
+    out.extend(check_equal_adopted(trace));
     out.extend(check_i12(trace));
     out.extend(check_mass_change(trace, cfg));
     out.extend(check_one_disk_change_per_step(trace));
@@ -7307,6 +7308,55 @@ fn steps_aside(write: &Write, path: &str, dev: &str, run_end: &ServerView) -> bo
         }
         _ => false,
     }
+}
+
+/// sync.md 3.5's creation row "file and file, equal hash: adopt as one
+/// node, no transfer", after a lost record too (I12; the plan on equal
+/// contents adopted after a lost database): a device that has heard
+/// (a changes or tree answer) that Hearth holds at a path the content its
+/// own file there holds, and has no synced row there, adopts it; it never
+/// uploads that content to that path again (the lead's ruling on the
+/// simulator's seed 22768, E84: after a store cut the new life sent the
+/// bytes again, refused 409).
+#[must_use]
+pub fn check_equal_adopted(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    // Per device, the step of its last changes or tree answer.
+    let mut heard: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        let Some((dev, r)) = request(&step.event) else {
+            continue;
+        };
+        if matches!(r.kind, RequestKind::Changes | RequestKind::Tree) && r.outcome == Outcome::Done
+        {
+            heard.insert(dev, i);
+            continue;
+        }
+        let RequestKind::Upload { path, hash, .. } = &r.kind else {
+            continue;
+        };
+        let (Some(&at), Some(d)) = (heard.get(dev), trace.before(i).device(dev)) else {
+            continue;
+        };
+        let told = &trace.steps[at].after.server.tree;
+        let now = &trace.before(i).server.tree;
+        let p = nfc_path(path);
+        let equal_everywhere = told.hash_at(&p) == Some(hash)
+            && now.hash_at(&p) == Some(hash)
+            && told.id_at(&p) == now.id_at(&p)
+            && d.tree.hash_at(path) == Some(hash);
+        if equal_everywhere && d.synced.id_at(&p).is_none() {
+            out.push(violation(
+                Guarantee::I11,
+                i,
+                Some(dev),
+                Some(path),
+                "a file equal on both sides with no row adopted as one node, with no transfer (3.5's creation row; I12)".into(),
+                format!("{hash} uploaded again, which Hearth held there as the device had heard"),
+            ));
+        }
+    }
+    out
 }
 
 /// I11 (sync.md 2): "A crash at any instruction ... and any network
