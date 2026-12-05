@@ -3601,11 +3601,15 @@ impl<'a> Planner<'a> {
         inside: NodeId,
         target: Option<NodeId>,
     ) -> StoreResult<Decision> {
+        // The folders on the way down to the target, the target first.
+        let down = self.way_up(me, target)?.unwrap_or_default();
         if let Some(t) = target
             && t != me
             && self.problems.contains_key(&t)
         {
-            self.ways.borrow_mut().insert(me, vec![inside]);
+            let mut watch = vec![inside];
+            watch.extend(down.iter().copied().filter(|n| *n != t));
+            self.watch_way(me, watch);
             return Ok(Decision::Wait(Some(t)));
         }
         // From the folder that should leave first, then from each folder
@@ -3613,24 +3617,36 @@ impl<'a> Planner<'a> {
         // inside a listing: seed 113860, where the folder inside waited
         // behind a folder of a name Hearth refuses below it).
         let mut starts = vec![Some(inside)];
-        starts.extend(
-            self.way_up(me, target)?
-                .unwrap_or_default()
-                .into_iter()
-                .rev()
-                .map(Some),
-        );
+        starts.extend(down.into_iter().rev().map(Some));
         self.wait_on_the_way(me, &starts)
     }
 
     fn wait_on_the_way(&self, me: NodeId, starts: &[Option<NodeId>]) -> StoreResult<Decision> {
         for start in starts.iter().flatten() {
             if let Some((listed, way)) = self.listed_on_the_way(me, *start)? {
-                self.ways.borrow_mut().insert(me, way);
+                // Watched: every start (the folders the node should pass
+                // or enter, whose change may open its way even where the
+                // walk from them found the listed item at once) and the
+                // way walked (the fourteenth review's F3: a way of no node
+                // watched nothing, and a third device's move of the folder
+                // to enter woke nothing).
+                let mut watch: Vec<NodeId> = starts.iter().flatten().copied().collect();
+                watch.extend(way);
+                watch.retain(|n| *n != listed);
+                self.watch_way(me, watch);
                 return Ok(Decision::Wait(Some(listed)));
             }
         }
         Ok(Decision::Wait(None))
+    }
+
+    /// Records the nodes whose change wakes `me` (`take_ways`), each once,
+    /// `me` left out.
+    fn watch_way(&self, me: NodeId, mut way: Vec<NodeId>) {
+        way.retain(|n| *n != me);
+        way.sort();
+        way.dedup();
+        self.ways.borrow_mut().insert(me, way);
     }
 
     /// Whether a node waits, directly or through others, for a listed node

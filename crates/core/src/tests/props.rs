@@ -1457,3 +1457,8 @@ fn regression_at_rest_a_folder_waiting_behind_a_listed_name_writes_nothing() {
     let r = run_checked(&mut w, e, None, VolumeRules::WINDOWS);
     assert!(r.is_ok(), "{:?}", r.err());
 }
+
+/// The fourteenth review's search: three devices, stops, power cuts,
+/// shares leaving, refusals (with its own oracle, `waits_hold_when_decided_again`).
+#[path = "rc20_circles.rs"]
+mod rc20_circles;

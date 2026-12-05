@@ -2,6 +2,35 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the fourteenth review (origin/review-core20, a85670a): ways woken after a start and through the folder to enter (F2, F3), the round's survivors (F6)
+
+- F2 (the lead's ruling): at a start the nodes waiting behind a listing
+  of any kind are planned again (`start_recover`), since the ways that
+  wake them are memory; nothing is sent for the listed item itself. An
+  item listed for a lock, a full quota or a scan is not planned again at
+  a start (E23), and its waiters stayed apart until the slow timer's
+  hour. Scene P1 (`tests::rc20_probes`), with a lock and a start, fails
+  at the merge of 284ffdc (c23-before.log). The texts at
+  `Engine::watching` and the thirteenth review's entry below said every
+  listed item was planned again; corrected.
+- F3: a wait behind a listing watches every start of its walk (the
+  folder that should leave, the folders on the way down to the folder
+  to enter, and that folder) as well as the way walked
+  (`Planner::watch_way`). A walk that found the listed item at once
+  watched nothing, and a third device's move of the folder to enter woke
+  nothing. The review's `known_stale_waits` (five cases of its search,
+  on its oracle `waits_hold_when_decided_again`) fail at the merge of
+  284ffdc and pass now.
+- F6: the ways' upkeep and the stall's reset have tests now:
+  `Engine::stale_ways` (memory naming a node gone or no longer waiting)
+  is empty at rest in O1, O2, P3 and P4; `a_stall_replan_is_reset_by_a_planned_operation`;
+  and `known_mutant_cases` (six cases of the review's search: five end
+  with stale waits when every listed node holds, one `Stuck` when the
+  walk follows Hearth's side alone).
+- The review's search is `tests::props::rc20_circles` (`sampled`, run by
+  name with `HEARTH_CIRCLE_CASES`; `replay`; the two known lists in every
+  run), with its own oracle until the kit's (F4) is merged.
+
 ## 2026-12-05: an upload given up when its mount leaves leaves the journal once its abort is answered (the fourteenth review, blocking)
 
 When a share left while an upload's session was open, the departure gave
@@ -77,8 +106,8 @@ circles helper's (core-fix-circles). This entry is the rest.
   waits for that item, inside its listing (E10), and is woken as well by
   a change of any node on the way before it (`Planner::take_ways`, kept
   by the engine as `watching` and `watched_by`, woken in
-  `Engine::commit`; memory only: at a start every listed item is planned
-  again, which wakes those waiting for it). The way is walked on
+  `Engine::commit`; memory only: at a start every node waiting behind a
+  listing is planned again, the fourteenth review's F2). The way is walked on
   whichever side each node moves (`blocker_on_either_side`), ends at the
   waiting node itself (a circle, never a wait for itself) and at a node
   already waiting inside a listing. The observation shows the nodes
