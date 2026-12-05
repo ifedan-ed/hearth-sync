@@ -114,6 +114,7 @@ impl<S: Store> Engine<S> {
         if let Some(record) = record {
             self.commit(vec![Write::PutMeta(MetaKey::VolumeFacts, record)])?;
         }
+        self.name_keys_for_these_rules()?;
         for dir in [
             layout::engine_dir(),
             layout::tmp_dir(),
@@ -130,6 +131,39 @@ impl<S: Store> Engine<S> {
         self.take_stock_of_recovered(env)?;
         self.stage = Stage::Recover;
         Ok(true)
+    }
+
+    /// The stored name keys, built by this start's rules (`MetaKey::NameKeys`):
+    /// where the stored rule is another (or none), every local row's key
+    /// is built again, in one batch with the new rule, before the scan or
+    /// a plan reads a row by key. A folder holds no two names the volume
+    /// takes as one, so keys built by the volume's own comparison never
+    /// meet in one folder; where they do, the batch fails and the start
+    /// with it, loudly (the rule would be wrong for this volume).
+    ///
+    /// Cost: one read of every node, once per change of rule; nothing at
+    /// any other start but the read of one meta value.
+    fn name_keys_for_these_rules(&mut self) -> EngineResult<()> {
+        let rule = self.cfg.volume.key_rule();
+        if self.store.meta(MetaKey::NameKeys)?.as_deref() == Some(rule.as_str()) {
+            return Ok(());
+        }
+        let mut b = Vec::new();
+        for n in self.store.all_nodes()? {
+            let Some(mut local) = self.store.node(n)?.and_then(|r| r.local) else {
+                continue;
+            };
+            // A row holds only a name the scanner could key (UTF-8).
+            let Some(key) = crate::names::name_key(&local.name, &self.cfg.volume) else {
+                continue;
+            };
+            if key != local.key {
+                local.key = key;
+                b.push(Write::PutLocal(local));
+            }
+        }
+        b.push(Write::PutMeta(MetaKey::NameKeys, rule));
+        self.commit(b)
     }
 
     /// The volume's facts at a start (docs/sync.md 3.8; docs/core-design.md,

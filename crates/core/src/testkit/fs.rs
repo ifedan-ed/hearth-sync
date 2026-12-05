@@ -128,9 +128,11 @@ struct Inode {
 /// How a case-insensitive fake volume compares two names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameCompare {
-    /// By the engine's own key, NFC then simple case folding: two Unicode
-    /// forms of one name are one name, as on APFS.
-    Key,
+    /// As APFS compares, by the kit's own reading of it (`apfs_fold`, not
+    /// the engine's key): the decomposed name, each character by Unicode's
+    /// full case folding, so two Unicode forms of one name are one name,
+    /// and `ß`, `ẞ` and `ss` are one (measured on APFS, 2026-12-05).
+    Folded,
     /// By code points, each character put through an upper-case table one
     /// to one, with no normalisation, as NTFS and FAT compare (docs/sync.md
     /// 3.8: "different code points are different names"). The Angstrom
@@ -139,6 +141,11 @@ pub enum NameCompare {
     /// makes for a volume with Windows' rules; set `Key` on one to build a
     /// volume that holds one form (none of the measured systems with
     /// Windows' rules does).
+    ///
+    /// The upper-case table is the kit's own reading of NTFS's
+    /// (`upcase_code_points`), measured on two NTFS drives (2026-12-05):
+    /// no letter outside ASCII is upper-cased into it, and none beyond
+    /// the Basic Multilingual Plane.
     CodePoints,
 }
 
@@ -269,7 +276,7 @@ impl FakeFs {
             names: if rules.windows_names {
                 NameCompare::CodePoints
             } else {
-                NameCompare::Key
+                NameCompare::Folded
             },
             volume: 7,
             capacity: 1 << 40,
@@ -479,6 +486,13 @@ impl FakeFs {
         {
             return true;
         }
+        if self
+            .rules
+            .max_name_nfd_utf16
+            .is_some_and(|m| crate::names::nfd_utf16_len(text) > m)
+        {
+            return true;
+        }
         self.rules.windows_names
             && (text.ends_with('.')
                 || text.ends_with(' ')
@@ -513,11 +527,13 @@ impl FakeFs {
                 NameAnswer::Kept
             }
         };
-        let folds = self.rules.case_insensitive;
-        let forms_one = folds && self.names == NameCompare::Key;
+        let folds = self.rules.case_insensitive();
+        let forms_one = folds && self.names == NameCompare::Folded;
         VolumeFacts {
             ascii_case_one_name: Fact::Measured(folds),
             accented_case_one_name: Fact::Measured(folds),
+            long_s_one_name: Fact::Measured(self.one_name("\u{17f}", "s")),
+            sharp_s_one_name: Fact::Measured(self.one_name("\u{df}", "ss")),
             forms_one_name: Fact::Measured(forms_one),
             angstrom_one_name: Fact::Measured(forms_one),
             listed_composed: Fact::Measured(ListedForm::AsGiven),
@@ -536,6 +552,7 @@ impl FakeFs {
                 two_byte_128: answer(&"\u{e9}".repeat(128)),
                 two_byte_255: answer(&"\u{e9}".repeat(255)),
             }),
+            three_byte_255: Fact::Measured(answer(&"\u{4e00}".repeat(255))),
             births: Fact::Measured(if self.birth_times {
                 Births::Kept {
                     through_rename_and_write: true,
@@ -689,6 +706,19 @@ impl FakeFs {
         }
     }
 
+    /// Whether the volume takes two names as one, as `lookup` compares.
+    fn one_name(&self, a: &str, b: &str) -> bool {
+        if !self.rules.case_insensitive() {
+            return a == b;
+        }
+        match self.names {
+            NameCompare::CodePoints => {
+                upcase_code_points(a.as_bytes()) == upcase_code_points(b.as_bytes())
+            }
+            NameCompare::Folded => apfs_fold(a.as_bytes()) == apfs_fold(b.as_bytes()),
+        }
+    }
+
     /// The entry of a folder under a name, as the volume compares names.
     fn lookup(&self, dir: u128, name: &[u8]) -> Option<(Vec<u8>, u128)> {
         let Content::Dir(entries) = &self.inodes.get(&dir)?.content else {
@@ -699,7 +729,7 @@ impl FakeFs {
         }
         // A case-sensitive volume (ext4) keeps names as bytes: two
         // normalisations of one name are two files there.
-        if !self.rules.case_insensitive {
+        if !self.rules.case_insensitive() {
             return None;
         }
         if self.names == NameCompare::CodePoints {
@@ -711,11 +741,10 @@ impl FakeFs {
                 .find(|(n, _)| upcase_code_points(n).as_ref() == Some(&up))
                 .map(|(n, i)| (n.clone(), *i));
         }
-        let k = self.key(name);
-        k.as_ref()?;
+        let k = apfs_fold(name)?;
         entries
             .iter()
-            .find(|(n, _)| self.key(n) == k)
+            .find(|(n, _)| apfs_fold(n).as_ref() == Some(&k))
             .map(|(n, i)| (n.clone(), *i))
     }
 
@@ -1522,12 +1551,59 @@ fn upcase_code_points(name: &[u8]) -> Option<String> {
             .map(|c| {
                 let mut up = c.to_uppercase();
                 match (up.next(), up.next()) {
-                    (Some(u), None) => u,
+                    // Measured on NTFS: the dotless i and the long s stay
+                    // apart from `I` and `S` (nothing outside ASCII is
+                    // upper-cased into it), and the table holds one entry
+                    // per UTF-16 unit, so a character of two units stays.
+                    (Some(u), None)
+                        if (c.is_ascii() || !u.is_ascii()) && u32::from(c) <= 0xFFFF =>
+                    {
+                        u
+                    }
                     _ => c,
                 }
             })
             .collect(),
     )
+}
+
+/// A name as APFS compares it (`NameCompare::Folded`): decomposed, each
+/// character by Unicode's full case folding (CaseFolding.txt, status C
+/// and F, read here from the file the repository keeps), composed again.
+/// The kit's own reading, apart from the engine's key, so a scene shows
+/// where the engine's key and the volume differ. None for a name that is
+/// not UTF-8.
+fn apfs_fold(name: &[u8]) -> Option<String> {
+    use unicode_normalization::UnicodeNormalization;
+    static FOLD: std::sync::OnceLock<BTreeMap<char, String>> = std::sync::OnceLock::new();
+    let fold = FOLD.get_or_init(|| {
+        let mut m = BTreeMap::new();
+        for line in include_str!("../../data/CaseFolding-18.0.0.txt").lines() {
+            let fields: Vec<&str> = line
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .split(';')
+                .map(str::trim)
+                .collect();
+            if fields.len() < 3 || !(fields[1] == "C" || fields[1] == "F") {
+                continue;
+            }
+            let ch =
+                |h: &str| char::from_u32(u32::from_str_radix(h, 16).expect("hex")).expect("a char");
+            m.insert(
+                ch(fields[0]),
+                fields[2].split(' ').map(ch).collect::<String>(),
+            );
+        }
+        m
+    });
+    let s = std::str::from_utf8(name).ok()?;
+    let folded: String = s
+        .nfd()
+        .map(|c| fold.get(&c).cloned().unwrap_or_else(|| c.to_string()))
+        .collect();
+    Some(folded.nfc().collect())
 }
 
 #[cfg(test)]
@@ -1614,7 +1690,7 @@ mod tests {
             let mut fs = FakeFs::new(VolumeRules::WINDOWS);
             assert_eq!(fs.names, NameCompare::CodePoints, "Windows' default");
             if !by_code_point {
-                fs.names = NameCompare::Key;
+                fs.names = NameCompare::Folded;
             }
             fs.write(&["\u{212b}ngstr\u{f6}m"], b"sign");
             fs.write(&["\u{c5}ngstr\u{f6}m"], b"composed");

@@ -6,6 +6,7 @@
 //! Each test builds a world from a seed, so a failure replays exactly; the
 //! random ones print their seed and case.
 
+mod case_rules;
 mod cells;
 mod delta_review;
 mod delta_review4;

@@ -165,12 +165,35 @@ impl fmt::Debug for LocalPath {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NameKey(pub String);
 
+/// How a volume compares the case of names (docs/sync.md 3.8), as
+/// measured on each system (the real-disk letters scene, GitHub run
+/// 47503601807, 2026-12-05; the lead's ruling of that day).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CaseRule {
+    /// Case is part of the name: `a` and `A` are two names (ext4, btrfs,
+    /// xfs).
+    Sensitive,
+    /// One UTF-16 unit to one by the volume's upper-case table, nothing
+    /// normalised (NTFS, exFAT, FAT): `a` and `A` one name, and so `é`
+    /// and `É`; the Kelvin sign, the long s and `ß`, the dotless and the
+    /// dotted i each a name apart from the letters Unicode folds them to
+    /// (measured on NTFS: the table maps no letter outside ASCII to one
+    /// inside it, and no letter to several).
+    Upcase,
+    /// Unicode's full case folding of the normalised name (APFS): `ß`,
+    /// `ẞ` and `ss` one name, the long s one with `s`, the Kelvin sign
+    /// one with `k`; the dotted capital I folds to `i` with its dot, a
+    /// name apart from `i`, and the dotless i stays itself.
+    Folded,
+}
+
 /// What the sync root's volume does with names, as probed at set-up and
 /// re-probed at every start by the file system crate (docs/sync.md 3.8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VolumeRules {
-    /// `a` finds `A` (APFS default, NTFS, HFS+, FAT).
-    pub case_insensitive: bool,
+    /// How the volume compares case (`CaseRule`): `Folded` on APFS (and
+    /// HFS+), `Upcase` on NTFS and FAT, `Sensitive` on ext4.
+    pub case: CaseRule,
     /// The volume refuses the names Windows refuses (NTFS, FAT, and any
     /// volume a Windows host syncs).
     pub windows_names: bool,
@@ -180,6 +203,13 @@ pub struct VolumeRules {
     /// The longest name in UTF-16 units, if the volume limits it so (255 on
     /// NTFS and APFS).
     pub max_name_utf16: Option<usize>,
+    /// The longest name in UTF-16 units of its decomposed form (NFD), if
+    /// the volume limits it so: HFS+ keeps names decomposed and counts the
+    /// units of that form (255, Apple's TN1150). Read as bytes, a name of
+    /// 127 times `ΐ` (254 bytes, 381 units decomposed) was taken as
+    /// holdable and refused by the volume, and 255 CJK letters (765 bytes,
+    /// 255 units) as not holdable (the simulator's finding on the probe).
+    pub max_name_nfd_utf16: Option<usize>,
     /// Two Unicode forms of one name (a composed `Å`, a decomposed `A`
     /// with its ring, the Ångström sign) can stand side by side in one
     /// folder as two names: ext4, btrfs and xfs, which keep names as
@@ -200,29 +230,57 @@ pub struct VolumeRules {
 impl VolumeRules {
     /// ext4, btrfs, xfs: case-sensitive, 255 bytes.
     pub const LINUX: VolumeRules = VolumeRules {
-        case_insensitive: false,
+        case: CaseRule::Sensitive,
         windows_names: false,
         max_name_bytes: Some(255),
         max_name_utf16: None,
+        max_name_nfd_utf16: None,
         forms_distinct: true,
     };
-    /// APFS by default: case-insensitive, 255 UTF-16 units.
+    /// APFS by default: case-insensitive by Unicode's full folding, 255
+    /// UTF-16 units.
     pub const MACOS: VolumeRules = VolumeRules {
-        case_insensitive: true,
+        case: CaseRule::Folded,
         windows_names: false,
         max_name_bytes: None,
         max_name_utf16: Some(255),
+        max_name_nfd_utf16: None,
         forms_distinct: false,
     };
-    /// NTFS: case-insensitive (accented letters too), two Unicode forms
-    /// two names, Windows' name rules, 255 UTF-16 units.
+    /// NTFS: case-insensitive by its upper-case table (accented letters
+    /// too), two Unicode forms two names, Windows' name rules, 255 UTF-16
+    /// units.
     pub const WINDOWS: VolumeRules = VolumeRules {
-        case_insensitive: true,
+        case: CaseRule::Upcase,
         windows_names: true,
         max_name_bytes: None,
         max_name_utf16: Some(255),
+        max_name_nfd_utf16: None,
         forms_distinct: true,
     };
+
+    /// Whether `a` and `A` are one name on the volume (any rule but
+    /// `CaseRule::Sensitive`).
+    #[must_use]
+    pub const fn case_insensitive(&self) -> bool {
+        !matches!(self.case, CaseRule::Sensitive)
+    }
+
+    /// The name of the rule the volume's name keys are built by, stored
+    /// with the keys (`store::MetaKey::NameKeys`): when a start's rules
+    /// build keys otherwise, every stored key is built again before
+    /// anything is read by key. The Unicode version is part of it, since
+    /// a newer one may fold more letters.
+    #[must_use]
+    pub fn key_rule(&self) -> String {
+        let (major, minor, update) = char::UNICODE_VERSION;
+        let case = match self.case {
+            CaseRule::Sensitive => "nfc",
+            CaseRule::Upcase => "nfc upcase",
+            CaseRule::Folded => "nfc full-fold",
+        };
+        format!("{case} {major}.{minor}.{update}")
+    }
 }
 
 /// The NFC form of a name.
@@ -252,28 +310,76 @@ pub fn name_key(name: &LocalName, rules: &VolumeRules) -> Option<NameKey> {
 #[must_use]
 pub fn key_of_str(s: &str, rules: &VolumeRules) -> NameKey {
     let nfc = to_nfc(s);
-    if rules.case_insensitive {
-        NameKey(simple_fold(&nfc))
-    } else {
-        NameKey(nfc)
+    match rules.case {
+        CaseRule::Sensitive => NameKey(nfc),
+        CaseRule::Upcase => NameKey(nfc.chars().map(upcase_unit).collect()),
+        CaseRule::Folded => {
+            // Folded as APFS compares: the decomposed name, each character
+            // by its full folding, composed again (a fold may leave a
+            // letter and its accent apart: the dotted capital I folds to
+            // `i` and its dot).
+            let folded: String = s.nfd().flat_map(full_fold).collect();
+            NameKey(to_nfc(&folded))
+        }
     }
 }
 
-/// Unicode simple case folding, one character to one character, as the
-/// insensitive volumes compare (docs/sync.md 3.8). Built on the standard
-/// library's lowercase mapping where that maps one character to one, plus
-/// the characters whose folding differs from their lowercase. Characters
-/// whose lowercase is several characters keep their own form, as simple
-/// folding does (the German sharp s stays itself; full folding would make
-/// it `ss`, which no volume does).
-///
-/// Applied to the NFC name and not normalised again (docs/sync.md 3.17,
-/// R7: statuses C and S of CaseFolding.txt, never T and never F). The
-/// Unicode version is the standard library's (`char::UNICODE_VERSION` of
-/// the pinned compiler, named in docs/decisions.md); changing it is a
-/// migration of the database's keys.
-fn simple_fold(s: &str) -> String {
-    s.chars().map(fold_char).collect()
+/// One character as an upper-case table compares it (`CaseRule::Upcase`):
+/// its simple upper case where that is one character of the Basic
+/// Multilingual Plane (the table maps one UTF-16 unit to one; a character
+/// beyond it is two units, which no table entry maps), except where the
+/// upper case is ASCII and the character is not: measured on NTFS, the
+/// dotless i and the long s stay apart from `I` and `S`. The table of a
+/// real volume was written when it was formatted, by its Windows version;
+/// the letters measured are those of the real-disk letters scene, and the
+/// rest follows the standard library's Unicode version (docs/decisions.md).
+fn upcase_unit(c: char) -> char {
+    let mut up = c.to_uppercase();
+    match (up.next(), up.next()) {
+        (Some(u), None)
+            if u as u32 <= 0xFFFF && c as u32 <= 0xFFFF && (c.is_ascii() || !u.is_ascii()) =>
+        {
+            u
+        }
+        _ => c,
+    }
+}
+
+/// The full case folding of one character (`CaseRule::Folded`): the
+/// mappings of status C and F of CaseFolding.txt, of the Unicode version
+/// the keys are built on. Status F (a letter to several: `ß` to `ss`) is
+/// read from the file kept in the repository as published
+/// (crates/core/data), once; every other character folds as `fold_char`
+/// (status C, and S where there is no F).
+fn full_fold(c: char) -> impl Iterator<Item = char> {
+    let several = full_fold_table().get(&c);
+    let one = if several.is_some() {
+        None
+    } else {
+        Some(fold_char(c))
+    };
+    several.into_iter().flatten().copied().chain(one)
+}
+
+/// CaseFolding.txt's status F mappings, read once.
+fn full_fold_table() -> &'static std::collections::BTreeMap<char, Vec<char>> {
+    static TABLE: std::sync::OnceLock<std::collections::BTreeMap<char, Vec<char>>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let hex = |h: &str| u32::from_str_radix(h, 16).ok().and_then(char::from_u32);
+        include_str!("../data/CaseFolding-18.0.0.txt")
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('#').next()?.split(';').map(str::trim);
+                let (code, status, mapping) = (fields.next()?, fields.next()?, fields.next()?);
+                if status != "F" {
+                    return None;
+                }
+                let to: Option<Vec<char>> = mapping.split(' ').map(hex).collect();
+                Some((hex(code)?, to?))
+            })
+            .collect()
+    })
 }
 
 /// One character's simple case fold.
@@ -405,6 +511,14 @@ pub enum HoldRefusal {
     EngineName,
 }
 
+/// A name's length in UTF-16 units of its decomposed form (NFD), as
+/// HFS+ counts it (`VolumeRules::max_name_nfd_utf16`).
+#[must_use]
+pub fn nfd_utf16_len(name: &str) -> usize {
+    use unicode_normalization::UnicodeNormalization;
+    name.nfd().map(char::len_utf16).sum()
+}
+
 /// Whether this device can hold `name` (a remote name, NFC) on its volume.
 /// `at_root` is true for names directly in the sync root, where
 /// `.hearthsync` is the engine's own folder.
@@ -423,6 +537,11 @@ pub fn hold_refusal(name: &str, rules: &VolumeRules, at_root: bool) -> Option<Ho
     }
     if let Some(max) = rules.max_name_utf16
         && name.encode_utf16().count() > max
+    {
+        return Some(HoldRefusal::TooLong);
+    }
+    if let Some(max) = rules.max_name_nfd_utf16
+        && nfd_utf16_len(name) > max
     {
         return Some(HoldRefusal::TooLong);
     }
@@ -501,7 +620,7 @@ impl EngineNames {
         // every entry of a first sync; docs/performance.md).
         if name.is_ascii() {
             let same = |a: &str, b: &str| {
-                if self.rules.case_insensitive {
+                if self.rules.case_insensitive() {
                     a.eq_ignore_ascii_case(b)
                 } else {
                     a == b

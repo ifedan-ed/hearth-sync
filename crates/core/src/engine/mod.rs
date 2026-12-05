@@ -121,13 +121,17 @@ pub enum PauseReason {
     /// The sync root's volume answered the probe otherwise than when the
     /// root was set up (docs/sync.md 3.8): the folder was moved to another
     /// disk, or the disk was formatted otherwise. Each changed fact is
-    /// named with what it was and what it is (`volume::FactChange`; `volume::changed_message` words it for the
-    /// person). The
-    /// engine's rules for names were built for the stored facts, so
-    /// nothing is synced. The person moves the folder back (then
-    /// `resume()`), or sets the root up again on this volume
-    /// (`confirm_replaced_root`), which drops what the engine knew of the
-    /// old disk, every file's base among it, as for a replaced root (R5).
+    /// named with what it was and what it is (`volume::FactChange`;
+    /// `volume::changed_message` words it for the person). The engine's
+    /// rules for names were built for the stored facts, so nothing is
+    /// synced. The facts are the host's measurement given to `Engine::new`
+    /// (`Config::volume`), which no call of a running engine takes again:
+    /// when the person moves the folder back, the host probes the volume
+    /// again and starts a new engine with those facts (`resume()` compares
+    /// the same facts again and stops again). The other way out is to set
+    /// the root up again on this volume (`confirm_replaced_root`), which
+    /// drops what the engine knew of the old disk, every file's base among
+    /// it, as for a replaced root (R5).
     VolumeChanged(Vec<crate::volume::FactChange>),
 }
 
@@ -1797,6 +1801,18 @@ impl RefusedChange {
             return false;
         }
         if self.kind == OpKind::SwapRemote {
+            // (Untested branch, mutant C2 of the eighth review: `m.node ==
+            // n` dropped, a note outlives a circle that sends another
+            // member to the noted place. Reached by
+            // `rc12_rulings::n5_a_circle_planned_otherwise_in_between_has_its_own_first_try_again`
+            // (f9-tr2-c2.log: the note kept where the head drops it), and
+            // without effect there: the first refusal reads its notes
+            // member by member, each against the place this circle gives
+            // it (exec/swap.rs), and the circle planned anew matched for
+            // not every member though all three were noted, so it had its
+            // first try either way. A kept note tells only where the very
+            // same circle is refused again before any of it is done; no
+            // scene was found that plans it so.)
             return op.swap.iter().any(|m| {
                 m.node == n
                     && m.to_parent == self.target_parent

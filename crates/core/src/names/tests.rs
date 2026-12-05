@@ -168,7 +168,7 @@ fn case_shares_a_key_only_on_insensitive_volumes() {
 }
 
 #[test]
-fn simple_folding_cases() {
+fn folding_cases_on_apfs() {
     let mac = VolumeRules::MACOS;
     // Greek sigmas fold together.
     assert_eq!(
@@ -176,8 +176,8 @@ fn simple_folding_cases() {
         key_of_str("\u{3c2}", &mac),
         "capital and final sigma"
     );
-    // Sharp s stays itself under simple folding: not equal to "ss".
-    assert_ne!(key_of_str("stra\u{df}e", &mac), key_of_str("strasse", &mac));
+    // APFS folds fully (measured, 2026-12-05): sharp s is "ss".
+    assert_eq!(key_of_str("stra\u{df}e", &mac), key_of_str("strasse", &mac));
     assert_eq!(key_of_str("\u{1e9e}", &mac), key_of_str("\u{df}", &mac));
     // Kelvin sign folds to k.
     assert_eq!(key_of_str("\u{212a}", &mac), key_of_str("k", &mac));
@@ -524,6 +524,77 @@ fn fold_char_is_the_simple_case_folding_of_the_named_unicode_version() {
                 simple.get(&c).copied().unwrap_or(c) as u32
             )
         })
+        .collect();
+    assert!(differ.is_empty(), "{} differ: {differ:?}", differ.len());
+}
+
+/// The keys follow each system's measured comparison of case (the real-
+/// disk letters scene, GitHub run 47503601807; the lead's ruling of
+/// 2026-12-05). Fails at 3547d03, where every insensitive volume folded
+/// by Unicode's simple folding: on APFS `Straße` and `STRASSE`, `ẞ` and
+/// `ss` were two names (the volume holds one: the second create
+/// collides), and on NTFS the long s and `s`, `ẞ` and `ß` were one (the
+/// volume keeps two: needless clashes).
+#[test]
+fn each_system_compares_case_as_measured() {
+    let one = |a: &str, b: &str, r: &VolumeRules| key_of_str(a, r) == key_of_str(b, r);
+    // (first, second, APFS, NTFS, ext4): true for one name.
+    let pairs = [
+        ("\u{17f}.txt", "s.txt", true, false, false),
+        ("Stra\u{df}e", "STRASSE", true, false, false),
+        ("\u{1e9e}.txt", "ss.txt", true, false, false),
+        ("\u{1e9e}.txt", "\u{df}.txt", true, false, false),
+        ("\u{131}.txt", "I.txt", false, false, false),
+        ("\u{131}.txt", "i.txt", false, false, false),
+        ("\u{130}.txt", "i.txt", false, false, false),
+        ("\u{130}.txt", "I.txt", false, false, false),
+        // The Kelvin sign is canonically the letter K: one name with `K`
+        // in NFC everywhere, and so with `k` wherever case is folded,
+        // though NTFS keeps it apart (the engine's rule for names one in
+        // NFC, as Hearth holds them: the second is listed as a clash).
+        ("\u{212a}.txt", "k.txt", true, true, false),
+        ("\u{212a}.txt", "K.txt", true, true, true),
+        // What every insensitive volume folds.
+        ("a.txt", "A.TXT", true, true, false),
+        ("\u{e9}t\u{e9}", "\u{c9}T\u{c9}", true, true, false),
+    ];
+    for (a, b, apfs, ntfs, ext4) in pairs {
+        assert_eq!(one(a, b, &VolumeRules::MACOS), apfs, "APFS: {a} / {b}");
+        assert_eq!(one(a, b, &VolumeRules::WINDOWS), ntfs, "NTFS: {a} / {b}");
+        assert_eq!(one(a, b, &VolumeRules::LINUX), ext4, "ext4: {a} / {b}");
+    }
+}
+
+/// The full folding of every scalar value is CaseFolding.txt's status C
+/// and F mapping (one character to several where F has one), and itself
+/// where the file has none.
+#[test]
+fn full_fold_is_the_full_case_folding_of_the_named_unicode_version() {
+    let data = include_str!("../../data/CaseFolding-18.0.0.txt");
+    let mut full = std::collections::BTreeMap::new();
+    for line in data.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(';').map(str::trim).collect();
+        if fields[1] != "C" && fields[1] != "F" {
+            continue;
+        }
+        let ch =
+            |h: &str| char::from_u32(u32::from_str_radix(h, 16).expect("hex")).expect("a char");
+        full.insert(
+            ch(fields[0]),
+            fields[2].split(' ').map(ch).collect::<String>(),
+        );
+    }
+    let differ: Vec<String> = (0..=u32::from(char::MAX))
+        .filter_map(char::from_u32)
+        .filter(|c| {
+            full_fold(*c).collect::<String>()
+                != full.get(c).cloned().unwrap_or_else(|| c.to_string())
+        })
+        .map(|c| format!("U+{:04X}", c as u32))
         .collect();
     assert!(differ.is_empty(), "{} differ: {differ:?}", differ.len());
 }
