@@ -2928,10 +2928,12 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
         .collect();
     let mut last_seen: BTreeMap<&str, Shared> = BTreeMap::new();
     let mut unreadable = Unreadable::default();
+    let mut written = EngineWritten::default();
     for (i, step) in trace.steps.iter().enumerate() {
         held.note(&step.after);
         note_last_seen(&mut last_seen, trace.before(i));
         unreadable.note(&step.event);
+        written.note(&step.event, trace.before(i), &step.after);
         note_window_event(&mut windows, &step.event);
         let Some(dev) = engine_device(&step.event) else {
             continue;
@@ -2947,6 +2949,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             windows.get(dev),
             last_seen.get(dev),
             &|p| unreadable.refuses(dev, p),
+            &|p, h| written.wrote(dev, p, h),
         ));
         let (hearth_before, hearth_after) = (&before.server.tree, &step.after.server.tree);
         // (What Hearth's writes kept of each entry changes with them
@@ -3870,7 +3873,7 @@ fn note_window_event(windows: &mut BTreeMap<&str, ItemWindow>, event: &Event) {
 /// runner's slip (R50: the synced tree gives each row's id).
 #[allow(
     clippy::too_many_arguments,
-    reason = "one rule's inputs: the step, its device, the snapshots around it, what Hearth held, the person's renames"
+    reason = "one rule's inputs: the step, its device, the snapshots around it, what Hearth held, the person's renames, what the disk refuses to read and what the engine wrote"
 )]
 fn synced_without_both(
     step: usize,
@@ -3882,6 +3885,7 @@ fn synced_without_both(
     window: Option<&ItemWindow>,
     last_seen: Option<&Shared>,
     unreadable: &dyn Fn(&str) -> bool,
+    engine_wrote: &dyn Fn(&str, &str) -> bool,
 ) -> Vec<Violation> {
     let (Some(b), Some(a)) = (before.device(dev), after.device(dev)) else {
         return Vec::new();
@@ -3955,7 +3959,14 @@ fn synced_without_both(
         // content is one item"). A read that got through (an upload's)
         // still counts.
         let unread = places.iter().any(|q| unreadable(q));
-        let file_has = (!unread && (holds(&a.tree) || holds(&b.tree) || seen_before_the_root_left))
+        // But a device knows what it wrote: content its own engine put at
+        // the place (its download, written in this run) and no person
+        // changed since is observed, even where the disk then refuses a
+        // read of that path (the lead's ruling of 2026-12-05 on the
+        // simulator's seed 21844). R27 stays for a file found on the disk.
+        let own_write = places.iter().any(|q| engine_wrote(q, hash));
+        let file_has = ((!unread || own_write)
+            && (holds(&a.tree) || holds(&b.tree) || seen_before_the_root_left))
             || in_window
             || uploaded.is_some_and(|(entry, h, p)| h == hash && (entry == Some(id) || p == path));
         if !(hearth_had && file_has) {
@@ -3975,6 +3986,69 @@ fn synced_without_both(
         }
     }
     out
+}
+
+/// Per (device, path in NFC), the content its engine itself put at the
+/// path in this run (a step of its engine after which the disk holds
+/// there a content from the engine's temporary places that the disk held
+/// nowhere before: its download), until the person acts on that path or
+/// a folder above it.
+#[derive(Default)]
+struct EngineWritten {
+    /// (Device, path in NFC) to the content the engine wrote there.
+    at: BTreeMap<(String, String), Hash>,
+}
+
+impl EngineWritten {
+    /// Takes in one step: an engine's writes, a person's acts.
+    fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
+        match event {
+            Event::Engine { device, .. } => {
+                let (Some(b), Some(a)) = (before.device(device), after.device(device)) else {
+                    return;
+                };
+                // (A content that came from the engine's temporary places,
+                // its download, and that the disk held nowhere before: no
+                // file the engine moved or put back.)
+                for (p, k) in &a.tree.entries {
+                    let Some(h) = k.hash() else { continue };
+                    if b.tree.get(p).and_then(Kind::hash) != Some(h)
+                        && b.temporary.contains(h)
+                        && !b.tree.holds(h)
+                    {
+                        self.at.insert((device.clone(), nfc_path(p)), h.clone());
+                    }
+                }
+            }
+            Event::Person {
+                side: Side::Device(device),
+                act,
+                ..
+            } => {
+                let touched: Vec<String> = match act {
+                    Act::Create { path, .. }
+                    | Act::Edit { path, .. }
+                    | Act::Mkdir { path }
+                    | Act::Delete { path }
+                    | Act::Retype { path, .. } => vec![nfc_path(path)],
+                    Act::Rename { from, to } | Act::Copy { from, to } => {
+                        vec![nfc_path(from), nfc_path(to)]
+                    }
+                };
+                self.at
+                    .retain(|(d, p), _| d != device || !touched.iter().any(|t| is_within(p, t)));
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `device`'s engine wrote `hash` at `path` (NFC) and no
+    /// person changed it since.
+    fn wrote(&self, device: &str, path: &str, hash: &str) -> bool {
+        self.at
+            .get(&(device.to_string(), path.to_string()))
+            .is_some_and(|h| h == hash)
+    }
 }
 
 /// The files each device's disk refuses to read, by the faults that say
