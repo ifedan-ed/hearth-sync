@@ -222,6 +222,37 @@ between two looks:
    A rule that refused it would refuse the first file anyone puts into
    an empty share.
 
+7. On a volume with birth times: an item whose birth time under its
+   number is the known one or EARLIER is the same item (`same_birth`);
+   only a later one means "made again". APFS moves a birth time back to
+   the modification time when that is set to before it (`touch -t`,
+   `rsync -t`, archive tools), and no file system gives a new item an
+   earlier birth time than the one it replaces while its clock runs
+   forward. The hole: an item removed and made again under its reused
+   number after the clock was set back past the OLD item's birth time
+   reads as the old item. That needs a volume that hands numbers out
+   again, a remake, and a clock step backwards larger than the old
+   item's whole age (months, for a share's folder synced months ago; a
+   time-service step of seconds reaches only an item made seconds
+   before). What it then costs is what limits 1, 2 and 5 say of a
+   volume without birth times. A file is judged by its other witnesses
+   as well (size, times, then content), so this matters for folders.
+   (Limit 6, an item made again within one tick of an ext4 volume's
+   clock, is written with the real-disk measurements.)
+
+   Measured by the real-disk tests of crates/fs on three systems: no
+   act moves a birth time later on a living item on any of them. APFS
+   moves a birth time back when the modification time is set to before
+   it (set to 2001, then to 1999; setting it to 2010 afterwards leaves
+   1999), for files and for folders, under the same number; a change
+   of mode, an extended attribute, a write, children added, a later
+   modification time and a rename all leave it. APFS and the Windows
+   volume handed out no number twice in 4,021 items made. On Windows a
+   name made again gets the OLD creation time under a NEW number in
+   about 4 of 10 tries (the system's tunnelling of a name's times), so
+   the number stays the first test, as it is. ext4 hands a freed
+   number out again at once, and its birth time is stable.
+
 Limits 2, 4 and 5 are those where content of the person's reaches a
 share they did not put it in; limit 2 also replaces and deletes there.
 In 1 and 2 the deletions are what the person's own removals mean anyway. The

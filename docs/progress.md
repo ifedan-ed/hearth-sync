@@ -20,6 +20,13 @@ docs/decisions.md has each point in full. One commit per item.
   changed. For the owner of `crates/sim`: nothing to change. The test
   kit: `mkdir_reusing_id` and `write_reusing_id` take their number out
   of the free ones.
+- Item 3, merged on the lead's word: core-fix-birth (f3de615,
+  `scan::same_birth`: under the same number a birth time equal to or
+  earlier than the known one is the same item; limit 7). The real-disk
+  tests of crates/fs measured no act that moves a birth time later on
+  a living item; the measured facts are under limit 7 in
+  docs/core-design.md. Core library tests on the merged tree: 722
+  pass; clippy and fmt clean.
 - Found beside it and not changed (decisions.md, the same entry): news
   of a change inside a folder told under the path it had before the
   engine's own rename of that folder is read only by the next full
@@ -85,6 +92,7 @@ the list but those below. Survivors, each with its reason at the code:
 | DP2, DP3 | the two tests that spare reading a downloaded file again | the read alone gives the same answer; they are speed |
 | DP5 | the base's size where the file in place is the person's | only R19's comparison reads it, for an entry whose hash Hearth does not know |
 | DP8 | the hash rule on a removal put back | no scene stops a removal between the way back and its record with a save between |
+| BT3 | `held_elsewhere` back to equal birth times | no scene has a read miss the pairing of a folder whose birth time moved back |
 | CS4 | a holder listed `name_clash` with no holder of its own counts as unable to sync | no scene has another item want such an item's name |
 | CS7 | a chain of listings that comes round without the asker | the planner breaks a ring as it forms; none stands to be asked about |
 | NA3 | the identity look where the read after a start put the picture at the target | that read took the item by the scanner's identity already |

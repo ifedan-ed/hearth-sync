@@ -71,6 +71,41 @@ path when it is told (docs/core-design.md, "Telling the engine what
 happened"), so this is the host's to keep; a watcher that reports paths
 as of the event (FSEvents) cannot always keep it.
 
+## 2026-12-05: a birth time that moves earlier is the same item (`same_birth`; the lead's ruling on the real-disk measurements)
+
+Measured on real volumes: APFS moves an item's birth time back to its
+modification time when that is set to before it (`touch -t`,
+`rsync -t`, archive tools), under the same number. The engine read
+"same number, other birth time" as another item in five places: a
+share whose folder was touched so stopped, listed
+`mount_root_missing`, and a file touched and renamed went up as a new
+file. One function now holds the rule (`scan::same_birth`): under the
+same number a found birth time equal to or earlier than the known one
+is the same item; only a later one means "made again". The places:
+`folder_known_here` (and through it the executor's look before a
+move, a step aside and a folder's removal), `same_file` (rule 3's
+moved file, a moved folder's child, a known child), `same_folder`,
+`held_elsewhere`, and the executor's look after its own rename. The
+picture takes the earlier value by the scanner's ordinary write; a
+file's hash goes only as it always does, when its size or times
+changed. No knowledge of volume kinds is added to the core.
+
+The hole is limit 7 of "A folder's identity" (docs/core-design.md): a
+remake under a reused number after the clock was set back past the old
+item's birth.
+
+Regressions, tests/rv8_birth.rs (the fake disk gets
+`touch_before_birth`): a share's folder touched back, twice, goes on
+syncing and its picture carries the earlier time; the same just before
+the engine's move of the share; a file and a folder touched back and
+renamed are renames (Hearth's entries keep their ids); a file touched
+back under the temporary name of a two-step rename cut by a refusal,
+with and without a stop. All four fail before. A later birth time is
+still "made again": the scenes of seeds 20943 and 20837 and E36's are
+unchanged and kill the mutant of the direction (BT6, 16 tests). BT1,
+BT2, BT4, BT5 killed; BT3 (`held_elsewhere`) survives, with its reason
+at the code.
+
 ## 2026-12-05: an approval is taken by the count after it unless that count names more (R1; the simulator's seed 21253)
 
 The person's answer to a mass change was taken only when the pass

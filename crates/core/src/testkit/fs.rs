@@ -759,6 +759,28 @@ impl FakeFs {
         }
     }
 
+    /// Sets an item's modification time to `ns_back` before its birth
+    /// time, as `touch -t` or a tool that restores times does. As APFS
+    /// does (measured on a real volume), the birth time moves back to
+    /// that time with it; the number stays, and the change time moves.
+    ///
+    /// # Panics
+    ///
+    /// When nothing is at the path: the test that asks is wrong.
+    pub fn touch_before_birth(&mut self, parts: &[&str], ns_back: i64) {
+        let path = LocalPath::from_strs(parts);
+        let i = self
+            .resolve(&path)
+            .ok()
+            .flatten()
+            .expect("an item at the path");
+        let t = self.now();
+        let n = self.inodes.get_mut(&i).expect("exists");
+        n.mtime_ns = n.birth_ns - ns_back;
+        n.birth_ns = n.mtime_ns;
+        n.ctime_ns = t;
+    }
+
     /// Saves as editors do: a new file renamed over the old (new inode).
     pub fn save_by_rename(&mut self, parts: &[&str], bytes: &[u8]) {
         let path = LocalPath::from_strs(parts);
