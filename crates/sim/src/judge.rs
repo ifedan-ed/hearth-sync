@@ -4898,6 +4898,7 @@ mod tests {
     use hearth_sync_core::fs::Fs;
     use hearth_sync_core::ids::{Etag, FileId, MountId, NodeId, RemoteId};
     use hearth_sync_core::names::{LocalName, NameKey};
+    use hearth_sync_core::observe::Checked;
     use hearth_sync_core::observe::{LocalView, Phase, RemoteView, SyncedView};
 
     use crate::clock::{SimClock, WorldTime};
@@ -4982,6 +4983,7 @@ mod tests {
                     hash: Some(Hash::of(bytes)),
                     remote_etag: None,
                     local_file_id: FileId { volume: 9, id: 0 },
+                    checked: Some(Checked::Hash),
                 }),
                 local_path: Some(p(path)),
                 remote_path: Some(path.split('/').map(str::to_owned).collect()),
@@ -5402,7 +5404,9 @@ mod tests {
             let r = n.remote.as_mut().expect("a remote view");
             r.hash = None;
             r.etag = etag.map(|e| Etag(e.into()));
-            n.synced.as_mut().expect("a base").remote_etag = synced_etag.map(|e| Etag(e.into()));
+            let base = n.synced.as_mut().expect("a base");
+            base.remote_etag = synced_etag.map(|e| Etag(e.into()));
+            base.checked = Some(Checked::SizeAndEtagOnly);
             o
         };
         let judge = |became: &Observation, unverified: &[&[u8]]| {
