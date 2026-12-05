@@ -25667,3 +25667,28 @@ fn nfs_no_reading_where_no_folder_stands_at_the_place() {
         );
     }
 }
+
+/// The ninth review's note 10, limit 1 with a name sync ignores: the
+/// mount's folder made again empty but for an ignored file (`x.tmp`) is
+/// made again empty (docs/core-design.md: ignored names "do not count as
+/// something it holds"), and on `nfs` may read as the known folder
+/// emptied. On ext4 that reading is wrong (the folder made again is the
+/// person's): reported.
+#[test]
+fn nfs_a_mounts_folder_made_again_with_only_an_ignored_name_is_made_again_empty() {
+    let emptied = "\"Lap\" delete \"Team/a\"\n\"Lap\" create \"Team/x.tmp\" c5\n";
+    let made_again =
+        "\"Lap\" delete \"Team\"\n\"Lap\" mkdir \"Team\"\n\"Lap\" create \"Team/x.tmp\" c5\n";
+    let nfs = told_with_other_acts("nfs", emptied, made_again);
+    assert_eq!(
+        check_trace(&nfs, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&nfs)
+    );
+    let ext4 = told_with_other_acts("ext4", emptied, made_again);
+    assert!(
+        !check_trace(&ext4, &CheckConfig::plan_defaults()).is_empty(),
+        "ext4: nothing found"
+    );
+}

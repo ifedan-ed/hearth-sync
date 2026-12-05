@@ -2,6 +2,49 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (evening): the readings' last two mutants and the review's note 10 (sync-model, branch model-fix, not merged)
+
+The lead: build the wrong run each of the readings' two unnoticed guards
+stops, or show which other guard catches it first.
+
+- `reading-crossing-allowed` and `reading-of-any-folder-kind-at-the-end`
+  (3e129fc): in an exact window the retelling these guards stop is
+  itself reported. Its acts keep a folder the disk lacks, or name a file
+  nobody saved, so the settled outcome's I7 (or I4) catches it first.
+  After any `admin refuse` no window of the run is exact, and there each
+  guard alone stops the wrong run: a device that, on `nfs`, puts the
+  person's home file into the share over its file
+  (`nfs_a_move_across_the_folders_edge_gives_no_reading`), or deletes
+  the share's file on Hearth after its person removed the mount's folder
+  (`nfs_no_reading_where_no_folder_stands_at_the_place`). Each passes
+  with its mutant on, and is reported without it (.work/m9/logs14). Not
+  redundant.
+- Note 10, limit 1 with ignored names (a false red): a mount's folder
+  made again empty but for an ignored file is made again empty, so on
+  `nfs` the reading "the known folder, emptied" is open
+  (`readings::reading` counts no name outside sync as held).
+  `nfs_a_mounts_folder_made_again_with_only_an_ignored_name_is_made_again_empty`
+  failed before (.work/logs3/ign-old.log); on ext4 the same run is still
+  reported.
+- Note 10, answered in writing:
+  - A mount below a folder renamed above it: the rename's paths are not
+    inside the mount's folder, so it is not among the window's acts; but
+    the folder is then not at its place at the window's end, and the
+    guard tested above gives no reading. A false red at most.
+  - A lost database or a crash inside the window: a reading changes
+    only the person's acts; the engine's steps and the faults stay and
+    are judged as in the exact run, so nothing new is allowed.
+  - Two devices on such volumes: each reading changes one device's
+    window, so a run that needs a reading on two devices at once passes
+    under none: a false red, never a false green; open.
+  - The inversion on a mount's own folder: `readings::inversions` takes
+    any folder; an empty mount's folder that its person moved reads as
+    deleted and made anew at the target, which is the plan's own reading
+    (3.4 rule 3, no known child, no birth time): the mount's root
+    missing and the new folder the person's, nothing deleted on Hearth.
+    No run built.
+- Note 17 is the guard helper's (the lead passes it on).
+
 ## 2026-12-05 (afternoon): the ninth review's findings 5, 7, 8, 9 and notes; the 403 rules' end and window; seeds 21973, 21813 (sync-model, branch model-fix, not merged)
 
 On fcbab0d. docs/model.md: "The ninth review's findings 5, 7, 8 and 9",

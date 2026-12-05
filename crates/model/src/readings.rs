@@ -415,8 +415,12 @@ fn reading(
     // The names the folder holds at the window's end, relative to it, as
     // the volume compares them.
     let key = |p: &str| crate::check::side_key(Some(volume), p);
+    // What sync leaves alone does not count as something it holds
+    // (docs/core-design.md; the ninth review's note 10: a folder made
+    // again empty but for an ignored file is made again empty).
     let held: Vec<String> = s1
         .iter()
+        .filter(|(p, _)| !crate::check::outside_sync(&finish.tree, p, volume))
         .map(|(p, _)| key(&nfc_path(p)[folder.len() + 1..]))
         .collect();
     let new_acts = if deleted {
