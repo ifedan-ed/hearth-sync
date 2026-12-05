@@ -55,6 +55,8 @@ mod rc16_fixes;
 mod rc16_probes;
 mod rc17_probes;
 mod rc18_circle_scenes;
+mod rc18_probes;
+mod rc18_store_constraint;
 mod recovery;
 mod rights_refused;
 mod rulings;

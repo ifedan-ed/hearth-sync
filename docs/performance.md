@@ -49,10 +49,12 @@ each (c18-dtimed.log).
 
 ## 2026-12-05: a mount that leaves, read for its counts (the eleventh review, F2): not measured, the cost by reading
 
-When a mount leaves, `counts_of_a_departed_mount` walks the journal
-once (up to `max_ops_in_flight` operations, a mark read for each item of
-a counted kind planned in that mount) and the mount's marks (two indexed
-queries per side). Once per departure, which is rare; nothing at any
+When a mount leaves, `counts_of_a_departed_mount` reads the mount's
+nodes once, walks the journal once (up to `max_ops_in_flight`
+operations: each one's members, and a mark read for each item of an
+operation of a counted kind that leaves), and the marks of each count it
+lowers (two indexed queries, and each kept item's path for the count's
+examples, at most `MASS_EXAMPLES`; the twelfth review's F1 and F6). Once per departure, which is rare; nothing at any
 other time. A turned-back operation now writes its marks' end in its
 own batch (one commit fewer than before).
 

@@ -11,9 +11,8 @@ The review's wide search is the core's own family
 I are `tests::rc18_circle_scenes`. Failing first at 6b0b52f
 (c18-before.log): 71 of 71, one of the 2,000, D at k = 20 (8.6 s in a
 debug build), H listed `Stuck` behind `in_use`. F3's two cases (the
-store refusing a batch) are the engine author's; the family counts them
-apart until that fix is merged (`STORE_CONSTRAINT_CASES`, the reason in
-the code).
+store refusing a batch) are the engine author's, fixed on core-fix
+(f867562, merged here): in the family they are ordinary cases.
 
 - F2: `local_move_is_sent` is kept for the pass (`Planner::sent`), as
   `local_child_survives` is: a pass changes no row before it ends. The
@@ -52,6 +51,49 @@ the code).
   for the move that is never sent and was listed `Stuck`.
 - N1: `a` is woken 304 times under 300 downloads, as before; each wake
   now costs lookups (docs/performance.md).
+
+## 2026-12-05: the twelfth review (origin/review-core18, 13acbe9): one rule for a departed mount's counts, a merged folder's bases, a lowered count's examples
+
+The review's scenes A, B, E, F and G are kept as `tests/rc18_probes.rs`
+(with this round's own F7 scenes), its migration scenes as
+`crates/store/tests/rc18_migration.rs`, and F3's two cases as
+`tests/rc18_store_constraint.rs`. F2, F4, F5 and the scenes C, D, H, I
+(the circles family) are the circles helper's (branch core-fix-circles).
+
+- F1, the lead's ruling, one rule for both directions: an operation that
+  leaves the journal with a departed mount takes its marks out of the
+  count it was planned in (`OpRow::counted_in`), whatever mount that is;
+  one that stays, its item in another mount now, keeps its marks until
+  its own turn back moves them. Every approval of the departed mount
+  that no staying operation carries ends; a count left with no mark
+  ends (`counts_of_a_departed_mount`). Scenes A and B fail at 6b0b52f
+  (q1-before.log).
+- F3 (older than this round): `Planner::merge` made a local-only folder
+  and Hearth's node one and forgot the local node while its children's
+  bases still named it as their folder (its own base dropped when
+  Hearth moved it into another mount, where it is a new entry); the
+  store refused the batch on every step. The bases move with the local
+  picture now. Traced from the failing batch (p1-f3-trace.log); both
+  cases fail at 6b0b52f (q1-before.log) and settle, nothing listed, the
+  files of the folders neither side removed on both sides.
+- F6: a count lowered (a departed mount, a turn back) names the items it
+  keeps, as they are named now (`count_without`); scene E fails at
+  6b0b52f.
+- F7: scenes for f2-approvals-kept and f2-never-ends
+  (`rc18_f7_a_departed_mount_takes_its_approvals_and_its_empty_count`,
+  with two operations a pass, so that most approvals have no operation
+  yet) and n5-parent (`rc18_f7_a_new_file_moved_as_it_is_between_two_tries_is_created_where_it_is`:
+  without the parent check the old operation created the file in the
+  folder it left and Hearth moved it after). f2-begun-dropped stays a
+  survivor, by reading unreachable: an operation begun on the disk lets
+  nothing else run until its check (R24), and at a start the Window
+  stage finishes it before Hello reads the mounts, so no departure meets
+  one; the line keeps the rule's selection the same as
+  `drop_held_of_mount`'s (which keeps such an operation), and a scene
+  that stops between the two showed the removal finished first
+  (q1-begun-dbg.log). Mutants: q2m/out.txt.
+- N2: the migration scenes pass and are kept. N3: closed. N6 (a creation
+  at a mount's top): nothing to change. N1, N4, N5: the circles helper's.
 
 ## 2026-12-05: the eleventh review (origin/review-core17, 8cc9ead): a departed mount's counts, the count a change was planned in, one batch for a turn back
 

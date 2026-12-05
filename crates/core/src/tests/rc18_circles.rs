@@ -12,9 +12,9 @@
 //! The family: `known_failing_cases` (every case of the review's 150,000
 //! that ended `Stuck` at 6b0b52f) and `sampled` (`HEARTH_CIRCLE_CASES`,
 //! 2,000 in an ordinary run) run every time; the full search is `sampled`
-//! with 150,000. Two cases of the full search fail for another reason,
-//! the store refusing a batch (the review's F3, the engine author's):
-//! `STORE_CONSTRAINT_CASES`, run by name until that fix is merged.
+//! with 150,000. Its two cases where the store refused a batch (the
+//! review's F3) are scenes of their own (`tests::rc18_store_constraint`)
+//! and ordinary cases here.
 //!
 //! Included as a child of `tests::props` (its runner and checks).
 
@@ -229,35 +229,23 @@ fn sampled_cases(n: usize) -> Vec<Case> {
     out
 }
 
-/// The two cases of the review's 150,000 (numbers 97,501 and 104,824)
-/// where the engine writes a batch that removes a node that still has
-/// children and the store refuses it (the review's F3, not a circle
-/// rule's: the engine author's fix). Until it is merged they fail, and the
-/// full search counts them apart (`sampled`); afterwards this list goes
-/// and they are ordinary cases.
-const STORE_CONSTRAINT_CASES: [usize; 2] = [97_501, 104_824];
-
 /// Runs the cases, prints each failure and the count, and fails when any
-/// case failed but those of `STORE_CONSTRAINT_CASES`, counted apart.
-fn assert_wide_cases(name: &str, cases: &[Case], store_constraint: &[usize]) {
+/// case failed.
+fn assert_wide_cases(name: &str, cases: &[Case]) {
     let failed = run_all(cases, |(seed, l, r)| wide_case(*seed, l, r));
     for (i, msg) in &failed {
         let (seed, l, r) = &cases[*i];
         println!("WIDE FAIL {name} #{i} seed {seed} locals {l:?} remotes {r:?}: {msg}");
     }
-    let (apart, rest): (Vec<_>, Vec<_>) = failed
-        .iter()
-        .partition(|(i, _)| store_constraint.contains(i));
     println!(
-        "WIDE {name} cases {} failures {} (store constraint, F3: {})",
+        "WIDE {name} cases {} failures {}",
         cases.len(),
-        rest.len(),
-        apart.len()
+        failed.len()
     );
     assert!(
-        rest.is_empty(),
+        failed.is_empty(),
         "{} of {} cases failed",
-        rest.len(),
+        failed.len(),
         cases.len()
     );
 }
@@ -266,23 +254,7 @@ fn assert_wide_cases(name: &str, cases: &[Case], store_constraint: &[usize]) {
 /// search).
 #[test]
 fn sampled() {
-    assert_wide_cases(
-        "sampled",
-        &sampled_cases(sample_size()),
-        &STORE_CONSTRAINT_CASES,
-    );
-}
-
-/// `STORE_CONSTRAINT_CASES` alone, which fail until F3's fix is merged.
-#[test]
-#[ignore = "the review's F3 (the store refuses a batch): the engine author's fix"]
-fn store_constraint_cases() {
-    let all = sampled_cases(STORE_CONSTRAINT_CASES[1] + 1);
-    let cases: Vec<Case> = STORE_CONSTRAINT_CASES
-        .iter()
-        .map(|i| all[*i].clone())
-        .collect();
-    assert_wide_cases("store_constraint", &cases, &[]);
+    assert_wide_cases("sampled", &sampled_cases(sample_size()));
 }
 
 /// Every case of the review's 150,000 that ended with folders listed
@@ -606,5 +578,5 @@ fn known_failing_cases() {
         .iter()
         .map(|(s, l, r)| (*s, l.to_vec(), r.to_vec()))
         .collect();
-    assert_wide_cases("known", &cases, &[]);
+    assert_wide_cases("known", &cases);
 }
