@@ -353,6 +353,9 @@ pub struct Witness {
     /// the world restarted on every answer, and made up for it by adding
     /// the ended window to every later pause's bound).
     mass_answered: BTreeMap<(String, &'static str), (u64, BTreeSet<String>, i64)>,
+    /// The device's time (ns) at the last step that began with a removal of
+    /// that mount and side waiting in the journal (`journal_waiting`).
+    mass_waited: BTreeMap<(String, &'static str), i64>,
     /// The last of Hearth's refusals for a lock, a quota, an infection or
     /// a scanner that is down that this device RECEIVED for a write at
     /// each of Hearth's paths (NFC), with the owner whose quota the write
@@ -466,33 +469,36 @@ fn files_to_stay(
     (there.len() as u64).saturating_sub(still_removing)
 }
 
-/// The journal holds an operation that would remove or replace a file of
-/// this mount on this side (review-core13 F1/F2, the lead's ruling: a count
-/// with removals still waiting in the journal never runs out).
-fn journal_waits(obs: &Observation, mount: &str, side: &str) -> bool {
+/// The mounts and sides with an operation in the journal that would
+/// remove or replace one of their files (on the device's side Download,
+/// DeleteLocal, RemoveLocalFolder; on Hearth's Upload, DeleteRemote,
+/// DeleteRemoteFolder): review-core13 F1/F2, the lead's ruling: a count
+/// with removals still waiting in the journal never runs out.
+fn journal_waiting(obs: &Observation) -> BTreeSet<(String, &'static str)> {
     use hearth_sync_core::tree::OpKind;
-    obs.ops.iter().any(|op| {
-        let removes = if side == "device" {
-            matches!(
-                op.kind,
-                OpKind::Download | OpKind::DeleteLocal | OpKind::RemoveLocalFolder
-            )
-        } else {
-            matches!(
-                op.kind,
-                OpKind::Upload | OpKind::DeleteRemote | OpKind::DeleteRemoteFolder
-            )
-        };
-        removes && obs.node(op.node).is_some_and(|n| n.mount.0 == mount)
-    })
+    obs.ops
+        .iter()
+        .filter_map(|op| {
+            let side = match op.kind {
+                OpKind::Download | OpKind::DeleteLocal | OpKind::RemoveLocalFolder => "device",
+                OpKind::Upload | OpKind::DeleteRemote | OpKind::DeleteRemoteFolder => "hearth",
+                _ => return None,
+            };
+            obs.node(op.node).map(|n| (n.mount.0.clone(), side))
+        })
+        .collect()
 }
 
 /// R1's quiet end (option (b)) as review-core13 F1/F2 rules it: a quiet
-/// day from the count's last change carried out (the world counts a file
-/// when its removal is carried out: `MassCount::last_ns`), and never while
-/// a removal of that mount and side waits in the journal.
-fn count_ended(c: &MassCount, now_ns: i64, obs: &Observation, mount: &str, side: &str) -> bool {
-    c.last_ns.is_some_and(|last| now_ns - last >= QUIET_DAY_NS) && !journal_waits(obs, mount, side)
+/// day from the later of the count's last change carried out (the world
+/// counts a file when its removal is carried out) and the last step that
+/// found a removal of that mount and side waiting in the journal
+/// (`waited`): a count never runs out while its removals wait.
+fn quiet_since(last: Option<i64>, waited: Option<i64>, now_ns: i64) -> bool {
+    match last.max(waited) {
+        Some(since) => now_ns - since >= QUIET_DAY_NS,
+        None => false,
+    }
 }
 
 /// One mount and side's count in R1's window (`Witness::mass`).
@@ -635,18 +641,8 @@ impl Witness {
 
     /// The engine removes or replaces a file of this mount on this side:
     /// a confirmation waiting there was taken, and its count starts
-    /// again with the files the confirmation approved. An answer not taken
-    /// within a quiet day, with no removal of that mount and side waiting
-    /// in the journal, has ended with its count (review-core13 F1/F2: an
-    /// answered count's approval ends by the same quiet day) and approves
-    /// nothing.
-    fn mass_restart_answered(&mut self, key: &(String, &'static str), journal_waits: bool) {
-        if let Some((_, _, at)) = self.mass_answered.get(key)
-            && self.now_ns - at >= QUIET_DAY_NS
-            && !journal_waits
-        {
-            self.mass_answered.remove(key);
-        }
+    /// again with the files the confirmation approved.
+    fn mass_restart_answered(&mut self, key: &(String, &'static str)) {
         if let Some((approved, approved_items, _)) = self.mass_answered.remove(key) {
             self.mass.insert(
                 key.clone(),
@@ -1661,11 +1657,24 @@ fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Fo
 /// step whose content is at no real name of that file after it (removed
 /// or replaced), by file id. On Hearth: every file content a request of
 /// the step removed (a replace, a delete, each file of a folder's delete),
-/// by entry id. The mount's size is the most synced files it had in the
-/// window. Found once per window, at the step that crosses both
-/// thresholds.
+/// by entry id. R1's line is the files that are to stay (`files_to_stay`).
+/// Found once per window, at the step that crosses both thresholds. A
+/// count, and an answer not yet taken, ends with its quiet day
+/// (`quiet_since`), judged at the step's start before the step's own
+/// journal is read.
 #[allow(clippy::many_single_char_names)] // the module's own short names: w, f, n a node, p its path, s its base, x a file
 fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
+    // The quiet end, by what the steps before this one found waiting; then
+    // what waits now (review-core13 F1/F2).
+    let now = f.now_ns;
+    let waited = w.mass_waited.clone();
+    w.mass
+        .retain(|k, c| !quiet_since(c.last_ns, waited.get(k).copied(), now));
+    w.mass_answered
+        .retain(|k, (_, _, at)| !quiet_since(Some(*at), waited.get(k).copied(), now));
+    for k in journal_waiting(f.before_obs) {
+        w.mass_waited.insert(k, now);
+    }
     let after: BTreeMap<u128, (&LocalPath, Hash)> = f
         .after
         .iter()
@@ -1726,13 +1735,9 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
             .iter()
             .any(|c| within(&nfc, c) || within(c, &nfc));
         let key = (mount.clone(), side);
-        let waits = journal_waits(f.before_obs, &mount, side);
-        w.mass_restart_answered(&key, waits);
+        w.mass_restart_answered(&key);
         {
             let c = w.mass.entry(key.clone()).or_default();
-            if count_ended(c, f.now_ns, f.before_obs, &mount, side) {
-                *c = MassCount::default();
-            }
             c.last_ns = Some(f.now_ns);
             // A file the approval did not show is a new decision too (MQ12).
             if changed || (c.approved > 0 && !c.approved_items.contains(&id)) {
@@ -2610,7 +2615,10 @@ fn world_mass_count(
     let count = w
         .mass
         .get(&(mount.to_owned(), side))
-        .filter(|c| !count_ended(c, w.now_ns, obs, mount, side));
+        .filter(|c| {
+            let waited = w.mass_waited.get(&(mount.to_owned(), side)).copied();
+            !quiet_since(c.last_ns, waited, w.now_ns)
+        });
     let done = count.map_or(0, |c| {
         let fresh = c.fresh.len() as u64;
         // An edit kept aside that the device may have counted before it
@@ -6689,7 +6697,7 @@ mod tests {
             items: vec![item("share:1", 60, 100)],
         });
         confirmed.mass_asked(&again);
-        confirmed.mass_restart_answered(&share, false);
+        confirmed.mass_restart_answered(&share);
         assert_eq!(
             world_mass_count(&confirmed, &o, &d, &h, "share:1", "device").0,
             40
@@ -6804,7 +6812,7 @@ mod tests {
         // carried them out, and removed 30 more since with no pause.
         let shown = (0..60).map(|i| format!("e{i}")).collect();
         w.mass_confirmed(&[("share:1".to_owned(), "device", 60, shown)]);
-        w.mass_restart_answered(&share, false);
+        w.mass_restart_answered(&share);
         if let Some(c) = w.mass.get_mut(&share) {
             c.items = (0..60).chain(100..130).map(|i| format!("e{i}")).collect();
         }
@@ -7128,34 +7136,33 @@ mod tests {
         let over = |n: u64, total: u64| n > 50 && n * 1000 > total * 250;
         assert!(!over(100, 400) && over(101, 400));
         // Review-core13 F1/F2: never while a removal of that mount and
-        // side waits in the journal.
-        let mut waiting = o.clone();
-        waiting.ops.push(hearth_sync_core::observe::OpView {
-            id: hearth_sync_core::ids::OpId(1),
-            kind: hearth_sync_core::tree::OpKind::DeleteLocal,
-            node: waiting.nodes[0].node,
-            state: String::new(),
-            attempt: 0,
-            next_try: None,
-            condition: None,
-        });
-        assert_eq!(
-            world_mass_count(&w, &waiting, &d, &h, "home", "device").0,
-            51,
-            "a removal still waits: the count runs on"
-        );
-        // An answer not taken within a quiet day approves nothing.
+        // side waits in the journal: the quiet day runs from the last step
+        // that found one waiting.
         let key = ("home".to_owned(), "device");
-        w.now_ns = 0;
-        w.mass_confirmed(&[("home".to_owned(), "device", 60, BTreeSet::new())]);
-        w.now_ns = QUIET_DAY_NS;
-        w.mass_restart_answered(&key, false);
-        assert_eq!(w.mass[&key].approved, 0, "the answer ended with its count");
-        w.now_ns = 0;
-        w.mass_confirmed(&[("home".to_owned(), "device", 60, BTreeSet::new())]);
-        w.now_ns = QUIET_DAY_NS;
-        w.mass_restart_answered(&key, true);
-        assert_eq!(w.mass[&key].approved, 60, "taken while a removal waited");
+        w.mass_waited.insert(key.clone(), QUIET_DAY_NS - 1);
+        assert_eq!(
+            world_mass_count(&w, &o, &d, &h, "home", "device").0,
+            51,
+            "a removal waited a moment ago: the count runs on"
+        );
+        assert!(quiet_since(Some(0), None, QUIET_DAY_NS));
+        assert!(!quiet_since(Some(0), Some(1), QUIET_DAY_NS));
+        assert!(!quiet_since(None, None, QUIET_DAY_NS));
+        // An answer not taken within its quiet day approves nothing: a
+        // step after it drops it, unless a removal waited meanwhile.
+        let mut answered = Witness::default();
+        NOW_NS.with(|t| t.set(0));
+        answered.now_ns = 0;
+        answered.mass_confirmed(&[("home".to_owned(), "device", 60, BTreeSet::new())]);
+        let mut kept = answered.clone();
+        kept.mass_waited.insert(key.clone(), QUIET_DAY_NS / 2);
+        NOW_NS.with(|t| t.set(QUIET_DAY_NS));
+        let before = d.files();
+        judged(&mut answered, &d, &before, &obs(&[]), &[], RootState::Present, &[]);
+        judged(&mut kept, &d, &before, &obs(&[]), &[], RootState::Present, &[]);
+        NOW_NS.with(|t| t.set(0));
+        assert!(!answered.mass_answered.contains_key(&key), "the answer ended");
+        assert!(kept.mass_answered.contains_key(&key), "a removal waited");
     }
 
     /// The lead, 2026-12-05, and the rule for the final set of that day.
