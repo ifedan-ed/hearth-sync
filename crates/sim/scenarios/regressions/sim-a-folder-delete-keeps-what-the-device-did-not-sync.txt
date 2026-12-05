@@ -21,6 +21,6 @@ settle
 "Desk" delete "d1"
 settle
 expect hearth "d1/Stra\u{df}e" absent
-expect device "Desk" "d1/Stra\u{df}e" absent
 expect hearth "d1/STRA\u{1e9e}E" file c10
+# On APFS the two names are one: the device holds one file there, c10.
 expect device "Desk" "d1/STRA\u{1e9e}E" file c10

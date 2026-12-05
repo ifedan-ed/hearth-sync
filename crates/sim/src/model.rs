@@ -68,8 +68,18 @@ use crate::volume::VolumeKind;
 #[must_use]
 pub fn model_scenario(seed: u64) -> Scenario {
     let text = generate(seed, &GenConfig::small()).to_text();
-    Scenario::parse(&text)
-        .unwrap_or_else(|e| panic!("the model's scenario text does not parse here: {e}\n{text}"))
+    let mut sc = Scenario::parse(&text)
+        .unwrap_or_else(|e| panic!("the model's scenario text does not parse here: {e}\n{text}"));
+    // The engine refuses HFS+ at set-up until a real disk is measured (the
+    // lead's ruling on the eighth review's N2): a device the model's
+    // generator puts on HFS+ runs on APFS, as the simulator's own
+    // generator puts it (`generate::ROOT_VOLUMES`). Said here, once.
+    for d in &mut sc.devices {
+        if d.volume == crate::volume::VolumeKind::HfsPlus {
+            d.volume = crate::volume::VolumeKind::Apfs;
+        }
+    }
+    sc
 }
 
 /// Translates a fault into the model's words: the faults it knows as
