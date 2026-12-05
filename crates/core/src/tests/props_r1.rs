@@ -29,7 +29,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::engine::{Event, PauseReason, StepOutcome};
 use crate::env::Clock;
-use crate::ids::MountId;
+use crate::ids::{MountId, NodeId};
 use crate::names::LocalPath;
 use crate::observe::MassChangeView;
 use crate::testkit::Fault;
@@ -58,6 +58,11 @@ enum Act {
     /// The web moves `k` files from one mount into the other (true: into
     /// the share).
     WebMove(bool, usize),
+    /// The web moves home's folder `d` with its files into the share
+    /// (true), or back from the share into home (false): a folder moved
+    /// across mounts (the ninth review's F3; the judge had no folder
+    /// move).
+    WebMoveFolder(bool),
     /// The person removes `k` files of a mount on the device.
     LocalRemove(bool, usize),
     /// The person edits `k` files of a mount on the device.
@@ -82,6 +87,7 @@ fn act() -> impl Strategy<Value = Act> {
         2 => (any::<bool>(), 1..20usize).prop_map(|(t, k)| Act::WebReplace(t, k)),
         1 => (1..20usize).prop_map(Act::WebRestore),
         1 => (any::<bool>(), 1..24usize).prop_map(|(t, k)| Act::WebMove(t, k)),
+        1 => any::<bool>().prop_map(Act::WebMoveFolder),
         2 => (any::<bool>(), 1..24usize).prop_map(|(t, k)| Act::LocalRemove(t, k)),
         1 => (any::<bool>(), 1..20usize).prop_map(|(t, k)| Act::LocalEdit(t, k)),
         2 => (1..30usize).prop_map(Act::Steps),
@@ -90,6 +96,23 @@ fn act() -> impl Strategy<Value = Act> {
         1 => Just(Act::Restart),
         1 => (1..40usize, 1..20i64).prop_map(|(n, h)| Act::Unreached(n, h)),
         1 => (1..3i64).prop_map(Act::Days),
+    ]
+}
+
+/// The acts of `r1_with_moves_removals_and_restarts`: the web's moves,
+/// removals on both sides, restarts and rests most of all.
+fn moves_and_restarts() -> impl Strategy<Value = Act> {
+    prop_oneof![
+        4 => (any::<bool>(), 1..24usize).prop_map(|(t, k)| Act::WebMove(t, k)),
+        2 => any::<bool>().prop_map(Act::WebMoveFolder),
+        3 => (any::<bool>(), 1..28usize).prop_map(|(t, k)| Act::WebRemove(t, k)),
+        3 => (any::<bool>(), 1..24usize).prop_map(|(t, k)| Act::LocalRemove(t, k)),
+        1 => (any::<bool>(), 1..20usize).prop_map(|(t, k)| Act::WebReplace(t, k)),
+        3 => Just(Act::Restart),
+        3 => Just(Act::Settle),
+        2 => (1..30usize).prop_map(Act::Steps),
+        2 => Just(Act::Answer),
+        1 => (1..40usize, 1..20i64).prop_map(|(n, h)| Act::Unreached(n, h)),
     ]
 }
 
@@ -104,6 +127,15 @@ struct Window {
     allow: usize,
     /// When the engine last took something here (the judge's quiet day).
     last_ns: i64,
+    /// The largest line seen at a step since the window opened. The line
+    /// is the plan's (the lead's ruling on the eighth review's F1: the
+    /// files of the synced tree when the plan is made), and the judge does
+    /// not see when a removal was planned, only when it is carried out:
+    /// a web move heard between the two shrinks the line the judge reads
+    /// at the take, not the one the plan was held to (the move-heavy
+    /// draw's case, seed 6354106494979544281: 48 at the plan, 46 at the
+    /// take). The judge is the more lenient by this, never the stricter.
+    line_max: usize,
 }
 
 /// The judge: the windows, by (in the share, side), and the paths of
@@ -132,12 +164,117 @@ struct Judge {
     /// move is heard, and not in the line of the mount it went to until
     /// the move is followed).
     moved_to: BTreeMap<String, String>,
+    /// The paths of the engine's synced files (its bases), read after
+    /// every step: a file the web moved is in the line of the mount it
+    /// went to once its base is there, the move followed, whatever the
+    /// device or Hearth hold of it since (the ninth review's F4: judged by
+    /// the disk, a followed file the person then removed was left out).
+    based: BTreeSet<String>,
+    /// Each file's (node's) last place on Hearth seen: the mount the
+    /// engine heard it in, whose count holds a change of it planned then.
+    /// A file the web removed in home whose folder was then moved into
+    /// the share is home's (seed 11927750267572635); a file the web
+    /// replaced in the share, then moved into home, is home's when the
+    /// engine plans the replace after hearing the move (seed
+    /// 5139804819266553820, GitHub run 47506113982). Judged by the base
+    /// or by where the device has the file, either was taken for the
+    /// other mount's.
+    last_on_hearth: BTreeMap<NodeId, String>,
 }
 
 /// The contents of a side, each with the path it is at.
 fn contents(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<Vec<u8>, String> {
     files.iter().map(|(p, c)| (c.clone(), p.clone())).collect()
 }
+
+/// The paths of the engine's synced files: each base's names up its
+/// synced parents.
+fn based_paths(e: &Engine<MemStore>) -> BTreeSet<String> {
+    use crate::store::Store;
+    let st = e.store();
+    let mut synced = BTreeMap::new();
+    for n in st.all_nodes().expect("ok") {
+        if let Some(s) = st.node(n).expect("ok").and_then(|r| r.synced) {
+            synced.insert(n, s);
+        }
+    }
+    let mut out = BTreeSet::new();
+    for s in synced.values() {
+        if s.kind != crate::ids::Kind::File {
+            continue;
+        }
+        let mut names = vec![s.name.clone()];
+        let mut up = s.parent;
+        while let Some(p) = up {
+            let Some(ps) = synced.get(&p) else { break };
+            if !ps.name.is_empty() {
+                names.push(ps.name.clone());
+            }
+            up = ps.parent;
+        }
+        names.reverse();
+        out.insert(names.join("/"));
+    }
+    out
+}
+
+/// Each synced file's path on the device and on Hearth, with the path of
+/// its base (`based_paths`'s): where a file is now, and where its line is.
+/// With it, the node at each such path, and each node's place on Hearth.
+fn base_places(e: &Engine<MemStore>) -> (BTreeMap<String, String>, NodePlaces) {
+    let obs = e.observe().expect("observable");
+    let synced: BTreeMap<NodeId, (Option<NodeId>, String)> = obs
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            n.synced
+                .as_ref()
+                .map(|s| (n.node, (s.parent, s.name.clone())))
+        })
+        .collect();
+    let mut out = BTreeMap::new();
+    let (mut at, mut on_hearth) = (BTreeMap::new(), BTreeMap::new());
+    for n in &obs.nodes {
+        if let Some(l) = &n.local_path {
+            at.insert(l.display(), n.node);
+        }
+        if let Some(r) = &n.remote_path {
+            at.insert(r.join("/"), n.node);
+            on_hearth.insert(n.node, r.join("/"));
+        }
+        let Some(s) = n
+            .synced
+            .as_ref()
+            .filter(|s| s.kind == crate::ids::Kind::File)
+        else {
+            continue;
+        };
+        let mut names = vec![s.name.clone()];
+        let mut up = s.parent;
+        while let Some(p) = up {
+            let Some((pp, name)) = synced.get(&p) else {
+                break;
+            };
+            if !name.is_empty() {
+                names.push(name.clone());
+            }
+            up = *pp;
+        }
+        names.reverse();
+        let base = names.join("/");
+        if let Some(l) = &n.local_path {
+            out.insert(l.display(), base.clone());
+        }
+        if let Some(r) = &n.remote_path {
+            out.insert(r.join("/"), base.clone());
+        }
+    }
+    (out, (at, on_hearth))
+}
+
+/// The node at each path on the device or on Hearth, and each node's
+/// place on Hearth (`base_places`).
+type NodePlaces = (BTreeMap<String, NodeId>, BTreeMap<NodeId, String>);
 
 /// The paths on the device or on Hearth, conflict copies included: a
 /// conflict copy uploaded is a file of the synced tree (R1's line counts
@@ -188,7 +325,7 @@ impl Judge {
         let moved: BTreeSet<&String> = self
             .moved_to
             .values()
-            .filter(|p| !dev.contains_key(*p))
+            .filter(|p| !self.based.contains(*p))
             .collect();
         paths_of(dev, hearth)
             .into_iter()
@@ -196,6 +333,17 @@ impl Judge {
             .chain(self.run_start.iter().cloned())
             .filter(|p| p.starts_with(prefix) && !moved.contains(p))
             .collect()
+    }
+
+    /// Notes each file's place on Hearth now (`last_on_hearth`): only
+    /// where Hearth has it, as the engine keeps a picture of a removed
+    /// file whose path follows its folder's later moves.
+    fn see_on_hearth(&mut self, node_at: &NodePlaces, hearth: &BTreeMap<String, Vec<u8>>) {
+        for (n, r) in &node_at.1 {
+            if hearth.contains_key(r) {
+                self.last_on_hearth.insert(*n, r.clone());
+            }
+        }
     }
 
     /// One step of the engine, judged.
@@ -207,10 +355,21 @@ impl Judge {
         self.quiet_days(w.clock.now_ns());
         let dev_files = w.fs.user_files();
         let hearth_files = w.remote.files();
+        for team in [false, true] {
+            let tree = self.tree(&dev_files, &hearth_files, team);
+            for side in [Side::Local, Side::Remote] {
+                let win = self.windows.entry((team, side)).or_default();
+                let left = win.used.iter().filter(|p| !tree.contains(*p)).count();
+                win.line_max = win.line_max.max(tree.len() + left);
+            }
+        }
         let dev = contents(&dev_files);
         let hearth = contents(&hearth_files);
+        let (base_at, node_at) = base_places(e);
+        self.see_on_hearth(&node_at, &hearth_files);
         let out = e.step(&mut w.env()).expect("no store failure");
         let dev_after = contents(&w.fs.user_files());
+        self.based = based_paths(e);
         let hearth_after = contents(&w.remote.files());
         let now = w.clock.now_ns();
         for (side, before, after) in [
@@ -225,21 +384,30 @@ impl Judge {
                 {
                     continue;
                 }
-                let team = path.starts_with("Team/");
+                // The mount whose count holds the change: the file's last
+                // place on Hearth (`last_on_hearth`), else its base's.
+                let team = node_at
+                    .0
+                    .get(path)
+                    .and_then(|n| self.last_on_hearth.get(n))
+                    .or_else(|| base_at.get(path))
+                    .unwrap_or(path)
+                    .starts_with("Team/");
                 let tree = self.tree(&dev_files, &hearth_files, team);
                 let win = self.windows.entry((team, side)).or_default();
                 let left = win.used.iter().filter(|p| !tree.contains(*p)).count();
-                let line = tree.len() + left;
+                let line = (tree.len() + left).max(win.line_max);
                 let allowed = win.allow + ABSOLUTE.max(line / 4);
                 // A file taken again in the window (replaced, then
-                // removed) is the same file (R1 counts files): judged when
-                // first taken, against the line then.
-                let first = win.used.insert(path.clone());
+                // removed) is the same file (R1 counts files): judged
+                // when first taken, against the line then.
+                let ok = win.used.contains(path) || win.used.len() < allowed;
+                let used = win.used.len() + usize::from(!win.used.contains(path));
+                win.used.insert(path.clone());
                 win.last_ns = now;
                 prop_assert!(
-                    !first || win.used.len() <= allowed,
-                    "R1: {} taken from {} on the {side:?} side since the last answer, line {line} (allowed {allowed}); the engine's counts {:?}",
-                    win.used.len(),
+                    ok,
+                    "R1: {used} taken from {} on the {side:?} side since the last answer, line {line} (allowed {allowed}); the engine's counts {:?}",
                     if team { "the share" } else { "home" },
                     crate::store::Store::mass_counts(e.store()),
                 );
@@ -258,6 +426,7 @@ impl Judge {
             let win = self.windows.entry((team, i.side)).or_default();
             let carried = win.allow.saturating_sub(win.used.len());
             win.used.clear();
+            win.line_max = 0;
             // The answered count's quiet day starts at the answer.
             win.last_ns = now;
             win.allow = usize::try_from(i.count)
@@ -441,9 +610,13 @@ fn r1_case(
     let mut asked: Option<MassChangeView> = None;
     let mut trashed = Vec::new();
     for next_act in acts {
+        // Before the web or the person changes anything: where each file
+        // is on Hearth now.
+        judge.see_on_hearth(&base_places(&e).1, &w.remote.files());
         match next_act {
             Act::WebRemove(team, k) => {
-                for p in pick(paths_in(&w.remote.files(), *team), *k, &mut rng) {
+                let picked = pick(paths_in(&w.remote.files(), *team), *k, &mut rng);
+                for p in picked {
                     if let Some(id) = w.remote.id_at(&parts(&p)) {
                         trashed.push(id);
                     }
@@ -452,7 +625,8 @@ fn r1_case(
                 e.notify(Event::RemoteHint);
             }
             Act::WebReplace(team, k) => {
-                for p in pick(paths_in(&w.remote.files(), *team), *k, &mut rng) {
+                let picked = pick(paths_in(&w.remote.files(), *team), *k, &mut rng);
+                for p in picked {
                     w.remote.client_write(&parts(&p), &next("web"));
                 }
                 e.notify(Event::RemoteHint);
@@ -464,7 +638,29 @@ fn r1_case(
                 }
                 e.notify(Event::RemoteHint);
             }
+            Act::WebMoveFolder(into_team) => {
+                let (from, to): (&[&str], &[&str]) = if *into_team {
+                    (&["d"], &["Team", "d"])
+                } else {
+                    (&["Team", "d"], &["d"])
+                };
+                if w.remote.id_at(from).is_some() && w.remote.id_at(to).is_none() {
+                    let (old, new) = (format!("{}/", from.join("/")), format!("{}/", to.join("/")));
+                    for (p, c) in w.remote.files() {
+                        if let Some(rest) = p.strip_prefix(&old) {
+                            judge.moved.insert(c);
+                            judge.moved_to.insert(p.clone(), format!("{new}{rest}"));
+                        }
+                    }
+                    w.remote.client_move(from, to);
+                    e.notify(Event::RemoteHint);
+                }
+            }
             Act::WebMove(into_team, k) => {
+                // Into home only while its folder `d` is there on Hearth.
+                if !*into_team && w.remote.id_at(&["d"]).is_none() {
+                    continue;
+                }
                 for p in pick(paths_in(&w.remote.files(), !*into_team), *k, &mut rng) {
                     if let Some(c) = w.remote.read_path(&parts(&p)) {
                         judge.moved.insert(c);
@@ -477,7 +673,8 @@ fn r1_case(
                 e.notify(Event::RemoteHint);
             }
             Act::LocalRemove(team, k) => {
-                for p in pick(paths_in(&w.fs.user_files(), *team), *k, &mut rng) {
+                let picked = pick(paths_in(&w.fs.user_files(), *team), *k, &mut rng);
+                for p in picked {
                     w.fs.remove(&parts(&p));
                 }
                 e.notify(Event::FolderChanged(LocalPath::from_strs(&[if *team {
@@ -487,7 +684,8 @@ fn r1_case(
                 }])));
             }
             Act::LocalEdit(team, k) => {
-                for p in pick(paths_in(&w.fs.user_files(), *team), *k, &mut rng) {
+                let picked = pick(paths_in(&w.fs.user_files(), *team), *k, &mut rng);
+                for p in picked {
                     w.fs.write(&parts(&p), &next("dev"));
                 }
                 e.notify(Event::FolderChanged(LocalPath::from_strs(&[if *team {
@@ -574,6 +772,22 @@ proptest! {
         seed in any::<u64>(),
         budget in prop_oneof![Just(1000usize), Just(8), Just(3)],
         acts in proptest::collection::vec(act(), 1..14),
+        answer_at_end in any::<bool>(),
+    ) {
+        r1_case(seed, budget, &acts, answer_at_end)?;
+    }
+
+    /// The same, drawn heavy in what the last faults found shared: the
+    /// web's moves between the mounts, removals on both sides, restarts
+    /// and rests between them (three in a row of the judge's line: a moved
+    /// file's mount before and after the device followed it). In the
+    /// general draw a case holds a move and a restart in about one of
+    /// four; here in nearly every one.
+    #[test]
+    fn r1_with_moves_removals_and_restarts(
+        seed in any::<u64>(),
+        budget in prop_oneof![Just(1000usize), Just(8), Just(3)],
+        acts in proptest::collection::vec(moves_and_restarts(), 3..14),
         answer_at_end in any::<bool>(),
     ) {
         r1_case(seed, budget, &acts, answer_at_end)?;
@@ -805,4 +1019,244 @@ fn regression_r1_a_moved_file_followed_is_the_mount_it_went_to() {
             panic!("seed {seed}: {e}");
         }
     }
+}
+
+/// Two shrunk cases at 38307d4, both on the Remote side of home after a
+/// web move and a restart: GitHub run 47506113982 (ubuntu; 13 taken,
+/// line 51, allowed 12) and the ninth review's `PROPTEST_RNG_SEED=15151`
+/// run (15 taken, line 59, allowed 14). Both the judge's: files the web
+/// moved from the share into home, followed by the device and then
+/// removed (on the device in the second, `d/t011.txt`; on the web in the
+/// first), were out of the judge's line of home for not being on the
+/// device, while their synced base is in home (the engine's 53 and 60
+/// are right by the ruling). A move followed stays followed (`based`).
+#[test]
+fn regression_r1_remote_side_after_a_web_move_and_a_restart() {
+    let cases: [(u64, usize, Vec<Act>); 2] = [
+        (
+            5_139_804_819_266_553_820,
+            8,
+            vec![
+                Act::LocalRemove(false, 23),
+                Act::WebReplace(true, 10),
+                Act::WebReplace(true, 3),
+                Act::WebMove(false, 5),
+                Act::Settle,
+                Act::LocalRemove(false, 13),
+                Act::WebRemove(false, 22),
+                Act::Restart,
+                Act::WebRemove(true, 1),
+            ],
+        ),
+        (
+            5_408_339_990_415_029_760,
+            1000,
+            vec![
+                Act::LocalRemove(false, 16),
+                Act::WebMove(false, 12),
+                Act::Unreached(1, 1),
+                Act::LocalRemove(false, 6),
+                Act::WebReplace(false, 6),
+                Act::Restart,
+            ],
+        ),
+    ];
+    for (seed, budget, acts) in cases {
+        if let Err(e) = r1_case(seed, budget, &acts, false) {
+            panic!("seed {seed}: {e}");
+        }
+    }
+}
+
+/// The shrunk cases of the move-heavy draw and of the general one at
+/// 20,000 cases after the first judge fix (f13-props-a.log to f13-props-d.log): the
+/// web moving files from one mount into the other and back, removals on
+/// both sides.
+#[test]
+fn regression_r1_moves_both_ways() {
+    let cases: [(u64, usize, Vec<Act>, bool); 5] = [
+        (
+            6_354_106_494_979_544_281,
+            3,
+            vec![
+                Act::LocalRemove(false, 12),
+                Act::Steps(19),
+                Act::WebMove(true, 4),
+                Act::Steps(14),
+                Act::WebMove(false, 16),
+                Act::LocalRemove(false, 3),
+            ],
+            false,
+        ),
+        (
+            14_584_450_586_081_802_498,
+            1000,
+            vec![
+                Act::WebRemove(false, 12),
+                Act::WebRemove(true, 12),
+                Act::LocalRemove(false, 17),
+                Act::WebMove(true, 15),
+                Act::WebMove(false, 15),
+            ],
+            true,
+        ),
+        (
+            13_969_582_263_921_391_642,
+            1000,
+            vec![
+                Act::WebRemove(false, 3),
+                Act::WebRemove(true, 5),
+                Act::WebMove(true, 1),
+                Act::LocalRemove(true, 12),
+                Act::LocalRemove(false, 2),
+                Act::LocalRemove(false, 5),
+                Act::LocalEdit(false, 12),
+                Act::WebMove(false, 1),
+            ],
+            false,
+        ),
+        (
+            6_620_912_065_621_767_714,
+            1000,
+            vec![
+                Act::WebMove(true, 22),
+                Act::WebRemove(false, 12),
+                Act::WebMove(false, 12),
+                Act::LocalRemove(false, 8),
+                Act::WebMove(false, 22),
+                Act::LocalRemove(false, 7),
+                Act::WebRemove(false, 3),
+                Act::LocalRemove(true, 2),
+                Act::LocalRemove(true, 8),
+            ],
+            false,
+        ),
+        (
+            382_632_197_136_799_750,
+            1000,
+            vec![
+                Act::WebMove(false, 12),
+                Act::WebReplace(false, 19),
+                Act::WebMove(true, 23),
+                Act::WebMove(true, 17),
+                Act::LocalRemove(true, 12),
+                Act::WebMove(false, 2),
+            ],
+            true,
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (seed, budget, acts, at_end) in cases {
+        if let Err(e) = r1_case(seed, budget, &acts, at_end) {
+            failed.push(format!("seed {seed}: {e}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The ninth review's shrunk case at 20,000 cases (`PROPTEST_RNG_SEED=15151`,
+/// review-core15 head-props-a.log), its F4, the judge's: `d/t011.txt`,
+/// moved into home on the web, followed by the device, then removed by
+/// the person, is in home's line (its base is there); the judge took "not
+/// on the device" for "not followed". Kept as the review names it (it is
+/// also the second case of
+/// `regression_r1_remote_side_after_a_web_move_and_a_restart`).
+#[test]
+fn rc15_shrunk_r1_home_remote_side_after_a_restart() {
+    let acts = [
+        Act::LocalRemove(false, 16),
+        Act::WebMove(false, 12),
+        Act::Unreached(1, 1),
+        Act::LocalRemove(false, 6),
+        Act::WebReplace(false, 6),
+        Act::Restart,
+    ];
+    if let Err(e) = r1_case(5_408_339_990_415_029_760, 1000, &acts, false) {
+        panic!("{e}");
+    }
+}
+
+/// The shrunk cases of the first runs with the web's folder moves
+/// (f15-props-a.log to f15-props-d.log).
+#[test]
+fn regression_r1_folder_moves() {
+    let cases: [(u64, usize, Vec<Act>, bool); 7] = [
+        (
+            4_218_780_867,
+            8,
+            vec![
+                Act::WebRemove(true, 3),
+                Act::WebRemove(false, 23),
+                Act::WebMoveFolder(true),
+            ],
+            true,
+        ),
+        (
+            8_500_157_701_037_504_614,
+            8,
+            vec![
+                Act::WebRemove(false, 14),
+                Act::WebMoveFolder(true),
+                Act::WebRemove(true, 18),
+            ],
+            true,
+        ),
+        (
+            9_575_058_523_860,
+            8,
+            vec![
+                Act::WebRemove(true, 1),
+                Act::WebRemove(false, 19),
+                Act::WebMoveFolder(true),
+            ],
+            true,
+        ),
+        (
+            11_927_750_267_572_635,
+            8,
+            vec![Act::WebRemove(false, 16), Act::WebMoveFolder(true)],
+            true,
+        ),
+        (
+            57_902_419_879_785_510,
+            1000,
+            vec![
+                Act::LocalRemove(false, 2),
+                Act::WebRemove(false, 21),
+                Act::WebMoveFolder(true),
+            ],
+            true,
+        ),
+        (
+            14_155_804,
+            8,
+            vec![
+                Act::WebReplace(false, 1),
+                Act::WebRemove(false, 17),
+                Act::WebMove(true, 1),
+                Act::WebMoveFolder(true),
+            ],
+            true,
+        ),
+        (
+            77_695_514_959,
+            1000,
+            vec![
+                Act::WebMoveFolder(true),
+                Act::LocalRemove(false, 2),
+                Act::Settle,
+                Act::WebRemove(true, 18),
+                Act::WebReplace(true, 3),
+                Act::WebMoveFolder(false),
+            ],
+            true,
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (seed, budget, acts, at_end) in cases {
+        if let Err(e) = r1_case(seed, budget, &acts, at_end) {
+            failed.push(format!("seed {seed}: {e}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }

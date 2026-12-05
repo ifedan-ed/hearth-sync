@@ -2,6 +2,49 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the ninth review (origin/review-core15, 41c08f1): R1's line by the synced places, the property's judge from the engine's bases, E84
+
+- F3 (must fix): a file counts in a mount's line where its synced
+  base's place is, walked up the synced tree to a mount's root
+  (`synced_files_of`, `place_mount`), not by the mount of its base's
+  parent node: a folder the web moved into a mount put all its files in
+  that mount's line as soon as the move was heard. The review's scenes
+  (`rc15_f3`) fail at 89f5935 (f15-f3-before.log) and pass.
+- F4 (must fix), the property's judge: it knew which moves the device
+  had followed by the disk, and took a followed file the person then
+  removed for not followed. The judge now reads the engine's bases
+  after every step (`based`), and judges each take in the window of the
+  mount the engine heard the file in, its last place on Hearth
+  (`last_on_hearth`); it holds a window's line at the largest seen since
+  the answer (`line_max`: the line is the plan's, which the judge does
+  not see). The GitHub run's case (seed 5139804819266553820) was the
+  same fault: files the web moved into home and the device followed,
+  then removed. Both are named regressions
+  (`rc15_shrunk_r1_home_remote_side_after_a_restart`,
+  `regression_r1_remote_side_after_a_web_move_and_a_restart`). The
+  generator was missing the shape of the last faults: a second property
+  draws web moves, removals, restarts and rests most of all
+  (`r1_with_moves_removals_and_restarts`), and both draw folder moves
+  across mounts (`Act::WebMoveFolder`). Its first runs found nine more
+  judge faults, each kept (`regression_r1_moves_both_ways`,
+  `regression_r1_folder_moves`); no engine fault among them. Not done:
+  at this commit the four runs of 20,000 (f17-props-a.log to
+  f17-props-d.log) still fail in three, with three new shrunk cases
+  (.work/r1-open-cases.txt), not traced: a line one apart on the
+  Remote or Local side after web moves, folder moves, days or an
+  answer. Which side is wrong is open.
+- E84 (the simulator's seed 22768; the lead's ruling): a creation kept
+  across a stop as possibly sent (`start_recover`) is settled from the
+  feed first, whatever the item is now, and adopted with no transfer
+  when Hearth holds it (3.5's creation row): a file is no longer created
+  again to be refused 409 `exists`, a folder no longer made again.
+  Scenes `e84_lost_answers` (a file, a folder with a file, a move, a
+  delete, each cut zero to five steps after the answer); the file and
+  folder ones fail at 38307d4 (f17-e84-before.log), the move and delete
+  ones pass there too.
+- F7 n16 (a failed read in the guard): not done; the kit's store has no
+  read fault. Open.
+
 ## 2026-12-05: E82: folders moved into each other across both sides, one level deeper, break their circle (the convergence property at 20,000 cases)
 
 Shrunk case (seed 0): the person moves `a` into `b` and `b` into `c`;

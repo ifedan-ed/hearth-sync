@@ -83,7 +83,7 @@ types of the core changed, AGENTS.md):
   3; `store::MetaKey::NameKeys` is new (`MetaKey::ALL` has 20).
 - The probe (the HFS+ finding): `VolumeRules::max_name_nfd_utf16` and
   `names::nfd_utf16_len` are new; `VolumeFacts::three_byte_255` is a new
-  fact and `volume::QUESTIONS` is 2 (a record of set 1 is compared on the
+  fact (question set 2, now 3 with the case questions; a record of an older set is compared on the
   facts both hold); `volume::expected::hfs_plus` is new.
 - The test kit (`crates/core/src/testkit`, `memstore/witness.rs`): the
   durability witness reads the folders above a Hearth call's entry from

@@ -3186,6 +3186,16 @@ impl<S: Store> Engine<S> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
         };
+        // E84 (the lead's ruling): a creation possibly sent before (tried,
+        // or kept by `start_recover` across a stop whose record of the
+        // answer was lost) is settled from the feed first, whatever the
+        // file is now: Hearth may hold it already, and then it is this
+        // device's own file, adopted with no transfer (3.5's creation row,
+        // the state of a lost database), never created again to be
+        // refused 409 `exists`.
+        if op.kind == OpKind::UploadNew && op.state == OpState::Planned && op.attempt > 0 {
+            return self.settle_own_upload(&op, &rec, rec.local.as_ref());
+        }
         let as_planned = rec
             .local
             .clone()
@@ -3964,15 +3974,12 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         // Tried before (a lost answer, or a stop: `start_recover` keeps the
-        // operation): the folder may exist on Hearth already. If the
-        // person removed or moved the folder since, what Hearth made is
-        // settled first (8.5), so it is never taken for somebody else's
-        // new folder and made again on the device.
-        let at_target = rec.local.as_ref().is_some_and(|l| {
-            l.parent == op.target_parent
-                && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name))
-        });
-        if op.attempt > 0 && !at_target {
+        // operation): the folder may exist on Hearth already. What Hearth
+        // made is settled first (8.5), wherever the folder is now on the
+        // device: moved or removed since, so it is never taken for
+        // somebody else's new folder and made again on the device; still
+        // there, so it is one folder, never made again (E84).
+        if op.attempt > 0 {
             return self.settle_own_upload(op, &rec, rec.local.as_ref());
         }
         let Some(l) = rec.local.clone() else {

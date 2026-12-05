@@ -800,7 +800,7 @@ impl<S: Store> Engine<S> {
                     .map_or_else(BTreeSet::new, |f| f.keys().copied().collect());
                 let moved_on = rekeyed.get(&key).cloned().unwrap_or_default();
                 if !synced_files.contains_key(&row.mount) {
-                    let files = self.synced_files_of(&row.mount)?;
+                    let files = self.synced_files_of(&row.mount, mounts)?;
                     synced_files.insert(row.mount.clone(), files);
                 }
                 let files = synced_files
@@ -1496,14 +1496,29 @@ impl<S: Store> Engine<S> {
 
     /// The files of a mount's synced tree (point 2; the lead's ruling of
     /// 2026-12-05 on the eighth review's F1): a file counts in a mount's
-    /// line where its synced base is, the folder of its base being that
-    /// mount's, and the file is still the mount's as heard. A file the web
-    /// moved into another mount, which the device has not followed yet, is
-    /// out of the line of the mount it left once the move is heard (ruling
-    /// (a)) and not yet in the line of the mount it went to; removed there
-    /// meanwhile, it is in no line. Counted by the mount it was heard in,
-    /// three such files were in home's line (57 where 54 were home's).
-    fn synced_files_of(&self, mount: &MountId) -> EngineResult<BTreeSet<NodeId>> {
+    /// line where its synced base's place is, up the synced tree to the
+    /// mount's root, and the file is still the mount's as heard. A file
+    /// the web moved into another mount, alone or in a folder, which the
+    /// device has not followed yet, is out of the line of the mount it
+    /// left once the move is heard (ruling (a)) and not yet in the line of
+    /// the mount it went to; removed there meanwhile, it is in no line.
+    /// Counted by the mount it was heard in, three such files were in
+    /// home's line (57 where 54 were home's); counted by the mount of the
+    /// folder its base is in, a folder of 200 files moved into a share
+    /// was in the share's line at once (the ninth review's F3: 70 of 240
+    /// removed with no question).
+    ///
+    /// Cost: one read of each file of the mount, and of each folder above
+    /// them once (`places`).
+    fn synced_files_of(
+        &self,
+        mount: &MountId,
+        mounts: &BTreeMap<MountId, crate::tree::MountRow>,
+    ) -> EngineResult<BTreeSet<NodeId>> {
+        let roots: BTreeMap<NodeId, &MountId> =
+            mounts.values().map(|m| (m.root_node, &m.id)).collect();
+        // The mount each synced folder's place is in, as found.
+        let mut places: BTreeMap<NodeId, Option<MountId>> = BTreeMap::new();
         let mut files = BTreeSet::new();
         for x in self.store.mount_nodes(mount)? {
             let Some(base) = self.store.node(x)?.and_then(|r| r.synced) else {
@@ -1512,15 +1527,53 @@ impl<S: Store> Engine<S> {
             if base.kind != crate::ids::Kind::File {
                 continue;
             }
-            let base_here = match base.parent {
-                Some(p) => self.store.node(p)?.is_some_and(|r| &r.mount == mount),
-                None => true,
+            let at = match base.parent {
+                Some(p) => self.place_mount(p, &roots, &mut places)?,
+                None => Some(mount.clone()),
             };
-            if base_here {
+            if at.as_ref() == Some(mount) {
                 files.insert(x);
             }
         }
         Ok(files)
+    }
+
+    /// The mount whose synced tree holds the synced place of folder `f`:
+    /// the mount whose root is found up its bases' parents. None where
+    /// the walk meets a folder with no base (not synced yet).
+    fn place_mount(
+        &self,
+        f: NodeId,
+        roots: &BTreeMap<NodeId, &MountId>,
+        places: &mut BTreeMap<NodeId, Option<MountId>>,
+    ) -> EngineResult<Option<MountId>> {
+        let mut walked = Vec::new();
+        let mut cur = Some(f);
+        let mut found = None;
+        // Bounded by the depth of the synced tree; a guard against a
+        // circle the store should never hold.
+        for _ in 0..100_000 {
+            let Some(n) = cur else { break };
+            if let Some(m) = places.get(&n) {
+                found.clone_from(m);
+                break;
+            }
+            if let Some(m) = roots.get(&n) {
+                found = Some((*m).clone());
+                walked.push(n);
+                break;
+            }
+            walked.push(n);
+            cur = self
+                .store
+                .node(n)?
+                .and_then(|r| r.synced)
+                .and_then(|s| s.parent);
+        }
+        for n in walked {
+            places.insert(n, found.clone());
+        }
+        Ok(found)
     }
 
     /// The guard's line (point 2), read from the store at the pass that
