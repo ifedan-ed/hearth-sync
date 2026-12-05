@@ -126,7 +126,7 @@ fn rc18_a_version_18_journal_with_counted_operations_runs_on() {
     assert_eq!(version(&path), (18, 0));
     w.remote.faults.clear();
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(version(&path), (19, 1));
+    assert_eq!(version(&path), (20, 1));
     let ops = s.ops().expect("ok");
     println!(
         "RC18 M journal after the migration: {:?}",
@@ -181,14 +181,14 @@ fn rc18_a_migration_to_19_that_cannot_finish_leaves_18() {
     drop(lock);
     assert_eq!(version(&path), (18, 0), "a failed step left a trace");
     drop(SqliteStore::open(&path).expect("migrates"));
-    assert_eq!(version(&path), (19, 1));
+    assert_eq!(version(&path), (20, 1));
     drop(SqliteStore::open(&path).expect("reopens"));
-    assert_eq!(version(&path), (19, 1));
+    assert_eq!(version(&path), (20, 1));
     {
         let c = rusqlite::Connection::open(&path).expect("opens");
         c.execute_batch("PRAGMA user_version = 18;")
             .expect("18 with the column");
     }
     drop(SqliteStore::open(&path).expect("migrates with the column there"));
-    assert_eq!(version(&path), (19, 1));
+    assert_eq!(version(&path), (20, 1));
 }

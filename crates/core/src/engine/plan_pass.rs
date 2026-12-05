@@ -644,39 +644,33 @@ impl<S: Store> Engine<S> {
     /// (docs/model-needs.md, `inside_listed`), which covers it, and it is
     /// woken when the listed item changes. Listing it `Stuck` said there
     /// was a fault where there was none (E10).
+    ///
+    /// Once per stall, every waiting node decides again first, covered or
+    /// not (the lead's ruling on the fourteenth review's F4): a wait record
+    /// is the planner's answer when it was made, and the way it named may
+    /// have changed since with nothing to wake it (a restart lost the
+    /// watch, Hearth moved a folder on the way). Decided again now, a node
+    /// waits behind a listing only where its way passes that listing
+    /// (`Planner::wait_on_the_way`); any other wait is `Stuck` at the next
+    /// stall. Spared by its old record alone, a node apart on the two sides
+    /// counted as covered for good (the review's F2 and F3).
     fn list_stuck(&mut self, now: i64) -> EngineResult<bool> {
+        let waiting = self.store.waiting(usize::MAX)?;
+        if waiting.is_empty() {
+            return Ok(false);
+        }
+        if !self.stall_replanned {
+            self.stall_replanned = true;
+            self.commit(waiting.iter().map(|n| Write::MarkDirty(*n)).collect())?;
+            return Ok(true);
+        }
         let covered = self.inside_listed()?;
-        let stuck: Vec<NodeId> = self
-            .store
-            .waiting(usize::MAX)?
+        let stuck: Vec<NodeId> = waiting
             .into_iter()
             .filter(|n| !covered.contains(n))
             .collect();
         if stuck.is_empty() {
             return Ok(false);
-        }
-        // Once per stall, the nodes waiting for any operation decide again
-        // first: such a wait may have been decided before another node's
-        // wait put the way it is behind inside a listing, and nothing woke
-        // it since (a wait record is no change). Decided again, it waits
-        // inside that listing (`Planner::wait_on_the_way`), or still for
-        // any operation and is listed below at the next stall.
-        if !self.stall_replanned {
-            self.stall_replanned = true;
-            let any: BTreeSet<NodeId> = self
-                .store
-                .waiters_on(crate::store::WAIT_ANY)?
-                .into_iter()
-                .collect();
-            let again: Vec<Write> = stuck
-                .iter()
-                .filter(|n| any.contains(n))
-                .map(|n| Write::MarkDirty(*n))
-                .collect();
-            if !again.is_empty() {
-                self.commit(again)?;
-                return Ok(true);
-            }
         }
         let mut b = Vec::new();
         for n in stuck {

@@ -62,6 +62,7 @@ use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
 use crate::remote::Hello;
 use crate::store::{Batch, MetaKey, Store, StoreError, Write};
+use crate::tree::MountRow;
 use crate::tree::{
     ConflictRow, LocalRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, Subject,
 };
@@ -328,6 +329,12 @@ pub struct Engine<S: Store> {
     /// (R46: "once more at a lock's until"), and forgotten. In memory: the
     /// slow timer still tries them after a restart.
     lock_ends: BTreeMap<NodeId, i64>,
+    /// Items whose lock Hearth said ends at a time now reached
+    /// (`lock_ends`): their next write goes once, though the slow period
+    /// since the listing has not passed (R46: "once more at a lock's
+    /// until"; `exec::slow_retry_due`). In memory: after a start the slow
+    /// timer tries them.
+    pub(super) lock_ended: BTreeSet<NodeId>,
     /// 404s for held entries that the feed has not explained yet (R22).
     unexplained: Vec<Unexplained>,
     // The disk's side.
@@ -418,8 +425,9 @@ pub struct Engine<S: Store> {
     /// The nodes that wait for a listed item at the end of a way of waits
     /// (`Planner::wait_on_the_way`), each with the nodes on that way before
     /// the item: a change of any of them wakes it (the thirteenth review's
-    /// F2). Memory only: at a start every listed item is planned again,
-    /// which wakes those waiting for it, and their ways are found again.
+    /// F2). Memory only: at a start every node waiting behind a listing,
+    /// of any kind, is planned again (`start_recover`), and the ways are
+    /// found again.
     watching: BTreeMap<NodeId, Vec<NodeId>>,
     /// `watching` the other way round: for each node on a way, the nodes
     /// that watch it (kept by `watch` and `unwatch`).
@@ -570,6 +578,15 @@ pub struct Engine<S: Store> {
     retry_ops_now: bool,
 }
 
+/// Whether a mount keeps versions of what Hearth replaces or removes in
+/// it, for this device: it is held, keeps versions, and has not left
+/// (3.7, R52, E85). An unknown mount keeps none.
+fn keeps_versions(mounts: &[MountRow], mount: &MountId) -> bool {
+    mounts
+        .iter()
+        .any(|m| &m.id == mount && m.versions && !m.has_left())
+}
+
 impl<S: Store> Engine<S> {
     /// An engine for one sync root over its store. Nothing is read or
     /// written until the first `step`.
@@ -599,6 +616,7 @@ impl<S: Store> Engine<S> {
             mount_holds: BTreeMap::new(),
             quota_full: BTreeSet::new(),
             lock_ends: BTreeMap::new(),
+            lock_ended: BTreeSet::new(),
             unexplained: Vec::new(),
             scan_queue: BTreeMap::new(),
             full_scan_wanted: false,
@@ -854,6 +872,11 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// `keeps_versions` by the mounts held now.
+    fn keeps_versions(&self, mount: &MountId) -> EngineResult<bool> {
+        Ok(keeps_versions(&self.store.mounts()?, mount))
+    }
+
     /// "Keep in my files" for a mount that left (R6): its folder becomes an
     /// ordinary folder of the person's own files and uploads from then on.
     ///
@@ -871,6 +894,8 @@ impl<S: Store> Engine<S> {
         let mut b = Vec::new();
         for n in self.store.mount_nodes(&gone.id)? {
             b.push(Write::PutNode(n, home.id.clone()));
+            // A mount that left keeps nothing for this device (E85).
+            b.push(Write::MarkOutsideVersions(n));
             b.push(Write::MarkDirty(n));
         }
         b.push(Write::Reselect(gone.root_node));
@@ -1103,6 +1128,33 @@ impl<S: Store> Engine<S> {
         Ok(o)
     }
 
+    /// Whether the nodes waiting for any operation were planned once more
+    /// in the present stall (`stall_replanned`), for the tests.
+    #[cfg(test)]
+    pub(crate) fn stall_replanned(&self) -> bool {
+        self.stall_replanned
+    }
+
+    /// The nodes of the ways kept in memory (`watching`, `watched_by`) that
+    /// no longer stand for a wait: a watching node gone or no longer
+    /// waiting, or a watched node gone. Empty at rest, for the tests.
+    #[cfg(test)]
+    pub(crate) fn stale_ways(&self) -> crate::store::StoreResult<Vec<NodeId>> {
+        let waiting: BTreeSet<NodeId> = self.store.waiting(usize::MAX)?.into_iter().collect();
+        let mut stale = Vec::new();
+        for n in self.watching.keys() {
+            if self.store.node(*n)?.is_none() || !waiting.contains(n) {
+                stale.push(*n);
+            }
+        }
+        for n in self.watched_by.keys() {
+            if self.store.node(*n)?.is_none() {
+                stale.push(*n);
+            }
+        }
+        Ok(stale)
+    }
+
     /// The phase for the observation.
     fn phase(&self) -> crate::observe::Phase {
         use crate::observe::Phase;
@@ -1156,6 +1208,7 @@ impl<S: Store> Engine<S> {
         self.ignored.remove(&n);
         self.ignored_names.remove(&n);
         self.lock_ends.remove(&n);
+        self.lock_ended.remove(&n);
         self.with_problem.remove(&n);
         self.refused_moves.remove(&n);
         self.refused_against_held_rights.remove(&n);
@@ -1691,6 +1744,7 @@ impl<S: Store> Engine<S> {
             let mut b = Vec::new();
             for n in ended {
                 self.lock_ends.remove(&n);
+                self.lock_ended.insert(n);
                 if self.store.node(n)?.is_some() {
                     b.push(Write::MarkDirty(n));
                 }
