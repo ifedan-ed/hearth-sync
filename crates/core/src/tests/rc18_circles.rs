@@ -46,6 +46,10 @@ enum Wide {
     Remove(usize),
     /// A new file written in folder `k` where it is now.
     Write(usize),
+    /// Folder `k` renamed where it is now to `n<k>:`, a name a Windows
+    /// volume cannot hold (on Hearth only; the thirteenth review's L3
+    /// shape).
+    Rename(usize),
 }
 
 use Wide::{Move as M, Remove as R, Write as W};
@@ -109,9 +113,16 @@ fn strs(v: &[String]) -> Vec<&str> {
 }
 
 /// One case: the tree synced (the share mounted at `Team`), the device's
-/// changes, Hearth's, then the run and the checks of `random_case`.
-fn wide_case(seed: u64, locals: &[Wide], remotes: &[Wide]) -> Result<(), TestCaseError> {
-    let rules = VolumeRules::LINUX;
+/// changes, Hearth's, then the run and the checks of `random_case`, on a
+/// volume of these rules. On one that compares names
+/// regardless of case (Windows) what does not converge must be listed,
+/// and nothing `Stuck` (`check_settled`, as `random_case`).
+fn wide_case_on(
+    rules: VolumeRules,
+    seed: u64,
+    locals: &[Wide],
+    remotes: &[Wide],
+) -> Result<(), TestCaseError> {
     let mut w = World::new(seed, rules);
     w.remote
         .add_mount("share:1", "share", "home:9", "Team", "ada");
@@ -143,6 +154,8 @@ fn wide_case(seed: u64, locals: &[Wide], remotes: &[Wide]) -> Result<(), TestCas
                     here.removed(k);
                 }
             }
+            // The person cannot give a name the volume refuses.
+            Wide::Rename(_) => {}
             Wide::Write(k) => {
                 if let Some(mut f) = here.at(k).cloned() {
                     f.push(format!("w{i}.txt"));
@@ -178,12 +191,23 @@ fn wide_case(seed: u64, locals: &[Wide], remotes: &[Wide]) -> Result<(), TestCas
                     w.remote.client_write(&strs(&f), &body);
                 }
             }
+            Wide::Rename(k) => {
+                if let Some(p) = there.at(k).cloned() {
+                    let mut t = p.clone();
+                    t.pop();
+                    t.push(format!("n{k}:"));
+                    if w.remote.id_at(&strs(&t)).is_none() {
+                        w.remote.client_move(&strs(&p), &strs(&t));
+                        there.moved(k, &t);
+                    }
+                }
+            }
         }
     }
     e.notify(Event::WatcherOverflow);
     e.notify(Event::RemoteHint);
     let e = run_checked(&mut w, e, None, rules)?;
-    check_settled(&mut w, e, &saved, true, seed)
+    check_settled(&mut w, e, &saved, !rules.case_insensitive(), seed)
 }
 
 /// Each side's choices of one change: none, a move, a removal, a write.
@@ -206,7 +230,17 @@ fn options() -> Vec<Option<Wide>> {
 /// The review's generator: the first `n` cases from the fixed state.
 fn sampled_cases(n: usize) -> Vec<Case> {
     let opts = options();
-    let mut state: u64 = 0x1818_1818_1818_1818;
+    sampled_cases_of(n, 0x1818_1818_1818_1818, &opts, &opts)
+}
+
+/// The first `n` cases from `state`, the device's changes drawn from
+/// `lopts` and Hearth's from `ropts`.
+fn sampled_cases_of(
+    n: usize,
+    mut state: u64,
+    lopts: &[Option<Wide>],
+    ropts: &[Option<Wide>],
+) -> Vec<Case> {
     let mut next = move |m: usize| -> usize {
         state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = state;
@@ -218,8 +252,8 @@ fn sampled_cases(n: usize) -> Vec<Case> {
     let moves = |c: &Wide| matches!(c, Wide::Move(..));
     let mut out = Vec::with_capacity(n);
     while out.len() < n {
-        let l: Vec<Wide> = (0..3).filter_map(|_| opts[next(opts.len())]).collect();
-        let r: Vec<Wide> = (0..3).filter_map(|_| opts[next(opts.len())]).collect();
+        let l: Vec<Wide> = (0..3).filter_map(|_| lopts[next(lopts.len())]).collect();
+        let r: Vec<Wide> = (0..3).filter_map(|_| ropts[next(ropts.len())]).collect();
         if !l.iter().any(moves) || !r.iter().any(moves) {
             continue;
         }
@@ -232,7 +266,12 @@ fn sampled_cases(n: usize) -> Vec<Case> {
 /// Runs the cases, prints each failure and the count, and fails when any
 /// case failed.
 fn assert_wide_cases(name: &str, cases: &[Case]) {
-    let failed = run_all(cases, |(seed, l, r)| wide_case(*seed, l, r));
+    assert_wide_cases_on(VolumeRules::LINUX, name, cases);
+}
+
+/// `assert_wide_cases` on a volume of these rules.
+fn assert_wide_cases_on(rules: VolumeRules, name: &str, cases: &[Case]) {
+    let failed = run_all(cases, |(seed, l, r)| wide_case_on(rules, *seed, l, r));
     for (i, msg) in &failed {
         let (seed, l, r) = &cases[*i];
         println!("WIDE FAIL {name} #{i} seed {seed} locals {l:?} remotes {r:?}: {msg}");
@@ -251,10 +290,25 @@ fn assert_wide_cases(name: &str, cases: &[Case]) {
 }
 
 /// The review's search, sampled (`sample_size`; 150,000 is the full
-/// search).
+/// search), on a Linux volume and on a Windows one.
 #[test]
 fn sampled() {
-    assert_wide_cases("sampled", &sampled_cases(sample_size()));
+    let cases = sampled_cases(sample_size());
+    assert_wide_cases("sampled", &cases);
+    assert_wide_cases_on(VolumeRules::WINDOWS, "sampled_windows", &cases);
+}
+
+/// The thirteenth review's dimension: Hearth may also rename a folder to
+/// a name Windows cannot hold; on a Linux volume and on a Windows one,
+/// from another fixed state (`sample_size` cases on each).
+#[test]
+fn with_renames_sampled() {
+    let lopts = options();
+    let mut ropts = options();
+    ropts.extend((0..MOVABLE).map(|k| Some(Wide::Rename(k))));
+    let cases = sampled_cases_of(sample_size(), 0x4444_1818_4444_1818, &lopts, &ropts);
+    assert_wide_cases_on(VolumeRules::LINUX, "renames_linux", &cases);
+    assert_wide_cases_on(VolumeRules::WINDOWS, "renames_windows", &cases);
 }
 
 /// Every case of the review's 150,000 that ended with folders listed

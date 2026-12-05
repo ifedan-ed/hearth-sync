@@ -3518,7 +3518,8 @@ impl<'a> Planner<'a> {
     }
 
     /// The first listed node on the way of waits from `start` (itself
-    /// included), each step given by `blocker` (`local_blocker` on the
+    /// included) that its listing holds where it is (`held_where_it_is`),
+    /// each step given by `blocker` (`local_blocker` on the
     /// disk's side, `remote_blocker` on Hearth's), or none. A node that
     /// would otherwise wait for any operation to end waits for that one
     /// instead: a listed node changes only by a change of its own (which
@@ -3534,7 +3535,7 @@ impl<'a> Planner<'a> {
         let mut seen = BTreeSet::new();
         let mut cur = start;
         for _ in 0..64 {
-            if self.problems.contains_key(&cur) {
+            if self.problems.contains_key(&cur) && self.held_where_it_is(cur)? {
                 return Ok(Some(cur));
             }
             if !seen.insert(cur) {
@@ -3546,6 +3547,21 @@ impl<'a> Planner<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether a listed node is held from a place it should go to: its
+    /// place on the disk is not Hearth's for it (it has none there yet, or
+    /// another), so its listing is what keeps it where it is. A node
+    /// listed only for a note while it syncs on where it stands (a name
+    /// this device cannot hold, R10, kept here with Hearth's name shown)
+    /// holds nothing up: a wait through it is not inside its listing, and
+    /// waiting for it alone was waiting for ever while the folders around
+    /// it moved (the circle families on a Windows volume, seed 46913).
+    fn held_where_it_is(&self, n: NodeId) -> StoreResult<bool> {
+        let Some(rec) = self.store.node(n)? else {
+            return Ok(false);
+        };
+        Ok(self.local_place(&rec) != self.remote_place(&rec)?)
     }
 
     /// Whether a node is on disk somewhere else than Hearth's place for it,

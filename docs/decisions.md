@@ -2,6 +2,34 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: circles with a name the volume cannot hold, on Windows rules (the lead's request after the thirteenth review's L3)
+
+L3 slipped through because no search reached its shape: a name the
+volume cannot hold behind a circle. Both circle families now have it:
+Hearth may rename a folder, where it is, to `n<k>:` (a name Windows
+cannot hold), and the searches run on a Windows volume as well as a
+Linux one (on Windows, as `random_case` does, what does not converge
+must be listed and nothing `Stuck`). New: `circles_deep::with_renames_sampled`
+and `rc18_circles::with_renames_sampled` (each on both volumes, from
+new fixed states, so the older searches draw the same cases as before),
+and `sampled` of both families runs on Windows too.
+
+One fault found (2,000 sampled on Windows, c20-next-1.log; seed 46913):
+the person moves `b` into `a/p` and `c` into `a/p/q`; Hearth renames
+`a/p` to `n1:`, moves `b` into `c` and `a` into `b/r`. `p` keeps its
+name here, listed (R10), and syncs on where it stands. `a`, waiting for
+the folders inside it to move out, met `p`'s listing on the way and,
+by the twelfth review's F5 rule, waited for `p` alone; `b` and `c`
+moved, `p` never changed, and `a` stayed, listed nowhere (I10). The
+rule now stops only at a listed node its listing holds from a place it
+should go to (`Planner::held_where_it_is`: its place on the disk is not
+Hearth's for it): a node listed only for a note holds nothing up.
+Scene `circles_deep::a_wait_past_a_folder_listed_for_its_name_alone`
+(fails at 0f52b2e: c20-old-scene.log). Full size afterwards, every
+family on both volumes: 0 failures (c20-next-full.log: 150,000 each of
+the two-by-three, the renames, the three-by-three, the wide and its
+renames; the known lists, the one-by-two, the three-folder search).
+
 ## 2026-12-05: the twelfth review (origin/review-core18, 13acbe9): the walk's cost down a chain, circles with a folder removed, a wait behind a listed item (F2, F4, F5, N1)
 
 The review's wide search is the core's own family
@@ -48,7 +76,7 @@ store refusing a batch) are the engine author's, fixed on core-fix
   blocking: `a_noted_wait_for_any_operation_does_not_wake_itself`, fails
   at e0fca72, c19-l3-before.log). The rule's four halves each have a
   test that fails without them (`engine::tests::a_listing_wakes_those_waiting_for_any_operation_only_when_new`;
-  for the listed node itself also
+  for a listing written again also
   `two_noted_waits_for_any_operation_do_not_wake_each_other`, unbounded
   without it: mutlogs3/w6..w10-*.log). Open: a wait through a
   listed item whose way also runs past a folder that could still move
