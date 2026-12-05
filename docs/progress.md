@@ -38,6 +38,17 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: a folder moved into a folder the device cannot hold stays too (sync-model, branch model-fix, not merged)
+
+On top of 28fba8e, by the lead's answer (quoted in docs/model.md with
+plan ruling (2)). The regression is the decision-table test
+`finding_7_a_device_only_file_keeps_its_folder_when_hearth_moves_it_away`,
+whose assertions changed as the ruling requires; at 28fba8e, where only
+files stay, the tree it now asserts is not what the merge gives (the
+test passed there with the old assertion). Debug, the test machine:
+lib 110, decision_table 92, mutants 57, rulings 34, regressions 617
+passed; clippy and fmt clean; the property test not run on it.
+
 ## 2026-12-05: plan ruling (2) and seed 20983; seed 21031's rows (sync-model, branch model-fix, not merged)
 
 On top of 17432f8; docs/model.md, "A file Hearth moved into a folder

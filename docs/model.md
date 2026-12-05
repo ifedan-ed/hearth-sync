@@ -2351,9 +2351,18 @@ it carries the reason of the folder above that the device cannot hold"
 model took the file off the device, under the folder's listing. Now the
 merge keeps it (`reconcile::keep_what_moved_into_an_unheld_folder`, in
 stage 8) and the listing is true by the folder above
-(`listing::in_a_folder_the_device_cannot_hold`). The ruling speaks of a
-file: a folder moved into such a folder goes with it as before
-(decision_table `finding_7_*` stands).
+(`listing::in_a_folder_the_device_cannot_hold`). A folder as a file,
+the lead on my question: "R42's fourth point speaks of the renamed
+"item", file or folder ... and R10 says a folder's contents go on
+syncing under the old name. So a FOLDER Hearth moves into a folder the
+device cannot hold stays at its synced place with what is in it, listed
+other_name, its contents syncing by identity; the older decision-table
+test that takes it off the device pins the opposite of the plan: change
+it and say so". Changed: tests/decision_table.rs
+`finding_7_a_device_only_file_keeps_its_folder_when_hearth_moves_it_away`
+(the folder `g` stays with `k.txt` in it, listed by the folder above;
+before, `k.txt` left the device and `g` stayed `holds_listed` for the
+one file Hearth refuses), its tree texts untouched.
 `sim_20983_a_file_moved_into_a_folder_the_device_cannot_hold_stays_and_syncs`
 (the three listings; Hearth's edit and delete by identity; the folder
 renamed to a name the device can hold, the move followed) and its

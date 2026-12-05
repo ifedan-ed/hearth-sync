@@ -2184,7 +2184,7 @@ fn rename_to_copy(
 }
 
 /// Stage 8's spread: what lies in a folder that is Hearth's alone is
-/// Hearth's alone, but for a file the device holds that Hearth moved
+/// Hearth's alone, but for an item the device holds that Hearth moved
 /// into a folder the device cannot hold
 /// ([`keep_what_moved_into_an_unheld_folder`]).
 fn spread_what_is_hearths_alone(
@@ -2217,9 +2217,13 @@ fn spread_what_is_hearths_alone(
 /// its synced place, listed `other_name` with Hearth's place; content and
 /// delete sync by identity; the move is followed when the folder can be
 /// held"; on Hearth's path it carries the reason of the folder above.
-/// (Before: the file went off the device with the folder's listing over
-/// it.) The ruling speaks of a file: a folder Hearth moves into such a
-/// folder goes with it as before, covered by that folder's listing.
+/// (Before: the item went off the device with the folder's listing over
+/// it.) A folder as a file (the lead, 2026-12-05: "R42's fourth point
+/// speaks of the renamed "item", file or folder ... and R10 says a
+/// folder's contents go on syncing under the old name. So a FOLDER
+/// Hearth moves into a folder the device cannot hold stays at its synced
+/// place with what is in it, listed `other_name`, its contents syncing by
+/// identity").
 fn keep_what_moved_into_an_unheld_folder(
     decided: &mut BTreeMap<NodeId, Decided>,
     local: &IdTree,
@@ -2227,30 +2231,44 @@ fn keep_what_moved_into_an_unheld_folder(
     ctx: &DeviceContext,
     out: &mut Settled,
 ) {
-    {
-        // A file of the disk, made Hearth's alone only by the spread,
-        // directly below a folder the device does not have for its name:
+    // An item of the disk that only the spread made Hearth's alone.
+    let spread = |id: &NodeId, d: &Decided| {
+        d.alive
+            && d.server_only
+            && !alone_before.contains(id)
+            && local.has(*id)
+            && device_refuses(ctx.volume, &d.device.name).is_none()
+    };
+    // Each pass keeps an item or frees one below a kept item, so the
+    // loop ends.
+    loop {
+        // Directly below a folder the device does not have for its name:
         // it stays where the disk has it, with that folder's reason.
         let kept: Vec<(NodeId, DeviceRefusal)> = decided
             .iter()
-            .filter(|(id, d)| {
-                d.alive
-                    && d.server_only
-                    && !d.is_folder
-                    && !alone_before.contains(id)
-                    && local.has(**id)
-                    && device_refuses(ctx.volume, &d.device.name).is_none()
-            })
+            .filter(|(id, d)| spread(id, d))
             .filter_map(|(id, d)| {
                 let above = decided.get(&d.server.parent)?;
-                let reason = match out.listed.get(&d.server.parent) {
-                    Some(Listing::DeviceRefused(r)) if above.server_only => *r,
-                    _ => return None,
-                };
-                Some((*id, reason))
+                match out.listed.get(&d.server.parent) {
+                    Some(Listing::DeviceRefused(r)) if above.server_only => Some((*id, *r)),
+                    _ => None,
+                }
             })
             .collect();
-        if kept.is_empty() {
+        // What is in a folder so kept goes on syncing in it (R10: "a
+        // folder's contents" under the name the folder has here).
+        let below: Vec<NodeId> = decided
+            .iter()
+            .filter(|(id, d)| {
+                spread(id, d)
+                    && !out.listed.contains_key(id)
+                    && decided
+                        .get(&d.server.parent)
+                        .is_some_and(|p| p.alive && !p.server_only && !p.device_only)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        if kept.is_empty() && below.is_empty() {
             return;
         }
         for (id, reason) in kept {
@@ -2259,6 +2277,11 @@ fn keep_what_moved_into_an_unheld_folder(
                 d.device.parent = here.parent;
                 d.device.name = nfc(&here.name);
                 out.listed.insert(id, Listing::DeviceRefused(reason));
+            }
+        }
+        for id in below {
+            if let Some(d) = decided.get_mut(&id) {
+                d.server_only = false;
             }
         }
     }
