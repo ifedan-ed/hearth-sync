@@ -2499,6 +2499,25 @@ replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
 
+### NTFS compares names by its upcase table (the simulator's seed 22117; 2026-12-05)
+
+The lead: "NTFS compares names through its upcase table, a
+per-UTF-16-unit simple uppercase mapping, not Unicode case folding.
+upcase('k') = 'K' (U+004B), and U+212A KELVIN SIGN maps to itself. So
+'K\u{212A}' and 'kk' are two different names on NTFS." The model's
+`name::volume_key` folded NTFS and FAT names by Unicode simple folding
+(the Kelvin sign to `k`), so its own run never made `kk` beside
+`K\u{212a}`, and the engine's run, which did, read the person's delete of
+`kk` as a loss (I1). Now NTFS and FAT map each character to its
+uppercase where that is one character of as many UTF-16 units, else to
+itself (as the simulator does). `name_key`, the engine's estimate (R7),
+is unchanged. `sim_22117_ntfs_compares_names_by_its_upcase_table`
+(failing on 691ec56: .work/logs3/s22117-old.log). The lead will have this
+measured on real NTFS and APFS. Note: by this mapping U+017F LONG S
+uppercases to `S` and so is one name with `s` (as in the simulator); the
+lead's ruling names it among the pairs NTFS keeps apart: for the
+measurement to decide.
+
 ### The exact outcome compares names in NFC (the property run's seed 3560; 2026-12-05)
 
 With a denial no longer turning the exact outcome off (4a4eca6), a
