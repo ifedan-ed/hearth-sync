@@ -442,7 +442,7 @@ fn clock_scenarios() -> Vec<(String, Scenario)> {
     for skew in [-86_400, -7200, -3600, -1, 1, 3600, 86_400] {
         for taken in [false, true] {
             let own = if taken {
-                "\"Lap\" create \"D/f (conflict Lap, 2026-11-25 14.03.23).txt\" c9\nsettle\n"
+                "\"Lap\" copy \"D/f.txt\" \"D/f (conflict Lap, 2026-11-25 14.03.23).txt\"\nsettle\n"
             } else {
                 ""
             };
@@ -472,7 +472,8 @@ fn clock_scenarios() -> Vec<(String, Scenario)> {
 /// person's new file going up, their edit, rename, delete or new folder
 /// in the share, or Hearth's new content coming down; after `k` engine
 /// steps (none to eight) the share becomes read-only, and in the `-back`
-/// scenes writable again twenty steps later.
+/// scenes writable again twenty steps later, with two hours then passing
+/// so that the slow timer's retry comes.
 fn rights_scenarios() -> Vec<(String, Scenario)> {
     let acts = [
         ("upload", "\"Lap\" create \"Team/up.bin\" c28\n"),
@@ -491,8 +492,13 @@ fn rights_scenarios() -> Vec<(String, Scenario)> {
                 } else {
                     format!("run {k}\n")
                 };
+                // With the rights back the scene goes on past the slow
+                // timer (R46): what was refused meanwhile is tried again
+                // then, and the world's judge of listings asks for it. (An
+                // edit the device made knowing the share read-only stays a
+                // conflict copy; one refused in flight goes up.)
                 let after = if back {
-                    "run 20\nadmin share-perms \"Team\" 31\n"
+                    "run 20\nadmin share-perms \"Team\" 31\nsettle\nwait 7300\nsettle\n"
                 } else {
                     ""
                 };

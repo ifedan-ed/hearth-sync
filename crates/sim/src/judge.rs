@@ -341,6 +341,13 @@ pub struct Witness {
     /// due (R46), whatever Hearth would answer meanwhile (the lead on
     /// quick 21545, 2026-12-04).
     refusals_received: BTreeMap<String, (Refusal, String, i64)>,
+    /// The last `no_permission` refusal this device received for a write
+    /// at each of Hearth's paths (NFC), with the device's time (ns); gone
+    /// once a write there is carried out. As `refusals_received`: a
+    /// `read_only` listing is true by it until the item's retry is due,
+    /// also when the rights came back on Hearth with no new mounts tag
+    /// (the lead on races/rights-edit-*-back, 2026-12-05).
+    no_permission_received: BTreeMap<String, i64>,
     /// The device's time (ns) at its last judged step.
     now_ns: i64,
     /// The device's history was lost at some point of the run: its
@@ -660,6 +667,17 @@ impl Witness {
             .max()
     }
 
+    /// When the device last received a `no_permission` refusal for a
+    /// write at `path` or at a folder above it.
+    fn no_permission_last_received(&self, path: &str) -> Option<i64> {
+        let path: String = path.nfc().collect();
+        self.no_permission_received
+            .iter()
+            .filter(|(at, _)| path == **at || path.starts_with(&format!("{at}/")))
+            .map(|(_, ns)| *ns)
+            .max()
+    }
+
     /// The device received an answer that tells of its mounts
     /// (`TOLD_BY`): these (ids) are the mounts present by it. A mount the
     /// device is told has left ends what the device held of it, the
@@ -884,6 +902,11 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
         let Some(path) = &l.path else { continue };
         match &l.outcome {
             Outcome::Refused(_, code) => {
+                if code == "NoPermission" {
+                    w.no_permission_received
+                        .insert(path.nfc().collect(), f.now_ns);
+                    continue;
+                }
                 let refusal = match code.as_str() {
                     "Locked" => Refusal::Locked,
                     "Quota" => Refusal::Quota,
@@ -896,6 +919,7 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
             Outcome::Done | Outcome::AnswerLost if l.write.is_some() => {
                 let nfc: String = path.nfc().collect();
                 w.refusals_received.remove(&nfc);
+                w.no_permission_received.remove(&nfc);
             }
             _ => {}
         }
@@ -2983,14 +3007,32 @@ fn refused_items_are_retried(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
             ProblemKind::Locked => &[Refusal::Locked],
             ProblemKind::Quota => &[Refusal::Quota],
             ProblemKind::ScanUnavailable => &[Refusal::ScanUnavailable],
+            // By a refusal received, where the mount itself gives every
+            // right (a mount without the right is a standing reason).
+            ProblemKind::ReadOnly => &[],
             _ => continue,
         };
         let (l, r) = node_paths(p.node.and_then(|n| f.obs.node(n)));
-        let last = [Some(&p.path), l.as_ref(), r.as_ref()]
-            .into_iter()
-            .flatten()
-            .filter_map(|path| w.refusal_last_received(path, kinds))
-            .max();
+        let places = [Some(&p.path), l.as_ref(), r.as_ref()];
+        let last = if p.kind == ProblemKind::ReadOnly {
+            let rights = f
+                .hearth
+                .perms_at(l.as_ref().or(r.as_ref()).unwrap_or(&p.path));
+            if rights.is_some_and(|x| x & FULL_RIGHTS != FULL_RIGHTS) {
+                continue;
+            }
+            places
+                .into_iter()
+                .flatten()
+                .filter_map(|path| w.no_permission_last_received(path))
+                .max()
+        } else {
+            places
+                .into_iter()
+                .flatten()
+                .filter_map(|path| w.refusal_last_received(path, kinds))
+                .max()
+        };
         if let Some(at) = last
             && w.now_ns.saturating_sub(at) > bound_ns
         {
@@ -3638,10 +3680,14 @@ fn listing_untrue(
                         .exists(&LocalPath::from_strs(&x.split('/').collect::<Vec<_>>()))
                         || tree.contains_key(&nfc)
                 });
+            let refused = [Some(&p.path), l.as_ref(), r.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|x| w.no_permission_last_received(x).is_some());
             if there {
                 untrue(
-                    perms.is_some_and(|p| p & FULL_RIGHTS != FULL_RIGHTS),
-                    "the mount gives every right",
+                    perms.is_some_and(|p| p & FULL_RIGHTS != FULL_RIGHTS) || refused,
+                    "the mount gives every right, and the device received no refusal for lack of a right there",
                 )
             } else {
                 Some("no such item is on the device or on Hearth".to_owned())
@@ -4339,7 +4385,11 @@ fn i9_conflict_copies(
         } else {
             format!("{}/{base}", parent_of(path))
         };
-        if tree.get(&base_path).and_then(|x| x.map(|y| y.0)) == Some(*hash) {
+        // I9 is about the copies the engine made: a file a person made,
+        // copied or wrote under a name of a copy's form is their file,
+        // whatever it holds (the lead, 2026-12-05).
+        let persons_own = person_names.contains(&name.nfc().collect::<String>());
+        if !persons_own && tree.get(&base_path).and_then(|x| x.map(|y| y.0)) == Some(*hash) {
             out.push(found(
                 "I9",
                 Some(path.clone()),
@@ -6505,6 +6555,34 @@ mod tests {
         );
         assert!(!w.told_present("share:1"), "told that the share is away");
         assert!(w.told_present("home"));
+    }
+
+    /// The lead, 2026-12-05. A `read_only` listing is true by a
+    /// `no_permission` refusal the device last received for the item,
+    /// also when the mount gives every right again; without one it is
+    /// not; and one not tried again within the bound is a finding. And
+    /// I9 leaves out a file a person made under a conflict copy's name.
+    #[test]
+    fn a_read_only_listing_stands_on_the_refusal_received() {
+        let mut h = with_share(31);
+        assert!(h.web_write("Team/f.txt", b"x".to_vec(), true));
+        let d = disk();
+        let found = |w: &Witness| {
+            listing_found_with(w, &d, &h, "Team/f.txt", ProblemKind::ReadOnly)
+                .0
+                .len()
+        };
+        let mut w = Witness::default();
+        assert_eq!(found(&w), 1, "every right, nothing received");
+        w.no_permission_received.insert("Team/f.txt".into(), 0);
+        assert_eq!(found(&w), 0);
+        w.now_ns = 2 * 3_600_000_000_000 + 1;
+        assert_eq!(found(&w), 1, "not tried again");
+        let copy = "d/f (conflict Lap, 2026-11-25 14.03.23).txt";
+        let both = tree(&[("d/f.txt", b"same"), (copy, b"same")]);
+        let named: BTreeSet<String> = [name_of(copy).to_owned()].into();
+        assert_none(&i9_conflict_copies(&both, &named));
+        assert_eq!(i9_conflict_copies(&both, &BTreeSet::new()).len(), 1);
     }
 
     /// The lead on races/place-mount-file (2026-12-04): a file of the
