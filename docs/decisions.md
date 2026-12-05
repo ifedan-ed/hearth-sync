@@ -21,9 +21,13 @@ F2, F3 and the circle survivors of F6 are the circles helper's.
   its way passes that listing as decided now; any other wait is `Stuck`
   at the next stall. Every test passes with both (y5-core.log). The
   review's mutant `wait-any-listed` (a wait for any operation recorded on
-  some listed node) is not killed: the stall's decision again moves such
-  a node once the operation it waited for is done, so its outcome is the
-  right one a stall later. Two scenes hold the ordinary case
+  some listed node) is a written survivor, accepted by the lead's ruling
+  for the next review to judge: with the stall's decision again and the
+  kit's oracle at rest, a wrong wait delays its node's convergence by at
+  most one stall (the stall decides it again, and it moves once what it
+  waited for is done) and can never stay unlisted at rest (the oracle
+  would see the trees change). The outcome is equal, and both checks
+  guard the bound. Two scenes hold the ordinary case
   (`props::regression_a_wait_for_any_operation_is_not_covered_by_an_unrelated_listing`,
   `..._a_circle_waiting_for_a_move_is_not_covered_by_an_unrelated_listing`).
 - F5, the lead's ruling: a folder the person moved into a share that
