@@ -5,6 +5,7 @@
 //! end to end and to property-test pieces of the engine.
 
 pub mod fs;
+pub mod probe;
 pub mod remote;
 pub mod watch;
 
@@ -17,6 +18,7 @@ use crate::names::VolumeRules;
 use crate::store::Store;
 
 pub use fs::FakeFs;
+pub use probe::kit_volume;
 pub use remote::{FakeRemote, Fault};
 pub use watch::Watched;
 
@@ -171,7 +173,7 @@ impl World {
     /// Settings for tests: the plan's values, a short device name.
     #[must_use]
     pub fn config(rules: VolumeRules) -> Config {
-        Config::recommended("Laptop", rules)
+        Config::recommended("Laptop", probe::kit_volume(rules))
     }
 }
 

@@ -6,6 +6,28 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: the seventh review's F4: the sweep for overtaken approvals, before and after (counts, not times)
+
+The reviewer's speed probe (`review-core13/.work/tools/rc13_speed.rs`,
+counters of the plan passes and of the operations the look for an
+overtaken approval reads), a first sync of 3,000 files, release, on the
+test machine (which takes no timings: these are counts):
+
+| head | budget | plan passes | operations looked at | a file |
+| --- | --- | --- | --- | --- |
+| 6f067cd (the sweep at the start of every pass) | 1,000 | 15,006 | 13,471,176 | 4,490 |
+| 6f067cd | 100 | 15,006 | 1,493,389 | 497 |
+| this round (the look at an operation's own step only) | 1,000 | 15,006 | 12,001 | 4 |
+| this round | 100 | 15,006 | 12,001 | 4 |
+
+Logs: the reviewer's `review-core13/.work/speed.log` (before) and the
+engine author's `.work/f5-speed-after.log` (after; its second probe,
+the line while a count grows, does not settle within the kit's step
+bound, as in the reviewer's run). The quiet day's look at the journal
+(`count_waits_in_journal`) reads every operation once per count per
+pass and per reading of the slow timer: two point reads each, up to
+`max_ops_in_flight` operations, only while a count exists.
+
 ## 2026-12-05: a mount's folder known by what it holds is read with the folder above (volumes without birth times): not measured
 
 On a volume that keeps no birth times, every read of a folder that
@@ -37,6 +59,23 @@ The test machine takes no timings; the cost by reading:
 - When one operation's approval is found overtaken at its step, the
   look of the previous section runs once for every operation in the
   journal (up to `max_ops_in_flight`), once per such news.
+
+## 2026-12-05: the volume probe (core-fix-probe): its cost per start
+
+The probe (`hearth_sync_fs::probe`) runs once at every start, before the
+engine, and never during a run. Counted on the test machine's ext4 by the
+real-disk test `the_probes_cost_in_calls` (.work/p4-fs-linux.log): 138
+calls to the disk through the probe's interface, each one system call or
+a few (a listing reads the scratch folder, which never holds more than
+four items), all in one scratch folder, in under a millisecond (974
+microseconds in that run; the test machine takes no timings that count,
+so this is an order of size, not a figure against a budget). On a volume
+that never hands a number out again the reuse question takes all its 4
+tries for a file and for a folder (48 calls of the 138 at most); ext4
+answers at the first. No budget of docs/sync.md 7.9 covers a start's
+fixed cost; a start already reads the whole tree, beside which this is
+nothing. At start the engine reads one meta row and compares 16 short
+lines.
 
 ## 2026-12-05: the rounds after 6947237 (core-fix, 57b151c and after): not measured, the cost by reading
 

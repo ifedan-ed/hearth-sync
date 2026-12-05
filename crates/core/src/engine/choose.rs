@@ -341,7 +341,7 @@ mod tests {
             }));
         }
         store.apply(b).expect("a valid journal");
-        let cfg = Config::recommended("Laptop", VolumeRules::LINUX);
+        let cfg = Config::recommended("Laptop", crate::testkit::kit_volume(VolumeRules::LINUX));
         let mut e = Engine::new(store, cfg).expect("valid settings");
         e.orphan_temps_pending = rng.below(8) == 0;
         for _ in 0..u64::from(rng.below(8) == 0) * (1 + rng.below(2)) {

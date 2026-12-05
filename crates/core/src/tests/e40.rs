@@ -5,9 +5,10 @@
 //! conflict copy, and the device's file is the person's content: it is
 //! never removed or renamed on the disk, and nothing loops.
 //!
-//! - A volume that holds both spellings (ext4): Hearth's file comes down
+//! - A volume that holds both spellings (ext4; NTFS, measured on two
+//!   drives on 2026-12-05, the lead's ruling): Hearth's file comes down
 //!   under its own spelling; the device's stays, listed `read_only_create`.
-//! - A volume that holds one (APFS, NTFS): the device keeps its file,
+//! - A volume that holds one (APFS): the device keeps its file,
 //!   listed `read_only_create`; Hearth's entry is listed `name_clash`; when
 //!   the person removes or renames their file, Hearth's comes down.
 
@@ -98,15 +99,20 @@ fn assert_settled_for_good(w: &mut World, e: &mut Engine<MemStore>, tag: &str) {
     assert_eq!(listings(e), before, "{tag}: the listings stay");
 }
 
-/// ext4 holds both spellings: Hearth's file comes down under its own
-/// spelling beside the device's, which stays untouched and is listed
+/// ext4 and NTFS hold both spellings: Hearth's file comes down under its
+/// own spelling beside the device's, which stays untouched and is listed
 /// `read_only_create` by its path. When the person removes their file the
 /// listing goes and the two sides are equal.
 #[test]
 fn e40_on_a_volume_holding_both_spellings_hearths_file_comes_down_beside_the_devices() {
-    for device_first in [true, false] {
-        let tag = format!("ext4, device first {device_first}");
-        let (mut w, mut e) = the_scene(4001, VolumeRules::LINUX, device_first);
+    for (rules, device_first) in [
+        (VolumeRules::LINUX, true),
+        (VolumeRules::LINUX, false),
+        (VolumeRules::WINDOWS, true),
+        (VolumeRules::WINDOWS, false),
+    ] {
+        let tag = format!("{rules:?}, device first {device_first}");
+        let (mut w, mut e) = the_scene(4001, rules, device_first);
         assert_eq!(
             w.fs.read_file(&[HEARTH]).as_deref(),
             Some(&b"the web's"[..]),
@@ -135,14 +141,13 @@ fn e40_on_a_volume_holding_both_spellings_hearths_file_comes_down_beside_the_dev
     }
 }
 
-/// APFS and NTFS hold one spelling (as the engine treats them): the
-/// device keeps the person's file, listed `read_only_create`; Hearth's
+/// APFS holds one spelling: the device keeps the person's file, listed `read_only_create`; Hearth's
 /// entry is listed `name_clash`; no conflict copy is planned and nothing
 /// loops. When the person removes their file, or renames it, Hearth's
 /// comes down.
 #[test]
 fn e40_on_a_volume_holding_one_spelling_the_devices_file_stays_and_hearths_is_listed() {
-    for rules in [VolumeRules::MACOS, VolumeRules::WINDOWS] {
+    for rules in [VolumeRules::MACOS] {
         for device_first in [true, false] {
             for removed in [true, false] {
                 let tag = format!("{rules:?}, device first {device_first}, removed {removed}");

@@ -86,7 +86,12 @@
 //! cover one listing, it follows the deepest of them. And whatever left a
 //! listing behind, a folder read drops every listing below a name the
 //! folder no longer holds as a folder. So nothing stays listed where
-//! nothing is (I10; review 2026-12-01 delta, H1).
+//! nothing is (I10; review 2026-12-01 delta, H1). A second spelling
+//! listed `name_clash` waits only while another item holds its name: the
+//! person's move or removal of the holder is a change of the folder, read
+//! as any; the engine's own (following Hearth) has the folder read again
+//! when it completes (`op_done`, seed 21773), so the spelling is decided
+//! afresh and goes up once the name is free.
 
 use std::collections::BTreeSet;
 

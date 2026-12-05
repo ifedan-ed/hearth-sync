@@ -125,6 +125,23 @@ struct Inode {
     birth_ns: i64,
 }
 
+/// How a case-insensitive fake volume compares two names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameCompare {
+    /// By the engine's own key, NFC then simple case folding: two Unicode
+    /// forms of one name are one name, as on APFS.
+    Key,
+    /// By code points, each character put through an upper-case table one
+    /// to one, with no normalisation, as NTFS and FAT compare (docs/sync.md
+    /// 3.8: "different code points are different names"). The Angstrom
+    /// sign and a composed `A` with its ring stand side by side here, as
+    /// they do on NTFS (measured on two drives, 2026-12-05). What `new`
+    /// makes for a volume with Windows' rules; set `Key` on one to build a
+    /// volume that holds one form (none of the measured systems with
+    /// Windows' rules does).
+    CodePoints,
+}
+
 /// The fake disk.
 #[derive(Clone, Debug)]
 pub struct FakeFs {
@@ -139,6 +156,11 @@ pub struct FakeFs {
     next: u128,
     tick: i64,
     rules: VolumeRules,
+    /// How a case-insensitive volume compares two names (`NameCompare`):
+    /// `new` makes `CodePoints` for a volume with Windows' rules (NTFS)
+    /// and the engine's own key for any other. Set it before the first file is
+    /// made. A case-sensitive volume compares bytes whatever this says.
+    pub names: NameCompare,
     /// The volume id it reports.
     pub volume: u64,
     /// The bytes the volume holds. Its free space is this less the bytes
@@ -244,6 +266,11 @@ impl FakeFs {
             next: 2,
             tick: 1_000_000_000,
             rules,
+            names: if rules.windows_names {
+                NameCompare::CodePoints
+            } else {
+                NameCompare::Key
+            },
             volume: 7,
             capacity: 1 << 40,
             fail_next: None,
@@ -421,6 +448,117 @@ impl FakeFs {
         name_key(&LocalName(name.to_vec()), &self.rules)
     }
 
+    /// `NameNotHoldable` for a name the volume refuses (`refuses_name`), in
+    /// the engine's calls that make or rename an item. The person's
+    /// helpers (`write`, `mkdir_all`) make any name, so a test can stand
+    /// for a disk another system wrote.
+    fn check_name(&self, path: &LocalPath) -> FsResult<()> {
+        match path.file_name() {
+            Some(n) if self.refuses_name(&n.0) => Err(FsError::NameNotHoldable),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether this volume refuses to make an item under `name`, as its
+    /// rules say a real one would: longer than its limit in bytes or in
+    /// UTF-16 units, and on a volume with Windows' rules a character
+    /// Windows refuses or a trailing dot or space. (The device names,
+    /// `CON` and its kin, are taken: no probe asks for them, and the
+    /// engine refuses them by its rules before it ever makes one.)
+    fn refuses_name(&self, name: &[u8]) -> bool {
+        if self.rules.max_name_bytes.is_some_and(|m| name.len() > m) {
+            return true;
+        }
+        let Ok(text) = std::str::from_utf8(name) else {
+            return false;
+        };
+        if self
+            .rules
+            .max_name_utf16
+            .is_some_and(|m| text.encode_utf16().count() > m)
+        {
+            return true;
+        }
+        self.rules.windows_names
+            && (text.ends_with('.')
+                || text.ends_with(' ')
+                || text.chars().any(|c| {
+                    (c as u32) < 32 || matches!(c, '<' | '>' | ':' | '"' | '\\' | '|' | '?' | '*')
+                }))
+    }
+
+    /// What this fake volume answers to the probe's questions
+    /// (`crate::volume::probe`), worked out from how it is set up: its
+    /// rules, how it compares names (`names`), whether it keeps birth
+    /// times (`birth_times`) and hands numbers out again
+    /// (`reuse_freed_ids`). The test
+    /// `kit_volumes_answer_the_probe_as_their_facts_say` (`testkit::probe`)
+    /// asks the questions of the fake itself and compares.
+    ///
+    /// Where the fake is not the real system it stands for, it says what
+    /// the fake does: no kit volume moves a birth time when a modification
+    /// time is set (APFS moves it back; `touch_before_birth` makes that
+    /// happen where a test wants it), and every kit volume keeps times to
+    /// the nanosecond.
+    #[must_use]
+    pub fn facts(&self) -> crate::volume::VolumeFacts {
+        use crate::volume::{
+            BirthMove, Births, Fact, ListedForm, NameAnswer, NameLengths, Numbers, REUSE_TRIES,
+            Reuse, VolumeFacts, WINDOWS_CHARACTERS,
+        };
+        let answer = |name: &str| {
+            if self.refuses_name(name.as_bytes()) {
+                NameAnswer::Refused
+            } else {
+                NameAnswer::Kept
+            }
+        };
+        let folds = self.rules.case_insensitive;
+        let forms_one = folds && self.names == NameCompare::Key;
+        VolumeFacts {
+            ascii_case_one_name: Fact::Measured(folds),
+            accented_case_one_name: Fact::Measured(folds),
+            forms_one_name: Fact::Measured(forms_one),
+            angstrom_one_name: Fact::Measured(forms_one),
+            listed_composed: Fact::Measured(ListedForm::AsGiven),
+            listed_decomposed: Fact::Measured(ListedForm::AsGiven),
+            trailing_dot: Fact::Measured(answer("dot.")),
+            trailing_space: Fact::Measured(answer("space ")),
+            windows_characters: Fact::Measured(
+                WINDOWS_CHARACTERS
+                    .iter()
+                    .map(|c| (*c, answer(&format!("w{c}w"))))
+                    .collect(),
+            ),
+            name_lengths: Fact::Measured(NameLengths {
+                ascii_255: answer(&"a".repeat(255)),
+                ascii_256: answer(&"a".repeat(256)),
+                two_byte_128: answer(&"\u{e9}".repeat(128)),
+                two_byte_255: answer(&"\u{e9}".repeat(255)),
+            }),
+            births: Fact::Measured(if self.birth_times {
+                Births::Kept {
+                    through_rename_and_write: true,
+                    earlier_mtime: BirthMove::Unchanged,
+                    later_mtime: BirthMove::Unchanged,
+                }
+            } else {
+                Births::NotKept
+            }),
+            numbers: Fact::Measured(Numbers {
+                stable_through_rename: true,
+                reuse: if self.freed.is_some() {
+                    Reuse::Seen
+                } else {
+                    Reuse::NotSeen { tries: REUSE_TRIES }
+                },
+            }),
+            time_grain_ns: Fact::Measured(1),
+            rename_noreplace: Fact::Measured(true),
+            exchange: Fact::Measured(true),
+        }
+    }
+
     /// The bytes of every file reachable from the root (an unlinked
     /// inode holds none, as on a real volume once it is closed): the
     /// running counter, so a measure of free space costs nothing.
@@ -563,6 +701,15 @@ impl FakeFs {
         // normalisations of one name are two files there.
         if !self.rules.case_insensitive {
             return None;
+        }
+        if self.names == NameCompare::CodePoints {
+            // NTFS and FAT: one upper-case table, no normalisation. A name
+            // that is not UTF-8 is found by its bytes alone.
+            let up = upcase_code_points(name)?;
+            return entries
+                .iter()
+                .find(|(n, _)| upcase_code_points(n).as_ref() == Some(&up))
+                .map(|(n, i)| (n.clone(), *i));
         }
         let k = self.key(name);
         k.as_ref()?;
@@ -1100,6 +1247,7 @@ impl Fs for FakeFs {
         self.check_call("create", &[path], None, true, false);
         self.check_fault("create")?;
         self.check_writable(path)?;
+        self.check_name(path)?;
         self.insert(path, Content::File(Vec::new())).map(|_| ())
     }
 
@@ -1195,6 +1343,7 @@ impl Fs for FakeFs {
         {
             return Err(FsError::Exists);
         }
+        self.check_name(to)?;
         // Never into itself: the item is neither the folder it goes into
         // nor any folder above that, found through the target path's own
         // folders. (A search of every inode for each folder's parent made
@@ -1271,6 +1420,7 @@ impl Fs for FakeFs {
         self.check_call("mkdir", &[path], None, true, false);
         self.check_fault("mkdir")?;
         self.check_writable(path)?;
+        self.check_name(path)?;
         let (dir, name) = self.parent_of(path)?;
         let item = self.insert(path, Content::Dir(BTreeMap::new()))?;
         self.push_unflushed(Unflushed::Made { item, dir, name });
@@ -1360,9 +1510,29 @@ impl Fs for FakeFs {
     }
 }
 
+/// A name as a volume with an upper-case table compares it (NTFS, FAT;
+/// `NameCompare::CodePoints`): each character replaced by its upper
+/// case where that is one character, kept where it is several (the table
+/// maps one unit to one), and nothing normalised, so two forms of one name
+/// stay two. None for a name that is not UTF-8.
+fn upcase_code_points(name: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(name).ok()?;
+    Some(
+        s.chars()
+            .map(|c| {
+                let mut up = c.to_uppercase();
+                match (up.next(), up.next()) {
+                    (Some(u), None) => u,
+                    _ => c,
+                }
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::FakeFs;
+    use super::{FakeFs, NameCompare};
     use crate::fs::Fs;
     use crate::names::{LocalPath, VolumeRules};
 
@@ -1432,5 +1602,41 @@ mod tests {
         fs.move_to_system_trash(&p(&[".hearthsync", "tmp", "7"]), &p(&["x", "y.txt"]))
             .expect("ok");
         same(&fs, "the trash");
+    }
+
+    /// A volume that compares by code points (`NameCompare::CodePoints`, as
+    /// NTFS and FAT): two Unicode forms of one name are two files, while
+    /// two cases of one spelling, ASCII or not, are one; the default
+    /// case-insensitive volume takes both pairs as one name.
+    #[test]
+    fn a_code_point_volume_keeps_two_forms_and_merges_case() {
+        for by_code_point in [false, true] {
+            let mut fs = FakeFs::new(VolumeRules::WINDOWS);
+            assert_eq!(fs.names, NameCompare::CodePoints, "Windows' default");
+            if !by_code_point {
+                fs.names = NameCompare::Key;
+            }
+            fs.write(&["\u{212b}ngstr\u{f6}m"], b"sign");
+            fs.write(&["\u{c5}ngstr\u{f6}m"], b"composed");
+            fs.write(&["e\u{301}t\u{e9}"], b"nfd");
+            fs.write(&["\u{e9}t\u{e9}"], b"nfc");
+            fs.write(&["\u{c9}T\u{c9}"], b"upper");
+            fs.write(&["a.txt"], b"lower");
+            fs.write(&["A.TXT"], b"UPPER");
+            let names: Vec<String> = fs.user_files().into_keys().collect();
+            let want: &[&str] = if by_code_point {
+                &[
+                    "a.txt",
+                    "e\u{301}t\u{e9}",
+                    "\u{c5}ngstr\u{f6}m",
+                    "\u{e9}t\u{e9}",
+                    "\u{212b}ngstr\u{f6}m",
+                ]
+            } else {
+                &["a.txt", "e\u{301}t\u{e9}", "\u{212b}ngstr\u{f6}m"]
+            };
+            assert_eq!(names, want, "by code point: {by_code_point}");
+            assert_eq!(fs.read_file(&["a.txt"]).as_deref(), Some(&b"UPPER"[..]));
+        }
     }
 }

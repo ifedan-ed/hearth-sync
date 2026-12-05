@@ -369,6 +369,31 @@ answer of each is asserted, and what a system answers is printed before
 it is judged, with the volume's file system as the system names it. On
 Windows every scene runs a second time on the system drive.
 
+The same file holds a scene of names
+(`two_spellings_of_a_name_are_what_the_engines_rules_say`): in a folder
+it makes the first of two spellings of one name, then the second with
+create-new semantics, for four pairs: the Angstrom sign against a
+composed `Å`, NFC against NFD of `été.txt`, ASCII case, and the case of
+a non-ASCII letter (`été`/`ÉTÉ`). It prints whether the second was
+refused as existing or made, the names the folder holds as stored (code
+points), and which file each spelling opens. Then it holds the disk to
+the engine's `VolumeRules` for that system (LINUX, MACOS, WINDOWS, the
+constants the probe's facts are compared with, "The volume probe"):
+where `forms_distinct` is false two forms are one name, where
+`case_insensitive` holds two cases are one, and the second create must
+be refused or reach the first file; otherwise both files stand under
+their own spellings. A disk that answers otherwise fails the test, and
+the rules are changed only by a ruling. Measured on 2026-12-05: ext4
+keeps all four pairs as two files, as LINUX says; APFS takes all four as
+one name, as MACOS says; NTFS (D: and the system drive) keeps both forms
+(the first two pairs) as two files and takes both case pairs, accented
+too, as one name. WINDOWS said one name for the forms (E40, R7's
+estimate); the lead's ruling corrected it to `forms_distinct = true`.
+Hearth holds names in NFC and compares them exactly, so two files whose
+names are one in NFC are R4's case on every volume that holds both: the
+first synced, the second listed `name_clash` until the first leaves the
+name.
+
 What the real disks answered (the runs of 2026-12-05 on CI's three
 systems and on the test machine). Each line is asserted by a scene, so
 a system that comes to answer otherwise fails the run, except the
@@ -390,6 +415,8 @@ seen; what is asserted of them is "never" on APFS and NTFS, and on ext4
 | A number seen twice in 4,021 items made in turn | about 3,900 | 4,017 | 0 | 0 |
 | At the name after a save by replacement | new number, new file's birth time | new number | new number, new file's birth time | new number, new file's birth time (not tunnelled) |
 | Change time | moves with a rename and a hidden edit | the same | the same | not read (0) |
+| Two Unicode forms of a name (U+212B / U+00C5; NFC / NFD) | two files | two files | one name | two files |
+| Two cases of a name (ASCII; `é` / `É`) | two files | two files | one name | one name |
 
 Not covered by any test (no such volume or program on the runners): a
 program that sets an item's creation time itself (Windows
@@ -833,8 +860,15 @@ A hold keeps names and moves, never unsent content.
      its changes (R1 counts files), as a mark in the store
      (`Write::PutMassCounted`, written in the batch that journals what it
      counts), so an item planned again after a refusal, a restart or a
-     resync is not counted twice (E31). The count is the number of its
-     marks.
+     resync is not counted twice (E31). A file is known by its place, its
+     whole path within the mount in NFC as that side names it
+     (`MassItem::place`, schema 18): a file removed, put back (a new
+     node) and removed again is the item the count holds, which takes
+     the new node (`Write::DelMassCounted`, `Store::mass_counted_at`;
+     only from a node that is gone: a node still in the tree under
+     another name is another file). Keyed by nodes, a share of five
+     files removed and put back eleven times asked about "55 of 55" (the
+     seventh review, F3). The count is the number of its marks.
   2. The line is computed at every pass that counts a change into a
      count over the absolute threshold, from the store as it is then
      (never kept from an earlier pass): the files of that
@@ -869,8 +903,10 @@ A hold keeps names and moves, never unsent content.
      forgotten (`Write::DelNode`), and when its count ends. A node that
      waits, is listed or is not yet decidable keeps it: the change still
      stands, held up (ended there, an item that waits would be asked
-     about, approved, and asked about again, with no end); it still loses
-     it when its print changes and when its count ends. An item whose
+     about, approved, and asked about again, with no end); it loses it
+     at its next plan for an operation if its print changed meanwhile,
+     and when its count ends. Kept meanwhile, it carries nothing: an
+     operation is judged by its print at its own step. An item whose
      approval ended is counted afresh at its next counted change.
   5. "Before the first removal" (R1, R52). A paused engine carries out
      nothing. An operation in the journal that has not begun (a download
@@ -878,7 +914,9 @@ A hold keeps names and moves, never unsent content.
      whose approved items are no longer as shown is turned back, all
      such operations together, at the step of the first one found (the
      plan pass that follows the news plans nothing of a node in the
-     journal; `turn_back_overtaken_approvals`), and the pass
+     journal; `turn_back_overtaken_approvals`; looked for only at an
+     operation's own step, never per pass: the seventh review's F4), and
+     the pass
      journals no counted change while one of them is still leaving the
      journal (a download's temp file being cleared): what overtook them
      is counted in one pass and asked about before any of it runs. An
@@ -889,13 +927,23 @@ A hold keeps names and moves, never unsent content.
      alone, before it journals anything; what it counts is recorded, so
      the next cut pass of the same burst finds nothing new and does not
      plan ahead again.
-  6. A count ends after `mass_change_quiet_s` (at least a day) with no
-     counted change in that mount and side, with all its marks, approved
-     ones included (R1, Maintainer 2026-11-28: "fewer questions"), measured
-     on the machine's elapsed time (`Clock::monotonic_ns`, `QuietStamp`),
-     never on the wall clock; across a reboot only the time the machine
-     ran counts; a count the guard asks about keeps no reading and does
-     not run out while the question stands.
+  6. A count ends after `mass_change_quiet_s` (at least a day) since its
+     last counted change carried out (its reading starts with its first
+     item and again at every operation done that carries one of its
+     items, `carried_out_for_a_count`), and never while an item it counts
+     waits in the journal (the lead's ruling of 2026-12-05 on the seventh
+     review's F1: measured from the plan, a count ran out while its
+     removals waited for Hearth, and the next fifty went within the
+     hour). It ends with all its marks, approved ones included, and what
+     its approvals let into the journal and is not begun goes back to the
+     plan, to be counted afresh (`end_count`, F2). An answer starts the
+     answered count's reading (a count first met at the question gets a
+     row), so an approval ends a quiet day after the last change carried
+     out. Measured on the machine's elapsed time (`Clock::monotonic_ns`,
+     `QuietStamp`), never on the wall clock; across a reboot only the
+     time the machine ran counts; a count the guard asks about keeps no
+     reading and does not run out while the question stands (R1, Maintainer
+     2026-11-28: "fewer questions").
   Seen from outside (the property `r1_never_more_than_the_line_between_two_answers`):
   between two answers taken for a mount and side, no more than the line
   is removed or overwritten there without a question, and no question
@@ -1247,12 +1295,14 @@ simulated crash is "stop calling" and a simulated run replays from a seed.
 One engine per sync root, owned by one thread; every call below is made
 from that thread, one at a time.
 
-`Config::volume` (`VolumeRules`) is what the file system crate found the
-root's volume to do with names, probed at set-up and at every start:
-whether it ignores case, refuses Windows' names, how long a name may be,
-and whether two Unicode forms of one name stand side by side as two names
-(`forms_distinct`: ext4, btrfs, xfs; false on APFS and HFS+, and on NTFS
-and FAT, which the engine treats as holding one form: E40).
+`Config::volume` (`volume::Volume`) is what the host's probe measured of
+the root's volume at this start (`hearth_sync_fs::probe::probe(root)`)
+and the rules built from it: whether the volume ignores case, refuses
+Windows' names, how long a name may be, and whether two Unicode forms of
+one name stand side by side as two names. The host probes before every
+`Engine::new`; a probe that fails, or facts the engine refuses
+(`Volume::from_facts` answers `Unsupported`), start no engine, and the
+host shows the words. See "The volume probe" below.
 
     let mut engine = Engine::new(store, config)?;
     loop {
@@ -1376,7 +1426,9 @@ facts: the engine looks for itself.
   with an account of the person's own; `ApiVersion`;
   `TempFolderUnreadable(why)`: `.hearthsync/tmp` could not be read at a
   start, and what an earlier life left in it may be the person's replaced
-  file, so nothing syncs until it is read, finding 10),
+  file, so nothing syncs until it is read, finding 10;
+  `VolumeChanged(changes)`: the folder is back on the disk it was set up
+  on, "The volume probe"),
   `approve_mass_change(token)`, `confirm_new_instance()`,
   `confirm_replaced_root(env)`. A paused engine answers `Paused` to
   every `step` and sends nothing.
@@ -1426,6 +1478,128 @@ facts: the engine looks for itself.
   kept value (on Linux, `/proc/sys/kernel/random/boot_id` read once).
 - `Random`: the system's random source (the root marker, backoff jitter).
 - `Scheduler`: `FirstReady`.
+
+### The volume probe
+
+docs/sync.md 3.8: "The engine probes the sync root's volume at set-up
+... and stores the answers; it re-probes at every start and stops with a
+clear message if they changed". Until 2026-12-05 the host handed the
+engine one of three constants instead, and real disks overturned two of
+their assumptions (APFS moves a birth time back; NTFS keeps two Unicode
+forms of a name as two files while folding case). The engine's rules for
+names are now built from what the volume answers.
+
+What is measured (`volume::VolumeFacts`, one `Fact` each: measured, or
+not measured with the reason; never a default), in a scratch folder
+`.volume-probe.hearthtmp` of the root (an engine name: sync never reads
+or sends it):
+
+| Fact | Question | ext4 | APFS | NTFS |
+| --- | --- | --- | --- | --- |
+| `ascii_case_one_name`, `accented_case_one_name` | `case-a` then `CASE-A` (and `é`/`É`) made with a taken name refused | two | one | one |
+| `forms_one_name`, `angstrom_one_name` | composed `é` then decomposed; U+212B then U+00C5 | two | one | two |
+| `listed_composed`, `listed_decomposed` | the form a listing hands back (HFS+ decomposes) | as given | as given | as given |
+| `trailing_dot`, `trailing_space` | `dot.`, `space ` made and listed | kept | kept | dropped |
+| `windows_characters` | `w<c>w` for each of `< > : " \ \| ? *` and U+0001 | kept | kept | refused, `:` too (through the standard library's create-new open) |
+| `name_lengths` | 255 and 256 ASCII; 128 and 255 times `é` | 255 bytes | 255 units | 255 units |
+| `births` | a file and a folder renamed and written into, then a modification time set an hour after and a day before the birth time | kept, never moves | kept, pulled back to an earlier time set | kept, never moves |
+| `numbers` | stable through a rename; a freed number back at once, `REUSE_TRIES` (4) tries each for a file and a folder | stable, seen | stable, not seen in 4 | stable, not seen in 4 |
+| `time_grain_ns` | 1,700,000,001.987654321 s set and read back | 1 | 1 | 100 |
+| `rename_noreplace`, `exchange` | `renameat2` flags (Linux), `renameatx_np` `RENAME_EXCL`/`RENAME_SWAP` (macOS), `MoveFileExW` without replacing (Windows) | both | both | no-replace; swap not measured |
+
+ext2 with 128-byte inodes (the volume without birth times the tests use)
+answers as ext4 with births not kept and a grain of a second. The
+expected answers of each file system are `volume::expected`; the
+real-disk test `crates/fs/tests/real_disk_probe.rs` holds each system's
+disk to them. Measured so far: ext4 on the test machine. The rest of the
+table is from the identity measurements of 2026-12-05 where they asked
+the same question (case, forms, births, numbers) and from the systems'
+documentation otherwise. Measured by the probe itself: ext4 and ext2
+(GitHub run 47487190015 and the test machine) and APFS (the same run:
+every row of the APFS column, the name limit of 255 UTF-16 units, kept
+trailing dot, space and Windows characters, a 1 ns grain and both
+renames among them), and NTFS on D: and the system drive (run
+47488572474, the same answers on both; the one prediction it overturned:
+`:` is refused, not made into a stream).
+
+How the rules are built: `VolumeRules::from_facts`, the one function.
+`case_insensitive` from the ASCII pair (the accented pair must agree);
+`forms_distinct` from the forms pair (the Angstrom pair must agree);
+`windows_names` when any of the dot, the space and the characters is
+not kept as given (the device names, `CON` and its kin, are never made by
+a probe: on Windows `CON` opens the console; the rule refuses them with
+the rest, which can only list a name the volume could hold); the length
+limit from the four lengths (255 bytes or 255 UTF-16 units, nothing
+else). It refuses a volume, naming the fact, where the answers contradict
+the engine's rules or assumptions: the two case pairs or the two form
+pairs disagreeing, another length limit, a name fact not measured, a
+birth time moved by a rename, a write or a later modification time (or
+moved anywhere but to an earlier one set), a number changed by a rename,
+and a no-replace rename or a swap measured as not available (the
+engine's download guarantees rest on both; docs/decisions.md).
+
+A swap not measured is no refusal, and that is Windows today: Windows
+has no atomic swap of two names, and no file layer of this engine has
+chosen the call that is to stand for it, so the probe does not ask and
+`from_facts` lets an NTFS volume start (no rule reads the fact; the call
+is the layer's). That start is not a measured guarantee: the engine's
+replace of a file by a download (`Fs::exchange`: the old file ends under
+the temporary name and is examined there, I2, R24) rests on a call that
+does not exist yet on Windows. An open item for the Windows file layer:
+it chooses that call, proves on NTFS that it keeps the replaced file
+whole under the temporary name with nothing visible half done, and the
+probe then measures it (a `true` the rule accepts, a `false` that stops
+the volume), before any Windows client runs.
+
+The constants `VolumeRules::LINUX`, `MACOS`, `WINDOWS` stay as what the
+tests compare built rules with, and as what the test kit's volumes are
+set up from; no host hands one to an engine. Each system's expected
+facts build its constant exactly (`WINDOWS` says two forms are two
+names since the lead's ruling of 2026-12-05).
+
+What is stored, and the check at every start (`engine::startup`,
+`volume_at_start`, before the root guard's marker and volume id):
+
+- The facts' record (`VolumeFacts::record`: the question set's version
+  `QUESTIONS`, then one line per fact, values as text with names as code
+  points) in the meta table, `MetaKey::VolumeFacts`: one per store, so
+  one per root.
+- None stored (a first start, a database of an older schema, a lost
+  database): this start's are stored, once the root guard has found the
+  root to be this store's. A folder moved to another disk before its
+  first probe cannot be seen by this check; the root's marker and volume
+  id guard that case as before.
+- Stored and the same: nothing. Stored by another question set: compared
+  on the facts both records hold only (a question added is new
+  knowledge, never a stop), and the new record stored.
+- Stored and different: `PauseReason::VolumeChanged(changes)`, each
+  change named with what it was and what it is
+  (`volume::changed_message` words it). Nothing is synced, nothing is
+  adopted. `resume()` checks again (the folder moved back). The person's
+  other way out is `confirm_replaced_root`: the root is set up again as a
+  new disk (every base dropped, R5) and this start's facts are stored.
+
+Cost: 138 calls to the disk on ext4 (144 in the GitHub run, where a
+reuse try missed once; 172 on APFS and 158 on NTFS, whose reuse question
+takes all its tries), all in the scratch folder, under a
+millisecond on the test machine (the real-disk test prints both); once
+per start, never during a run. A probe killed midway leaves its scratch
+folder, which the next probe removes by its exact name before it begins;
+a panic or a failure removes it on the way out
+(`hearth_sync_fs::probe::Scratch`). A root the process may not write in,
+or a full volume, fails the probe with the system's words.
+
+The test kit: `FakeFs::facts` says what each kit volume answers (worked
+out from its rules, its name comparison, its birth times and its number
+reuse), and a test asks the probe's own questions of every kit volume
+through the same interface (`testkit::probe`) and compares. The fake
+refuses, in the engine's calls that make or rename an item, the names its
+rules refuse; the person's helpers make any name, so a test can stand for
+a disk another system wrote. `World::config(rules)` gives the engine the
+facts of `FakeFs::new(rules)`, which build exactly those rules. Where the
+fake is not the system it stands for: no kit volume moves a birth time
+when a modification time is set (`touch_before_birth` does it where a
+scene wants APFS's answer).
 
 ### `Fs`: the disk under the sync root
 
@@ -1494,6 +1668,14 @@ reading has none, the one rule of "A folder's identity" above (3.4 rules
 folders without write permission (`FakeFs::read_only`) refuse a change of
 their entries and answer `may_write_in` false; a real disk reads that
 from the folder's mode and ACL.
+
+The fake's volume with Windows' rules compares names as NTFS does, by
+code points through an upper-case table with no normalisation
+(`NameCompare::CodePoints`), so two Unicode forms of one name are two
+files on it, as measured on NTFS (the lead's ruling of 2026-12-05). Its
+other case-insensitive volume (macOS' rules) compares by the engine's
+own key (NFC, then simple case folding), as APFS does. A test may set
+`FakeFs::names` to build the other combination.
 
 ### `Remote`: Hearth's sync API
 

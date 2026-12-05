@@ -29,8 +29,15 @@ fn look(w: &mut World, e: &mut Engine<MemStore>) {
 
 /// The engine stopped and started again on its store, where `restart`.
 fn maybe_restarted(e: Engine<MemStore>, restart: bool) -> Engine<MemStore> {
+    maybe_restarted_on(e, restart, VolumeRules::LINUX)
+}
+
+/// As `maybe_restarted`, on a volume with these rules: a restart is given
+/// the facts of the volume the engine was set up on, or it stops for a
+/// changed volume (`PauseReason::VolumeChanged`).
+fn maybe_restarted_on(e: Engine<MemStore>, restart: bool, rules: VolumeRules) -> Engine<MemStore> {
     if restart {
-        Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("valid settings")
+        Engine::new(e.into_store(), World::config(rules)).expect("valid settings")
     } else {
         e
     }
@@ -495,7 +502,7 @@ fn rv8_q3_a_save_into_the_file_between_the_two_renames_of_a_case_only_rename() {
             "the file is under the temporary name: {held:?}"
         );
         w.fs.write(&[held[0].as_str()], b"saved through the open file");
-        let mut e = maybe_restarted(e, restart);
+        let mut e = maybe_restarted_on(e, restart, VolumeRules::MACOS);
         settle(&mut w, &mut e);
         look(&mut w, &mut e);
         assert_eq!(

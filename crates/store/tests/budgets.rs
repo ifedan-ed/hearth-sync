@@ -167,7 +167,10 @@ fn planner_pass(
     nodes: &[NodeId],
     unconfirmed: &BTreeSet<NodeId>,
 ) -> (f64, BTreeMap<String, u64>) {
-    let cfg = Config::recommended("Bench", VolumeRules::LINUX);
+    let cfg = Config::recommended(
+        "Bench",
+        hearth_sync_core::testkit::kit_volume(VolumeRules::LINUX),
+    );
     let mounts: BTreeMap<MountId, MountRow> = [(MountId("home".into()), mount())].into();
     let none = BTreeSet::new();
     let listed = BTreeMap::new();

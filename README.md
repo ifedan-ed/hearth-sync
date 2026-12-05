@@ -89,11 +89,16 @@ kept with the server. `CONTRACT` names the version this code implements.
   with a seeded scenario generator, a plain-text scenario format and a
   shrinker (see Checking it). It depends on no other crate here.
 - `crates/fs`: the reading of one item's kind, file number, birth time,
-  size and times on Linux, macOS and Windows, and tests that hold a real
-  disk on each to what the engine assumes of them (a second time, on
-  Linux, on a volume without birth times: set `HEARTH_FS_NOBIRTH_DIR` to
-  a folder on one and run `cargo test -p hearth-sync-fs --test
-  real_disk_identity -- --ignored`). Nothing else of the file system yet.
+  size and times on Linux, macOS and Windows; the set-up probe of the
+  sync root's volume (`probe::probe(root)`), whose facts a host hands to
+  the engine (`Config::volume`) and from which the engine's rules for
+  names are built; and tests that hold a real disk on each system to
+  what the engine assumes of it and to the facts the probe is expected
+  to measure there (a second time, on Linux, on a volume without birth
+  times and on a full volume: set `HEARTH_FS_NOBIRTH_DIR` and
+  `HEARTH_FS_FULL_DIR` to folders on such volumes and run
+  `cargo test -p hearth-sync-fs --tests -- --ignored`). Nothing else of
+  the file system yet.
 - `docs/model.md`: the model's rules, the checkers, the scenario format,
   the seed archive, open findings.
 - `docs/model-needs.md`: what a runner must observe for the checkers.

@@ -3,7 +3,7 @@
 //! values the plan sets, each named and explained here, so nothing is a
 //! hidden default buried in code.
 
-use crate::names::VolumeRules;
+use crate::volume::Volume;
 
 /// Every setting of one sync root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,8 +11,11 @@ pub struct Config {
     /// The device's name as given at sign-in; it goes into conflict copies'
     /// names, cleaned and cut to 30 characters (3.5.1).
     pub device_name: String,
-    /// What the root's volume does with names (probed by the fs crate).
-    pub volume: VolumeRules,
+    /// The root's volume: the facts the host's probe measured at this
+    /// start, and the rules built from them (`volume::Volume`). The engine
+    /// stores the facts with the root and stops if a later start's differ
+    /// (docs/sync.md 3.8; `PauseReason::VolumeChanged`).
+    pub volume: Volume,
     /// The ignore patterns (3.14), gitignore syntax.
     pub ignore: Vec<String>,
     /// The mass-change guard pauses a plan that deletes or overwrites more
@@ -89,7 +92,7 @@ pub const MASS_CHANGE_QUIET_MIN_S: u64 = 86_400;
 impl Config {
     /// The values the plan sets, for a device name and a probed volume.
     #[must_use]
-    pub fn recommended(device_name: &str, volume: VolumeRules) -> Config {
+    pub fn recommended(device_name: &str, volume: Volume) -> Config {
         Config {
             device_name: device_name.to_owned(),
             volume,
