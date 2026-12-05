@@ -38,6 +38,27 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: plan ruling (2) and seed 20983; seed 21031's rows (sync-model, branch model-fix, not merged)
+
+On top of 17432f8; docs/model.md, "A file Hearth moved into a folder
+the device cannot hold; the rows of a moved mount".
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| the merge keeps a file moved into a folder the device cannot hold | the call of `keep_what_moved_into_an_unheld_folder` | `sim_20983_a_file_moved_into_a_folder_the_device_cannot_hold_stays_and_syncs` |
+| its listing on Hearth's path is true by the folder above | `in_a_folder_the_device_cannot_hold` | the same test |
+| a folder at a moved mount's new place is not the mount's while the known one is on the disk | `known_elsewhere` and `paired` | `sim_21031_the_rows_of_a_moved_mount_follow_hearth_and_its_folder_does_not` |
+
+Debug, the test machine, at this commit: every target of the crate
+passed (lib 110, decision_table 92, mutants 57, properties 2 with its
+default seeds, regressions 617, replay 1, rulings 34); clippy and fmt
+clean.
+
+On the engine's traces (the simulator's replay with this tree, its
+branch at dcceda7): the shrunk scenes of 21031 and 20983 pass. Seed
+21045's shrunk scene stays reported and is classed as not the
+checker's (told the lead).
+
 ## 2026-12-05: plan ruling (1), a kept create whose name Hearth later holds; row B.1's name (sync-model, branch model-fix, not merged)
 
 Row B.1's name: reverted, the stand-in's leaf and the checker's name

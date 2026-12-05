@@ -22785,3 +22785,175 @@ fn plan_ruling_an_edit_of_a_gone_entry_goes_up_under_the_files_present_name() {
         all_found(&wrong)
     );
 }
+
+/// The simulator's seed 21031 at 76e2486, shrunk: a share the device
+/// syncs is moved on Hearth onto a folder the person made offline. The
+/// engine's synced rows follow Hearth's move of the mount (they stand at
+/// `p2`) while the mount's folder stays at `Team` and the person's
+/// folder holds `p2`; the listings come a step later. The model took
+/// the person's folder for the mount's (its row stood at the folder's
+/// path) and called `mount_place_taken` untrue. Built from the
+/// stand-in's run, whose rows stay at the old place: from the round
+/// that meets the move on, the device's rows of the mount stand at
+/// `p2`, a step before the listings.
+#[test]
+fn sim_21031_the_rows_of_a_moved_mount_follow_hearth_and_its_folder_does_not() {
+    let text = "hearth-sync-scenario 2\nseed 21031\ndevice \"Phone-1\" hfsplus -18000\n\
+                mount \"Team\" trash=yes versions=no perms=1 at-start=yes kind=share\n---\n\
+                settle\nfault \"Phone-1\" offline\n\"Phone-1\" mkdir \"p2\"\n\
+                \"Phone-1\" create \"p2/f18.txt\" c79\nadmin mount-move \"Team\" \"p2\"\n\
+                fault \"Phone-1\" online\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let rows_moved = |tree: &Shared| {
+        edited(tree, |tree| {
+            if let Some(k) = tree.entries.remove("Team") {
+                tree.entries.insert("p2".into(), k);
+            }
+            if let Some(id) = tree.ids.remove("Team") {
+                tree.ids.insert("p2".into(), id);
+            }
+        })
+    };
+    let listed = t
+        .steps
+        .iter()
+        .position(|s| !s.after.devices["Phone-1"].listed.is_empty())
+        .expect("the listings");
+    let mut told = t.steps[listed - 1].clone();
+    told.event = Event::Engine {
+        device: "Phone-1".into(),
+        action: EngineAction::Request(hearth_sync_model::trace::Request {
+            kind: hearth_sync_model::trace::RequestKind::Mounts,
+            outcome: hearth_sync_model::trace::Outcome::Done,
+        }),
+    };
+    t.steps.insert(listed, told);
+    for step in &mut t.steps[listed..] {
+        let phone = step.after.devices.get_mut("Phone-1").expect("the device");
+        phone.synced = rows_moved(&phone.synced);
+    }
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    // Its companion: with the mount's own folder gone from the disk the
+    // folder at the place is no person's folder beside it, and the same
+    // listings are reported.
+    let at = t
+        .steps
+        .iter()
+        .rposition(|s| matches!(s.event, Event::Settled))
+        .expect("a settled point");
+    let phone = t.steps[at]
+        .after
+        .devices
+        .get_mut("Phone-1")
+        .expect("the device");
+    phone.tree = edited(&phone.tree, |tree| {
+        tree.entries.remove("Team");
+    });
+    assert_ne!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "nothing reported"
+    );
+}
+
+/// The lead's plan ruling of 2026-12-04 and the simulator's seed 20983:
+/// Hearth moves a file into a folder that is not on the device because
+/// its name cannot be held there: "the file stays at its synced place,
+/// listed `other_name` with Hearth's place; content and delete sync by
+/// identity; the move is followed when the folder can be held"; "on
+/// Hearth's path it carries the reason of the folder above that the
+/// device cannot hold".
+const SEED_20983: &str = r#"hearth-sync-scenario 2
+seed 20983
+device "Phone-1" fat -18000
+---
+web create "f8.txt" c5
+settle
+web mkdir "what?"
+web rename "f8.txt" "what?/f8.txt"
+settle
+web edit "what?/f8.txt" c7
+settle
+web rename "what?" "what"
+settle
+"#;
+
+#[test]
+fn sim_20983_a_file_moved_into_a_folder_the_device_cannot_hold_stays_and_syncs() {
+    let t = run(
+        &Scenario::parse(SEED_20983).expect("the scenario"),
+        Mutant::None,
+    );
+    let pair = vec![
+        (
+            ListedAt::Device("f8.txt".to_string()),
+            "other_name:what?/f8.txt".to_string(),
+        ),
+        (
+            ListedAt::Hearth("what?".to_string()),
+            "device_refused:windows_character".to_string(),
+        ),
+        (
+            ListedAt::Hearth("what?/f8.txt".to_string()),
+            "device_refused:windows_character".to_string(),
+        ),
+    ];
+    assert_eq!(listed_at_settled(&t, 1, "Phone-1"), pair);
+    assert_eq!(listed_at_settled(&t, 2, "Phone-1"), pair);
+    let (_, phone) = trees_at_settled(&t, 2, "Phone-1");
+    assert_eq!(phone.hash_at("f8.txt").map(String::as_str), Some("c7"));
+    assert_eq!(listed_at_settled(&t, 3, "Phone-1"), vec![]);
+    let (hearth, phone) = trees_at_settled(&t, 3, "Phone-1");
+    assert_eq!(hearth.entries, phone.entries);
+    assert_eq!(phone.hash_at("what/f8.txt").map(String::as_str), Some("c7"));
+    passes_text(SEED_20983);
+    // The delete, by identity.
+    let deleted = SEED_20983.replace(
+        "web edit \"what?/f8.txt\" c7\n",
+        "web delete \"what?/f8.txt\"\n",
+    );
+    let t = run(
+        &Scenario::parse(&deleted).expect("the scenario"),
+        Mutant::None,
+    );
+    let (_, phone) = trees_at_settled(&t, 2, "Phone-1");
+    assert_eq!(phone.get("f8.txt"), None);
+    passes_text(&deleted);
+}
+
+/// Its companions: the file taken off the device with the folder's
+/// listing over it (the model's reading before) is reported; so is the
+/// file kept without Hearth's later content; and the file's listing on
+/// Hearth's side is untrue where the device does not hold the file.
+#[test]
+fn sim_20983_companion_the_file_taken_away_or_left_stale_is_reported() {
+    let sc = Scenario::parse(SEED_20983).expect("the scenario");
+    let away = settled_changed(&sc, 1, |s| {
+        let phone = s.devices.get_mut("Phone-1").expect("the device");
+        phone.tree = edited(&phone.tree, |tree| {
+            tree.entries.remove("f8.txt");
+        });
+        phone.listed.remove(&ListedAt::Device("f8.txt".to_string()));
+    });
+    assert_ne!(
+        check_trace(&away, &CheckConfig::plan_defaults()),
+        vec![],
+        "nothing reported"
+    );
+    let stale = settled_changed(&sc, 2, |s| {
+        let phone = s.devices.get_mut("Phone-1").expect("the device");
+        phone.tree = rehashed(&phone.tree, "c7", "c5");
+    });
+    assert!(
+        check_trace(&stale, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8),
+        "{}",
+        all_found(&stale)
+    );
+}

@@ -883,24 +883,58 @@ impl History {
                     };
                     let place = nfc_path(row);
                     let newly = first || was.is_none_or(|b| b.synced.id_at(row) != Some(id));
-                    if newly && has_folder(&d.tree, &place) {
+                    // (Not where the device already has the folder that
+                    // row was made for, at another place and still on
+                    // its disk: the row followed Hearth's move of the
+                    // item and the folder did not, so a folder at the
+                    // row's new path is another one. The simulator's
+                    // seed 21031: the engine's rows of a mount follow
+                    // Hearth's move of it while the person's folder
+                    // holds the new place.)
+                    let paired = self.synced_folders.iter().any(|((dev, at), held)| {
+                        dev == name && *held == id && *at != place && has_folder(&d.tree, at)
+                    });
+                    if newly && !paired && has_folder(&d.tree, &place) {
                         self.synced_folders.insert((name.clone(), place), id);
                     }
                 }
             }
-            for (place, mount) in &after.server.mounts {
-                let root = after.server.tree.id_at(place);
-                let holds = |synced: &PathTree| root.is_some() && synced.id_at(place) == root;
-                let newly = !was.is_some_and(|b| holds(&b.synced)) || first;
-                if !place.is_empty()
-                    && holds(&d.synced)
-                    && newly
-                    && d.root == RootState::Present
-                    && has_folder(&d.tree, &nfc_path(place))
-                {
-                    self.known_folders
-                        .insert((name.clone(), nfc_path(place)), mount.id.clone());
-                }
+            self.note_mount_roots_synced(name, d, was, first, after);
+        }
+    }
+
+    /// For [`History::note_known_folders`]: the folders device `name`
+    /// comes to know as mounts' at this step: where its synced tree newly
+    /// holds a mount's root at the mount's place and its disk a folder
+    /// there.
+    fn note_mount_roots_synced(
+        &mut self,
+        name: &String,
+        d: &DeviceView,
+        was: Option<&DeviceView>,
+        first: bool,
+        after: &Snapshot,
+    ) {
+        for (place, mount) in &after.server.mounts {
+            let root = after.server.tree.id_at(place);
+            let holds = |synced: &PathTree| root.is_some() && synced.id_at(place) == root;
+            let newly = !was.is_some_and(|b| holds(&b.synced)) || first;
+            // (Nor is a folder at the mount's new place the mount's
+            // while the folder the device knows as its is still on
+            // the disk elsewhere: seed 21031.)
+            let known_elsewhere = self.known_folders.iter().any(|((dev, at), id)| {
+                dev == name && *id == mount.id && *at != nfc_path(place) && has_folder(&d.tree, at)
+            });
+            let here = nfc_path(place);
+            if !place.is_empty()
+                && holds(&d.synced)
+                && newly
+                && !known_elsewhere
+                && d.root == RootState::Present
+                && has_folder(&d.tree, &here)
+            {
+                self.known_folders
+                    .insert((name.clone(), here), mount.id.clone());
             }
         }
     }
@@ -2670,6 +2704,31 @@ fn hearth_refusal_is_true(path: &str, code: &str, folder: bool, facts: &Facts<'_
             .told_refused(facts.device_name, &nfc_path(path), code, facts.server)
 }
 
+/// The lead's plan ruling of 2026-12-04, in the form of 2026-12-05 (the
+/// simulator's seed 20983): Hearth moved a file into a folder this
+/// device cannot hold by name; "the file stays at its synced place,
+/// listed `other_name` with Hearth's place; content and delete sync by
+/// identity; the move is followed when the folder can be held", and "on
+/// Hearth's path it carries the reason of the folder above that the
+/// device cannot hold". Whether Hearth's item at `path` is so listed
+/// with `code`: the device holds it at another place through a pair, and
+/// a folder above it on Hearth has a name the volume refuses for that
+/// reason.
+fn in_a_folder_the_device_cannot_hold(
+    path: &str,
+    code: &str,
+    all: &Listings<'_>,
+    facts: &Facts<'_>,
+) -> bool {
+    let mut above = parent_path(path);
+    let mut refused = false;
+    while !above.is_empty() && !refused {
+        refused = device_refuses(facts.volume, base_name(above)).is_some_and(|r| r.code() == code);
+        above = parent_path(above);
+    }
+    refused && all.hearth_end_of_pair(path)
+}
+
 /// The truth of a Hearth item's listing.
 fn hearth_listing_is_true(
     path: &str,
@@ -2684,6 +2743,7 @@ fn hearth_listing_is_true(
     match reason {
         Reason::DeviceRefused(code) => {
             device_refuses(facts.volume, name).is_some_and(|r| r.code() == code)
+                || in_a_folder_the_device_cannot_hold(path, code, all, facts)
         }
         // R14: `.hearthsync` at the sync root, `*.hearthtmp` anywhere, as
         // the volume compares names; and not inside something that is

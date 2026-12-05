@@ -1883,12 +1883,8 @@ state of each):
   becomes exactly one conflict copy uploaded beside it; on the device
   the file takes the copy's name once inside the held folder and its
   move waits with the folder."
-- From the plan's rulings (built: the kept create whose name Hearth
-  later holds, and row B.1's name, both below): a file Hearth moves
-  into a folder the device cannot hold by name ("the file stays at its
-  synced place, listed other_name with Hearth's place; content and
-  delete sync by identity; the move is followed when the folder can be
-  held"); and "while a file is unread ..., Hearth's different entry at
+- From the plan's rulings (the others are built, below): "while a file
+  is unread (the disk refuses the read), Hearth's different entry at
   its name is a listed name_clash beside the file's own listing; two
   listings on one path are two items."
 - The simulator's seed 43: a conflict copy of a conflict copy passes
@@ -2339,6 +2335,42 @@ the file's present one, or a conflict copy's of it).
 `plan_ruling_an_edit_of_a_gone_entry_goes_up_under_the_files_present_name`,
 with its companion (sent under the old name, the edit is reported as
 not sent).
+
+### A file Hearth moved into a folder the device cannot hold; the rows of a moved mount (seeds 20983, 21031; 2026-12-05)
+
+The lead, from the plan: Hearth moves a file into a folder that is not
+on the device because its name cannot be held: "the file stays at its
+synced place, listed other_name with Hearth's place; content and delete
+sync by identity; the move is followed when the folder can be held ...
+If the destination folder is on the device under its old name (R10),
+the move is followed into it and nothing is listed for the file." And,
+on seed 20983, the listings in the model's terms: "the file kept at its
+synced place is other_name on the device's path, and on Hearth's path
+it carries the reason of the folder above that the device cannot hold"
+(with the folder's own `device_refused` listing: three in all). The
+model took the file off the device, under the folder's listing. Now the
+merge keeps it (`reconcile::keep_what_moved_into_an_unheld_folder`, in
+stage 8) and the listing is true by the folder above
+(`listing::in_a_folder_the_device_cannot_hold`). The ruling speaks of a
+file: a folder moved into such a folder goes with it as before
+(decision_table `finding_7_*` stands).
+`sim_20983_a_file_moved_into_a_folder_the_device_cannot_hold_stays_and_syncs`
+(the three listings; Hearth's edit and delete by identity; the folder
+renamed to a name the device can hold, the move followed) and its
+companion (the file taken away, and the file left stale, are reported).
+
+Seed 21031 at 76e2486, a checker's fault: the engine's synced rows of a
+mount follow Hearth's move of it at once (a trace's synced tree is by
+Hearth's path), while the mount's folder stays where it was and the
+person's folder holds the new place (case (b) above). The history took
+the folder at the row's new path for the mount's, and called the
+person's folder's `mount_place_taken` untrue. A folder at a row's new
+path is not the row's while the folder that row was made for, or the
+one the device knows as the mount's, is still on the disk elsewhere
+(`History::note_known_folders`, `note_mount_roots_synced`).
+`sim_21031_the_rows_of_a_moved_mount_follow_hearth_and_its_folder_does_not`,
+with its companion in the test (the mount's own folder gone from the
+disk: reported).
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 

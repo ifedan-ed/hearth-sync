@@ -2183,6 +2183,87 @@ fn rename_to_copy(
     }
 }
 
+/// Stage 8's spread: what lies in a folder that is Hearth's alone is
+/// Hearth's alone, but for a file the device holds that Hearth moved
+/// into a folder the device cannot hold
+/// ([`keep_what_moved_into_an_unheld_folder`]).
+fn spread_what_is_hearths_alone(
+    decided: &mut BTreeMap<NodeId, Decided>,
+    local: &IdTree,
+    ctx: &DeviceContext,
+    out: &mut Settled,
+) {
+    // What was Hearth's alone before this stage's refusals spread (by an
+    // earlier stage's rule), for the ruling below.
+    let alone_before: BTreeSet<NodeId> = decided
+        .iter()
+        .filter(|(_, d)| d.server_only)
+        .map(|(id, _)| *id)
+        .collect();
+    propagate_flag(
+        decided,
+        // (What stays on the device alone is never Hearth's alone: the
+        // review's finding 7.)
+        |d| d.server_only || d.device_only,
+        |d| d.server_only = true,
+        |d| &d.server,
+    );
+    keep_what_moved_into_an_unheld_folder(decided, local, &alone_before, ctx, out);
+}
+
+/// The lead's plan ruling of 2026-12-04 (the simulator's seed 20983):
+/// Hearth moves an item the device holds into a folder that is not on
+/// the device because its name cannot be held there. "the file stays at
+/// its synced place, listed `other_name` with Hearth's place; content and
+/// delete sync by identity; the move is followed when the folder can be
+/// held"; on Hearth's path it carries the reason of the folder above.
+/// (Before: the file went off the device with the folder's listing over
+/// it.) The ruling speaks of a file: a folder Hearth moves into such a
+/// folder goes with it as before, covered by that folder's listing.
+fn keep_what_moved_into_an_unheld_folder(
+    decided: &mut BTreeMap<NodeId, Decided>,
+    local: &IdTree,
+    alone_before: &BTreeSet<NodeId>,
+    ctx: &DeviceContext,
+    out: &mut Settled,
+) {
+    {
+        // A file of the disk, made Hearth's alone only by the spread,
+        // directly below a folder the device does not have for its name:
+        // it stays where the disk has it, with that folder's reason.
+        let kept: Vec<(NodeId, DeviceRefusal)> = decided
+            .iter()
+            .filter(|(id, d)| {
+                d.alive
+                    && d.server_only
+                    && !d.is_folder
+                    && !alone_before.contains(id)
+                    && local.has(**id)
+                    && device_refuses(ctx.volume, &d.device.name).is_none()
+            })
+            .filter_map(|(id, d)| {
+                let above = decided.get(&d.server.parent)?;
+                let reason = match out.listed.get(&d.server.parent) {
+                    Some(Listing::DeviceRefused(r)) if above.server_only => *r,
+                    _ => return None,
+                };
+                Some((*id, reason))
+            })
+            .collect();
+        if kept.is_empty() {
+            return;
+        }
+        for (id, reason) in kept {
+            if let (Some(d), Some(here)) = (decided.get_mut(&id), local.get(id)) {
+                d.server_only = false;
+                d.device.parent = here.parent;
+                d.device.name = nfc(&here.name);
+                out.listed.insert(id, Listing::DeviceRefused(reason));
+            }
+        }
+    }
+}
+
 /// R10 and R42 for item `id`, which the device holds and which cannot
 /// take on the device the name Hearth gave it: "the item keeps its old
 /// name on the device"; "If Hearth also moved it to another folder: it
@@ -2277,14 +2358,7 @@ fn resolve_device_names(
     for id in refused {
         keep_own_name(decided, id, local, held_outside, ctx);
     }
-    propagate_flag(
-        decided,
-        // (What stays on the device alone is never Hearth's alone: the
-        // review's finding 7.)
-        |d| d.server_only || d.device_only,
-        |d| d.server_only = true,
-        |d| &d.server,
-    );
+    spread_what_is_hearths_alone(decided, local, ctx, out);
     // Name clashes by the volume's key (3.8: "the first to arrive is
     // synced, the second is listed as 'name clash on this device' and
     // left on Hearth"). An item that is on the device under this very
