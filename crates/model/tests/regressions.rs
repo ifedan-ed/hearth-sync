@@ -26301,8 +26301,9 @@ fn the_adopt_check_binds_only_the_entry_and_content_heard() {
 /// made (hash null) that both devices downloaded; A's person edits it, and
 /// the upload through the API gives the entry a hash again. B's next
 /// download of `F`, altered in flight and placed by an engine that trusts
-/// it (`TrustCorruptDownload`), is I5's: the hash is known by then (the
-/// eleventh review's mutant `hash-never-known-again`: an entry once
+/// it (`TrustCorruptDownload`), is I5's at B's file: the hash is known by
+/// then (what B then sends up is Hearth's I5 either way; the eleventh
+/// review's mutant `hash-never-known-again`: an entry once
 /// hash-null stayed so for good, and the altered bytes passed).
 #[test]
 fn a_hash_null_entry_written_through_the_api_is_held_to_its_hash_again() {
@@ -26315,7 +26316,9 @@ fn a_hash_null_entry_written_through_the_api_is_held_to_its_hash_again() {
     assert!(
         check_trace(&wrong, &CheckConfig::plan_defaults())
             .iter()
-            .any(|v| v.guarantee == Guarantee::I5 && v.device.as_deref() == Some("B")),
+            .any(|v| v.guarantee == Guarantee::I5
+                && v.device.as_deref() == Some("B")
+                && v.expected == "only whole, verified contents at real names"),
         "{}",
         all_found(&wrong)
     );

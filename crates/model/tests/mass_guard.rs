@@ -355,14 +355,15 @@ fn approval_end_a_change_that_went_away_covers_nothing_later() {
 /// An approval's end by what the device heard alone (the lead's ruling of
 /// 2026-12-05: it ends "when the device's plan no longer holds that change
 /// of that item (e.g. the other side restored the file)"; the eleventh
-/// review's mutant `heard-kept-never`, which no test noticed). The web
-/// removes 60 of 80; the device asks; the person answers while the web
-/// puts the 60 back (new entries, the same contents, at the same names).
-/// The device reads that, and the wrong engine removes the 60 from the
-/// disk all the same, under the approval: a change the pause did not show
-/// any more, counted afresh, past the line, unasked.
+/// review's mutant `heard-kept-never`, which no test noticed: the
+/// approval's other conditions refuse the removals of the scenes above
+/// first). The web removes 60 of 80; the device asks; the person answers
+/// while the web puts the 60 back (new entries, the same contents, the
+/// same names). Once the device reads that, its watch says each approved
+/// removal is no longer in its plan, and not before.
 #[test]
-fn approval_end_heard_restored_the_removals_count_afresh() {
+fn approval_end_heard_restored_by_the_watch() {
+    use hearth_sync_model::check::ApprovalWatch;
     let ops = format!(
         "{}fault \"A\" offline\n{}fault \"A\" online\nfault \"A\" offline\nconfirm \"A\"\n{}fault \"A\" online\nsettle",
         home_files(80),
@@ -372,8 +373,6 @@ fn approval_end_heard_restored_the_removals_count_afresh() {
     let t = run(&scenario(ONE, &ops), Mutant::None);
     assert_eq!(all_found(&t), "");
     let confirmed = confirmation(&t, "A", 0);
-    // The device's first read after the answer, which brings the files
-    // back to its view of Hearth.
     let read = (confirmed..t.steps.len())
         .find(|i| {
             matches!(
@@ -388,24 +387,14 @@ fn approval_end_heard_restored_the_removals_count_afresh() {
             )
         })
         .expect("a read after the answer");
-    let mut wrong = t.clone();
-    let mut after = wrong.steps[read].after.clone();
-    let d = after.devices.get_mut("A").expect("A");
-    let mut disk = (*d.tree).clone();
-    disk.entries
-        .retain(|p, _| !(0..60).any(|i| *p == format!("M/f{i}.txt")));
-    d.tree = std::sync::Arc::new(disk);
-    wrong.steps.insert(
-        read + 1,
-        hearth_sync_model::trace::Step::new(
-            Event::Engine {
-                device: "A".into(),
-                action: EngineAction::Disk("took away what goes".into()),
-            },
-            after,
-        ),
-    );
-    assert!(reported(&wrong, UNASKED), "{}", all_found(&wrong));
+    let shown = t.before(confirmed).device("A").expect("A");
+    let id = shown.synced.id_at("M/f0.txt").expect("the row");
+    let hash = "c0".to_string();
+    // (Asked as the line asks it, by the views before a step.)
+    let mut watch = ApprovalWatch::new("A", confirmed);
+    watch.catch_up(&t, t.steps.len());
+    assert!(!watch.heard_kept(id, Some("M/f0.txt"), &hash, read));
+    assert!(watch.heard_kept(id, Some("M/f0.txt"), &hash, read + 1));
 }
 
 /// A later change of an approved item is not covered (the ruling on an

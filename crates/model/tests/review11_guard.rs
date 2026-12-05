@@ -280,20 +280,21 @@ fn review11_holds_a_count_with_removals_waiting_never_runs_out() {
     );
 }
 
-/// Finding 5 (a false red). The line adds "this count's own items that
-/// have already left" (the lead's ruling (b)); `line_total` finds them by
-/// the path a loss first named them at, and takes an item as still there
-/// where any file now stands at that path. Home `M` holds 400 files; the
-/// web removes 49 (no question: under 50); then, in one read, the web has
-/// put 49 new files (new contents) at those names and removed 52 more.
-/// The count is 101 against 400 to stay + its own 49 departed = 449: a
-/// quarter is 112, so no question is due, and an engine that asks none is
-/// right. The model counts the departed 49 as present (their names hold
-/// files), takes 400, and reports it. The stand-in, which reads its line
-/// by the same function, asks.
+/// Finding 5, the case this scene holds, by the lead's ruling on it: "The
+/// line counts only files whose SYNCED BASE is in that mount's synced tree
+/// when the plan is made ... A file the device has heard arrive on Hearth
+/// but has not yet synced is not in the line." Home `M` holds 400 files;
+/// the web removes 49 (no question: under 50); then, in one read, the web
+/// has put 49 new files (new contents) at those names and removed 52
+/// more. The 49 new files are heard, not synced: the line is the 351
+/// synced files to stay and the count's own 49 departed, 400; the count is
+/// 101, past a quarter: a question is due, the stand-in asks, and an
+/// engine that asks none is reported. (The case the review meant, the new
+/// files synced before the plan, is `tests/mass_guard.rs`'s
+/// `line_a_departed_item_whose_name_holds_a_synced_new_file_stays_departed`:
+/// no question there.)
 #[test]
-#[ignore = "model RULING NEEDED: in this scene the 49 new files are heard, not yet synced; whether a heard arrival counts in the line's files to stay is not ruled (the by-item half: mass_guard's line_a_departed_item_whose_name_holds_a_synced_new_file_stays_departed)"]
-fn review11_finding_5_a_departed_item_whose_name_holds_a_new_file_stays_departed() {
+fn review11_finding_5_new_files_heard_at_departed_names_are_not_in_the_line() {
     let ops = format!(
         "{}fault \"A\" offline\n{}fault \"A\" online\nsettle\nfault \"A\" offline\n{}{}fault \"A\" online\nconfirm \"A\"\nsettle",
         home_files(400),
@@ -302,8 +303,10 @@ fn review11_finding_5_a_departed_item_whose_name_holds_a_new_file_stays_departed
         lines(49, 52, |i| format!("web delete \"M/f{i}.txt\"")),
     );
     let t = run(&scenario(ONE, &ops), Mutant::None);
+    assert_eq!(all_found(&t), "", "{}", shown(&t, "A"));
+    assert_eq!(pauses(&t, "A").len(), 1, "{}", shown(&t, "A"));
     let unasked = without_pauses(t.clone(), "A");
-    assert_eq!(all_found(&unasked), "", "{}", shown(&t, "A"));
+    assert!(reported(&unasked, UNASKED), "{}", shown(&t, "A"));
 }
 
 /// Held (no finding): the scene of

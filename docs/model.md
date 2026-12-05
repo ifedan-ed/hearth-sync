@@ -2461,7 +2461,16 @@ lead's rulings on it, as given:
   (followed no more) and whose first place the synced tree no longer
   holds with its first content (`Items::has_left`); a new file at the
   name is another item, a removal of this run whose row the tree still
-  holds is still a file of it. Finding 5's probe.
+  holds is still a file of it. And the lead on finding 5: "The line
+  counts only files whose SYNCED BASE is in that mount's synced tree when
+  the plan is made ... A file the device has heard arrive on Hearth but
+  has not yet synced is not in the line, and neither is a file not yet
+  followed into the mount. 'To stay NOW' in ruling (b) reads within that
+  synced tree: synced files not planned to leave, plus this count's own
+  departed." `line_a_departed_item_whose_name_holds_a_synced_new_file_stays_departed`
+  (new files synced before the plan: no question) and the review's probe,
+  now `review11_finding_5_new_files_heard_at_departed_names_are_not_in_the_line`
+  (heard, not synced: a question is due).
 
 
 The proof seeds' cause C9 (seeds 10411, 16037, 30253; the sync lead,
