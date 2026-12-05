@@ -2,6 +2,30 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the store's crash test writes the mount of its nodes (the check of 0242c07 stands)
+
+`crates/store/tests/crash.rs`, `a_killed_writer_leaves_whole_batches_only`,
+failed on all three systems of the heavy run since 0242c07:
+`check_consistency` there gained "a node is of a mount the store has",
+and the test's writer made nodes of `home` without ever writing that
+mount. The store package was not run after that commit (only the core
+library was). Which is wrong was decided by reading and by a run: the
+check is right. An engine sets its root, and so makes its first node,
+only from a mounts answer, in the batch that writes the mount
+(`remote_sync.rs`: `PutNode(root_node)` and `PutMount` together), and
+`tests/recovery.rs` runs the check on the store after a stop at every
+step from the first, which passes. The fixture was wrong: its first
+batch now writes the mount with the first node, as an engine does. The
+other store tests and the conformance suite that call the check write
+their mounts already (they pass unchanged).
+
+Runs at this change (the test machine): the store package whole at
+STORE_SEEDS=2000: 21 contract tests and the crash test pass (with the
+old fixture: the crash test fails with the 21 lines of the heavy run);
+the properties at PROPTEST_CASES=20000 in release: 33 pass. From now
+the store package is run after every commit that touches
+`check_consistency` or the store.
+
 ## 2026-12-05: a folder the engine renames by its number alone is read afterwards (the simulator's scenes races/local-move-folder-remake-nfs and local-move-mount-remake-nfs)
 
 On a volume that keeps no birth times and hands a freed number out

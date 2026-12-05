@@ -27,6 +27,11 @@ docs/decisions.md has each point in full. One commit per item.
   a living item; the measured facts are under limit 7 in
   docs/core-design.md. Core library tests on the merged tree: 722
   pass; clippy and fmt clean.
+- The heavy run's one red test, `crates/store/tests/crash.rs`: its
+  writer made nodes without their mount, which `check_consistency`
+  refuses since 0242c07; the check is right, the fixture now writes the
+  mount with its first node. Store package at STORE_SEEDS=2000: 21 and
+  the crash test pass; properties at 20,000 (release): 33 pass.
 - Found beside it and not changed (decisions.md, the same entry): news
   of a change inside a folder told under the path it had before the
   engine's own rename of that folder is read only by the next full
