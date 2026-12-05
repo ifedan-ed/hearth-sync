@@ -57,6 +57,13 @@ quick set's classes below are this tree's own.
   read wakes only denied children (a mount's own folder is none), and
   the slow look at denied writes takes files only (`denied_place` keeps
   `Kind::File`), so nothing makes the folder before the full rescan.
+  Fixed on core-fix-hash 0eaf242 (the folder read and the slow look make
+  it): the E81 scene and seed 22248 pass there (.work/logs/y2-*.log).
+  Seed 22598 then showed the simulator's own part: a lifted denial gave
+  the slow look no time before the next settled point; settling now
+  waits for it (`Device::permission_back`; scene
+  regressions/sim-a-lifted-denial-gets-the-slow-look, failing first:
+  .work/logs/y6-before.log, passing y6-after.log).
 - E82 (quick 22798 on 8d4f553): a download of an entry whose hash Hearth
   does not know (R19; `admin backend-retype`), altered in flight, is
   placed and recorded as synced. The lead's ruling, 2026-12-05: the plan
