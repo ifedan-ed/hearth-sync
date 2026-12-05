@@ -246,6 +246,12 @@ pub struct Witness {
     /// only from the moment the device has heard of the change; what it
     /// carries out under the approval before that is covered.
     unheard: Vec<String>,
+    /// Of those, the ones the device has heard of since its last settled
+    /// point (`unheard` drained by a feed's answer): a file the web or
+    /// another device moved out of its mount is no file that is to stay
+    /// from then on, carried out or not (`files_to_stay`; the lead's ruling
+    /// (a) on R1's line, 2026-12-05).
+    heard: BTreeSet<String>,
     /// The lead's ruling on R-E2EE-MOVE (review 2026-12-01 P11): the
     /// synced items this device moved into a top folder refused
     /// `e2ee_required`, as the last settled point found them waiting, by
@@ -417,13 +423,39 @@ fn mass_key(n: &NodeView, side: &str) -> Option<String> {
 /// R1's line for a mount and side, read at every step (the lead's rulings
 /// on the mass-change guard, 2026-12-05): the files that are to stay. The
 /// mount's synced files now, with every file this window has already
-/// removed or replaced counted as there (it was when the count began),
-/// less the files an approval is still removing.
-fn files_to_stay(obs: &Observation, mount: &str, side: &str, c: Option<&MassCount>) -> u64 {
+/// removed or replaced counted as there (it was when the count began:
+/// ruling (b), 400 files, 49 gone, 50 more planned is 99 against 100), less
+/// the files an approval is still removing, and less the files the web or
+/// another device moved out of the mount once the device has heard of the
+/// move, carried out or not (ruling (a)).
+fn files_to_stay(
+    w: &Witness,
+    hearth: &Hearth,
+    obs: &Observation,
+    mount: &str,
+    side: &str,
+    c: Option<&MassCount>,
+) -> u64 {
+    let moved_out_heard = |n: &NodeView| {
+        let elsewhere = n
+            .remote
+            .as_ref()
+            .and_then(|r| r.id.0.parse::<u64>().ok())
+            .and_then(|e| hearth.path_of(e))
+            .and_then(|at| hearth.split_path(&at).map(|(m, _)| m.id != mount))
+            .unwrap_or(false);
+        let at = n.local_path.as_ref().map(LocalPath::display);
+        elsewhere
+            && at.is_some_and(|at| {
+                let nfc: String = at.nfc().collect();
+                w.heard.iter().any(|h| within(&nfc, h))
+            })
+    };
     let mut there: BTreeSet<String> = obs
         .nodes
         .iter()
         .filter(|n| n.mount.0 == mount && n.synced.as_ref().is_some_and(|s| s.kind == Kind::File))
+        .filter(|n| !moved_out_heard(n))
         .filter_map(|n| mass_key(n, side))
         .collect();
     let Some(c) = c else {
@@ -936,6 +968,7 @@ impl Witness {
     /// The settled point is passed: what was only true "since the last
     /// one" starts again.
     fn settled(&mut self) {
+        self.heard.clear();
         self.blocked.clear();
         self.blocked_files.clear();
         self.altered = false;
@@ -1054,6 +1087,7 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
         // what others changed there (`Witness::unheard`).
         if matches!(l.name, "changes" | "tree" | "entry") && matches!(l.outcome, Outcome::Done) {
             let heard = std::mem::take(&mut w.unheard);
+            w.heard.extend(heard.iter().cloned());
             w.changed_since_confirmed.extend(heard);
         }
         let Some(path) = &l.path else { continue };
@@ -1653,19 +1687,32 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
             .iter()
             .any(|c| within(&nfc, c) || within(c, &nfc));
         w.mass_restart_answered(&(mount.clone(), side));
-        let c = w.mass.entry((mount.clone(), side)).or_default();
-        if c.last_ns
-            .is_some_and(|last| f.now_ns - last >= QUIET_DAY_NS)
+        let key = (mount.clone(), side);
         {
-            *c = MassCount::default();
+            let c = w.mass.entry(key.clone()).or_default();
+            if c.last_ns
+                .is_some_and(|last| f.now_ns - last >= QUIET_DAY_NS)
+            {
+                *c = MassCount::default();
+            }
+            c.last_ns = Some(f.now_ns);
+            // A file the approval did not show is a new decision too (MQ12).
+            if changed || (c.approved > 0 && !c.approved_items.contains(&id)) {
+                c.fresh.insert(id.clone());
+            }
+            c.items.insert(id);
         }
-        c.last_ns = Some(f.now_ns);
-        // A file the approval did not show is a new decision too (MQ12).
-        if changed || (c.approved > 0 && !c.approved_items.contains(&id)) {
-            c.fresh.insert(id.clone());
-        }
-        c.items.insert(id);
-        let total = files_to_stay(f.before_obs, &mount, side, Some(&*c));
+        let total = files_to_stay(
+            w,
+            f.hearth_now,
+            f.before_obs,
+            &mount,
+            side,
+            w.mass.get(&key),
+        );
+        let Some(c) = w.mass.get_mut(&key) else {
+            continue;
+        };
         // What the confirmation approved covers only the items unchanged
         // since it; a changed one counts afresh (the lead on MQ12).
         let fresh = c.fresh.len() as u64;
@@ -2532,7 +2579,11 @@ fn world_mass_count(
             .count() as u64;
         (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh + could
     });
-    (done, pending, files_to_stay(obs, mount, side, count))
+    (
+        done,
+        pending,
+        files_to_stay(w, hearth, obs, mount, side, count),
+    )
 }
 
 /// A mass-change pause names only crossings: every mount and side it
@@ -6944,6 +6995,58 @@ mod tests {
             "counted once"
         );
         assert_eq!(world_mass_count(&w, &o, &d, &h, "home", "hearth").0, 0);
+    }
+
+    /// The lead's rulings (a) and (b) on R1's line (2026-12-05). (b): 400
+    /// files, 49 removed earlier under this count, 351 synced now: the
+    /// line counts the 49 as there, 400 in all. (a): files the web moved
+    /// out of the mount are no files that are to stay once the device has
+    /// heard of the move, carried out or not; before it has heard, they
+    /// are.
+    #[test]
+    fn the_line_is_the_files_that_are_to_stay() {
+        let names: Vec<String> = (0..351).map(|i| format!("M/f{i}.txt")).collect();
+        let synced: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        let o = obs(&synced);
+        let h = with_share(31);
+        let w = Witness::default();
+        let count = MassCount {
+            items: (1000..1049).map(|i| format!("node {i}")).collect(),
+            ..MassCount::default()
+        };
+        assert_eq!(
+            files_to_stay(&w, &h, &o, "home", "device", Some(&count)),
+            400
+        );
+        assert_eq!(files_to_stay(&w, &h, &o, "home", "device", None), 351);
+
+        let mut h = with_share(31);
+        assert!(h.web_mkdir("M"));
+        for i in 0..10 {
+            assert!(h.web_write(&format!("M/f{i}.txt"), b"x".to_vec(), true));
+        }
+        let names: Vec<String> = (0..10).map(|i| format!("M/f{i}.txt")).collect();
+        let synced: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        let mut o = obs(&synced);
+        entries_of(&mut o, &h);
+        for i in 0..8 {
+            assert!(h.web_rename(&format!("M/f{i}.txt"), &format!("Team/f{i}.txt")));
+        }
+        let mut w = Witness::default();
+        for i in 0..8 {
+            w.others_changed(&format!("M/f{i}.txt"));
+        }
+        assert_eq!(
+            files_to_stay(&w, &h, &o, "home", "device", None),
+            10,
+            "not heard yet"
+        );
+        w.heard = w.unheard.drain(..).collect();
+        assert_eq!(
+            files_to_stay(&w, &h, &o, "home", "device", None),
+            2,
+            "heard"
+        );
     }
 
     /// The lead, 2026-12-05, and the rule for the final set of that day.
