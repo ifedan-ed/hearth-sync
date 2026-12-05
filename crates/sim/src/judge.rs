@@ -329,6 +329,11 @@ pub struct Witness {
     /// `settled_ids` keeps one of them (`regressions/sim-a-folder-delete-
     /// keeps-what-the-device-did-not-sync` on APFS: "Straße" and "STRAẞE").
     settled_exact: BTreeMap<String, u64>,
+    /// The paths whose denial (`deny`, `read-only`) ended, each with the
+    /// device's time it ended at (`denial_ended`), until denied again:
+    /// a `denied` listing there must go by the engine's slow look at the
+    /// latest (E39, E47; the lead's ruling on M7, 2026-12-06).
+    denials_ended: BTreeMap<String, i64>,
     /// The places (NFC, as the listing gave them) of the items this
     /// device listed as ones it does not sync at the moment its person
     /// took away a folder above them (`unsynced_below_taken`): a name it
@@ -888,6 +893,28 @@ impl Witness {
     /// Whether the last refusal the device received for a write at
     /// `path`, at a folder above it or (a lock) below it, is one of
     /// `kinds`; with the time it came at.
+    /// The denial of `path` ended at the device's time `at_ns`.
+    pub fn denial_ended(&mut self, path: &str, at_ns: i64) {
+        self.denials_ended.insert(path.nfc().collect(), at_ns);
+    }
+
+    /// `path` is denied again: its earlier end no longer counts.
+    pub fn denied_again(&mut self, path: &str) {
+        let nfc: String = path.nfc().collect();
+        self.denials_ended
+            .retain(|p, _| !(within(p, &nfc) || within(&nfc, p)));
+    }
+
+    /// When the latest denial over `path` (at it or above it) ended.
+    fn denial_ended_over(&self, path: &str) -> Option<i64> {
+        let nfc: String = path.nfc().collect();
+        self.denials_ended
+            .iter()
+            .filter(|(p, _)| within(&nfc, p))
+            .map(|(_, at)| *at)
+            .max()
+    }
+
     fn refusal_last_received(&self, path: &str, kinds: &[Refusal]) -> Option<i64> {
         let path: String = path.nfc().collect();
         self.refusals_received
@@ -1122,6 +1149,13 @@ pub struct StepFacts<'a> {
     /// than the model, which allows it only to the download of the
     /// content that act wrote (`outside_change`).
     pub let_go: &'a BTreeSet<Hash>,
+    /// Contents a change made on Hearth took out of its files, versions
+    /// and trash, each with who made it ("hearth": the web, the operator;
+    /// else a device's name). The owner's ruling of 2026-12-06, "Hearth
+    /// is source of truth": a device takes Hearth's state, and synced
+    /// content Hearth replaced or removed, by a change another side made,
+    /// is no loss (I1). Content Hearth never had stays protected.
+    pub hearth_took: &'a BTreeMap<Hash, BTreeSet<String>>,
     /// The requests the step made, in order.
     pub requests: &'a [Logged],
     /// The items (file ids) this device's person moved or renamed since
@@ -1365,6 +1399,19 @@ fn parked_node(p: &LocalPath) -> Option<u64> {
         .and_then(|n| n.parse::<u64>().ok())
 }
 
+/// The owner's ruling of 2026-12-06, "Hearth is source of truth": a
+/// content this device held as synced (its base and its picture of the
+/// disk name it) that a change made on Hearth by another side (the web,
+/// the operator, another device) took out of Hearth's files, versions and
+/// trash is no loss when the device takes Hearth's state. A content Hearth
+/// never received is never covered: it is not in `hearth_took`.
+fn taken_by_hearth(f: &StepFacts<'_>, synced: &BTreeSet<Hash>, h: Hash) -> bool {
+    synced.contains(&h)
+        && f.hearth_took
+            .get(&h)
+            .is_some_and(|who| who.iter().any(|d| d != f.device))
+}
+
 /// I1 and I2 over one step.
 fn i1_and_i2(
     w: &mut Witness,
@@ -1415,6 +1462,7 @@ fn i1_and_i2(
             && !f.hearth.contains(&x.hash)
             && !in_computer_trash
             && !f.let_go.contains(&x.hash)
+            && !taken_by_hearth(f, &synced, x.hash)
             && !w.removed_by_choice.contains(&x.hash)
         {
             out.push(found(
@@ -3386,6 +3434,35 @@ fn refused_items_are_retried(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
         .saturating_mul(2_000_000_000);
     let mut out = Vec::new();
     for p in &f.obs.problems {
+        // A `denied` listing whose denial ended: the engine looks at the
+        // place again at its slow timer's next firing (E39, E47), within
+        // one period of the end, as the model holds it (R46); after that
+        // the listing stands for nothing (the lead's ruling on M7,
+        // 2026-12-06: the world passed it). One period, not the two a
+        // refusal received gets: the end needs no try of its own to come
+        // due, the timer firing for every listed item.
+        if p.kind == ProblemKind::Denied {
+            let (l, r) = node_paths(p.node.and_then(|n| f.obs.node(n)));
+            let ended = [Some(&p.path), l.as_ref(), r.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter_map(|path| w.denial_ended_over(path))
+                .max();
+            if let Some(at) = ended
+                && w.now_ns.saturating_sub(at) > bound_ns / 2
+            {
+                out.push(found(
+                    "I10",
+                    Some(p.path.clone()),
+                    format!(
+                        "listed Denied {} s after its denial ended, not looked at again since (E39, E47: the slow look, every {} s)",
+                        (w.now_ns - at) / 1_000_000_000,
+                        f.cfg.problem_retry_s
+                    ),
+                ));
+            }
+            continue;
+        }
         let kinds: &[Refusal] = match p.kind {
             ProblemKind::Locked => &[Refusal::Locked],
             ProblemKind::Quota => &[Refusal::Quota],
@@ -5186,6 +5263,7 @@ mod tests {
         // A Hearth with no outside storage: the edge's and R52's outside
         // judges have nothing to say here.
         let hearth_now = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
+        let took = TOOK.with(|t| t.borrow().clone());
         step(
             w,
             &StepFacts {
@@ -5205,6 +5283,7 @@ mod tests {
                 hearth_ever: &hearth_ever,
                 unverified: &unverified,
                 let_go,
+                hearth_took: &took,
                 requests,
                 person_moves: &BTreeSet::new(),
                 mass_change_count: 50,
@@ -5221,6 +5300,10 @@ mod tests {
     thread_local! {
         /// The world time the test helpers judge a step at (ns).
         static NOW_NS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+        /// What a change made on Hearth took, for the helpers
+        /// (`StepFacts::hearth_took`).
+        static TOOK: std::cell::RefCell<BTreeMap<Hash, BTreeSet<String>>> =
+            const { std::cell::RefCell::new(BTreeMap::new()) };
     }
 
     fn kinds(found: &[Found]) -> Vec<&'static str> {
@@ -5272,6 +5355,49 @@ mod tests {
             )),
             ["I1", "I2"]
         );
+    }
+
+    /// The owner's ruling of 2026-12-06, "Hearth is source of truth": a
+    /// synced content another side's change on Hearth replaced or removed
+    /// may leave the device with no trash copy; the device's own change,
+    /// or a content the device never had synced, stays protected.
+    #[test]
+    fn synced_content_hearth_took_is_no_loss() {
+        let mut d = disk();
+        d.mkdir(&p(".hearthsync")).unwrap();
+        d.mkdir(&p(".hearthsync/tmp")).unwrap();
+        d.person_write(&p("a"), b"mine", 0).unwrap();
+        d.rename_noreplace(&p("a"), &p(".hearthsync/tmp/op1"))
+            .unwrap();
+        let before = d.files();
+        let held = held_saved_content(&d, &before);
+        d.remove_temp(&p(".hearthsync/tmp/op1")).unwrap();
+        let judge = |base: &Observation, who: &str| {
+            TOOK.with(|t| {
+                *t.borrow_mut() =
+                    BTreeMap::from([(Hash::of(b"mine"), BTreeSet::from([who.to_owned()]))]);
+            });
+            let found = kinds(&judged_all(
+                &mut Witness::default(),
+                &d,
+                &before,
+                base,
+                &[],
+                RootState::Present,
+                &[],
+                Some(&held),
+                false,
+                &BTreeSet::new(),
+                None,
+            ));
+            TOOK.with(|t| t.borrow_mut().clear());
+            found
+        };
+        let synced = obs(&[("a", b"mine")]);
+        assert_none(&judge(&synced, "hearth"));
+        assert_none(&judge(&synced, "Desk"));
+        assert_eq!(judge(&synced, "Lap"), ["I1"], "this device's own change");
+        assert_eq!(judge(&obs(&[]), "hearth"), ["I1"], "never synced here");
     }
 
     /// I1 since R52: a file the engine takes away from its temporary name
@@ -7431,6 +7557,32 @@ mod tests {
         let named: BTreeSet<String> = [name_of(copy).to_owned()].into();
         assert_none(&i9_conflict_copies(&both, &named));
         assert_eq!(i9_conflict_copies(&both, &BTreeSet::new()).len(), 1);
+    }
+
+    /// The lead's ruling on M7 (2026-12-06): a `denied` listing whose
+    /// denial ended must go by the engine's slow look (E39, E47); a slow
+    /// period after the end it stands for nothing. The world passed it
+    /// while the settle that lifted the denial still excused the listing.
+    #[test]
+    fn a_denied_listing_goes_by_the_slow_look_after_its_denial_ends() {
+        let h = with_share(31);
+        let d = disk();
+        let found = |w: &Witness| {
+            listing_found_with(w, &d, &h, "d/f.txt", ProblemKind::Denied)
+                .0
+                .len()
+        };
+        let mut w = Witness::default();
+        w.blocked("d", [], Blocked::Denied);
+        assert_eq!(found(&w), 0, "denied");
+        w.denial_ended("d", 0);
+        let hour = 3_600_000_000_000;
+        w.now_ns = hour;
+        assert_eq!(found(&w), 0, "within the slow period");
+        w.now_ns = hour + 1;
+        assert_eq!(found(&w), 1, "not looked at again");
+        w.denied_again("d");
+        assert_eq!(found(&w), 0, "denied again");
     }
 
     /// The lead on races/place-mount-file (2026-12-04): a file of the
