@@ -2,6 +2,24 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (night): the proof seeds of 2d15e0e (sync-model, branch model-proof-seeds, not merged)
+
+The proof's dry run at 2d15e0e failed in every span (69 seeds over 0 to
+39999). Replayed one by one on 3b3f891: 66 still failed. Eight causes
+fixed (docs/model.md, "The proof seeds of 2d15e0e"): three checker faults
+(C1 one watch of files in use for I2 and R27; C6 the mount's own file
+under another name; C8 an unread file deleted after a lost database) and
+five stand-in faults (C2 local copies from unreadable files; C3 deny
+spellings at the commit; C4 a share a restore brings back; C5 an unread
+row at a refused path; C7 a known mount's folder after a restore, with
+its consequence for `check_mount_moves`, seed 38581). Each with a test in
+tests/proof_seeds.rs (12), all failing on 3b3f891, passing here; merged
+with model-fix 40c1e7e, every suite green (regressions 679), clippy and
+fmt clean. Open: C9, a pause shown during an approval naming a count
+under the line (10411, 16037, 30253), the guard's (model-fix-guard).
+Built against the contract pin in `CONTRACT`. Logs and the seed table in
+the worktree's .work (seeds-table.md, REPORT-final.md).
+
 ## 2026-12-05 (night): the tenth review answered (sync-model, branch model-fix, not merged)
 
 docs/reviews/2026-12-05-model-delta-3.md (review-model9 a7bfd89, merged).
