@@ -67,7 +67,10 @@ use crate::disk::{Death, DiskMoment, RootState, SimDisk};
 pub use crate::finding::{Finding, Judge, Outcome};
 use crate::hearth::{Hearth, Refusal, Service};
 use crate::judge::{self, Found, Witness};
-use crate::link::{Link, Logged, NetFault, RESTORE_FOUND, RESTORE_UNDER_WRITE, Standing};
+use crate::link::{
+    Link, Logged, NetFault, Outcome as Answer, RESTORE_FOUND, RESTORE_UNDER_WRITE, Standing,
+    WriteFacts,
+};
 use crate::record::{DeviceView, Recorder, SimEvent, WorldView};
 use crate::rng::SimRng;
 use crate::scenario::{
@@ -1924,6 +1927,34 @@ impl<'r> World<'r> {
             )
         });
         drop(hearth_now);
+        // What this device's writes changed on Hearth is another side's
+        // change to every other device: an item one of them approved in a
+        // mass-change pause and whose place or content this write changed
+        // after that confirmation counts afresh there (the lead's ruling
+        // on quick 20619 under MQ12, 2026-12-05). A move names both
+        // places; a create changes no item that was approved.
+        let changed: Vec<String> = seen
+            .requests
+            .iter()
+            .filter(|l| matches!(l.outcome, Answer::Done | Answer::AnswerLost))
+            .flat_map(|l| {
+                let to = match &l.write {
+                    Some(WriteFacts::Move(to)) => Some(to.clone()),
+                    Some(
+                        WriteFacts::Replace | WriteFacts::DeleteFile | WriteFacts::DeleteFolder,
+                    ) => None,
+                    _ => return Vec::new(),
+                };
+                l.path.iter().cloned().chain(to).collect()
+            })
+            .collect();
+        for (i, other) in self.devices.iter_mut().enumerate() {
+            if i != d {
+                for p in &changed {
+                    other.witness.item_changed(p);
+                }
+            }
+        }
         self.find_all(Judge::World, Some(&name), all);
         self.find_engine(&name, i4);
         self.find_engine(&name, i6);

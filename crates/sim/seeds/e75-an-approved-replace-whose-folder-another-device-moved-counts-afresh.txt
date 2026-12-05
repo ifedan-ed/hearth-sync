@@ -1,0 +1,267 @@
+# found: on sim-final with core-fix 6947237 and model-fix 0ba826b (quick 20400 range, seed 20619, unshrunk: 257 ops; the shrinker reaches another finding first), as E75 in docs/sim-findings.md:
+# Lap pauses for the web's replaces in d11 and the person's go-on answers it; Phone-1's rename of d11 to d9/d11 reaches Hearth after that answer; Lap carries out the approved replaces with no new pause, where the lead's ruling under MQ12 counts them afresh (R1).
+# outcome: pause[World]+3.11 mass change pauses[Model]
+# status: open
+hearth-sync-scenario 2
+seed 20619
+device "Lap" apfs -18000
+device "Desk" ext4 +46800
+device "Phone-1" apfs +0
+---
+web mkdir "d1"
+web create "f2.txt" c1
+web create "f3.txt" c2
+web create "f4.txt" c3
+web create "d1/f5.txt" c4
+web create "d1/f6.txt" c5
+settle
+"Lap" create "f7.txt" c6
+"Phone-1" rename "d1" "d1/d1"
+"Lap" copy "d1/f6.txt" "d1/f8.txt"
+fault "Lap" offline
+"Lap" rename "d1/f5.txt" "d1/swap-c7"
+"Lap" rename "d1/f6.txt" "d1/f5.txt"
+"Lap" rename "d1/swap-c7" "d1/f6.txt"
+fault "Lap" online
+"Desk" mkdir "d9"
+web rename "d1" "d9/d10"
+"Desk" delete "d1"
+fault "Desk" skew -94608000
+fault "Desk" in-use "f3.txt"
+web mkdir "d11"
+web create "d11/m0.txt" c8
+web create "d11/m1.txt" c9
+web create "d11/m2.txt" c10
+web create "d11/m3.txt" c11
+web create "d11/m4.txt" c12
+web create "d11/m5.txt" c13
+web create "d11/m6.txt" c14
+web create "d11/m7.txt" c15
+web create "d11/m8.txt" c16
+web create "d11/m9.txt" c17
+web create "d11/m10.txt" c18
+web create "d11/m11.txt" c19
+web create "d11/m12.txt" c20
+web create "d11/m13.txt" c21
+web create "d11/m14.txt" c22
+web create "d11/m15.txt" c23
+web create "d11/m16.txt" c24
+web create "d11/m17.txt" c25
+web create "d11/m18.txt" c26
+web create "d11/m19.txt" c27
+web create "d11/m20.txt" c28
+web create "d11/m21.txt" c29
+web create "d11/m22.txt" c30
+web create "d11/m23.txt" c31
+web create "d11/m24.txt" c32
+web create "d11/m25.txt" c33
+web create "d11/m26.txt" c34
+web create "d11/m27.txt" c35
+web create "d11/m28.txt" c36
+web create "d11/m29.txt" c37
+web create "d11/m30.txt" c38
+web create "d11/m31.txt" c39
+web create "d11/m32.txt" c40
+web create "d11/m33.txt" c41
+web create "d11/m34.txt" c42
+web create "d11/m35.txt" c43
+web create "d11/m36.txt" c44
+web create "d11/m37.txt" c45
+web create "d11/m38.txt" c46
+web create "d11/m39.txt" c47
+web create "d11/m40.txt" c48
+web create "d11/m41.txt" c49
+web create "d11/m42.txt" c50
+web create "d11/m43.txt" c51
+web create "d11/m44.txt" c52
+web create "d11/m45.txt" c53
+web create "d11/m46.txt" c54
+web create "d11/m47.txt" c55
+web create "d11/m48.txt" c56
+web create "d11/m49.txt" c57
+web create "d11/m50.txt" c58
+web create "d11/m51.txt" c59
+web create "d11/m52.txt" c60
+web create "d11/m53.txt" c61
+web create "d11/m54.txt" c62
+web create "d11/m55.txt" c63
+web create "d11/m56.txt" c64
+web create "d11/m57.txt" c65
+web create "d11/m58.txt" c66
+web create "d11/m59.txt" c67
+fault "Desk" in-use-end "f3.txt"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+fault "Lap" offline
+web edit "d11/m0.txt" c68
+web edit "d11/m1.txt" c69
+web edit "d11/m2.txt" c70
+web edit "d11/m3.txt" c71
+web edit "d11/m4.txt" c72
+web edit "d11/m5.txt" c73
+web edit "d11/m6.txt" c74
+web edit "d11/m7.txt" c75
+web edit "d11/m8.txt" c76
+web edit "d11/m9.txt" c77
+web edit "d11/m10.txt" c78
+web edit "d11/m11.txt" c79
+web edit "d11/m12.txt" c80
+web edit "d11/m13.txt" c81
+web edit "d11/m14.txt" c82
+web edit "d11/m15.txt" c83
+web edit "d11/m16.txt" c84
+web edit "d11/m17.txt" c85
+web edit "d11/m18.txt" c86
+web edit "d11/m19.txt" c87
+web edit "d11/m20.txt" c88
+web edit "d11/m21.txt" c89
+web edit "d11/m22.txt" c90
+web edit "d11/m23.txt" c91
+web edit "d11/m24.txt" c92
+web edit "d11/m25.txt" c93
+web edit "d11/m26.txt" c94
+web edit "d11/m27.txt" c95
+web edit "d11/m28.txt" c96
+web edit "d11/m29.txt" c97
+web edit "d11/m30.txt" c98
+web edit "d11/m31.txt" c99
+web edit "d11/m32.txt" c100
+web edit "d11/m33.txt" c101
+web edit "d11/m34.txt" c102
+web edit "d11/m35.txt" c103
+web edit "d11/m36.txt" c104
+web edit "d11/m37.txt" c105
+web edit "d11/m38.txt" c106
+web edit "d11/m39.txt" c107
+web edit "d11/m40.txt" c108
+web edit "d11/m41.txt" c109
+web edit "d11/m42.txt" c110
+web edit "d11/m43.txt" c111
+web edit "d11/m44.txt" c112
+web edit "d11/m45.txt" c113
+web edit "d11/m46.txt" c114
+web edit "d11/m47.txt" c115
+web edit "d11/m48.txt" c116
+web edit "d11/m49.txt" c117
+web edit "d11/m50.txt" c118
+web edit "d11/m51.txt" c119
+web edit "d11/m52.txt" c120
+web edit "d11/m53.txt" c121
+web edit "d11/m54.txt" c122
+web edit "d11/m55.txt" c123
+web edit "d11/m56.txt" c124
+web edit "d11/m57.txt" c125
+web edit "d11/m58.txt" c126
+web edit "d11/m59.txt" c127
+fault "Lap" online
+"Phone-1" edit "d11/m27.txt" c128
+"Phone-1" rename "d11" "d9/d11"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+fault "Lap" offline
+fault "Desk" offline
+fault "Phone-1" disk-full 3
+fault "Phone-1" in-use "d9/d11/m19.txt"
+fault "Lap" online
+fault "Desk" online
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+"Lap" rename "d9" "d9/d11/d9"
+"Lap" rename "d9/d11/m9.txt" "d9/d11/f12.txt"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+web edit "d9/d11/m14.txt" c129
+web rename "d9/d11/m14.txt" "d9/d11/Thumbs.db"
+"Desk" edit "d9/d11/m14.txt" c130
+"Desk" rename "d9/d11/m14.txt" "d9/d11/f13.txt"
+"Phone-1" retype "d9/d11/m36.txt" c131
+admin backend-edit "d9/d11/m5.txt" c132
+web delete "d9/d11/m42.txt"
+"Lap" rename "d9/d11" "d9/d11/m36.txt/d11"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
