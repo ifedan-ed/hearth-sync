@@ -94,7 +94,7 @@ pictures of that item. Absent means "this side does not have it".
 | `mount` | The mount the node belongs to. |
 | `remote` | `Option<RemoteView>`: what Hearth last reported (id, parent id, name, kind, size, etag, hash, exec, seq, mtime). |
 | `local` | `Option<LocalView>`: what the engine last saw on disk (parent node, name bytes, kind, file id, size, mtime and ctime in ns, exec, hash if known). `hash` is `None` while the file is not yet hashed at rest. |
-| `synced` | `Option<SyncedView>`: the base, the last state both sides agreed on (parent node, NFC name, kind, size, hash, the remote etag and local file id at that moment), and `checked`: for a file on Hearth's picture, `Checked::Hash` when Hearth's picture has a hash, `Checked::SizeAndEtagOnly` when it has none (R19: the download was verified by size and etag only, and the hash is the device's own); `None` for a folder or a file not on Hearth's picture. |
+| `synced` | `Option<SyncedView>`: the base, the last state both sides agreed on (parent node, NFC name, kind, size, hash, the remote etag and local file id at that moment). |
 | `local_path` | The node's path under the sync root, by the local tree's parents, as name components (bytes), when the local picture exists. |
 | `remote_path` | The node's path under the sync root by the remote tree (mount path plus names), when the remote picture exists and every parent is known. |
 | `problem` | The problem kind if the node is listed as not syncable, else none. |
