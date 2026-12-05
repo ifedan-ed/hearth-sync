@@ -394,6 +394,83 @@ names are one in NFC are R4's case on every volume that holds both: the
 first synced, the second listed `name_clash` until the first leaves the
 name.
 
+A second scene of the same kind
+(`letters_systems_compare_otherwise_are_one_name_or_two_as_ruled`, the
+two share `TwoSpellings`) makes pairs of letters that systems may
+compare otherwise than Unicode's simple case folding: the Kelvin sign
+(`K\u{212A}` against `kk`), the long s, `Straße` against `STRASSE`, the
+capital sharp s against `ss` and against `ß`, the dotless `ı` against
+`I` and `i`, the dotted `İ` against `i` and `I` (the nine measured by
+GitHub run 47503601807: ext4 two names for all; APFS one for the first
+five, two for the four i pairs; NTFS two for all nine, on both drives),
+and the ninth review's: `ẛ`/`Ṡ`, `ᾳ`/`ᾼ` and `ῳ`/`ῼ`, `j`/`J` before a combining
+caron, the composed `ǰ` against `J` and the caron, the final sigma
+against `σ` and `Σ`, `σ`/`Σ`, `ﬀ`/`ff`, Deseret's `𐐨`/`𐐀`, and the
+combining ypogegrammeni against the capital iota (expected from APFS's
+full folding and Windows 7's table; the Windows runner's volume has a
+later table, so its run is the measurement). Each pair carries what
+the volume does and what the engine's key says per system; the key may
+take as one what the volume keeps apart (the Kelvin sign, `ǰ` beside
+`J` and the caron, the final sigma: the second listed), never the other
+way round, which the scene also asserts against what the volume did.
+
+The engine's key (`names::key_of_str`), by the volume's `CaseRule` (the
+lead's ruling of 2026-12-05, each system's key following its
+measurement; names one in NFC are one name for sync on every volume):
+
+- `Sensitive` (ext4): the NFC name.
+- `Upcase` (NTFS, FAT): the decomposed name (NFD), each character to
+  its simple upper case (UnicodeData.txt's field 12, `names::simple_upper`:
+  one character to one, so `ᾳ` to `ᾼ`, not the full mapping's `ΑΙ`) where
+  that and the character are each one unit of the Basic Multilingual
+  Plane, except into ASCII from outside it (`ı` and `ſ` stay themselves,
+  measured, and `ẛ`, which decomposes to `ſ` and its dot) and but for
+  combining marks (the ypogegrammeni stays), then
+  composed again (NFC). NTFS upper-cases the units of the name as the
+  disk holds it and normalises nothing; taking the upper case of the
+  decomposed name makes every two names the table takes as one (as held)
+  one key, and names one in NFC one key as well (the ninth review's F1
+  and F2). Held to Windows 7's table for every unit of the plane
+  (`names::tests::the_ntfs_key_never_keeps_apart_what_windows_7s_table_takes_as_one`,
+  crates/core/data/ntfs-upcase-windows-7.txt); where the key takes as
+  one what the table keeps apart (the final sigma, the micro sign, the
+  titlecase digraphs, `ǰ` beside `J` and the caron), the second name is
+  listed.
+- `Folded` (APFS): the decomposed name, each character by Unicode's full
+  folding (CaseFolding.txt statuses C and F: `ß` and `ẞ` to `ss`, `ſ` to
+  `s`, `İ` to `i` and its dot), composed again.
+
+The probe tells the rule by two questions besides `a`/`A` and `é`/`É`:
+`ſ` against `s` and `ß` against `ss` (`long_s_one_name`,
+`sharp_s_one_name`, question set 3): both one name is `Folded`, both two
+`Upcase` where case is folded, `Sensitive` where it is not; any other
+answer is refused. The stored keys carry the rule they were built by
+(`MetaKey::NameKeys`, `VolumeRules::key_rule`): a start under another
+rule, or a store from before the rule was stored, builds every local
+row's key again before the scan (`Engine::name_keys_for_these_rules`).
+No schema change: the keys are a column the engine writes, and the store
+cannot build them, not knowing the volume. The rebuild:
+
+- goes folder by folder and commits every 10,000 writes
+  (`KEY_REBUILD_CHUNK`), so its memory is bounded; the stored rule is
+  taken away in the first chunk and stored after the last, and every
+  chunk leaves each folder's keys unique, so a crash anywhere leaves a
+  store the next start finishes, whatever its rules (I11, I12);
+- where rows of one folder meet one new key (a raise of the Unicode
+  version, rows that outlived their files), keeps one by the scanner's
+  order (an operation in the journal, synced, NFC on disk, first by
+  bytes) and lets the others go of their local picture and base, and
+  everything below them: the scan lists the second spelling, Hearth's
+  item comes down as a new one and is listed too; nothing is deleted on
+  either side (the ninth review's F5: the one batch failed on the
+  store's unique key at every start);
+- where a row's new key is another row's old one, parks every changed
+  row of the folder under a key no name can have (NUL and the node's
+  number) before giving each its new key.
+
+The rule names the Unicode version of the keys (`key_rule`), so a raise
+of the compiler's Unicode tables alone rebuilds them.
+
 What the real disks answered (the runs of 2026-12-05 on CI's three
 systems and on the test machine). Each line is asserted by a scene, so
 a system that comes to answer otherwise fails the run, except the
@@ -654,7 +731,35 @@ the cell into its first step and checks that step's preconditions:
   `read_only_create` before Hearth made an entry of exactly its name is
   planned again by that entry when it arrives, and paired then (E66 in
   two rounds, seed 21177, `Planner::stale_read_only_holder`);
-- no cycle (Hearth's move wins, the local one is undone);
+- no cycle (Hearth's move wins, the local one is undone). A move the
+  person made that would put a folder into itself on Hearth waits for a
+  folder on the way that leaves there, and only for one whose own move
+  on the device will be sent (Hearth has it where the base has it, and
+  its move is not undone); with none such, Hearth's place wins for this
+  one too (`Planner::remote_cycle`; the eleventh review's F1: waiting
+  for a folder whose move was being undone, while that folder waited on
+  the disk for this one to leave it, listed both `Stuck`). Such a wait is
+  for any operation to end, not for that folder's own changes: whether
+  its move will be sent rests on folders further down on Hearth. The
+  answer of "will this folder's move be sent" is kept for the pass
+  (`Planner::sent`): asked of every folder below on the way, it cost
+  twice as much for every level of a chain (the twelfth review's F2).
+  A wait for any operation (here, and in `move_local`'s circle branch)
+  whose waits lead to a listed item is a wait for that item instead
+  (`Planner::listed_on_the_way`; only a listed item its listing holds
+  from a place it should go to, `held_where_it_is`, not one listed for a
+  note while it syncs on; or a node already waiting inside a listing; the
+  way walked on whichever side each node moves, and woken by a change of
+  any node on it, `Engine::watching`): the waiting node is inside its listing
+  (E10), never listed `Stuck` (the twelfth review's F5); a new listing
+  (not `Stuck`, not the same problem listed again, never the listed node
+  itself) wakes those waiting for any operation, so a node planned
+  in the pass that listed the item decides again. A move to a name
+  Hearth refuses is not sent. And a folder the
+  person removed keeps, for what stays in it on Hearth, a child the
+  person moved away by a move the device undoes (Hearth's place wins for
+  it): that child comes back into the folder, which is made again
+  (`remote_child_survives`; the twelfth review's F4);
 - not excluded by selective sync, end-to-end encryption or ignore rules.
 
 A folder deleted on one side (3.5, row F) takes with it everything in it
@@ -668,6 +773,12 @@ A server copy (9.6) refused for its source (gone, no longer holding the
 bytes, a folder, other storage, an encryption boundary) is followed by
 the upload; any other refusal is the upload's own, so a 409 `exists` is
 settled from its entry (8.5) and never sent again as a create (E43).
+
+A move on the disk is checked against the disk's tree once more when it
+is carried out: when the folder it goes into is by then inside the item
+(a move carried out since the plan put it there), the plan is stale and
+the node is planned again (`op_move_local`), never retried as a passing
+failure of the disk, which tried it for ever.
 
 When the step completes, the base records what both sides now agree on
 (a place, a content, or both), the node is dirty again, and the next pass
@@ -868,7 +979,20 @@ A hold keeps names and moves, never unsent content.
      only from a node that is gone: a node still in the tree under
      another name is another file). Keyed by nodes, a share of five
      files removed and put back eleven times asked about "55 of 55" (the
-     seventh review, F3). The count is the number of its marks.
+     seventh review, F3). The count is the number of its marks. A
+     counted change belongs to the mount the file is in when the change
+     is carried out (the lead's ruling of 2026-12-05 on the R1
+     property's case e2): one not yet begun whose item has since been
+     heard in another mount leaves its count (`Write::DelMassCounted`,
+     the count's number with it; the count is the one the operation was
+     planned in, `OpRow::counted_in`, schema 19, so a mark of an older
+     change of the file carried out in the mount it is in now stays
+     there: the eleventh review, F3) and goes back to the plan, which counts
+     it afresh in the mount it is in, so the question, if due, names the
+     mount where the person sees the file go (point 5,
+     `counted_in_a_mount_left`). One begun finishes in the count it was
+     counted in, and that count, found by the item's mark, takes the
+     reading of point 6 when it is carried out.
   2. The line is computed at every pass that counts a change into a
      count over the absolute threshold, from the store as it is then
      (never kept from an earlier pass): the files of that
@@ -915,7 +1039,14 @@ A hold keeps names and moves, never unsent content.
      such operations together, at the step of the first one found (the
      plan pass that follows the news plans nothing of a node in the
      journal; `turn_back_overtaken_approvals`; looked for only at an
-     operation's own step, never per pass: the seventh review's F4), and
+     operation's own step, never per pass: the seventh review's F4; an
+     approval's mark is looked for in every mount, as the item may have
+     left the one it was approved in, `overtaken_marks`; and so is an
+     operation whose counted item left the mount it was counted in,
+     point 1; each goes back to the plan in the batch that ends its marks,
+     `Engine::turn_back`, and the operations a stop left in the journal so
+     overtaken go back together at the next start, `start_recover`: the
+     tenth review's F1, the eleventh's N4), and
      the pass
      journals no counted change while one of them is still leaving the
      journal (a download's temp file being cleared): what overtook them
@@ -927,7 +1058,25 @@ A hold keeps names and moves, never unsent content.
      alone, before it journals anything; what it counts is recorded, so
      the next cut pass of the same burst finds nothing new and does not
      plan ahead again.
-  6. A count ends after `mass_change_quiet_s` (at least a day) since its
+  6. (The lead's ruling of 2026-12-05 on the eleventh review's N3, in
+     its words: a count does not run out while counted, unapproved
+     changes of it wait in the journal. An approval ends by its quiet day
+     even if the removals it approved still wait in the journal; then the
+     question is asked again.) A mount that leaves: every operation that
+     leaves the journal with it (one of its nodes, not begun on the disk;
+     one being given up, `Aborting`, too: it carries out nothing more)
+     takes its marks out of the count it was
+     planned in (`OpRow::counted_in`), whatever mount that is; one that
+     stays (its item is in another mount now) keeps its marks until its
+     own turn back moves them; every approval of the departed mount that
+     no staying operation carries ends. What was carried out stays
+     counted; a count left with no mark ends, after a departure or a turn
+     back alike; a count lowered names the items it keeps, its number
+     lowered by its counted items only (`counts_of_a_departed_mount`,
+     `lowered_or_ended`, `count_without`; the
+     lead's ruling on the twelfth review's F1, the eleventh review's F2,
+     the seventh's M3).
+     A count ends after `mass_change_quiet_s` (at least a day) since its
      last counted change carried out (its reading starts with its first
      item and again at every operation done that carries one of its
      items, `carried_out_for_a_count`), and never while an item it counts
@@ -1477,7 +1626,10 @@ facts: the engine looks for itself.
 - One writer per sync root: the host makes sure no second process runs
   an engine on the same root and database (a lock file of its own).
 - `observe()` is for status screens and tests; it reads the whole
-  store, so not after every step of a large tree.
+  store, so not after every step of a large tree. A status screen shows
+  the nodes of `Observation::inside_listings` under the listing they wait
+  behind (each waits, directly or through others, for a listed node),
+  not as problems of their own.
 
 ### The other three interfaces
 
@@ -1522,6 +1674,7 @@ or sends it):
 | `trailing_dot`, `trailing_space` | `dot.`, `space ` made and listed | kept | kept | dropped |
 | `windows_characters` | `w<c>w` for each of `< > : " \ \| ? *` and U+0001 | kept | kept | refused, `:` too (through the standard library's create-new open) |
 | `name_lengths` | 255 and 256 ASCII; 128 and 255 times `é` | 255 bytes | 255 units | 255 units |
+| `three_byte_255` | 255 times `一` (U+4E00: 765 bytes, 255 units, no decomposition) | refused | kept | kept |
 | `births` | a file and a folder renamed and written into, then a modification time set an hour after and a day before the birth time | kept, never moves | kept, pulled back to an earlier time set | kept, never moves |
 | `numbers` | stable through a rename; a freed number back at once, `REUSE_TRIES` (4) tries each for a file and a folder | stable, seen | stable, not seen in 4 | stable, not seen in 4 |
 | `time_grain_ns` | 1,700,000,001.987654321 s set and read back | 1 | 1 | 100 |
@@ -1549,8 +1702,9 @@ How the rules are built: `VolumeRules::from_facts`, the one function.
 not kept as given (the device names, `CON` and its kin, are never made by
 a probe: on Windows `CON` opens the console; the rule refuses them with
 the rest, which can only list a name the volume could hold); the length
-limit from the four lengths (255 bytes or 255 UTF-16 units, nothing
-else). It refuses a volume, naming the fact, where the answers contradict
+limit from the four lengths and the three-byte one (255 bytes; 255
+UTF-16 units; or 255 UTF-16 units of the decomposed form, HFS+, where
+`é` counts two and `一` one; nothing else). It refuses a volume, naming the fact, where the answers contradict
 the engine's rules or assumptions: the two case pairs or the two form
 pairs disagreeing, another length limit, a name fact not measured, a
 birth time moved by a rename, a write or a later modification time (or
@@ -1595,9 +1749,13 @@ What is stored, and the check at every start (`engine::startup`,
 - Stored and different: `PauseReason::VolumeChanged(changes)`, each
   change named with what it was and what it is
   (`volume::changed_message` words it). Nothing is synced, nothing is
-  adopted. `resume()` checks again (the folder moved back). The person's
-  other way out is `confirm_replaced_root`: the root is set up again as a
-  new disk (every base dropped, R5) and this start's facts are stored.
+  adopted. The facts are the host's measurement given to `Engine::new`;
+  no call of a running engine takes new ones, so when the person moves
+  the folder back the host probes again and starts a new engine
+  (`resume()` compares the same facts and stops again; the eighth
+  review's F2). The person's other way out is `confirm_replaced_root`:
+  the root is set up again as a new disk (every base dropped, R5) and
+  this start's facts are stored.
 
 Cost: 138 calls to the disk on ext4 (144 in the GitHub run, where a
 reuse try missed once; 172 on APFS and 158 on NTFS, whose reuse question
@@ -1692,10 +1850,14 @@ from the folder's mode and ACL.
 The fake's volume with Windows' rules compares names as NTFS does, by
 code points through an upper-case table with no normalisation
 (`NameCompare::CodePoints`), so two Unicode forms of one name are two
-files on it, as measured on NTFS (the lead's ruling of 2026-12-05). Its
-other case-insensitive volume (macOS' rules) compares by the engine's
-own key (NFC, then simple case folding), as APFS does. A test may set
-`FakeFs::names` to build the other combination.
+files on it, as measured on NTFS (the lead's ruling of 2026-12-05); its
+table is the kit's own reading of NTFS's (nothing outside ASCII
+upper-cased into it, nothing beyond the Basic Multilingual Plane). Its
+other case-insensitive volume (macOS' rules, `NameCompare::Folded`)
+compares by the kit's own reading of APFS (decomposed, Unicode's full
+folding read from CaseFolding.txt), apart from the engine's key, so a
+scene shows where the two differ. A test may set `FakeFs::names` to
+build the other combination.
 
 ### `Remote`: Hearth's sync API
 

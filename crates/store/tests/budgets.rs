@@ -400,3 +400,111 @@ fn engine_first_sync() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The rebuild of the stored name keys at the first start on a new rule
+/// (`Engine::name_keys_for_these_rules`; the ninth review's F6), on the
+/// SQLite store on disk: a device on NTFS set up by a first sync of one
+/// file, then `BUDGET_NODES` local rows (default 1,000,000) in folders of
+/// 1,000, each keyed by its bytes (an older rule: on NTFS every key with a
+/// letter changes) and no rule stored. One start's first step does the
+/// rebuild; its time and the process's resident memory, at rest before
+/// and at its peak during the step (the peak reset just before it,
+/// Linux), are printed. Record the figures in docs/performance.md.
+#[test]
+#[ignore = "a benchmark: run explicitly in release mode"]
+fn key_rebuild_at_a_million_files() {
+    use hearth_sync_core::engine::Engine;
+    use hearth_sync_core::store::MetaKey;
+    use hearth_sync_core::testkit::{Settled, World, run_to_idle};
+    let total = nodes_wanted();
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("hearth-sync-rekey-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let rules = VolumeRules::WINDOWS;
+    let mut w = World::new(1, rules);
+    w.remote.client_write(&["d", "f.txt"], b"f");
+    let store = SqliteStore::open(&dir.join("state.db")).expect("opens");
+    let mut e = Engine::new(store, World::config(rules)).expect("valid settings");
+    assert!(matches!(
+        run_to_idle(&mut e, &mut w, 10_000).expect("no store failure"),
+        Settled::Idle { .. }
+    ));
+    let mut store = e.into_store();
+    let (root, mount) = store
+        .all_nodes()
+        .expect("ok")
+        .into_iter()
+        .find_map(|n| {
+            let rec = store.node(n).expect("ok")?;
+            (rec.local.as_ref()?.parent.is_none()).then_some((n, rec.mount))
+        })
+        .expect("the sync root's row");
+    let row = |node: NodeId, parent: NodeId, name: String, kind: Kind| {
+        Write::PutLocal(LocalRow {
+            node,
+            parent: Some(parent),
+            name: LocalName(name.clone().into_bytes()),
+            key: NameKey(name),
+            kind,
+            file_id: FileId {
+                volume: 1,
+                id: u128::from(node.0),
+            },
+            size: 1000,
+            mtime_ns: 1,
+            ctime_ns: 1,
+            exec: false,
+            hash: None,
+            birth_ns: Some(1),
+        })
+    };
+    let t = Instant::now();
+    let first = 100_000_000;
+    let mut batch = vec![Write::DelMeta(MetaKey::NameKeys)];
+    let mut folder = NodeId(first);
+    for i in 0..total {
+        let node = NodeId(first + i);
+        batch.push(Write::PutNode(node, mount.clone()));
+        if i % 1000 == 0 {
+            folder = node;
+            batch.push(row(node, root, format!("folder {i:08}"), Kind::Folder));
+        } else {
+            batch.push(row(node, folder, format!("file {i:08}.txt"), Kind::File));
+        }
+        if batch.len() >= 10_000 {
+            store.apply(std::mem::take(&mut batch)).expect("rows");
+        }
+    }
+    store.apply(batch).expect("rows");
+    println!(
+        "rows written: {total} in {:.1} s",
+        t.elapsed().as_secs_f64()
+    );
+    let mut e = Engine::new(store, World::config(rules)).expect("valid settings");
+    let (rest, _) = memory_mb();
+    // The peak from here on (Linux: 5 resets the high-water mark).
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
+    let t = Instant::now();
+    e.step(&mut w.env()).expect("the start's first step");
+    let secs = t.elapsed().as_secs_f64();
+    let (after, peak) = memory_mb();
+    assert_eq!(
+        e.store().meta(MetaKey::NameKeys).expect("ok"),
+        Some(rules.key_rule()),
+        "the first step did the rebuild"
+    );
+    let sample = e
+        .store()
+        .node(NodeId(first + 1))
+        .expect("ok")
+        .and_then(|r| r.local)
+        .expect("a row");
+    assert_eq!(sample.key.0, "FILE 00000001.TXT");
+    println!(
+        "key rebuild of {total} rows: {secs:.1} s; resident {rest} MB before, \
+         peak {peak} MB during, {after} MB after (budgets: 400 MB peak, 150 MB idle)"
+    );
+    drop(e);
+    let _ = std::fs::remove_dir_all(&dir);
+}

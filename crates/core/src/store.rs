@@ -105,11 +105,19 @@ pub enum MetaKey {
     /// is new to the device, and a folder at its place is the person's
     /// (E49). Kept for the store's life: it only ever narrows.
     LostDatabaseMounts,
+    /// The rule the stored name keys were built by
+    /// (`names::VolumeRules::key_rule`). A start whose rules build keys
+    /// otherwise (an engine whose comparison of case changed, or a newer
+    /// Unicode version) builds every stored key again before anything is
+    /// read by key, and stores its own rule. Absent in a store of an
+    /// engine before the keys followed each system's measured case
+    /// (2026-12-05), whose keys are then built again once.
+    NameKeys,
 }
 
 impl MetaKey {
     /// Every key, for storage and dumps.
-    pub const ALL: [MetaKey; 19] = [
+    pub const ALL: [MetaKey; 20] = [
         MetaKey::InstanceId,
         MetaKey::RootMarker,
         MetaKey::SessionTag,
@@ -129,6 +137,7 @@ impl MetaKey {
         MetaKey::ForgottenMounts,
         MetaKey::RefusedEntries,
         MetaKey::LostDatabaseMounts,
+        MetaKey::NameKeys,
     ];
 
     /// The key's name in the table.
@@ -154,6 +163,7 @@ impl MetaKey {
             MetaKey::ForgottenMounts => "forgotten_mounts",
             MetaKey::RefusedEntries => "refused_entries",
             MetaKey::LostDatabaseMounts => "lost_database_mounts",
+            MetaKey::NameKeys => "name_keys",
         }
     }
 }

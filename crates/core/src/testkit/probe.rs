@@ -188,8 +188,17 @@ mod tests {
         let mut code_points = FakeFs::new(VolumeRules::WINDOWS);
         code_points.names = NameCompare::CodePoints;
         out.push(("Windows by code points".to_owned(), code_points));
+        out.push(("HFS+".to_owned(), FakeFs::new(HFS_PLUS)));
         out
     }
+
+    /// HFS+'s rules as the kit stands for them: as macOS's, with the limit
+    /// in UTF-16 units of the decomposed form.
+    const HFS_PLUS: VolumeRules = VolumeRules {
+        max_name_utf16: None,
+        max_name_nfd_utf16: Some(255),
+        ..VolumeRules::MACOS
+    };
 
     /// The probe's questions, asked of each kit volume, get the answers
     /// the volume reports of itself (`FakeFs::facts`), and leave nothing
@@ -208,7 +217,12 @@ mod tests {
     /// for.
     #[test]
     fn the_kit_volumes_build_their_own_rules() {
-        for rules in [VolumeRules::LINUX, VolumeRules::MACOS, VolumeRules::WINDOWS] {
+        for rules in [
+            VolumeRules::LINUX,
+            VolumeRules::MACOS,
+            VolumeRules::WINDOWS,
+            HFS_PLUS,
+        ] {
             assert_eq!(*kit_volume(rules).rules(), rules);
         }
     }

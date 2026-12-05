@@ -146,3 +146,51 @@ fn r19_an_unhashed_read_of_another_size_is_not_placed() {
 fn r19_an_unhashed_read_answered_for_another_etag_is_not_placed() {
     misreported_then_right(193, false);
 }
+
+/// R19's window: Hearth gives the hash of an unhashed file for the same
+/// etag, and it is not the hash the device recorded (the bytes were
+/// altered on the way, same size). Until the second download is verified
+/// the device's copy stands checked by size and etag only: it was never
+/// checked by hash, and Hearth's hash has just said it is wrong. Read at
+/// every step from Hearth's news to the end, the base never says `Hash`
+/// while the altered bytes are in place; at the end it does.
+#[test]
+fn r19_checked_says_size_and_etag_until_the_second_download_is_verified() {
+    let body = b"hearth's own bytes";
+    let (mut w, mut e) = unhashed_on_hearth(192, body);
+    w.remote.corrupt_reads = 1;
+    run(&mut w, &mut e);
+    let base = |e: &Engine<MemStore>| {
+        e.observe()
+            .expect("ok")
+            .nodes
+            .into_iter()
+            .find_map(|n| {
+                let s = n.synced.filter(|s| s.name == "f.txt")?;
+                Some((s.checked, n.remote.and_then(|r| r.hash)))
+            })
+            .expect("synced")
+    };
+    w.remote.client_set_hash(&["f.txt"], true, false);
+    e.notify(Event::RemoteHint);
+    let mut window = 0;
+    for _ in 0..200 {
+        let altered = w.fs.read_file(&["f.txt"]).as_deref() != Some(&body[..]);
+        let (checked, hearths) = base(&e);
+        if altered && hearths.is_some() {
+            window += 1;
+            assert_eq!(
+                checked,
+                Some(Checked::SizeAndEtagOnly),
+                "the altered copy reads as checked by hash"
+            );
+        }
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked && !altered {
+            break;
+        }
+    }
+    assert!(window > 0, "the window was never seen");
+    assert_eq!(w.fs.read_file(&["f.txt"]).as_deref(), Some(&body[..]));
+    assert_eq!(base(&e).0, Some(Checked::Hash));
+    assert_converged(&w, &e);
+}

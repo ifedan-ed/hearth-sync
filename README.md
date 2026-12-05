@@ -84,7 +84,7 @@ kept with the server. `CONTRACT` names the version this code implements.
   that is down holds back its own mount only.
 - `crates/store`: the state database on SQLite (WAL, full fsync), with
   the same contract as the in-memory store the simulator uses, and
-  forward-only migrations (schema version 16).
+  forward-only migrations (schema version 19).
 - `crates/model`: the reference model and one checker per guarantee,
   with a seeded scenario generator, a plain-text scenario format and a
   shrinker (see Checking it). It depends on no other crate here.
@@ -231,12 +231,18 @@ The random tests take their size from the environment:
 | `MODEL_REPLAY_TRACE` | unset | `1`: print every step of the replay with what it changed |
 | `MODEL_REQUIRE_CELLS` | unset | `1`: the property run fails unless its seeds reach every cell of the decision table (the coverage gate, for the nightly size) |
 | `MODEL_DIGESTS` | unset | A file the property run writes per-seed digests of the scenario, the steps and the findings to; two runs in two processes must write the same bytes |
+| `HEARTH_CIRCLE_CASES` | 2,000 | Cases of each search of circles of folder moves (crates/core/src/tests/circles_deep.rs, rc18_circles.rs and rc19_circles.rs, on Linux and Windows volumes); 150,000 is the full search |
 
 For `PROPTEST_CASES`, the CI on every push uses 2,048 and the nightly
 run 200,000; a failing case prints its seed and shrunk input, and is kept
 as a named regression test (crates/core/src/tests/props.rs).
 
     PROPTEST_CASES=20000 ci/cargo.sh test -p hearth-sync-core --lib -- props
+
+The searches of circles of folder moves run by name, each over all
+threads of the machine:
+
+    HEARTH_CIRCLE_CASES=150000 ci/cargo.sh test -p hearth-sync-core --release --lib -- circles_deep rc18_circles rc19_circles --include-ignored
 
 ## Licence
 

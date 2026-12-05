@@ -517,6 +517,16 @@ pub struct OpRow {
     pub expect_hash: Option<Hash>,
     /// When it was written (ns).
     pub created_ns: i64,
+    /// For an operation of a kind the mass-change guard counts: the mount
+    /// whose count its change was planned in (the node's mount when it was
+    /// journaled). The ruling on the R1 property's case e2 moves a change
+    /// whose item has since been heard in another mount to that mount's
+    /// count before it runs; this says which count holds the change, so a
+    /// mark of an older change of the same file, already carried out in
+    /// the mount it is in now, is not taken for it (the eleventh review,
+    /// F3). None for other kinds, and for operations journaled before
+    /// schema 19 (`counted_in_a_mount_left` then reads the marks alone).
+    pub counted_in: Option<MountId>,
 }
 
 impl OpRow {

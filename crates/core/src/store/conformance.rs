@@ -236,6 +236,7 @@ fn op(id: u64, node: u64) -> OpRow {
         target_name: Some("t\u{e9}".into()),
         expect_hash: Some(Hash::of(b"t")),
         created_ns: 5,
+        counted_in: id.is_multiple_of(2).then(|| MountId("share:1".into())),
     }
 }
 

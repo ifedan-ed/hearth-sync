@@ -329,6 +329,7 @@ mod tests {
                 target_name: None,
                 expect_hash: None,
                 created_ns: 0,
+                counted_in: None,
             }));
         }
         // Each hold is there one time in eight, so about half the cases

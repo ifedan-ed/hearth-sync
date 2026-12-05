@@ -2,6 +2,807 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: an upload given up when its mount leaves leaves the journal once its abort is answered (the fourteenth review, blocking)
+
+When a share left while an upload's session was open, the departure gave
+the upload up (`Aborting`) and Hearth answered its abort, but the
+operation never left the journal: after the answer, `step_abort` waits
+for a feed round of the node's mount before settling what a finish might
+have made (E74), and a mount the device no longer syncs is never read.
+The step asked again at once, every step: run_to_idle never ended (the
+review's P7: 20,000 steps; P5, the same with the upload already given up
+before the departure). Both fail at 78a4194 (x1-p5p7-before.log) and at
+e0fca72 (the review's old-aborting-2.log), so the fault is older than
+the thirteenth review's change for `Aborting` operations; that change
+made it no worse. Now the settle is asked only of a mount the device
+syncs (`selected`); for any other, the answered abort ends the
+operation (R26: an upload whose session was started leaves the journal
+only by succeeding or through `Aborting`), whatever happened to its
+mount. The review's scenes are kept as `tests/rc20_aborting.rs`
+(x1-p5p7-after.log).
+
+## 2026-12-05: the thirteenth review (origin/review-core19, a6a06cd): the engine author's share, and the at-rest check
+
+F1 (the self-wake, blocking) and F2 (waits on listed items) are the
+circles helper's (core-fix-circles). This entry is the rest.
+
+- The lead's ask after F1, which no property or search had caught: the
+  test kit's runner (`run_cut`, so `run_checked`, every property and
+  every circle search) and both settled checks now hold an engine at
+  rest for five more rounds (a step, the feed's wait, a step): nothing
+  is sent but the wait, nothing is written to the store
+  (`MemStore::writes_applied`), and the store's rows are as they were
+  (`quiet_at_rest`). The regression
+  `props::regression_at_rest_a_folder_waiting_behind_a_listed_name_writes_nothing`
+  runs the review's L3 world through the runner; it fails at e0fca72
+  (t1-at-rest-e0fca72.log; there by the runner's bound, the self-wake
+  working at every round); it went in with the merge of the circles fix
+  (c758f28) and passes there (v1-core.log). Every other test passes the new check
+  at e0fca72 (t1-core.log, u3-core.log).
+- F3: the twelfth review's entry read f2-begun-dropped as unreachable;
+  it is not (corrected there). The review's scene B1 is kept, with its
+  M1 to M3 (the merged folder edited, cut at every step, its database
+  lost), as `tests/rc19_probes.rs`.
+- F4: f1-staying-ignored and f6-count-all have scenes
+  (`rc19_f4_an_approval_carried_by_a_staying_removal_outlives_its_mount`,
+  `rc19_f4_approved_items_leaving_a_count_leave_its_number_as_it_is`);
+  f3-no-dirty: the line is out (the scene written for it,
+  `rc18_f3_a_child_removed_on_the_device_under_the_merged_folder_is_planned_again`,
+  passes without it, and is kept): a child whose base the merge moves is
+  marked to be planned again already, by the merge's own loop over the
+  folder's local children or by the scan that saw it leave the folder
+  or go;
+  f1-aborting: a change of behaviour, not only a line taken out (for the
+  next review to judge). Before, an operation in `Aborting` (an upload's
+  session being aborted, a download's temp file being cleared) was taken
+  as staying when its mount left, so its marks stayed in the count it
+  was planned in. Now it leaves with the mount like one dropped: its
+  marks come out of that count. The reason: it carries out nothing more
+  (it stays in the journal only until its abort is answered), so a mark
+  kept for it stood for a change that would not happen. No scene shows
+  the old behaviour going wrong; the change is on the side of fewer
+  marks of things not happening, which can mean one question fewer for
+  a count that held such a mark.
+  Mutants: u2m/out.txt.
+- N4: a count a turn back leaves with no mark ends, as after a
+  departure (`lowered_or_ended`, one place for both);
+  `rc16_f5_a_count_left_by_an_item_counts_one_fewer` now asserts it.
+- N1, N2, N5: nothing of this area to change. N3 (a removed folder made
+  again empty after its child moved to a refused name) is the circles
+  helper's code (`remote_child_survives`).
+
+## 2026-12-05: the thirteenth review (origin/review-core19, a6a06cd): a wait behind a listing woken by its way (F2), the review's search as a family, N3
+
+- F2: a node that waits behind a listed item (`Planner::wait_on_the_way`)
+  waits for that item, inside its listing (E10), and is woken as well by
+  a change of any node on the way before it (`Planner::take_ways`, kept
+  by the engine as `watching` and `watched_by`, woken in
+  `Engine::commit`; memory only: at a start every listed item is planned
+  again, which wakes those waiting for it). The way is walked on
+  whichever side each node moves (`blocker_on_either_side`), ends at the
+  waiting node itself (a circle, never a wait for itself) and at a node
+  already waiting inside a listing. The observation shows the nodes
+  inside a listing by their wait (`Observation::inside_listings`, the
+  same set the engine's `list_stuck` spares), and the guarantees count
+  them as covered. Scenes O1 and O2 fail at 882cb11 (c21-o-before.log).
+- A wait for any operation decided before another node's wait put its
+  way inside a listing was woken by nothing (a wait record is no
+  change): once per stall the nodes waiting for any operation decide
+  again before anything is listed `Stuck` (`Engine::stall_replanned`,
+  reset by a pass that plans an operation; the review's search, seed
+  633689).
+- The review's search is `tests::props::rc19_circles` (its 102 cases that
+  ended `Stuck` or apart and unlisted at e0fca72, and its first 40
+  loops, in every run; 2,000 sampled, 150,000 by setting). At 882cb11
+  (L3 fixed) the full search had 128 failures and no loop: the review's
+  6,859 loops all go with L3 (c21-rc19-head.log, 0 "no bound"). The 11
+  `Stuck` cases older than the round: the way crossed sides (a folder on
+  the disk behind a folder the person moved, whose move waited on Hearth
+  behind a folder of a refused name), and a way passed a node already
+  waiting inside a listing. Both are rules of `listed_on_the_way` above.
+  The full search at this round's tree found seven more (c21-full.log,
+  kept in the family's list): for a folder that should go into one
+  inside it, the walk also starts at each folder on the way down to that
+  folder and at it (`wait_on_the_way_into`), and a listed target holds it
+  however it is listed (it is the folder that must leave, and a listed
+  item stays where it is).
+- Mutants of these lines (mutlogs3/): the way's wake (x1) is killed by
+  `engine::tests::a_wait_behind_a_listing_is_woken_by_its_way` (every
+  search passes without it: the waiters met so far are also woken by the
+  read of a folder moved around them); the stall's replan (x2), the stop
+  at the waiting node (x4), the stop at a node inside a listing (x5),
+  the observation's cover (x6), the listed target (y1) and the starts on
+  the way (y2) by the families. The walk on either side (x3, the disk's
+  side alone) survives every search and the core tests: the stop at a
+  node inside a listing now catches the case it was written for (seed
+  370122). Kept: a way may cross sides, and the walk follows what each
+  node on it waits for; written down as a survivor.
+- N3 (scene S1): a child the person moved out of a folder they removed,
+  to a name Hearth refuses, stays where they put it, listed; Hearth
+  still holds it in the folder, so the folder stays on Hearth and is
+  made again on the device, empty (3.5, F: the folder is made again
+  when something in it on Hearth stays). The comment of
+  `remote_child_survives` now says so. Nothing is lost either way (I1).
+
+## 2026-12-05: circles with a name the volume cannot hold, on Windows rules (the lead's request after the thirteenth review's L3)
+
+L3 slipped through because no search reached its shape: a name the
+volume cannot hold behind a circle. Both circle families now have it:
+Hearth may rename a folder, where it is, to `n<k>:` (a name Windows
+cannot hold), and the searches run on a Windows volume as well as a
+Linux one (on Windows, as `random_case` does, what does not converge
+must be listed and nothing `Stuck`). New: `circles_deep::with_renames_sampled`
+and `rc18_circles::with_renames_sampled` (each on both volumes, from
+new fixed states, so the older searches draw the same cases as before),
+and `sampled` of both families runs on Windows too.
+
+One fault found (2,000 sampled on Windows, c20-next-1.log; seed 46913):
+the person moves `b` into `a/p` and `c` into `a/p/q`; Hearth renames
+`a/p` to `n1:`, moves `b` into `c` and `a` into `b/r`. `p` keeps its
+name here, listed (R10), and syncs on where it stands. `a`, waiting for
+the folders inside it to move out, met `p`'s listing on the way and,
+by the twelfth review's F5 rule, waited for `p` alone; `b` and `c`
+moved, `p` never changed, and `a` stayed, listed nowhere (I10). The
+rule now stops only at a listed node its listing holds from a place it
+should go to (`Planner::held_where_it_is`: its place on the disk is not
+Hearth's for it): a node listed only for a note holds nothing up.
+Scene `circles_deep::a_wait_past_a_folder_listed_for_its_name_alone`
+(fails at 0f52b2e: c20-old-scene.log). Full size afterwards, every
+family on both volumes: 0 failures (c20-next-full.log: 150,000 each of
+the two-by-three, the renames, the three-by-three, the wide and its
+renames; the known lists, the one-by-two, the three-folder search).
+
+## 2026-12-05: the twelfth review (origin/review-core18, 13acbe9): the walk's cost down a chain, circles with a folder removed, a wait behind a listed item (F2, F4, F5, N1)
+
+The review's wide search is the core's own family
+(`tests::props::rc18_circles`: the 71 cases that ended `Stuck` at
+6b0b52f and 2,000 sampled in every run, the 150,000 with
+`HEARTH_CIRCLE_CASES`), and its scenes C, D (with D larger, timed), H and
+I are `tests::rc18_circle_scenes`. Failing first at 6b0b52f
+(c18-before.log): 71 of 71, one of the 2,000, D at k = 20 (8.6 s in a
+debug build), H listed `Stuck` behind `in_use`. F3's two cases (the
+store refusing a batch) are the engine author's, fixed on core-fix
+(f867562, merged here): in the family they are ordinary cases.
+
+- F2: `local_move_is_sent` is kept for the pass (`Planner::sent`), as
+  `local_child_survives` is: a pass changes no row before it ends. The
+  question asks itself only of folders strictly below on Hearth, so the
+  memory is filled bottom up and each folder is worked out once per
+  pass. Figures in docs/performance.md (k = 40: 14 ms to rest).
+- F4: every one of the 71 had the same cause. A folder the person
+  removed asks of each child Hearth holds in it whether it stays there
+  (`remote_child_survives`). A child the person had moved away was
+  taken to be leaving Hearth's folder; but where the device undoes that
+  move (Hearth's place wins for it, the eleventh review's rule), the
+  child comes back into the folder. The folder then waited for the child
+  to leave, and the child for the folder to be made again: a circle of
+  waits that only the `Stuck` listing woke, and the node that waited for
+  any operation in the meantime stayed listed. Such a child now stays,
+  so the folder is made again on the device. One rule, all 71 (c18-fix2.log).
+- F5: a node that waits for any operation to end (`move_local`'s circle
+  branch, `move_remote`'s wait for a folder's move) and whose waits lead
+  to a listed item waits for that item (`Planner::listed_on_the_way`):
+  it is inside that listing (E10), woken when the item changes; while
+  the item is listed, the waits that end at it cannot end. Scene H:
+  `[(InUse, "c/m0/m3")]` alone. A listing (other than `Stuck`) also
+  wakes the nodes that wait for any operation (`Engine::commit`): planned
+  in the pass that listed the item, they had waited for any operation
+  and were then listed `Stuck` (scene J2: a new folder with a name Hearth
+  refuses, a moved folder in it, and a folder moved into that). A
+  `Stuck` listing wakes nobody: it only reports nodes that wait, and
+  waking them would plan them again for ever. Only a new listing wakes
+  them (no row of that kind for the subject before the batch), and never
+  the listed node itself: a planner's note is written again at every
+  plan of its node, and a node that waited for any operation and carried
+  one woke itself at every pass, for ever (the thirteenth review's L3,
+  blocking: `a_noted_wait_for_any_operation_does_not_wake_itself`, fails
+  at e0fca72, c19-l3-before.log). The rule's four halves each have a
+  test that fails without them (`engine::tests::a_listing_wakes_those_waiting_for_any_operation_only_when_new`;
+  for a listing written again also
+  `two_noted_waits_for_any_operation_do_not_wake_each_other`, unbounded
+  without it: mutlogs3/w6..w10-*.log). Open: a wait through a
+  listed item whose way also runs past a folder that could still move
+  of its own accord wakes only with the listed item (no scene of this
+  was found; the searches pass).
+- J (found writing F5's scenes): a move to a name Hearth refuses is not
+  sent (`local_move_is_sent`): the item stays where the person put it,
+  listed, and keeps its place on Hearth. A folder moved into it would go
+  into itself on Hearth, so Hearth's place wins for that one; it waited
+  for the move that is never sent and was listed `Stuck`.
+- N1: `a` is woken 304 times under 300 downloads, as before; each wake
+  now costs lookups (docs/performance.md).
+
+## 2026-12-05: the twelfth review (origin/review-core18, 13acbe9): one rule for a departed mount's counts, a merged folder's bases, a lowered count's examples
+
+The review's scenes A, B, E, F and G are kept as `tests/rc18_probes.rs`
+(with this round's own F7 scenes), its migration scenes as
+`crates/store/tests/rc18_migration.rs`, and F3's two cases as
+`tests/rc18_store_constraint.rs`. F2, F4, F5 and the scenes C, D, H, I
+(the circles family) are the circles helper's (branch core-fix-circles).
+
+- F1, the lead's ruling, one rule for both directions: an operation that
+  leaves the journal with a departed mount takes its marks out of the
+  count it was planned in (`OpRow::counted_in`), whatever mount that is;
+  one that stays, its item in another mount now, keeps its marks until
+  its own turn back moves them. Every approval of the departed mount
+  that no staying operation carries ends; a count left with no mark
+  ends (`counts_of_a_departed_mount`). Scenes A and B fail at 6b0b52f
+  (q1-before.log).
+- F3 (older than this round): `Planner::merge` made a local-only folder
+  and Hearth's node one and forgot the local node while its children's
+  bases still named it as their folder (its own base dropped when
+  Hearth moved it into another mount, where it is a new entry); the
+  store refused the batch on every step. The bases move with the local
+  picture now. Traced from the failing batch (p1-f3-trace.log); both
+  cases fail at 6b0b52f (q1-before.log) and settle, nothing listed, the
+  files of the folders neither side removed on both sides.
+- F6: a count lowered (a departed mount, a turn back) names the items it
+  keeps, as they are named now (`count_without`); scene E fails at
+  6b0b52f.
+- F7: scenes for f2-approvals-kept and f2-never-ends
+  (`rc18_f7_a_departed_mount_takes_its_approvals_and_its_empty_count`,
+  with two operations a pass, so that most approvals have no operation
+  yet) and n5-parent (`rc18_f7_a_new_file_moved_as_it_is_between_two_tries_is_created_where_it_is`:
+  without the parent check the old operation created the file in the
+  folder it left and Hearth moved it after). f2-begun-dropped: this
+  entry first read it as unreachable, which was wrong (the thirteenth
+  review, F3): R24's window is `Swapping` and `Swapped` only, and R52's
+  `Trashing` (a removal begun on the disk, waiting for the computer's
+  trash) lets the engine go on reading Hearth, so a departure meets it.
+  The code is right; the review's scene
+  `rc19_b1_a_departure_meets_a_removal_begun_on_the_disk` holds the line.
+  Mutants: q2m/out.txt.
+- N2: the migration scenes pass and are kept. N3: closed. N6 (a creation
+  at a mount's top): nothing to change. N1, N4, N5: the circles helper's.
+
+## 2026-12-05: the eleventh review (origin/review-core17, 8cc9ead): a departed mount's counts, the count a change was planned in, one batch for a turn back
+
+The review's scenes are kept as `tests/rc17_probes.rs` (as written
+there, but for `rc17_f1_a_start_on_the_old_orders_state`, its N2, which
+fails by design: see below). F1 (circles of folder moves three deep) is
+another helper's (branch core-fix-circles), as are m10, m11, m13 and the
+tenth review's g2 (F5).
+
+- F2: a mount that leaves takes out of its mass-change counts, on both
+  sides, every change not carried out (its operation leaves the journal
+  with the mount; one begun on the disk finishes and stays) and every
+  approval; a count left with no mark ends (`counts_of_a_departed_mount`,
+  from `mount_left`). Not the whole count, as the review's direction
+  read: what was carried out stays counted, since those files did go,
+  and the seventh review's M3 (`rc13_m3_a_share_leaves_and_returns_mid_count`:
+  45 removed, the share leaves and returns, 10 more, asked) holds a
+  count across a departure; ending the counts whole failed it
+  (j4-core.log). `rc17_b2_a_mount_leaving_while_its_count_waits` fails at
+  ee790c3 (j2-before.log).
+- F3: an operation of a counted kind keeps the mount whose count it was
+  planned in (`OpRow::counted_in`, schema 19, a column of `op` with its
+  migration test). A change whose item was heard in another mount leaves
+  that count and no other; a mark the mount it is in now holds is of an
+  older change carried out there and stays. An operation journaled
+  before schema 19 is judged by the marks alone, as before.
+  `rc17_b1b_a_change_counted_in_team_carried_out_back_in_home` fails at
+  ee790c3 (j2-before.log).
+- N4: a turned-back operation leaves the journal in the same batch that
+  ends its marks (`Engine::turn_back`, `Fail::also`): no stop falls
+  between them. Of the tenth review's two orders, marks first let an
+  operation run in no count, and going back first left the old mark in
+  the count the item had left. Scene
+  `rc17_n4_a_stop_inside_the_turn_back_leaves_no_mark_in_the_count_left`
+  (a cut at every write) fails at ee790c3 (j2-before.log).
+- N3, the lead's ruling, in its words: a count does not run out while
+  counted, unapproved changes of it wait in the journal. An approval
+  ends by its quiet day even if the removals it approved still wait in
+  the journal; then the question is asked again (`rc17_b3`, the seventh
+  review's F2 and q2). Written in docs/core-design.md, the guard's
+  point 6.
+- N5: a new file renamed or moved between two tries of its creation is
+  planned again from where it is, as a folder is:
+  `rc17_n5_a_file_renamed_between_two_tries_is_planned_again` (two
+  creations after the rename; three at ee790c3: j6-n5-m5-before.log).
+- F4, m5: `rc17_m5_a_creation_whose_answer_is_lost_waits_for_the_feed`,
+  with a new fault of the kit (`Fault::LoseAnswerTo`: the answer to the
+  next request of a name is lost while the engine runs on) and the
+  feed's reads refused three times after it, so the retry comes before
+  the echo; m5 fails it (j6-m5-mutant.log). m7 and m9 are killed by the
+  review's scenes, kept. Mutants of this round: j3m/out.txt (f2, f3, n4
+  killed; n5's parent half survives, the name half of the same check
+  holding the scene).
+- N2 (the state the old order left at e14e907): not mended by the start
+  sweep, as the review says; e14e907 never ran on anyone's files, so no
+  store holds that state. Its scene is not kept (a test that fails by
+  design).
+- N1, N6: nothing to change.
+
+## 2026-12-05: circles of folder moves three deep (the eleventh review, origin/review-core17 8cc9ead, F1, F4's m10/m11/m13, F5's g2)
+
+The review's search (six folders `a`, `a/p`, `a/p/q`, `b`, `b/r`, `c`;
+two device moves, three Hearth changes; 150,000 fixed cases) failed 357
+at ee790c3: 332 listed `Stuck`, 25 a move on the disk retried for ever,
+listed nowhere. The search is now the core's own family
+(`tests::props::circles_deep`): the 357 cases and 2,000 sampled in every
+ordinary run, the full search with `HEARTH_CIRCLE_CASES=150000`, the
+review's one-by-two and the tenth review's three-folder search by name,
+and a wider one (three device moves) by name.
+
+The cause was not the disk's circle walk. Traced (seed 126285): `b`
+(moved into `r` on the device) could not go there on Hearth, where `r`
+is inside `b`; `remote_cycle` had it wait for `r`'s own move on Hearth,
+because the device had moved `r` too. But `r`'s move is never sent:
+Hearth moved `a` into `r`, so on Hearth `r` would go into itself, and
+Hearth's place wins for it (3.5, C); `r` goes back into `b` on the
+device, and waited there for `b` to leave it. Two waits, one on each
+side, each for a move the other would never make; the disk's walk and
+Hearth's walk each saw half. Parking a member under the engine's name
+would not have helped: a folder parked in its own folder is still inside
+the one it must leave. So the rule is made right where it was wrong:
+
+- A move the person made that would put a folder into itself on Hearth
+  waits only for a folder on the way whose own device move will be
+  sent: Hearth has it where the base has it (renamed there too, the two
+  moves meet and Hearth wins) and `local_move_is_sent` holds. With none
+  such, the cycle stands against Hearth's tree and Hearth's place wins
+  for this move too, which is undone on the device. The question asked
+  of a folder is asked only of folders strictly below it on Hearth, so
+  it ends. `local_move_is_sent` alone left 137 of the 357
+  (cfc-fix1-scenes.log); with the rename half none (cfc-fix2-scenes.log).
+- Such a wait is for any operation to end (`Wait(None)`), as
+  `move_local`'s circle branch already waits: whether the folder's move
+  will be sent rests on folders further down on Hearth, whose changes
+  are not its own. Found by the wider search (seed 915400, one case of
+  150,000; a scene of its own).
+- A move on the disk whose target folder another move, carried out
+  since the plan, put inside it, is planned again (`op_move_local`):
+  the disk refuses it as a move into itself, which was taken as a
+  passing failure and retried for ever (the review's loop had this
+  shape; with the planner fixed the searches no longer reach it, so it
+  has a scene of its own where a folder held open keeps the circle
+  from closing: 776 tries before, none after).
+
+The disk's circle rule is unchanged and stays as written (core-design,
+"Circles of waits"): every circle the searches build is found by the
+walk and broken by its lowest member that holds a name. The lead asked
+for a graph over both sides' pending moves; the cases showed no circle
+the walk misses once the waits it follows are true, and a second
+mechanism beside the one in place would be two answers to keep in step.
+
+The head passes: the core tests (950), clippy and fmt, the full search
+(0 of 150,000), the one-by-two (0 of 79,200), the three-folder search
+(0 of 97,872), the three-by-three (0 of 150,000) (fin-*.log in the
+helper's .work), and the convergence properties at 20,000 cases on two
+seeds. Mutants of the new lines: the `local_move_is_sent` test and the
+rename test each fail the family (mutlogs/n1-, n2-circles.log), the
+any-operation wait fails its scene (n4-family.log), the stale-plan guard
+fails its scene (n3-scene.log).
+
+The review's surviving mutants:
+
+- m13 (no "Hearth places it elsewhere" in `child_on_the_way`): removed.
+  A folder at its place on Hearth has its folder there on the disk too,
+  `node` or one inside it, so "out of `node`" already refuses it: the
+  two were one test.
+- m10 (no "out of `node`"): with m13's line gone, it is the old form
+  (the child on the way, m12) and fails the three-folder search (12 of
+  97,872) and the tenth review's regression (mutlogs/fin-m10-search.log,
+  fin-m10-core.log).
+- m11 (deepest first): survives every search and the core tests
+  (mutlogs/fin-m11-*.log). Either
+  order frees the way (the folder chosen leaves `node` with `inside`
+  below it); the order only decides which member's waits the walk
+  follows. Kept shallowest first, written down as a survivor: a scene
+  that tells them apart needs two folders on the way that both leave,
+  only one of them in the circle and the other held for good.
+- g2 (the walk takes the inner folder itself): survives every search
+  and the core tests (mutlogs/fin-g2-*.log), as in the tenth review. Kept, so that the walk
+  follows exactly the wait `move_local` answers for the member; a scene
+  needs a circle whose member to step aside is not the one entering its
+  own subfolder and a target two levels down. Written down as a
+  survivor.
+
+## 2026-12-05: the tenth review (origin/review-core16, 201a01c): point 5 across a stop, the rebuild past a let-go folder, a creation's backoff
+
+The review's scenes are kept as `tests/rc16_probes.rs` (as written
+there); this round's own as `tests/rc16_fixes.rs` and in
+`tests/key_rebuild.rs`. Each fails at e14e907 or on the mutant the
+review found surviving (logs in the engine author's `.work`: h4-new-before.log,
+h4m/out.txt).
+
+- F1 (point 5 across a stop): an overtaken operation goes back to the
+  plan first and its marks end after (`turn_back_overtaken_approvals`).
+  A stop between the two now leaves the operation out of the journal and
+  its old mark standing: the plan counts the item afresh where it is,
+  and an approval whose print no longer matches carries nothing; one more
+  question at most. The other order left an operation in the journal in
+  no count, carried out with no question. The twin, the approvals' half,
+  showed a second fault under a cut: of seven overtaken uploads, those
+  turned back before the stop were planned at the next start alone,
+  under the line, and carried out before the rest were turned back. So
+  the start (`start_recover`) turns back every overtaken operation
+  together before any pass (once per start; the step of each operation
+  still looks only at itself). Scenes with a cut at every write:
+  `rc16_r1_a_stop_between_leaving_the_old_count_and_the_turn_back`,
+  `rc16_f1_a_stop_between_ending_approvals_and_the_turn_back` (the
+  reorder alone fails it: h2-f1-reorder-only.log).
+- F2 (the rebuild past a let-go folder): the rebuild keeps the set of
+  nodes it let go of and keys nothing below them; the store does not see
+  the writes still waiting in the chunk. Scenes: the review's two (APFS)
+  and `a_rebuild_letting_go_of_a_folder_keys_nothing_below_it_on_ntfs`
+  (NTFS at this upgrade: `ǰ` and `J` + U+030C meet under the new key).
+- F3 (a creation's backoff): a creation tried before is settled from the
+  feed and, with nothing made, sent again by the same operation with its
+  count of tries (`settle_creation_before_sending`); planned again only
+  when the file changed or the folder moved since. 23 creates in an hour
+  of 503s, as an edit (the review's `rc16_e84_a_creation_refused_503_keeps_its_backoff`).
+- F4 (E82's walk half, mutant g2): a search of every circle of up to
+  two folder moves on the device and three changes on Hearth over the
+  three folders, two seeds (97,872 cases), found a new fault, not the
+  mutant's: the person moves `a` into `b` and `b` into `c`, Hearth moves
+  `c` into `a`, makes a new `c` and moves `a` (not `b`) into it; `b`
+  stays in the old `c`, and the folder waited on as the one to leave,
+  `b`, never moved: four nodes listed `Stuck` (12 of the cases, one shape;
+  h6-walk-search-head.log, at e14e907 and at this round's code alike).
+  `child_on_the_way` now gives the first folder on the way down that
+  Hearth places out of the moving folder (here `a`), else the child on
+  the way as before. Regression
+  `props::regression_folder_moves_crossing_on_both_sides_seen_by_the_walk`
+  (fails first: h6-e82-walk-before.log); the search passes every case
+  (h7-walk-search-fix.log). The mutant g2 still survives the search, the
+  regressions and the convergence property at 50,000 cases twice
+  (h7-g2-mutant.log, h3-g2-search-*.log): with `move_local`'s own wait
+  each circle is seen from the member that enters its own subfolder, and
+  no scene was found where only another member's walk sees it. Written
+  down as a survivor; the walk's step stays for the circle's other
+  members.
+- F5: scenes for g3 (`rc16_f5_a_change_carried_out_in_the_old_mount_stays_in_its_count`),
+  g4 (`..._a_count_left_by_an_item_counts_one_fewer`) and g8
+  (`..._a_change_in_another_count_does_not_keep_a_count_running`).
+- F6: scenes for g12 (`a_rebuild_keeps_the_row_an_operation_waits_on`),
+  g13 (`a_row_let_go_by_the_rebuild_never_reads_as_a_delete`: the claim
+  below, on the base let go with the local picture, now has its test)
+  and g14 (`a_rebuild_cut_after_its_first_chunk_leaves_no_rule_stored`:
+  no rule is stored once a chunk is, so a start on any rules builds the
+  keys again).
+- F7 (E84's folder half): `rc16_f7_a_folder_whose_answer_was_lost_is_adopted_where_it_stands`.
+- N1: the doc comments of `child_on_the_way` and `local_cycle` are each
+  at their own function again.
+- N2: measured (docs/performance.md).
+- N3: noted; the judge is the stricter for a change begun before a heard
+  move, never the more lenient. Nothing to change.
+- N4: g5 (approved marks taken as left too) is equivalent where reached,
+  as the review reads it; g7 as the ninth review's n15; g15 is held by
+  the ignored benchmark only (crates/store/tests/budgets.rs).
+- N5: the NTFS shape now has its scene (F2 above).
+
+## 2026-12-05: a counted change belongs to the mount it is carried out in (the lead's ruling on the R1 property's case e2), and the property's open cases
+
+The R1 property at 20,000 cases failed in 3 of 4 runs at 4d69ff4, and at
+other seeds (8675309, 4242), and once on Windows (GitHub run
+47515630604). A triage traced each case; fixed by its findings, each
+case a named regression beside the property that fails first:
+
+- Engine, case c (seed 71839618025794333): an approval was looked for
+  under the node's present mount; after Hearth moved `d` into the share
+  fourteen approved downloads ran unchecked. The mark is looked for in
+  every mount (MQ12: an approved item whose place changed counts afresh).
+- Engine, case e2 (seed 15525091295021556792), the lead's ruling: a
+  counted change belongs to the mount the file is in when the change is
+  carried out. A counted, journaled change not yet begun whose item has
+  been heard in another mount leaves the old count and is counted afresh
+  in the new mount's before it runs (`counted_in_a_mount_left`); the
+  question, if due, is asked of the mount where the person sees the file
+  go. It extends MQ12 to unapproved items and errs toward more questions,
+  never fewer. Only an item its present mount does not count leaves: one
+  counted there too holds this change there. A begun change finishes in
+  its count, which takes the reading of its quiet day when it is carried
+  out, found by the item's mark (`carried_out_for_a_count`; before, by
+  the node's present mount, the scene
+  `r1_a_begun_change_carried_out_after_a_move_stamps_the_count_it_was_counted_in`).
+- The judge (tests/props_r1.rs), cases a2, d (seeds 777220245344631110,
+  7969631988889184319): its line had no base paths; files moved one by
+  one into the share and their folder after them are the share's by their
+  bases. Cases a1, w1 (1603941683841435854, 21307035847832478): it ended
+  a window by the quiet day while a counted change of its side waited in
+  the journal (the ruling on the seventh review's F1). Case e1
+  (16485337296508155119): it keyed files by path, and a file overwritten
+  in `d` then removed as `Team/d/...` was two takes; files are keyed by
+  node and by path (a file put back at its place is the same file).
+
+## 2026-12-05: the ninth review (origin/review-core15, 41c08f1): R1's line by the synced places, the property's judge from the engine's bases, E84
+
+- F3 (must fix): a file counts in a mount's line where its synced
+  base's place is, walked up the synced tree to a mount's root
+  (`synced_files_of`, `place_mount`), not by the mount of its base's
+  parent node: a folder the web moved into a mount put all its files in
+  that mount's line as soon as the move was heard. The review's scenes
+  (`rc15_f3`) fail at 89f5935 (f15-f3-before.log) and pass.
+- F4 (must fix), the property's judge: it knew which moves the device
+  had followed by the disk, and took a followed file the person then
+  removed for not followed. The judge now reads the engine's bases
+  after every step (`based`), and judges each take in the window of the
+  mount the engine heard the file in, its last place on Hearth
+  (`last_on_hearth`); it holds a window's line at the largest seen since
+  the answer (`line_max`: the line is the plan's, which the judge does
+  not see). The GitHub run's case (seed 5139804819266553820) was the
+  same fault: files the web moved into home and the device followed,
+  then removed. Both are named regressions
+  (`rc15_shrunk_r1_home_remote_side_after_a_restart`,
+  `regression_r1_remote_side_after_a_web_move_and_a_restart`). The
+  generator was missing the shape of the last faults: a second property
+  draws web moves, removals, restarts and rests most of all
+  (`r1_with_moves_removals_and_restarts`), and both draw folder moves
+  across mounts (`Act::WebMoveFolder`). Its first runs found nine more
+  judge faults, each kept (`regression_r1_moves_both_ways`,
+  `regression_r1_folder_moves`); no engine fault among them. Not done:
+  at this commit the four runs of 20,000 (f17-props-a.log to
+  f17-props-d.log) still fail in three, with three new shrunk cases
+  (.work/r1-open-cases.txt), not traced: a line one apart on the
+  Remote or Local side after web moves, folder moves, days or an
+  answer. Which side is wrong is open.
+- E84 (the simulator's seed 22768; the lead's ruling): a creation kept
+  across a stop as possibly sent (`start_recover`) is settled from the
+  feed first, whatever the item is now, and adopted with no transfer
+  when Hearth holds it (3.5's creation row): a file is no longer created
+  again to be refused 409 `exists`, a folder no longer made again.
+  Scenes `e84_lost_answers` (a file, a folder with a file, a move, a
+  delete, each cut zero to five steps after the answer); the file and
+  folder ones fail at 38307d4 (f17-e84-before.log), the move and delete
+  ones pass there too.
+- F7 n16 (a failed read in the guard): done after this entry (2a113d3):
+  the kit's store fails the reads of the guard's marks on demand, and
+  tests/rc15_guard_reads.rs holds the error path.
+
+## 2026-12-05: the NTFS key is the simple upper case, unit by unit, of the decomposed name; the rebuild of the keys in chunks (the ninth review, F1, F2, F5, F6, F7)
+
+The ninth review of the core fixes (origin/review-core15 41c08f1,
+docs/reviews/2026-12-05-core-fixes-9.md) found the NTFS key
+(`CaseRule::Upcase`) keeping apart names NTFS takes as one, so the
+engine placed both for ever (I7, I10):
+
+- F1: the key took `char::to_uppercase`, Unicode's full mapping. For
+  the 27 small Greek letters with ypogegrammeni (U+1F80..1F87,
+  1F90..1F97, 1FA0..1FA7, 1FB3, 1FC3, 1FF3) that is two letters (`ᾳ` to
+  `ΑΙ`); Windows' table maps each to its one-letter capital (`ᾼ`).
+- F2: the key upper-cased the NFC name; NTFS upper-cases the units as
+  the disk holds them and normalises nothing, so `j` + U+030C and `J` +
+  U+030C are one name there, while NFC composed the first to `ǰ`, which
+  has no one-letter capital.
+
+Decision: the NTFS key is the decomposed name, each character to its
+simple upper case (UnicodeData.txt field 12: one character to one),
+composed again. Why this form: NTFS joins names that are equal after
+the table, unit by unit, as held; the engine must also join names equal
+in NFC (R4: they are one on Hearth). The key has to join both relations
+at once, and a key that depends only on the decomposed name does: names
+one in NFC have one decomposed form, and every unit of the plane has one
+key with its own upper case (`every_unit_and_its_upper_case_have_one_ntfs_key`;
+its first run found `ẛ`, the long s with a dot above, upper-cased to `Ṡ`
+as a unit while its decomposition keeps the long s: the unit is now
+kept too, as Windows 7's table keeps it, and the pair is in the
+real-disk scene).
+Where composition hides a letter that has no composed capital (`ǰ`), the
+key joins more, never less. So the precomposed `ǰ` beside `J` and the caron, two
+names on NTFS, are one to the engine (the second listed, never synced
+over the first): the safe side, accepted in the brief. Combining marks
+keep themselves (the one with an upper case, U+0345, is mapped by
+Windows 7's table to itself, and upper-cased it would have joined `ᾳ`
+with `ΑΙ`), and so does anything beyond the Basic Multilingual Plane
+(two units, which no table entry maps: Deseret's `𐐨`/`𐐀` two names).
+
+How it is held: the standard library gives the full mapping only; the
+simple one differs from it exactly for the 27 letters above
+(`names::simple_upper`), checked against field 12 of every scalar value
+(`simple_upper_is_field_12_of_the_named_unicode_version`, the lines of
+UnicodeData.txt 18.0.0 with that field kept as published in
+crates/core/data). The key is held to Windows 7's table for every unit
+of the plane (`the_ntfs_key_never_keeps_apart_what_windows_7s_table_takes_as_one`;
+27 kept apart at 89f5935, none now), the table kept as data
+(crates/core/data/ntfs-upcase-windows-7.txt, 973 entries, the table as
+ntfs-3g rebuilds it, listed by the review); the kit's NTFS compares by
+it, no longer by its own copy of the key's mapping, which hid F1. Where
+the key joins what Windows 7's table keeps apart (the final sigma, the
+micro sign, the titlecase digraphs: the review's N2), the second name
+is listed. Windows 8 and later write a later table, which nothing here
+rebuilds: the real-disk letters scene asks the Windows runner's volume
+(`ᾳ`/`ᾼ`, `ῳ`/`ῼ`, `j`/`J` with the caron, `ǰ`/`J` with the caron, the
+sigmas, `ﬀ`/`ff`, Deseret, U+0345/U+0399, `ẛ`/`Ṡ`), each pair with what the
+volume and the key are expected to say per system; a disk that answers
+otherwise fails the scene and comes back for a ruling. The key's rule
+name changes ("nfd simple-upcase nfc"), so every NTFS store rebuilds
+its keys at the next start.
+
+The rebuild of the stored keys (`Engine::name_keys_for_these_rules`):
+
+- F5: where two rows of a folder meet one new key, the store's unique
+  key failed the one batch at every start, for good. Now one row is kept
+  by the scanner's own order (an operation in the journal, synced, NFC,
+  bytes) and the others let go of their local picture and base, and of
+  everything below them, deepest first: the scan lists the second
+  spelling and Hearth's item comes down as new and is listed too, so
+  nothing is deleted on either side. Letting go of the local picture
+  alone would have read as the person's delete and removed Hearth's file
+  (to its trash) while the device still holds it. Where rows exchange
+  keys, they are parked first under a key no name can have.
+- F6: one batch of every changed row (over 300 MB at a million files)
+  is now chunks of 10,000 writes, folder by folder, each leaving the
+  store consistent; the stored rule goes in the first chunk and comes
+  back after the last, so a crash anywhere leaves a store the next
+  start (whatever its rules) finishes. Measured in docs/performance.md.
+- F7 n7: `key_rule` names the Unicode version (now through
+  `key_rule_of_unicode`), tested to differ between two versions, and a
+  store keyed at 17.0.0 is rebuilt.
+
+Logs (helper's `.work`): old-1.log (89f5935 with the new tests: six
+fail), new-1.log (all pass), mut-n2-n7.log (the two surviving mutants
+of the review, killed), new-core2.log, new-fs3.log, new-clippy3.log,
+new-fmt3.log, bench-old.log, bench-new.log, bench-new2.log,
+bench-new3.log (the rebuild at a million rows).
+
+## 2026-12-05: E82: folders moved into each other across both sides, one level deeper, break their circle (the convergence property at 20,000 cases)
+
+Shrunk case (seed 0): the person moves `a` into `b` and `b` into `c`;
+Hearth moves `c` into `a`, writes `c/f.txt` (a new folder `c`) and
+moves `b` into the new `c`. By 3.5 C Hearth's places win: on the device
+the old `c` goes into `a`, which is inside it through `b`; `b` goes
+into the new `c`, which waits for the old `c` to leave the name. A
+circle of waits: the new `c` waits for the old `c`'s name, the old `c`
+for `b` to leave it, `b` for the new `c`. The planner followed a
+folder that must enter one inside it by that inner folder (`a`), which
+is where it belongs and waits for nothing, so the circle was never
+seen, no member stepped to a parking name, and four nodes were listed
+`Stuck` (I7). Older than this round: it fails at 84e1758 and 226a12e
+(f9-fold-84e.log, f9-fold-old.log) and at 38307d4 (f11-e82-before.log).
+
+Fix (`Planner::child_on_the_way`): what must leave the folder is its
+own child on the way down to the inner folder (`b` here; the inner
+folder itself where it is a direct child, as before), both in
+`move_local`'s wait and in the circle's walk (`local_blocker`). The
+circle is then seen and broken as any other on the disk's side: the
+old `c` steps to its parking name, the new `c` is made, `b` goes into
+it, the old `c` goes into `a`. Regression
+`props::regression_folder_moves_crossing_on_both_sides`; the
+convergence properties at 20,000 cases twice (f11-props-a.log,
+f11-props-b.log with `PROPTEST_RNG_SEED=5150`).
+
+## 2026-12-05: each system's name key follows its measured comparison of case (GitHub run 47503601807; the lead's ruling)
+
+Measured on real disks (core-fix-hash d216367, the letters scene): APFS
+takes `ß`, `ẞ` and `ss` as one name, `ſ` as `s`, the Kelvin sign as
+`k`, and keeps `ı` and `İ` apart from `i` and `I`: Unicode's full
+folding. NTFS (both drives) keeps all nine pairs apart: its upper-case
+table maps one unit to one and nothing outside ASCII into it. The
+engine folded every insensitive volume by simple folding: on APFS
+`Straße`/`STRASSE` and `ẞ`/`ss` were two names where the volume holds
+one (the unsafe direction: the second create collides, and the scene
+`case_rules::on_apfs_...` never settles with the old key); on NTFS
+`ſ`/`s` and `ẞ`/`ß` were one where the volume keeps two (needless
+clashes).
+
+- `VolumeRules::case: CaseRule` (`Sensitive`, `Upcase`, `Folded`)
+  replaces `case_insensitive: bool` (now a method). One setting, read
+  from the probe: `long_s_one_name` and `sharp_s_one_name` tell `Folded`
+  (both one) from `Upcase` (both two); any other answer is refused.
+  Question set 3.
+- The Kelvin sign stays one name with `K` on every volume, NTFS too:
+  NFC makes it `K` (Hearth holds names in NFC), the rule for every name
+  one in NFC (as the Angstrom sign on NTFS). The real-disk scene exempts
+  that pair from its check of the engine's key, saying so.
+- The kit's volumes compare by their own readings of APFS and NTFS, not
+  by the engine's key, so a scene shows where the two differ.
+- Stored keys: rebuilt at a start whose rule differs from the stored one
+  (`MetaKey::NameKeys`), every store before this one included (none
+  stored). Not a schema step: the store cannot build keys without the
+  volume's rules, which only the engine has at a start. Left with the
+  old keys, a start reads a file under its new key as another item:
+  the rebuild scene with the rebuild taken out lost Hearth's file
+  (f10-mut-norekey2.log).
+- Not measured: the rest of NTFS's table (set by the Windows version
+  that formatted the volume) beyond these letters; the engine follows
+  the standard library's Unicode tables for the rest.
+
+A power cut at any of the first fifteen steps of the start that
+rebuilds: the next start rebuilds where the keys are old and loses
+nothing (`case_rules::a_power_cut_in_the_rebuild_of_the_keys_loses_nothing`;
+with the rebuild taken out it fails, f11-mut-norekey.log). The rebuild
+is one batch, one transaction of the store.
+
+Logs: f10-before.log (the key test fails at 3547d03), f10-core2.log,
+f10-mut-oldkey.log (all three scenes fail with the old key),
+f10-mut-norekey2.log.
+
+## 2026-12-05: the eighth review (origin/review-core14, 31a5f39, of 226a12e)
+
+- F1 (blocking), the lead's ruling: a mount's line counts the files
+  whose synced base is in that mount's synced tree when the plan is
+  made. A file the web moved into another mount, which the device has
+  not followed yet, is out of the line of the mount it left once the
+  move is heard (ruling (a)) and not in the line of the mount it went to
+  until the move is followed; removed meanwhile, it is in no line
+  (`synced_files_of` by the base's folder). The reviewer's shrunk case is
+  kept as `props_r1::rc14_shrunk_home_local_removals_web_moves_replaces_and_removals`
+  (fails at 226a12e: f7-rc14-before.log, and the review's head-props.log).
+  The property's judge follows the same rule (a moved file counts where
+  it went once the device holds it there); its three corrections of this
+  round are kept as named cases. At the new head the property passes
+  20,000 cases twice, once with proptest's own seed and once with
+  `PROPTEST_RNG_SEED=8812` (f8-props-20000c.log, f8-props-20000d.log).
+- F2: `resume()` cannot see a folder moved back: the doc now says what
+  is so: the facts are the host's measurement given to `Engine::new`, no
+  call of a running engine takes new ones, and when the person moves the
+  folder back the host probes again and starts a new engine
+  (`PauseReason::VolumeChanged`, docs/core-design.md, the volume probe).
+- F3: the changed-volume message reads without runs of spaces
+  (`volume::tests::the_changed_volume_message_has_no_runs_of_spaces`,
+  fails at 226a12e: f8-before.log); the pause's doc comment reflowed.
+- F4: `count_waits_in_journal` passes a failed store read up instead of
+  reading it as "not waiting" (by reading: the kit's store cannot fail a
+  read); `op_carries_an_item` calls `op_items` instead of repeating it;
+  `mass_line`'s look for forgotten nodes passes errors up too.
+- F5, the mutants that survived the suite: V6 (the volume compared on a
+  root that cannot be read) killed by
+  `volume_probe::a_root_that_cannot_be_read_at_a_start_is_no_change_of_its_volume`
+  (f8-mut-v6.log). P4 (a new file at a counted file's place taken for it
+  though that file was only moved away) killed by
+  `mass_guard_edges::a_new_file_at_the_place_of_a_counted_file_moved_away_is_counted`
+  (f9-mut-p4.log). T1 (no hold while a turned-back download leaves the
+  journal) killed by
+  `mass_guard_edges::a_download_turned_back_whose_temp_file_waits_holds_the_plan`,
+  its temp file's removal failing once: without the hold the question
+  names 59, not 60 (f9-mut-t1.log; the turned-back download stays only
+  when its temp removal fails, as only operations not yet swapped are
+  turned back). C2 survives, traced: the scene
+  `rc12_rulings::n5_a_circle_planned_otherwise_in_between_has_its_own_first_try_again`
+  reaches it (the note of the circle's carrier kept where the head drops
+  it, f9-tr2-c2.log and f9-tr2-head.log), and the first refusal of the
+  circle planned anew still reads as a first one, its notes compared
+  member by member against the places this circle gives (not all
+  matched, though all three were noted). Written at `RefusedChange::is`
+  as an untested branch; not shown equivalent. Q5, Q6 as the review says
+  (N4).
+- F6: docs/progress.md lists schema 18's public changes and the probe's.
+- N2 is folded into the HFS+ item (below). N3 went to the helper of
+  core-fix-hash with the lead's ruling (NTFS compares by its upcase
+  table, per-unit simple uppercase). N5 stays as written, for the
+  owner's report. N1, N6 to N9: no action (N8 is the witness's rule as
+  intended; N9 an incident of the review's own runs).
+
+## 2026-12-05: the probe tells the unit of the name limit apart (the simulator's finding on HFS+; the lead's ruling)
+
+HFS+ keeps names decomposed and limits them to 255 UTF-16 units of that
+form (Apple's TN1150). The probe's four length questions answer there
+"255 ASCII kept, 256 refused, 128 two-byte refused, 255 two-byte
+refused" (`é` is two units decomposed), and `VolumeRules::from_facts`
+read a limit of 255 bytes: 127 times `ΐ` (U+0390, 254 bytes, 381 units
+decomposed) was taken as holdable, and the volume refuses it; 86 to 255
+CJK letters (over 255 bytes, under 255 units) were listed as not
+holdable, and the volume holds them. The ruling: the probe tells the
+unit apart instead of inferring bytes. A fifth question,
+`three_byte_255` (255 times U+4E00: 765 bytes, 255 units, none
+decomposing), is a fact of its own (question set 2; a record of set 1 is
+compared on the facts both hold, so no stored volume reads as changed),
+and `VolumeRules::max_name_nfd_utf16` holds a limit in decomposed units
+(`names::nfd_utf16_len`, read by `hold_refusal` and by the kit's disk).
+Scene `volume::tests::hfs_plus_a_limit_in_decomposed_units_is_not_read_as_bytes`
+on the expected HFS+ facts (`volume::expected::hfs_plus`), failing first
+(f6-hfs-before.log: the rules read 255 bytes); the kit has an HFS+
+volume that answers the probe as its facts say, and builds its rules.
+
+The eighth review's N2, folded in: TN1150 leaves U+2000 to U+2FFF
+undecomposed, so on HFS+ the Angstrom sign and a composed `Å` are two
+names while composed and decomposed `é` are one. The engine's rules fold
+every form or none, so `from_facts` refuses such a volume, naming
+`angstrom_one_name` (scene `volume::tests::hfs_plus_as_documented_is_refused_for_its_angstrom_answer`),
+though the plan's 3.8 lists HFS+. The lead's ruling (2026-12-05): HFS+
+stays refused at set-up, with the person shown the reason, until a real
+HFS+ volume is measured. `from_facts` names it: forms one name and the
+Angstrom sign apart is refused as HFS+ (Mac OS Extended), "not supported
+yet", in words a host shows as they are. Owner item, for the owner's
+report: the plan's 3.8 table lists HFS+; the plan should say HFS+ is
+not supported yet.
+
+Not yet measured: no HFS+ volume on the test machines. GitHub's macOS
+runners could make one (`hdiutil create -fs HFS+`, mounted), which a
+real-disk scene in `crates/fs/tests/real_disk_probe.rs` would then hold
+to `expected::hfs_plus`; asked of the coordinator, not built here.
+
 ## 2026-12-05: E81: a folder the disk refused is made once the permission is back (the simulator's seeds 22248 and 22598)
 
 A folder of Hearth's the disk would not let the engine make is listed
@@ -151,7 +952,11 @@ its window through a day; conflict copies are files of the line. And
 one engine fault of this round's own code, found before it was pushed:
 a file put back at its place was counted both as staying and as an item
 that left (`regression_r1_files_put_back_are_not_also_counted_as_left`).
-At this round's code, 20,000 cases pass (f5-props-20000c.log).
+A run of 20,000 cases passed at 226a12e (f5-props-20000c.log, and the
+end-head fend-props.log); the cases are drawn afresh at each run, and
+the eighth review's run of the same head failed after 17,350 (its F1,
+below): one run of 20,000 is no proof, and since then each such claim is
+two runs with different seeds.
 
 The reviewer's guard mutants not caught by the property in 2,000 cases,
 each against the suite (the scenes count, as the lead allowed):
@@ -183,7 +988,12 @@ it:
 - The plan's rows decide what follows: Hearth holds names in NFC and
   compares them exactly, so two files whose names are one in NFC are
   R4's case on every volume that holds both: the first synced, the
-  second listed `name_clash` until the first leaves the name. On such a
+  second listed `name_clash` until the first leaves the name. The same
+  holds for the Kelvin sign (U+212A, canonically `K`) against `K` and,
+  case folded, `k` on NTFS, which keeps them apart (GitHub run
+  47503601807): one name for sync, the second listed (the lead's
+  acceptance, 2026-12-05; the letters scene exempts that pair from its
+  check of the engine's key). On such a
   volume a file of Hearth's comes down beside the device's other
   spelling where the folder takes no upload (E40's rule for ext4).
 - Changed expectations: E40's scene on Windows' rules moves from "holds
@@ -302,7 +1112,8 @@ the owner's question, not built now.
     the journal) and MG13 (an approval of a folder's delete kept by the
     files' own plans): the scenes reach the shapes and end the same with
     the mutants; what else ends them was not traced. Written down, not
-    shown equivalent.
+    shown equivalent. (MG8 is the eighth review's T1, killed since: see
+    that review below.)
 
 ## 2026-12-05: a share's folder made again empty without birth times: limit 1 when unseen, the person's when seen missing, whatever the watcher names (the outside check's nb-a-shares-folder-made-again-empty scenes; the lead's reading)
 

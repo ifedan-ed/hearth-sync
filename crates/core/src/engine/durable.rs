@@ -608,6 +608,7 @@ mod tests {
             target_name: Some(name.to_owned()),
             expect_hash: None,
             created_ns: 0,
+            counted_in: None,
         }
     }
 

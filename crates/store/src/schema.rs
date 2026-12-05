@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 18;
+pub(crate) const CURRENT: i64 = 19;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -570,6 +570,28 @@ fn to_v18(conn: &Connection) -> StoreResult<()> {
     )
 }
 
+/// Version 19 (the eleventh review, F3): an operation of a counted kind
+/// keeps the mount whose mass-change count its change was planned in
+/// (`OpRow::counted_in`), so that a change whose item was heard in another
+/// mount since leaves that count and no other. An operation of an earlier
+/// version has none, and is judged by the marks alone, as before. As
+/// version 18, the step looks for the column first.
+fn to_v19(conn: &Connection) -> StoreResult<()> {
+    let has: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('op') WHERE name = 'counted_in'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    let add = if has == 0 {
+        "ALTER TABLE op ADD COLUMN counted_in TEXT;"
+    } else {
+        ""
+    };
+    step(conn, 18, 19, add)
+}
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -616,6 +638,9 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     step(conn, version, 17, V17)?;
     if version < 18 {
         to_v18(conn)?;
+    }
+    if version < 19 {
+        to_v19(conn)?;
     }
     Ok(())
 }
