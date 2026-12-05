@@ -1715,3 +1715,98 @@ fn review9_holds_a_folder_read_as_deleted_does_not_take_hearths_new_file() {
         }
     }
 }
+
+// ---- b7d62d4: a held file that takes its copy's name ----
+
+/// Case (b), settled: the person's folder `n5` stands at the mount's
+/// place, listed `mount_place_taken`, with the person's own file
+/// `n5/own`, which was never synced. In a later round (a file arrives
+/// from the web) the device also renames that file to a conflict copy's
+/// name of its own, sends its content to home's root under that name
+/// and holds it there too.
+fn the_persons_own_file_in_their_folder_renamed_and_sent_to_home() -> Trace {
+    let text = format!("{}web create \"zz\" c77\nsettle\n", case_b("", ""));
+    let mut t = run(&parse(&text), Mutant::None);
+    let copy = "own (conflict Desk, 2026-11-25 14.03.30)".to_string();
+    let in_folder = format!("n5/{copy}");
+    let own = end(&t).devices["Desk"].tree.entries["n5/own"].clone();
+    let next = end(&t).server.tree.ids.values().max().map_or(1000, |m| m + 1000);
+    let mut at = last_settled(&t);
+    put(&mut t, at, EngineAction::Disk("moved".into()), |s| {
+        disk_move(s, "Desk", "n5/own", &in_folder);
+    });
+    at += 1;
+    put(
+        &mut t,
+        at,
+        EngineAction::Request(Request {
+            kind: RequestKind::Upload {
+                path: copy.clone(),
+                entry: None,
+                hash: "c14".into(),
+            },
+            outcome: Outcome::Done,
+        }),
+        |_| {},
+    );
+    at += 1;
+    put(
+        &mut t,
+        at,
+        EngineAction::Request(Request {
+            kind: RequestKind::Write(Write {
+                op: WriteOp::CreateFile,
+                path: copy.clone(),
+                entry: None,
+                condition: Some(Condition::Absent),
+                before: None,
+                epochs: Some(["e0_0".to_string()].into()),
+            }),
+            outcome: Outcome::Done,
+        }),
+        |s| {
+            s.server.tree = edited(&s.server.tree, |t| {
+                t.entries.insert(copy.clone(), own.clone());
+                t.ids.insert(copy.clone(), next);
+            });
+        },
+    );
+    at += 1;
+    put(&mut t, at, EngineAction::Disk("put in place".into()), |s| {
+        let d = s.devices.get_mut("Desk").expect("the device");
+        d.tree = edited(&d.tree, |t| {
+            t.entries.insert(copy.clone(), own.clone());
+            t.ids.insert(copy.clone(), next);
+        });
+        d.synced = edited(&d.synced, |t| {
+            t.entries.insert(copy.clone(), own.clone());
+            t.ids.insert(copy.clone(), next);
+        });
+    });
+    t
+}
+
+#[test]
+fn review9_show_w_the_persons_own_file_renamed_and_sent_to_home() {
+    let t = the_persons_own_file_in_their_folder_renamed_and_sent_to_home();
+    state(end(&t));
+    show("the person's own file in their folder at a mount's place, renamed to a copy's name and sent to home", &t);
+}
+
+/// Finding 9 (b7d62d4). I10: a listed item is left untouched; the
+/// ruling lets a held file take its copy's name where its entry was
+/// deleted and made anew, or its edit goes up as the conflict copy. A
+/// file of the person's that was never synced and met no conflict is
+/// none of these.
+#[test]
+#[ignore = "finding 9: fails on b7d62d4"]
+fn review9_finding_9_a_never_synced_file_in_a_listed_folder_does_not_take_a_copys_name() {
+    let t = the_persons_own_file_in_their_folder_renamed_and_sent_to_home();
+    let v = found(&t);
+    assert!(
+        v.iter().any(|v| v.guarantee == Guarantee::I10
+            && v.path.as_deref() == Some("n5/own")
+            && v.expected.starts_with("listed item (mount_place_taken) left untouched")),
+        "found: {v:?}"
+    );
+}

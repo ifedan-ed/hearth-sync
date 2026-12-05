@@ -1,13 +1,16 @@
-# Review of the model's fourth stretch (0ba826b to d2e8cc7 on model-fix)
+# Review of the model's fourth stretch (0ba826b to b7d62d4 on model-fix)
 
 2026-12-05. The ninth review of crates/model, by a reviewer who wrote
-none of it and changed none of it. Scope: `git diff 0ba826b d2e8cc7`.
-The head was 2d15e0e when the review began and moved while it ran, by
-three commits (8c07b4a, cdbecaf, d2e8cc7: the eighth review's notes, a
-denied path in the unread file's rule, E36's inversion as a third
-reading); the review went on to d2e8cc7, and this branch holds it
-(merged, nothing else changed). Findings 1 to 7 were found at 2d15e0e
-and run again at d2e8cc7; finding 8 is of the new commits.
+none of it and changed none of it. Scope: `git diff 0ba826b b7d62d4`.
+The head was 2d15e0e when the review began and moved twice while it
+ran: by three commits to d2e8cc7 (8c07b4a, cdbecaf, d2e8cc7: the eighth
+review's notes, a denied path in the unread file's rule, E36's
+inversion as a third reading), then by b7d62d4 (point 3's copy on the
+device side, a held delete-and-recreate). The review went on to
+b7d62d4, the head at 05:15 on 2026-12-05, and this branch holds it
+(merged, nothing else changed). Findings 1 to 7 were found at 2d15e0e,
+finding 8 is of d2e8cc7, finding 9 of b7d62d4; all were run again at
+b7d62d4. Line numbers are as at d2e8cc7 unless said.
 Judged against docs/sync.md, the lead's rulings as docs/model.md quotes
 them, and, for the volume without birth times, the section "A folder's
 identity" of docs/core-design.md on core-fix (0626390), read as a
@@ -16,9 +19,10 @@ crates/core was opened.
 
 Probes: docs/reviews/2026-12-05-model-delta-2/probes.rs, built as
 crates/model/tests/review9.rs (which includes it). `review9_show_*`
-print runs; `review9_finding_*` are ignored tests that fail on d2e8cc7
-(eleven, each run and seen failing for its own reason; the first ten
-on 2d15e0e as well); `review9_holds_*` pass (five).
+print runs; `review9_finding_*` are ignored tests that fail on b7d62d4
+(twelve, each run and seen failing for its own reason; the first ten
+on 2d15e0e as well, the eleventh on d2e8cc7); `review9_holds_*` pass
+(five).
 All runs on the test machine; the logs are in the reviewer's worktree,
 `.work/logs/` and `.work/mut/logs/` (not in the repository).
 
@@ -34,13 +38,14 @@ All runs on the test machine; the logs are in the reviewer's worktree,
 | 6 | Should fix | the eighth review's finding 2 by time: a 507 hours old, nothing retried since, still makes a quota listing true |
 | 7 | Must fix, false green, not of this range | ext4: a folder made after a departed share's leftover was removed is listed `no_longer_shared` and merged into the returning share: 0 findings |
 | 8 | Must fix, false green | `nfs`, of d2e8cc7: the inversion's reading is given by the disk at the moment of the rename, not at the look: a folder renamed with its known child back inside it at the look, deleted on Hearth and made anew, passes |
-| 9 to 15 | Notes | the readings' edges; what the 403 state leaves open; tests that do not pin; the documents |
+| 9 | Must fix, false green | of b7d62d4: any file in a folder listed `mount_place_taken` may take a conflict copy's name where Hearth holds a copy of that content anywhere: the person's own never-synced file renamed and sent to home, 0 findings |
+| 10 to 16 | Notes | the readings' edges; what the 403 state leaves open; tests that do not pin; the documents |
 
 ## Findings
 
 ### 1. Blocking: on `nfs` a mount's folder made again with only new names passes as the known folder
 
-crates/model/src/readings.rs:260 (`reading`; lines as at d2e8cc7):
+crates/model/src/readings.rs:260 (`reading`):
 
     let new_acts = if deleted {
         // Made again: read as the known folder, its content changed.
@@ -337,9 +342,38 @@ a known child; the table below).
 `review9_finding_8_a_folder_with_its_known_child_inside_at_the_look_is_no_inversion`.
 Logs: .work/logs/probe-15.log, probe-14.log, review9-all-d2e8cc7.log.
 
+### 9. Must fix (b7d62d4): a never-synced file in a listed folder takes a copy's name and is sent
+
+crates/model/src/check.rs:6311 (`took_its_copys_name`, at b7d62d4),
+used by `touched_listed_items` for every file in a folder listed
+`mount_place_taken`. The ruling it builds: "Hearth's keeps the name, the
+device's becomes exactly one conflict copy uploaded beside it; on the
+device the file takes the copy's name once inside the held folder", of
+a held file whose entry the web deleted and made anew, or whose edit
+goes up as the copy. The allowance asks only that the file is now in
+its folder under a copy's name of this device with its content, and
+that Hearth holds, anywhere, a copy of this device's with that content
+(or the device lists the copy for rights). Not that the file was ever
+synced, was moved in, has an entry, or met a conflict.
+
+    case (b), settled: the person's folder n5 at the mount's place,
+    listed mount_place_taken, holding their own file n5/own (c14)
+    web create "zz" c77        (any event)
+
+In that round the device renames `n5/own` to
+`n5/own (conflict Desk, ...)`, sends `c14` to home's root as
+`own (conflict Desk, ...)` and holds it there: 0 violations at b7d62d4.
+The same trace on d2e8cc7: I10, "listed item (mount_place_taken) left
+untouched". The person's file, which the listing says is left as it
+is and not sent, is renamed and its content is on Hearth; it did not
+go into the share (I3 holds that).
+
+`review9_finding_9_a_never_synced_file_in_a_listed_folder_does_not_take_a_copys_name`.
+Logs: .work/logs/probe-16.log, probe-16-control-d2e8cc7.log.
+
 ## Notes
 
-9. The readings, read and not all run. One reading changes one folder
+10. The readings, read and not all run. One reading changes one folder
    in one window; a run with two windows that each need a reading
    passes under none (a false red, the safe side). A window with a
    move across the folder's edge has no reading, so a device that
@@ -354,19 +388,23 @@ Logs: .work/logs/probe-15.log, probe-14.log, review9-all-d2e8cc7.log.
    read as made again (the document says ignored names "do not count
    as something it holds"); the direction is the safe one (a stop,
    listed).
-10. `RightsRefusal::Again` never ends but by a write carried out at the
+11. `RightsRefusal::Again` never ends but by a write carried out at the
    place, and a later refusal of another move that shares one place
    leaves the two places in different states (`Again`, `Unread`), which
    `check_moves_undone_unread` reads as no finding. After `Again` a
    `read_only_*` listing is still judged by Hearth's rights of the
    moment, so "listed and left" passes only where Hearth does refuse;
    that is the strict side.
-11. The unread file: the three changes (no row from a disk the engine
+12. The unread file: the three changes (no row from a disk the engine
     could not read; `in_use` on Hearth's item only with a row; the lost
     disk kept past settled points for an unread file) each narrow what
     passes. Read, and their tests broken by mutants (below); no wrong
     run was built against them.
-12. Mutants that no test notices (the tables below), eight of 34:
+13. Mutants that no test notices (the tables below), ten of 36:
+    both conditions of b7d62d4 (that Hearth holds the copy whose name
+    the held file takes; that a held file is its copy's entry only
+    under a copy's name, of which docs/model.md says "the old shape
+    ... is reported (I8)");
     the inversion's reading for a folder that never had a known child;
     every condition of limit 3's reading (renames inside, a folder
     with no known child, the names at the end), the readings' guard
@@ -377,19 +415,20 @@ Logs: .work/logs/probe-15.log, probe-14.log, review9-all-d2e8cc7.log.
     allowance arms are licences: each condition wants a wrong run that
     it alone stops. The five `nfs_*` tests are the readings' whole
     cover, and one of them pins finding 1.
-13. docs/model.md, "The scenario format" (line 2954): the volumes
+14. docs/model.md, "The scenario format" (line 2954): the volumes
     listed are `ext4`, `apfs`, `hfsplus`, `ntfs`, `fat`, and the admin
     words there do not hold `share-perms`; both new words are only in
     the entry of 2026-12-05 and in docs/model-needs.md.
-14. docs/model.md says of the readings "made again, it may read as the
+15. docs/model.md says of the readings "made again, it may read as the
     known folder (emptied; with names the mount had; ...)"; the code
     reads every folder made again so (finding 1). The progress entry
-    gives regressions 634; d2e8cc7 has 640 (the other counts match),
+    gives regressions 634; d2e8cc7 has 640 and b7d62d4 641 (the other
+    counts match),
     and its entry "where the model stands" still lists as "ruled and
     not built" the unread file, the 403 rule, `nfs` and seed 43, all
     built above it. Neither says that a `share-perms`
     step ends the exact windows of the whole run.
-15. docs/progress.md, "what is left": none of the above is in it, nor
+16. docs/progress.md, "what is left": none of the above is in it, nor
     the limits of 3.4 rule 3 outside a mount's folder on `nfs` (said in
     docs/model.md, "What the model does not cover").
 
@@ -405,19 +444,21 @@ Logs: .work/logs/probe-15.log, probe-14.log, review9-all-d2e8cc7.log.
 
 ## What ran (debug, the test machine)
 
-- The crate's suites at d2e8cc7: lib 110, decision_table 92, mutants
-  57, properties 2, regressions 640, replay 1, rulings 34 passed
-  (.work/logs/suites-d2e8cc7.log). At 2d15e0e the same with regressions
-  634 (.work/logs/suites-2d15e0e.log).
-- The probes at d2e8cc7: review9, 5 `holds` and 20 `show` pass, 11
-  `finding` fail (.work/logs/review9-all-d2e8cc7.log). At 2d15e0e: 4
-  `holds` pass, 10 `finding` fail (.work/logs/review9-all-2d15e0e.log).
+- The crate's suites at b7d62d4: lib 110, decision_table 92, mutants
+  57, properties 2, regressions 641, replay 1, rulings 34 passed
+  (.work/logs/suites-b7d62d4.log). At d2e8cc7 the same with regressions
+  640, at 2d15e0e with 634 (suites-d2e8cc7.log, suites-2d15e0e.log).
+- The probes at b7d62d4: review9, 5 `holds` and 21 `show` pass, 12
+  `finding` fail (.work/logs/review9-all-b7d62d4.log). At d2e8cc7: 11
+  `finding` fail; at 2d15e0e: 10 (review9-all-d2e8cc7.log,
+  review9-all-2d15e0e.log).
 - The eighth review's own probes at 2d15e0e: its two finding tests,
   its quota controls and its departed-folder test pass
   (.work/logs/review8-probes-at-2d15e0e.log).
 - The reviewer's mutants, one change each in a scratch copy, the
   regressions suite after each; the first table at 2d15e0e (none of
-  the rules it breaks changed since), the second at d2e8cc7
+  the rules it breaks changed since), the second at d2e8cc7, the third
+  at b7d62d4
   (docs/reviews/2026-12-05-model-delta-2/mutants.py, run from .work/mut;
   .work/mut/logs/<name>.log):
 
@@ -461,6 +502,11 @@ Logs: .work/logs/probe-15.log, probe-14.log, review9-all-d2e8cc7.log.
 | any-kept-folder-excuses-a-row | any kept folder excuses a gone folder's row | noticed: `review8_note_5_a_kept_folder_excuses_its_own_row_only` |
 | denied-path-not-carried-over | the lost disk is not carried over for a file under a denied path | noticed: `ruling_unread_a_file_under_a_denied_path_keeps_its_content_until_read` |
 
+| Mutant (at b7d62d4) | Change | Result |
+| --- | --- | --- |
+| copys-name-without-hearths-copy | a held file may take its copy's name whether or not Hearth holds the copy or the device lists it | not noticed: 641 pass |
+| held-copy-entry-under-any-name | a held file is its conflict copy's entry under any name | not noticed: 641 pass |
+
 (A first form of the I8 sample also skipped the loop's `continue` and
 failed 431 tests; it shows nothing and is not counted:
 sample-i8-device-item-unheld-off.log.)
@@ -469,9 +515,13 @@ sample-i8-device-item-unheld-off.log.)
 
 - The readings against a mount below a folder, a lost database or a
   crash inside the window, two devices on `nfs`, and limit 3 with
-  ignored names (note 9): read only. The inversion's reading for a
+  ignored names (note 10): read only. The inversion's reading for a
   mount's own folder, or with more than one rename in the window.
-- The unread file by wrong runs (note 11); the three rules of 8c07b4a
+- b7d62d4 beyond its one new allowance (finding 9) and its two
+  conditions as mutants: the stand-in's `send_held_edits` and the
+  changed assertions of `ruling_holds_point_3_*` were not read
+  against the ruling.
+- The unread file by wrong runs (note 12); the three rules of 8c07b4a
   (a crash for the copy's allowance, a kept folder's own row, an item
   kept out of a folder the device cannot hold) beyond reading them and
   breaking each.

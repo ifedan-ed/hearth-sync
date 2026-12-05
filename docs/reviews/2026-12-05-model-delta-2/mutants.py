@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The reviewer's own mutants of the rules new in 0ba826b..d2e8cc7.
+"""The reviewer's own mutants of the rules new in 0ba826b..b7d62d4.
 
 Usage: mutants.py <scratch tree> <job> <name>...   (no names: list them)
 Each mutant is one exact replacement in a scratch copy of the crate; the
@@ -50,6 +50,9 @@ MUTANTS = {
     "copy-allowance-without-a-crash": (O, "                    && died.contains(d)\n", ""),
     "any-kept-folder-excuses-a-row": (C, ".any(|place| listings.to_hearth(place) == hearth)", ".any(|place| { let _ = place; true })"),
     "denied-path-not-carried-over": (O, "\n                        || denied_here.iter().any(|d| is_within(p, d))", ""),
+    # On b7d62d4.
+    "copys-name-without-hearths-copy": (C, "}) || listed_for_rights(q))\n    })", "}) || listed_for_rights(q) || true)\n    })"),
+    "held-copy-entry-under-any-name": (C, "named_as_its_copy\n            && content.is_some()", "(named_as_its_copy || true)\n            && content.is_some()"),
 }
 
 def main():
