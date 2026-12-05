@@ -2,6 +2,35 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (morning): the eighth review answered; the 403 rules, the unread file and `nfs` built; seed 43 (sync-model, branch model-fix, not merged)
+
+On top of 0ba826b. docs/model.md, "The eighth review's findings; the
+rulings of 2026-12-05 built". Each change was run failing first: on the
+tests of this commit with the sources of 0ba826b (the checker's files,
+or the stand-in's where the stand-in changed), or with the one change
+reverted in a scratch copy; both runs' logs are kept outside the
+repository.
+
+| Change | Failing first | Test |
+| --- | --- | --- |
+| review finding 1: case (b)'s I3 allowance by where the request comes from | 0ba826b's check.rs | `review8_a_file_moved_into_the_persons_folder_*`, `review8_the_persons_own_file_*`; allowed twins `review8_companion_the_mounts_own_content_is_sent` |
+| finding 2: a 507 ends with an upload carried out in the mount | 0ba826b's listing.rs | `review8_a_507_of_long_ago_*`; control `review8_companion_a_quota_listing_right_after_the_507_is_true` |
+| finding 3: twelve companions pin their finding | each target broken in a scratch copy (I8 of a device item Hearth lacks, I4 of a content nobody saved, the settled outcome's I7, untrue listings, the 20988 and 20819 allowances); the old assertions passed under four of those breaks | `ruling_holds_*` (8), `sim_21463_companion_*`, `sim_20988_a_row_*`, `sim_20819_no_trash_is_true_*`, `ruling_companion_a_file_at_a_mounts_place_*`, `plan_ruling_companion_a_kept_creates_*`, `sim_21031_*`, `sim_20983_companion_*` |
+| seed 43: no copy of a copy (I9) | 0ba826b's check.rs: 0 findings on the wrong run | `sim_43_*` (2) |
+| 403 against held rights, writes | 0ba826b's checker | `ruling_403_*` (2) |
+| the same for a move (R18/R46) | 0ba826b's checker | `ruling_403_move_*` (2) |
+| an unread file: no row, `name_clash` beside it, the copy after the read | 0ba826b's checker; 0ba826b's stand-in | `ruling_unread_*` (2) |
+| `nfs` and its readings | 0ba826b does not know the volume; with the readings switched off the two reading tests fail | `nfs_*` (3) |
+
+New words: `admin share-perms "<mount>" <bits>`, the volume `nfs`
+(neither drawn by the generator, so a seed's run is what it was).
+
+Debug, the test machine, at this commit's tree: fmt and clippy clean;
+lib 110, decision_table 92, mutants 57, properties 2 (default seeds),
+regressions 633, replay 1, rulings 34 passed. Not run on this head yet
+when this entry was written: the release suites and the proof of
+record.
+
 ## 2026-12-05 (early): case (b) of a mount moved onto the person's folder, mounts by what the device was told (sync-model, branch model-fix, not merged; HALF DONE, the proof of record not run)
 
 On top of d9009f4. Rulings quoted in docs/model.md, "A mount synced

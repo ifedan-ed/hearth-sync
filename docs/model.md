@@ -2381,6 +2381,135 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### The eighth review's findings; the rulings of 2026-12-05 built (2026-12-05)
+
+The review of the model's third stretch (docs/reviews/2026-12-05-model-delta.md
+on review-model7) and what the progress entry "where the model stands"
+listed as ruled and not built.
+
+Case (b)'s I3 allowance (`check::from_the_mounts_own_folder`), the
+review's blocking finding: a request into a mount moved onto the
+person's folder passed I3 when it named any entry the device had synced
+anywhere, so a file of home the person moved into their own folder at
+the place could be sent into the share, and the person's own file sent
+as an edit of the share's file of that name. The ruling: "nothing of the
+person's folder at p2 enters the share". Now a request is the mount's
+own only as follows. An upload sends what the device holds in the
+mount's folder at the same place, with that content; or it is an edit of
+an entry the device synced elsewhere that Hearth has moved into the
+mount (the edit goes to its entry, the sixth review's finding 2). A
+move of an entry is the mount's by where it is on the disk: its synced
+row in the mount's folder, or an item at the target's place in that
+folder (the person's "move into the share, sent with its edit"). Any
+other write of an entry: its row in the mount's folder, or Hearth has it
+in the mount. A create: of what the mount's folder holds at the place.
+`review8_a_file_moved_into_the_persons_folder_at_the_place_does_not_enter_the_share`,
+`review8_the_persons_own_file_is_not_sent_over_the_shares`, and the
+allowed twins `review8_companion_the_mounts_own_content_is_sent`.
+
+A quota listing from a 507 (finding 2): "true from the moment the
+device received a 507 for that owner until its retry is due". The 507
+stood for the rest of the run. An upload of the device into that mount
+that gets through (an upload, a create or a replace carried out) shows
+the room is no longer used up, and ends what the 507 said
+(`History::quota_told`). `review8_a_507_of_long_ago_makes_no_later_quota_listing_true`,
+and the ruling's own case `review8_companion_a_quota_listing_right_after_the_507_is_true`.
+
+Companions that did not pin what they report (finding 3): the eight
+users of `frozen_share_reported` now ask for the I8 of the content the
+frozen share owes, at the device's file, with its content and Hearth's
+place through the pair; `sim_21463_companion_*` for the I4 of the
+content nobody wrote at the person's file; `sim_20988_a_row_*` and
+`sim_20819_no_trash_is_true_*` for a clean run (the latter's trace now
+lists Hearth's new folder at the retyped name `name_clash`, which it
+left unlisted before, and is run with a plain backend delete too). Four
+more of the same kind were found and pinned the same way:
+`ruling_companion_a_file_at_a_mounts_place_*`,
+`plan_ruling_companion_a_kept_creates_*`, the companion inside
+`sim_21031_*`, `sim_20983_companion_*`.
+
+The simulator's seed 43 (and 21101): a conflict copy of a conflict copy
+passed the model's I9, which checked a copy's name for its form and its
+device only; a trace with the engine's one copy named as a copy of a
+copy found nothing at all (with the exact window and after a lost
+database). The lead's ruling (MQ10): "never a marker inside a marker".
+I9 at every settled point: a name on Hearth with two conflict markers
+whose file it was made beside (the name without its last marker) is
+not one a person gave is a finding (`check_i9`).
+`sim_43_a_conflict_copy_of_a_conflict_copy_is_reported`; its companion,
+a copy of a file the person named like a copy, passes.
+
+A write refused 403 `no_permission` against rights the device holds
+(the lead, 2026-12-05, R46 as written): "the device reads the mounts
+again at once, one read a refusal, and plans on that answer";
+"`read_only` listed for a file whose mount, by the last mounts answer
+the device received, allows the write, with no mounts request after the
+403, is a finding". The rights a device holds are those of the run's
+start and of each mounts answer it received (`History::held_rights`); a
+refusal against them stands until the device's next mounts answer, or a
+write there carried out (`rights_unread`); at a settled point a
+`read_only_*` listing of that item (or of the conflict copy an edit the
+rights refuse became, R9) is the finding (I10, `untrue_listings`). The
+scenario word `admin share-perms "<mount>" <bits>` changes a share's
+rights (`AdminOp::SharePerms`); the stand-in reads the mounts at its
+next round after it, and the exact window ends there.
+`ruling_403_a_refusal_against_held_rights_is_followed_by_a_mounts_read`
+(the stand-in; the refusal then the read; a refusal against rights just
+read, with no read after it) and
+`ruling_403_read_only_listed_with_no_mounts_read_after_the_refusal_is_reported`.
+The same ruling for a person's move or rename (the lead, 2026-12-05, on
+R18 and R46; the engine review's scene `rc10_a5`): refused 403
+`no_permission` while the rights held allow it, the device reads the
+mounts at once; rights confirmed gone, R18 as written (undone, or listed
+`read_only_move`); rights there, sent again; a second 403 against rights
+just confirmed, undone. The finding: an engine step that moves the item
+back from the move's target to its source, or a `read_only_move`
+listing, with no mounts request after such a refusal
+(`check_moves_undone_unread`; the listing by the rule above, which
+records a refused move at its source and its target).
+`ruling_403_move_a_refused_rename_is_undone_after_a_mounts_read`,
+`ruling_403_move_undone_with_no_mounts_read_after_the_refusal_is_reported`.
+
+An unread file (the lead, 2026-12-05): "while a file is unread (the disk
+refuses the read), Hearth's different entry at its name is a listed
+name_clash beside the file's own listing; two listings on one path are
+two items ... when the read succeeds, equal content is one item,
+different a conflict copy sent and Hearth's file at the name". Three
+parts. R27: a row records what the engine observed, so a synced row
+takes up a content only where the disk let the engine read the file (a
+file in use, a denied path: `check_i3`'s `Unreadable`). A Hearth item's
+`in_use` listing is the file's own only where the device has a synced
+row of the entry; without one (a lost database) Hearth's entry is
+another item, `name_clash` (`hearth_item_in_use`). And a lost
+database's disk keeps, for a file still unread, what it held at the
+loss past the engine's next look and past settled points, until the
+read (`LostDisk::keep_only`): Hearth's edit at its name meanwhile makes
+the file's content a conflict copy, not a content a person replaced.
+The stand-in takes up no row for a file it cannot read, holds it, and
+lists Hearth's entry `name_clash`.
+`ruling_unread_a_file_and_hearths_entry_at_its_name_are_two_listed_items`
+(different and equal content) and its companion (the entry listed
+`in_use` as the file's own; a row recorded for the unread file).
+
+A volume without birth times, `nfs` (`Volume::Nfs`: ext4's names, no
+birth times, a freed number handed out again; not drawn by the
+generator, which draws `Volume::ALL`). The plan accepts two readings of
+a mount's folder between two looks of the engine there
+(docs/core-design.md, "A folder's identity", its limits 1 to 5): made
+again, it may read as the known folder (emptied; with names the mount
+had; a departed share's leftover; an empty mount's folder with files),
+and a folder whose known files all went and that holds only new names,
+never deleted, may read as made again. `crate::readings` tells a run
+again with the person's acts on such a folder in one window replaced by
+acts that leave the same disk (deletes and creates in the kept folder,
+or the folder deleted and made again with its end content);
+`check_trace` passes a run whose exact reading fails when one of these
+passes, and reports the exact reading's findings otherwise.
+`nfs_a_volume_without_birth_times_is_read_with_ext4_names`,
+`nfs_a_mounts_folder_made_again_may_be_read_as_the_known_one`,
+`nfs_a_mounts_folder_with_only_new_names_may_be_read_as_made_again`
+(each wrong on ext4, by a named finding).
+
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
 Each with its seed and regression in tests/regressions.rs; each that
@@ -2963,6 +3092,13 @@ on the branch review-model-2) that blocked or had to be fixed soon are
 fixed at the root, each with its test; the proof on one head is recorded
 there. What the model does not cover is said here, so that nobody takes
 the gap for strength.
+
+A volume without birth times (2026-12-05): the readings cover a
+mount's folder only. The rules of 3.4 rule 3 that rest on birth times
+elsewhere (`check_folder_deletes`: a deleted folder's entry moved to a
+folder made later; a folder the person moved whose entry was deleted,
+E36's inversion) judge an `nfs` device as any other; the plan's limits
+for those on such a volume are not read yet.
 
 From the fifth review (2026-12-04), note 5: two excuses decide that a
 file is the synced file itself by its content alone (`a_move_unseen`,

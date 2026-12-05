@@ -198,9 +198,24 @@ pub(crate) fn violation(
 }
 
 /// Runs every checker over the trace (I13 needs two runs: see
-/// [`check_i13`]).
+/// [`check_i13`]). Where a device's volume keeps no birth times, a trace
+/// the exact reading finds wrong passes when one of the readings that
+/// volume leaves open passes ([`crate::readings`]); what is reported is
+/// the exact reading's.
 #[must_use]
 pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
+    let exact = check_exact(trace, cfg);
+    if exact.is_empty() {
+        return exact;
+    }
+    let open = crate::readings::readings(trace)
+        .iter()
+        .any(|reading| check_exact(reading, cfg).is_empty());
+    if open { Vec::new() } else { exact }
+}
+
+/// Every checker over the trace as it is.
+fn check_exact(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     let mut out = Vec::new();
     // The steps in which the root went are judged on their own (the
     // engine's local picture, and the runner's rule); every other check
@@ -230,6 +245,7 @@ pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_mount_place_taken(trace));
     out.extend(check_held_edits(trace));
     out.extend(check_rights(trace));
+    out.extend(check_moves_undone_unread(trace));
     out.extend(check_e2ee_refusals(trace));
     out.extend(check_mount_moves(trace));
     out.extend(check_mount_roots(trace));
@@ -508,6 +524,46 @@ pub fn check_rights(trace: &Trace) -> Vec<Violation> {
     out
 }
 
+/// The lead's ruling of 2026-12-05 on R18 and R46: a person's move or
+/// rename that Hearth refuses 403 `no_permission` while the rights the
+/// device holds allow it is handled as a refused write: "the device
+/// reads the mounts again at once, one read per refusal, and plans on
+/// that answer"; rights confirmed gone, R18 as written (undone, or listed
+/// `read_only_move`); rights there, sent again. The finding: the device
+/// undoes such a move with no mounts request after the 403 (I10, as the
+/// listing's twin in `untrue_listings`). An undo is an engine step that
+/// moves the item from the move's target back to its source on the disk.
+#[must_use]
+pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let mut history = History::default();
+    for (i, step) in trace.steps.iter().enumerate() {
+        let before = trace.before(i);
+        if let Event::Engine { device, .. } = &step.event
+            && let (Some(b), Some(a)) = (before.device(device), step.after.device(device))
+            && let DiskChange::Moved { from, to } = disk_change(&b.tree, &a.tree)
+        {
+            let listings = Listings::of(b);
+            let unread = |p: &str| {
+                history
+                    .refused_against_held_rights_unread(device, &listings.to_hearth(&nfc_path(p)))
+            };
+            if unread(&from) && unread(&to) {
+                out.push(violation(
+                    Guarantee::I10,
+                    i,
+                    Some(device),
+                    Some(&from),
+                    "after a 403 no_permission against the rights the device holds, the mounts read again before a refused move is undone (the lead's ruling of 2026-12-05 on R18 and R46)".into(),
+                    format!("moved back from {from:?} to {to:?} with no mounts answer since the refusal"),
+                ));
+            }
+        }
+        history.note(&step.event, before, &step.after);
+    }
+    out
+}
+
 /// The lead's ruling of 2026-12-04 on seed 21045, case (b): a mount this
 /// device already syncs, which Hearth then moves to a place the person's
 /// folder holds, "keeps its old place on the device, listed `other_name`
@@ -516,9 +572,29 @@ pub fn check_rights(trace: &Trace) -> Vec<Violation> {
 /// folder ... enters the share." Whether the request `kind` of a device
 /// that held `held` is such a sync of the mount at `mount` (Hearth's
 /// path): the device has the mount's root as a synced row at another
-/// place, and the request names an entry the device has synced, or
-/// creates what the device holds in that folder of its own at the same
-/// place below it (an upload: with that content).
+/// place, and the request is the mount's own (the review of 2026-12-05,
+/// its blocking finding: any entry the device had synced anywhere passed,
+/// so a file of home the person moved into their own folder at the place
+/// went into the share unreported):
+///
+/// - an upload sends what the device holds in the mount's folder at the
+///   same place (or the file a conflict copy made on Hearth first is of,
+///   3.7), with that content: the person's own file at the place sent
+///   over the share's file of that name is not the mount's. Or it is an
+///   edit of an entry the device synced elsewhere that Hearth has moved
+///   into the mount: the person's edit goes to its entry (the sixth
+///   review's finding 2);
+/// - a move of an entry is the mount's own by where it is on the disk:
+///   its synced row lies in the mount's folder (a move inside the share),
+///   or the device holds an item at the target's place in that folder
+///   (the person moved a file of home into the share's folder: "a move
+///   into the share, sent with its edit"). A file the person moved into
+///   their OWN folder at the place is theirs and is held with that
+///   folder: sent as a move into the share Hearth has there, it is the
+///   person's folder entering the share;
+/// - any other write of an entry: its synced row lies in the mount's
+///   folder, or Hearth has the entry in the mount already;
+/// - a create: of what the device holds in that folder at the place.
 fn from_the_mounts_own_folder(
     device: &str,
     kind: &RequestKind,
@@ -539,7 +615,20 @@ fn from_the_mounts_own_folder(
         let p = nfc_path(p);
         is_within(&p, mount).then(|| format!("{end}{}", &p[mount.len()..]))
     };
-    let known = |entry: EntryId| held.synced.path_of(entry).is_some();
+    // Whether the device's synced row of `entry` lies in the mount's own
+    // folder on the disk.
+    let row_in_the_mount = |entry: EntryId| {
+        held.synced
+            .path_of(entry)
+            .is_some_and(|row| is_within(row, end))
+    };
+    // Whether Hearth has `entry` in the mount already.
+    let in_the_mount_on_hearth = |entry: EntryId| {
+        server
+            .tree
+            .path_of(entry)
+            .is_some_and(|p| is_within(p, mount))
+    };
     // The device's item in that folder which a create at Hearth's path
     // `p` sends: the one at the same place, or, for a conflict copy made
     // on Hearth first (3.7), the file beside it that the copy is of.
@@ -559,13 +648,25 @@ fn from_the_mounts_own_folder(
             .cloned()
     };
     match kind {
-        RequestKind::Upload { path, entry, hash } => match entry {
-            Some(entry) => known(*entry),
-            None => source(path).is_some_and(|q| held.tree.hash_at(&q) == Some(hash)),
-        },
-        RequestKind::Write(w) => match w.entry {
-            Some(entry) => known(entry),
-            None => source(&w.path).is_some(),
+        RequestKind::Upload { path, entry, hash } => {
+            // What the mount's folder holds at the place, with that
+            // content (a new file, an edit of the mount's own, or a file
+            // the person moved into the mount's folder: "a move into the
+            // share, sent with its edit").
+            source(path).is_some_and(|q| held.tree.hash_at(&q) == Some(hash))
+                // Or an edit of an entry the device synced elsewhere that
+                // Hearth has moved into the mount: the person's edit goes
+                // to its entry there (the decision of 2026-12-04 on case
+                // (b); the sixth review's finding 2), which is no content
+                // of the person's folder entering the share.
+                || entry.is_some_and(|e| !row_in_the_mount(e) && in_the_mount_on_hearth(e))
+        }
+        RequestKind::Write(w) => match (w.entry, &w.op) {
+            (Some(entry), WriteOp::Move(to)) => {
+                row_in_the_mount(entry) || here(to).is_some_and(|q| held.tree.get(&q).is_some())
+            }
+            (Some(entry), _) => row_in_the_mount(entry) || in_the_mount_on_hearth(entry),
+            (None, _) => source(&w.path).is_some(),
         },
         _ => false,
     }
@@ -2534,45 +2635,12 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
         .map(|name| (name.as_str(), ItemWindow::default()))
         .collect();
     let mut last_seen: BTreeMap<&str, Shared> = BTreeMap::new();
+    let mut unreadable = Unreadable::default();
     for (i, step) in trace.steps.iter().enumerate() {
         held.note(&step.after);
         note_last_seen(&mut last_seen, trace.before(i));
-        match &step.event {
-            Event::Settled => {
-                for w in windows.values_mut() {
-                    *w = ItemWindow::default();
-                }
-            }
-            Event::Person {
-                side: Side::Device(d),
-                act: Act::Rename { from, to },
-                applied: true,
-            } => {
-                if let Some(w) = windows.get_mut(d.as_str()) {
-                    w.renames.push((nfc_path(from), nfc_path(to)));
-                }
-            }
-            Event::Engine {
-                device,
-                action:
-                    EngineAction::Request(Request {
-                        kind,
-                        outcome: Outcome::Done | Outcome::AnswerLost,
-                    }),
-            } => {
-                let read = match kind {
-                    RequestKind::Upload { path, entry, hash }
-                    | RequestKind::Download { path, entry, hash } => {
-                        Some((nfc_path(path), *entry, hash.clone()))
-                    }
-                    _ => None,
-                };
-                if let (Some(read), Some(w)) = (read, windows.get_mut(device.as_str())) {
-                    w.reads.push(read);
-                }
-            }
-            _ => {}
-        }
+        unreadable.note(&step.event);
+        note_window_event(&mut windows, &step.event);
         let Some(dev) = engine_device(&step.event) else {
             continue;
         };
@@ -2586,6 +2654,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             &held,
             windows.get(dev),
             last_seen.get(dev),
+            &|p| unreadable.refuses(dev, p),
         ));
         let (hearth_before, hearth_after) = (&before.server.tree, &step.after.server.tree);
         // (What Hearth's writes kept of each entry changes with them
@@ -3427,6 +3496,48 @@ fn removed_unsynced(
     out
 }
 
+/// For [`check_i3`]: what `event` adds to the windows since the last
+/// settled point (the person's renames, the reads of transfers that got
+/// through), or, at a settled point, the windows begun anew.
+fn note_window_event(windows: &mut BTreeMap<&str, ItemWindow>, event: &Event) {
+    match event {
+        Event::Settled => {
+            for w in windows.values_mut() {
+                *w = ItemWindow::default();
+            }
+        }
+        Event::Person {
+            side: Side::Device(d),
+            act: Act::Rename { from, to },
+            applied: true,
+        } => {
+            if let Some(w) = windows.get_mut(d.as_str()) {
+                w.renames.push((nfc_path(from), nfc_path(to)));
+            }
+        }
+        Event::Engine {
+            device,
+            action:
+                EngineAction::Request(Request {
+                    kind,
+                    outcome: Outcome::Done | Outcome::AnswerLost,
+                }),
+        } => {
+            let read = match kind {
+                RequestKind::Upload { path, entry, hash }
+                | RequestKind::Download { path, entry, hash } => {
+                    Some((nfc_path(path), *entry, hash.clone()))
+                }
+                _ => None,
+            };
+            if let (Some(read), Some(w)) = (read, windows.get_mut(device.as_str())) {
+                w.reads.push(read);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// R27, second rule, by id (R50): "the row for E takes a content only if
 /// Hearth's entry E has held it at some step up to this one, and the
 /// device's file at that row's path holds it at that step, or held it
@@ -3451,6 +3562,7 @@ fn synced_without_both(
     held: &EverHeld<'_>,
     window: Option<&ItemWindow>,
     last_seen: Option<&Shared>,
+    unreadable: &dyn Fn(&str) -> bool,
 ) -> Vec<Violation> {
     let (Some(b), Some(a)) = (before.device(dev), after.device(dev)) else {
         return Vec::new();
@@ -3517,9 +3629,14 @@ fn synced_without_both(
         // while the root is away").
         let seen_before_the_root_left =
             b.root == RootState::Missing && last_seen.is_some_and(|disk| holds(disk));
-        let file_has = holds(&a.tree)
-            || holds(&b.tree)
-            || seen_before_the_root_left
+        // What the disk holds counts only where the engine could read
+        // it: a file the disk refuses to read (in use, 3.10; a denied
+        // path) was never observed, whatever it holds (the lead's ruling
+        // of 2026-12-05 on an unread file: "when the read succeeds, equal
+        // content is one item"). A read that got through (an upload's)
+        // still counts.
+        let unread = places.iter().any(|q| unreadable(q));
+        let file_has = (!unread && (holds(&a.tree) || holds(&b.tree) || seen_before_the_root_left))
             || in_window
             || uploaded.is_some_and(|(entry, h, p)| h == hash && (entry == Some(id) || p == path));
         if !(hearth_had && file_has) {
@@ -3532,12 +3649,55 @@ fn synced_without_both(
                     "the synced tree to take up content {hash} only when the device's file and Hearth's entry both had it (3.17, R27, R50)"
                 ),
                 format!(
-                    "Hearth's entry {id} has held it: {hearth_had}; the device's file at that path holds it: {file_has}"
+                    "Hearth's entry {id} has held it: {hearth_had}; the device's file at that path holds it: {file_has}{}",
+                    if unread { " (the disk refuses to read it)" } else { "" }
                 ),
             ));
         }
     }
     out
+}
+
+/// The files each device's disk refuses to read, by the faults that say
+/// so: a file in use by another program until its `in-use-end` (3.10),
+/// and a denied path, for the rest of the run, with all below it.
+#[derive(Default)]
+struct Unreadable {
+    /// (Device, path in NFC) of each file in use.
+    in_use: BTreeSet<(String, String)>,
+    /// (Device, path in NFC) of each denied path.
+    denied: BTreeSet<(String, String)>,
+}
+
+impl Unreadable {
+    /// Takes in the faults of `event`.
+    fn note(&mut self, event: &Event) {
+        let Event::Fault { device, fault } = event else {
+            return;
+        };
+        match fault {
+            FaultOp::InUse(p) => {
+                self.in_use.insert((device.clone(), nfc_path(p)));
+            }
+            FaultOp::InUseEnd(p) => {
+                self.in_use.remove(&(device.clone(), nfc_path(p)));
+            }
+            FaultOp::Deny(p) => {
+                self.denied.insert((device.clone(), nfc_path(p)));
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `device`'s disk refuses to read its file at `path` (NFC).
+    fn refuses(&self, device: &str, path: &str) -> bool {
+        self.in_use
+            .contains(&(device.to_string(), path.to_string()))
+            || self
+                .denied
+                .iter()
+                .any(|(d, p)| d == device && is_within(path, p))
+    }
 }
 
 /// What is wrong with a carried-out write's condition, if anything,
@@ -4977,7 +5137,9 @@ fn synced_rows_unexplained(
 /// I9 (sync.md 2 and 3.5.1), the part about names: "A conflict produces
 /// exactly one conflict copy per losing version, with a name that says
 /// so". Checked at every `Settled`: every name the engine made that reads
-/// as a conflict copy is well formed and names a device of the run. (How
+/// as a conflict copy is well formed, names a device of the run, and is
+/// no copy of a conflict copy the engine named (one marker, never a
+/// marker inside a marker: the simulator's seeds 21101 and 43). (How
 /// often a content may be on Hearth, which bounds the copies, is counted
 /// with the versions in [`crate::outcome`]; that each losing version is
 /// there at all is I1.)
@@ -5020,6 +5182,27 @@ pub fn check_i9(trace: &Trace) -> Vec<Violation> {
                             Some(path),
                             "a conflict copy name of 3.5.1 naming a device of the run".into(),
                             "a malformed conflict copy name".into(),
+                        ));
+                    }
+                    // No copy of a copy: a conflict copy made beside a
+                    // file that is itself a conflict copy, unless a
+                    // person gave that file its name (the lead's ruling
+                    // on the simulator's seeds 21101 and 43, MQ10: "never
+                    // a marker inside a marker"; a file people named like
+                    // a copy is theirs, and a new conflict on it is a
+                    // new copy).
+                    let copied = crate::name::parse_conflict_name(name)
+                        .map(|c| format!("{}{}", c.stem, c.ext));
+                    if name.matches(" (conflict ").count() > 1
+                        && !copied.is_some_and(|c| person_names.contains(&nfc(&c)))
+                    {
+                        out.push(violation(
+                            Guarantee::I9,
+                            i,
+                            None,
+                            Some(path),
+                            "no conflict copy of a conflict copy (3.5.1; the lead's ruling on seeds 21101 and 43)".into(),
+                            "a copy made beside a conflict copy the engine named".into(),
                         ));
                     }
                 }
@@ -5871,6 +6054,51 @@ fn untrue_listings(step: usize, facts: &Facts<'_>) -> Vec<Violation> {
             }
             ListedAt::Recovered(_) => false,
         };
+        // The lead's ruling of 2026-12-05 on a write refused 403
+        // `no_permission` against the rights the device holds: "the
+        // device reads the mounts again at once, one read a refusal, and
+        // plans on that answer"; `read_only` listed for such an item
+        // with no mounts request after the 403 is a finding, whether or
+        // not Hearth's rights of the moment would make the listing true.
+        let item = match at {
+            ListedAt::Device(p) => Some(Listings::of(facts.device).to_hearth(p)),
+            ListedAt::Hearth(p) => Some(nfc_path(p)),
+            ListedAt::Recovered(_) => None,
+        };
+        // (The refused item is the listed one, or, for an edit the
+        // rights refuse that was kept as a conflict copy (R9), the file
+        // the copy is of.)
+        let refused_unread = |p: &str| {
+            facts
+                .history
+                .refused_against_held_rights_unread(facts.device_name, p)
+        };
+        let of_the_item = |p: &str| {
+            refused_unread(p)
+                || crate::name::parse_conflict_name(base_name(p)).is_some_and(|c| {
+                    let original = format!("{}{}", c.stem, c.ext);
+                    let folder = parent_path(p);
+                    refused_unread(&if folder.is_empty() {
+                        original.clone()
+                    } else {
+                        format!("{folder}/{original}")
+                    })
+                })
+        };
+        if matches!(
+            Reason::parse(code),
+            Reason::ReadOnlyEdit | Reason::ReadOnlyCreate | Reason::ReadOnlyMove
+        ) && item.is_some_and(|p| of_the_item(&p))
+        {
+            out.push(violation(
+                Guarantee::I10,
+                step,
+                Some(facts.device_name),
+                Some(at.path()),
+                "after a 403 no_permission against the rights the device holds, the mounts read again before the item is listed for rights (the lead's ruling of 2026-12-05, R46)".into(),
+                format!("{at:?} listed as {code:?} with no mounts answer since the refusal"),
+            ));
+        }
         let (expected, wrong) = if outside {
             ("names outside sync in no listing (3.17, R16, R21)", true)
         } else {
