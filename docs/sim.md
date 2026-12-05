@@ -526,15 +526,17 @@ Rules of the judging that the review of 2026-11-27 asked for:
   there. An engine that asks again for the same mount and side first did
   not take the approval, and the count stands.
 - The world's rules on mounts by what the device was told (the lead,
-  2026-12-04). A device is told of its mounts by every answer to
-  `mounts`, `changes`, `tree` or `wait` it received. A present mount (as
+  2026-12-04). A device is told of its mounts by the answer to `mounts`
+  alone (an answer to `changes` or `wait` with a changed tag says that
+  something changed, not which mount left). A present mount (as
   told) whose folder the device's person removed is listed
   `mount_root_missing` and its folder is not made again, until the
   device is told the mount left, its database is lost or a replaced
   root is confirmed; what the person puts at that place, a file or a
   folder, full or empty, is theirs and listed `mount_place_taken` (an
   empty folder becomes the root only of a mount that arrives or moves
-  there). The folder is looked for where the device holds it, also
+  there). A removal counts only of the folder the device held as the
+  mount's by its own record (a settled point, or the engine's row). The folder is looked for where the device holds it, also
   after Hearth moved the mount. No delete goes to Hearth inside a mount
   that had left by the last answer the device received.
 - The world's rules on listings added on 2026-12-04. `name_not_holdable`
@@ -553,6 +555,11 @@ Rules of the judging that the review of 2026-11-27 asked for:
   compares names (`.hearthsync` at the root, `*.hearthtmp` anywhere).
   An item only Hearth has, listed with all below it, is left out by
   Hearth's own path also below a folder compared through a pair.
+  `read_only` is true also by the last `no_permission` refusal the
+  device received for the item, with the same retry bound;
+  `mount_place_taken` also of a person's file at a mount's place. I9
+  leaves out a file a person made, copied or wrote under a name of a
+  conflict copy's form.
 - The model's adapter keeps, of two bases at one path, the row of the
   node that is leaving: the one whose entry left Hearth, or whose item
   left the device (quick 21099: a file made a folder while its delete
@@ -754,7 +761,7 @@ words, which the model does not know:
     fault "<device>" race edit|rename|move|delete|remake|remake-full <n> [then-scan]
     fault "<device>" place file|folder "<path>" <n>
     fault "<device>" place-at-copy file|folder "<path>"
-    fault "<device>" after-crash edit|remake|remake-full "<old>" "<new>"
+    fault "<device>" after-crash <n> edit|remake|remake-full "<old>" "<new>"
                                             at the n-th step that starts with an
                                             operation in flight on an item of
                                             the disk, the person changes that
@@ -838,6 +845,21 @@ the step that makes the copy, so the runner works it out from the plan
 restart's first step (`fault after-crash`: the item is at its old
 place, at its new one, or at neither, between the operation's two
 renames); no watcher tells the engine of it. `remake-full`, `place`,
+More families of the same kind, each a table in generate.rs (2026-12-05):
+`races/recrash-*` (a second crash inside the recovery from the first;
+`after-crash <n>` names the death it follows), `races/pair-*` (a
+folder's rename or delete with a transfer of a file in it in flight),
+`races/two-*` (two devices change one item offline, one is cut by a
+crash when it comes online), `<scene>-nfs|-ntfs|-apfs|-fat` (the local
+race, place and seven crash families with Lap's volume changed),
+`races/rights-*` (a share made read-only under an operation, and
+writable again with two hours passing), `races/restore-*` (Hearth
+restored under an operation), `races/late-answer-*` (a mass-change
+pause answered after the plan changed), `races/full-*` (the disk full
+at each write of an operation) and `races/clock-*` (the device's clock
+moved between conflict copies of one file). A range in such a table
+ends where the operation's cuts do: a numbered fault that never
+happens is a finding in a named scenario.
 `place-at-copy` and `after-crash` are for named scenarios; the
 generator draws neither, so a seed's run is what it was.
 The content a race saves is `c90000` for the scenario's first race,
