@@ -9,10 +9,14 @@ names/from-hearth-to-every-volume M10 I10 unsyncable items listed and untouched[
 # ends at a settle the engine does not look at the denied place again
 # within a slow period; the world now finds it too.
 regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name E86 I10[World]+I10 unsyncable items listed and untouched[Model] @"n1.md/n2.txt"
-# E85 as the owner ruled (2026-12-06, "Hearth is source of truth"): the
-# engine at 4c757c7 still keeps the synced c2 Hearth replaced in the
-# computer's trash; the engine's author is reverting that rule.
-regressions/e85-a-replace-made-in-a-share-without-versions-then-moved-home E85 expect[Run]
+# M11: the model's I1 is still the rule before R55 (the owner's ruling of
+# 2026-12-06, "Hearth is source of truth", amended by R56): it holds a
+# synced content Hearth's own change took, on primary storage, as lost
+# where the engine (c11e9a4) and the world follow Hearth. For the model's
+# author.
+regressions/e85-a-replace-made-in-a-share-without-versions-then-moved-home M11 I1 no saved bytes lost[Model] @"Team (2)/f3.txt"
+regressions/e85-a-replace-made-in-a-share-without-versions-then-moved-home-after-a-local-edit M11 I1 no saved bytes lost[Model] @"f5.txt"
+regressions/sim-a-departed-base-keeps-its-row-beside-a-new-item M11 I1 no saved bytes lost[Model] @"d9"
 # E87: a file whose edit and move Hearth refused for a lock stays listed
 # locked after the web deleted the locked file; the engine's (4c757c7).
 regressions/e87-a-locked-file-deleted-on-the-web-is-no-lock-for-the-device E87 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"d1/f8.txt"
