@@ -131,9 +131,10 @@ recognises a folder by what the disk reports:
   `Engine::held_elsewhere`.
 
 With a birth time on both readings, the stored picture's and the disk's,
-the birth time decides alone: equal is the same folder, another is a
-new folder under a reused number. A folder at its own place that is not
-the known one is then read by the rules after rule 1: in home, rule 2
+the birth time decides alone: equal or earlier is the same folder
+(`same_birth`; limits 6 and 7 below), later is a new folder under a
+reused number. A folder at its own place that is not the known one is
+then read by the rules after rule 1: in home, rule 2
 keeps its node by the name (the folder stays on Hearth, what it held is
 deleted there and what is new in it is created: the person's change,
 exactly); a mount's folder this device synced is never taken by rule 2
@@ -327,6 +328,142 @@ times nothing is read (`tests/nb_folder_acts.rs`).
 Tests: `tests/mount_folder_remade.rs` (the simulator's seeds 20943 and
 20837), on the test kit's volume that reuses numbers
 (`FakeFs::reuse_freed_ids`), with and without birth times.
+
+What a real disk answers is checked apart from the engine, in
+`crates/fs/tests/real_disk_identity.rs`: through the reading the
+engine's `fs::Meta` is built from (`hearth_sync_fs::identity::read`), in
+a scratch folder of the build directory on each system CI runs (ext4,
+APFS, NTFS), and on Linux a second time on a volume without birth times
+(an ext2 image the workflow mounts and names in `HEARTH_FS_NOBIRTH_DIR`;
+unset, those tests print that they did not run). Each test names the
+rule above that leans on it: a birth time is reported only where the
+volume keeps one; a rename keeps number and birth time and a copy has
+its own number; a save by replacement puts another number at the name
+and a save in place shows in size or time; a case-only rename in two
+steps keeps the identity; a file and a folder at one name are never
+confused; no two items share a number. Where the systems differ the
+answer of each is asserted, and what a system answers is printed before
+it is judged, with the volume's file system as the system names it. On
+Windows every scene runs a second time on the system drive.
+
+What the real disks answered (the runs of 2026-12-05 on CI's three
+systems and on the test machine; each line is asserted by a scene, so a
+system that comes to answer otherwise fails the run):
+
+| | ext4 | ext2, 128-byte inodes | APFS | NTFS |
+| --- | --- | --- | --- | --- |
+| Birth time reported | yes | no (none, never zero) | yes | yes |
+| Moved by a write, a rename, children, permissions, an attribute, a later modification time | no | - | no | no |
+| Moved by a modification time set before it | no | - | yes: back to that time, never forward (file and folder) | no |
+| A copy by the system's call | new number, own birth time | new number | new number, the original's birth time (a clone) | new number, own birth time |
+| Number of an item made again at its name, 200 lives | comes back (109 to 200 of 200) | comes back (200 of 200) | never | never |
+| Old number and old birth time together | only within one step of the clock (0 to 198 of 200, by kernel) | - | never | never |
+| Old birth time under another number | within one clock step | - | never | 70 of 200 files, 83 of 200 folders (tunnelling) |
+| A number seen twice in 4,021 items made in turn | about 3,900 | 4,017 | 0 | 0 |
+| At the name after a save by replacement | new number, new file's birth time | new number | new number, new file's birth time | new number, new file's birth time (not tunnelled) |
+| Change time | moves with a rename and a hidden edit | the same | the same | not read (0) |
+
+Two of these the real-disk branch found before the rule took them in;
+the facts are held by its tests:
+
+- APFS moves a birth time. A modification time set before an item's
+  birth time (`touch -t`, `rsync -t`, an archive tool, on a file or a
+  folder that exists) moves the birth time back to it; the number
+  stays. Read as "equal is the same", a share's folder so touched
+  would be another folder; the rule therefore takes a birth time equal
+  to or earlier than the known one as the same item (`same_birth`,
+  limit 7 above, which holds what it leaves open). A clone carries its
+  original's birth time. What holds on APFS is the number: none was
+  handed out a second time.
+- NTFS gives an item made again at a name the old item's creation time
+  in about a third of the lives (tunnelling), under another number. The
+  rule compares the number first, so it reads them apart.
+
+Limit 6, on a volume with birth times (measured on ext4; the others
+above are of volumes without): an item made again under its number has
+another birth time unless both were made within one step of the
+volume's clock. A birth time has the grain of that clock (on ext4 the
+kernel's tick, a few milliseconds), and ext4 hands the freed number out
+again at once: in a loop on the test machine a file deleted and made
+again at once had the number and the birth time it had in about three
+lives of four, a folder the same. An item the engine has known across a
+look cannot be met this way unless it was made, read, removed and made
+again within that step; then the remade item reads as the known one,
+and what it holds as the person's changes to it. The real-disk tests
+hold ext4 to exactly this: the pair comes back only while the volume's
+clock has not stepped since the first was made, and never after
+(`an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step`,
+`an_item_that_lived_a_clock_step_is_never_the_pair_it_was_when_made_again`).
+APFS and NTFS handed no number out again in the tests' runs, and the
+tests assert it.
+
+### The written limits, in plain words
+
+What the engine is known not to get right, each written in full where
+its rule is (above, and the decisions named). None loses a file of the
+person's from the device; the ones that send or remove something on
+Hearth say so.
+
+On a volume that keeps no birth times and gives a freed file number to
+the next new item (NFS exports, some FUSE and network file systems; not
+ext4, APFS, NTFS or HFS+), when a share's or home's synced folder is
+deleted and a folder is made at its place under the same number
+between two looks of the engine:
+
+1. Made again empty: it reads as the person emptying it. The mount's
+   files are deleted on Hearth (behind the mass-change question when
+   there are many, into Hearth's trash where the mount has one).
+2. Made again holding something under a name the mount had: it reads
+   as the old folder. All it holds is sent into the mount: a file
+   under an old name replaces Hearth's file as an edit, the rest goes
+   up as new, and the mount's files not there are deleted on Hearth.
+   In a share, the person's content reaches the other people of the
+   share.
+3. Every known file of the folder replaced by other names, with no
+   delete of the folder: it reads as made again. The mount stops,
+   listed; nothing is sent or deleted. The person moves their folder
+   off the place and asks to sync the share again.
+4. The folder a share that left kept on the disk, made again with an
+   old name in it: when the share comes back, what it holds goes into
+   the share (a differing file as a conflict copy beside the share's,
+   the rest as new). Nothing of the share is deleted.
+5. A share synced empty whose folder is deleted and made again with
+   files: the files are sent into the share. Nothing on such a volume
+   tells this from the person putting the first files into the empty
+   share, and refusing it would refuse that too.
+
+On a volume with birth times:
+
+6. An item deleted and made again under its number within one tick of
+   the volume's clock (on ext4 a few milliseconds) has the old birth
+   time too, and reads as the old item: what it holds reads as the
+   person's changes to it. The engine must have read the first item
+   inside that same tick to be misled.
+7. An item deleted and made again under its reused number after the
+   computer's clock was set back past the old item's birth time reads
+   as the old item, with the costs of limits 1, 2 and 5. It needs a
+   clock step backwards longer than the old item's whole life.
+
+On every volume:
+
+8. A save into a file that keeps its size and puts the old
+   modification time back, made in the few calls between a download
+   landing at its name and the engine's record of it (or into the old
+   file of a download being undone), in the same run: the file is
+   recorded with Hearth's content. The person's save is not sent until
+   the file changes again; it is never lost, since a file's content is
+   compared before anything replaces or removes it.
+
+And one consequence of the rules, not a fault (the third review's N1;
+the decision of 2026-12-05 on steps finished from the journal): when a
+download of Hearth's new content has landed on the device and the
+person saves over that file, or makes another file at its name, before
+the engine records the download (after a crash or a power cut in
+between, or in the same run), the person's file goes up as an edit of
+Hearth's new content. On a mount that keeps versions Hearth's content
+becomes a version. On a mount without versions it is gone from Hearth,
+as after any save over a synced file, and the person may never have
+seen it.
 
 ### A mount's folder gone from the disk: what is remembered, and until when
 

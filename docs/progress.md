@@ -72,6 +72,132 @@ docs/decisions.md has each point in full. One commit per item.
   while the finished full scan ran: a step reads the disk before it
   runs an operation, so no scene has such a move; reason at the code).
 
+## 2026-12-05: real disks held to the identity rules (branch core-fix-realdisk)
+
+Tests only, and the one reading they need; no rule of the engine
+changed, no public type of the core changed.
+
+Done:
+
+- `crates/fs/src/identity.rs`: `identity::read(path)`, one look at one
+  item as the core's `fs::Meta` (kind, number, birth time, size, times)
+  on Linux (statx), macOS (lstat) and Windows (one handle, the 128-bit
+  file id). For the owner of `crates/fs`: the Linux layer on the client
+  branches builds its `Meta` in `LinuxFs::meta` from a statx mask
+  without `BTIME` and has no `birth_ns` yet; when it meets this branch
+  it should build from `identity` (or the tests be pointed at it), so
+  that what is tested is what the engine reads. That crate there
+  forbids `unsafe`; the Windows file id here needs one small block.
+- `crates/fs/tests/real_disk_identity.rs`: twelve scenes (fourteen
+  after the corrections below), each run on
+  the build directory's volume (with birth times) and, on Linux, on a
+  volume without (`HEARTH_FS_NOBIRTH_DIR`). The list and the rule each
+  leans on are in the file.
+- `.github/workflows/ci.yml`: the ubuntu runner makes and mounts an ext2
+  image with 128-byte inodes and sets the variable.
+
+Ran on the test machine (Linux x86, ext4 under the build directory),
+`cargo test -p hearth-sync-fs`, with clippy and the format check: 23
+passed, 1 failed (ruled on below). The scenes without birth times did not run there (no
+right to mount; they printed so); with the variable pointed at a tmpfs
+they fail as they must ("reports birth times").
+
+Ruled by the lead the same day: ext4 gives an item deleted and made
+again at once its old number and birth time (148 of 200 lives of a file,
+156 of 200 of a folder, on the test machine), because a birth time has
+the grain of the kernel's clock tick. It is the disk's truth: the scene
+now asserts that the pair comes back only while the volume's clock has
+not stepped since the first was made
+(`an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step`),
+and the wording that claimed more is corrected (crates/core/src/fs.rs,
+a comment; docs/core-design.md, limit 6). No rule changed. With
+origin/core-fix merged, the fs crate's tests, clippy and the format
+check pass on the test machine.
+
+The run on GitHub's three systems (726af2f): it compiled and passed
+clippy on all three. Linux, 24 of 24, the ext2 volume without birth
+times among them (the number came back in 200 of 200 lives there).
+macOS: one failure, the predicted one: APFS moved a file's birth time
+to a modification time set before it. Windows: two failures, both my
+assertion of tunnelling: a remade file and the file a save by
+replacement leaves had a new creation time.
+
+The corrections, by the lead's ruling: Windows asserts the number only
+and prints whether the creation time was tunnelled; the macOS scene
+asserts what is true (number unchanged, birth time never later) and
+ext4 and NTFS that nothing moves, over two sets back and one forward;
+two new scenes, `a_birth_time_moves_by_no_other_act` (permissions, an
+attribute, a write, children, a later modification time, a rename) and
+`a_number_handed_out_again_over_two_thousand_lives` (asserted never on
+APFS); every scene prints what it read before it asserts. 28 of 28 on
+the test machine; macOS and Windows wait for the next run.
+
+The second run (b090ed9) passed on all three systems. Measured:
+
+| | ext4 | ext2, 128-byte inodes | APFS | NTFS |
+| --- | --- | --- | --- | --- |
+| Birth time reported | yes | no (none, never zero) | yes | yes |
+| Moved by a write, a rename, children, permissions, an attribute, a later modification time | no | - | no | no |
+| Moved by a modification time set before it | no | - | yes: back to that time, never forward (file and folder) | no |
+| A copy by the system's call | new number, own birth time | new number | new number, the original's birth time (a clone) | new number, own birth time |
+| Number of an item made again at its name, 200 lives | comes back (109 to 200 of 200) | comes back (200 of 200) | never | never |
+| Old number and old birth time together | only within one step of the clock (0 to 198 of 200, by kernel) | - | never | never |
+| Old birth time under another number | within one clock step | - | never | 70 of 200 files, 83 of 200 folders (tunnelling) |
+| A number seen twice in 4,021 items made in turn | about 3,900 | 4,017 | 0 | 0 |
+| At the name after a save by replacement | new number, new file's birth time | new number | new number, new file's birth time | new number, new file's birth time (not tunnelled) |
+| Change time | moves with a rename and a hidden edit | the same | the same | not read (0) |
+
+After it: the asserts are tightened to what was measured (APFS: the
+birth time is exactly the earlier of what it was and the modification
+time set; a clone has the original's birth time and another number;
+NTFS: no number twice in 4,021); every line of the log names the
+volume's file system as the system gives it (on Windows with the drive,
+serial and flags); on Windows every scene runs again on the system
+drive. 28 of 28 on the test machine; macOS and Windows wait for the
+third run.
+
+Open:
+
+- For the engine author, through the lead: on APFS a birth time is not
+  stable and a clone shares its original's (docs/core-design.md, "A
+  folder's identity", the table and the two points after it).
+  `fs::Meta::birth_ns` still says "it never changes for one item"; no
+  engine code or comment was changed for it here.
+- Unproven until the third run: the tightened asserts on macOS and
+  Windows, the volume names, the scenes on the system drive.
+- The first two runs' Windows volume (D:) was never named; the third
+  run's log says what it is.
+
+For the client layer (the owner of `crates/fs`):
+
+- `LinuxFs::meta` on the client branches must build its `Meta` from
+  `identity::read`'s reading (its statx mask has no `BTIME`, and its
+  `Meta` no `birth_ns`), or these tests be pointed at `LinuxFs`:
+  otherwise what is tested is not what the engine reads.
+- That crate has `#![forbid(unsafe_code)]`; the Windows 128-bit file id
+  needs one small `unsafe` block (std's `file_index` is not stable).
+  One of the two gives way at the merge.
+- `list_dir` against `stat`: no listing exists to test. A Windows
+  directory enumeration returns sizes and times cached in the folder's
+  entry, which can lag the file's own, and 64-bit ids only; the listing
+  needs a scene of its own that holds it equal to `identity::read`.
+- Windows change time: `identity` reports `ctime_ns` 0 (`fs::Meta`: "0
+  where the OS has none"), so an edit of the same length with its
+  modification time put back reads as no change there (asserted in
+  `the_change_time_moves_with_a_rename_and_with_a_hidden_edit`). NTFS
+  keeps a change time (`FILE_BASIC_INFO::ChangeTime`); reading it is a
+  decision for the layer.
+- FAT and exFAT on Windows are untested: the file index comes from the
+  place of the entry in its folder, and tunnelling gives a name deleted
+  within 15 seconds its old creation time, so a folder made again may
+  have the number and the birth time it had, for longer than one clock
+  step. A virtual disk on the Windows runner could hold a scene.
+- `exchange` on macOS (`renamex_np`) and Windows (`ReplaceFileW`) is
+  untested: only Linux has the call here.
+- A mount point or an item of another device as `Special`, and
+  `FileId::volume` against `Fs::volume()`, need the sync root and are
+  the layer's, not `identity`'s.
+
 ## 2026-12-04 (night): the core author's round on core-fix (review-core7's findings, the simulator's seeds, two merges)
 
 docs/decisions.md has each point in full; this is the list, what ran,
