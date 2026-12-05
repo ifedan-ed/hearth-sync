@@ -2638,6 +2638,10 @@ fails on 3b3f891:
   rule, so a clash anywhere in the round took such a folder off the
   device. The loop now spreads by the same rule
   (`spread_what_is_hearths_alone`).
+- C11 (checker; seed 2530 again on 691ec56):
+  `check_kept_out_of_unheld_folders` forgot the rows a device held at a
+  lost database or an accepted replaced root, not at a restore, whose
+  resync has no history either; a restore now ends them too.
 - C9 (open, the guard): 10411, 16037, 30253. A pause shown while an
   approval runs names, by the stand-in's rule of seed 6630, the running
   approval's counts whose items are still in the plan; the checker's MR2

@@ -54,7 +54,9 @@ with model-fix 40c1e7e, every suite green (regressions 679), clippy and
 fmt clean. Then C10, new since 2d15e0e (spans on 48b8f13: 1696, 2530,
 3410): the merge's name-clash loop undid stage 8's keeping of a folder
 Hearth moved into one the device cannot hold; its test fails on model-fix
-0032a5e and passes here, every suite green. Open: C9, a pause shown during an approval naming a count
+0032a5e and passes here, every suite green. And C11 (seed 2530 again,
+after a restore): `check_kept_out_of_unheld_folders` now forgets the rows
+held before a restore, as before a lost database. Open: C9, a pause shown during an approval naming a count
 under the line (10411, 16037, 30253), the guard's (model-fix-guard).
 Built against the contract pin in `CONTRACT`. Logs and the seed table in
 the worktree's .work (seeds-table.md, REPORT-final.md).
