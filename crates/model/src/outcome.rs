@@ -3003,11 +3003,11 @@ impl Window {
         }
     }
 
-    /// Whether the window's outcome is exact at its settled point `after`
-    /// once the items of the mounts in `rights_unread`, and those at the
-    /// `refused_places`, are left out: no rename, move or copy crossed the
-    /// edge of one of them.
-    fn exact_beside_rights_unread(&self, after: &Snapshot) -> bool {
+    /// The renames, moves and copies of the window that cross the edge of
+    /// a mount in `rights_unread`, or of a refused place: their two ends
+    /// are set aside with that mount (the tenth review's finding 6: such a
+    /// crossing made the whole window inexact, for every mount).
+    fn crossing_unread_edges(&self, after: &Snapshot) -> Vec<&(String, String)> {
         let unread = |p: &str| {
             after
                 .server
@@ -3017,15 +3017,17 @@ impl Window {
         let refused = |p: &str| self.refused_places.iter().any(|r| is_within(p, r));
         self.crossings
             .iter()
-            .all(|(from, to)| unread(from) == unread(to) && refused(from) == refused(to))
+            .filter(|(from, to)| unread(from) != unread(to) || refused(from) != refused(to))
+            .collect()
     }
 
     /// Whether the violation `v` of the exact statement is of an item of
     /// a mount in `rights_unread` (as Hearth's mounts stand at `after`),
-    /// or at one of the `refused_places`: the item there, or what is
-    /// below it. (A conflict copy an edit the rights refuse becomes, R9,
-    /// comes only where the rights read differ from those held, and the
-    /// whole mount is then in `rights_unread`.)
+    /// at one of the `refused_places` (the item there, or what is below
+    /// it), or at either end of a crossing of their edge. (A conflict copy
+    /// an edit the rights refuse becomes, R9, comes only where the rights
+    /// read differ from those held, and the whole mount is then in
+    /// `rights_unread`.)
     fn of_rights_unread(&self, v: &Violation, after: &Snapshot) -> bool {
         v.path.as_deref().is_some_and(|p| {
             let p = nfc_path(p);
@@ -3034,6 +3036,10 @@ impl Window {
                 .mount_of(&p)
                 .is_some_and(|(_, m)| self.rights_unread.contains(&m.id))
                 || self.refused_places.iter().any(|r| is_within(&p, r))
+                || self
+                    .crossing_unread_edges(after)
+                    .iter()
+                    .any(|(from, to)| is_within(&p, from) || is_within(&p, to))
         })
     }
 
@@ -3176,7 +3182,6 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
             Event::Settled => {
                 if w.clean
                     && w.changed.len() <= 1
-                    && w.exact_beside_rights_unread(&step.after)
                     && set_aside.crossed_by(&w.crossings, &step.after)
                     && let Some(found) = compare_exact(trace, &w, i)
                 {

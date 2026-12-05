@@ -2440,6 +2440,18 @@ replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
 
+### The tenth review's finding 6: a crossing at a share's edge (2026-12-05)
+
+A rename, move or copy across the edge of a mount whose rights a device
+held otherwise than Hearth (or of a refused place) made the whole window
+inexact, for every mount: a person's rename in another share, undone and
+unsent, passed. Now such a crossing sets aside only its two ends (and
+what is below them) with that mount (`Window::crossing_unread_edges`);
+the rest of the window is exact.
+`review10_rights_finding_3_an_undo_in_another_mount_is_judged_whatever_crossed_a_share_with_rights_unread`
+(failing on c069d44: .work/logs3/f6-old.log), its twin
+`review10_rights_holds_the_undo_without_the_crossing_or_the_rights_change_is_reported`.
+
 ### The tenth review's findings 4 and 5: `earlier_places` by identity (2026-12-05)
 
 `History::earlier_places` followed renames back by path alone, so a new
