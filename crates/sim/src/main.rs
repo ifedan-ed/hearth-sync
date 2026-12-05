@@ -177,7 +177,12 @@ fn conclude(
     }
 }
 
-fn run_files(files: &[String], model: bool, verbose: bool) -> Result<(), Failed> {
+fn run_files(
+    files: &[String],
+    model: bool,
+    verbose: bool,
+    model_trace: bool,
+) -> Result<(), Failed> {
     let mut failed = 0;
     let (mut steps, mut runs) = (0, 0);
     for f in files {
@@ -198,10 +203,13 @@ fn run_files(files: &[String], model: bool, verbose: bool) -> Result<(), Failed>
         // keeps such an act when taking it out changes the run). Every
         // other file is a named scenario, held to all it says.
         let archived = text.lines().any(|l| l.starts_with("# status:"));
-        let cfg = if archived {
-            RunConfig::generated()
-        } else {
-            RunConfig::named()
+        let cfg = RunConfig {
+            model_trace,
+            ..if archived {
+                RunConfig::generated()
+            } else {
+                RunConfig::named()
+            }
         };
         let r = judged(&sc, &cfg, model);
         runs += 1;
@@ -608,7 +616,10 @@ fn command(args: &[String]) -> Result<(), Failed> {
                     "{cmd} needs scenario files, or names of generated scenarios, that exist"
                 )));
             }
-            run_files(&files, model, cmd == "replay")
+            // `--model-trace`: the model's trace at every step in the log
+            // (shown with `replay`).
+            let model_trace = args.iter().any(|a| a == "--model-trace");
+            run_files(&files, model, cmd == "replay", model_trace)
         }
         "archive" => replay_archive(args, model),
         "seeds" => seeds(args, model),

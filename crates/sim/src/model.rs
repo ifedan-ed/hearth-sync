@@ -311,10 +311,14 @@ pub fn judged_run(sc: &Scenario, cfg: &RunConfig) -> RunReport {
         .collect();
     // With each such step the few before it: what a step found wrong was
     // often made a step or two earlier.
-    let shown: BTreeSet<usize> = named
-        .iter()
-        .flat_map(|i| i.saturating_sub(STEP_NOTE_BEFORE)..=*i)
-        .collect();
+    let shown: BTreeSet<usize> = if cfg.model_trace {
+        (0..trace.steps.len()).collect()
+    } else {
+        named
+            .iter()
+            .flat_map(|i| i.saturating_sub(STEP_NOTE_BEFORE)..=*i)
+            .collect()
+    };
     for i in shown {
         r.log.extend(step_note(&trace, i));
     }
