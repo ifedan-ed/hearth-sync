@@ -2740,9 +2740,9 @@ impl<'a> Planner<'a> {
         };
         if self.local_cycle(rec.node, place.parent)? {
             // The folder it should go into is, on disk, inside it: what
-            // holds that folder inside it, its own child on the way down
-            // (the folder itself where it is a direct child), moves out
-            // first. It may itself be waiting, through others, for a name
+            // holds that folder inside it moves out first, the folder on
+            // the way down that Hearth places out of it
+            // (`child_on_the_way`). It may itself be waiting, through others, for a name
             // this node holds (E82: a child further up the way moving out
             // was not followed, and the circle was not seen).
             let Some(inside) = self.child_on_the_way(rec.node, place.parent)? else {
@@ -5043,35 +5043,65 @@ impl<'a> Planner<'a> {
         Ok(Decision::Record(vec![Write::DelNode(rec.node)]))
     }
 
-    /// Whether putting `node` into `parent` on disk would put a folder
-    /// into itself.
-    /// The child of `node` on disk on the way down to `inside` (a folder
-    /// that is, on disk, inside it; `local_cycle`): the folder that must
-    /// leave `node` for `node` to go into `inside`. None where `inside` is
+    /// The folder that must leave `node` for `node` to go into `inside`
+    /// (a folder that is, on disk, inside it; `local_cycle`): of the
+    /// folders on the way down from `node` to `inside` (its child on that
+    /// way first, `inside` last), the first whose place on Hearth is out
+    /// of `node` (its move takes it, and what is below it, out of the
+    /// way); where none is, its child on that way. None where `inside` is
     /// not inside it.
+    ///
+    /// E82: the person moves `a` into `b` and `b` into `c`, Hearth moves
+    /// `c` into `a`, makes a new `c` and moves `b` into it: `b`, the child
+    /// on the way down from the old `c` to `a`, leaves. The tenth review's
+    /// search (every small circle of folder moves, F4): Hearth moves `a`,
+    /// not `b`, into the new `c`; `b` stays in the old `c`, and waited on,
+    /// it never moved, the circle was not seen, and four nodes were listed
+    /// `Stuck`. What leaves is `a`, deeper down the way.
     fn child_on_the_way(
         &self,
         node: NodeId,
         inside: Option<NodeId>,
     ) -> StoreResult<Option<NodeId>> {
+        // The way up from `inside` to `node`'s child, `inside` first.
+        let mut way = Vec::new();
         let mut cur = inside;
+        let mut reached = false;
         for _ in 0..100_000 {
             let Some(c) = cur else {
-                return Ok(None);
+                break;
             };
+            way.push(c);
             let up = self
                 .store
                 .node(c)?
                 .and_then(|r| r.local)
                 .and_then(|l| l.parent);
             if up == Some(node) {
-                return Ok(Some(c));
+                reached = true;
+                break;
             }
             cur = up;
         }
-        Ok(None)
+        if !reached {
+            return Ok(None);
+        }
+        for &c in way.iter().rev() {
+            let Some(rec) = self.store.node(c)? else {
+                continue;
+            };
+            if let Some(there) = self.remote_place(&rec)?
+                && self.local_place(&rec).as_ref() != Some(&there)
+                && !self.local_cycle(node, there.parent)?
+            {
+                return Ok(Some(c));
+            }
+        }
+        Ok(way.last().copied())
     }
 
+    /// Whether putting `node` into `parent` on disk would put a folder
+    /// into itself.
     fn local_cycle(&self, node: NodeId, parent: Option<NodeId>) -> StoreResult<bool> {
         let mut cur = parent;
         let mut guard = 0;

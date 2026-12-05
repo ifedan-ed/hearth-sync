@@ -179,7 +179,17 @@ impl<S: Store> Engine<S> {
         if stored.is_some() {
             pending.push(Write::DelMeta(MetaKey::NameKeys));
         }
+        // The nodes this rebuild let go of (`let_go_of_local_below`). The
+        // store does not see the writes still waiting in the chunk, so a
+        // folder let go of still reads as held there: walked on, its
+        // children were keyed again after their let-go, a local row put
+        // back under a folder with none, and every start after failed on
+        // the store's unique key (the tenth review, F2).
+        let mut gone = BTreeSet::new();
         for n in self.store.all_nodes()? {
+            if gone.contains(&n) {
+                continue;
+            }
             let Some(local) = self.store.node(n)?.and_then(|r| r.local) else {
                 continue;
             };
@@ -193,7 +203,7 @@ impl<S: Store> Engine<S> {
                 self.rebuild_write(&mut pending, Write::PutLocal(local))?;
             }
             if local.kind == Kind::Folder {
-                self.name_keys_of_folder(n, &mut pending)?;
+                self.name_keys_of_folder(n, &mut pending, &mut gone)?;
             }
         }
         pending.push(Write::PutMeta(MetaKey::NameKeys, rule));
@@ -223,7 +233,15 @@ impl<S: Store> Engine<S> {
     ///    moves to a parking key no name can have (`parking_key`), then to
     ///    its new key.
     /// 3. Otherwise each changed row takes its new key.
-    fn name_keys_of_folder(&mut self, folder: NodeId, pending: &mut Batch) -> EngineResult<()> {
+    ///
+    /// `gone` holds every node the rebuild has let go of so far, and gains
+    /// those this folder lets go of.
+    fn name_keys_of_folder(
+        &mut self,
+        folder: NodeId,
+        pending: &mut Batch,
+        gone: &mut BTreeSet<NodeId>,
+    ) -> EngineResult<()> {
         // (node, old key, new key) of each child the scanner could key; a
         // name that is not UTF-8 never has a row.
         let mut rows: Vec<(NodeId, NameKey, NameKey)> = Vec::new();
@@ -248,7 +266,7 @@ impl<S: Store> Engine<S> {
             let_go.extend(ranked.into_iter().skip(1).map(|(_, n)| n));
         }
         for &n in &let_go {
-            self.let_go_of_local_below(n, pending)?;
+            self.let_go_of_local_below(n, pending, gone)?;
         }
         let changed: Vec<(NodeId, NameKey, NameKey)> = rows
             .into_iter()
@@ -286,8 +304,14 @@ impl<S: Store> Engine<S> {
     /// A row's local picture and base let go, and those of everything
     /// below it, deepest first (a row's folder always has its own while
     /// the row has one: the store's promise, kept at every write), each
-    /// node marked to be planned again.
-    fn let_go_of_local_below(&mut self, top: NodeId, pending: &mut Batch) -> EngineResult<()> {
+    /// node marked to be planned again. Each is added to `gone`, so that
+    /// the rest of the rebuild keys nothing below it.
+    fn let_go_of_local_below(
+        &mut self,
+        top: NodeId,
+        pending: &mut Batch,
+        gone: &mut BTreeSet<NodeId>,
+    ) -> EngineResult<()> {
         let mut order = Vec::new();
         let mut stack = vec![top];
         while let Some(n) = stack.pop() {
@@ -295,6 +319,7 @@ impl<S: Store> Engine<S> {
             stack.extend(self.store.local_children(n)?);
         }
         for n in order.into_iter().rev() {
+            gone.insert(n);
             self.rebuild_write(pending, Write::DelLocal(n))?;
             self.rebuild_write(pending, Write::DelSynced(n))?;
             self.rebuild_write(pending, Write::MarkDirty(n))?;
@@ -656,6 +681,14 @@ impl<S: Store> Engine<S> {
             }
         }
         self.commit(batch)?;
+        // Point 5 after a stop: the operations a stop left in the journal
+        // whose counted items news had overtaken (an approval no longer as
+        // shown, a mount left) go back together now, before any pass.
+        // Left to their own steps, the pass that comes first planned and
+        // counted the ones already turned back alone, under the line, and
+        // carried them out before the rest were turned back and the
+        // question came (the tenth review's F1, its approvals' half).
+        self.turn_back_overtaken_approvals(env)?;
         // Files in the temp folder that no operation names are taken in
         // once the mounts are known (`adopt_orphan_temps`).
         self.orphan_temps_pending = true;

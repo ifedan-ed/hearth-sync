@@ -707,13 +707,15 @@ impl<S: Store> Engine<S> {
     /// out: the question came at the 51st with 21 to 39 already removed
     /// (the sixth review, F5).
     ///
-    /// Called at the step of the first such operation found: news that
+    /// Called at the step of the first such operation found, and once at
+    /// every start (`start_recover`: a stop in the middle of this loop
+    /// leaves some turned back and the rest in the journal): news that
     /// overtakes an approval reaches the plan pass, which plans nothing of
     /// a node in the journal, and the first step after it finds the
     /// first one. One still leaving the journal afterwards (a download's
     /// temp file being cleared) holds the passes back until it has left
     /// (`turned_back_still_leaving`).
-    fn turn_back_overtaken_approvals(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+    pub(super) fn turn_back_overtaken_approvals(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
         for op in self.store.ops()? {
             if self.turned_back.contains(&op.id) {
                 continue;
@@ -722,8 +724,16 @@ impl<S: Store> Engine<S> {
             if ends.is_empty() {
                 continue;
             }
-            self.commit(ends)?;
+            // The operation goes back first, the marks end after: a stop
+            // between the two leaves the operation out of the journal and
+            // its old mark standing (one more question at most: the plan
+            // counts the item afresh where it is, and an approval whose
+            // print no longer matches carries nothing). The other order
+            // left, after a stop, an operation in the journal with no mark
+            // in any count, carried out with no question (the tenth
+            // review, F1).
             self.turn_back(env, op)?;
+            self.commit(ends)?;
         }
         Ok(())
     }
@@ -3194,7 +3204,18 @@ impl<S: Store> Engine<S> {
         // the state of a lost database), never created again to be
         // refused 409 `exists`.
         if op.kind == OpKind::UploadNew && op.state == OpState::Planned && op.attempt > 0 {
-            return self.settle_own_upload(&op, &rec, rec.local.as_ref());
+            if let Some(settled) = self.settle_creation_before_sending(&op, &rec, Kind::File)? {
+                return Ok(settled);
+            }
+            // Nothing made, and the file changed or went since the plan:
+            // planned again from what it is now.
+            if !rec
+                .local
+                .as_ref()
+                .is_some_and(|l| l.hash.is_some() && l.hash == op.expect_hash)
+            {
+                return fail(Fail::replan());
+            }
         }
         let as_planned = rec
             .local
@@ -3533,6 +3554,7 @@ impl<S: Store> Engine<S> {
     /// hash sent). It joins the creating node, and the base is the place
     /// and content sent. The base's local identity is the device item's
     /// if it is still there (a rename keeps it), else `NOT_ON_DISK`.
+    /// Nothing made: the node is planned again.
     fn adopt_own_creation(
         &mut self,
         op: &OpRow,
@@ -3540,19 +3562,34 @@ impl<S: Store> Engine<S> {
         l: Option<&LocalRow>,
         kind: Kind,
     ) -> EngineResult<Outcome> {
+        match self.own_creation_found(op, rec, l, kind)? {
+            Some(writes) => Ok(Outcome::Done(writes)),
+            None => fail(Fail::replan()),
+        }
+    }
+
+    /// The writes that adopt a creation's echo (`adopt_own_creation`),
+    /// or none when Hearth holds nothing this operation made.
+    fn own_creation_found(
+        &self,
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: Option<&LocalRow>,
+        kind: Kind,
+    ) -> EngineResult<Option<Vec<Write>>> {
         let (Some(parent), Some(name)) =
             (self.remote_id(op.target_parent)?, op.target_name.clone())
         else {
-            return fail(Fail::replan());
+            return Ok(None);
         };
         if rec.remote.is_some() {
-            return fail(Fail::replan());
+            return Ok(None);
         }
         let name = to_nfc(&name);
         let expect = match kind {
             Kind::File => match op.expect_hash {
                 Some(h) => Some(h),
-                None => return fail(Fail::replan()),
+                None => return Ok(None),
             },
             Kind::Folder => None,
         };
@@ -3587,14 +3624,36 @@ impl<S: Store> Engine<S> {
                 trashed: None,
                 removed_alone: false,
             };
-            return Ok(Outcome::Done(vec![
+            return Ok(Some(vec![
                 Write::DelRemote(c),
                 Write::DelNode(c),
                 Write::PutRemote(row),
                 Write::PutSynced(base),
             ]));
         }
-        fail(Fail::replan())
+        Ok(None)
+    }
+
+    /// E84 and the tenth review's F3: a creation tried before is settled
+    /// from the feed before it is sent again (`feed_read_since_asked`,
+    /// then `own_creation_found`). Found: adopted, nothing sent. Not
+    /// found: the try did not make it, and the same operation is sent
+    /// again with its count of tries, so its backoff keeps growing (`None`
+    /// here: the caller goes on to send). Planned again as a new
+    /// operation instead, every try started the backoff from its first
+    /// step: 1,439 creates in an hour of 503s where an edit sends 23.
+    fn settle_creation_before_sending(
+        &mut self,
+        op: &OpRow,
+        rec: &NodeRecord,
+        kind: Kind,
+    ) -> EngineResult<Option<Outcome>> {
+        if !self.feed_read_since_asked(op, rec)? {
+            return fail(Fail::new(Failure::Retry { after_s: None })).map(Some);
+        }
+        Ok(self
+            .own_creation_found(op, rec, rec.local.as_ref(), kind)?
+            .map(Outcome::Done))
     }
 
     /// A file up to the one-request size: read, hashed again, sent with its
@@ -3980,7 +4039,19 @@ impl<S: Store> Engine<S> {
         // somebody else's new folder and made again on the device; still
         // there, so it is one folder, never made again (E84).
         if op.attempt > 0 {
-            return self.settle_own_upload(op, &rec, rec.local.as_ref());
+            if let Some(settled) = self.settle_creation_before_sending(op, &rec, Kind::Folder)? {
+                return Ok(settled);
+            }
+            // Nothing made, and the folder moved or went since the plan:
+            // planned again from where it is now, never made at the place
+            // it left.
+            let at_target = rec.local.as_ref().is_some_and(|l| {
+                l.parent == op.target_parent
+                    && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name))
+            });
+            if !at_target {
+                return fail(Fail::replan());
+            }
         }
         let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
