@@ -3537,8 +3537,7 @@ impl<'a> Planner<'a> {
     }
 
     /// The first listed node on the way of waits from `start` (itself
-    /// included) that its listing holds where it is (`held_where_it_is`),
-    /// or the first that already waits inside a listing,
+    /// included), or the first that already waits inside a listing,
     /// each step given by `blocker_on_either_side`, with the nodes on the
     /// way before it; or none. The walk ends at `me` or another node seen
     /// before (a circle), at its end, or after 64 steps, as the circle
@@ -3560,8 +3559,7 @@ impl<'a> Planner<'a> {
             // a listing (its own wait leads there: the thirteenth review's
             // search, seed 242155, where the way passed a folder that
             // waited behind its listed folder of a name Hearth refuses).
-            if (self.problems.contains_key(&cur) && self.held_where_it_is(cur)?)
-                || self.waits_inside_a_listing(cur)?
+            if self.problems.contains_key(&cur) || self.waits_inside_a_listing(cur)?
             {
                 return Ok(Some((cur, way)));
             }
@@ -3677,21 +3675,6 @@ impl<'a> Planner<'a> {
             Some(b) => Ok(Some(b)),
             None => self.local_blocker(n),
         }
-    }
-
-    /// Whether a listed node is held from a place it should go to: its
-    /// place on the disk is not Hearth's for it (it has none there yet, or
-    /// another), so its listing is what keeps it where it is. A node
-    /// listed only for a note while it syncs on where it stands (a name
-    /// this device cannot hold, R10, kept here with Hearth's name shown)
-    /// holds nothing up: a wait through it is not inside its listing, and
-    /// waiting for it alone was waiting for ever while the folders around
-    /// it moved (the circle families on a Windows volume, seed 46913).
-    fn held_where_it_is(&self, n: NodeId) -> StoreResult<bool> {
-        let Some(rec) = self.store.node(n)? else {
-            return Ok(false);
-        };
-        Ok(self.local_place(&rec) != self.remote_place(&rec)?)
     }
 
     /// Whether a node is on disk somewhere else than Hearth's place for it,

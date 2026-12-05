@@ -746,9 +746,8 @@ the cell into its first step and checks that step's preconditions:
   twice as much for every level of a chain (the twelfth review's F2).
   A wait for any operation (here, and in `move_local`'s circle branch)
   whose waits lead to a listed item is a wait for that item instead
-  (`Planner::listed_on_the_way`; only a listed item its listing holds
-  from a place it should go to, `held_where_it_is`, not one listed for a
-  note while it syncs on; or a node already waiting inside a listing; the
+  (`Planner::listed_on_the_way`; any listed item, or a node already
+  waiting inside a listing; the
   way walked on whichever side each node moves, and woken by a change of
   any node on it, `Engine::watching`): the waiting node is inside its listing
   (E10), never listed `Stuck` (the twelfth review's F5); a new listing

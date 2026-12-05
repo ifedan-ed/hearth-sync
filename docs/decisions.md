@@ -21,15 +21,37 @@ Choices with lasting effect, and why. Newest first.
   nothing. The review's `known_stale_waits` (five cases of its search,
   on its oracle `waits_hold_when_decided_again`) fail at the merge of
   284ffdc and pass now.
+- `held_where_it_is` taken out: with the ways watched, a wait stops at
+  any listed node on its way. Its mutant "every listed node holds" was
+  no worse anywhere and better in the review's search at 150,000 cases:
+  two cases (2528, 62776) ended `Stuck` with the rule, none without
+  (f6-rc20.log against mutlogs3/z4-full.log); in 2528 the folder was
+  kept where it stands, listed, because Hearth has it in a folder this
+  device cannot hold, so its place on the disk read as its place, and the
+  folder waiting behind it was listed `Stuck`. 2528 is in the family's
+  known list.
 - F6: the ways' upkeep and the stall's reset have tests now:
   `Engine::stale_ways` (memory naming a node gone or no longer waiting)
   is empty at rest in O1, O2, P3 and P4; `a_stall_replan_is_reset_by_a_planned_operation`;
   and `known_mutant_cases` (six cases of the review's search: five end
   with stale waits when every listed node holds, one `Stuck` when the
   walk follows Hearth's side alone).
+- Mutants (mutlogs3/z*): the start's wake (z7) is killed by P1, the
+  watch of the starts (z6, z8) by `known_stale_waits`, the unwatch at a
+  plan (z1) by O1, O2 and P4 (`stale_ways`), the stall's reset (z3) by
+  its scene, the walk on Hearth's side alone (z5) by `known_mutant_cases`.
+  The watches dropped when a node goes (`forget_node`, z2) survive every
+  test and search: a waiter and the nodes of its way are planned again
+  before they go, which drops their watches. Kept, as the same upkeep of
+  `listed_for` is (the mutant RC27 of that record): memory that named a
+  node gone would mark it dirty, which the store refuses (E20).
 - The review's search is `tests::props::rc20_circles` (`sampled`, run by
   name with `HEARTH_CIRCLE_CASES`; `replay`; the two known lists in every
-  run), with its own oracle until the kit's (F4) is merged.
+  run), with its own oracle until the kit's (F4) is merged. At 150,000
+  cases it fails 6,963 (f6-rc20.log, z4-full.log): 6,779 with a share
+  leaving (the review's F5, the engine author's), 183 the refused
+  `make_folder` sent again after 423 (F7), and one (130363) with a share
+  leaving in the third device's changes; none is a stale wait.
 
 ## 2026-12-05: an upload given up when its mount leaves leaves the journal once its abort is answered (the fourteenth review, blocking)
 
@@ -172,9 +194,10 @@ name here, listed (R10), and syncs on where it stands. `a`, waiting for
 the folders inside it to move out, met `p`'s listing on the way and,
 by the twelfth review's F5 rule, waited for `p` alone; `b` and `c`
 moved, `p` never changed, and `a` stayed, listed nowhere (I10). The
-rule now stops only at a listed node its listing holds from a place it
-should go to (`Planner::held_where_it_is`: its place on the disk is not
-Hearth's for it): a node listed only for a note holds nothing up.
+rule then stopped only at a listed node its listing held from a place it
+should go to (`held_where_it_is`); since the fourteenth review's F3 the
+waiting node is woken when the folders around it move, and the rule is
+gone (see that entry).
 Scene `circles_deep::a_wait_past_a_folder_listed_for_its_name_alone`
 (fails at 0f52b2e: c20-old-scene.log). Full size afterwards, every
 family on both volumes: 0 failures (c20-next-full.log: 150,000 each of

@@ -474,13 +474,16 @@ fn known_stale_waits() {
 
 /// Cases of the review's search that tell the mutants of the round's
 /// lines from the code (the fourteenth review's F6): 51, 259, 450, 651 and
-/// 1005 end with stale waits when every listed node holds its waiters
-/// (`held-always`), 22154 `Stuck` when the walk follows Hearth's side
-/// alone (`walk-hearth-only`).
+/// 1005 ended with stale waits when every listed node held its waiters
+/// and the ways watched only the walk (the review's `held-always`, before
+/// F3), 22154 `Stuck` when the walk follows Hearth's side alone
+/// (`walk-hearth-only`); and 2528, found at full size, `Stuck` while a
+/// listed folder kept where it stands (Hearth has it in a folder this
+/// device cannot hold) was not taken to hold its waiters.
 #[test]
 fn known_mutant_cases() {
     let all = sampled_cases(22_155);
-    let cases: Vec<Case> = [51usize, 259, 450, 651, 1_005, 22_154]
+    let cases: Vec<Case> = [51usize, 259, 450, 651, 1_005, 2_528, 22_154]
         .iter()
         .map(|i| all[*i].clone())
         .collect();
