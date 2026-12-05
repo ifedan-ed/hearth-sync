@@ -27,9 +27,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hearth_sync_model::apply::{Namespace, apply_act, lookup};
 use hearth_sync_model::check::{
-    ApprovalWatch, CheckConfig, DiskChange, ItemNo, Items, Loss, MountPlaces, QUIET_DAY_US, Sides,
-    approved_loss, disk_change, disk_losses, files_changed_at, hearth_losses, line_total,
-    outcome_of, pending_removals,
+    ApprovalWatch, CheckConfig, DiskChange, ItemNo, Items, LineViews, Loss, MountPlaces,
+    QUIET_DAY_US, Sides, approved_loss, disk_change, disk_losses, files_changed_at, hearth_losses,
+    line_total, outcome_of, pending_removals,
 };
 use hearth_sync_model::name::{
     Stamp, conflict_name, hearth_refuses_local, name_key, nfc, swap_name, volume_key,
@@ -455,6 +455,10 @@ struct World {
 /// run ends with [`Event::Stuck`], which I7's checker reports.
 const ROUND_BOUND: usize = 50;
 
+/// Home's identity in the snapshots (`MountView::id`): the guard counts
+/// by a mount's identity, and home's is this one.
+const HOME_ID: &str = "home";
+
 /// The most steps of one run. Scenarios of the generator's size stay far
 /// below it; a run that reaches it ends with [`Event::Stuck`]. Together
 /// with the shared trees of the snapshots this bounds a run's memory by
@@ -607,7 +611,7 @@ impl World {
                 perms: perms::ALL,
                 epoch: self.epoch_of(""),
                 kind: "home".into(),
-                id: "home".into(),
+                id: HOME_ID.into(),
             },
         );
         for m in self.mounts.iter().filter(|m| m.present) {
@@ -951,10 +955,40 @@ impl World {
     /// The present mounts as R1 counts in them (`check::MountPlaces`), by
     /// Hearth's tree `server`.
     fn mount_places(&self, server: &IdTree) -> MountPlaces {
+        let home = (String::new(), HOME_ID.to_string());
         MountPlaces::new(
             &server.to_paths_with_ids(),
-            self.mounts.iter().filter(|m| m.present).map(|m| &m.path),
+            std::iter::once((&home.0, &home.1)).chain(
+                self.mounts
+                    .iter()
+                    .filter(|m| m.present)
+                    .map(|m| (&m.path, &m.name)),
+            ),
         )
+    }
+
+    /// The place of the mount whose identity is `id` (home's is `""`), as
+    /// a pause's crossing names it (the trace's `Crossing::mount`).
+    fn place_of_mount(&self, id: &str) -> String {
+        if id == HOME_ID {
+            return String::new();
+        }
+        self.mounts
+            .iter()
+            .find(|m| m.present && m.name == id)
+            .map_or_else(|| id.to_string(), |m| m.path.clone())
+    }
+
+    /// Each present mount's place (`""`: home) to its identity.
+    fn mount_ids(&self) -> BTreeMap<String, String> {
+        std::iter::once((String::new(), HOME_ID.to_string()))
+            .chain(
+                self.mounts
+                    .iter()
+                    .filter(|m| m.present)
+                    .map(|m| (m.path.clone(), m.name.clone())),
+            )
+            .collect()
     }
 
     /// The path of the mount holding server path `path` ("" for home).
@@ -1050,6 +1084,9 @@ impl World {
                     .clone();
                 // (The confirmation is the next step recorded.)
                 let at = self.trace.steps.len();
+                // (A crossing names its mount by its place; the counts by
+                // its identity.)
+                let mount_ids = self.mount_ids();
                 if let Some(d) = self.devs.get_mut(device)
                     && answers
                 {
@@ -1065,7 +1102,10 @@ impl World {
                         let named = (d.paused.as_deref() == Some("mass_change")).then(|| {
                             d.pause_crossings
                                 .iter()
-                                .map(|c| (c.side == "hearth", c.mount.clone()))
+                                .map(|c| {
+                                    let id = mount_ids.get(&c.mount).cloned();
+                                    (c.side == "hearth", id.unwrap_or_else(|| c.mount.clone()))
+                                })
                                 .collect()
                         });
                         d.mass.approval = Some(MassApproval {
@@ -1396,6 +1436,7 @@ impl World {
         }
         self.past_thresholds(
             &approval.base,
+            &PathTree::default(),
             &PathTree::default(),
             &Items::new(),
             &total,
@@ -2730,6 +2771,12 @@ impl World {
                 .filter(|key| self.quiet_day_since(&dev, key, self.time))
                 .cloned()
                 .collect();
+            // (Each crossing names its mount by its place now: the trace's
+            // `Crossing::mount`; the counts know it by identity.)
+            let places: BTreeMap<String, String> = crossings
+                .keys()
+                .map(|(_, id)| (id.clone(), self.place_of_mount(id)))
+                .collect();
             if let Some(d) = self.devs.get_mut(name) {
                 for key in &quiet {
                     d.mass.counted.remove(key);
@@ -2746,7 +2793,7 @@ impl World {
                     .map(
                         |((hearth, mount), items)| hearth_sync_model::trace::Crossing {
                             side: if hearth { "hearth" } else { "device" }.into(),
-                            mount,
+                            mount: places.get(&mount).cloned().unwrap_or_default(),
                             items: items
                                 .iter()
                                 .filter_map(|no| {
@@ -5277,6 +5324,7 @@ impl World {
         &self,
         base: &IdTree,
         heard: &PathTree,
+        look: &PathTree,
         items: &Items,
         counted: &MassCounts,
         pending: &BTreeMap<String, usize>,
@@ -5288,8 +5336,11 @@ impl World {
             .iter()
             .filter(|((_, m), files)| {
                 let total = line_total(
-                    &synced,
-                    heard,
+                    &LineViews {
+                        synced: &synced,
+                        remote_view: heard,
+                        local_view: look,
+                    },
                     &mounts,
                     m,
                     pending.get(m).copied().unwrap_or(0),
@@ -5300,6 +5351,16 @@ impl World {
             })
             .map(|(key, _)| key.clone())
             .collect()
+    }
+
+    /// The device's record of which file is which (`check::Items`),
+    /// followed through every step recorded so far: the line reads which
+    /// of a count's items have left (`Items::has_left`), and a removal of
+    /// the round before is followed out only by the steps after it.
+    fn items_now(&self, dev: &Dev) -> Items {
+        let mut items = dev.mass.items.clone();
+        items.catch_up(&self.trace, &dev.ctx.device, self.trace.steps.len());
+        items
     }
 
     /// The guard of 3.11 and 3.17 R1, with the window of R1W: the round
@@ -5345,7 +5406,8 @@ impl World {
                 .past_thresholds(
                     &dev.base,
                     &dev.remote_view,
-                    &dev.mass.items,
+                    &dev.local_view,
+                    &self.items_now(dev),
                     &total,
                     &BTreeMap::new(),
                 )
@@ -5395,7 +5457,8 @@ impl World {
             .past_thresholds(
                 &dev.base,
                 &dev.remote_view,
-                &dev.mass.items,
+                &dev.local_view,
+                &self.items_now(dev),
                 &with,
                 &pending,
             )
@@ -5463,7 +5526,8 @@ impl World {
             .past_thresholds(
                 &dev.base,
                 &dev.remote_view,
-                &dev.mass.items,
+                &dev.local_view,
+                &self.items_now(dev),
                 &window,
                 pending,
             )

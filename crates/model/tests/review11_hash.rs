@@ -200,7 +200,6 @@ fn torn_download(t: &Trace, torn: &str) -> Trace {
 /// ruling is of bytes altered in flight, verified by size and etag; a
 /// torn file fails the size).
 #[test]
-#[ignore = "review11 probe: fails at 9dd6134 (finding 3)"]
 fn review11_finding_3_a_torn_download_of_a_hash_null_file_is_reported() {
     let t = run(&scenario(ONE, HASH_NULL_F), Mutant::None);
     assert_eq!(all_found(&t), "");
@@ -234,7 +233,6 @@ fn review11_holds_finding_3_a_torn_download_hash_known_is_reported() {
 /// in it) and sends its new file, refused 409 (the create's condition),
 /// then reads Team's and adopts. Legal; the check reports I11.
 #[test]
-#[ignore = "review11 probe: fails at 9dd6134 (finding 4)"]
 fn review11_finding_4_an_upload_before_its_mounts_feed_is_read_is_no_finding() {
     let ops = "fault \"A\" offline\n\"A\" create \"Team/n.txt\" c9\nweb create \"Team/n.txt\" c9\nfault \"A\" online\nsettle";
     let t = run(&scenario(&format!("{ONE}\n{TEAM}"), ops), Mutant::None);
@@ -369,7 +367,6 @@ fn own_download_after_a_swap(swap: bool) -> Trace {
 /// is such a download, and its row is reported (I3, "the disk refuses to
 /// read it") only because `z` once held the same content.
 #[test]
-#[ignore = "review11 probe: fails at 9dd6134 (finding 7)"]
 fn review11_finding_7_a_download_is_the_devices_own_after_another_files_swap() {
     let t = own_download_after_a_swap(true);
     assert_eq!(all_found(&t), "");

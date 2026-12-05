@@ -26024,8 +26024,13 @@ fn sim_22117_ntfs_compares_names_by_its_upcase_table() {
 /// while the hash is unknown that content is the agreed one (R27, I5, I8).
 /// `made`: the scene's lines that give Lap's `n3.md`; the stand-in's run,
 /// with Lap's downloaded bytes told as altered (`cX`, same size) from the
-/// step that places them.
+/// step that places them, and the alteration in flight shown where it
+/// happened: a `corrupt` fault on Lap just before (the lead on the eleventh
+/// review's finding 3: R19 relaxes the hash check only, and only bytes
+/// altered in flight are a complete download of another content).
 fn hash_null_download_altered(made: &str) -> Trace {
+    use hearth_sync_model::scenario::FaultOp;
+    use hearth_sync_model::trace::Step;
     let text = format!(
         "hearth-sync-scenario 2\nseed 22798\ndevice \"Lap\" ext4 +19800\n---\n{made}settle\n"
     );
@@ -26055,6 +26060,14 @@ fn hash_null_download_altered(made: &str) -> Trace {
         d.tree = alter(&d.tree);
         d.synced = alter(&d.synced);
     }
+    let fault = Step::new(
+        Event::Fault {
+            device: "Lap".into(),
+            fault: FaultOp::Corrupt(1),
+        },
+        t.before(placed).clone(),
+    );
+    t.steps.insert(placed, fault);
     t
 }
 
@@ -26165,15 +26178,14 @@ fn sim_22756_a_folder_renamed_then_made_a_file_may_be_moved_first() {
     );
 }
 
-/// The simulator's seed 22768 and the lead's ruling (E84): after a store
-/// cut took the record of its upload, Work's new life reads the changes
-/// (Hearth holds `n3` with `c9`, its disk `n3` with `c9`, no row) and
-/// sends the bytes again (refused 409). The creation row of 3.5 adopts
-/// equal files as one node with no transfer. Built from the stand-in's
-/// run of Work's new file: its row then dropped (the lost record), a
-/// changes answer, and the upload again.
-#[test]
-fn sim_22768_an_equal_file_with_no_row_is_adopted_not_sent_again() {
+/// The simulator's seed 22768 as `sim_22768_*` builds it (the stand-in's
+/// run of Work's new file `n3`, its row then dropped: the lost record; a
+/// read of home's feed to its last page; the upload of `c9` again,
+/// refused 409), with `between` made to Hearth's tree in a web step after
+/// the read and before the upload (`None`: no such step). The adopt
+/// check's findings.
+fn adopt_case(between: Option<&dyn Fn(&mut PathTree)>) -> Vec<Violation> {
+    use hearth_sync_model::scenario::{Act, Side};
     use hearth_sync_model::trace::{Outcome, Request, RequestKind, Step};
     let text = "hearth-sync-scenario 2\nseed 22768\ndevice \"Work\" hfsplus -18000\n---\n\
         \"Work\" create \"n3\" c9\nsettle\n";
@@ -26207,8 +26219,31 @@ fn sim_22768_an_equal_file_with_no_row_is_adopted_not_sent_again() {
         },
         after.clone(),
     ));
-    t.steps
-        .push(step(RequestKind::Changes, Outcome::Done, &after));
+    // (The read of home's feed to its end, named: the eleventh review's
+    // finding 4, a read that names no mount tells of no path.)
+    let home = after.server.mounts[""].id.clone();
+    t.steps.push(step(
+        RequestKind::MountRead {
+            mount: home,
+            last_page: true,
+        },
+        Outcome::Done,
+        &after,
+    ));
+    if let Some(change) = between {
+        after.server.tree = edited(&after.server.tree, change);
+        t.steps.push(Step::new(
+            Event::Person {
+                side: Side::Web,
+                act: Act::Edit {
+                    path: "n3".into(),
+                    content: after.server.tree.hash_at("n3").cloned().unwrap_or_default(),
+                },
+                applied: true,
+            },
+            after.clone(),
+        ));
+    }
     t.steps.push(step(
         RequestKind::Upload {
             path: "n3".into(),
@@ -26218,13 +26253,71 @@ fn sim_22768_an_equal_file_with_no_row_is_adopted_not_sent_again() {
         Outcome::Refused(409, "exists".into()),
         &after,
     ));
-    let v = check_trace(&t, &CheckConfig::plan_defaults());
+    check_trace(&t, &CheckConfig::plan_defaults())
+        .into_iter()
+        .filter(|v| {
+            v.expected
+                .starts_with("a file equal on both sides with no row adopted as one node")
+        })
+        .collect()
+}
+
+/// The simulator's seed 22768 and the lead's ruling (E84): after a store
+/// cut took the record of its upload, Work's new life reads the changes
+/// (Hearth holds `n3` with `c9`, its disk `n3` with `c9`, no row) and
+/// sends the bytes again (refused 409). The creation row of 3.5 adopts
+/// equal files as one node with no transfer ([`adopt_case`]).
+#[test]
+fn sim_22768_an_equal_file_with_no_row_is_adopted_not_sent_again() {
+    assert_eq!(adopt_case(None).len(), 1);
+}
+
+/// The adopt check binds only what the device heard: a web edit of `n3`
+/// after the read (Hearth's content no longer the device's) leaves the
+/// upload no repeat of anything heard (the eleventh review's mutant
+/// `adopt-hearth-now-unchecked`); and a new entry of the same content at
+/// `n3` after the read (deleted and made again on the web) is not the
+/// entry the device heard (its mutant `adopt-any-entry`).
+#[test]
+fn the_adopt_check_binds_only_the_entry_and_content_heard() {
+    let edited_after: &dyn Fn(&mut PathTree) = &|t| {
+        t.entries.insert(
+            "n3".into(),
+            Kind::File {
+                hash: "c10".into(),
+                mtime: 0,
+            },
+        );
+    };
+    assert_eq!(adopt_case(Some(edited_after)), Vec::new());
+    let made_again: &dyn Fn(&mut PathTree) = &|t| {
+        let fresh = t.ids.values().max().copied().unwrap_or_default() + 1000;
+        t.ids.insert("n3".into(), fresh);
+    };
+    assert_eq!(adopt_case(Some(made_again)), Vec::new());
+}
+
+/// R19's "held to Hearth's bytes once known": `F` is a file a backend act
+/// made (hash null) that both devices downloaded; A's person edits it, and
+/// the upload through the API gives the entry a hash again. B's next
+/// download of `F`, altered in flight and placed by an engine that trusts
+/// it (`TrustCorruptDownload`), is I5's: the hash is known by then (the
+/// eleventh review's mutant `hash-never-known-again`: an entry once
+/// hash-null stayed so for good, and the altered bytes passed).
+#[test]
+fn a_hash_null_entry_written_through_the_api_is_held_to_its_hash_again() {
+    let text = "hearth-sync-scenario 2\nseed 0\ndevice \"A\" ext4 +0\ndevice \"B\" ext4 +0\n---\n\
+        web mkdir \"F\"\nsettle\nadmin backend-retype \"F\" c1\nsettle\n\
+        fault \"B\" corrupt 1\n\"A\" edit \"F\" d1\nsettle\n";
+    let sc = Scenario::parse(text).expect("the scenario");
+    assert_eq!(all_found(&run(&sc, Mutant::None)), "");
+    let wrong = run(&sc, Mutant::TrustCorruptDownload);
     assert!(
-        v.iter().any(|v| v
-            .expected
-            .starts_with("a file equal on both sides with no row adopted as one node")),
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I5 && v.device.as_deref() == Some("B")),
         "{}",
-        all_found(&t)
+        all_found(&wrong)
     );
 }
 

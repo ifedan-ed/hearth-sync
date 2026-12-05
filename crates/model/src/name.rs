@@ -348,17 +348,27 @@ pub fn volume_key(volume: Volume, name: &str) -> String {
 }
 
 /// NTFS's upcase of one character (its own table, one UTF-16 unit to
-/// one): the uppercase of a lowercase letter whose uppercase lowercases
-/// back to it, one character of as many units; any other character maps
-/// to itself (the Kelvin sign, `ſ`, `ı`, `ß` and `ẞ` stay as they are).
+/// one): the uppercase of a lowercase letter of the basic plane whose
+/// uppercase lowercases back to it and is one unit too; any other
+/// character maps to itself (the Kelvin sign, `ſ`, `ı`, `ß` and `ẞ` stay
+/// as they are). A letter outside the basic plane is two surrogate units,
+/// which the table maps to themselves: it is never one name with its
+/// capital (the eleventh review's finding 6, the lead: "letters beyond
+/// the BMP are never joined"). Not modelled: letters of the basic plane
+/// that Unicode gave an uppercase after the table a volume was formatted
+/// with (Georgian Mtavruli, Unicode 11; Cherokee small letters, Unicode
+/// 8); the corpus has none.
 fn upcase(c: char) -> char {
+    if c.len_utf16() != 1 {
+        return c;
+    }
     let mut up = c.to_uppercase();
     let (Some(u), None) = (up.next(), up.next()) else {
         return c;
     };
     let mut back = u.to_lowercase();
     match (back.next(), back.next()) {
-        (Some(l), None) if l == c && u.len_utf16() == c.len_utf16() => u,
+        (Some(l), None) if l == c && u.len_utf16() == 1 => u,
         _ => c,
     }
 }
@@ -845,6 +855,23 @@ mod tests {
             assert!(!one(Volume::Ext4), "ext4 {a:?} {b:?}");
         }
         assert_eq!(volume_key(Volume::Ntfs, "k"), volume_key(Volume::Ntfs, "K"));
+    }
+
+    /// APFS compares normalised after the folding too: a fold may leave a
+    /// sequence that composes (U+0390 folds to iota, diaeresis, acute;
+    /// U+03AA with an acute folds to U+03CA with it), and the volume holds
+    /// the two spellings as one name (the eleventh review's mutant
+    /// `apfs-no-nfc-after-fold`). NTFS keeps them apart: two units against
+    /// one.
+    #[test]
+    fn apfs_composes_again_after_the_fold() {
+        let (a, b) = ("\u{390}", "\u{3aa}\u{301}");
+        assert_eq!(volume_key(Volume::Apfs, a), volume_key(Volume::Apfs, b));
+        assert_eq!(
+            volume_key(Volume::HfsPlus, a),
+            volume_key(Volume::HfsPlus, b)
+        );
+        assert_ne!(volume_key(Volume::Ntfs, a), volume_key(Volume::Ntfs, b));
     }
 
     /// A copy of an engine's copy is a copy of the original (one marker,

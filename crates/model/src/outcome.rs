@@ -1888,11 +1888,15 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // the moved item at each end (their entries, and paths).
                 let from_up = places_above(&side, from, before, made_here, volume);
                 let to_up = places_above(&side, to, before, made_here, volume);
-                let from = nfc_path(from);
+                // (The person names the item as the volume finds it, which
+                // may be another spelling of the name the side stores: the
+                // eleventh review's finding 9, seed 57715, Lap's FAT
+                // `report.pdf` for Hearth's `Report.pdf`; the move out of
+                // the folder another device deleted went unrecorded.)
+                let from = side_key(volume, from);
                 for (stored, k) in tree.map(|t| t.entries.iter()).into_iter().flatten() {
-                    let p = nfc_path(stored);
                     if let Some(h) = k.hash()
-                        && is_within(&p, &from)
+                        && is_within(&side_key(volume, stored), &from)
                     {
                         let item = item_places(&side, stored, before, made_here, volume);
                         moved.push((
@@ -2923,6 +2927,12 @@ struct Window {
     /// whole window inexact, its outcome on both sides resting on the
     /// rights.
     crossings: Vec<(String, String)>,
+    /// The entries an engine's write deleted on Hearth in the window
+    /// (a `DeleteFile` or `DeleteFolder` naming its entry, carried out):
+    /// an entry the outcome keeps that one of them took is no entry
+    /// Hearth merely lost (`entries_misplaced`; the eleventh review's
+    /// note 12).
+    engine_deleted: BTreeSet<EntryId>,
 }
 
 impl Window {
@@ -3028,6 +3038,7 @@ impl Window {
             rights_unread: BTreeSet::new(),
             refused_places: BTreeSet::new(),
             crossings: Vec::new(),
+            engine_deleted: BTreeSet::new(),
         }
     }
 
@@ -3197,7 +3208,7 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
             w.note_rights(&history, device, action, &trace.before(i).server);
         }
         history.note(&step.event, trace.before(i), &step.after);
-        set_aside.follow_engine_move(trace, i);
+        note_engine_step(&mut set_aside, &mut w, trace, i);
         match &step.event {
             Event::Person { side, act, applied } => {
                 if !*applied {
@@ -3303,6 +3314,16 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
         }
     }
     (out, compared)
+}
+
+/// For [`exact_windows`], an engine's step `i` of `trace`: what is set
+/// aside follows its move on the disk, and the window takes note of an
+/// entry its write deleted.
+fn note_engine_step(set_aside: &mut SetAside, w: &mut Window, trace: &Trace, i: usize) {
+    set_aside.follow_engine_move(trace, i);
+    if let Some(e) = crate::check::carried_delete(&trace.steps[i].event) {
+        w.engine_deleted.insert(e);
+    }
 }
 
 /// What the exact outcome leaves to the general statement for the rest of
@@ -3744,8 +3765,23 @@ fn entries_misplaced(w: &Window, server: &IdTree, after: &Snapshot, i: usize) ->
         // (An entry Hearth no longer has is no other entry's place: a
         // device's edit of an entry deleted on Hearth goes up as a new
         // file at its last synced path, R52 row B, which the merge
-        // keeps as the same node.)
+        // keeps as the same node. Unless an engine's write deleted it in
+        // the window: the outcome keeps the entry, so the delete took it,
+        // and whatever stands at its place is another entry; the eleventh
+        // review's note 12, a rename sent as a delete and a new file.)
         let Some(at) = after.server.tree.path_of(*entry).map(|p| nfc_path(p)) else {
+            if w.engine_deleted.contains(entry) {
+                out.push(Violation {
+                    guarantee: Guarantee::I7,
+                    step: Some(i),
+                    device: None,
+                    path: Some(want.clone()),
+                    expected: format!(
+                        "the model's settled outcome: Hearth's entry {entry} at this path"
+                    ),
+                    found: "the entry deleted by an engine's write".into(),
+                });
+            }
             continue;
         };
         if at != nfc_path(&want) {

@@ -2440,6 +2440,30 @@ home of 1,060 and asked nothing, the checker silent) and its twin
 `r1_the_line_of_a_mount_hearth_moved_holds_its_files_where_the_device_has_them`
 (60 of 300: 2b3c164 counted the 300 in no line and asked).
 
+The eleventh review (docs/reviews/2026-12-05-model-delta-4.md) and the
+lead's rulings on it, as given:
+
+- "A count belongs to the mount's IDENTITY; a mount move does not end or
+  restart it." `MountPlaces` names a mount by its `MountView::id`; every
+  count, quiet day, flag, pending removal and plan item is keyed so. A
+  pause's crossing still names its mount by its place (the trace's
+  `Crossing::mount`), read through the mounts of that moment
+  (`MountPlaces::at_place`; a place no mount has is kept as it is and is
+  an empty window, MR2). Finding 1's probe.
+- "Ruling (a) holds on both sides. Files moved out of the mount, by
+  Hearth or by the person (once the disk shows them gone from the mount
+  and present elsewhere), are not to stay." The line takes out a synced
+  file whose place the device's last look (`local_view`) no longer
+  holds while that look holds its content at a new place of another
+  mount (`moved_out_on_the_disk`; a disk has no ids, the content ties
+  the places, each file standing for one row). Finding 2's probe.
+- The count's own departed items are counted by item: one that left
+  (followed no more) and whose first place the synced tree no longer
+  holds with its first content (`Items::has_left`); a new file at the
+  name is another item, a removal of this run whose row the tree still
+  holds is still a file of it. Finding 5's probe.
+
+
 The proof seeds' cause C9 (seeds 10411, 16037, 30253; the sync lead,
 2026-12-05): a stand-in fault. A pause shown while an approval runs named
 the running approval's window by the stand-in's own rule of seed 6630
@@ -2775,6 +2799,18 @@ verified bytes as Hearth's. `sim_e82_a_hash_null_download_altered_in_flight_is_t
 file whose hash Hearth knows, altered the same way, is reported). M6
 (the R1 line, mass-guard mg-1 and mg-5) passes with the guard merged
 (.work/logs3/sim-m9.log).
+
+The lead on the eleventh review's finding 3: "R19 relaxes the hash
+check only. The bytes placed must still be a COMPLETE download of the
+announced size and etag; a half-written file is never visible at its
+name (I4)." A complete download of that size and etag holds another
+content only where it was altered in flight, which the model has as a
+`corrupt` fault on that device: I4/I5 take a hash-null entry's unknown
+content as agreed only on such a device; anywhere else it is torn (I4).
+`review11_finding_3_*`; and an entry's hash is known again once a write
+through the API sends its bytes
+(`a_hash_null_entry_written_through_the_api_is_held_to_its_hash_again`,
+the review's mutant `hash-never-known-again`).
 
 ### NTFS compares names by its upcase table (the simulator's seed 22117; 2026-12-05)
 

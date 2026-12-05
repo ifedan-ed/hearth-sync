@@ -352,6 +352,62 @@ fn approval_end_a_change_that_went_away_covers_nothing_later() {
     }
 }
 
+/// An approval's end by what the device heard alone (the lead's ruling of
+/// 2026-12-05: it ends "when the device's plan no longer holds that change
+/// of that item (e.g. the other side restored the file)"; the eleventh
+/// review's mutant `heard-kept-never`, which no test noticed). The web
+/// removes 60 of 80; the device asks; the person answers while the web
+/// puts the 60 back (new entries, the same contents, at the same names).
+/// The device reads that, and the wrong engine removes the 60 from the
+/// disk all the same, under the approval: a change the pause did not show
+/// any more, counted afresh, past the line, unasked.
+#[test]
+fn approval_end_heard_restored_the_removals_count_afresh() {
+    let ops = format!(
+        "{}fault \"A\" offline\n{}fault \"A\" online\nfault \"A\" offline\nconfirm \"A\"\n{}fault \"A\" online\nsettle",
+        home_files(80),
+        lines(0, 60, |i| format!("web delete \"M/f{i}.txt\"")),
+        lines(0, 60, |i| format!("web create \"M/f{i}.txt\" c{i}")),
+    );
+    let t = run(&scenario(ONE, &ops), Mutant::None);
+    assert_eq!(all_found(&t), "");
+    let confirmed = confirmation(&t, "A", 0);
+    // The device's first read after the answer, which brings the files
+    // back to its view of Hearth.
+    let read = (confirmed..t.steps.len())
+        .find(|i| {
+            matches!(
+                &t.steps[*i].event,
+                Event::Engine {
+                    device,
+                    action: EngineAction::Request(Request {
+                        kind: RequestKind::Changes,
+                        ..
+                    }),
+                } if device == "A"
+            )
+        })
+        .expect("a read after the answer");
+    let mut wrong = t.clone();
+    let mut after = wrong.steps[read].after.clone();
+    let d = after.devices.get_mut("A").expect("A");
+    let mut disk = (*d.tree).clone();
+    disk.entries
+        .retain(|p, _| !(0..60).any(|i| *p == format!("M/f{i}.txt")));
+    d.tree = std::sync::Arc::new(disk);
+    wrong.steps.insert(
+        read + 1,
+        hearth_sync_model::trace::Step::new(
+            Event::Engine {
+                device: "A".into(),
+                action: EngineAction::Disk("took away what goes".into()),
+            },
+            after,
+        ),
+    );
+    assert!(reported(&wrong, UNASKED), "{}", all_found(&wrong));
+}
+
 /// A later change of an approved item is not covered (the ruling on an
 /// approval's end; the review's F3, the simulator's mg-3): 60 of 80 files
 /// edited behind Hearth's back, asked and confirmed while the device is
@@ -612,6 +668,32 @@ fn line_the_counts_own_departed_items_stay_in_the_line() {
         assert_eq!(all_found(&t), "", "{more}");
         assert_eq!(pauses(&t, "A").len(), usize::from(asks), "{more}");
     }
+}
+
+/// The eleventh review's finding 5, its half that the rulings decide: the
+/// line adds "this count's own items that have already left" (ruling
+/// (b)), each an item, not a name. Home `M` holds 400 files; the web
+/// removes 49 (no question: under 50) and puts 49 new files (new contents)
+/// at those names, which the device downloads and syncs; then the web
+/// removes 52 more. 101 against the 400 synced files to stay (351 and the
+/// 49 new) and the count's own 49 departed: 449, a quarter 112: no
+/// question is due. 9dd6134 found the departed by their names, which hold
+/// files again, and took 400: it asked, and held an engine that asks
+/// nothing to it.
+#[test]
+fn line_a_departed_item_whose_name_holds_a_synced_new_file_stays_departed() {
+    let ops = format!(
+        "{}fault \"A\" offline\n{}fault \"A\" online\nsettle\nfault \"A\" offline\n{}fault \"A\" online\nsettle\nfault \"A\" offline\n{}fault \"A\" online\nconfirm \"A\"\nsettle",
+        home_files(400),
+        lines(0, 49, |i| format!("web delete \"M/f{i}.txt\"")),
+        lines(0, 49, |i| format!("web create \"M/f{i}.txt\" n{i}")),
+        lines(49, 52, |i| format!("web delete \"M/f{i}.txt\"")),
+    );
+    let t = run(&scenario(ONE, &ops), Mutant::None);
+    assert_eq!(all_found(&t), "");
+    assert_eq!(pauses(&t, "A").len(), 0, "{}", all_found(&t));
+    let unasked = without_pause(t, "A", 0);
+    assert_eq!(all_found(&unasked), "");
 }
 
 /// The lead's ruling of 2026-12-05 (from the seventh engine review): "an

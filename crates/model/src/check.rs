@@ -52,7 +52,7 @@ mod tests;
 
 pub use disk::{DiskChange, disk_change, disk_losses, hearth_losses};
 pub use guard::{
-    ApprovalWatch, ItemNo, Items, Loss, MountPlaces, QUIET_DAY_US, Sides, approved_loss,
+    ApprovalWatch, ItemNo, Items, LineViews, Loss, MountPlaces, QUIET_DAY_US, Sides, approved_loss,
     check_mass_change, disk_move_at, files_changed_at, line_total, outcome_of, path_before_moves,
     pending_removals,
 };
@@ -694,11 +694,26 @@ fn refusals_owed(
 
 /// For [`refusals_owed`]: whether the write `kind` refused at `place`
 /// (NFC) has nothing left to send at the settled point: the device holds
-/// at the place what Hearth holds there, and for a move, nothing at its
-/// target.
+/// at the place what Hearth holds there (a folder with every file below
+/// it, by place and content: another folder made at the old place takes
+/// nothing back, the eleventh review's note 15), and for a move, nothing
+/// at its target.
 fn taken_back(kind: &RequestKind, place: &str, d: &DeviceView, hearth: &PathTree) -> bool {
+    // The items at or below `p`, by their place below it, with their
+    // contents (names outside sync left out: R16).
+    let below = |tree: &PathTree, p: &str| -> BTreeMap<String, Option<Hash>> {
+        tree.entries
+            .iter()
+            .filter(|(q, _)| is_within(&nfc_path(q), p) && !ignored_path(tree, q))
+            .map(|(q, k)| (nfc_path(q)[p.len()..].to_string(), k.hash().cloned()))
+            .collect()
+    };
     let same = |p: &str| match (find_on_side(&d.tree, None, p), hearth.get(p)) {
-        (Some(a), Some(b)) => a.is_folder() == b.is_folder() && a.hash() == b.hash(),
+        (Some(a), Some(b)) => {
+            a.is_folder() == b.is_folder()
+                && a.hash() == b.hash()
+                && (!a.is_folder() || below(&d.tree, p) == below(hearth, p))
+        }
         _ => false,
     };
     match kind {
@@ -2236,6 +2251,15 @@ fn request(event: &Event) -> Option<(&str, &Request)> {
         } => Some((device, r)),
         _ => None,
     }
+}
+
+/// The entry a delete that step `event` sent named, when Hearth carried
+/// it out (the exact outcome's `entries_misplaced`).
+pub(crate) fn carried_delete(event: &Event) -> Option<EntryId> {
+    let (_, w) = carried_write(event)?;
+    matches!(w.op, WriteOp::DeleteFile | WriteOp::DeleteFolder)
+        .then_some(w.entry)
+        .flatten()
 }
 
 /// The write step `event` sent, when Hearth carried it out (answered, or
@@ -4213,8 +4237,8 @@ struct EngineWritten {
     /// (Device, path in NFC) to the content the engine wrote there.
     at: BTreeMap<(String, String), Hash>,
     /// (Device, content) of each file the engine moved from the disk into
-    /// its temporary places (a swap's first half): putting it back is no
-    /// download (the tenth review's finding 9).
+    /// its temporary places (a swap's first half), while it is there:
+    /// putting it back is no download (the tenth review's finding 9).
     aside: BTreeSet<(String, Hash)>,
 }
 
@@ -4247,6 +4271,13 @@ impl EngineWritten {
                         self.at.insert((device.clone(), nfc_path(p)), h.clone());
                     }
                 }
+                // A content that left the temporary places (put back, or
+                // taken away after its compare, 3.7) is aside no more: a
+                // later download of the same content is the engine's own
+                // (the eleventh review's finding 7: one swap of any file
+                // marked every later download of its content).
+                self.aside
+                    .retain(|(d, h)| d != device || a.temporary.contains(h));
             }
             // A lost database forgets what the engine wrote: its record of
             // the download went with it (the tenth review's finding 9).
@@ -4481,7 +4512,9 @@ fn held_as_hearth(
 /// For I4 and I5: whether a device file at `path` is a download of an
 /// entry whose hash Hearth does not know, Hearth holding that entry at
 /// the same place (`hearth`): the bytes were verified by size and etag
-/// only (R19), placed before or with their row.
+/// only (R19), placed before or with their row. Asked only of a device
+/// whose downloads were altered in flight (`check_i4_i5`): a complete
+/// download of the announced size and etag holds no other content.
 fn downloaded_while_hash_unknown(
     path: &str,
     hearth: &PathTree,
@@ -4567,14 +4600,23 @@ pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
         }
         for (name, d) in &step.after.devices {
             for (path, kind) in &d.tree.entries {
+                // (R19 relaxes the hash check only: the bytes of a
+                // hash-null download are still a complete download of the
+                // announced size and etag, which only an alteration in
+                // flight, a `corrupt` fault on that device, can give
+                // another content; any other content nobody saved is torn,
+                // I4: the eleventh review's finding 3 and the lead's
+                // ruling on it.)
+                let altered = corrupted.contains(name.as_str());
                 if let Some(h) = kind.hash()
                     && !known.contains(h)
-                    && !agreed_while_hash_unknown(d, path, kind, &unknown_hash[i])
-                    && !downloaded_while_hash_unknown(
-                        path,
-                        &step.after.server.tree,
-                        &unknown_hash[i],
-                    )
+                    && !(altered
+                        && (agreed_while_hash_unknown(d, path, kind, &unknown_hash[i])
+                            || downloaded_while_hash_unknown(
+                                path,
+                                &step.after.server.tree,
+                                &unknown_hash[i],
+                            )))
                 {
                     let g = if corrupted.contains(name.as_str()) {
                         Guarantee::I5
@@ -7354,35 +7396,51 @@ fn steps_aside(write: &Write, path: &str, dev: &str, run_end: &ServerView) -> bo
 
 /// sync.md 3.5's creation row "file and file, equal hash: adopt as one
 /// node, no transfer", after a lost record too (I12; the plan on equal
-/// contents adopted after a lost database): a device that has heard
-/// (a changes or tree answer) that Hearth holds at a path the content its
-/// own file there holds, and has no synced row there, adopts it; it never
-/// uploads that content to that path again (the lead's ruling on the
-/// simulator's seed 22768, E84: after a store cut the new life sent the
-/// bytes again, refused 409).
+/// contents adopted after a lost database): a device that has heard that
+/// Hearth holds at a path the content its own file there holds, and has
+/// no synced row there, adopts it; it never uploads that content to that
+/// path again (the lead's ruling on the simulator's seed 22768, E84:
+/// after a store cut the new life sent the bytes again, refused 409).
+///
+/// Heard only from a read of the feed of the mount that holds the path,
+/// to its last page ([`RequestKind::MountRead`]): the feed is per mount
+/// and paged (sync-api 6.3, 6.4), and a read that names no mount tells of
+/// no path (the eleventh review's finding 4: an engine that read home's
+/// feed first sent its new file in the share, refused 409, and adopted
+/// once it read the share's).
 #[must_use]
 pub fn check_equal_adopted(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
-    // Per device, the step of its last changes or tree answer.
-    let mut heard: BTreeMap<&str, usize> = BTreeMap::new();
+    // Per (device, mount identity), the step of its last complete read of
+    // that mount's feed.
+    let mut heard: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         let Some((dev, r)) = request(&step.event) else {
             continue;
         };
-        if matches!(r.kind, RequestKind::Changes | RequestKind::Tree) && r.outcome == Outcome::Done
+        if let RequestKind::MountRead {
+            mount,
+            last_page: true,
+        } = &r.kind
+            && r.outcome == Outcome::Done
         {
-            heard.insert(dev, i);
+            heard.insert((dev, mount.as_str()), i);
             continue;
         }
         let RequestKind::Upload { path, hash, .. } = &r.kind else {
             continue;
         };
-        let (Some(&at), Some(d)) = (heard.get(dev), trace.before(i).device(dev)) else {
+        let before = trace.before(i);
+        let p = nfc_path(path);
+        let Some((_, mount)) = before.server.mount_of(&p) else {
+            continue;
+        };
+        let (Some(&at), Some(d)) = (heard.get(&(dev, mount.id.as_str())), before.device(dev))
+        else {
             continue;
         };
         let told = &trace.steps[at].after.server.tree;
-        let now = &trace.before(i).server.tree;
-        let p = nfc_path(path);
+        let now = &before.server.tree;
         let equal_everywhere = told.hash_at(&p) == Some(hash)
             && now.hash_at(&p) == Some(hash)
             && told.id_at(&p) == now.id_at(&p)

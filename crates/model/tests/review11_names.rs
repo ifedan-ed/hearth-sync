@@ -19,7 +19,6 @@ use hearth_sync_model::name::{Volume, volume_key};
 /// Mkhedruli `ა` and Mtavruli `Ა` (Unicode 11), Cherokee small letters
 /// (Unicode 8): the model joins them by Unicode 18, the table does not.)
 #[test]
-#[ignore = "review11 probe: fails at 9dd6134 (finding 6)"]
 fn review11_finding_6_ntfs_keeps_letters_outside_the_basic_plane_apart() {
     for (small, capital) in [("\u{10428}", "\u{10400}"), ("\u{104d8}", "\u{104b0}")] {
         assert_ne!(
