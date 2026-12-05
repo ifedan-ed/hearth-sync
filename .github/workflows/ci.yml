@@ -63,12 +63,15 @@ jobs:
           PROPTEST_CASES: "2048"
         shell: bash
         # Core dumps off (none on Windows; ulimit is a no-op there).
+        # --no-fail-fast: every test binary runs even after one fails, so
+        # one red test (as the real-disk scene of names on Windows once
+        # was) never hides whether the others pass; the step still fails.
         run: |
           ulimit -c 0 || true
-          cargo test --workspace --locked
+          cargo test --workspace --locked --no-fail-fast
       - name: The real-disk tests on a volume without birth times and on a full one
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           ulimit -c 0 || true
-          cargo test -p hearth-sync-fs --tests --locked -- --ignored
+          cargo test -p hearth-sync-fs --tests --locked --no-fail-fast -- --ignored
