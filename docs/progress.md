@@ -11,9 +11,10 @@ Done:
 
 - The quick sets on e063950 (r1-e063950-quick-named.log): 0 to 199 none
   failing (seed 129 passes); 20400 to 20799 one, seed 20619, by the
-  model's checker alone (M1 in docs/sim-findings.md: an approved
+  model's checker alone (E75 in docs/sim-findings.md: an approved
   replace carried out after another device moved the folder above;
-  bisected to the engine's timing at 6be663d, the reading the model's).
+  first sent as the model's, M1; the lead ruled it the engine's under
+  MQ12, being fixed; the world's R1 count misses it too).
   20471, 20511 and 20645 pass. The lists made again (6d51329).
 - Held item 1 (596fb20): read_only by a 403 only until the mounts answer
   that follows it, no timer; a first 403 no mounts answer followed, with

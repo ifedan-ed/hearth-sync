@@ -1,4 +1,5 @@
 # Quick seeds 20400 to 20799 (the fresh range of review 2026-12-01 P1),
 # run with `quick --model --first 20400 --count 400 --expect crates/sim/quick-expected-20400.txt`.
-# seed-20619: the model's checker alone (M1 in docs/sim-findings.md).
-seed-20619 M1 3.11 mass change pauses[Model] @""
+# seed-20619: an engine fault by the lead's ruling under MQ12, being fixed
+# (E75 in docs/sim-findings.md); it leaves the list with the engine's fix.
+seed-20619 E75 3.11 mass change pauses[Model] @""
