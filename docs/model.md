@@ -2418,6 +2418,17 @@ Regressions `quiet_day_ends_an_answered_approval` and
 `a_file_removed_restored_and_removed_again_counts_once` (fcbab0d's stand-in
 asked in both, and its checker held the device to it).
 
+The proof seeds' cause C9 (seeds 10411, 16037, 30253; the sync lead,
+2026-12-05): a stand-in fault. A pause shown while an approval runs named
+the running approval's window by the stand-in's own rule of seed 6630
+(its approved items still in the plan) where that window held one
+approved replace (another device's edit of `n1`): 1 file of 53, under
+the line, which the lead's rule on named crossings (2026-12-04) forbids
+and the checker reported. The stand-in now names such a window only where
+it is past the line as the checker counts the new pause's window (what
+came afresh in it, with the approved items the plan carries).
+`proof_seed_10411_a_pause_during_an_approval_names_only_counts_over_the_line`.
+
 And the ninth review's note 17, sent on by the lead the same day: a
 device hears of another's change of an entry also through an answer
 about that entry, "a 404, 409 or 412 answer to the device's own write, or
