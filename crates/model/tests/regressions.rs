@@ -25095,3 +25095,95 @@ fn sim_21973_companion_a_file_still_in_use_is_not_deleted_after_its_folder_moved
         all_found(&t)
     );
 }
+
+/// The simulator's seed 21813 (shrunk): the share `p20` leaves and Desk
+/// is told (a mounts answer, `no_longer_shared`); offline, its person
+/// deletes the folder and makes a new `p20` with a file of their own; the
+/// share arrives again. By the lead's rulings on seed 20837 ("a folder
+/// made after the leftover was removed is the person's (if the device
+/// meets it only at the return: mount_place_taken, nothing of it into the
+/// share")), Desk lists `p20` `mount_place_taken`. The engine's record
+/// still held its `no_longer_shared` listing when the person made the new
+/// folder (an offline engine writes nothing down), and the model took
+/// the folder back as the leftover from that listing and read the
+/// `mount_place_taken` listing as untrue (I10).
+const SEED_21813: &str = "hearth-sync-scenario 2\n\
+    seed 21813\n\
+    device \"Lap\" ext4 +46800\n\
+    device \"Desk\" ntfs +19800\n\
+    mount \"p20\" trash=no versions=no perms=31 at-start=yes kind=share\n\
+    ---\n\
+    confirm \"Desk\"\n\
+    confirm \"Lap\"\n\
+    confirm \"Desk\"\n\
+    settle\n\
+    confirm \"Desk\"\n\
+    confirm \"Lap\"\n\
+    confirm \"Desk\"\n\
+    confirm \"Lap\"\n\
+    confirm \"Desk\"\n\
+    confirm \"Lap\"\n\
+    confirm \"Desk\"\n\
+    confirm \"Lap\"\n\
+    confirm \"Desk\"\n\
+    confirm \"Lap\"\n\
+    confirm \"Desk\"\n\
+    settle\n\
+    web edit \"say \\\"hi\\\"\" c68\n\
+    admin share-leave \"p20\"\n\
+    fault \"Desk\" offline\n\
+    \"Desk\" delete \"p20\"\n\
+    \"Desk\" mkdir \"p20\"\n\
+    \"Desk\" create \"p20/f5.txt\" c69\n\
+    admin share-arrive \"p20\"\n";
+
+#[test]
+fn sim_21813_a_folder_made_after_the_leftover_was_removed_is_listed_at_the_return() {
+    // A file in the share, so that its folder is left behind; a settled
+    // point after the leave, so that Desk is told before it goes offline,
+    // as the engine was.
+    let text = SEED_21813
+        .replace("---\n", "---\nweb create \"p20/a\" c1\n")
+        .replace("admin share-leave \"p20\"\n", "admin share-leave \"p20\"\nsettle\n")
+        + "settle\n";
+    let mut t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    // The engine's record keeps the listing through its person's acts
+    // while it is offline (the engine's own trace).
+    let acts: Vec<usize> = t
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            matches!(&s.event, Event::Person { side: hearth_sync_model::scenario::Side::Device(d), .. } if d == "Desk")
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let told = acts
+        .iter()
+        .any(|&i| t.before(i).devices["Desk"].listed.get(&ListedAt::Device("p20".into()))
+            == Some(&"no_longer_shared".to_string()));
+    assert!(told, "Desk was told of the leave before its person's acts");
+    for i in acts {
+        t.steps[i]
+            .after
+            .devices
+            .get_mut("Desk")
+            .expect("Desk")
+            .listed
+            .insert(ListedAt::Device("p20".into()), "no_longer_shared".into());
+    }
+    let end = &t.steps.last().expect("a step").after;
+    assert_eq!(
+        end.devices["Desk"].listed.get(&ListedAt::Device("p20".into())).map(String::as_str),
+        Some("mount_place_taken"),
+        "{:?}",
+        end.devices["Desk"].listed
+    );
+    assert_eq!(end.server.tree.hash_at("p20/f5.txt"), None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
