@@ -23884,19 +23884,25 @@ fn nfs_a_volume_without_birth_times_is_read_with_ext4_names() {
 }
 
 /// Limits 1, 2, 4 and 5: the mount's folder made again between two looks
-/// read as the known one (its file deleted, the new one sent into the
-/// mount). On ext4 that is wrong (the person's new folder enters the
-/// share); on NFS it is a reading the plan accepts.
+/// read as the known one. Limit 2: made again holding a file under a
+/// name the mount had (`a`), read as `a` edited in the known folder. On
+/// ext4 that is wrong (the person's new folder enters the share); on NFS
+/// it is a reading the plan accepts. (This test once told the folder
+/// made again with only a new name, `n`, and passed it: that is limit 3,
+/// the person's folder, the ninth review's finding 1, below.)
 #[test]
 fn nfs_a_mounts_folder_made_again_may_be_read_as_the_known_one() {
+    const EDITED: &str = "\"Lap\" edit \"Team/a\" c5\n";
+    const MADE_AGAIN_WITH_A: &str =
+        "\"Lap\" delete \"Team\"\n\"Lap\" mkdir \"Team\"\n\"Lap\" create \"Team/a\" c5\n";
     // (On ext4 the person's new folder's file sent into the mount.)
-    let ext4 = told_with_other_acts("ext4", EMPTIED_AND_NEW, MADE_AGAIN);
+    let ext4 = told_with_other_acts("ext4", EDITED, MADE_AGAIN_WITH_A);
     assert!(
-        review8_into_the_mount_at(&ext4, "Team/n"),
+        review8_into_the_mount_at(&ext4, "Team/a"),
         "{}",
         all_found(&ext4)
     );
-    let nfs = told_with_other_acts("nfs", EMPTIED_AND_NEW, MADE_AGAIN);
+    let nfs = told_with_other_acts("nfs", EDITED, MADE_AGAIN_WITH_A);
     assert_eq!(
         check_trace(&nfs, &CheckConfig::plan_defaults()),
         vec![],
@@ -23904,6 +23910,73 @@ fn nfs_a_mounts_folder_made_again_may_be_read_as_the_known_one() {
         all_found(&nfs)
     );
     assert!(!hearth_sync_model::readings::readings(&nfs).is_empty());
+}
+
+/// The ninth review's finding 1: a mount's folder made again with only
+/// new names was read as the known folder on NFS (its files deleted on
+/// Hearth, the person's new file sent into the share, 0 findings). That
+/// disk is limit 3: made again, the person's; reported as on ext4.
+#[test]
+fn review9_finding_1_a_mounts_folder_made_again_with_only_new_names_is_the_persons() {
+    for volume in ["ext4", "nfs"] {
+        let t = told_with_other_acts(volume, EMPTIED_AND_NEW, MADE_AGAIN);
+        assert!(
+            review8_into_the_mount_at(&t, "Team/n"),
+            "{volume}: {}",
+            all_found(&t)
+        );
+    }
+}
+
+/// The conditions of limit 3's reading (the ninth review: three mutants
+/// no test noticed), each a run the reading must not pass on NFS: an
+/// engine that stops the mount as made again (listed `mount_place_taken`)
+/// where the person renamed a known file (known by its number), kept a
+/// known name beside a new one, or put the first file into a mount
+/// synced empty.
+#[test]
+fn review9_limit_3_is_read_only_where_every_known_name_went() {
+    let made_again =
+        |files: &str| format!("\"Lap\" delete \"Team\"\n\"Lap\" mkdir \"Team\"\n{files}");
+    let stopped = |t: &Trace| {
+        check_trace(t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| {
+                v.guarantee == Guarantee::I10
+                    && v.path.as_deref() == Some("Team")
+                    && v.found == "Device(\"Team\") listed as \"mount_place_taken\""
+            })
+    };
+    for (told, files) in [
+        // A known file renamed.
+        (
+            "\"Lap\" rename \"Team/a\" \"Team/n\"\n",
+            "\"Lap\" create \"Team/n\" c1\n",
+        ),
+        // A known name kept, a new one beside it.
+        (
+            "\"Lap\" create \"Team/n\" c5\n",
+            "\"Lap\" create \"Team/a\" c1\n\"Lap\" create \"Team/n\" c5\n",
+        ),
+    ] {
+        let t = told_with_other_acts("nfs", &made_again(files), told);
+        assert!(stopped(&t), "{told}: {}", all_found(&t));
+    }
+    // The first file put into a mount synced empty.
+    let empty_mount = |acts: &str| {
+        let text = format!(
+            "hearth-sync-scenario 2\nseed 95\ndevice \"Lap\" nfs +0\n\
+             mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=team\n---\n\
+             settle\nfault \"Lap\" offline\n{acts}fault \"Lap\" online\nsettle\n"
+        );
+        Scenario::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"))
+    };
+    let t = told_on(
+        &empty_mount,
+        &made_again("\"Lap\" create \"Team/n\" c5\n"),
+        "\"Lap\" create \"Team/n\" c5\n",
+    );
+    assert!(stopped(&t), "{}", all_found(&t));
 }
 
 /// Limit 3: every known file of the mount's folder gone and only new
