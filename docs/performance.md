@@ -6,6 +6,23 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: the volume probe (core-fix-probe): its cost per start
+
+The probe (`hearth_sync_fs::probe`) runs once at every start, before the
+engine, and never during a run. Counted on the test machine's ext4 by the
+real-disk test `the_probes_cost_in_calls` (.work/p4-fs-linux.log): 138
+calls to the disk through the probe's interface, each one system call or
+a few (a listing reads the scratch folder, which never holds more than
+four items), all in one scratch folder, in under a millisecond (974
+microseconds in that run; the test machine takes no timings that count,
+so this is an order of size, not a figure against a budget). On a volume
+that never hands a number out again the reuse question takes all its 4
+tries for a file and for a folder (48 calls of the 138 at most); ext4
+answers at the first. No budget of docs/sync.md 7.9 covers a start's
+fixed cost; a start already reads the whole tree, beside which this is
+nothing. At start the engine reads one meta row and compares 16 short
+lines.
+
 ## 2026-12-05: the rounds after 6947237 (core-fix, 57b151c and after): not measured, the cost by reading
 
 The test machine takes no timings (benchrun is for those, and no budget

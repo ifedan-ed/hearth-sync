@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 15;
+pub(crate) const CURRENT: i64 = 17;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -506,6 +506,20 @@ fn to_v15(conn: &Connection) -> StoreResult<()> {
     step(conn, 14, 15, add)
 }
 
+/// Version 17 (the volume probe, docs/sync.md 3.8): the root's volume
+/// facts are kept in the meta table (`MetaKey::VolumeFacts`), so no table
+/// changes and no row is touched; a database without them takes the facts
+/// of its next start. The step exists for the number: an engine of an
+/// older schema refuses this database ("from a newer engine"), where it
+/// would otherwise sync a root without checking its stored facts, and
+/// keep them through a confirmed new root it set up on another disk, so
+/// that the next newer engine stopped for a change it never made.
+///
+/// Numbered after schema 16 of the main line (core-fix), which this
+/// branch does not hold: a database at 15 comes here directly, and once
+/// both are merged, 16's step runs before this one.
+const V17: &str = "";
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -546,6 +560,7 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     if version < 15 {
         to_v15(conn)?;
     }
+    step(conn, version, 17, V17)?;
     Ok(())
 }
 

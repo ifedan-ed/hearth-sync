@@ -1,5 +1,68 @@
 # Decisions
 
+## 2026-12-05: the engine's rules for names are built from what the volume answers (the set-up probe, docs/sync.md 3.8; the lead's rulings)
+
+Before: a host handed the engine one of three constants
+(`VolumeRules::LINUX`, `MACOS`, `WINDOWS`), and real disks overturned two
+of their assumptions (APFS moves a birth time back to a modification time
+set before it; NTFS keeps two Unicode forms of a name as two files). Now
+the host probes the root's volume at every start
+(`hearth_sync_fs::probe`), the engine is given the facts
+(`Config::volume`, a `volume::Volume`), its rules are built from them by
+one function (`VolumeRules::from_facts`), and the facts are stored with
+the root and compared at every start. docs/core-design.md, "The volume
+probe", has what is measured and how.
+
+- One explicit path: no fallback to a constant. A fact the rules need
+  that was not measured, or answers the rules cannot describe, refuse the
+  volume with the fact named (`volume::Unsupported`); the host starts no
+  engine and shows the words.
+- Changed facts stop the engine (`PauseReason::VolumeChanged`, each
+  change named). Nothing new is adopted silently: the person moves the
+  folder back, or sets the root up again (`confirm_replaced_root`, which
+  means a new disk: every base dropped, R5, and the message says so).
+  The lead's ruling (2) of the design note.
+- A store with no facts stored (a first start, an older schema, a lost
+  database) records the facts of its start. A move to another disk made
+  before the first probe is not seen by this check; the root's marker
+  and volume id guard that case as before. The lead's ruling (1).
+- The record carries the version of the question set (`QUESTIONS`). A
+  record of another set is compared on the facts both hold only: a
+  question added is never a stop. The lead's addition.
+- The constants stay as what tests compare built rules with and what the
+  kit's volumes are set up from. The NTFS facts build
+  `forms_distinct = true`; the constant `WINDOWS` still says false until
+  the main author applies the ruling that corrects it. Nothing here
+  changes it.
+- Name questions the probe does not ask: the Windows device names (`CON`
+  opens the console on Windows, so it is not made); `windows_names`
+  refuses them whenever any Windows name is not kept as given, which can
+  only list a name the volume could hold.
+- Number reuse is "seen" or "not seen in 4 tries" for a file and a
+  folder, never "never", and has no chance part in the record, so a
+  volume gives the same record at every start.
+
+A known product limit (the lead's ruling (3)): a volume whose rename
+that refuses a taken name, or whose atomic swap, is measured as not
+available does not start: the engine's guarantees for a download (I2,
+I4: the old file kept under the temporary name, nothing replaced
+unexamined) rest on both. Which common volumes that shuts out, by reading
+of the kernels' rename code and not measured, except where said:
+
+- Linux: an NFS mount (the NFS client takes no `renameat2` flags:
+  `EINVAL`); an SMB/CIFS mount and NTFS through the ntfs3 driver and
+  exFAT (each takes `RENAME_NOREPLACE` only, so no swap); FAT (vfat)
+  before Linux 6.0 (the swap was added in 6.0); ext2 under the old ext2
+  driver (no-replace only). ext2 mounted by the ext4 driver, as Ubuntu
+  does, has both (to be measured by the CI run on its image).
+- macOS: FAT, exFAT and SMB volumes, where `RENAME_SWAP` answers
+  `ENOTSUP`, by reading.
+- Windows: none by this rule; the swap is not measured there until a
+  Windows layer chooses its call.
+
+Whether the engine should later run on such volumes by another route is
+the owner's question, not built now.
+
 Choices with lasting effect, and why. Newest first.
 
 ## 2026-12-05: a second spelling waits only while its holder holds the name (the simulator's seed 21773)

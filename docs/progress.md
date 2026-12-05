@@ -2,6 +2,43 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: the set-up probe of the sync root's volume (branch core-fix-probe, from core-fix-names a39a7c8)
+
+Built against the contract at the `CONTRACT` pin (unchanged). Logs in
+this branch's worktree, `.work/`, each opening with its command line.
+
+- Done: docs/sync.md 3.8's probe. `volume::VolumeFacts` and the probe's
+  questions in core (over `ProbeDisk`); `hearth_sync_fs::probe` on the
+  real disk; `VolumeRules::from_facts` builds the engine's rules, and
+  refuses, naming the fact, a volume they cannot describe; `Config::volume`
+  is a `Volume` (facts and rules); the facts' record is stored with the
+  root (`MetaKey::VolumeFacts`, schema 17 with no table change) and
+  compared at every start: `PauseReason::VolumeChanged` on a change,
+  `confirm_replaced_root` the way out. The test kit's `FakeFs::facts`,
+  held to the probe's answers on every kit volume. docs/core-design.md,
+  "The volume probe"; docs/decisions.md.
+- Tests that fail without the change: the engine's scenes of the stored
+  facts (`tests::volume_probe`, 4 of 5 fail on the engine without the
+  check, p3-scene-before.log; all pass after, p3-scene-after.log); the
+  migration to schema 17 (p3-schema-before.log, then the store logs).
+  The rest is new code with its own tests.
+- One scene changed: `rv8_q3_a_save_into_the_file_between_the_two_
+  renames_of_a_case_only_rename` restarted a store set up on the macOS
+  kit volume with Linux's rules; the new check stops that as a changed
+  volume, so its restart is given the macOS volume.
+- Real disks: ext4 on the test machine answers exactly `expected::ext4`
+  (every fact printed: p4-fs-linux.log). Not run here: APFS, NTFS (D: and
+  the system drive), ext2 without birth times and the full volume, which
+  run on GitHub; their expected facts are written from the identity
+  measurements of 2026-12-05 where those asked the same question, and from
+  the systems' documentation otherwise (docs/core-design.md says which).
+  The macOS and Windows code of `hearth_sync_fs::probe` has not been
+  compiled here (no standard library for those targets on the test
+  machine): the GitHub run is its first build.
+- Next: the GitHub run; the merge into core-fix (schema 17 follows its
+  16; the constant `VolumeRules::WINDOWS` is the main author's to
+  correct); a host that calls the probe (no host is built yet).
+
 ## 2026-12-05: seed 21773, a second spelling that waited for good (branch core-fix-names, from core-fix 84e1758)
 
 Built against the contract at the `CONTRACT` pin (unchanged). Logs in
