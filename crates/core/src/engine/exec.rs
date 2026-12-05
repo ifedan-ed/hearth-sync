@@ -1397,10 +1397,16 @@ impl<S: Store> Engine<S> {
         // the node is planned again. Taken for somebody else's change, it
         // made the person's newer edit a conflict copy of the device's own
         // earlier content (E74). A session given up for a refusal made
-        // nothing of its own and leaves as before.
+        // nothing of its own and leaves as before; so does one whose mount
+        // this device no longer syncs (it left, or the person took it out
+        // of the selection): no feed round of it comes, its picture is
+        // gone, and waiting for one held the operation in the journal for
+        // ever, stepped at once again and again (the fourteenth review,
+        // P5 and P7; R26: the abort answered, the operation leaves).
         if matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
             && !self.after_abort.contains_key(&op.id)
             && let Some(rec) = self.rec(op.node)?
+            && self.mount_of(&rec)?.is_some_and(|m| m.selected)
         {
             if !self.feed_read_since_asked(&op, &rec)? {
                 self.aborts_answered.insert(op.id);

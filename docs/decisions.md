@@ -2,6 +2,25 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: an upload given up when its mount leaves leaves the journal once its abort is answered (the fourteenth review, blocking)
+
+When a share left while an upload's session was open, the departure gave
+the upload up (`Aborting`) and Hearth answered its abort, but the
+operation never left the journal: after the answer, `step_abort` waits
+for a feed round of the node's mount before settling what a finish might
+have made (E74), and a mount the device no longer syncs is never read.
+The step asked again at once, every step: run_to_idle never ended (the
+review's P7: 20,000 steps; P5, the same with the upload already given up
+before the departure). Both fail at 78a4194 (x1-p5p7-before.log) and at
+e0fca72 (the review's old-aborting-2.log), so the fault is older than
+the thirteenth review's change for `Aborting` operations; that change
+made it no worse. Now the settle is asked only of a mount the device
+syncs (`selected`); for any other, the answered abort ends the
+operation (R26: an upload whose session was started leaves the journal
+only by succeeding or through `Aborting`), whatever happened to its
+mount. The review's scenes are kept as `tests/rc20_aborting.rs`
+(x1-p5p7-after.log).
+
 ## 2026-12-05: the thirteenth review (origin/review-core19, a6a06cd): the engine author's share, and the at-rest check
 
 F1 (the self-wake, blocking) and F2 (waits on listed items) are the
