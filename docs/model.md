@@ -2456,6 +2456,29 @@ the allowed twins
 `ruling_held_delete_and_recreate_the_file_takes_its_copys_name_in_the_held_folder`
 and `ruling_holds_point_3_the_file_is_listed_itself_inside_the_persons_folder`.
 
+Finding 5, I9 and the model's own outcome disagreed. The lead's ruling
+(2026-12-05): "a conflict on an engine-made conflict copy gives ONE
+marker: the new copy's name is the original's name (the marker
+stripped: a marker is only what the engine's own name format wrote in
+full: label, date, time) with a new marker, numbered " 2" if that name
+is taken; never a marker inside a marker, also for names without an
+extension"; and "a two-marker name passes I9 only where a person typed
+that NAME (a rename that changes the name; a move into another folder
+does not make it theirs)". `name::conflict_name` names a copy from the
+name with its markers taken off (`name::without_conflict_markers`; a
+marker is what `parse_conflict_name` reads in full), which the settled
+outcome and the stand-in both use; before, a copy of `f (conflict Desk,
+...35)` was `f (conflict Desk, 2026-11-25 14.03 (conflict ...).35)`.
+`is_conflict_copy_of` reads the original the same way. `check_i9` takes
+a person's name from a create and from a rename or copy that changes
+the name, no longer from a move under the same name.
+`review9_finding_5_the_models_own_outcome_is_no_copy_of_a_copy` (with
+and without an extension), `review9_finding_5_a_copy_a_person_moved_is_still_the_engines_copy`.
+Changed as the ruling requires: `sim_43_companion_a_copy_of_a_file_the_person_named_like_a_copy_passes`
+(its scenario untouched): the stand-in's copy of a file the person named
+like a copy carries one marker, and the run passes; a copy named with a
+second marker after the name the person typed still passes I9.
+
 ### The ninth review's findings 3, 4 and 6 (2026-12-05)
 
 docs/reviews/2026-12-05-model-delta-2.md (review-model8). Findings 3, 4

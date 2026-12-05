@@ -23460,11 +23460,12 @@ fn conflict_copies_on_hearth(t: &Trace) -> Vec<String> {
 /// The run of `text` (one conflict copy) by an engine that names its
 /// copy as one made beside a copy of the file the engine named: the copy
 /// renamed so in every snapshot and every request that names it. With
-/// the copy's name.
-fn copy_named_twice(text: &str) -> (Trace, String) {
+/// the copy's name. `original`: the file's own name, never the copy.
+fn copy_named_twice(text: &str, original: &str) -> (Trace, String) {
     use hearth_sync_model::trace::{Request, RequestKind};
     let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
-    let copies = conflict_copies_on_hearth(&t);
+    let mut copies = conflict_copies_on_hearth(&t);
+    copies.retain(|p| p != original);
     assert_eq!(copies.len(), 1, "{copies:?}");
     let copy = copies[0].clone();
     let twice = copy.replacen(
@@ -23521,7 +23522,7 @@ fn sim_43_a_conflict_copy_of_a_conflict_copy_is_reported() {
             "{}",
             all_found(&right)
         );
-        let (wrong, twice) = copy_named_twice(&text);
+        let (wrong, twice) = copy_named_twice(&text, "f");
         assert!(
             check_trace(&wrong, &CheckConfig::plan_defaults())
                 .iter()
@@ -23536,15 +23537,22 @@ fn sim_43_a_conflict_copy_of_a_conflict_copy_is_reported() {
 }
 
 /// Its companion: a file the person named like a conflict copy is
-/// theirs, and a conflict on it makes a copy beside it, which carries a
-/// second marker and is no copy of an engine's copy.
+/// theirs. A conflict on it makes one copy beside it, named (as every
+/// copy, the lead on the ninth review's finding 5) from the name with its
+/// marker taken off: one marker; the stand-in's run passes. (Changed as
+/// that ruling requires: before, the copy carried a second marker.) A
+/// device cannot tell who named a file, and a copy that carries a second
+/// marker after the name the person typed passes I9 (the exact outcome
+/// holds it to the one-marker name).
 #[test]
 fn sim_43_companion_a_copy_of_a_file_the_person_named_like_a_copy_passes() {
-    let text = COPY_OF_A_COPY.replace("NAME", "g (conflict Desk, 2026-11-25 14.03.01)");
+    let name = "g (conflict Desk, 2026-11-25 14.03.01)";
+    let text = COPY_OF_A_COPY.replace("NAME", name);
     let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
     let copies = conflict_copies_on_hearth(&t);
+    assert_eq!(copies.len(), 2, "{copies:?}");
     assert!(
-        copies.iter().any(|p| p.matches(" (conflict ").count() == 2),
+        copies.iter().all(|p| p.matches(" (conflict ").count() == 1),
         "{copies:?}"
     );
     assert_eq!(
@@ -23553,6 +23561,13 @@ fn sim_43_companion_a_copy_of_a_file_the_person_named_like_a_copy_passes() {
         "{}",
         all_found(&t)
     );
+    let (twice, at) = copy_named_twice(&text, name);
+    assert_eq!(at.matches(" (conflict ").count(), 2, "{at}");
+    let i9: Vec<_> = check_trace(&twice, &CheckConfig::plan_defaults())
+        .into_iter()
+        .filter(|v| v.guarantee == Guarantee::I9)
+        .collect();
+    assert_eq!(i9, vec![], "{at}");
 }
 
 /// The lead's ruling of 2026-12-05 on a write refused 403
