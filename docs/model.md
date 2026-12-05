@@ -2573,6 +2573,20 @@ acts that leave the same disk (deletes and creates in the kept folder,
 or the folder deleted and made again with its end content);
 `check_trace` passes a run whose exact reading fails when one of these
 passes, and reports the exact reading's findings otherwise.
+The ninth review's finding 1 (blocking): the reading "the known folder"
+was given to every mount's folder made again, whatever it held; a folder
+made again with only new names (the person's, limit 3 and the exact
+reading) passed as the known one, the share's files deleted on Hearth
+and the person's file sent into it. That reading is now open only on the
+disks the limits name: made again empty (1), holding an entry under a
+name the mount had, as the volume compares names (2, and 4 for a
+departed share's leftover by what the disk held in it), or of a mount
+synced empty (5) (`readings::reading`, the known names from the mount
+root's synced rows, `MountFolder`).
+`review9_finding_1_a_mounts_folder_made_again_with_only_new_names_is_the_persons`;
+`nfs_a_mounts_folder_made_again_may_be_read_as_the_known_one` now tells
+limit 2 (it told the limit-3 disk and passed it); limit 3's three
+conditions each have a run (`review9_limit_3_*`).
 `nfs_a_volume_without_birth_times_is_read_with_ext4_names`,
 `nfs_a_mounts_folder_made_again_may_be_read_as_the_known_one`,
 `nfs_a_mounts_folder_with_only_new_names_may_be_read_as_made_again`

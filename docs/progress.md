@@ -27,6 +27,7 @@ repository.
 | point 3's copy on the device side; a held delete-and-recreate (stand-in and checker) | d2e8cc7's stand-in, and its checker for the old shape | `ruling_holds_point_3_the_file_is_listed_itself_*` (changed as ruled), `ruling_held_delete_and_recreate_*` |
 | MQ12 by what the device heard (the lead, 2026-12-05; seed 20619) | b7d62d4's guard.rs | `ruling_mq12_an_approval_holds_until_the_device_hears_of_the_change` |
 | the simulator's nfs readings M2, M3 and seed 20711 (M4) | 3523fd6's readings.rs and check.rs | `nfs_a_moved_mounts_folder_*`, `nfs_an_empty_folder_*`, `sim_20711_*` |
+| ninth review, finding 1: "the known folder" only on the limits' disks | c2ef67d's readings.rs; limit 3's three conditions each by a revert | `review9_finding_1_*`, `review9_limit_3_*` |
 | `nfs` and its readings | 0ba826b does not know the volume; with the readings switched off the two reading tests fail | `nfs_*` (3) |
 
 New words: `admin share-perms "<mount>" <bits>`, the volume `nfs`
