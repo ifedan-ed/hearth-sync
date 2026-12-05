@@ -68,7 +68,17 @@ pub enum VolumeKind {
 }
 
 impl VolumeKind {
-    /// Every kind, for generators.
+    /// Every kind the engine syncs on: all but HFS+, which it refuses at
+    /// set-up until a real disk is measured (`probe::sim_volume`).
+    pub const SYNCED: [VolumeKind; 5] = [
+        VolumeKind::Ext4,
+        VolumeKind::Apfs,
+        VolumeKind::Ntfs,
+        VolumeKind::Fat,
+        VolumeKind::Nfs,
+    ];
+
+    /// Every kind.
     pub const ALL: [VolumeKind; 6] = [
         VolumeKind::Ext4,
         VolumeKind::Apfs,
@@ -126,7 +136,7 @@ impl VolumeKind {
     #[must_use]
     pub fn stored(self, name: &[u8]) -> Vec<u8> {
         match (self, std::str::from_utf8(name)) {
-            (VolumeKind::HfsPlus, Ok(s)) => s.nfd().collect::<String>().into_bytes(),
+            (VolumeKind::HfsPlus, Ok(s)) => hfs_decompose(s).into_bytes(),
             _ => name.to_vec(),
         }
     }
@@ -159,16 +169,19 @@ impl VolumeKind {
             // fold case, compose again (so the key is stable whatever form
             // came in).
             // APFS folds case fully (`ß` and `ẞ` are `ss`: measured, GitHub
-            // run 47503601807); HFS+ keeps the simple folding (not
-            // measured).
+            // run 47503601807).
             VolumeKind::Apfs => {
                 let folded: String = s.nfd().flat_map(fold_case_full).collect();
                 folded.nfc().collect::<String>().into_bytes()
             }
-            VolumeKind::HfsPlus => {
-                let folded: String = s.nfd().map(lower_one_unit).collect();
-                folded.nfc().collect::<String>().into_bytes()
-            }
+            // HFS+ compares its own decomposed form by Apple's lower-case
+            // table (TN1150; not measured). Not composed again: that would
+            // join the Angstrom sign, which HFS+ keeps apart, with `Å`.
+            VolumeKind::HfsPlus => hfs_decompose(s)
+                .chars()
+                .map(lower_one_unit)
+                .collect::<String>()
+                .into_bytes(),
             // NTFS compares UTF-16 units through its upper-case table: one
             // unit to one unit, no normalisation.
             VolumeKind::Ntfs | VolumeKind::Fat => {
@@ -196,7 +209,7 @@ impl VolumeKind {
         };
         // HFS+ keeps the decomposed form, and its limit is of what it keeps.
         let units = match self {
-            VolumeKind::HfsPlus => s.nfd().map(char::len_utf16).sum::<usize>(),
+            VolumeKind::HfsPlus => hfs_decompose(s).encode_utf16().count(),
             _ => s.encode_utf16().count(),
         };
         if units > 255 {
@@ -249,6 +262,25 @@ fn ntfs_upcase() -> &'static std::collections::BTreeMap<u16, u16> {
             })
             .collect()
     })
+}
+
+/// The form HFS+ keeps a name in (Apple's TN1150, "Unicode
+/// Subtleties"): decomposed, except the characters U+2000 to U+2FFF,
+/// U+F900 to U+FAFF and U+2F800 to U+2FAFF, which it leaves as they are
+/// (so the Angstrom sign U+212B stays itself, a name apart from a composed
+/// `Å`). Not measured on a disk.
+fn hfs_decompose(s: &str) -> String {
+    let kept =
+        |c: char| matches!(u32::from(c), 0x2000..=0x2FFF | 0xF900..=0xFAFF | 0x2F800..=0x2FAFF);
+    let mut out = String::new();
+    for c in s.chars() {
+        if kept(c) {
+            out.push(c);
+        } else {
+            out.extend(std::iter::once(c).nfd());
+        }
+    }
+    out
 }
 
 /// HFS+'s case comparison of one letter (TN1150, "Case-Insensitive
@@ -398,6 +430,11 @@ mod tests {
         assert!(!one("\u{df}", "ss"));
         assert!(!one("\u{17f}", "s"));
         assert!(!one("\u{3c2}", "\u{3c3}"));
+        // U+2000 to U+2FFF are not decomposed: the Angstrom sign is a name
+        // apart from `Å`, composed or not.
+        assert!(!one("\u{212b}", "\u{c5}"));
+        assert!(!one("\u{212b}", "A\u{30a}"));
+        assert!(one("\u{c5}", "A\u{30a}"));
     }
 
     #[test]

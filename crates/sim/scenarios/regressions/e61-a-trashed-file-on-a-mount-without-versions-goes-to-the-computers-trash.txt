@@ -10,7 +10,7 @@
 # So Desk's c2 must be in its computer's trash (the world's I1).
 hearth-sync-scenario 2
 seed 7122
-device "Desk" hfsplus +0
+device "Desk" apfs +0
 device "Work" nfs +46800
 mount "Team" trash=yes versions=no perms=7 at-start=yes kind=share
 ---

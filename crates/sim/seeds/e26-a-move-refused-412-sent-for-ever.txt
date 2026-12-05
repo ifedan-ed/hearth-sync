@@ -7,7 +7,7 @@
 # reopened: on sim-fix with core-fix 8eb20f4 and model-fix c0fe3c9 it fails again, otherwise: one losing version copied twice by the model's I9 (listed as E37 at first; replayed, it is C1); passed on core-fix 14d1f06 (E23)
 hearth-sync-scenario 1
 seed 73
-device "My:PC|with a name over thirty characters" hfsplus +46800
+device "My:PC|with a name over thirty characters" apfs +46800
 mount "Team" trash=yes versions=no perms=31 at-start=yes
 ---
 web mkdir "d1"

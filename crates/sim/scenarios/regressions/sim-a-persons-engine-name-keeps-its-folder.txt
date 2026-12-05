@@ -7,7 +7,7 @@
 # disk, which leaves every engine name out, and called the listing untrue.
 hearth-sync-scenario 1
 seed 0
-device "Work" hfsplus +0
+device "Work" apfs +0
 ---
 web mkdir "n1"
 settle

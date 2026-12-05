@@ -7,7 +7,7 @@
 hearth-sync-scenario 1
 seed 85
 device "Lap" ext4 +19800
-device "Desk" hfsplus +19800
+device "Desk" apfs +19800
 device "Phone-1" ntfs +19800
 ---
 web mkdir "d13"
