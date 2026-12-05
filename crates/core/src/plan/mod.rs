@@ -376,7 +376,8 @@ pub struct Planner<'a> {
     excluded: RefCell<BTreeMap<NodeId, view::Exclusion>>,
     /// Per pass: a node that keeps its name on the device while Hearth
     /// calls it otherwise (R10, R42), or its place while Hearth has it in
-    /// a folder this device cannot hold, with what it is listed as.
+    /// a folder this device cannot hold, with what it is listed as. Only
+    /// what the node's own planning noted (`plan` starts it afresh).
     notes: RefCell<BTreeMap<NodeId, (ProblemKind, String)>>,
     remote_paths: RefCell<BTreeMap<NodeId, Option<Vec<String>>>>,
     /// Per pass, read on first use: the folders on disk that hold an item
@@ -647,6 +648,15 @@ impl<'a> Planner<'a> {
     // order they must apply.
     #[allow(clippy::too_many_lines)]
     pub fn plan(&self, n: NodeId) -> StoreResult<Decision> {
+        // A node's note is of its own decision: one left by the planning
+        // of another node of this pass (asking where this one goes, as a
+        // holder of that one's name) is not. Taken for this node's own, it
+        // listed a node whose operation was in flight in a pass where the
+        // other was planned first, and not in the next, where it was
+        // planned alone; each listing woke the other, and the two passes
+        // took turns for ever with the download never run (the property
+        // seed 4871314954049569935, a sync loop: I7).
+        self.notes.borrow_mut().remove(&n);
         if self.busy(n) {
             // Its own operation's end makes it dirty again.
             return Ok(Decision::Wait(Some(n)));
