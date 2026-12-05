@@ -149,8 +149,11 @@ were kept: either reading without one). One rule, no guess:
   child is never a move.
 - At its own place, a folder that is not a synced mount's folder is the
   known one by its number. Rule 2 would keep its node by the name
-  anyway, so no answer could change what is synced, and no read is spent
-  on it.
+  anyway, so no answer could change which node it is, and no read is
+  spent on it. What it holds is read when the watcher names it, as for
+  any folder (with a birth time a folder made again is read through at
+  once); where the engine's own rename would take that news away, the
+  engine reads it (below).
 - At its own place, a synced mount's folder is the known one unless it
   holds something and nothing in it is known: neither by number and
   content (a known child, below) nor by the name, of any kind, of a known
@@ -245,6 +248,26 @@ By the number alone, a file saved just before the engine's rename was
 recorded as synced with its old hash, and a share's folder made again
 was moved as the share's (review of 2026-12-04, second round;
 tests/rv8_looks.rs).
+
+Where the look could not prove the folder (no birth time on one of
+the two readings, so the number alone, or the one rule for a mount's
+folder), the engine reads the folder with everything below it right
+after its own rename of it (a move, a step aside; the same after a
+stop, since every way through a move ends in the one record):
+`Engine::read_a_folder_known_by_its_number_alone`. The rename takes
+away what would have shown a folder made again: the watcher's news of
+the person's act names the old path, which is gone, and the picture
+written at the new name is the folder's present one. Without the read
+the pictures of what the old folder held stood as if on the disk and
+the two sides stayed apart with nothing listed. With it, what is
+missing reads as the person's deletes and what is new as new; for a
+mount's folder that is limit 1 (made again empty) or limit 2 (with a
+name the mount had), and a folder made again with only new items never
+passes the look. A folder's removal needs no such read: the disk
+refuses to remove a folder that holds something, and that refusal has
+the folder read. The cost is one listing per folder below the one
+moved, on such volumes only; no file is read. On a volume with birth
+times nothing is read (`tests/nb_folder_acts.rs`).
 
 Tests: `tests/mount_folder_remade.rs` (the simulator's seeds 20943 and
 20837), on the test kit's volume that reuses numbers

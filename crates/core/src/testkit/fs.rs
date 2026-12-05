@@ -820,6 +820,16 @@ impl FakeFs {
         }
     }
 
+    /// A number a test hands out itself (`mkdir_reusing_id`,
+    /// `write_reusing_id`) is no longer free on a volume that reuses
+    /// numbers: left among the free ones, the next new item would take it
+    /// too and stand in place of the item just made.
+    fn take_freed(&mut self, id: u128) {
+        if let Some(freed) = self.freed.as_mut() {
+            freed.remove(&id);
+        }
+    }
+
     /// Renames or moves an item (the person's own rename, durable at
     /// once: the tests' power cuts are about the engine's).
     pub fn rename(&mut self, from: &[&str], to: &[&str]) {
@@ -846,6 +856,7 @@ impl FakeFs {
         let path = LocalPath::from_strs(parts);
         let (p, name) = self.parent_of(&path).expect("its folder exists");
         assert!(self.lookup(p, &name).is_none(), "the name is free");
+        self.take_freed(id);
         let t = self.now();
         self.inodes.insert(
             id,
@@ -874,6 +885,7 @@ impl FakeFs {
         let path = LocalPath::from_strs(parts);
         let (p, name) = self.parent_of(&path).expect("its folder exists");
         assert!(self.lookup(p, &name).is_none(), "the name is free");
+        self.take_freed(id);
         let t = self.now();
         self.inodes.insert(
             id,

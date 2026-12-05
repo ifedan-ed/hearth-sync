@@ -1636,6 +1636,40 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// After the engine's own rename of the item pictured as `l`, found
+    /// with the birth time `found_birth` at its new name: a folder whose
+    /// identity the disk could not prove is read, with everything below
+    /// it.
+    ///
+    /// With a birth time on both readings the look before the step told
+    /// a folder made again from the known one, and nothing is read. With
+    /// none on either (a volume that keeps none, or a picture from before
+    /// they were stored) the look took the folder by its number
+    /// (`folder_known_here`), which such a volume hands out again: the
+    /// folder the engine renamed may be one the person made at the name
+    /// after deleting the known one. The rename then left the pictures
+    /// of what the old folder held standing as if on the disk; the
+    /// watcher's news of the person's act named the old path, which no
+    /// longer exists, so no read followed; and the picture written here
+    /// is the folder's present one, so no later read of the folder above
+    /// saw a change. The two sides stayed apart for good with nothing
+    /// listed: the person's deletes never sent, their new files never
+    /// seen (the simulator's scenes races/local-move-folder-remake-nfs
+    /// and races/local-move-mount-remake-nfs). Read now, what is missing
+    /// is the person's deletes and what is new is new, by the rules of
+    /// any read; which folder it is taken for stays the one rule's
+    /// answer (docs/core-design.md, "A folder's identity", limits 1 and
+    /// 2 for a mount's folder).
+    ///
+    /// The cost is one listing of every folder below the one moved, on
+    /// such volumes only, and no file is read: an unchanged file keeps
+    /// its hash.
+    fn read_a_folder_known_by_its_number_alone(&mut self, l: &LocalRow, found_birth: Option<i64>) {
+        if l.kind == Kind::Folder && (l.birth_ns.is_none() || found_birth.is_none()) {
+            self.scan_queue.insert(l.node, true);
+        }
+    }
+
     /// The local picture of an item at a path, from a fresh `stat`. Every
     /// argument is a column of the row it makes, hence their number.
     #[allow(clippy::too_many_arguments)]
@@ -3670,6 +3704,7 @@ impl<S: Store> Engine<S> {
                     Err(e) => return fail(Fail::fs(&e)),
                 };
             hash_only_for_what_it_was_read_from(&l, &mut new_l);
+            me.read_a_folder_known_by_its_number_alone(&l, new_l.birth_ns);
             let mut b = vec![Write::PutLocal(new_l.clone())];
             if let Some(mut s) = rec.synced.clone() {
                 s.parent = new_l.parent;
@@ -4674,6 +4709,9 @@ impl<S: Store> Engine<S> {
         let mut nl = l.clone();
         nl.name = LocalName::from_str_nfc(&name);
         nl.key = key_of_str(&name, &self.cfg.volume);
+        // Unless the look after the rename shows a birth time, the
+        // folder is one known by its number alone.
+        let mut found_birth = None;
         if let Ok(Some(m)) = self.outside(env)?.fs.stat(&to) {
             nl.ctime_ns = m.ctime_ns;
             nl.mtime_ns = m.mtime_ns;
@@ -4681,8 +4719,10 @@ impl<S: Store> Engine<S> {
             if l.kind == Kind::File {
                 nl.size = m.size;
             }
+            found_birth = m.birth_ns;
         }
         hash_only_for_what_it_was_read_from(&l, &mut nl);
+        self.read_a_folder_known_by_its_number_alone(&l, found_birth);
         let cid = self.alloc_conflict();
         let copy_hash = nl.hash;
         Ok(Outcome::Done(vec![

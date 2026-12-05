@@ -2,6 +2,30 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (later): the engine author's round on core-fix after 2721066 (a new author; the list of the lead)
+
+Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin).
+docs/decisions.md has each point in full. One commit per item.
+
+- Item 1, volumes without birth times: a folder the engine renames by
+  its number alone is read afterwards, with everything below it
+  (`Engine::read_a_folder_known_by_its_number_alone`; a move, a step
+  aside, a move finished after a stop). `tests/nb_folder_acts.rs`, 10
+  scenes: 7 fail before. Core library tests: 708 before, 718 after, all
+  pass (the test machine); clippy workspace-wide, all targets, -D
+  warnings, and fmt --check: clean. Mutants NB1 to NB6: all killed
+  (NB6 by a scene added for it). No timings (the test machine takes
+  none); the cost is said in decisions.md. Not replayed on the
+  simulator (crates/sim is not this author's). Public types: none
+  changed. For the owner of `crates/sim`: nothing to change. The test
+  kit: `mkdir_reusing_id` and `write_reusing_id` take their number out
+  of the free ones.
+- Found beside it and not changed (decisions.md, the same entry): news
+  of a change inside a folder told under the path it had before the
+  engine's own rename of that folder is read only by the next full
+  scan, on every volume. The host's rule covers it; whether the engine
+  should close it is the lead's to rule.
+
 ## 2026-12-04 (night): the core author's round on core-fix (review-core7's findings, the simulator's seeds, two merges)
 
 docs/decisions.md has each point in full; this is the list, what ran,

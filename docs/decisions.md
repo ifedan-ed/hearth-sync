@@ -2,6 +2,75 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: a folder the engine renames by its number alone is read afterwards (the simulator's scenes races/local-move-folder-remake-nfs and local-move-mount-remake-nfs)
+
+On a volume that keeps no birth times and hands a freed number out
+again, a folder the person deletes and makes again between the plan and
+the engine's rename of it has the known folder's number and nothing
+else to tell it by. The look before the step grants it by the one rule
+(`folder_known_here`: a folder of home by its number; a mount's folder
+unless it holds only new items), which is as ruled. The fault was after
+it: the rename ran and nothing read the folder. Three things together
+hid the person's act for good: the pictures of what the old folder held
+stayed; the watcher's late news named the old path, which no longer
+exists, and fell on the folder above; and the record of the move wrote
+the folder's present picture, so the read of the folder above found
+nothing changed. End: the device held `D/sub2` empty (or with the
+person's new file), Hearth `D/sub2/f.txt`; the delete never sent, the
+new file never seen, nothing listed (I7, I8, I10). For a share moved on
+Hearth: an empty `Crew` on the device and both files on Hearth, never
+brought down. By reading, it is older than the look (6702f9e): before it
+the number alone decided on every volume, and nothing read the folder either.
+
+Now a folder whose identity the disk did not prove (no birth time on
+the stored picture or on the disk's reading) is read with everything
+below it right after the engine's rename of it
+(`Engine::read_a_folder_known_by_its_number_alone`, called where a
+move is recorded, which every path of a move ends in, a stop's
+included, and after a step aside). What is missing is then the
+person's deletes (behind R1's question where the count crosses it),
+what is new is new. Which folder it is taken for is unchanged: for a
+mount's folder made again empty that is limit 1, with a name the mount
+had limit 2, with only new items the look refuses as before. The cost:
+one listing per folder below the one moved, on such volumes only; no
+file is read, and nothing at all where both readings have a birth
+time.
+
+Every act on a folder by identity was read through:
+
+| act | on a folder known by its number alone |
+| --- | --- |
+| move (also the two-step rename, and both ways a stop can leave it) | read afterwards (this change) |
+| step aside (R51) | read afterwards (this change) |
+| removal | none needed: only an empty folder can be removed, and the disk's refusal of one that holds something has it read (as before) |
+| a folder made, a merge, an adoption of a mount's folder | no act on an existing folder by identity |
+
+Regressions, tests/nb_folder_acts.rs (10 scenes; every count of steps
+before the person's act; the only news afterwards is the watcher's,
+late, by the old path; 7 fail before, the 2 neighbours pass both ways,
+and the tenth was added for mutant NB6):
+a home folder made again empty, with a file and a folder below made
+again under its number as well, and with pictures from before birth
+times were stored; the folder above read before the rename; a share's
+folder made again empty (limit 1, and behind R1 with 62 files), with a
+name the share had (limit 2), with only new items (the ruling of
+2026-12-02, a neighbour); a folder's step aside; a folder's removal (a
+neighbour); that a volume with birth times reads nothing after a
+move; and that a file's move reads no folder. Mutants NB1 to NB6, all
+killed.
+
+The test kit: a number a test hands out itself (`mkdir_reusing_id`,
+`write_reusing_id`) is no longer left among the free ones.
+
+Found beside it, not changed, for the lead: on every volume, what the
+person does inside a folder just before the engine's rename of it,
+told by the watcher under the path it had THEN, is not read before the
+next full scan (the news falls on the folder above, whose read finds
+the moved folder unchanged). The host's rule is to compute a hint's
+path when it is told (docs/core-design.md, "Telling the engine what
+happened"), so this is the host's to keep; a watcher that reports paths
+as of the event (FSEvents) cannot always keep it.
+
 ## 2026-12-05: an approval is taken by the count after it unless that count names more (R1; the simulator's seed 21253)
 
 The person's answer to a mass change was taken only when the pass
