@@ -6,6 +6,15 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: a mount's folder known by what it holds is read with the folder above (volumes without birth times): not measured
+
+On a volume that keeps no birth times, every read of a folder that
+holds a synced mount's folder queues a read of that mount's folder (one
+listing of it, nothing below it, no file read), besides the listing its
+identity look already makes. Mounts are few, and the folder above is
+read only when news names it or at a full scan. On a volume with birth
+times nothing is added.
+
 ## 2026-12-05: the mass-change guard read from the store at every pass (the sixth review): not measured, the cost by reading
 
 The test machine takes no timings; the cost by reading:

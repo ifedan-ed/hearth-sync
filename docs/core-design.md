@@ -164,10 +164,27 @@ were kept: either reading without one). One rule, no guess:
   place (the size and the time change), a rename of some of its files
   and the person emptying it are never the folder made again; made
   again with only new items it is the person's (`mount_root_missing`,
-  `mount_place_taken`, nothing sent, nothing deleted on Hearth).
-- A folder seen missing between two looks needs no rule: its picture is
-  gone or held as missing, so it is not found at its own place under
-  its number.
+  `mount_place_taken`, nothing sent, nothing deleted on Hearth). A
+  mount's folder known so, by what it holds, is read whenever the folder
+  above it is read: the watcher may name only the folder above (inotify
+  tells a folder removed and made in it, and nothing inside the new
+  one), and only the folder's own read shows what is gone from it.
+- A mount's folder seen missing (read gone, so listed
+  `mount_root_missing`; the scans' note of it, `absent_roots`, comes back
+  from that listing at a start while the folder has a base) is found
+  again at its place as the known folder only by a known child by number
+  and content: put back whole, it is the mount's again, planned again
+  and read through. A folder made at its place after it was seen
+  missing, empty or holding only names the mount had, is the person's:
+  `mount_root_missing` on the mount, `mount_place_taken` on the folder,
+  nothing sent and nothing deleted on Hearth (the ruling of 2026-12-02,
+  point 2: "full or empty, is theirs"), whatever folders the watcher
+  names (`tests/mount_folder_seen_missing.rs`). Before, an empty one was
+  taken for the mount's emptied, and the end hung on the news: news of
+  both folders deleted the mount's files on Hearth, news of one left
+  them on Hearth, not on the device and covered by nothing. Without
+  birth times, "seen missing" is what tells the two readings apart; with
+  them, the birth time does, as everywhere.
 
 Limits of that rule, all only on a volume that keeps no birth times
 and hands a freed number out again (NFS exports and some FUSE and
@@ -178,7 +195,9 @@ between two looks:
 1. Made again empty, it reads as emptied: the mount's files read as the
    person's deletions and are deleted on Hearth, behind R1's question
    where the count crosses it, and into Hearth's trash where the mount
-   has one.
+   has one, whatever folders the watcher names (the folder is read when
+   the folder above is). Not when the engine read the folder gone in
+   between: then it is the person's (above).
 2. Made again with an entry of any kind under a name the mount had (as
    the volume compares names), it reads as the known folder, and all
    that it holds is sent into the mount: a file under a name the mount
@@ -426,7 +445,10 @@ On a volume that keeps no birth times and gives a freed file number to
 the next new item (NFS exports, some FUSE and network file systems; not
 ext4, APFS, NTFS or HFS+), when a share's or home's synced folder is
 deleted and a folder is made at its place under the same number
-between two looks of the engine:
+between two looks of the engine (when the engine read the folder gone
+in between, the folder made afterwards is the person's whatever it
+holds: the mount is listed `mount_root_missing`, their folder
+`mount_place_taken`, nothing is sent or deleted):
 
 1. Made again empty: it reads as the person emptying it. The mount's
    files are deleted on Hearth (behind the mass-change question when

@@ -2,6 +2,51 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: a share's folder made again empty without birth times: limit 1 when unseen, the person's when seen missing, whatever the watcher names (the outside check's nb-a-shares-folder-made-again-empty scenes; the lead's reading)
+
+On a volume without birth times that hands numbers out again, a share's
+folder (files synced) deleted by the person and made again EMPTY. The
+simulator's outside check found that the engine did neither written
+reading: only `mount_root_missing`, the files on Hearth, not on the
+device, nothing covering them. Run in the test kit with every form of
+the watcher's news (the folder above alone, the folder alone, both),
+the end hung on the news, in both cases:
+
+- Not seen in between (limit 1): news of the folder above alone took
+  the folder for the mount's under its number (empty, so the rule's
+  "the person emptied it") and never read it; the pictures of the files
+  stood as if on the disk, nothing was sent or listed. Now a mount's
+  folder known by what it holds, not by a birth time, is read whenever
+  the folder above is read (`Engine::known_by_contents`), and limit 1
+  holds as written whatever the news: the removals go, behind R1's
+  question over the line.
+- Seen missing in between (the simulator's replay had the engine list
+  `mount_root_missing` before the remake): the documents give one end,
+  which the lead confirmed: the folder made afterwards is the person's,
+  full or empty (the ruling of 2026-12-02, point 2), `mount_root_missing`
+  on the mount and `mount_place_taken` on the folder, nothing sent or
+  deleted. docs/core-design.md said such a folder "needs no rule", which
+  was not true of an empty one: `folder_known_here` took it for the
+  mount's emptied (news of both folders: the files deleted on Hearth;
+  of one: only `mount_root_missing`). Now, once the folder is read gone
+  (`absent_roots`), only a known child by number and content makes a
+  folder at its place the mount's again; an empty one, or one holding
+  only names the mount had, is the person's. The note comes back at a
+  start from the mount's listing while the folder has a base (a start
+  took the folder made while it was stopped for the mount's, emptied).
+  A folder found back as itself by its own read (news of the folder
+  alone) is planned again and read through, as when the folder above
+  finds it; before, its listing stayed for good, with and without birth
+  times.
+
+Limit 1's text stands (an empty remake between two looks cannot be told
+from the folder emptied); it now says that a folder read gone in
+between is the person's, and core-design.md's "seen missing" paragraph
+says what is done. Scenes: `tests/mount_folder_seen_missing.rs`, seven,
+each over the three forms of news: all seven fail at 84e1758
+(f1-seen-before2.log). The neighbour that must not stop (the folder put
+back whole, with and without birth times) is one of them.
+
 ## 2026-12-05: the sixth review (origin/review-core12, 60757ab): the mass-change guard computed from the store at every pass; the lead's rulings on R1's line, N5, N6 and the fifth review's N7
 
 The review's 19 scenes are kept as `tests/rc12_probes.rs` (the count's
