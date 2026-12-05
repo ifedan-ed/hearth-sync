@@ -14696,6 +14696,65 @@ fn seed_2599_a_persons_folder_at_a_departed_mounts_place_is_theirs() {
     );
 }
 
+/// Seed 44307 of the generator at 2b3c164 (I10 reported wrongly; a checker fault, failing the same
+/// on 78394f8 and 4f5710f): seed 2599's shape with a restore between
+/// Hearth's move of the mount onto the person's `n1` and the mount's
+/// leaving. The restore's resync without history took Lap's synced row
+/// of the mount's root away, so the departure found the root synced
+/// nowhere on Lap and Hearth's place (`n1`) stood for Lap's folder: the
+/// person's own `n1` read as the departed share's, its upload into home
+/// as one of the share's, and `Club`, the folder Lap knew as the mount's
+/// (a restore keeps which local folder is a mount's: `known_folders`,
+/// R22 part 2), as listed `no_longer_shared` with no mount gone from
+/// there. Fixed: where no synced row holds the root when the mount
+/// leaves, the folder the device knows as the mount's is where it left
+/// from on that device (`History::note_mounts`).
+const SEED_44307_RESTORE: &str = r#"hearth-sync-scenario 2
+seed 44307
+device "Lap" apfs +3600
+mount "Club" trash=yes versions=no perms=31 at-start=yes kind=team
+---
+confirm "Lap"
+fault "Lap" offline
+"Lap" mkdir "n1"
+"Lap" create "n1/n2" c246
+admin mount-move "Club" "n1"
+settle
+admin restore
+admin share-leave "Club"
+settle
+"#;
+
+#[test]
+fn seed_44307_a_restore_keeps_which_folder_a_departed_mount_left_behind() {
+    passes_text(SEED_44307_RESTORE);
+    let sc = Scenario::parse(SEED_44307_RESTORE).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.server.tree.hash_at("n1/n2").map(String::as_str),
+        Some("c246")
+    );
+    assert_eq!(
+        end.devices["Lap"]
+            .listed
+            .get(&hearth_sync_model::trace::ListedAt::Device("Club".into()))
+            .map(String::as_str),
+        Some("no_longer_shared")
+    );
+    let wrong = last_settled_changed(&sc, |s| {
+        s.devices.get_mut("Lap").expect("device").listed.insert(
+            hearth_sync_model::trace::ListedAt::Device("n1".into()),
+            "no_longer_shared".into(),
+        );
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
 /// Seed 7452 (I7 reported wrongly; a checker gap of the lead's ruling on
 /// seed 14383): offline, Lap's person deleted the folder `n26` and then
 /// `n15` above it, while the web moved `n26` out of `n15` (to `d18`). Lap's
