@@ -34,11 +34,17 @@ circles helper's (core-fix-circles). This entry is the rest.
   marked to be planned again already, by the merge's own loop over the
   folder's local children or by the scan that saw it leave the folder
   or go;
-  f1-aborting: the line is out. An operation being given up (an upload's
-  session being aborted, a download's temp file cleared) carries out
-  nothing more, so it leaves a departed mount's counts like one dropped,
-  though it stays in the journal until its abort is answered; read as
-  staying, its marks outlived a change that would not happen.
+  f1-aborting: a change of behaviour, not only a line taken out (for the
+  next review to judge). Before, an operation in `Aborting` (an upload's
+  session being aborted, a download's temp file being cleared) was taken
+  as staying when its mount left, so its marks stayed in the count it
+  was planned in. Now it leaves with the mount like one dropped: its
+  marks come out of that count. The reason: it carries out nothing more
+  (it stays in the journal only until its abort is answered), so a mark
+  kept for it stood for a change that would not happen. No scene shows
+  the old behaviour going wrong; the change is on the side of fewer
+  marks of things not happening, which can mean one question fewer for
+  a count that held such a mark.
   Mutants: u2m/out.txt.
 - N4: a count a turn back leaves with no mark ends, as after a
   departure (`lowered_or_ended`, one place for both);
