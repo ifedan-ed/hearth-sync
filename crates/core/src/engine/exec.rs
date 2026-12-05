@@ -152,6 +152,12 @@ struct Fail {
     /// the device holds allow the write, the mounts are read again
     /// (`Engine::refused_against_held_rights`).
     no_permission: bool,
+    /// Writes that go in the one batch that takes a `Replan` out of the
+    /// journal: the marks of the mass-change guard a turned-back
+    /// operation ends (`Engine::turn_back`), so that no stop can fall
+    /// between the operation's going back and its marks' ending (the
+    /// tenth review's F1, the eleventh's N4).
+    also: Vec<Write>,
 }
 
 /// Whether a counted operation has begun its change, for the mass-change
@@ -180,6 +186,7 @@ impl Fail {
             lock_until_us: None,
             in_use: false,
             no_permission: false,
+            also: Vec::new(),
         }
     }
 
@@ -724,16 +731,13 @@ impl<S: Store> Engine<S> {
             if ends.is_empty() {
                 continue;
             }
-            // The operation goes back first, the marks end after: a stop
-            // between the two leaves the operation out of the journal and
-            // its old mark standing (one more question at most: the plan
-            // counts the item afresh where it is, and an approval whose
-            // print no longer matches carries nothing). The other order
-            // left, after a stop, an operation in the journal with no mark
-            // in any count, carried out with no question (the tenth
-            // review, F1).
-            self.turn_back(env, op)?;
-            self.commit(ends)?;
+            // The operation goes back and its marks end in one batch
+            // (`turn_back`): two commits left a window. Ending the marks
+            // first left, after a stop, an operation in the journal in no
+            // count, carried out with no question (the tenth review, F1);
+            // going back first left the old mark standing in the count the
+            // item had left, a false number (the eleventh review, N4).
+            self.turn_back(env, op, ends)?;
         }
         Ok(())
     }
@@ -742,9 +746,19 @@ impl<S: Store> Engine<S> {
     /// mass-change guard (point 5): its node is planned again and counted
     /// afresh; one still leaving the journal (a download's temp file being
     /// cleared) holds the passes back (`turned_back_still_leaving`).
-    pub(super) fn turn_back(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
+    ///
+    /// `ends` are written in the same batch as the operation's leaving the
+    /// journal (`Fail::also`): the marks its going back ends.
+    pub(super) fn turn_back(
+        &mut self,
+        env: &mut Env<'_>,
+        op: OpRow,
+        ends: Vec<Write>,
+    ) -> EngineResult<()> {
         let id = op.id;
-        self.fail_op(env, op, Fail::replan())?;
+        let mut f = Fail::replan();
+        f.also = ends;
+        self.fail_op(env, op, f)?;
         if self.store.op(id)?.is_some() {
             self.turned_back.insert(id);
         }
@@ -1138,6 +1152,7 @@ impl<S: Store> Engine<S> {
                     b.push(Write::DelOp(op.id));
                     b.push(Write::MarkDirty(op.node));
                 }
+                b.extend(std::mem::take(&mut f.also));
                 if f.rehash
                     && let Some(mut l) = self.store.node(op.node)?.and_then(|r| r.local)
                 {
@@ -3207,13 +3222,19 @@ impl<S: Store> Engine<S> {
             if let Some(settled) = self.settle_creation_before_sending(&op, &rec, Kind::File)? {
                 return Ok(settled);
             }
-            // Nothing made, and the file changed or went since the plan:
-            // planned again from what it is now.
-            if !rec
-                .local
-                .as_ref()
-                .is_some_and(|l| l.hash.is_some() && l.hash == op.expect_hash)
-            {
+            // Nothing made, and the file changed, moved or went since the
+            // plan: planned again from what and where it is now, as a
+            // folder is (sent at the name it left, a renamed file was
+            // created a third time: the eleventh review, N5).
+            let as_planned = rec.local.as_ref().is_some_and(|l| {
+                l.hash.is_some()
+                    && l.hash == op.expect_hash
+                    && l.parent == op.target_parent
+                    && op.target_name.as_deref().is_some_and(|t| {
+                        l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(t))
+                    })
+            });
+            if !as_planned {
                 return fail(Fail::replan());
             }
         }
@@ -4226,6 +4247,16 @@ impl<S: Store> Engine<S> {
                 // the second rename on the next try.
                 Err(e) => fail(Fail::fs(&e)),
             };
+        }
+        // The folder it goes into is now, on the disk, inside it: another
+        // move carried out since the plan put it there (the eleventh
+        // review's loop, seed 220606: `a` went into `c` and so brought
+        // `b` inside `c`, and the move of `c` into `b` planned in the same
+        // pass was refused by the disk as a move into itself and tried
+        // again every few minutes for ever, listed nowhere). The plan is
+        // stale, not the disk: planned again, the circle is seen there.
+        if to.0.len() > from.0.len() && to.0.starts_with(&from.0) {
+            return fail(Fail::replan());
         }
         if self.name_taken_locally(&op)? {
             return fail(Fail::replan().rescan(op.target_parent));
