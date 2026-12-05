@@ -283,14 +283,14 @@ fn unselecting_a_folder_takes_it_off_the_disk_keeping_no_copy() {
     assert_converged(&w, &e);
 }
 
-/// Review 2026-11-29 finding 9: unselecting a folder takes its files off
-/// the disk without a copy only when Hearth, asked at that moment, holds
-/// the content (I1: "at that moment"). Here the web replaced the file on a
-/// mount without versions after the last feed page the device read, so the
-/// device's copy is the only one left: it goes to the computer's trash.
-/// Before, the remote picture's stale hash alone let it be unlinked.
+/// Review 2026-11-29 finding 9, under R55 as amended (the owner's answers
+/// of 2026-12-06: the live check before a stop-sync removal is dropped,
+/// 3.13): the web replaced the file on a mount without versions after the
+/// last feed page the device read, and the person unselected its folder.
+/// The synced copy is taken off the disk without asking Hearth first and
+/// without a copy in the computer's trash.
 #[test]
-fn finding_9_unselecting_asks_hearth_before_it_unlinks() {
+fn finding_9_unselecting_takes_the_synced_copy_off_without_a_live_check() {
     let (mut w, mut e) = synced(
         791,
         VolumeRules::LINUX,
@@ -309,15 +309,14 @@ fn finding_9_unselecting_asks_hearth_before_it_unlinks() {
     w.remote.client_write(&["big", "x"], b"y");
     settle(&mut w, &mut e);
     assert!(!w.fs.exists(&["big", "x"]));
+    assert_empty(&w.fs.trash);
     assert_eq!(
-        w.fs.trash
-            .iter()
-            .map(|t| t.bytes.clone())
-            .collect::<Vec<_>>(),
-        vec![b"x".to_vec()],
-        "the only copy left goes to the computer's trash"
+        w.remote.log.iter().filter(|r| r.contains("hashes")).count(),
+        0,
+        "no live check: {:?}",
+        w.remote.log
     );
-    assert_nothing_lost(&w, &[b"x", b"y"]);
+    assert_nothing_lost(&w, &[b"y"]);
 }
 
 #[test]
