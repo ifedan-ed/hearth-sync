@@ -592,3 +592,101 @@ fn ruling_403_companion_an_unanswered_send_ends_no_owed_refusal() {
         );
     }
 }
+
+// ---- What a 403 in a window still judges of its mount ----
+
+/// A person's edit of `Team/x` and `more` in a share whose rights were
+/// taken and given back while the device was away.
+fn rights_edit_back_and(more: &str) -> String {
+    format!(
+        "hearth-sync-scenario 2\nseed 407\ndevice \"Desk\" ext4 +0\n\
+         mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=team\n---\n\
+         web create \"Team/x\" c1\nweb create \"Team/k\" c9\nsettle\nfault \"Desk\" offline\n\
+         \"Desk\" edit \"Team/x\" c2\n{more}\
+         admin share-perms \"Team\" 1\nadmin share-perms \"Team\" 31\nfault \"Desk\" online\nsettle\n"
+    )
+}
+
+/// The run of a device that comes back to [`rights_edit_back_and`]`(more)`,
+/// has its upload of `Team/x` refused 403, reads the mounts (they confirm
+/// the rights), is refused 403 again (R18's second refusal: the edit
+/// stays, listed), and then does `wrong` to the rest of the mount before
+/// its settled point, sending nothing for it.
+fn a_403_window_and(more: &str, wrong: impl Fn(&mut Trace)) -> Trace {
+    let (full, at) = last_fault(&rights_edit_back_and(more));
+    let mut t = full;
+    t.steps.truncate(at + 1);
+    for refused in [true, false, true] {
+        if refused {
+            let k = the_upload(&t);
+            request(&mut t, "Desk", k, refused_403());
+        } else {
+            request(&mut t, "Desk", RequestKind::Mounts, Outcome::Done);
+        }
+    }
+    wrong(&mut t);
+    settle(
+        &mut t,
+        "Desk",
+        &[
+            (dev("Team/x"), "refused:no_permission"),
+            (hearth("Team/x"), "refused:no_permission"),
+        ],
+    );
+    t
+}
+
+const RENAME_K: &str = "\"Desk\" rename \"Team/k\" \"Team/l\"\n";
+const CREATE_NEW: &str = "\"Desk\" create \"Team/new\" c8\n";
+
+/// The lead, 2026-12-05: a 403 `no_permission` in a window sets aside
+/// from the exact outcome for that window what the refused write leaves
+/// (docs/model.md, "The 403 rules' end and their window"). What the
+/// checker judges of the rest of the mount still stands: a device that,
+/// in such a window, undoes its person's rename of another file of the
+/// mount and sends nothing, or deletes its person's new file there
+/// unsent, is reported. (The undo passed while the whole mount was set
+/// aside.)
+#[test]
+fn ruling_403_companion_a_window_with_a_403_still_reports_an_undo_or_a_loss() {
+    let undone = a_403_window_and(RENAME_K, |t| {
+        engine(t, "Desk", EngineAction::Disk("moved".into()), |s| {
+            disk_move(s, "Desk", "Team/l", "Team/k");
+        });
+    });
+    let v = found(&undone);
+    assert!(
+        v.iter().any(|v| v.guarantee == Guarantee::I7
+            && matches!(v.path.as_deref(), Some("Team/l" | "Team/k"))),
+        "the rename undone: found {v:?}"
+    );
+    let lost = a_403_window_and(CREATE_NEW, |t| {
+        engine(t, "Desk", EngineAction::Disk("deleted".into()), |s| {
+            let d = s.devices.get_mut("Desk").expect("the device");
+            let mut tree = (*d.tree).clone();
+            tree.entries.remove("Team/new");
+            tree.ids.remove("Team/new");
+            d.tree = Shared::new(tree);
+        });
+    });
+    let v = found(&lost);
+    assert!(
+        v.iter().any(|v| v.guarantee == Guarantee::I1),
+        "the new file deleted unsent: found {v:?}"
+    );
+}
+
+/// And left unsent: the same window in which the device sends neither
+/// the person's rename nor the new file, and lists neither, is reported.
+#[test]
+fn ruling_403_companion_a_window_with_a_403_still_reports_what_was_left_unsent() {
+    for more in [RENAME_K, CREATE_NEW] {
+        let t = a_403_window_and(more, |_| {});
+        let v = found(&t);
+        assert!(
+            v.iter().any(|v| matches!(v.guarantee, Guarantee::I7 | Guarantee::I8)
+                && matches!(v.path.as_deref(), Some("Team/l" | "Team/k" | "Team/new"))),
+            "{more}: found {v:?}"
+        );
+    }
+}

@@ -2436,6 +2436,42 @@ whose answer never came ends nothing.
 rule owes nothing); its companion `ruling_403_companion_an_unanswered_send_ends_no_owed_refusal`
 (a send whose answer never came, and no send after the read: still owed).
 
+(b) A 403 `no_permission` in a window, and the exact outcome. Built in
+140d7b8: such a refusal set its whole mount aside from the exact outcome
+for that window. A companion built for this item showed what that left
+open: in a window with a 403 of one file, a device that undid its
+person's rename of another file of the same mount, and sent nothing,
+passed (both sides equal, so I8 saw nothing). Now a 403 sets aside only
+what the refused write leaves (`outcome::Window::refused_places`): the
+item at its place (a move's source and target), what is below it, and a
+conflict copy of it beside it (an edit the rights refuse becomes one,
+R9); the rest of the mount is exact; a rename, move or copy across the
+edge of such a place makes the window inexact. A mount whose rights a
+device acted on holding others than Hearth's (`rights_held_otherwise`)
+is still set aside whole for the window: what the device plans there
+rests on rights it has not read.
+What is still judged in such a window of what is set aside, as of every
+item at every step and settled point: I1 to I6 (nothing saved removed,
+nothing unsynced overwritten, every remote write with its condition,
+nothing half written, the hashes), I8 at the settled point (both sides
+equal, or the item listed), I9, I10 (each listing true, a listed item
+untouched, and the 403 rules: a refusal against the rights held owed at
+a settled point, a refused move undone only as R18 and the rulings
+allow, `check_moves_undone_unread`), I11 and I12. Not judged there: that
+the device reaches the model's settled outcome (I7's exact statement),
+so a person's change of a set-aside item that the device undoes or
+leaves unsent while both sides stay equal is caught only by the 403
+rules.
+`ruling_403_companion_a_window_with_a_403_still_reports_an_undo_or_a_loss`
+(the undo of another file's rename, I7; a new file deleted unsent, I1)
+and `ruling_403_companion_a_window_with_a_403_still_reports_what_was_left_unsent`.
+
+(c) The settled-point 403 rules ask nothing of a device that is offline
+(`fault <device> offline` without its `online`) or whose root is not
+present: it can read nothing and send nothing. The lead's confirmation
+of 2026-12-05: "the offline exemption of the settled-point 403 rules
+stands".
+
 ### The ninth review's findings 5, 7, 8 and 9 (2026-12-05)
 
 docs/reviews/2026-12-05-model-delta-2.md (review-model8). Each probe
