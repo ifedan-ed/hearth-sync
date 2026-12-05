@@ -1385,8 +1385,23 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         .iter()
         .map(|(name, d)| (name.clone(), d.tree.clone()))
         .collect();
+    // The devices whose engine died since the last settled point: the
+    // lead's allowance on `crash-replace-file-*` is "after a crash" (the
+    // eighth review's note 4: without one it let a needless copy stay
+    // where a lost answer alone left the record behind).
+    let mut died: BTreeSet<String> = BTreeSet::new();
     for (i, step) in trace.steps.iter().enumerate() {
         note_mount_folders(&mut mount_folders, trace.before(i));
+        match &step.event {
+            Event::Settled => died.clear(),
+            Event::Engine {
+                device,
+                action: crate::trace::EngineAction::Died,
+            } => {
+                died.insert(device.clone());
+            }
+            _ => {}
+        }
         if let Event::Engine {
             device,
             action:
@@ -1636,6 +1651,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // needless conflict copy after a crash is acceptable; a
                 // lost edit never is."
                 if let Side::Device(d) = &side
+                    && died.contains(d)
                     && before
                         .device(d)
                         .is_some_and(|dv| held_unrecorded(dv, &before.server.tree, &file))
@@ -2443,7 +2459,8 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         // Hearth as it is then, and from there on it has history again
         // (seed 6017: Hearth's later delete of a file the resync had
         // matched is an ordinary delete). Save for a file the disk
-        // refuses to read: the resync cannot read it, it has no history
+        // refuses to read (in use, or under a denied path): the resync
+        // cannot read it, it has no history
         // until its read (the lead's ruling of 2026-12-05 on an unread
         // file: then "different [is] a conflict copy sent"), and what
         // Hearth does at its name meanwhile is compared with it as at the
@@ -2454,13 +2471,18 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 if acted.is_some_and(|a| a != dev) {
                     return true;
                 }
-                let unread = in_use.get(dev).map_or(&[][..], Vec::as_slice);
+                let in_use_here = in_use.get(dev).map_or(&[][..], Vec::as_slice);
+                let denied_here = denied.get(dev).map_or(&[][..], Vec::as_slice);
+                let unread = |p: &str| {
+                    in_use_here.iter().any(|u| u == p)
+                        || denied_here.iter().any(|d| is_within(p, d))
+                };
                 let row_less = |p: &str| {
                     step.after
                         .device(dev)
                         .is_some_and(|d| d.synced.get(p).is_none())
                 };
-                lost.keep_only(|p| unread.iter().any(|u| u == p) && row_less(p))
+                lost.keep_only(|p| unread(p) && row_less(p))
             });
         }
         if let Some(dev) = crate::check::engine_device(&step.event) {
