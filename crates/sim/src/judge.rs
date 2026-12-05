@@ -2991,6 +2991,18 @@ struct Excused {
     hearth_only: BTreeSet<String>,
 }
 
+/// Hearth holds the node's own entry at `at` (NFC): the node's Hearth path
+/// names that item and not another entry that stands there now. A node
+/// with no entry has no Hearth path.
+fn entry_is_at(hearth: &Hearth, node: Option<&NodeView>, at: &str) -> bool {
+    let nfc: String = at.nfc().collect();
+    node.and_then(|n| n.remote.as_ref()).is_some_and(|r| {
+        hearth
+            .at_path(&nfc)
+            .is_some_and(|e| e.to_string() == r.id.0)
+    })
+}
+
 /// The two paths of a listed node: on the device and on Hearth.
 fn node_paths(node: Option<&NodeView>) -> (Option<String>, Option<String>) {
     match node {
@@ -3028,6 +3040,11 @@ fn listings(
             ));
             continue;
         }
+        // A listing excuses the item it names, by its entry: Hearth's path
+        // of the node counts only while the node's own entry stands there,
+        // never another entry at that path later (the lead on quick
+        // 21612, 2026-12-05).
+        let r = r.filter(|at| entry_is_at(f.hearth, node, at));
         match (p.kind, &l, &r) {
             // R10: only the name stays behind; the item and what is below
             // it are compared under the device's name.
@@ -4733,6 +4750,22 @@ mod tests {
         format!("id:{path}")
     }
 
+    /// Gives each node whose Hearth id is a stand-in (`id_of`) the entry
+    /// Hearth has at its Hearth path, as an engine's picture names it: a
+    /// listing excuses its node's Hearth path only while that entry stands
+    /// there (`entry_is_at`).
+    fn entries_of(o: &mut Observation, h: &Hearth) {
+        for n in &mut o.nodes {
+            let at = n.remote_path.as_ref().map(|r| r.join("/"));
+            if let (Some(r), Some(at)) = (n.remote.as_mut(), at)
+                && r.id.0.starts_with("id:")
+                && let Some(e) = h.at_path(&at)
+            {
+                r.id = RemoteId(e.to_string());
+            }
+        }
+    }
+
     fn gone(path: &str, bytes: &[u8]) -> Removed {
         Removed {
             id: id_of(path),
@@ -6394,6 +6427,7 @@ mod tests {
                 .to_owned(),
             count: 1,
         });
+        entries_of(&mut o, &h);
         let ours = holding(&h, "Team", &d, "Ours");
         assert_none(&settled_on(&d, &h, &o, &ours));
         let ex = {
@@ -6664,6 +6698,54 @@ mod tests {
         );
     }
 
+    /// The lead on quick 21612 (2026-12-05): a listing excuses the item
+    /// it names, by its entry, never another entry that stands at the same
+    /// path later. The person renamed the synced file `n1` to a name Hearth
+    /// refuses (listed `name_refused`); meanwhile another device's delete
+    /// of the file's entry and its new folder `n1` reached Hearth. The
+    /// folder is not the listed item, so it is compared: missing on the
+    /// device. With the listed item's own entry still at `n1` it is the
+    /// pair, and excused.
+    #[test]
+    fn a_listing_excuses_its_own_entry_not_another_at_its_path() {
+        let clock = Rc::new(SimClock::new(WorldTime::new(), 0));
+        let mut d = SimDisk::new(VolumeKind::Ext4, 9, clock, Rc::new(Cell::new(false)));
+        d.person_write(&p("\u{a0}"), b"x", 0).expect("written");
+        let judged = |h: &Hearth, entry: String| {
+            let mut o = obs(&[("n1", b"x")]);
+            o.nodes[0].local_path = Some(p("\u{a0}"));
+            if let Some(r) = &mut o.nodes[0].remote {
+                r.id = RemoteId(entry);
+            }
+            o.problems.push(ProblemView {
+                node: Some(NodeId(1)),
+                path: "\u{a0}".to_owned(),
+                kind: ProblemKind::NameRefused,
+                reason: "blank".to_owned(),
+                count: 1,
+            });
+            let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+            let names = BTreeSet::new();
+            let f = SettledFacts {
+                device: "Lap",
+                disk: &d,
+                obs: &o,
+                cfg: &cfg,
+                hearth: h,
+                person_names: &names,
+            };
+            let (_, ex) = listings(&Witness::default(), &f, &h.person_tree());
+            tree_differences(&d, h, &o, &ex)
+        };
+        let mut folder = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
+        assert!(folder.web_mkdir("n1"));
+        assert_eq!(judged(&folder, "9999".to_owned()), ["n1"]);
+        let mut file = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
+        assert!(file.web_write("n1", b"x".to_vec(), true));
+        let own = file.at_path("n1").expect("the file").to_string();
+        assert_none(&judged(&file, own));
+    }
+
     /// The lead's ruling on quick 20983 (2026-12-04): a file Hearth moved
     /// into a folder the volume cannot hold stays at its synced place,
     /// listed `name_not_holdable` with its other name: the listing is so,
@@ -6681,6 +6763,7 @@ mod tests {
             assert!(h.web_write(&there, b"x".to_vec(), true));
             let mut o = obs(&[(&there, b"x")]);
             o.nodes[0].local_path = Some(p("f8.txt"));
+            entries_of(&mut o, &h);
             o.problems.push(ProblemView {
                 node: Some(NodeId(1)),
                 path: "f8.txt".to_owned(),
@@ -6999,6 +7082,7 @@ mod tests {
         if let (Some(r), Some(id)) = (homes.remote.as_mut(), h.at_path("Team")) {
             r.id = RemoteId(id.to_string());
         }
+        entries_of(&mut o, &h);
         let listing = |node, path: &str, kind, reason: &str| ProblemView {
             node,
             path: path.to_owned(),
