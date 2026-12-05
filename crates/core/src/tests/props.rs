@@ -1335,3 +1335,25 @@ fn regression_seed_4871314954049569935_a_write_and_two_moves_on_hearth() {
     );
     assert!(r.is_ok(), "{r:?}");
 }
+
+/// Regression E82, shrunk from the 20,000-case run of
+/// `random_changes_converge_and_lose_nothing` (f9-props-a.log): the person
+/// moves folder 0 into 1 and 1 into 2 while Hearth moves 2 into 0, writes
+/// a file in 2 and moves 1 into 2: a circle of folder moves on both
+/// sides, one level deeper than a folder inside the one that enters it.
+/// Fails at 38307d4 (f11-e82-before.log): four nodes listed `Stuck`.
+#[test]
+fn regression_folder_moves_crossing_on_both_sides() {
+    let r = random_case(
+        VolumeRules::LINUX,
+        0,
+        &[Change::MoveFolder(0, 1), Change::MoveFolder(1, 2)],
+        &[
+            Change::MoveFolder(2, 0),
+            Change::Write(2, 0, 0),
+            Change::MoveFolder(1, 2),
+        ],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}

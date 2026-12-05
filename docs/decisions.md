@@ -2,6 +2,32 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: E82: folders moved into each other across both sides, one level deeper, break their circle (the convergence property at 20,000 cases)
+
+Shrunk case (seed 0): the person moves `a` into `b` and `b` into `c`;
+Hearth moves `c` into `a`, writes `c/f.txt` (a new folder `c`) and
+moves `b` into the new `c`. By 3.5 C Hearth's places win: on the device
+the old `c` goes into `a`, which is inside it through `b`; `b` goes
+into the new `c`, which waits for the old `c` to leave the name. A
+circle of waits: the new `c` waits for the old `c`'s name, the old `c`
+for `b` to leave it, `b` for the new `c`. The planner followed a
+folder that must enter one inside it by that inner folder (`a`), which
+is where it belongs and waits for nothing, so the circle was never
+seen, no member stepped to a parking name, and four nodes were listed
+`Stuck` (I7). Older than this round: it fails at 84e1758 and 226a12e
+(f9-fold-84e.log, f9-fold-old.log) and at 38307d4 (f11-e82-before.log).
+
+Fix (`Planner::child_on_the_way`): what must leave the folder is its
+own child on the way down to the inner folder (`b` here; the inner
+folder itself where it is a direct child, as before), both in
+`move_local`'s wait and in the circle's walk (`local_blocker`). The
+circle is then seen and broken as any other on the disk's side: the
+old `c` steps to its parking name, the new `c` is made, `b` goes into
+it, the old `c` goes into `a`. Regression
+`props::regression_folder_moves_crossing_on_both_sides`; the
+convergence properties at 20,000 cases twice (f11-props-a.log,
+f11-props-b.log with `PROPTEST_RNG_SEED=5150`).
+
 ## 2026-12-05: each system's name key follows its measured comparison of case (GitHub run 47503601807; the lead's ruling)
 
 Measured on real disks (core-fix-hash d216367, the letters scene): APFS
@@ -37,6 +63,12 @@ clashes).
 - Not measured: the rest of NTFS's table (set by the Windows version
   that formatted the volume) beyond these letters; the engine follows
   the standard library's Unicode tables for the rest.
+
+A power cut at any of the first fifteen steps of the start that
+rebuilds: the next start rebuilds where the keys are old and loses
+nothing (`case_rules::a_power_cut_in_the_rebuild_of_the_keys_loses_nothing`;
+with the rebuild taken out it fails, f11-mut-norekey.log). The rebuild
+is one batch, one transaction of the store.
 
 Logs: f10-before.log (the key test fails at 3547d03), f10-core2.log,
 f10-mut-oldkey.log (all three scenes fail with the old key),
@@ -322,7 +354,12 @@ it:
 - The plan's rows decide what follows: Hearth holds names in NFC and
   compares them exactly, so two files whose names are one in NFC are
   R4's case on every volume that holds both: the first synced, the
-  second listed `name_clash` until the first leaves the name. On such a
+  second listed `name_clash` until the first leaves the name. The same
+  holds for the Kelvin sign (U+212A, canonically `K`) against `K` and,
+  case folded, `k` on NTFS, which keeps them apart (GitHub run
+  47503601807): one name for sync, the second listed (the lead's
+  acceptance, 2026-12-05; the letters scene exempts that pair from its
+  check of the engine's key). On such a
   volume a file of Hearth's comes down beside the device's other
   spelling where the folder takes no upload (E40's rule for ext4).
 - Changed expectations: E40's scene on Windows' rules moves from "holds
