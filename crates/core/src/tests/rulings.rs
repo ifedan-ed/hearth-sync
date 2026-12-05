@@ -38,7 +38,7 @@ fn r18_a_read_only_move_is_undone_and_not_listed() {
 /// R18: a 403 that comes late (the rights changed and the device has not
 /// read the mounts yet) also undoes the move, once the mounts read shows
 /// the rights gone (the lead's ruling of 2026-12-05: a 403 against the
-/// rights held reads them first; tests/rights_refused.rs has the other
+/// rights held reads them first; `tests/rights_refused.rs` has the other
 /// ends).
 #[test]
 fn r18_a_late_refusal_undoes_the_move() {

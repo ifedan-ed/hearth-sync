@@ -2,11 +2,11 @@
 //! on the review's branch), kept as regressions. Each asserts the end the
 //! contract, the invariants and the rulings give, and prints what it
 //! found (run with `--nocapture` to see it). At 6947237 these failed:
-//! rc10_a1 (must fix 1), rc10_a2_..._twice_the_line (must fix 2),
-//! rc10_a3_..._where_that_name_is_taken (must fix 3),
-//! rc10_a2_..._same_count (N1) and rc10_a5 (N2, the lead's ruling on R18
-//! and R46). All pass since their fixes; rc10_a2c also kills a mutant the
-//! rest of the suite does not (the review's M24).
+//! `rc10_a1` (must fix 1), `rc10_a2_..._twice_the_line` (must fix 2),
+//! `rc10_a3_..._where_that_name_is_taken` (must fix 3),
+//! `rc10_a2_..._same_count` (N1) and `rc10_a5` (N2, the lead's ruling on
+//! R18 and R46). All pass since their fixes; `rc10_a2c` also kills a
+//! mutant the rest of the suite does not (the review's M24).
 
 use super::*;
 use crate::engine::{Event, PauseReason};

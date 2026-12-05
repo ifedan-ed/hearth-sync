@@ -334,8 +334,12 @@ What a real disk answers is checked apart from the engine, in
 engine's `fs::Meta` is built from (`hearth_sync_fs::identity::read`), in
 a scratch folder of the build directory on each system CI runs (ext4,
 APFS, NTFS), and on Linux a second time on a volume without birth times
-(an ext2 image the workflow mounts and names in `HEARTH_FS_NOBIRTH_DIR`;
-unset, those tests print that they did not run). Each test names the
+(an ext2 image the workflow mounts and names in `HEARTH_FS_NOBIRTH_DIR`).
+Those tests are marked ignored: a run that does not ask for them
+reports them ignored, never passed, and the workflow asks for them in a
+step of its own (`-- --ignored`), where the variable unset fails them.
+The test machine cannot mount such an image (no root), and its tmpfs
+keeps birth times, so there they are not run. Each test names the
 rule above that leans on it: a birth time is reported only where the
 volume keeps one; a rename keeps number and birth time and a copy has
 its own number; a save by replacement puts another number at the name
@@ -347,8 +351,13 @@ it is judged, with the volume's file system as the system names it. On
 Windows every scene runs a second time on the system drive.
 
 What the real disks answered (the runs of 2026-12-05 on CI's three
-systems and on the test machine; each line is asserted by a scene, so a
-system that comes to answer otherwise fails the run):
+systems and on the test machine). Each line is asserted by a scene, so
+a system that comes to answer otherwise fails the run, except the
+counts: how often ext4 and ext2 hand a number out again, how often
+ext4 gives the old number and birth time together, and NTFS's
+tunnelling are printed, not asserted (the ranges are those of the runs
+seen; what is asserted of them is "never" on APFS and NTFS, and on ext4
+"only within one step of the clock"):
 
 | | ext4 | ext2, 128-byte inodes | APFS | NTFS |
 | --- | --- | --- | --- | --- |
@@ -357,11 +366,20 @@ system that comes to answer otherwise fails the run):
 | Moved by a modification time set before it | no | - | yes: back to that time, never forward (file and folder) | no |
 | A copy by the system's call | new number, own birth time | new number | new number, the original's birth time (a clone) | new number, own birth time |
 | Number of an item made again at its name, 200 lives | comes back (109 to 200 of 200) | comes back (200 of 200) | never | never |
-| Old number and old birth time together | only within one step of the clock (0 to 198 of 200, by kernel) | - | never | never |
+| Old number and old birth time together | only within one step of the clock (0 to 199 of 200, by kernel) | - | never | never |
 | Old birth time under another number | within one clock step | - | never | 70 of 200 files, 83 of 200 folders (tunnelling) |
 | A number seen twice in 4,021 items made in turn | about 3,900 | 4,017 | 0 | 0 |
 | At the name after a save by replacement | new number, new file's birth time | new number | new number, new file's birth time | new number, new file's birth time (not tunnelled) |
 | Change time | moves with a rename and a hidden edit | the same | the same | not read (0) |
+
+Not covered by any test (no such volume or program on the runners): a
+program that sets an item's creation time itself (Windows
+`SetFileTime`, macOS `setattrlist`), which can move a birth time
+forward on NTFS and APFS and would read a share's folder as made
+again; and FAT or exFAT, where numbers come from the directory slot and
+file managers copy creation times, the one kind of volume where a
+reused number with an earlier birth time is plausible, which
+`same_birth` would take for the same item.
 
 Two of these the real-disk branch found before the rule took them in;
 the facts are held by its tests:

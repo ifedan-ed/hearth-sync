@@ -92,7 +92,8 @@ kept with the server. `CONTRACT` names the version this code implements.
   size and times on Linux, macOS and Windows, and tests that hold a real
   disk on each to what the engine assumes of them (a second time, on
   Linux, on a volume without birth times: set `HEARTH_FS_NOBIRTH_DIR` to
-  a folder on one). Nothing else of the file system yet.
+  a folder on one and run `cargo test -p hearth-sync-fs --test
+  real_disk_identity -- --ignored`). Nothing else of the file system yet.
 - `crates/remote`, `crates/sim`, `crates/cli`, `crates/ffi` and
   `crates/desktop` are placeholders so far.
 - `docs/model.md`: the model's rules, the scenario format, open findings.
