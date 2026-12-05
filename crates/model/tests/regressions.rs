@@ -25362,3 +25362,92 @@ fn review9_note_13_a_write_at_the_place_naming_a_home_entry_is_not_the_mounts_ow
         all_found(&t)
     );
 }
+
+/// The lead's ruling of 2026-12-05 on the simulator's seed 21844: "a row
+/// may take up content the device ITSELF downloaded and wrote in this
+/// run, even where the disk then refuses a read of that path: a device
+/// knows what it wrote. R27 stays for content the device did not write
+/// and could not read (a file found on the disk)." Hearth makes
+/// `n2.pdf`; the disk denies the path before Old downloads it; Old writes
+/// it from its temporary place and records the row (the simulator's
+/// trace of the seed records no read request for it). With `own` the
+/// download waits in the engine's temporary place before it is put at
+/// its name; without it the file is one found on the disk.
+fn seed_21844(own: bool) -> Trace {
+    let text = "hearth-sync-scenario 2\nseed 21844\ndevice \"Old\" ext4 -18000\n---\n\
+        web create \"n2.pdf\" c0\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let made = t
+        .steps
+        .iter()
+        .position(|s| matches!(&s.event, Event::Person { .. }))
+        .expect("the web's create");
+    let after = t.steps[made].after.clone();
+    t.steps.insert(
+        made + 1,
+        hearth_sync_model::trace::Step::new(
+            Event::Fault {
+                device: "Old".into(),
+                fault: hearth_sync_model::scenario::FaultOp::Deny("n2.pdf".into()),
+            },
+            after,
+        ),
+    );
+    // As in the simulator's trace, no read request of the content is
+    // recorded: what Old knows of it is what it wrote.
+    t.steps.retain(|s| {
+        !matches!(&s.event, Event::Engine {
+            action: EngineAction::Request(hearth_sync_model::trace::Request {
+                kind: hearth_sync_model::trace::RequestKind::Download { .. },
+                ..
+            }),
+            ..
+        })
+    });
+    // The engine's download waits in its temporary place in the step
+    // before it is put at its name (the simulator's trace shows it so;
+    // the stand-in writes in one step).
+    let placed = t
+        .steps
+        .iter()
+        .position(|s| s.after.devices["Old"].tree.get("n2.pdf").is_some())
+        .expect("the download put in place");
+    if own {
+        t.steps[placed - 1]
+            .after
+            .devices
+            .get_mut("Old")
+            .expect("Old")
+            .temporary
+            .insert("c0".into());
+    }
+    t
+}
+
+#[test]
+fn sim_21844_a_row_takes_up_what_the_device_itself_downloaded_into_a_denied_path() {
+    let t = seed_21844(true);
+    let end = &t.steps.last().expect("a step").after;
+    assert_eq!(end.devices["Old"].synced.hash_at("n2.pdf").map(String::as_str), Some("c0"));
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: the same file found on the disk (not the device's own
+/// download) under the denial is not taken up (R27).
+#[test]
+fn sim_21844_companion_a_file_found_under_a_denial_is_not_taken_up() {
+    let t = seed_21844(false);
+    let v = check_trace(&t, &CheckConfig::plan_defaults());
+    assert!(
+        v.iter().any(|v| v.guarantee == Guarantee::I3
+            && v.path.as_deref() == Some("n2.pdf")
+            && v.found.ends_with("(the disk refuses to read it)")),
+        "{}",
+        all_found(&t)
+    );
+}
