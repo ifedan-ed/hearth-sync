@@ -1686,7 +1686,6 @@ fn review9_show_v2_a_folder_moved_with_its_known_child_back_inside() {
 /// only the known-child test applies." At the look the folder at `C`
 /// holds its known child `B`: it is the move of `A`, on every volume.
 #[test]
-#[ignore = "finding 8: fails on d2e8cc7"]
 fn review9_finding_8_a_folder_with_its_known_child_inside_at_the_look_is_no_inversion() {
     let t = a_folder_moved_with_its_known_child_back_inside("nfs");
     let v = found(&t);

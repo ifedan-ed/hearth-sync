@@ -2418,6 +2418,27 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### The ninth review's findings 5, 7, 8 and 9 (2026-12-05)
+
+docs/reviews/2026-12-05-model-delta-2.md (review-model8). Each probe
+`review9_finding_N_*` (crates/model/tests/review9.rs, the review's
+probes.rs) was run failing on fcbab0d and is no longer ignored.
+
+Finding 8, the inversion's reading by the disk at the look. The plan,
+sync.md 3.4 rule 3: "For folders, at least one known child must still be
+inside ... Where no birth time exists, only the known-child test
+applies." `readings::inversions` gave the reading "deleted, and a new
+folder made at the target" when the folder was empty at the step of the
+rename; the engine sees the disk at its next look. Now the reading is
+also closed where, at the window's end, the renamed folder holds a child
+the engine knew in it as the window began (each known item followed
+through the person's renames and deletes in the window,
+`readings::known_child_inside_at_the_look`): `B` moved out, `A` renamed
+`C`, `B` moved back into `C` is `A` moved, on every volume.
+`review9_finding_8_a_folder_with_its_known_child_inside_at_the_look_is_no_inversion`;
+the allowed twin (`B` stays out) is
+`nfs_an_inversion_may_read_as_the_folder_deleted_and_made_anew`.
+
 ### The ninth review's findings 3, 4 and 6 (2026-12-05)
 
 docs/reviews/2026-12-05-model-delta-2.md (review-model8). Findings 3, 4
