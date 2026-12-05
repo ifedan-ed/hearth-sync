@@ -372,6 +372,11 @@ struct Device {
     confirm_pending: bool,
     /// How many pauses the standing `confirm` has answered.
     answered: u32,
+    /// The kinds of pause (`pause_word`) the standing `confirm` has
+    /// answered: one for a standing condition is answered once, and a
+    /// pause of another kind is a new question (quick 22158: a root pause
+    /// answered, then the new instance found).
+    answered_kinds: BTreeSet<&'static str>,
     /// Steps still to be judged for quiet after a network change at a
     /// settled point (R25).
     quiet_watch: u8,
@@ -723,6 +728,7 @@ impl<'r> World<'r> {
                     watcher_miss: false,
                     missed_until: None,
                     confirm_pending: false,
+                    answered_kinds: BTreeSet::new(),
                     answered: 0,
                     quiet_watch: 0,
                     quiet_acks: 0,
@@ -2150,7 +2156,9 @@ impl<'r> World<'r> {
             // full, the device not served) is answered once, as the
             // scenario wrote it; saying "go on" again while the condition
             // stands would only make the engine pause again.
-            if !matches!(p, PauseReason::MassChange(_)) && self.devices[d].answered > 0 {
+            if !matches!(p, PauseReason::MassChange(_))
+                && self.devices[d].answered_kinds.contains(pause_word(p))
+            {
                 return;
             }
             // One plan per mount and side at most (R1): an engine that
@@ -3614,6 +3622,7 @@ impl<'r> World<'r> {
         let d = self.device_index(name);
         self.devices[d].confirm_pending = true;
         self.devices[d].answered = 0;
+        self.devices[d].answered_kinds.clear();
         if self.devices[d].paused.is_some() {
             self.answer_pause(d);
         } else {
@@ -3668,6 +3677,10 @@ impl<'r> World<'r> {
     /// The person says "go on" to the pause device `d` is in.
     fn answer_pause(&mut self, d: usize) {
         self.devices[d].answered += 1;
+        if let Some(p) = &self.devices[d].paused {
+            let word = pause_word(p);
+            self.devices[d].answered_kinds.insert(word);
+        }
         let agreed = match self.devices[d].paused.clone() {
             Some(p) => self.pause_judged(d, &p).1,
             None => Vec::new(),
@@ -3897,6 +3910,7 @@ impl<'r> World<'r> {
         for dev in &mut self.devices {
             dev.confirm_pending = false;
             dev.answered = 0;
+            dev.answered_kinds.clear();
             dev.missed_until = None;
         }
         let mut h = self.hearth.borrow_mut();

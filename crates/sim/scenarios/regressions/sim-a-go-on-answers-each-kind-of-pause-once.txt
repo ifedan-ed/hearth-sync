@@ -1,0 +1,24 @@
+# Quick seed 22158 on sim-final 8d4f553 (the simulator's own): a device
+# offline when Hearth is rebuilt is paused for its root (another volume
+# in its place, then back). The scenario's one "go on" answers that
+# pause; the device then comes online, finds the new instance and pauses
+# again. The runner answered a pause for a standing condition only once
+# per "go on", counting every kind together, so the instance pause stood
+# unanswered at the settled point. A "go on" now answers each kind of
+# pause once.
+hearth-sync-scenario 2
+seed 22158
+device "Lap" ext4 +0
+---
+web create "n1.txt" c1
+settle
+fault "Lap" offline
+fault "Lap" volume-changed
+fault "Lap" watcher-overflow
+run 4
+fault "Lap" root-back
+admin new-instance empty
+run 40
+confirm "Lap"
+fault "Lap" online
+settle
