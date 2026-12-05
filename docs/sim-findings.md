@@ -133,6 +133,8 @@ three `rights-edit-*-back` pass too.
   move is undone though the read finds the rights back: Hearth keeps
   `Team/f.txt`, the person's `Team/g.txt` (`Team/d/f.txt`) is gone. The
   engine's change is being built; the scenes leave the list with it.
+  Gone on core-fix 4166c7e (both pass every judge; the named set on
+  dc6d6a1, .work/logs/t1-dc6d6a1-named.log): off the list.
 
 ## The readings on sim-final (2026-12-04; core-fix cfe0c13, model-fix 99026c6 at the last)
 
