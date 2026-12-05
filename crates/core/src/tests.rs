@@ -35,6 +35,7 @@ mod rulings;
 mod rulings_r20_r41;
 mod rv8_crash_looks;
 mod rv8_looks;
+mod rv8_mass;
 mod rv8_replay;
 mod unconverged;
 

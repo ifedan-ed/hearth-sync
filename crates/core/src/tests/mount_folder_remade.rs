@@ -377,7 +377,7 @@ fn without_birth_times_renames_and_an_emptied_mounts_folder_are_the_persons_chan
 /// as emptied: the mount's files are the person's deletions and leave
 /// Hearth (into its trash, the mount having one).
 #[test]
-fn without_birth_times_a_mounts_folder_made_again_empty_reads_as_emptied() {
+fn accepted_limit_without_birth_times_a_mounts_folder_made_again_empty_reads_as_emptied() {
     let (mut w, mut e) = synced_mount(61_006, "team", 31, Volume::ReusesNoBirth);
     assert!(delete_and_make_again(&mut w), "the number was reused");
     e.notify(Event::FolderChanged(LocalPath::root()));
@@ -415,7 +415,8 @@ fn without_birth_times_a_large_mounts_folder_made_again_empty_asks_first() {
 /// A file under a new name beside it would go into the mount as new
 /// (docs/core-design.md, "A folder's identity", limit 2).
 #[test]
-fn without_birth_times_a_mounts_folder_made_again_with_an_old_name_reads_as_edited() {
+fn accepted_limit_without_birth_times_a_mounts_folder_made_again_with_an_old_name_reads_as_edited()
+{
     let (mut w, mut e) = synced_mount(61_008, "team", 31, Volume::ReusesNoBirth);
     assert!(delete_and_make_again(&mut w), "the number was reused");
     w.fs.write(&["Team", "f3.txt"], b"mine");
@@ -1155,4 +1156,195 @@ fn seed_20645_a_removed_mounts_folder_stays_listed_when_another_mount_moves() {
     assert_eq!(l, both);
     assert!(w.fs.exists(&["Club d14", "c.txt"]));
     assert!(w.remote.read_path(&["Team", "mine.txt"]).is_none());
+}
+
+/// The rule's fifth limit, pinned as it behaves: a share that was
+/// synced empty has no known child, so on a volume without birth times
+/// that hands the number out again its folder, removed and made again
+/// with a file, is on the disk the same as the first file put into an
+/// empty share: the file goes into the share. With birth times the
+/// folder is the person's and the share is left alone.
+#[test]
+fn accepted_limit_without_birth_times_an_empty_shares_folder_made_again_with_a_file_sends_it() {
+    for birth in [false, true] {
+        let (mut w, mut e) = setup(61_050, VolumeRules::LINUX);
+        w.fs.reuse_freed_ids();
+        w.fs.birth_times = birth;
+        w.remote
+            .add_mount("team:1", "share", "team:1", "Team", "ada");
+        settle(&mut w, &mut e);
+        let old = w.fs.file_id_at(&["Team"]);
+        w.fs.remove(&["Team"]);
+        w.fs.mkdir_all(&["Team"]);
+        assert_eq!(w.fs.file_id_at(&["Team"]), old, "the number was reused");
+        w.fs.write(&["Team", "diary.txt"], b"diary");
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        settle(&mut w, &mut e);
+        let sent = w.remote.read_path(&["Team", "diary.txt"]).is_some();
+        assert_eq!(sent, !birth, "birth times {birth}: {:?}", listed(&e));
+        assert_eq!(
+            w.fs.read_file(&["Team", "diary.txt"]).as_deref(),
+            Some(&b"diary"[..])
+        );
+    }
+}
+
+/// What that limit buys: the first file a person puts into a share that
+/// was synced empty goes up, with nothing listed (a folder with no known
+/// child is the known one; the reviewer's scene for mutant S4).
+#[test]
+fn without_birth_times_the_first_file_put_into_an_empty_share_goes_up() {
+    let (mut w, mut e) = setup(61_051, VolumeRules::LINUX);
+    w.fs.birth_times = false;
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    settle(&mut w, &mut e);
+    w.fs.write(&["Team", "first.txt"], b"first");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["Team", "first.txt"]).as_deref(),
+        Some(&b"first"[..])
+    );
+}
+
+/// A share's only folder renamed, without birth times: the folder under
+/// its new name is a known child by its number and what it holds, so
+/// the share's folder is the known one and the rename goes up (the
+/// reviewer's scene for mutant S16: every other scene's folder child
+/// kept its name).
+#[test]
+fn without_birth_times_a_shares_only_folder_renamed_is_a_rename() {
+    let (mut w, mut e) = setup(61_052, VolumeRules::LINUX);
+    w.fs.birth_times = false;
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "sub", "a.txt"], b"a");
+    settle(&mut w, &mut e);
+    w.fs.rename(&["Team", "sub"], &["Team", "renamed"]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["Team", "renamed", "a.txt"]).as_deref(),
+        Some(&b"a"[..])
+    );
+    assert!(w.remote.id_at(&["Team", "sub"]).is_none());
+    assert_converged(&w, &e);
+}
+
+/// The folder rule knows a share that arrived after the device had
+/// read its folders (the roots of the mounts are kept between reads,
+/// and a batch that writes a mount ends what is kept): without birth
+/// times, the folder of such a share, removed and made again with new
+/// names, is the person's, and nothing of it goes into the share.
+#[test]
+fn without_birth_times_a_share_that_arrived_later_is_known_as_a_mounts_folder() {
+    let (mut w, mut e) = setup(61_060, VolumeRules::LINUX);
+    w.fs.reuse_freed_ids();
+    w.fs.birth_times = false;
+    w.remote.client_write(&["d", "home.txt"], b"home");
+    settle(&mut w, &mut e);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team", "theirs.txt"]));
+    let old = w.fs.file_id_at(&["Team"]);
+    w.fs.remove(&["Team"]);
+    w.fs.mkdir_all(&["Team"]);
+    assert_eq!(w.fs.file_id_at(&["Team"]), old, "the number was reused");
+    w.fs.write(&["Team", "private.txt"], b"private");
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..]),
+        "{:?}",
+        listed(&e)
+    );
+    assert!(w.remote.read_path(&["Team", "private.txt"]).is_none());
+    assert!(
+        listed(&e).contains(&(ProblemKind::MountRootMissing, "Team".to_owned())),
+        "{:?}",
+        listed(&e)
+    );
+}
+
+/// A share leaves, and before the device reads the disk again the
+/// person renames the folder it left and makes a folder of their own at
+/// its place; then the share returns. The share's old folder is not at
+/// its place, so that folder is forgotten as the share's: under its new
+/// name it is an ordinary folder of home and goes up with what it
+/// holds, the person's folder at the place is theirs, and the share
+/// waits for the place. The nodes of the forgotten folder pass to home
+/// for that (mutant S12: left in a mount that no longer exists, nothing
+/// of them was sent).
+#[test]
+fn a_left_shares_folder_renamed_unseen_goes_up_into_home_with_what_it_holds() {
+    let (mut w, mut e) = synced_share(61_070);
+    set_listed(&mut w, &mut e, false);
+    settle(&mut w, &mut e);
+    w.fs.rename(&["Team"], &["Old team"]);
+    w.fs.write(&["Old team", "note.txt"], b"note");
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.write(&["Team", "diary.txt"], b"diary");
+    set_listed(&mut w, &mut e, true);
+    for _ in 0..2 {
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+    }
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountPlaceTaken, "Team".to_owned())]
+    );
+    assert_eq!(
+        w.remote.read_path(&["Old team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["Old team", "note.txt"]).as_deref(),
+        Some(&b"note"[..])
+    );
+    assert!(!w.remote.files().values().any(|v| v == b"diary"));
+    assert_eq!(
+        w.remote.read_path(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..]),
+        "the share is whole"
+    );
+}
+
+/// A share leaves; the person takes a file out of the folder it left
+/// and removes the folder, and the device then reads the disk. The
+/// share is forgotten with its folder, and the file the person kept is
+/// an ordinary file of home: it goes up. Its node passes to home with
+/// the forgetting (mutant S12).
+#[test]
+fn a_file_taken_out_of_a_left_shares_folder_before_it_is_removed_goes_up_into_home() {
+    let (mut w, mut e) = synced_share(61_071);
+    set_listed(&mut w, &mut e, false);
+    settle(&mut w, &mut e);
+    w.fs.rename(&["Team", "theirs.txt"], &["kept.txt"]);
+    w.fs.remove(&["Team"]);
+    for _ in 0..2 {
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+    }
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["kept.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_converged(&w, &e);
+    let c = check_consistency(e.store()).expect("readable");
+    assert!(c.is_empty(), "{c:#?}");
 }

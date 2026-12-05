@@ -876,12 +876,14 @@ impl<'a> Planner<'a> {
         // the held folder, which waits with the folder, as its
         // original's does. Given home's mount here, it waited behind the
         // hold, unsent.
+        // (The test of the mounts first: it is false for nearly every
+        // item, and the other walks up through the folders above.)
         if local_only
-            && !self.is_a_held_copy_beside_an_entry(&rec)?
             && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
             && let Some(prec) = self.store.node(p)?
             && prec.mount != rec.mount
             && self.mounts.contains_key(&prec.mount)
+            && !self.is_a_held_copy_beside_an_entry(&rec)?
         {
             return Ok(Decision::Record(vec![
                 Write::PutNode(n, prec.mount),
@@ -926,6 +928,15 @@ impl<'a> Planner<'a> {
             // outside the read-only share (the simulator's seed 20841).
             let gone = if rec.remote.is_none() {
                 match self.local_child_survives(n)? {
+                    // Below a folder held out of sync it stays an item
+                    // of the mount it left: a hold never keeps unsent
+                    // content, so the rows send it up new in its last
+                    // synced folder there, under that mount's rights
+                    // (`place_onto_hearth`; the lead's ruling on finding
+                    // 5 of the second review of 2026-12-04). Passed to
+                    // the mount around it, it waited behind the hold,
+                    // unsent and unlisted.
+                    Some(true) if self.hold_above(&rec)?.is_some_and(|(_, held)| held) => true,
                     Some(true) => {
                         let mut w =
                             vec![Write::PutNode(n, prec.mount.clone()), Write::MarkDirty(n)];
@@ -1809,22 +1820,18 @@ impl<'a> Planner<'a> {
             parent: Some(parent),
             name: here.name.clone(),
         });
-        // Only within the node's own mount: a place in another one is
-        // E58's copy across mounts, not this step's to make. A held
-        // conflict copy is a node of its entry's mount when it comes
-        // here (`is_a_held_copy_beside_an_entry`), so this holds for
-        // it. No scene reaches the other answer since then (mutant A8
-        // survives): it needs an item with a base passed to the mount
-        // around it (seed 20841's step) that then stands below a hold.
-        // The check is the safe side: without it such an item would be
-        // sent into the mount it left under the rights of the other.
+        // That folder's mount decides the rights, whichever mount the
+        // node is counted in: a held conflict copy is a node of its
+        // entry's mount (`is_a_held_copy_beside_an_entry`), an item with
+        // a base below a hold stays in its base's mount (`plan`), and
+        // one passed to the mount around it before the folder above
+        // came to be held is sent to its base's folder all the same,
+        // or listed there where that mount gives no right to create
+        // (`rv8_q5_...`, the `held_later` halves). The check that kept
+        // such an item where it stood (mutant A8) is gone with its
+        // reason: it made the item wait behind the hold.
         if let Some(there) = there
             && there.parent != here.parent
-            && let Some(parent) = there.parent
-            && self
-                .store
-                .node(parent)?
-                .is_some_and(|f| f.mount == rec.mount)
         {
             return Ok(Some((there, None)));
         }
@@ -2076,6 +2083,12 @@ impl<'a> Planner<'a> {
 
     /// F, Hearth's side gone: the folder leaves the disk only when empty;
     /// if anything in it survives, it is made again on Hearth.
+    ///
+    /// A folder kept on the device only for what it does not sync keeps
+    /// its base row, wherever the person moves it: the row is the last
+    /// agreed place, history, and what tells this step the folder is not
+    /// new. It is no claim about that path now (a file of Hearth's may
+    /// stand there with a base of its own; the simulator's seed 21407).
     fn folder_deleted_on_hearth(
         &self,
         rec: &NodeRecord,
@@ -4226,7 +4239,10 @@ impl<'a> Planner<'a> {
             // `name_clash` against it and `root_held_off` gives the same
             // answer from then on, so no test tells "for good" from a
             // wait here; said here it spares the mount's items a pass of
-            // waiting for an item that will not go.)
+            // waiting for an item that will not go. The same holds for
+            // the half "it stands where the base has it": without it an
+            // item the person moved onto the name is waited for one pass
+            // and then held off as well; the reviewer's mutant M7.)
             let stays = !leaving;
             return Ok(Some(if stays {
                 PlaceHeld::ForGood
