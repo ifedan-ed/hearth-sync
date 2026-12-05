@@ -5497,16 +5497,23 @@ pub fn check_i9(trace: &Trace) -> Vec<Violation> {
         .collect();
     for (i, step) in trace.steps.iter().enumerate() {
         match &step.event {
+            // A name a person typed: a create, and a rename or copy that
+            // changes the name. A move into another folder under the same
+            // name does not make an engine's copy the person's (the lead
+            // on the ninth review's finding 5).
             Event::Person {
-                act:
-                    Act::Create { path, .. }
-                    | Act::Rename { to: path, .. }
-                    | Act::Copy { to: path, .. }
-                    | Act::Mkdir { path },
+                act: Act::Create { path, .. } | Act::Mkdir { path },
                 applied: true,
                 ..
             } => {
                 person_names.insert(nfc(base_name(path)));
+            }
+            Event::Person {
+                act: Act::Rename { from, to } | Act::Copy { from, to },
+                applied: true,
+                ..
+            } if nfc(base_name(from)) != nfc(base_name(to)) => {
+                person_names.insert(nfc(base_name(to)));
             }
             Event::Settled => {
                 for path in step.after.server.tree.entries.keys() {

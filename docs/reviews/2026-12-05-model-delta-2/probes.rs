@@ -1297,7 +1297,6 @@ fn review9_finding_4_a_refused_move_undone_in_two_steps_with_no_mounts_read_is_r
 /// Finding 5. A conflict on a conflict copy the engine made, in an exact
 /// window: the model's own settled outcome must be a name I9 accepts.
 #[test]
-#[ignore = "finding 5: fails on 2d15e0e"]
 fn review9_finding_5_the_models_own_outcome_is_no_copy_of_a_copy() {
     for name in ["f", "f.txt"] {
         let (right, second, _, _, single, once) = a_conflict_on_a_conflict_copy(name, "", "");
@@ -1315,7 +1314,6 @@ fn review9_finding_5_the_models_own_outcome_is_no_copy_of_a_copy() {
 /// it no name: a copy made beside it with a second marker is a copy of
 /// a copy.
 #[test]
-#[ignore = "finding 5: fails on 2d15e0e"]
 fn review9_finding_5_a_copy_a_person_moved_is_still_the_engines_copy() {
     let between = "\"Lap\" mkdir \"d\"\n\"Lap\" rename \"COPY\" \"d/COPY\"\nsettle\n";
     let (_, _, after, twice, _, _) = a_conflict_on_a_conflict_copy("f.txt", between, "d/");
