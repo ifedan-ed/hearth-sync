@@ -909,6 +909,49 @@ fn moved_after_loss(
         .collect()
 }
 
+/// After a lost database, of the files still unread (the disk refuses
+/// the read: in use, a denied path) that the disk keeps past settled
+/// points ([`LostDisk::keep_only`]), those the person deleted while
+/// Hearth holds that content at their path, by content (one moved away
+/// is [`moved_after_loss`]'s: the files gone less those of that content
+/// at a new place). While
+/// a file is unread, it and Hearth's entry at its name are two items
+/// (the lead's ruling of 2026-12-05 on an unread file); the person's
+/// delete of the file is no act on Hearth's entry, which the device has
+/// no row of and so cannot send a delete for: Hearth's file stays and
+/// comes down, once per such file (I12: "files a person deleted on the
+/// device whose deletes had not reached Hearth yet come back"; seed 4336
+/// of the proof on 2d15e0e: the file in use, deleted after the resync's
+/// settled point, read as a content its person had deleted, back on
+/// Hearth).
+fn deleted_unread(
+    kept: &PathTree,
+    now: &PathTree,
+    hearth: &PathTree,
+    volume: Option<crate::name::Volume>,
+) -> BTreeMap<Hash, usize> {
+    let on_hearth = files_by_key(hearth, volume);
+    let here = files_by_key(now, volume);
+    let held = files_by_key(kept, volume);
+    let mut gone: BTreeMap<Hash, usize> = BTreeMap::new();
+    for f in &held {
+        if !here.contains(f) && on_hearth.contains(f) {
+            *gone.entry(f.1.clone()).or_insert(0) += 1;
+        }
+    }
+    let arrived = |h: &Hash| {
+        here.iter()
+            .filter(|f| f.1 == *h && !held.contains(*f))
+            .count()
+    };
+    gone.into_iter()
+        .filter_map(|(h, n)| {
+            let deleted = n.saturating_sub(arrived(&h));
+            (deleted > 0).then_some((h, deleted))
+        })
+        .collect()
+}
+
 /// A disk as its database was lost: without history every local file
 /// that differs from Hearth's is kept as a conflict copy (I12), so those
 /// are live again. The disk is the one at the loss (never a step later:
@@ -923,9 +966,26 @@ struct LostDisk {
     counted: BTreeMap<Hash, usize>,
     /// Of [`moved_after_loss`], what is already let stay, by content.
     moved: BTreeMap<Hash, usize>,
+    /// Whether the disk holds only the files still unread past the
+    /// engine's next look ([`Self::keep_only`]).
+    unread_only: bool,
+    /// Of [`deleted_unread`], what is already let stay, by content.
+    deleted: BTreeMap<Hash, usize>,
 }
 
 impl LostDisk {
+    /// The disk `disk` of a device of `volume` as its database was lost.
+    fn new(disk: Shared, volume: Option<crate::name::Volume>) -> Self {
+        LostDisk {
+            disk,
+            volume,
+            counted: BTreeMap::new(),
+            moved: BTreeMap::new(),
+            unread_only: false,
+            deleted: BTreeMap::new(),
+        }
+    }
+
     /// Keeps of the disk only the files at the paths (NFC) `keep` names;
     /// whether any is left.
     fn keep_only(&mut self, keep: impl Fn(&str) -> bool) -> bool {
@@ -934,7 +994,26 @@ impl LostDisk {
         disk.ids.retain(|p, _| keep(&nfc_path(p)));
         let left = !disk.entries.is_empty();
         self.disk = std::sync::Arc::new(disk);
+        self.unread_only = true;
         left
+    }
+
+    /// Lets Hearth's file stay once for each file still unread that the
+    /// person deleted or moved away since ([`deleted_unread`]); `now` is
+    /// the disk with its root there (a root that is away hides the disk,
+    /// it deletes nothing).
+    fn note_deleted_unread(&mut self, may: &mut MayStay, hearth: &PathTree, now: &PathTree) {
+        if !self.unread_only {
+            return;
+        }
+        for (h, n) in deleted_unread(&self.disk, now, hearth, self.volume) {
+            let c = self.deleted.entry(h.clone()).or_insert(0);
+            if n > *c {
+                let allowed = may.get(&h).copied().unwrap_or(0);
+                excuse(may, &h, allowed + (n - *c));
+                *c = n;
+            }
+        }
     }
 
     /// Counts what differs now; only files the disk still holds as they
@@ -1496,12 +1575,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             if let Some(d) = step.after.device(&dev)
                 && d.root == RootState::Present
             {
-                let mut lost = LostDisk {
-                    disk: d.tree.clone(),
-                    volume: trace.scenario.device(&dev).map(|spec| spec.volume),
-                    counted: BTreeMap::new(),
-                    moved: BTreeMap::new(),
-                };
+                let mut lost = LostDisk::new(
+                    d.tree.clone(),
+                    trace.scenario.device(&dev).map(|spec| spec.volume),
+                );
                 lost.update(&mut live, &mut may, &step.after.server.tree, None);
                 lost_disks.insert(dev.clone(), lost);
                 lost_db.remove(&dev);
@@ -2333,12 +2410,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // Hearth's is kept as a conflict copy (I12): [`LostDisk`].
                 match step.after.device(device) {
                     Some(d) if d.root == RootState::Present => {
-                        let mut lost = LostDisk {
-                            disk: d.tree.clone(),
-                            volume: trace.scenario.device(device).map(|spec| spec.volume),
-                            counted: BTreeMap::new(),
-                            moved: BTreeMap::new(),
-                        };
+                        let mut lost = LostDisk::new(
+                            d.tree.clone(),
+                            trace.scenario.device(device).map(|spec| spec.volume),
+                        );
                         lost.update(&mut live, &mut may, &step.after.server.tree, None);
                         lost_disks.insert(device.clone(), lost);
                     }
@@ -2535,6 +2610,11 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         for (dev, lost) in &mut lost_disks {
             let now = step.after.device(dev).map(|d| &*d.tree);
             lost.update(&mut live, &mut may, &step.after.server.tree, now);
+            if let Some(d) = step.after.device(dev)
+                && d.root == RootState::Present
+            {
+                lost.note_deleted_unread(&mut may, &step.after.server.tree, &d.tree);
+            }
         }
         // The lead's ruling MQ10 (contract 6.8, R22): after a restore a
         // device compares without a base, and every content of its disk
