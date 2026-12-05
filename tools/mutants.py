@@ -374,9 +374,11 @@ REQUIRED = {
     # The lead's rule for the final set (2026-12-05): an edit refused in
     # flight while the share was read-only for a moment.
     "no-mounts-read-after-403": ["races/rights-edit-6-back"],
-    # The share's folder made again before the engine's move of it, on
-    # ext4 (birth times): nothing of the share is deleted on Hearth.
-    "birth-time-ignored": ["races/local-move-mount-remake"],
+    # The share's folder made again with a file of the person's before
+    # the engine's move of it, on ext4 (birth times): nothing of the
+    # person's goes into the share. (The scene made again empty ends as on
+    # the unmutated engine: the mutation check on 596fb20.)
+    "birth-time-ignored": ["races/local-move-mount-remake-full"],
     # The kill stage's class (docs/sim-findings.md, N35): met by a lost
     # finish answer after a rename, and, as the kill stage met it with
     # nothing lost on the way, by a plain race whose change the engine has

@@ -355,6 +355,7 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
     out.extend(two_device_scenarios());
     out.extend(on_other_volumes(&out));
     out.extend(rights_scenarios());
+    out.extend(rights_move_scenarios());
     out.extend(restore_scenarios());
     out.extend(late_answer_scenarios());
     out.extend(full_disk_scenarios());
@@ -521,6 +522,54 @@ fn rights_scenarios() -> Vec<(String, Scenario)> {
                     Scenario::parse(&text).expect("the rights scenarios parse"),
                 ));
             }
+        }
+    }
+    out
+}
+
+/// A person's move or rename in a share refused 403 `no_permission`
+/// against the rights the device holds (the lead's ruling of 2026-12-05,
+/// beside the one on refused writes): the share turns read-only just
+/// before the move is sent, and writable again after `k` engine steps
+/// (none to four): `races/rights-<rename|move>-refused-<k>`. Such a
+/// refusal has the mounts read once, and the item is planned on the
+/// answer: rights back, the move is sent again; rights confirmed gone,
+/// R18 (the move undone, or listed `read_only_move`); a second 403
+/// against rights just read, R18 with no timer. Where the move's request
+/// is the one engine step between the two changes of the rights (`k` = 1
+/// for the rename, 2 for the move into a folder, which takes a step more
+/// to plan; seen in the scenes' logs), the 403 comes and the mounts are
+/// then read with the rights back: the move is up, nothing listed. The
+/// other `k` are held by the judges alone (the rights may be read while
+/// gone, and then R18 decides).
+fn rights_move_scenarios() -> Vec<(String, Scenario)> {
+    let acts = [
+        ("rename", "\"Lap\" rename \"Team/f.txt\" \"Team/g.txt\"\n", "Team/g.txt", 1),
+        ("move", "\"Lap\" rename \"Team/f.txt\" \"Team/d/f.txt\"\n", "Team/d/f.txt", 2),
+    ];
+    let mut out = Vec::new();
+    for (word, act, to, refused_between) in acts {
+        for k in 0..=4 {
+            let end = if k == refused_between {
+                format!(
+                    "expect hearth \"{to}\" file c1\nexpect hearth \"Team/f.txt\" absent\nexpect device \"Lap\" \"{to}\" file c1\nexpect lists-nothing \"Lap\"\n"
+                )
+            } else {
+                String::new()
+            };
+            let between = if k == 0 {
+                String::new()
+            } else {
+                format!("run {k}\n")
+            };
+            let text = format!(
+                "{}\nseed 0\ndevice \"Lap\" ext4 +0\nmount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=share\n---\nweb mkdir \"Team/d\"\nweb create \"Team/f.txt\" c1\nsettle\n{act}admin share-perms \"Team\" 1\n{between}admin share-perms \"Team\" 31\nsettle\n{end}",
+                crate::scenario::HEADER
+            );
+            out.push((
+                format!("races/rights-{word}-refused-{k}"),
+                Scenario::parse(&text).expect("the rights move scenarios parse"),
+            ));
         }
     }
     out

@@ -865,7 +865,10 @@ held by the judges),
 `races/rights-*` (a share made read-only under an operation, and
 writable again twenty steps later with no time given for a retry; an
 edit refused in flight, `rights-edit-6/7/8-back`, is up with nothing
-listed), `races/restore-*` (Hearth
+listed), `races/rights-<rename|move>-refused-*` (a person's move
+in a share refused 403 against the rights held, the rights back after
+`k` steps: sent again where the mounts read finds them back; the lead's
+ruling of 2026-12-05), `races/restore-*` (Hearth
 restored under an operation), `races/late-answer-*` (a mass-change
 pause answered after the plan changed), `races/full-*` (the disk full
 at each write of an operation) and `races/clock-*` (the device's clock
