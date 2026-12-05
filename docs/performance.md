@@ -6,6 +6,32 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: the mass-change guard read from the store at every pass (the sixth review): not measured, the cost by reading
+
+The test machine takes no timings; the cost by reading:
+
+- The line (`mass_line`) is read at every pass that counts a change into a count over
+  the absolute threshold, not once per count: one walk of the mount's
+  nodes with a read of each (the synced files), once per mount per such
+  pass, and the marks of that mount (its approved ones and the count's
+  own, two indexed queries). A removal of many files under the line in
+  a large mount pays that walk once per pass it takes (a pass plans up
+  to `max_ops_in_flight` operations): for 20,000 removals in a mount of
+  100,000 files at the recommended 1,000 a pass, 20 walks of 100,000
+  rows. Before, the walk was made once, at the count's first crossing.
+  If a measurement shows it against a budget, the store can answer the
+  count of a mount's synced files from an index; the count is what is
+  needed, not the files.
+- Each node planned reads its marks on both sides (two point reads) to
+  end an approval that the plan no longer holds; with an approved mark,
+  its print (a walk up Hearth's path).
+- An answer pages through the dirty nodes once, and the journal.
+- The sweep for operations whose approval news overtook
+  (`turn_back_overtaken_approvals`) runs at the start of every pass:
+  the look of the previous section, once per operation in the journal
+  (up to `max_ops_in_flight`), where before it ran only at each
+  operation's own step.
+
 ## 2026-12-05: the rounds after 6947237 (core-fix, 57b151c and after): not measured, the cost by reading
 
 The test machine takes no timings (benchrun is for those, and no budget

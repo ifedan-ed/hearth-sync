@@ -798,49 +798,83 @@ A hold keeps names and moves, never unsent content.
   nothing is sent: a root emptied or unmounted under a running engine is
   never read as "everything deleted" (I6). After `resume()` the start's
   recovery drops those operations and the root is scanned again.
-- The mass-change guard (R1). Files planned for removal or a plain
-  overwrite are counted per mount and side across passes, in the store
-  (`MassCountRow`), from the last time the person approved that mount
-  and side, or from the first start: a settle does not end the count
-  (R1W; R1's "between two confirmations"). A pass is cut at `max_ops_in_flight` operations, so a count
-  of one pass would never reach a quarter of a mount four times that
-  size; the count of every pass since the counting began does. Each item
-  is counted once (E31): the items counted are kept with the count
-  (`Write::PutMassCounted`, schema 4), so an item planned again after a
-  refusal, a restart or a resync is not counted again; a folder's delete
-  on Hearth counts the files below it. The denominator is taken when the
-  count first passes the absolute threshold: the mount's synced files
-  then and the counted items no longer among them, kept until the next
-  approval (raised only by an item that became a file since), so
-  the count never exceeds the mount's files. An approval covers exactly
-  the counts shown; the number of those mounts and sides then starts
-  again from zero with a new denominator at the next crossing, and what
-  was approved is carried by the approval (`Write::ApproveMassCounted`,
-  schema 14, `tree::MassItem`): the change approved, planned again, is
-  not counted again; any other change of the item counts afresh, and so
-  does any change once the operation that covers its node is done
-  (`Write::DelApprovedMassCounted`, in the batch of every operation done,
-  for every node it covers: its own and each member of a circle; E59
-  and MQ12: sixty files replaced and approved, then
-  fifty-one of them removed, went with no question). A node that is
-  forgotten takes the items an approval carried for it along
-  (`Write::DelNode`: so do the files a folder's delete on Hearth was
-  counted by, which its result forgets), so no approved item outlives
-  its change or its node; an item of a running count stays, for the denominator. Within one count a file is counted
-  once, whatever its changes (R1 counts files). So between two confirmations no more than the
-  thresholds is removed or replaced. The pause comes before the plan's first
-  removal (R1, R52): the first pass of a counting period that is cut at
-  the budget with something to count plans every other dirty node too,
-  for the count alone, before it journals anything; a mass change larger
-  than one pass is asked about before any of it runs. The cost is one
-  more planning of the dirty nodes per counting period, and only when
-  removals or overwrites are among them. A count also ends after
-  `mass_change_quiet_s` (at least a day) with no counted change in that
-  mount and side (R1, Maintainer 2026-11-28: "fewer questions"), measured on
-  the machine's elapsed time (`Clock::monotonic_ns`, `QuietStamp`), never
-  on the wall clock; across a reboot only the time the machine ran
-  counts; a count the guard asks about keeps no reading and does not run
-  out while the question stands.
+- The mass-change guard (R1). Its invariants; nothing of the guard is
+  a number carried from one pass to the next, everything is read from
+  the store at the pass that uses it (the sixth review: F1 to F5 were
+  each a number or a mark that outlived what it stood for).
+  1. A count, per mount and side, is the set of files the plan has held
+     for a counted change on that side since the last answer taken for
+     that mount and side (or since the count began): a removal, or a
+     plain overwrite (a download over a synced file whose content is
+     the synced one; an upload over Hearth's file; a folder's delete on
+     Hearth counts the files below it). Each file is in it once, whatever
+     its changes (R1 counts files), as a mark in the store
+     (`Write::PutMassCounted`, written in the batch that journals what it
+     counts), so an item planned again after a refusal, a restart or a
+     resync is not counted twice (E31). The count is the number of its
+     marks.
+  2. The line is computed at every pass that counts a change into a
+     count over the absolute threshold, from the store as it is then
+     (never kept from an earlier pass): the files of that
+     mount in the synced tree that are to stay, plus the count's own
+     items that have left it. "To stay" leaves out the files an approval
+     carries for a removal not yet carried out (the lead's ruling of
+     2026-12-05 on R1's denominator); "left it" is the count's removals
+     carried out, files on Hearth below a folder's delete that the device
+     did not hold, and items moved out of the mount. So the count's own
+     removals do not shrink the line, and everything else that left the
+     mount does (the other side's removals, moves out, an item no longer
+     selected). The guard asks when the count is above the absolute
+     threshold and above the quarter of the line.
+  3. A question shows, per count it names, every item of the count with
+     the change it is counted for and its print (`mass_print`: the
+     entry's id, etag and hash, the contents on both sides, the folder
+     and name on the device, the whole path on Hearth). An answer
+     approves exactly those items, as shown, and those counts start
+     again from nothing (`Write::ApproveMassItem`). An item shown that
+     the plan no longer holds when the answer is taken (its node gone,
+     or neither waiting to be planned nor in the journal) is not
+     approved; its mark ends.
+  4. An approval carries an item while the plan holds that change of
+     that item with that print, and no longer: its mark ends when the
+     plan decides the node clean or decides an operation that is not
+     the approved one (another kind, or the same kind with another
+     print), when the operation that carries it is done (for every node
+     it covers, `Write::DelApprovedMassCounted`), when its node is
+     forgotten (`Write::DelNode`), and when its count ends. A node that
+     waits, is listed or is not yet decidable keeps it: the change still
+     stands, held up (ended there, an item that waits would be asked
+     about, approved, and asked about again, with no end); it still loses
+     it when its print changes and when its count ends. An item whose
+     approval ended is counted afresh at its next counted change.
+  5. "Before the first removal" (R1, R52). A paused engine carries out
+     nothing. An operation in the journal that has not begun (a download
+     before its swap; any other counted kind before its first step)
+     whose approved items are no longer as shown is turned back, all
+     such operations together, at the start of the next pass and at the
+     step of the first one found (`turn_back_overtaken_approvals`), and
+     the pass
+     journals no counted change while one of them is still leaving the
+     journal (a download's temp file being cleared): what overtook them
+     is counted in one pass and asked about before any of it runs. An
+     operation that has begun finishes the change it was counted or
+     approved for. A pass cut at the operations budget whose plan holds
+     a counted change of an item in no count (and no approval carrying
+     it as planned) plans every other dirty node too, for the count
+     alone, before it journals anything; what it counts is recorded, so
+     the next cut pass of the same burst finds nothing new and does not
+     plan ahead again.
+  6. A count ends after `mass_change_quiet_s` (at least a day) with no
+     counted change in that mount and side, with all its marks, approved
+     ones included (R1, Maintainer 2026-11-28: "fewer questions"), measured
+     on the machine's elapsed time (`Clock::monotonic_ns`, `QuietStamp`),
+     never on the wall clock; across a reboot only the time the machine
+     ran counts; a count the guard asks about keeps no reading and does
+     not run out while the question stands.
+  Seen from outside (the property `r1_never_more_than_the_line_between_two_answers`):
+  between two answers taken for a mount and side, no more than the line
+  is removed or overwritten there without a question, and no question
+  is asked again and again for the same plan.
 - A folder Hearth said to list (`list: true`, or a folder that crossed
   from another mount) is a row (`FolderListRow`) from the batch that
   applies its upsert, with the cursor past it, to the batch that applies

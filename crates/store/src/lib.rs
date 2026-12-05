@@ -922,6 +922,24 @@ impl Store for SqliteStore {
         Ok(v)
     }
 
+    fn mass_approved_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT node FROM mass_counted WHERE mount = ?1 AND side = ?2 AND approved = 1 \
+                 ORDER BY node",
+            )
+            .map_err(sql_err)?;
+        let rows = st
+            .query_map(params![mount.0, side_code(side)], |r| r.get::<_, i64>(0))
+            .map_err(sql_err)?;
+        let mut v = Vec::new();
+        for r in rows {
+            v.push(NodeId(uint(r.map_err(sql_err)?, "node id")?));
+        }
+        Ok(v)
+    }
+
     fn ops_of_node(&self, node: NodeId) -> StoreResult<Vec<OpRow>> {
         self.op_rows(
             &format!("SELECT {OP_COLS} FROM op INDEXED BY op_node WHERE node = ?1 ORDER BY id"),

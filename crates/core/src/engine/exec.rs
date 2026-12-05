@@ -154,6 +154,18 @@ struct Fail {
     no_permission: bool,
 }
 
+/// What `Engine::turn_back_overtaken_approvals` found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TurnedBack {
+    /// Operations were turned back now: the next pass plans them.
+    Now,
+    /// One turned back earlier is still leaving the journal; nothing is
+    /// planned until it has.
+    Leaving,
+    /// Nothing is turned back.
+    None,
+}
+
 impl Fail {
     fn new(failure: Failure) -> Fail {
         Fail {
@@ -571,6 +583,10 @@ impl<S: Store> Engine<S> {
             self.refused_moves.remove(&op.node);
         }
         self.refused_against_held_rights.remove(&op.node);
+        for n in std::mem::take(&mut self.circle_refused_first) {
+            self.refused_against_held_rights
+                .insert(n, super::RefusedChange::circle());
+        }
         // The step the outside held up has gone through: the next save
         // is counted as on any file (the fourth review, N4).
         self.held_up_outside.remove(&op.node);
@@ -607,20 +623,69 @@ impl<S: Store> Engine<S> {
         // folder above it, say), it is a new decision: planned again and
         // counted afresh, before anything of it is done (the simulator's
         // seed 20619: the answer's downloads, journaled, then ran into a
-        // folder Hearth had moved).
-        let stale = self.approvals_no_longer_as_shown(&op)?;
-        let outcome = if stale.is_empty() {
-            self.run_op_kind(env, &op)?
-        } else {
+        // folder Hearth had moved). Every other operation the same news
+        // overtook goes back with it (`turn_back_overtaken_approvals`).
+        if !self.approvals_no_longer_as_shown(&op)?.is_empty() {
+            self.turn_back_overtaken_approvals(env)?;
+            return Ok(());
+        }
+        let outcome = self.run_op_kind(env, &op)?;
+        self.after_outcome(env, &op, outcome)
+    }
+
+    /// The mass-change guard's point 5 (docs/core-design.md): every
+    /// operation in the journal that has not begun and whose approved
+    /// change is no longer as the question showed it
+    /// (`approvals_no_longer_as_shown`) loses that approval and goes back
+    /// to the plan, all of them at once, so that the next pass counts
+    /// what overtook them together and asks before the first of it runs.
+    /// Turned back one at a time, at each one's own step, each was
+    /// planned again alone, counted as the count's next item and carried
+    /// out: the question came at the 51st with 21 to 39 already removed
+    /// (the sixth review, F5).
+    ///
+    /// Answers whether one was turned back now (`Now`), whether one turned
+    /// back earlier is still leaving the journal (`Leaving`: a download's
+    /// temp file being cleared, during which no pass plans), or neither.
+    pub(super) fn turn_back_overtaken_approvals(
+        &mut self,
+        env: &mut Env<'_>,
+    ) -> EngineResult<TurnedBack> {
+        let mut now = false;
+        for op in self.store.ops()? {
+            if self.turned_back.contains(&op.id) {
+                continue;
+            }
+            let stale = self.approvals_no_longer_as_shown(&op)?;
+            if stale.is_empty() {
+                continue;
+            }
             self.commit(
                 stale
                     .into_iter()
                     .map(Write::DelApprovedMassCounted)
                     .collect(),
             )?;
-            Outcome::Fail(Box::new(Fail::replan()))
-        };
-        self.after_outcome(env, &op, outcome)
+            self.fail_op(env, op.clone(), Fail::replan())?;
+            if self.store.op(op.id)?.is_some() {
+                self.turned_back.insert(op.id);
+            }
+            now = true;
+        }
+        let mut leaving = false;
+        for id in std::mem::take(&mut self.turned_back) {
+            if self.store.op(id)?.is_some() {
+                self.turned_back.insert(id);
+                leaving = true;
+            }
+        }
+        Ok(if now {
+            TurnedBack::Now
+        } else if leaving {
+            TurnedBack::Leaving
+        } else {
+            TurnedBack::None
+        })
     }
 
     /// The step of `op` by its kind.

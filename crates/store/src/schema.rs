@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 15;
+pub(crate) const CURRENT: i64 = 16;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -506,6 +506,29 @@ fn to_v15(conn: &Connection) -> StoreResult<()> {
     step(conn, 14, 15, add)
 }
 
+/// Version 16 (the sixth review, F1): a mass-change count keeps no
+/// denominator. The line is read from the tree at every pass that judges
+/// the count (docs/core-design.md, the mass-change guard, point 2); a
+/// kept number outlived what it stood for (the mount shrank by what the
+/// count did not count, and 199 of 249 files went with no question). The
+/// column goes, and with it every number an earlier version kept. As
+/// versions 12, 14 and 15, the step looks for the column first.
+fn to_v16(conn: &Connection) -> StoreResult<()> {
+    let has: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('mass_count') WHERE name = 'total'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    let drop = if has == 0 {
+        ""
+    } else {
+        "ALTER TABLE mass_count DROP COLUMN total;"
+    };
+    step(conn, 15, 16, drop)
+}
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -545,6 +568,9 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     }
     if version < 15 {
         to_v15(conn)?;
+    }
+    if version < 16 {
+        to_v16(conn)?;
     }
     Ok(())
 }

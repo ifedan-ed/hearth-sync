@@ -175,7 +175,8 @@ pub enum Write {
     PutNode(NodeId, MountId),
     /// Remove a node and every row about it (pictures, dirty mark,
     /// problems, the items a mass-change approval carried for it; an item
-    /// of a running count stays, for the count's denominator). Operations
+    /// of a running count stays: it is one of the count's, and in its line
+    /// as an item that left the mount). Operations
     /// on it must be removed first.
     DelNode(NodeId),
     /// Insert or replace the remote picture. Fails if another node holds
@@ -250,16 +251,20 @@ pub enum Write {
     /// recorded it, as carried by that approval. Such an item is not
     /// counted again for the change approved while that change is still to
     /// be carried out as shown (planned again after a refusal, a restart
-    /// or a resync), and it is not one of the next count's items: it leaves
-    /// when the operation that covers its node is done
-    /// (`DelApprovedMassCounted`) or its node is forgotten (`DelNode`), and
-    /// any other change of the same file, or the same change after its
-    /// content or place changed, counts afresh (R1, E59, MQ12).
+    /// or a resync), and it is not one of the next count's items. It
+    /// leaves when the plan no longer holds that change as shown, when the
+    /// operation that covers its node is done (both
+    /// `DelApprovedMassCounted`), when its node is forgotten (`DelNode`),
+    /// and with its count (`DelMassCount`); an item approved for a node
+    /// already forgotten leaves with the answer that approves it. Any
+    /// other change of the same file, or the same change after its content
+    /// or place changed, counts afresh (R1, E59, MQ12; docs/core-design.md,
+    /// the mass-change guard, point 4).
     ApproveMassItem(MountId, Side, NodeId, OpKind, u64),
-    /// An operation that covered the node is done (its own, or a circle's
-    /// it is a member of):
-    /// the items an approval carried for it leave (`ApproveMassItem`),
-    /// in every mount and side.
+    /// The items an approval carried for the node leave
+    /// (`ApproveMassItem`), in every mount and side: an operation that
+    /// covered it is done (its own, or a circle's it is a member of), or
+    /// the plan no longer holds the change approved.
     DelApprovedMassCounted(NodeId),
     /// Record the person's Remove of a node listed `no_trash` (3.7, R52):
     /// where the computer has no trash for it, the node's removal or
@@ -694,14 +699,26 @@ pub trait Store {
     ) -> StoreResult<Option<crate::tree::MassItem>>;
     /// Every node counted in the mass-change count of a mount and side
     /// since its last approval (not those the approval carries), lowest
-    /// first. Read only when the count first goes over the absolute
-    /// threshold (the guard's denominator).
+    /// first. Read when a count is over the absolute threshold (its items
+    /// that left the mount are in the guard's line) and when a question
+    /// shows the count.
     ///
     /// # Errors
     ///
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>>;
+    /// Every node whose item in the mass-change count of a mount and side
+    /// an approval carries (`Write::ApproveMassItem`), lowest first. Read
+    /// when a count is over the absolute threshold: the files an approval
+    /// is still removing are not among those that stay (the guard's line,
+    /// the lead's ruling of 2026-12-05 on R1's denominator).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
+    fn mass_approved_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>>;
     /// The content the person chose Remove for, of a node listed
     /// `no_trash` (`Write::PutRemovalApproval`).
     ///

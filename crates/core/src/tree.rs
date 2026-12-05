@@ -984,13 +984,11 @@ pub struct MassCountRow {
     /// The side.
     pub side: Side,
     /// Files planned for removal or a plain overwrite since the counting
-    /// began (not counting those the person approved).
+    /// began (not counting those the person approved). The line it is
+    /// judged against is not kept: it is read from the store at every
+    /// pass that judges it (docs/core-design.md, the mass-change guard,
+    /// point 2).
     pub count: u64,
-    /// The mount's files in the synced tree when the count first went
-    /// over the absolute threshold since the counting began (R1's
-    /// denominator, "when the plan is made"); kept, so that removals
-    /// carried out meanwhile do not shrink it. `None` until then.
-    pub total: Option<u64>,
     /// The first few paths counted, for the person.
     pub examples: Vec<String>,
     /// How long the count has been quiet, as of its last reading: `None`

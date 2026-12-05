@@ -951,7 +951,7 @@ pub(crate) fn read_folder_list(r: &Row<'_>) -> rusqlite::Result<StoreResult<Fold
 
 /// The columns read for a mass-change count.
 pub(crate) const MASS_COUNT_COLS: &str =
-    "mount, side, count, total, examples, quiet_boot, quiet_mono, quiet_ns, quiet_wall";
+    "mount, side, count, examples, quiet_boot, quiet_mono, quiet_ns, quiet_wall";
 
 /// The stable code of a side.
 pub(crate) fn side_code(s: Side) -> i64 {
@@ -1004,14 +1004,13 @@ fn texts_of(b: &[u8]) -> StoreResult<Vec<String>> {
 pub(crate) fn put_mass_count(tx: &Transaction<'_>, c: &MassCountRow) -> StoreResult<()> {
     tx.prepare_cached(&format!(
         "INSERT OR REPLACE INTO mass_count({MASS_COUNT_COLS}) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
     ))
     .map_err(sql_err)?
     .execute(params![
         c.mount.0,
         side_code(c.side),
         int(c.count, "count")?,
-        c.total.map(|t| int(t, "t")).transpose()?,
         texts_bytes(&c.examples),
         c.quiet.as_ref().map(|q| q.boot_id.clone()),
         c.quiet
@@ -1033,12 +1032,11 @@ pub(crate) fn read_mass_count(r: &Row<'_>) -> rusqlite::Result<StoreResult<MassC
     let mount: String = r.get(0)?;
     let side: i64 = r.get(1)?;
     let count: i64 = r.get(2)?;
-    let total: Option<i64> = r.get(3)?;
-    let examples: Vec<u8> = r.get(4)?;
-    let boot: Option<String> = r.get(5)?;
-    let mono: Option<i64> = r.get(6)?;
-    let quiet_ns: Option<i64> = r.get(7)?;
-    let wall: Option<i64> = r.get(8)?;
+    let examples: Vec<u8> = r.get(3)?;
+    let boot: Option<String> = r.get(4)?;
+    let mono: Option<i64> = r.get(5)?;
+    let quiet_ns: Option<i64> = r.get(6)?;
+    let wall: Option<i64> = r.get(7)?;
     Ok((|| {
         // All four or none: a reading in part is a corrupt row, never
         // filled in with a guess.
@@ -1056,7 +1054,6 @@ pub(crate) fn read_mass_count(r: &Row<'_>) -> rusqlite::Result<StoreResult<MassC
             mount: MountId(mount),
             side: side_of(side)?,
             count: uint(count, "count")?,
-            total: total.map(|t| uint(t, "t")).transpose()?,
             examples: texts_of(&examples)?,
             quiet,
         })

@@ -455,6 +455,13 @@ pub struct Engine<S: Store> {
     /// listed `read_only` and never sent with every right given (the
     /// fifth review, F2).
     refused_against_held_rights: BTreeMap<NodeId, RefusedChange>,
+    /// The members of a circle whose first refusal against the rights
+    /// held was just answered by a read of the mounts (the lead's ruling
+    /// of 2026-12-05 on the sixth review's N5): noted in
+    /// `refused_against_held_rights` when the circle's operation leaves
+    /// the journal (`op_done`, which ends the notes of an operation's
+    /// node), so that its second refusal is undone by R18.
+    circle_refused_first: Vec<NodeId>,
     orphan_temps_pending: bool,
     /// Items found under one of the engine's moving names that no node or
     /// operation names (`names::is_moving_name`): a person's item a crash
@@ -504,13 +511,13 @@ pub struct Engine<S: Store> {
     /// The person's answer, until the next pass approves exactly what was
     /// shown (`plan_pass`, `approve_what_was_shown`).
     mass_approved: Option<plan_pass::ShownMassChange>,
-    /// The dirty nodes past an operations budget were counted for the
-    /// mass-change guard in this counting period (`plan_pass`). In memory:
-    /// a start counts ahead once more, which counts nothing twice.
-    mass_counted_ahead: bool,
-    /// How many dirty marks the engine's batches have written, for telling
-    /// news that marked nodes dirty (`news_counts_ahead_again`).
-    dirty_marks: usize,
+    /// The operations turned back because news overtook their approved
+    /// change (`turn_back_overtaken_approvals`) that are still leaving the
+    /// journal (a download's temp file being cleared): no pass plans
+    /// while one is there, so what overtook them is counted in one pass
+    /// (the mass-change guard, point 5). In memory: a start drops or
+    /// finishes them anyway.
+    turned_back: BTreeSet<OpId>,
     // Timers.
     next_rescan_ns: Option<i64>,
     next_problem_retry_ns: Option<i64>,
@@ -591,6 +598,7 @@ impl<S: Store> Engine<S> {
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeMap::new(),
             refused_against_held_rights: BTreeMap::new(),
+            circle_refused_first: Vec::new(),
             orphan_temps_pending: false,
             stray_moving: BTreeSet::new(),
             orphan_retry_ns: None,
@@ -605,8 +613,7 @@ impl<S: Store> Engine<S> {
             awaiting_echo: BTreeMap::new(),
             mass_shown: None,
             mass_approved: None,
-            mass_counted_ahead: false,
-            dirty_marks: 0,
+            turned_back: BTreeSet::new(),
             next_rescan_ns: None,
             next_problem_retry_ns: None,
             next_slow_retry_ns: None,
@@ -681,9 +688,6 @@ impl<S: Store> Engine<S> {
         if worked && self.pause.is_none() {
             return Ok(StepOutcome::Worked);
         }
-        if self.pause.is_none() && self.stage == Stage::Running {
-            self.count_ahead_again_if_settled()?;
-        }
         // Paused or idle, the host may sleep or stop for long: what was
         // committed is made durable now, not at the next act
         // (docs/core-design.md, "The durability boundary").
@@ -696,19 +700,6 @@ impl<S: Store> Engine<S> {
                 .next_wake(self.timeline.now(env.clock))?
                 .map(|t| self.timeline.to_wall(t)),
         })
-    }
-
-    /// R1 with R52 ("the pause comes before the plan's first removal"),
-    /// for every burst of a counting period: news from either side (a feed
-    /// or listing page, a folder read, a hash) that marked nodes dirty may
-    /// bring a new mass change, so the next pass cut at the budget counts
-    /// ahead again. Before, only a settled engine counted ahead again, and
-    /// one item waiting for ever let a later burst be counted pass by pass
-    /// with its removals under way (review 2026-11-29, finding 4).
-    fn news_counts_ahead_again(&mut self, marked_before: usize) {
-        if self.dirty_marks != marked_before {
-            self.mass_counted_ahead = false;
-        }
     }
 
     /// One step of the running engine: the first kind of work found.
@@ -731,9 +722,7 @@ impl<S: Store> Engine<S> {
             self.check_space(env, now)?;
         }
         let remote_ready = self.remote_retry_at.is_none_or(|t| t <= now);
-        let marked = self.dirty_marks;
         if remote_ready && self.remote_work(env)? {
-            self.news_counts_ahead_again(marked);
             return Ok(true);
         }
         if self.resolve_departed()? {
@@ -747,7 +736,6 @@ impl<S: Store> Engine<S> {
             return Ok(true);
         }
         if self.root.is_some() && self.scan_work(env)? {
-            self.news_counts_ahead_again(marked);
             return Ok(true);
         }
         if self.root.is_some() && !self.stray_moving.is_empty() {
@@ -1239,14 +1227,9 @@ impl<S: Store> Engine<S> {
         // for a new item beside its own node (review 2026-11-29, finding 1:
         // a file put back at its name while a read had missed it).
         let placed = self.placed_nodes(&batch)?;
-        let marks = batch
-            .iter()
-            .filter(|w| matches!(w, Write::MarkDirty(_)))
-            .count();
         self.apply_batch(batch)?;
         self.ids.changed = false;
         self.refused_stored = refused;
-        self.dirty_marks = self.dirty_marks.wrapping_add(marks);
         for n in placed {
             self.missing.remove(&n);
         }
@@ -1761,11 +1744,23 @@ impl RefusedChange {
         }
     }
 
-    /// Whether a planned step is this same change.
+    /// Whether a planned step is this same change. A circle (R53) is
+    /// noted by its kind alone (`RefusedChange::circle`): the member it is
+    /// journaled on, and so its place, may change when it is planned
+    /// again, while the change is the same swap.
     pub(super) fn is(&self, op: &crate::plan::PlannedOp) -> bool {
         self.kind == op.kind
-            && self.target_parent == op.target_parent
-            && self.target_name == op.target_name
+            && (self.kind == OpKind::SwapRemote
+                || (self.target_parent == op.target_parent && self.target_name == op.target_name))
+    }
+
+    /// The note of a circle's refusal, for each of its members.
+    pub(super) fn circle() -> RefusedChange {
+        RefusedChange {
+            kind: OpKind::SwapRemote,
+            target_parent: None,
+            target_name: None,
+        }
     }
 
     /// Notes `op`'s change in `notes`; true when it is a first note for

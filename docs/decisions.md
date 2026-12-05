@@ -2,6 +2,134 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the sixth review (origin/review-core12, 60757ab): the mass-change guard computed from the store at every pass; the lead's rulings on R1's line, N5, N6 and the fifth review's N7
+
+The review's 19 scenes are kept as `tests/rc12_probes.rs` (the count's
+row has no `total` since schema 16, so three of their print lines name
+the count alone). At 84e1758 six fail: `rc12_a1`, `a2`, `a3`, `a3b`,
+`a4`, `c3` (f2-rc12-before.log in the engine author's `.work/`).
+
+The lead asked for one change, not five patches: four rounds of review
+had each found a number or a mark of the guard that outlived what it
+stood for. The guard's invariants are written first, in
+docs/core-design.md ("The guards around a pass", the mass-change guard,
+points 1 to 6), and the code computes from the store at every pass:
+
+- F1 (blocking): the line is read at every pass that counts a change
+  into a count over the absolute threshold (`mass_line`): the mount's synced files that are to stay, and the
+  count's own items that left the mount. The kept denominator is gone,
+  from the code and from the store (schema 16 drops the column;
+  `MassCountRow::total` is removed).
+- F4, the lead's ruling of 2026-12-05 on R1's denominator: the files an
+  approval carries for a removal not yet carried out are not among
+  those that stay; they leave the line at once. To go into the plan's
+  R1 at the merge.
+- F2: an approval carries an item while the plan holds that change with
+  the print shown, and no longer (`approvals_ended_by`): the plan
+  decides it clean or decides another operation, and the approval ends
+  in that pass. A node that waits, is listed or is not decidable keeps
+  it (ended there, an item that waits would be asked about, approved
+  and asked about again with no end; the lead accepted this), and loses
+  it when its print changes or its count ends. The answer is taken at
+  the start of the pass, before anything is planned, and an item it
+  showed that the plan no longer holds (its node gone, or neither dirty
+  nor in the journal) is not approved.
+- F3: the print holds the entry's etag (a file whose hash Hearth does
+  not know has no other mark of its content there).
+- F5: every operation in the journal that has not begun and whose
+  approved change is no longer as shown is turned back together
+  (`turn_back_overtaken_approvals`), at the start of the next pass and
+  at the first such step, and no pass plans while one of them is still
+  leaving the journal (a download's temp file). The count ahead is no
+  longer a flag kept per burst: a cut pass whose plan holds a counted
+  change of an item no count holds plans the rest of the dirty nodes
+  (`holds_a_change_no_count_holds`). The flag, set for one burst, hid
+  the next one that came while operations were in the journal.
+
+The property the lead asked for, seeded by the review's `rc12_a5`:
+`tests/props_r1.rs`, `r1_never_more_than_the_line_between_two_answers`,
+R1 judged from the disk and Hearth alone over random runs of two mounts
+(removals, replaces, restores, moves between the mounts, the person's
+removals and edits, partial runs, answers taken, late or never, stops,
+Hearth not reached for hours with approved changes waiting, days
+passing, budgets of 1000, 8 and 3 operations). Its absolute
+threshold is lowered to 6 for mounts of 48 and 12 files (the rule is the
+same; with the recommended 50 a case needed mounts of hundreds of files
+and took seconds), and every case starts from one synced world copied
+per thread. Its judge sees only the disk and Hearth: a file (by path)
+whose content left a side in an engine step was taken there; the line is
+the quarter of every path of the mount on either side now and at the
+engine's last rest (a file removed on both sides is still in the synced
+tree until the engine plans it), plus what the window took that left;
+after an answer the window allows what it showed and what the answer
+before it still carries; a quiet day ends a window; files the web moved
+between the mounts are judged once the engine rests. Its shrunk cases
+are kept as named tests; both were the judge's (the quiet day; the tree
+at a question), not the engine's. At 84e1758 it fails in its first
+2,000 cases (f2-r1prop-old-2000b.log: 8 and 9 files taken over the
+line); at the new head 2,000 cases pass (f2-r1prop-2000g.log, and the
+end-head runs).
+
+The lead's rulings on the notes, built:
+
+- N5: a circle refused 403 against the rights held gets what a single
+  move gets: one read of the mounts, the circle sent once more, R18 on
+  a second refusal (no second read). The note of a circle is of its
+  kind alone (`RefusedChange::circle`, on every member), since the
+  member it is journaled on may change when it is planned again; it is
+  written when the circle's operation leaves the journal
+  (`Engine::circle_refused_first`), since leaving the journal ends an
+  operation node's notes. `tests/rc12_rulings.rs`: two scenes, both
+  fail at 84e1758 (f2-rulings-before.log).
+- N6: an undo by R18 never moves a person's new item aside. Where the
+  old name is held by an item the person made there (on the device
+  only, never synced), the moved item stays where they put it, listed
+  `read_only_move` and planned again when that item changes
+  (`Planner::undo_move`), and the person's item is listed for the name
+  Hearth keeps, untouched (`check_remote_target`). Two scenes in the
+  same file, both fail at 84e1758.
+- N1: the table of node-keyed notes below now says every one and only
+  the ends the code has.
+
+The review's other notes: N2 (two ends of a refusal's note say the same
+thing; R16's exception by reading): kept as two, each the other's net;
+not changed. N3, N4: the mutants as the review lists them; X2's comment
+is now true (an item of a database older than schema 14 is left
+counted). N7 (the answer to a count that ran out ends its approvals
+with it): kept; it is point 6 of the invariants. N8: the store's
+comment on `Write::ApproveMassItem` says every end it has. N9: the
+property runs keep the random cases; a fixed list beside them is for
+the lead. N10: no action.
+
+### The engine's memory keyed by node, every note, with the ends the code has
+
+| note | what it says | ends |
+| --- | --- | --- |
+| `refused_against_held_rights` | a write, move or circle refused 403 though the rights held allow it | its change done or gone from the plan, a rights change, a mount's past dropped (R22), the node forgotten |
+| `refused_moves` | a move the person made that Hearth refused for rights (R18 undoes it) | undone or done (a local move done), the item off the place given, a rights change, a mount's past dropped, the node forgotten |
+| `refused` | a refusal's hold of one request (`same_request`) | the operation done; a mount's past dropped; the node forgotten |
+| `lock_ends` | Hearth's lock of the file, until when | its own time (one plan of the node); a mount's past dropped; the node forgotten. Not the operation done: a write that went through before the lock's end leaves one plan of a clean node then |
+| `mismatches` | transfers whose bytes did not hash, by Hearth's etag | the transfer verified; a mount's past dropped; the node forgotten |
+| `swap_refused` | a circle's member to step aside first | the circle done; a mount's past dropped; the node forgotten. It only chooses the order |
+| `split_deletes` | a split's deletes on Hearth, until read | the mount's next feed read; the node forgotten |
+| `split_off` | a removal may unlink where a current file on Hearth holds the content | the node forgotten (checked at the removal, so an old note removes nothing Hearth does not hold) |
+| `clash_not_decided`, `blocked_on`, `listed_for`, `with_problem` | a listing's own bookkeeping | decided afresh at each plan of the node; the node forgotten |
+| `in_use`, `hash_tries`, `changed_again`, `held_up_outside` | counts of what the disk or the outside did to the file | its operation done or the file read changed; none decides a request to Hearth |
+| the scanner's: `scan_queue`, `missing`, `hash_queue`, `unread`, `refused_reads`, `absent_roots`, `ignored`, `ignored_names` | facts about the disk | each read; none decides a request to Hearth |
+
+By operation, each ending with its operation: `runtime`,
+`swap_refusal`, `after_abort`, `awaiting_echo`, `aborts_answered`,
+`turned_back`. Transient, within one step: `circle_refused_first`.
+
+### Known, not changed (the lead's rulings)
+
+- The fifth review's N7: a person's delete of a file that the web moved
+  into a share without the right to delete is carried out when the
+  share later gives the right, an unbounded time after it was made; on
+  a share without a trash the file is then gone from both sides. Ruled
+  by the lead as the table's row (the delete stands while the person's
+  removal stands, and is sent when the rights allow it).
+
 ## 2026-12-05: the fifth review (origin/review-core11, 23df50a): three must-fix items, the notes of a refused change, and the mutants told by nothing
 
 Each fix with the review's scene failing first (the review's scenes are
@@ -87,7 +215,8 @@ The notes:
   same change of the same file to the same content at the same place is
   exactly what was shown and approved.
 - N7 (a delete carried out when it became allowed, an unbounded time
-  after the person made it): for the lead; not changed.
+  after the person made it): ruled by the lead as the table's row;
+  known, not changed (the entry of the sixth review, above).
 - N8: the answering loop of `faults::approve_until_settled` is bounded.
 - N4: docs/performance.md, the cost by reading.
 - N1: the progress entry names the four mutants that did not apply

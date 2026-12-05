@@ -1057,6 +1057,15 @@ impl Store for MemStore {
             .collect())
     }
 
+    fn mass_approved_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        Ok(self
+            .mass_counted
+            .iter()
+            .filter(|((m, s, _), i)| m == mount && *s == side && i.approved)
+            .map(|((_, _, n), _)| *n)
+            .collect())
+    }
+
     fn ops_of_node(&self, node: NodeId) -> StoreResult<Vec<OpRow>> {
         Ok(self
             .ops

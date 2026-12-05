@@ -113,6 +113,11 @@ pub fn dump(store: &dyn Store) -> String {
                 .map(|n| store.mass_counted(&MountId(m.into()), side, NodeId(n)))
                 .collect();
             let _ = writeln!(out, "mass counted or carried {m} {side:?} {carried:?}");
+            let _ = writeln!(
+                out,
+                "mass carried {m} {side:?} {:?}",
+                store.mass_approved_nodes(&MountId(m.into()), side)
+            );
         }
     }
     let _ = writeln!(out, "departed {:?}", store.remote_departed());
@@ -274,12 +279,11 @@ fn folder_list(mount: &str, folder: &str, page: Option<&str>) -> FolderListRow {
     }
 }
 
-fn mass_count(mount: &str, side: Side, count: u64, total: Option<u64>) -> MassCountRow {
+fn mass_count(mount: &str, side: Side, count: u64) -> MassCountRow {
     MassCountRow {
         mount: MountId(mount.into()),
         side,
         count,
-        total,
         examples: Vec::new(),
         quiet: None,
     }
@@ -382,12 +386,7 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         Some("p\u{e9}"),
     )));
     b.push(Write::PutFolderList(folder_list("home", "f1", None)));
-    b.push(Write::PutMassCount(mass_count(
-        "home",
-        Side::Remote,
-        7,
-        None,
-    )));
+    b.push(Write::PutMassCount(mass_count("home", Side::Remote, 7)));
     b.push(Write::PutMassCount(MassCountRow {
         examples: vec![String::new(), "a/b\u{e9}.txt".into(), "x\ny".into()],
         quiet: Some(crate::tree::QuietStamp {
@@ -396,7 +395,7 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
             quiet_ns: 86_399_999_999_999,
             wall_ns: -5,
         }),
-        ..mass_count("home", Side::Local, u64::MAX >> 1, Some(40))
+        ..mass_count("home", Side::Local, u64::MAX >> 1)
     }));
     b.push(Write::PutMassCounted(
         MountId("home".into()),
@@ -490,7 +489,6 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
     assert_eq!(counts.len(), 2);
     assert_eq!(counts[0].side, Side::Local);
     assert_eq!(counts[0].count, u64::MAX >> 1);
-    assert_eq!(counts[0].total, Some(40));
     assert_eq!(
         counts[0].examples,
         vec![
@@ -499,7 +497,7 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
             "x\ny".to_string()
         ]
     );
-    assert_eq!(counts[1], mass_count("home", Side::Remote, 7, None));
+    assert_eq!(counts[1], mass_count("home", Side::Remote, 7));
     let home = MountId("home".into());
     assert_eq!(
         s.mass_counted_nodes(&home, Side::Local).unwrap(),
@@ -600,6 +598,17 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         1 << 63,
     )])
     .expect("applies");
+    // The carried items are asked for apart from the count's own.
+    assert_eq!(
+        s.mass_approved_nodes(&home, Side::Local).unwrap(),
+        vec![NodeId(2), NodeId(5)]
+    );
+    assert!(
+        !s.mass_counted_nodes(&home, Side::Local)
+            .unwrap()
+            .contains(&NodeId(5))
+    );
+    assert_empty(&s.mass_approved_nodes(&home, Side::Remote).unwrap());
     assert_eq!(
         s.mass_counted(&home, Side::Local, NodeId(5)).unwrap(),
         Some(crate::tree::MassItem {
@@ -947,7 +956,6 @@ fn random_write(rng: &mut Rng) -> Write {
                     "home",
                     [Side::Local, Side::Remote][rng.index(2)],
                     rng.below(100),
-                    [None, Some(rng.below(100))][rng.index(2)],
                 )
             }),
             _ => Write::DelMassCount(

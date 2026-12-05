@@ -2999,6 +2999,19 @@ impl<'a> Planner<'a> {
     /// cannot hold the name) does it stay where the person put it, listed
     /// `read_only_move`, with nothing sent.
     fn undo_move(&self, rec: &NodeRecord) -> StoreResult<Decision> {
+        // The lead's ruling of 2026-12-05 on R18 (the sixth review, N6): an
+        // undo never moves a person's new item aside. Its old name held by
+        // an item the person made there, the moved item stays where they
+        // put it, listed, and is planned again when that item changes.
+        if let Some(holder) = self.persons_new_item_at_old_place(rec)? {
+            self.blockers.borrow_mut().insert(rec.node, holder);
+            return Ok(Decision::Problem(
+                ProblemKind::ReadOnly,
+                "read_only_move: Hearth refuses this move, and the item cannot go back: \
+                 an item of yours holds its old name"
+                    .into(),
+            ));
+        }
         Ok(match self.move_local(rec)? {
             Decision::Problem(_, why) => Decision::Problem(
                 ProblemKind::ReadOnly,
@@ -3008,6 +3021,28 @@ impl<'a> Planner<'a> {
             ),
             other => other,
         })
+    }
+
+    /// The item of the person's own (on the device only, never synced)
+    /// that holds, on the disk, the place Hearth has `rec` at: where an
+    /// undo of `rec`'s refused move would put it back (R18).
+    fn persons_new_item_at_old_place(&self, rec: &NodeRecord) -> StoreResult<Option<NodeId>> {
+        let Some(place) = self.remote_place(rec)? else {
+            return Ok(None);
+        };
+        let parent = place.parent.unwrap_or(self.root);
+        let key = key_of_str(&place.name, &self.cfg.volume);
+        let Some(o) = self.store.local_child_by_key(parent, &key)? else {
+            return Ok(None);
+        };
+        if o == rec.node {
+            return Ok(None);
+        }
+        Ok(self
+            .store
+            .node(o)?
+            .filter(|r| r.remote.is_none() && r.synced.is_none() && r.local.is_some())
+            .map(|_| o))
     }
 
     /// Checks a place on disk for a node to be put at: the folder is on
@@ -4152,6 +4187,26 @@ impl<'a> Planner<'a> {
                 return Ok(Target::Instead(Decision::Op(PlannedOp::new(
                     OpKind::ConflictAsideLocal,
                 ))));
+            }
+            // The lead's ruling of 2026-12-05 on R18 (the sixth review, N6):
+            // the holder's move was refused by Hearth and goes back only to
+            // the place this item, the person's new one, holds on the
+            // device. The holder stays where the person put it, listed
+            // `read_only_move` (`undo_move`), and this item is never moved
+            // aside for it: listed for the name Hearth keeps, untouched,
+            // and planned again when the holder changes. Stepping aside,
+            // it was renamed to a conflict copy and uploaded, and the
+            // rename then undone into its name.
+            if self.refused_moves.contains(&o)
+                && self.persons_new_item_at_old_place(&orec)? == Some(rec.node)
+            {
+                return Ok(self.clash(
+                    rec.node,
+                    o,
+                    "the name is held on Hearth by an item whose move Hearth refuses, \
+                     and which cannot go back while this one of yours stands here"
+                        .into(),
+                ));
             }
             // Its holder cannot move (it is listed): this one cannot either.
             // A holder listed for a lock or a full quota is tried again by
