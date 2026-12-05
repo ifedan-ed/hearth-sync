@@ -24161,3 +24161,29 @@ fn review8_note_6_a_folder_moved_into_a_folder_the_device_cannot_hold_stays() {
         all_found(&old_reading)
     );
 }
+
+/// The unread file's ruling on a denied path (the lead, 2026-12-05: "the
+/// disk refuses the read"): Lap's database is lost while its disk denies
+/// the folder `d`; the web edits `d/f`; later Lap's person moves the file
+/// out of the denied place, where it is read: its content, unknown to the
+/// engine, goes up, and Hearth's file stays.
+const UNREAD_DENIED: &str = "hearth-sync-scenario 2\nseed 91\ndevice \"Lap\" ext4 +0\n---\n\
+    web mkdir \"d\"\nweb create \"d/f\" c1\nsettle\nfault \"Lap\" deny \"d\"\nfault \"Lap\" db-deleted\n\
+    web edit \"d/f\" c2\nsettle\n\"Lap\" rename \"d/f\" \"g\"\nsettle\n";
+
+#[test]
+fn ruling_unread_a_file_under_a_denied_path_keeps_its_content_until_read() {
+    let t = run(
+        &Scenario::parse(UNREAD_DENIED).expect("the scenario"),
+        Mutant::None,
+    );
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    let end = &t.steps.last().expect("a step").after.server.tree;
+    assert_eq!(end.hash_at("g").map(String::as_str), Some("c1"));
+    assert_eq!(end.hash_at("d/f").map(String::as_str), Some("c2"));
+}

@@ -2516,7 +2516,11 @@ The stand-in takes up no row for a file it cannot read, holds it, and
 lists Hearth's entry `name_clash`.
 `ruling_unread_a_file_and_hearths_entry_at_its_name_are_two_listed_items`
 (different and equal content) and its companion (the entry listed
-`in_use` as the file's own; a row recorded for the unread file).
+`in_use` as the file's own; a row recorded for the unread file). The
+lost disk's carry-over covers a file under a denied path as well as one
+in use (`ruling_unread_a_file_under_a_denied_path_keeps_its_content_until_read`:
+the file read once its person moved it out goes up, and Hearth's edit
+stays; before, its content read as one a person had replaced).
 
 A volume without birth times, `nfs` (`Volume::Nfs`: ext4's names, no
 birth times, a freed number handed out again; not drawn by the
