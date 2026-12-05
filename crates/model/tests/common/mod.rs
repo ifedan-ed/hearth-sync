@@ -270,6 +270,10 @@ struct Dev {
     saved_tree: Option<IdTree>,
     skew: i64,
     remote_view: PathTree,
+    /// Whether Hearth changed by another's write since this device last
+    /// read the changes (its feed has news, whatever the tree looks like
+    /// now).
+    news: bool,
     /// The engine's local tree as the trace shows it (sync.md 1: what it
     /// last saw on disk): the disk at the end of each of its steps while
     /// the root is there, unchanged while it is not.
@@ -664,6 +668,20 @@ impl World {
         // mount's coming and going change what the person sees without a
         // delete: no entry of theirs is removed by itself there.
         if self.server != self.last_server {
+            // Every device but the one whose own step wrote it has news
+            // in its feed: it reads the changes at its next round, also
+            // where Hearth's tree ends as it was (an entry moved away and
+            // back; the lead's ruling of 2026-12-05 on MQ12 judges an
+            // approval by what the device heard).
+            let writer = match &event {
+                Event::Engine { device, .. } => Some(device.clone()),
+                _ => None,
+            };
+            for (name, d) in &mut self.devs {
+                if writer.as_ref() != Some(name) {
+                    d.news = true;
+                }
+            }
             // A mount's place follows its root (contract (o)); a restore
             // brings its own places back with the backup's mounts.
             if !matches!(event, Event::Admin(AdminOp::Restore)) {
@@ -2327,9 +2345,10 @@ impl World {
         // resync), and the create is still refused under the policy (seed
         // 16717: a round that skipped it made the folder unrefused).
         let server_paths = self.server.to_paths_with_ids();
-        if dev.remote_view != server_paths {
+        if dev.remote_view != server_paths || dev.news {
             if let Some(d) = self.devs.get_mut(name) {
                 d.remote_view = server_paths.clone();
+                d.news = false;
             }
             self.request(name, RequestKind::Changes, Outcome::Done);
         }
@@ -6647,6 +6666,7 @@ impl Dev {
             saved_tree: None,
             skew: 0,
             remote_view: server.to_paths_with_ids(),
+            news: false,
             local_view: server.to_paths(),
             root_vanish_in: None,
             edit_after_rename: None,

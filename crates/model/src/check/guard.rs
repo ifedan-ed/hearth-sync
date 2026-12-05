@@ -257,7 +257,9 @@ impl<'a> Sides<'a> {
 /// what changed since the confirmation other than by the device's own
 /// engine ("an approved item whose content or place Hearth or a person
 /// changed since"): the entries and paths of Hearth that another device,
-/// the web or the operator wrote, and the disk's paths (in NFC) that the
+/// the web or the operator wrote, from the moment the device heard of
+/// the write (a changes or tree answer it received after it: the lead's
+/// ruling of 2026-12-05 on MQ12, seed 20619), and the disk's paths (in NFC) that the
 /// device's person changed; and the moves on the disk that place an item
 /// where the pause showed it: the engine's own since the confirmation,
 /// and the person's in the whole run. The engine's own steps are the
@@ -276,6 +278,11 @@ pub struct ApprovalWatch {
     entries: BTreeSet<EntryId>,
     /// Hearth's paths written since by others, before or after the write.
     hearth_paths: BTreeSet<String>,
+    /// Hearth's writes by others that the device has not heard of yet:
+    /// (entries, paths) of each, until its next changes or tree answer
+    /// (the lead's ruling of 2026-12-05 on MQ12: "changed" binds a device
+    /// from the moment it has heard of the change).
+    unheard: (BTreeSet<EntryId>, BTreeSet<String>),
     /// The disk's paths the person changed since, in NFC.
     disk_paths: BTreeSet<String>,
     /// The engine's own moves on the disk since, in order.
@@ -297,6 +304,7 @@ impl ApprovalWatch {
             next: 0,
             entries: BTreeSet::new(),
             hearth_paths: BTreeSet::new(),
+            unheard: (BTreeSet::new(), BTreeSet::new()),
             disk_paths: BTreeSet::new(),
             moves: Vec::new(),
             renames: Vec::new(),
@@ -338,10 +346,27 @@ impl ApprovalWatch {
             if own_engine {
                 self.moves
                     .extend(disk_move_at(before, &step.after, &self.device));
+                // A changes or tree answer brings the device the news of
+                // what others wrote: from here on it binds the approval.
+                if matches!(
+                    &step.event,
+                    Event::Engine {
+                        action: crate::trace::EngineAction::Request(crate::trace::Request {
+                            kind: crate::trace::RequestKind::Changes
+                                | crate::trace::RequestKind::Tree,
+                            outcome: crate::trace::Outcome::Done,
+                        }),
+                        ..
+                    }
+                ) {
+                    let (entries, paths) = std::mem::take(&mut self.unheard);
+                    self.entries.extend(entries);
+                    self.hearth_paths.extend(paths);
+                }
             } else if !std::sync::Arc::ptr_eq(&before.server.tree, &step.after.server.tree) {
                 for (path, ids) in tree_changes(&before.server.tree, &step.after.server.tree) {
-                    self.hearth_paths.insert(path);
-                    self.entries.extend(ids);
+                    self.unheard.1.insert(path);
+                    self.unheard.0.extend(ids);
                 }
             }
             if persons && let (Some(b), Some(a)) = disk {
