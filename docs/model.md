@@ -2439,6 +2439,23 @@ through the person's renames and deletes in the window,
 the allowed twin (`B` stays out) is
 `nfs_an_inversion_may_read_as_the_folder_deleted_and_made_anew`.
 
+Finding 9, a never-synced file in a listed folder took a copy's name.
+The rulings: point 3's copy ("Hearth's version is restored at the
+file's device place"), and the held delete-and-recreate ("the device's
+becomes exactly one conflict copy uploaded beside it; on the device the
+file takes the copy's name once inside the held folder").
+`check::took_its_copys_name` asked nothing of the file's history. Now
+only the file those rulings speak of may take the name: an entry's file
+its person moved into the folder from the place of the entry's synced
+row, holding an edit the row does not have, where by the end of the
+engine's run Hearth's version of that entry is on the disk at the file's
+place (point 3) or Hearth deleted the entry and holds another file at
+the row's name (the delete-and-recreate).
+`review9_finding_9_a_never_synced_file_in_a_listed_folder_does_not_take_a_copys_name`;
+the allowed twins
+`ruling_held_delete_and_recreate_the_file_takes_its_copys_name_in_the_held_folder`
+and `ruling_holds_point_3_the_file_is_listed_itself_inside_the_persons_folder`.
+
 ### The ninth review's findings 3, 4 and 6 (2026-12-05)
 
 docs/reviews/2026-12-05-model-delta-2.md (review-model8). Findings 3, 4

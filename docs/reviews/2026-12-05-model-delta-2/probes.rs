@@ -1798,7 +1798,6 @@ fn review9_show_w_the_persons_own_file_renamed_and_sent_to_home() {
 /// file of the person's that was never synced and met no conflict is
 /// none of these.
 #[test]
-#[ignore = "finding 9: fails on b7d62d4"]
 fn review9_finding_9_a_never_synced_file_in_a_listed_folder_does_not_take_a_copys_name() {
     let t = the_persons_own_file_in_their_folder_renamed_and_sent_to_home();
     let v = found(&t);
