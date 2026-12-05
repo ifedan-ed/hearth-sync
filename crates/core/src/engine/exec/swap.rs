@@ -550,6 +550,26 @@ impl<S: Store> Engine<S> {
                 no_permission: true,
                 ..
             }) => {
+                // The lead's ruling of 2026-12-05 (the sixth review, N5):
+                // a circle's first refusal is handled as a single move's
+                // (point 4). Refused against the rights the device holds,
+                // and not refused so before, the mounts are read once and
+                // the members planned again on the answer, which sends the
+                // circle once more where the rights allow it; a second
+                // such refusal is undone below (R18). Before, the first
+                // refusal undid the person's swap at once.
+                let noted = members.iter().any(|m| {
+                    self.refused_against_held_rights.get(&m.node)
+                        == Some(&crate::engine::RefusedChange::circle())
+                });
+                if !noted && self.held_rights_allow(op)? {
+                    self.circle_refused_first = members.iter().map(|m| m.node).collect();
+                    self.mounts_stale = true;
+                    for m in others {
+                        b.push(Write::MarkDirty(m.node));
+                    }
+                    return Ok(Outcome::Done(b));
+                }
                 for m in members {
                     if m.step == SwapStep::Move {
                         // The member's own move, to the place the person
@@ -564,7 +584,13 @@ impl<S: Store> Engine<S> {
                         );
                     }
                 }
-                self.mounts_stale = true;
+                // The mounts are read for a refusal the rights held
+                // explain, as for a single move; not for the repeat of
+                // one they did not explain (it was just read: no further
+                // request).
+                if !noted {
+                    self.mounts_stale = true;
+                }
                 for m in others {
                     b.push(Write::MarkDirty(m.node));
                 }
