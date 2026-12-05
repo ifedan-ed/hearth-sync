@@ -16,6 +16,12 @@ Built against the contract at Hearth abeeb383 (contract (u), the
 - I2's guards for content Hearth never had are unchanged.
 - Next: E87 (a locked file deleted on the web), the deny-end listing (M7).
 
+## 2026-12-06: the rc20 family's last I10 cases (branch core-fix-circles)
+
+- An item only on the device below a departed share's folder takes its
+  folder's mount first, so the share's return plans it again (nine cases,
+  `known_share_back_cases`). rc20 at 150,000: 0 failures (was 9, all I10).
+
 ## 2026-12-05: the fourteenth review's F2, F3 and F6 (branch core-fix-circles, from core-fix 284ffdc)
 
 - At a start, every node waiting behind a listing is planned again (F2).
@@ -769,7 +775,6 @@ Not covered by a scene: seed 43 (by reading only); the last synced
 folder gone on both sides; an empty folder at a moved mount's place
 when the mount's folder cannot move; a ring of three listings; a pair
 listed for each other from before a restart (the record is memory).
-
 
 Seed 20556's own run is rebuilt in the kit (an upload session open
 at the retype, another device's edit before the engine hears of it):

@@ -57,6 +57,24 @@ rc19 B1, now failing its unlink once instead of the trash call). R52's
 outside, `no_trash` and stop tests run on a mount of kind `external`
 (`Ext`), as R56 has them.
 
+## 2026-12-06: an item only on the device below a departed share's folder is counted in its folder's mount (the rc20 family's last I10 cases)
+
+- What the person moved into a share's folder before the share left is
+  split off into a node of the share (F5); what is in it keeps its node in
+  the mount it came from. Below the departed folder that item is shut out
+  (R6) and so is not listed by itself, which is right; but when the share
+  comes back only the share's own nodes are planned again, and the item,
+  counted in another mount, never was: the folder was made on Hearth, the
+  file stayed on the device, unsent and unlisted (nine cases at 150,000 on
+  ff0b46d, 57730 among them, 78956 since b5f5a1b).
+- An item only on the device takes the mount of its folder on the disk
+  before it is shut out as a departed share's (`Exclusion::Departed`), by
+  the rule that already applied to it everywhere else
+  (`Planner::pass_to_its_folders_mount`). Shut out in the share's mount,
+  it is planned again with the share's nodes when the share comes back.
+- Not done in the engine (marking dirty everything below a returning
+  share's folder whatever its mount): wider, and rehoming there is the
+  engine author's (E85). Test `known_share_back_cases`.
 
 ## 2026-12-05: the rc20 family's share-leaving cases (Stuck and stale), after 98ddfe5 and b5f5a1b
 

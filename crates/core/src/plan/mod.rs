@@ -882,7 +882,19 @@ impl<'a> Planner<'a> {
             // unselected item, its synced copy was removed from the device
             // and Hearth's entry never came back down, unlisted (the rc20
             // family at 150,000, 749 cases: case 2433).
+            // An item only on the device takes its folder's mount first,
+            // as anywhere (below): counted in another mount, it was not
+            // planned again when the share came back (only the share's
+            // own nodes are), and stayed on the device unsent and
+            // unlisted. The person's folder moved into the share's
+            // folder before the share left is split off into a node of
+            // the share (F5), and what is in it keeps its node in the
+            // mount it came from (the rc20 family at 150,000 on
+            // ff0b46d: case 57730, `known_share_back_cases`).
             view::Exclusion::Departed => {
+                if local_only && let Some(d) = self.pass_to_its_folders_mount(&rec)? {
+                    return Ok(d);
+                }
                 if rec.remote.is_none() {
                     return self.plan_unselected(&rec, mount);
                 }
@@ -944,17 +956,8 @@ impl<'a> Planner<'a> {
         // hold, unsent.
         // (The test of the mounts first: it is false for nearly every
         // item, and the other walks up through the folders above.)
-        if local_only
-            && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
-            && let Some(prec) = self.store.node(p)?
-            && prec.mount != rec.mount
-            && self.mounts.contains_key(&prec.mount)
-            && !self.is_a_held_copy_beside_an_entry(&rec)?
-        {
-            return Ok(Decision::Record(vec![
-                Write::PutNode(n, prec.mount),
-                Write::MarkDirty(n),
-            ]));
+        if local_only && let Some(d) = self.pass_to_its_folders_mount(&rec)? {
+            return Ok(d);
         }
         // A local move into another mount's folder (4.3 at Hearth 79c1a8ac).
         // Inside the primary store it is one move by id, carrying both
@@ -5215,6 +5218,26 @@ impl<'a> Planner<'a> {
         w.push(Write::MarkDirty(new));
         w.push(Write::MarkDirty(rec.node));
         Ok(new)
+    }
+
+    /// The node of an item only on the device passed to the mount of the
+    /// folder it is in on the disk, when that is another mount this device
+    /// knows (and the item is not a copy the engine made beside its entry
+    /// in a held folder, which stays in the entry's mount); `None` when it
+    /// is counted where it belongs.
+    fn pass_to_its_folders_mount(&self, rec: &NodeRecord) -> StoreResult<Option<Decision>> {
+        if let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
+            && let Some(prec) = self.store.node(p)?
+            && prec.mount != rec.mount
+            && self.mounts.contains_key(&prec.mount)
+            && !self.is_a_held_copy_beside_an_entry(rec)?
+        {
+            return Ok(Some(Decision::Record(vec![
+                Write::PutNode(rec.node, prec.mount),
+                Write::MarkDirty(rec.node),
+            ])));
+        }
+        Ok(None)
     }
 
     /// The writes that give a node's local picture a node of its own (a
