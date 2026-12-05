@@ -315,7 +315,7 @@ step, device, path, what was expected and what was found.
 | Runner | One visible change of a disk per engine step (docs/model-needs.md): a move of one item, one item made or taken away, one item's content or kind replaced (with the conflict copy of its old content), or nothing. A step of several is the runner's slip (the review of 2026-11-28, finding 9). | `check_one_disk_change_per_step`, `disk_change` |
 | I12 | After a lost database, until settled: no transfer of a content both sides hold at one path at that moment; and the device is held to a resync without history as for I6 (R13, R48). | `check_i12`, `resync_without_history` |
 | I13 | Two runs of one seed have byte-identical logs; the property run writes per-seed digests of the scenario, every step and the findings (`MODEL_DIGESTS`) for two processes to be compared. | `check_i13`, tests/properties.rs |
-| 3.11, R1, R1W, R1 (b) | Per device, mount and side, the files deleted or overwritten since the last confirmation that named that mount and side, or since the run's start (the lead's ruling R1W), or since a quiet day: at least 86,400 s of the device's elapsed time (`on_time`, else Hearth's clock) with no counted change there ends the count, and the next change starts from nothing (Maintainer's option (b), "fewer questions"; a wall-clock skew never ends one, a reboot leaves out the time the device was off). A settled point, an operator's act, a web act, a person's act and a fault end no count. No count passes 50 and a quarter of the mount's synced files (at the start of the engine's present run, the largest number the plan may have counted against) without a pause; a file counts when its content leaves a path, per path on the disk and per entry on Hearth, never netted against equal content elsewhere (a move of that very item and a replace that keeps its old content as a conflict copy do not count; a content that goes to the engine's temporary name counts when it leaves it other than back to a real name; the review of 2026-11-28, finding 9; a delete is not cancelled by the same content arriving at another name at a later step, seed 1343; sixty deletes of one content count sixty; the review's finding 15); and each file once in a window, as the item it is, by its identity and not its path: one replaced, or moved, and then removed is one, the lead's MR1, `Items`). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. What it lets go is exactly the plan it approved (the lead's ruling MQ12): each removal or overwrite of an item the pause showed, its entry, content and place unchanged since by anyone but the device's own engine (`approved_loss`, `ApprovalWatch`: on the disk, the content the pause showed where it showed it, followed back through the engine's own moves, with the same synced row, found through the person's moves, and no other writer at its entry since; on Hearth, the content the entry held, no other writer at it since, and the person's disk untouched at its synced row and above; an item with no synced row, by its path and every folder above it on the other side), until the settled point or the device's next confirmation, through any unrelated write, another device's among them. Every other removal or overwrite meanwhile counts afresh, and so does an approved item changed since: an old approval never lets a later burst through (the review of 2026-11-28, finding 7). An approved loss is also one that was due when the pause was shown (the third review's finding 7): on the disk, the item's entry gone from Hearth or holding another content in the snapshot the pause was shown in; on Hearth, the device's row gone or changed on the disk there; an item nobody touched that the pause did not show is no part of the plan and counts afresh. Each approved item lets one loss go. Only the confirmation of a `mass_change` pause opens an approval: confirming a root or instance pause is an outside event and approves nothing (finding 8). The stand-in and the checker count with one function (`files_changed_at`, `disk_losses`, `hearth_losses`) and the same settings (`CheckConfig::plan_defaults`, `QUIET_DAY_US`), each step at its own time. Which mounts and sides the pause named is read from the counts until a trace carries the pause's crossings (docs/model-needs.md): those the count before the confirmation and the approved plan together take past both thresholds count from the confirmation on, what came afresh since, and every other count runs on with the plan's files and what came afresh in it (the lead, answering the model's question); that is known when the approval ends, so its steps are judged then, each at its own place. And no pause where none is due: a mass-change pause confirmed with no outside event between the pause and its approval's end must name at least one mount and side so read (not judged where one came between, another device's write that changed Hearth among them: seed 7728). | `check_mass_change` |
+| 3.11, R1, R1W, R1 (b) | Per device, mount and side, the files deleted or overwritten since the last confirmation that named that mount and side, or since the run's start (the lead's ruling R1W), or since a quiet day: at least 86,400 s of the device's elapsed time (`on_time`, else Hearth's clock) with no counted change there ends the count, and the next change starts from nothing (Maintainer's option (b), "fewer questions"; a wall-clock skew never ends one, a reboot leaves out the time the device was off). A settled point, an operator's act, a web act, a person's act and a fault end no count. No count passes 50 and a quarter of the mount's synced files (at the start of the engine's present run, the largest number the plan may have counted against) without a pause; a file counts when its content leaves a path, per path on the disk and per entry on Hearth, never netted against equal content elsewhere (a move of that very item and a replace that keeps its old content as a conflict copy do not count; a content that goes to the engine's temporary name counts when it leaves it other than back to a real name; the review of 2026-11-28, finding 9; a delete is not cancelled by the same content arriving at another name at a later step, seed 1343; sixty deletes of one content count sixty; the review's finding 15); and each file once in a window, as the item it is, by its identity and not its path: one replaced, or moved, and then removed is one, the lead's MR1, `Items`). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. What it lets go is exactly the plan it approved (the lead's ruling MQ12): each removal or overwrite of an item the pause showed, its entry, content and place unchanged since by anyone but the device's own engine (`approved_loss`, `ApprovalWatch`: on the disk, the content the pause showed where it showed it, followed back through the engine's own moves, with the same synced row, found through the person's moves, and no other writer at its entry since; on Hearth, the content the entry held, no other writer at it since, and the person's disk untouched at its synced row and above; an item with no synced row, by its path and every folder above it on the other side), until the settled point or the device's next confirmation, through any unrelated write, another device's among them. Every other removal or overwrite meanwhile counts afresh, and so does an approved item changed since: an old approval never lets a later burst through (the review of 2026-11-28, finding 7). An approved loss is also one that was due when the pause was shown (the third review's finding 7): on the disk, the item's entry gone from Hearth or holding another content in the snapshot the pause was shown in; on Hearth, the device's row gone or changed on the disk there; an item nobody touched that the pause did not show is no part of the plan and counts afresh. Each approved item lets one loss go. Only the confirmation of a `mass_change` pause opens an approval: confirming a root or instance pause is an outside event and approves nothing (finding 8). The stand-in and the checker count with one function (`files_changed_at`, `disk_losses`, `hearth_losses`) and the same settings (`CheckConfig::plan_defaults`, `QUIET_DAY_US`), each step at its own time. Which mounts and sides the pause named is read from the counts until a trace carries the pause's crossings (docs/model-needs.md): those the count before the confirmation and the approved plan together take past both thresholds count from the confirmation on, what came afresh since, and every other count runs on with the plan's files and what came afresh in it (the lead, answering the model's question); that is known when the approval ends, so its steps are judged then, each at its own place. And no pause where none is due: a mass-change pause confirmed with no outside event between the pause and its approval's end must name at least one mount and side so read (not judged where one came between, another device's write that changed Hearth among them: seed 7728). The lead's rulings of 2026-12-05 ("The mass-change guard's rulings of 2026-12-05" below): the line's quarter is of the files to stay, without the removals a running approval let go that are still pending; an approval covers only the change shown (a removal overtaking an approved replace, a replace with a later content, an item whose change went away as the device heard, an entry a backend act wrote again by its version: each counts afresh); and removals overtaking approved replaces, past the line by what the device knew, ask before the first. | `check_mass_change` |
 
 What a listing explains, and when it is true, is one module
 (`listing`), used by I8, I10 and the version check alike. A reason
@@ -2347,6 +2347,174 @@ pause that asks again is due by what is left with what went. A device
 that goes on without asking is judged as before.
 `race_an_approval_lost_with_the_engine_is_asked_for_again`, both ways.
 
+### The mass-change guard's rulings of 2026-12-05 (the engine review's F1 to F5; the simulator's `mass-guard` scenes)
+
+The lead's rulings of 2026-12-05, as given:
+
+- R1's denominator: "the line is 50 files AND a quarter of the files of
+  that mount and side that are to STAY: items whose removal is already
+  approved and pending are not counted in the denominator; and the line
+  follows the mount as it is at each step (it is not fixed when a count
+  first crosses 50)."
+- An approval's end: "an approval covers the change it was asked about:
+  it ends when that change is carried out, when the device's plan no
+  longer holds that change of that item (e.g. the other side restored the
+  file), or when the item's place or content changed again and the device
+  has heard of it; a later, new change of the same item is not covered."
+- A backend act: "a change made behind Hearth's own interface (the
+  scenario's backend edits and deletes) to an approved item counts afresh
+  like any other side's change once the device has heard of it; where
+  Hearth reports no content hash, judge by the entry's version."
+- Overtaking: "a removal that overtakes an approved replace of the same
+  item is not covered by the replace's approval: any such removal before
+  a question, past the line, is a finding."
+
+The lead again, the same day, on two readings the model asked about
+(the line's own departed files, and moves out heard in one read):
+
+- (b) "The line's denominator is the files of that mount and side that
+  are to stay NOW plus this count's own items that have already left: a
+  count is measured against the mount as it was apart from the count's
+  own removals. Your example: 400 files, 49 removed earlier under this
+  count, 50 more planned: 99 against (351 + 49) / 4 = 100: no question;
+  the 100th asks. What 'follows the mount as it is' means: everything that
+  left the mount for OTHER reasons (the person's own removals that were
+  asked and confirmed under another count, moves out to another mount,
+  another side's count) is out of the denominator at once; it is not
+  fixed at the first crossing."
+- (a) "Files that the same plan moves OUT of the mount are not files that
+  are to stay: they are out of the denominator from the moment the device
+  knows of the move (it has heard it), carried out or not. Your example:
+  home 1,000, count 51; the device hears in one read 800 moved into Team
+  and 140 of the remaining 149 removed: the line is against 149 (+ the
+  count's own departed 51): 191 against 200 / 4 = 50: a question is due."
+  "In both, the count itself is as ruled before: made from what the
+  device knows when it plans."
+- The lead's correction of (b), the same day: "R1 says ABOVE a quarter,
+  so in the example (400 files to stay counting the count's own 49
+  departed) 99 asks nothing, 100 is exactly a quarter and asks nothing,
+  and the 101st asks." And: "the count's own departed are added only
+  while that count lives: a count ends by its quiet day (R1), and a new
+  count after it starts from the mount as it then is." The model's
+  comparison was strict already (`over_line`); the departed are read from
+  the count's own items, so they end with it.
+
+The new sync lead, the same day (from the seventh engine review): "an
+R1 count's quiet day runs from the last counted change CARRIED OUT (not
+planned); a count with removals still waiting never runs out; an
+answered count's approval ends by the same quiet day; counts are of
+files, each file once (a file removed, restored and removed again is not
+counted twice)." The model counted from carried-out changes already
+(`Guard::quiet_days_end`, at the step that made them), and no count ends
+while an approval runs or a pause asks. New: an approval ends at the
+device's first engine step a quiet day after its confirmation or its last
+counted change, when none of its removals is still waiting
+(`Guard::note_step`, the stand-in's `end_quiet_approval`); and `Items`
+gives a file back at the place it left, with the content it had, its old
+number. Not built: a count without an approval whose planned removals
+wait unknown to the trace (a plan is not in it); the model sees waiting
+removals only as an approval's pending ones or a standing pause.
+Regressions `quiet_day_ends_an_answered_approval` and
+`a_file_removed_restored_and_removed_again_counts_once` (fcbab0d's stand-in
+asked in both, and its checker held the device to it).
+
+The proof seeds' cause C9 (seeds 10411, 16037, 30253; the sync lead,
+2026-12-05): a stand-in fault. A pause shown while an approval runs named
+the running approval's window by the stand-in's own rule of seed 6630
+(its approved items still in the plan) where that window held one
+approved replace (another device's edit of `n1`): 1 file of 53, under
+the line, which the lead's rule on named crossings (2026-12-04) forbids
+and the checker reported. The stand-in now names such a window only where
+it is past the line as the checker counts the new pause's window (what
+came afresh in it, with the approved items the plan carries).
+`proof_seed_10411_a_pause_during_an_approval_names_only_counts_over_the_line`.
+Proof seed 30253 met the overtaking rule itself: Lap's approved replaces
+were carried out, and only then did another device remove Hearth's
+folder; the fifty removals that followed are a later change, under the
+line, and the rule had reported them. A removal overtakes an approved
+replace only while the replace is not done (the content it takes is still
+the synced one), and the removals "known" ahead are only those of items
+not yet replaced. `proof_seed_30253_a_removal_after_the_replace_is_no_overtaking`.
+
+And the ninth review's note 17, sent on by the lead the same day: a
+device hears of another's change of an entry also through an answer
+about that entry, "a 404, 409 or 412 answer to the device's own write, or
+its own download of the entry".
+
+Built in `check/guard.rs`, shared with the stand-in:
+
+- The line (`line_total`, `pending_removals`): the files of the mount in
+  the device's synced tree at the start of the engine's present run (each
+  outside event starts one, so what left for other reasons is out at
+  once), less those whose entry the device's view of Hearth at the judged
+  step has in another mount (a move out, heard, carried out or not), less
+  the removals the running approval let go that are still pending then
+  (the item's synced row still there, no write of another heard at its
+  entry, the device not heard that its plan no longer holds it), plus the
+  count's own items that have already left the synced tree (by the path a
+  loss first named them at, `Items::path_of`). A pause confirmed while an approval
+  runs is judged due against the same line, with the removals the
+  approval before it still had pending (the simulator's mg-5: a device
+  that asks for 240 of the 500 kept is right, not a pause under the
+  line).
+- An approval's end: the plan's items are read at the confirmation
+  (`plan_items`), each a removal or a replace by the content shown; a loss
+  is approved only where its place holds, after the step, the content the
+  pause showed (`approved_loss`'s new `outcome`): a removal that
+  overtakes an approved replace, or a replace with a later content, is
+  not covered. The device's views of Hearth after its steps since the
+  confirmation are kept (`ApprovalWatch::heard_kept`); one that shows the
+  disk's content back at the entry or the row's place, in sync, ends that
+  item's approval. Carried out, an item lets one loss go, as before.
+- A backend act (`admin backend-edit`, `-retype`, `-delete`) marks the
+  entry it names as written, also where it leaves the same content (the
+  entry's version), heard from the device's next changes or tree answer.
+- Heard through the device's own answers (`ApprovalWatch::heard_through`):
+  a write refused 404, 409 or 412, or a download done, makes another's
+  unheard change of that entry heard.
+- Overtaking before the question (`Guard::judge_overtaking`): at a step
+  of an approval that removes items the pause showed to be replaced, the
+  count there with the overtaking removals the device then knew of and
+  had not yet made (on the disk: gone from its view of Hearth; on Hearth:
+  gone from the disk) past the line is a finding ("a pause before the
+  first removal"), one per window.
+
+What the simulator's runs showed (`.work/logs/d2-*.log` of the branch's
+worktree, the model of fcbab0d with a diagnostic print, on the engine of
+84e1758): the simulator stops a run at its first finding and the model
+judges the trace so far. mg-1 and mg-1b ended at the scenes' first
+expected pause, which is not R1's (51 removals of 1,000 are under a
+quarter), so the model never saw the rest; mg-3 and mg-4 ended at the
+world's finding with the engine having asked before every replace and
+removal (pauses at trace steps 1198 and 1291, confirmed, then the
+changes); mg-4b's engine removed nothing on either side (cell E), which is
+right; mg-5 the model reported. The wrong runs are therefore built here
+on the stand-in (tests/mass_guard.rs).
+
+Regressions (tests/mass_guard.rs), each run on fcbab0d's sources first:
+`denominator_a_burst_while_approved_removals_wait`,
+`mg5_the_line_counts_what_is_to_stay`,
+`approval_end_a_change_that_went_away_covers_nothing_later`,
+`mg3_an_approval_covers_the_content_it_showed`,
+`backend_act_a_new_version_of_the_same_content_counts_afresh`,
+`mg4_removals_that_overtake_approved_replaces_ask_first`,
+`overtaking_uploads_removed_by_the_person_ask_first`,
+`heard_a_refusal_of_its_own_write_is_news_of_the_entry`,
+`line_moves_out_heard_in_one_read_are_out_of_the_line`,
+`line_the_counts_own_departed_items_stay_in_the_line` (both ways: 99 of
+400 passes, which fcbab0d reported; 100 asks nothing either; 101 asks); pinned (fcbab0d
+reports them too): `mg1_the_line_is_the_mounts_present_size`,
+`mg1b_a_move_out_of_the_mount_lowers_its_line`; allowed twins in each, and
+`mg5_twin_under_the_line_of_what_is_to_stay`,
+`mg3_twin_the_approved_content_goes_unasked`,
+`mg4b_the_persons_removal_of_files_whose_download_waits_asks_nothing`
+(by the plan's cell E no question is due there: "local delete against
+remote edit. The edit wins: the new remote version is downloaded").
+Unit test `check::tests::mq12_a_refusal_or_a_download_of_the_entry_is_news_of_it`.
+Mutants (tests/mutants.rs): `LineCountsApprovedRemovals`,
+`ApprovalIgnoresLaterNews` (an item changed again, heard; bitten by the backend scene),
+`CountsOvertakingAsApproved`.
+
 ### A kept create whose name Hearth later holds (plan ruling; 2026-12-05)
 
 The lead, from the plan: "a file listed read_only_create whose name
@@ -2502,6 +2670,25 @@ held a row of since its base was last lost (a deleted database, or a
 replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
+
+### NTFS compares names by its upcase table (the simulator's seed 22117; 2026-12-05)
+
+The lead: "NTFS compares names through its upcase table, a
+per-UTF-16-unit simple uppercase mapping, not Unicode case folding.
+upcase('k') = 'K' (U+004B), and U+212A KELVIN SIGN maps to itself. So
+'K\u{212A}' and 'kk' are two different names on NTFS." The model's
+`name::volume_key` folded NTFS and FAT names by Unicode simple folding
+(the Kelvin sign to `k`), so its own run never made `kk` beside
+`K\u{212a}`, and the engine's run, which did, read the person's delete of
+`kk` as a loss (I1). Now NTFS and FAT map each character to its
+uppercase where that is one character of as many UTF-16 units, else to
+itself (as the simulator does). `name_key`, the engine's estimate (R7),
+is unchanged. `sim_22117_ntfs_compares_names_by_its_upcase_table`
+(failing on 691ec56: .work/logs3/s22117-old.log). The lead will have this
+measured on real NTFS and APFS. Note: by this mapping U+017F LONG S
+uppercases to `S` and so is one name with `s` (as in the simulator); the
+lead's ruling names it among the pairs NTFS keeps apart: for the
+measurement to decide.
 
 ### The exact outcome compares names in NFC (the property run's seed 3560; 2026-12-05)
 
