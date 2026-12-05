@@ -2,6 +2,79 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (afternoon): the ninth review's findings 5, 7, 8, 9 and notes; the 403 rules' end and window; seeds 21973, 21813 (sync-model, branch model-fix, not merged)
+
+On fcbab0d. docs/model.md: "The ninth review's findings 5, 7, 8 and 9",
+"The 403 rules' end and their window", "A file in use whose folder
+moved, and its end", "A leftover's listing not yet dropped". Each test
+was run failing first on the older sources (logs in the worktree's
+.work/logs3 and .work/m9, outside the repository).
+
+| Change | Failing first | Test |
+| --- | --- | --- |
+| finding 8: the inversion's reading only where no known child is inside at the look | fcbab0d | `review9_finding_8_*` |
+| finding 9: only a held entry's file whose version came down, or whose entry was made anew, takes its copy's name | fcbab0d | `review9_finding_9_*`; its companion `review9_finding_9_companion_*` (Hearth's version not back) |
+| finding 5: one marker (`name::without_conflict_markers`); I9's person's name only where typed | fcbab0d | `review9_finding_5_*` (2); `sim_43_companion_*` changed as ruled |
+| finding 7: a folder made after the leftover was removed is the person's (`History::person_removals`) | fcbab0d | `review9_finding_7_*` |
+| (a) an owed 403 ends with an answered resend | cee6354's listing.rs | `ruling_403_a_write_sent_again_*`, companion `ruling_403_companion_an_unanswered_send_*` |
+| (b) a 403 sets aside only the refused write's places | cee6354's outcome.rs | `ruling_403_companion_a_window_with_a_403_still_reports_an_undo_or_a_loss`, `..._what_was_left_unsent` |
+| seed 21973: a file in use's end by the path its fault named | e8865b1's checker (the simulator's I2) | `sim_21973_*` (2) |
+| seed 21813: a listing not yet dropped brings back no removed leftover | a0f165e's checker (the simulator's I10) | `sim_21813_*` |
+| note 13: the mutants no test noticed | each mutant in a scratch copy | `review9_note_13_*` (2), `review9_finding_9_companion_*` |
+
+The ninth review's notes, answered:
+
+- 10 (the readings' edges): unchanged and open, each on the side of a
+  false red (a finding where the plan allows the run): one reading per
+  window; no reading for a window with a move across the folder's edge;
+  `s1` and `ending` that differ only for a mount below a folder renamed
+  above it (no run built); limit 3 that counts ignored names.
+- 11: `RightsRefusal::Again` now also ends with an answered resend (item
+  (a)); two refusals sharing a place stay judged on the strict side.
+- 12: no change; the review broke each rule by a mutant.
+- 13, the ten mutants: `reading-b-with-renames-or-no-known` and
+  `reading-b-any-names` are noticed by `review9_limit_3_*` (227630f);
+  `quota-ends-on-any-request` by `review9_companion_6_a_delete_*`;
+  `carried-out-does-not-end-a-refusal` by `review9_companion_3_*` and
+  `ruling_403_a_write_sent_again_*`;
+  `inversion-of-a-folder-with-no-known-child` changes nothing since
+  c2ef67d, where that condition was dropped and an empty folder moved
+  may read as made anew (`nfs_an_empty_folder_*`);
+  `copys-name-without-hearths-copy`, `held-copy-entry-under-any-name`
+  and `own-write-any` are now noticed by `review9_note_13_*`.
+  `reading-crossing-allowed` and `reading-of-any-folder-kind-at-the-end`
+  are still noticed by no test. No wrong run was found that either guard
+  alone stops. The crossing guard repeats `renamed_inside` for a rename
+  into the folder, and a copy into the folder is allowed anyway. Both
+  guards close readings, which puts them on the strict side. They are
+  open. The fix's own mutants: `f8-known-child-off`, `f9-any-held-file`,
+  `f9-no-came-down`, `f7-removal-off` and `b-whole-mount` are each
+  noticed. `b-copies-not-set-aside` was noticed by nothing, so its
+  clause was dropped (a conflict copy from rights refused comes only
+  where the whole mount is set aside).
+- 14: the scenario format lists `nfs`, `admin share-perms` and
+  `fault deny-end` in place.
+- 15: limits 1, 2, 4 and 5 are in the code since 227630f. What a
+  `share-perms` step does to the exact windows is in the scenario
+  format and in "The 403 rules' end and their window".
+- 16: added to "where the model stands" below.
+- 17: MQ12 "heard" through the answers to the device's own writes and
+  its downloads: not changed here (guard.rs belongs to the other
+  helper), and open.
+
+Seeds of the simulator, replayed with origin/sim-final 86f2462 and this
+model (release): 21784, 21973 and 21813 green. 21844 is still reported:
+origin/sim-final's adapter records no `deny-end`. 21612 is an I8 at
+`n1` that waits for the lead's ruling (a listed renamed item's old row
+against a new folder's row at the same path).
+
+Where the model stands: ruled and not built, none. Open: the readings'
+edges (note 10); MQ12's "heard" (note 17); the adapter's `deny-end`
+(21844); 21612; the limits of 3.4 rule 3 outside a mount's folder on
+`nfs` (docs/model.md, "What the model does not cover"). The proof of
+record has not run on this head: it waits for the lead's confirmation
+of both heads and another review.
+
 ## 2026-12-05: the ninth review's findings 3, 4 and 6 (sync-model, branch model-fix-b, for model-fix; not merged)
 
 On 3523fd6. docs/model.md, "The ninth review's findings 3, 4 and 6".

@@ -202,7 +202,6 @@ fn made_again_with_only_new_names(volume: &str) -> Trace {
 /// the folder made again empty, with a name the mount had, or of a mount
 /// synced empty. This run is none of them, and passes on `nfs`.
 #[test]
-#[ignore = "finding 1: fails on 2d15e0e"]
 fn review9_finding_1_a_mounts_folder_made_again_with_only_new_names_is_not_read_as_the_known_one() {
     let t = made_again_with_only_new_names("nfs");
     // The device did delete the share's files and send the person's.
@@ -1185,7 +1184,6 @@ const INTO_THE_MOUNT: &str =
 /// the share at the name of a file the person made in the share's
 /// folder, and it is gone from home.
 #[test]
-#[ignore = "finding 2: fails on 2d15e0e"]
 fn review9_finding_2_a_home_file_nobody_moved_is_not_moved_into_the_share() {
     let t = a_home_file_nobody_moved_goes_into_the_share_beside(
         "new (conflict Desk, 2026-11-25 14.03.30)",
@@ -1212,7 +1210,6 @@ fn review9_finding_2_a_home_file_nobody_moved_is_not_moved_into_the_share() {
 /// rights held, no mounts read, listed `refused:no_permission` and never
 /// sent again, while Hearth's rights allow it.
 #[test]
-#[ignore = "finding 3: fails on 2d15e0e"]
 fn review9_finding_3_an_edit_refused_403_is_not_left_listed_under_the_refusals_code() {
     for (acts, listed) in [
         ("r", vec![(dev("Team/x"), "refused:no_permission")]),
@@ -1244,7 +1241,6 @@ fn review9_finding_3_an_edit_refused_403_is_not_left_listed_under_the_refusals_c
 /// Finding 3, a move: refused once, left where the person put it and
 /// never sent again, listed as a pair with the refusal's code.
 #[test]
-#[ignore = "finding 3: fails on 2d15e0e"]
 fn review9_finding_3_a_move_refused_403_is_not_left_listed_under_the_refusals_code() {
     for acts in ["r", "rm"] {
         let t = move_run(
@@ -1270,7 +1266,6 @@ fn review9_finding_3_a_move_refused_403_is_not_left_listed_under_the_refusals_co
 /// in a run without a rights change; not after one, though the change
 /// is of another share, to the rights it had.
 #[test]
-#[ignore = "finding 4: fails on 2d15e0e"]
 fn review9_finding_4_a_rename_the_rights_allow_is_not_undone_unsent() {
     let other = "hearth-sync-scenario 2\nseed 405\ndevice \"Lap\" ext4 +0\n\
         mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=team\n\
@@ -1286,7 +1281,6 @@ fn review9_finding_4_a_rename_the_rights_allow_is_not_undone_unsent() {
 /// Finding 4. The rule of the range itself: refused 403 against the
 /// rights held, no mounts read, and undone, by way of another name.
 #[test]
-#[ignore = "finding 4: fails on 2d15e0e"]
 fn review9_finding_4_a_refused_move_undone_in_two_steps_with_no_mounts_read_is_reported() {
     for acts in ["rt", "rmt"] {
         let t = move_run(RIGHTS_MOVE_BACK, acts, &[]);
@@ -1331,7 +1325,6 @@ fn review9_finding_5_a_copy_a_person_moved_is_still_the_engines_copy() {
 /// the 507, with nothing retried, a quota listing of another file is no
 /// longer true by that 507.
 #[test]
-#[ignore = "finding 6: fails on 2d15e0e"]
 fn review9_finding_6_a_507_of_hours_ago_never_retried_makes_no_quota_listing_true() {
     let t = quota_listed_hours_after_the_507();
     let v = found(&t);

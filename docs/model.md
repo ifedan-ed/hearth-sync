@@ -2484,9 +2484,12 @@ open: in a window with a 403 of one file, a device that undid its
 person's rename of another file of the same mount, and sent nothing,
 passed (both sides equal, so I8 saw nothing). Now a 403 sets aside only
 what the refused write leaves (`outcome::Window::refused_places`): the
-item at its place (a move's source and target), what is below it, and a
-conflict copy of it beside it (an edit the rights refuse becomes one,
-R9); the rest of the mount is exact; a rename, move or copy across the
+item at its place (a move's source and target) and what is below it
+(a conflict copy an edit the rights refuse becomes, R9, comes only where
+the rights read differ from those held, which sets the whole mount
+aside, below; the first build also set such copies aside, which no run
+needed: the ninth review's way of a mutant noticed by no test); the
+rest of the mount is exact; a rename, move or copy across the
 edge of such a place makes the window inexact. A mount whose rights a
 device acted on holding others than Hearth's (`rights_held_otherwise`)
 is still set aside whole for the window: what the device plans there
@@ -3260,7 +3263,10 @@ are, so a device may be named `web` (the review's note 39).
     settle
 
 Header lines: `seed <n>`, `device <name> <volume> <utc offset seconds>`
-(volumes `ext4`, `apfs`, `hfsplus`, `ntfs`, `fat`), `mount <path>
+(volumes `ext4`, `apfs`, `hfsplus`, `ntfs`, `fat`, and `nfs`: ext4's
+names, no birth times, a freed file number handed out again; read with
+the readings of `crate::readings`, never drawn by the generator),
+`mount <path>
 trash= versions= perms= at-start= kind=` (every key required; `kind` is
 the contract's, one of `share`, `team`, `library`, `external`, `remote`:
 plan 4.3 judges a move between mounts by it). Version 1 texts (the
@@ -3283,7 +3289,14 @@ store, which is what that version meant. After `---`:
   mount's top moves it the same way), `admin e2ee-required on|off` (an
   organisation's encryption policy, contract (p): while on, a plain
   folder made directly in home's root is refused 403 `e2ee_required` by
-  the sync API and the web);
+  the sync API and the web), `admin share-perms <mount> <bits>` (a
+  share's rights change to `bits`, sync-api 4's rights in one byte; a
+  device learns them only from its next mounts answer, R46: the window
+  in which a device acts on rights it holds otherwise than Hearth sets
+  that mount aside from the exact outcome, and a 403 `no_permission`
+  sets aside the refused write's places, "The 403 rules' end and their
+  window"; a step that changes no rights, or rights taken and given back
+  while no device made a request, changes nothing);
 - `fault <device> root-vanish-at <n>`: the root goes inside one of the
   device's engine steps, after that step found it there (the simulator's
   word, which counts disk calls; the stand-in counts its engine steps
@@ -3306,7 +3319,9 @@ store, which is what that version meant. After `---`:
   write's arrival, contract (l)),
   `fault <device> drop|stall|lose-answer|crash|disk-full|corrupt <n>`
   (at the device's n-th request or disk call from then), `fault <device>
-  deny <path>`, `fault <device> skew <seconds>`;
+  deny <path>` and `fault <device> deny-end <path>` (the disk refuses
+  access at the path, and stops refusing), `fault <device> skew
+  <seconds>`;
 - `confirm <device>`: the person says "go on" to a pause;
 - `remove <device> <path>`: the person presses "Remove" on an item
   listed `no_trash`;
@@ -3316,9 +3331,6 @@ An act whose target is missing when it runs is skipped and recorded so;
 shrinking and timing may remove what an act needed.
 
 
-Words of 2026-12-05: the volume `nfs` in a `device` line (no birth
-times, ext4's names); `admin share-perms "<mount>" <bits>` (a share's
-rights change); `fault "<device>" deny-end "<path>"` (a denial ends).
 ## The generator
 
 `generate(seed, config)` makes one to three devices on random volumes

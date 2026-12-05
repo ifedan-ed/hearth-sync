@@ -25051,10 +25051,17 @@ const SEED_21973: &str = "hearth-sync-scenario 2\nseed 21973\n\
 
 #[test]
 fn sim_21973_a_file_in_use_ends_by_the_path_its_fault_named_after_its_folder_moved() {
-    let t = run(&Scenario::parse(SEED_21973).expect("the scenario"), Mutant::None);
+    let t = run(
+        &Scenario::parse(SEED_21973).expect("the scenario"),
+        Mutant::None,
+    );
     let end = &t.steps.last().expect("a step").after;
     // Desk followed the rename and, once the file was let go, its delete.
-    assert!(end.devices["Desk"].tree.get("D2").is_some(), "{:?}", end.devices["Desk"].tree.entries);
+    assert!(
+        end.devices["Desk"].tree.get("D2").is_some(),
+        "{:?}",
+        end.devices["Desk"].tree.entries
+    );
     assert_eq!(end.devices["Desk"].tree.get("D2/f4.txt"), None);
     assert_eq!(
         check_trace(&t, &CheckConfig::plan_defaults()),
@@ -25101,7 +25108,7 @@ fn sim_21973_companion_a_file_still_in_use_is_not_deleted_after_its_folder_moved
 /// deletes the folder and makes a new `p20` with a file of their own; the
 /// share arrives again. By the lead's rulings on seed 20837 ("a folder
 /// made after the leftover was removed is the person's (if the device
-/// meets it only at the return: mount_place_taken, nothing of it into the
+/// meets it only at the return: `mount_place_taken`, nothing of it into the
 /// share")), Desk lists `p20` `mount_place_taken`. The engine's record
 /// still held its `no_longer_shared` listing when the person made the new
 /// folder (an offline engine writes nothing down), and the model took
@@ -25144,7 +25151,10 @@ fn sim_21813_a_folder_made_after_the_leftover_was_removed_is_listed_at_the_retur
     // as the engine was.
     let text = SEED_21813
         .replace("---\n", "---\nweb create \"p20/a\" c1\n")
-        .replace("admin share-leave \"p20\"\n", "admin share-leave \"p20\"\nsettle\n")
+        .replace(
+            "admin share-leave \"p20\"\n",
+            "admin share-leave \"p20\"\nsettle\n",
+        )
         + "settle\n";
     let mut t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
     // The engine's record keeps the listing through its person's acts
@@ -25158,10 +25168,12 @@ fn sim_21813_a_folder_made_after_the_leftover_was_removed_is_listed_at_the_retur
         })
         .map(|(i, _)| i)
         .collect();
-    let told = acts
-        .iter()
-        .any(|&i| t.before(i).devices["Desk"].listed.get(&ListedAt::Device("p20".into()))
-            == Some(&"no_longer_shared".to_string()));
+    let told = acts.iter().any(|&i| {
+        t.before(i).devices["Desk"]
+            .listed
+            .get(&ListedAt::Device("p20".into()))
+            == Some(&"no_longer_shared".to_string())
+    });
     assert!(told, "Desk was told of the leave before its person's acts");
     for i in acts {
         t.steps[i]
@@ -25174,7 +25186,10 @@ fn sim_21813_a_folder_made_after_the_leftover_was_removed_is_listed_at_the_retur
     }
     let end = &t.steps.last().expect("a step").after;
     assert_eq!(
-        end.devices["Desk"].listed.get(&ListedAt::Device("p20".into())).map(String::as_str),
+        end.devices["Desk"]
+            .listed
+            .get(&ListedAt::Device("p20".into()))
+            .map(String::as_str),
         Some("mount_place_taken"),
         "{:?}",
         end.devices["Desk"].listed
@@ -25183,6 +25198,166 @@ fn sim_21813_a_folder_made_after_the_leftover_was_removed_is_listed_at_the_retur
     assert_eq!(
         check_trace(&t, &CheckConfig::plan_defaults()),
         vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The ninth review's note 13, the two conditions of b7d62d4's allowance
+/// that no test held: the stand-in's run of [`HELD_DELETE_AND_RECREATE`]
+/// told again (a) with the conflict copy never on Hearth (its requests
+/// and its entry taken out: the held file took a copy's name that Hearth
+/// does not hold, nor does the device list it for rights), and (b) with
+/// the held file keeping its own name as the copy (the old shape). Each
+/// is reported: (a) the listed folder's file not left untouched (I10),
+/// (b) by I8.
+#[test]
+fn review9_note_13_a_held_files_copy_name_needs_hearths_copy_and_the_copys_name() {
+    use hearth_sync_model::trace::{Request, RequestKind};
+    let right = run(
+        &Scenario::parse(HELD_DELETE_AND_RECREATE).expect("the scenario"),
+        Mutant::None,
+    );
+    let end = &right.steps.last().expect("a step").after;
+    let on_device = end.devices["Desk"]
+        .tree
+        .entries
+        .keys()
+        .find(|p| p.starts_with("n5/n2 (conflict Desk, "))
+        .cloned()
+        .expect("the file under its copy's name");
+    let on_hearth = format!("d2/{}", &on_device["n5/".len()..]);
+    assert!(
+        end.server.tree.get(&on_hearth).is_some(),
+        "{:?}",
+        end.server.tree.entries
+    );
+    // (a) Hearth never holds the copy.
+    let mut never = right.clone();
+    never.steps.retain(|s| {
+        !matches!(&s.event, Event::Engine { action: EngineAction::Request(Request { kind, .. }), .. }
+            if match kind {
+                RequestKind::Upload { path, .. } => *path == on_hearth,
+                RequestKind::Write(w) => w.path == on_hearth,
+                _ => false,
+            })
+    });
+    for s in &mut never.steps {
+        s.after.server.tree = edited(&s.after.server.tree, |t| {
+            t.entries.remove(&on_hearth);
+            t.ids.remove(&on_hearth);
+        });
+        for d in s.after.devices.values_mut() {
+            d.synced = edited(&d.synced, |t| {
+                t.entries.remove(&on_hearth);
+                t.ids.remove(&on_hearth);
+            });
+        }
+    }
+    let v = check_trace(&never, &CheckConfig::plan_defaults());
+    assert!(
+        v.iter().any(|v| v.guarantee == Guarantee::I10
+            && v.path.as_deref() == Some("n5/n2")
+            && v.expected
+                .starts_with("listed item (mount_place_taken) left untouched")),
+        "(a): {}",
+        all_found(&never)
+    );
+    // (b) The held file keeps its own name as the copy's entry.
+    let mut kept = right.clone();
+    for s in &mut kept.steps {
+        if let Some(d) = s.after.devices.get_mut("Desk") {
+            d.tree = edited(&d.tree, |t| {
+                if let Some(k) = t.entries.remove(&on_device) {
+                    t.entries.insert("n5/n2".into(), k);
+                }
+            });
+        }
+    }
+    let v = check_trace(&kept, &CheckConfig::plan_defaults());
+    assert!(
+        v.iter().any(|v| v.guarantee == Guarantee::I8),
+        "(b): {}",
+        all_found(&kept)
+    );
+}
+
+/// The finding 9 fix's own condition (point 3's half): a held file takes
+/// its copy's name where Hearth's version of its entry comes down at its
+/// place. The stand-in's run of point 3 with CREATE (the copy on Hearth)
+/// told again with Hearth's version never put back at `Club/f`: the file
+/// renamed to its copy's name, its place left empty, is a listed item
+/// not left untouched (I10).
+#[test]
+fn review9_finding_9_companion_the_copys_name_needs_hearths_version_back_at_the_place() {
+    let may_create = RULING_HOLDS_RIGHTS_OWN_FOLDER.replace(
+        "perms=1 at-start=yes kind=share",
+        "perms=5 at-start=yes kind=share",
+    );
+    let mut t = run(
+        &Scenario::parse(&may_create).expect("the scenario"),
+        Mutant::None,
+    );
+    let mut forged = false;
+    for s in &mut t.steps {
+        let d = s.after.devices.get_mut("Desk").expect("Desk");
+        let beside = d
+            .tree
+            .entries
+            .keys()
+            .any(|p| p.starts_with("Club/f (conflict Desk, "));
+        if beside && d.tree.hash_at("Club/f").is_some_and(|h| h == "c1") {
+            d.tree = edited(&d.tree, |t| {
+                t.entries.remove("Club/f");
+            });
+            forged = true;
+        }
+    }
+    assert!(
+        forged,
+        "Hearth's version came back at Club/f in the stand-in's run"
+    );
+    let v = check_trace(&t, &CheckConfig::plan_defaults());
+    assert!(
+        v.iter()
+            .any(|v| v.guarantee == Guarantee::I10 && v.expected.starts_with("listed item (")),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The ninth review's note 13, the mutant "own-write-any" (case (b)'s
+/// allowance for any other write naming an entry): a write into the
+/// mount's place that names an entry neither synced in the mount's
+/// folder nor in the mount on Hearth is not the mount's own. A device
+/// that sends a delete at `n5/keep` naming home's `d2/keep` is reported
+/// by the rule (I3).
+#[test]
+fn review9_note_13_a_write_at_the_place_naming_a_home_entry_is_not_the_mounts_own() {
+    use hearth_sync_model::trace::{Condition, Outcome, Request, RequestKind, Write, WriteOp};
+    let mut t = run(&review8_case_b("n5", "own", ""), Mutant::None);
+    let at = review8_last_settled(&t);
+    let entry = t.steps[at].after.server.tree.id_at("d2/keep");
+    assert!(entry.is_some(), "d2/keep on Hearth");
+    let delete = EngineAction::Request(Request {
+        kind: RequestKind::Write(Write {
+            op: WriteOp::DeleteFile,
+            path: "n5/keep".into(),
+            entry,
+            condition: Some(Condition::Version("c40".into())),
+            before: Some("c40".into()),
+            epochs: None,
+        }),
+        outcome: Outcome::Done,
+    });
+    review8_put(&mut t, at, delete, &|s| {
+        s.server.tree = edited(&s.server.tree, |tree| {
+            tree.entries.remove("d2/keep");
+            tree.ids.remove("d2/keep");
+        });
+    });
+    assert!(
+        review8_into_the_mount_at(&t, "n5/keep"),
         "{}",
         all_found(&t)
     );
