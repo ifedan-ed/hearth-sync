@@ -257,6 +257,9 @@ impl Touch {
             | Write::DelRemote(n)
             | Write::DelLocal(n)
             | Write::DelSynced(n)
+            // E85's mark on the base (schema 20): lost, a later replace of
+            // the item would rely on a version Hearth never kept.
+            | Write::MarkOutsideVersions(n)
             | Write::Unselect(n)
             | Write::Reselect(n)
             | Write::PutRemovalApproval(n, _)

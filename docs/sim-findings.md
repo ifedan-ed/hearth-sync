@@ -57,6 +57,9 @@ quick set's classes below are this tree's own.
   the old one in the computer's trash, which no version on Hearth holds
   (I1). Scene regressions/e85-a-replace-made-in-a-share-without-
   versions-then-moved-home (.work/logs/m7-s23185.log).
+  Fixed on core-fix e8f2c47 (merged as 4c757c7; schema 20, the base
+  marked outside_versions): the scene and seed 23185 pass
+  (.work/logs/n1-e85.log, n1-s23185.log); off the list.
 - E83 is gone on core-fix 284ffdc (the engine lists the APFS pairs
   name_clash; the model holds those untrue: M10). M9 passes on
   model-fix cd3c5bd.
