@@ -42,11 +42,15 @@ F2, F3 and the circle survivors of F6 are the circles helper's.
 - F7, traced with the review's replay (case 154, seed 949418): a
   folder's making refused 423 `locked` was listed for the slow retry,
   and a child's removal ending marked the folder dirty: the same making
-  went out again at once. A write refused for a slow-retry cause is now
-  held (`Engine::slow_held`) and not sent again, unchanged, before its
-  slow period or the lock's end, whatever marks it dirty meanwhile. Scene
-  `rc20_f7_a_locked_folder_making_waits_for_its_slow_retry` fails at
-  284ffdc and passes; case 154 replays clean (y4-case154.log).
+  went out again at once. An item listed for a slow-retry cause now
+  sends no write to Hearth before its slow period has passed since the
+  listing, or the lock's end, whatever marks it dirty meanwhile; decided
+  from the listing, which is durable (a first form held the refused
+  request in memory, and the rc20 family at 150,000 found 14 cases where
+  a stop lost it and the making went out again). Scene
+  `rc20_f7_a_locked_folder_making_waits_for_its_slow_retry` (with a
+  stop after the refusal) fails at 284ffdc and passes; case 154 replays
+  clean (y4-case154.log).
 - F6, R13rest: `props::the_at_rest_check_catches_a_store_written_by_a_round_that_ends_idle`
   (a settled node marked dirty behind the engine's back; the round plans
   it and writes the mark away; the check must fail) kills it

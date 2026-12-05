@@ -307,9 +307,9 @@ fn rc20_p8_a_folder_moved_into_a_share_that_leaves() {
 /// the device keeps `d` and makes it again on Hearth; that making is
 /// refused 423 `locked` (listed, for R46's slow retry). `x.txt`, not
 /// edited, goes from the device as Hearth removed it, and that removal's
-/// end marks `d` to be planned again. The making is not sent again,
-/// unchanged, before the slow period has passed (R46, E23); once it has,
-/// it goes once more.
+/// end marks `d` to be planned again; then the engine stops and starts.
+/// The making is not sent again, unchanged, before the slow period has
+/// passed (R46, E23); once it has, it goes once more.
 #[test]
 fn rc20_f7_a_locked_folder_making_waits_for_its_slow_retry() {
     let (mut w, mut e) = synced(
@@ -347,6 +347,10 @@ fn rc20_f7_a_locked_folder_making_waits_for_its_slow_retry() {
         !w.fs.exists(&["d", "x.txt"]),
         "x.txt went as Hearth removed it"
     );
+    // And across a stop: the hold is the listing's, which is durable.
+    let cfg = e.config().clone();
+    let mut e = Engine::new(e.into_store(), cfg).expect("valid settings");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
     for _ in 0..200 {
         if e.step(&mut w.env()).expect("ok") != StepOutcome::Worked {
             e.wait_remote(&mut w.env(), 0).expect("ok");

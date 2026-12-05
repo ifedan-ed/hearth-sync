@@ -328,16 +328,12 @@ pub struct Engine<S: Store> {
     /// (R46: "once more at a lock's until"), and forgotten. In memory: the
     /// slow timer still tries them after a restart.
     lock_ends: BTreeMap<NodeId, i64>,
-    /// Items whose write Hearth refused for a cause R46's slow retry waits
-    /// out (a lock, a full quota, a scan it could not make), with the
-    /// operation refused: the same request is not sent again before the
-    /// slow period has passed since the listing, or the lock's end
-    /// (`exec::slow_retry_due`), whatever marks the item to be planned
-    /// again meanwhile. A child's removal marked its folder dirty, and the
-    /// folder's making went out again at once, refused 423 again (the
-    /// fourteenth review, F7; R46, E23). In memory: a start does not plan
-    /// such an item again (its listing holds it, E23).
-    pub(super) slow_held: BTreeMap<NodeId, OpRow>,
+    /// Items whose lock Hearth said ends at a time now reached
+    /// (`lock_ends`): their next write goes once, though the slow period
+    /// since the listing has not passed (R46: "once more at a lock's
+    /// until"; `exec::slow_retry_due`). In memory: after a start the slow
+    /// timer tries them.
+    pub(super) lock_ended: BTreeSet<NodeId>,
     /// 404s for held entries that the feed has not explained yet (R22).
     unexplained: Vec<Unexplained>,
     // The disk's side.
@@ -610,7 +606,7 @@ impl<S: Store> Engine<S> {
             mount_holds: BTreeMap::new(),
             quota_full: BTreeSet::new(),
             lock_ends: BTreeMap::new(),
-            slow_held: BTreeMap::new(),
+            lock_ended: BTreeSet::new(),
             unexplained: Vec::new(),
             scan_queue: BTreeMap::new(),
             full_scan_wanted: false,
@@ -1195,7 +1191,7 @@ impl<S: Store> Engine<S> {
         self.ignored.remove(&n);
         self.ignored_names.remove(&n);
         self.lock_ends.remove(&n);
-        self.slow_held.remove(&n);
+        self.lock_ended.remove(&n);
         self.with_problem.remove(&n);
         self.refused_moves.remove(&n);
         self.refused_against_held_rights.remove(&n);
@@ -1731,7 +1727,7 @@ impl<S: Store> Engine<S> {
             let mut b = Vec::new();
             for n in ended {
                 self.lock_ends.remove(&n);
-                self.slow_held.remove(&n);
+                self.lock_ended.insert(n);
                 if self.store.node(n)?.is_some() {
                     b.push(Write::MarkDirty(n));
                 }
