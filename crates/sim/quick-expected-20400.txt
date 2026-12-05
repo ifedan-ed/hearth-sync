@@ -1,4 +1,2 @@
 # Quick seeds 20400 to 20799 (the fresh range of review 2026-12-01 P1),
 # run with `quick --model --first 20400 --count 400 --expect crates/sim/quick-expected-20400.txt`.
-# seed-20607: the engine's pause counts more files than the mount has (E80).
-seed-20607 E80 pause[World]
