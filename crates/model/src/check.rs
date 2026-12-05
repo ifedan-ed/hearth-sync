@@ -6522,14 +6522,51 @@ fn moved_back(
 /// held file took its copy's name once, Hearth's version coming down at
 /// its place (the lead's rulings on point 3's conflict copy and on a held
 /// file's delete-and-recreate).
+///
+/// Only the file those rulings speak of (the ninth review's finding 9: a
+/// never-synced file of the person's passed): an entry's file, which its
+/// person moved into the folder from the place of the entry's synced row
+/// in `was` (`History::earlier_places`), holding an edit the row does not
+/// have; and by the run's end either Hearth's version of that entry is on
+/// the disk at the file's place, or Hearth deleted the entry and holds
+/// another file at the row's name.
 fn took_its_copys_name(
     device: &str,
     touched: &str,
     kind: &Kind,
-    now: &DeviceView,
+    (was, now): (&DeviceView, &DeviceView),
     run_end: &Snapshot,
+    history: &History,
 ) -> bool {
     if now.tree.get(touched).is_some() {
+        return false;
+    }
+    let held_entry = history
+        .earlier_places(device, touched)
+        .into_iter()
+        .skip(1)
+        .find_map(|place| {
+            let row = was.synced.get(&place)?;
+            (!row.is_folder() && !row.same_content(kind))
+                .then(|| was.synced.id_at(&place).map(|id| (place, id)))
+                .flatten()
+        });
+    let Some((row, entry)) = held_entry else {
+        return false;
+    };
+    let hearth = &run_end.server.tree;
+    let came_down = run_end
+        .device(device)
+        .and_then(|d| d.tree.get(touched))
+        .is_some_and(|k| {
+            hearth
+                .path_of(entry)
+                .and_then(|h| hearth.get(h))
+                .is_some_and(|h| h.same_content(k))
+        });
+    let made_anew =
+        hearth.path_of(entry).is_none() && hearth.get(&row).is_some_and(|k| !k.is_folder());
+    if !(came_down || made_anew) {
         return false;
     }
     let folder = parent_path(touched);
@@ -6704,7 +6741,14 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                         .filter(|(touched, kind)| {
                             !(reason == Reason::MountPlaceTaken
                                 && *touched != path
-                                && took_its_copys_name(dev, touched, kind, now, run_end))
+                                && took_its_copys_name(
+                                    dev,
+                                    touched,
+                                    kind,
+                                    (was, now),
+                                    run_end,
+                                    history,
+                                ))
                         })
                 {
                     out.push(violation(
