@@ -1,0 +1,21 @@
+# E87 (quick 22819 on sim-final 926aba4, engine core-fix 4c757c7; the
+# engine's, world and model agree; the seed passed on 284ffdc): Lap's
+# edit and rename of a file Hearth holds locked are refused (423); the web
+# then deletes the locked file. Lap hears the delete and still lists its
+# file "locked" at its new place: nothing is locked there any more, and
+# the person's edit never reaches Hearth.
+hearth-sync-scenario 2
+seed 22819
+device "Lap" apfs +0
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "d2/f5.txt" c3
+web create "f6.txt" c4
+settle
+admin refuse "d2/f5.txt" locked
+"Lap" mkdir "d7"
+"Lap" edit "d2/f5.txt" c6
+"Lap" rename "d2/f5.txt" "d1/f8.txt"
+web delete "d2/f5.txt"
+settle
