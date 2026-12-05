@@ -759,6 +759,28 @@ impl FakeFs {
         }
     }
 
+    /// Sets an item's modification time to `ns_back` before its birth
+    /// time, as `touch -t` or a tool that restores times does. As APFS
+    /// does (measured on a real volume), the birth time moves back to
+    /// that time with it; the number stays, and the change time moves.
+    ///
+    /// # Panics
+    ///
+    /// When nothing is at the path: the test that asks is wrong.
+    pub fn touch_before_birth(&mut self, parts: &[&str], ns_back: i64) {
+        let path = LocalPath::from_strs(parts);
+        let i = self
+            .resolve(&path)
+            .ok()
+            .flatten()
+            .expect("an item at the path");
+        let t = self.now();
+        let n = self.inodes.get_mut(&i).expect("exists");
+        n.mtime_ns = n.birth_ns - ns_back;
+        n.birth_ns = n.mtime_ns;
+        n.ctime_ns = t;
+    }
+
     /// Saves as editors do: a new file renamed over the old (new inode).
     pub fn save_by_rename(&mut self, parts: &[&str], bytes: &[u8]) {
         let path = LocalPath::from_strs(parts);
@@ -820,6 +842,16 @@ impl FakeFs {
         }
     }
 
+    /// A number a test hands out itself (`mkdir_reusing_id`,
+    /// `write_reusing_id`) is no longer free on a volume that reuses
+    /// numbers: left among the free ones, the next new item would take it
+    /// too and stand in place of the item just made.
+    fn take_freed(&mut self, id: u128) {
+        if let Some(freed) = self.freed.as_mut() {
+            freed.remove(&id);
+        }
+    }
+
     /// Renames or moves an item (the person's own rename, durable at
     /// once: the tests' power cuts are about the engine's).
     pub fn rename(&mut self, from: &[&str], to: &[&str]) {
@@ -846,6 +878,7 @@ impl FakeFs {
         let path = LocalPath::from_strs(parts);
         let (p, name) = self.parent_of(&path).expect("its folder exists");
         assert!(self.lookup(p, &name).is_none(), "the name is free");
+        self.take_freed(id);
         let t = self.now();
         self.inodes.insert(
             id,
@@ -874,6 +907,7 @@ impl FakeFs {
         let path = LocalPath::from_strs(parts);
         let (p, name) = self.parent_of(&path).expect("its folder exists");
         assert!(self.lookup(p, &name).is_none(), "the name is free");
+        self.take_freed(id);
         let t = self.now();
         self.inodes.insert(
             id,
