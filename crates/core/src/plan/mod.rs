@@ -852,11 +852,20 @@ impl<'a> Planner<'a> {
         // Hearth. Taken for a move by id below the departed folder, it
         // waited for a place in a mount no longer synced and was listed
         // `Stuck` (the review's largest class).
+        // A folder of the departed mount's folder may belong to another
+        // mount itself (one the person had moved in there, or one of a
+        // mount still synced that Hearth removed), so the departed folder
+        // is looked for up the disk's folders, not only as the folder
+        // the item is in (`inside_departed_folder`; the fourteenth
+        // review's search, seed 220727: `a/p/q` moved into `Team/s/v`,
+        // which the person had moved into `Club`, then `Club` left; `q`
+        // waited for `v` to be made on Hearth, and was listed `Stuck`).
         if let (Some(l), Some(_)) = (&rec.local, &rec.synced)
             && let Some(p) = l.parent
             && let Some(prec) = self.store.node(p)?
-            && prec.mount != rec.mount
-            && self.mounts.get(&prec.mount).is_some_and(MountRow::has_left)
+            && ((prec.mount != rec.mount
+                && self.mounts.get(&prec.mount).is_some_and(MountRow::has_left))
+                || self.left_with_a_departed_folder(&rec)?)
             && self.local_place(&rec) != view::base_place(&rec)
         {
             return self.split_local(&rec);
@@ -1293,6 +1302,40 @@ impl<'a> Planner<'a> {
                 .node(c)?
                 .and_then(|r| r.local)
                 .and_then(|l| l.parent);
+        }
+        Ok(false)
+    }
+
+    /// Whether a node stays, on the disk, in the folder of a share that has
+    /// left (`inside_departed_folder`), and not only for now: no folder
+    /// between it and the departed folder is one Hearth holds in a mount
+    /// this device syncs. Such a folder follows Hearth's place, out of the
+    /// departed folder, and takes the node with it (Hearth moved it out of
+    /// the share before the share left): a move by the person into it is a
+    /// move into that synced folder (the rc20 family at 150,000: 279 cases
+    /// taken for moves into the departed share, the item's copy kept there
+    /// and listed nowhere, when the folder they were in went home).
+    fn left_with_a_departed_folder(&self, rec: &NodeRecord) -> StoreResult<bool> {
+        let mut cur = rec.local.as_ref().and_then(|l| l.parent);
+        for _ in 0..10_000 {
+            let Some(c) = cur else {
+                return Ok(false);
+            };
+            if self.unselected.contains(&c)
+                && self.problems.get(&c) == Some(&ProblemKind::MountGone)
+            {
+                return Ok(true);
+            }
+            let crec = self.store.node(c)?;
+            if crec
+                .as_ref()
+                .and_then(|r| r.remote.as_ref())
+                .and_then(|r| self.mounts.get(&r.mount))
+                .is_some_and(|m| m.selected && !m.has_left())
+            {
+                return Ok(false);
+            }
+            cur = crec.and_then(|r| r.local).and_then(|l| l.parent);
         }
         Ok(false)
     }
@@ -2639,6 +2682,10 @@ impl<'a> Planner<'a> {
                 && crec.synced.is_none()
                 && crec.mount != rec.mount
                 && !self.mounts.get(&crec.mount).is_some_and(MountRow::has_left)
+                // Nor a copy in a folder of another mount inside the
+                // departed mount's folder: never sent either (seed 220727,
+                // the file of `q` moved there, after the rule above).
+                && !self.left_with_a_departed_folder(&crec)?
                 && crec
                     .local
                     .as_ref()

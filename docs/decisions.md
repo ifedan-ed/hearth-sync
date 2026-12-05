@@ -38,6 +38,28 @@ and the move from home into a share without versions passed on the old
 code and stay as guards. Store: the v19 to v20 migration test and a
 conformance check of the mark.
 
+## 2026-12-05: the rc20 family's share-leaving cases (Stuck and stale), after 98ddfe5 and b5f5a1b
+
+- A move by the person into a folder inside a departed share's folder is
+  a move into the departed share (the lead's ruling on the fourteenth
+  review's F5) though that folder's own mount is another, unless a folder
+  between the item and the departed folder is one Hearth holds in a mount
+  still synced: that folder follows Hearth out of the departed folder
+  and takes the item with it (`Planner::left_with_a_departed_folder`, in
+  the F5 check and in `moved_copy_not_sent`). Without the exception the
+  rule turned 279 converging cases into copies kept in the departed
+  folder, listed nowhere (rc20 at 7cc1e42, c25-rc20.log against core-fix's
+  z7-rc20-150k.log). Scenes `a_move_into_a_folder_inside_a_departed_share`
+  (17261) and `known_departure_round_cases` (43938, 50074, 60311).
+- An entry that comes into a folder on Hearth, new or moved there, makes
+  that folder decide again (`upsert`): a folder the person removed waits
+  for one child (`folder_deleted_locally`), and a child arriving changes
+  its answer (stale waits 82452, 137173).
+- A rule tried and taken out: marking dirty what is below a folder the
+  engine moves across a departed folder's boundary. Needed at 7cc1e42,
+  equivalent once b5f5a1b (Departed not passed down a folder Hearth holds
+  in a synced mount) was merged (c27-vno3.log against c27-vnone.log).
+
 ## 2026-12-05: an item Hearth holds in a synced mount is never taken for unselected through a departed share's folder (the rc20 family's I10 class)
 
 The rc20 family at 150,000 on 124c744 had 749 cases unconverged and
