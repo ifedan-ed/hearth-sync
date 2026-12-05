@@ -2189,6 +2189,19 @@ impl<'r> World<'r> {
                     for dev in &mut self.devices {
                         dev.witness.others_acted(None);
                     }
+                    // A change of a file's content or place behind Hearth's
+                    // back is another side's change, heard at each device's
+                    // next read of the feed (the lead on the mass-change
+                    // guard, 2026-12-05; `Witness::others_changed`).
+                    if let Admin::BackendEdit(path, _)
+                    | Admin::BackendDelete(path)
+                    | Admin::BackendRetype(path, _)
+                    | Admin::BackendChange(path, _) = a
+                    {
+                        for dev in &mut self.devices {
+                            dev.witness.others_changed(path);
+                        }
+                    }
                 }
                 self.note_hearth_contents();
                 self.record(SimEvent::Admin {
@@ -3611,7 +3624,7 @@ impl<'r> World<'r> {
         &self,
         d: usize,
         p: &PauseReason,
-    ) -> (Vec<judge::Found>, Vec<(String, &'static str, u64)>) {
+    ) -> (Vec<judge::Found>, Vec<judge::Approved>) {
         let dev = &self.devices[d];
         judge::pause_is_due(
             &dev.witness,

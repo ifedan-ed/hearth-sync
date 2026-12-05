@@ -346,7 +346,7 @@ pub struct Witness {
     /// and the count stands (`mass_asked`; the review of 2026-12-04, F2:
     /// the world restarted on every answer, and made up for it by adding
     /// the ended window to every later pause's bound).
-    mass_answered: BTreeMap<(String, &'static str), u64>,
+    mass_answered: BTreeMap<(String, &'static str), (u64, BTreeSet<String>)>,
     /// The last of Hearth's refusals for a lock, a quota, an infection or
     /// a scanner that is down that this device RECEIVED for a write at
     /// each of Hearth's paths (NFC), with the owner whose quota the write
@@ -400,6 +400,40 @@ impl NoPermission {
     }
 }
 
+/// A crossing a confirmation answers (`pause_is_due`): the mount, the
+/// side, how many files it approves, and which (keys as `MassCount::items`).
+pub type Approved = (String, &'static str, u64, BTreeSet<String>);
+
+/// The key of a synced file in R1's count on this side: the device's node
+/// on the device's side, Hearth's entry on Hearth's.
+fn mass_key(n: &NodeView, side: &str) -> Option<String> {
+    if side == "device" {
+        Some(format!("node {}", n.node.0))
+    } else {
+        n.remote.as_ref().map(|r| r.id.0.clone())
+    }
+}
+
+/// R1's line for a mount and side, read at every step (the lead's rulings
+/// on the mass-change guard, 2026-12-05): the files that are to stay. The
+/// mount's synced files now, with every file this window has already
+/// removed or replaced counted as there (it was when the count began),
+/// less the files an approval is still removing.
+fn files_to_stay(obs: &Observation, mount: &str, side: &str, c: Option<&MassCount>) -> u64 {
+    let mut there: BTreeSet<String> = obs
+        .nodes
+        .iter()
+        .filter(|n| n.mount.0 == mount && n.synced.as_ref().is_some_and(|s| s.kind == Kind::File))
+        .filter_map(|n| mass_key(n, side))
+        .collect();
+    let Some(c) = c else {
+        return there.len() as u64;
+    };
+    there.extend(c.items.iter().cloned());
+    let still_removing = c.approved_items.difference(&c.items).count() as u64;
+    (there.len() as u64).saturating_sub(still_removing)
+}
+
 /// One mount and side's count in R1's window (`Witness::mass`).
 #[derive(Clone, Debug, Default)]
 struct MassCount {
@@ -409,10 +443,15 @@ struct MassCount {
     /// after the confirmation that opened the window: a new decision,
     /// never covered by what it approved (the lead's ruling on MQ12).
     fresh: BTreeSet<String>,
-    /// The most synced files the mount had in the window.
-    total: u64,
     /// The crossing was reported.
     found: bool,
+    /// The files (keys as `items`) the confirmation that opened the window
+    /// approved: those the world's count found still to come on this side
+    /// when the pause was answered (`pause_is_due`). Another file removed
+    /// or replaced in the window is a new decision, counted afresh (the
+    /// lead's ruling MQ12, by identity); one of them not yet carried out is
+    /// no file that is to stay (`files_to_stay`).
+    approved_items: BTreeSet<String>,
     /// How many files the confirmation that opened the window approved
     /// for this mount and side: the plan the person waved through may
     /// carry them out.
@@ -514,10 +553,11 @@ impl Witness {
     /// again, with the files it approved, once the engine acts on it
     /// (`mass_answered`), and no other count does (the lead's ruling R1W:
     /// a settled point ends nothing either).
-    pub fn mass_confirmed(&mut self, approved: &[(String, &'static str, u64)]) {
+    pub fn mass_confirmed(&mut self, approved: &[Approved]) {
         self.changed_since_confirmed.clear();
-        for (mount, side, n) in approved {
-            self.mass_answered.insert((mount.clone(), *side), *n);
+        for (mount, side, n, items) in approved {
+            self.mass_answered
+                .insert((mount.clone(), *side), (*n, items.clone()));
         }
     }
 
@@ -536,11 +576,12 @@ impl Witness {
     /// a confirmation waiting there was taken, and its count starts
     /// again with the files the confirmation approved.
     fn mass_restart_answered(&mut self, key: &(String, &'static str)) {
-        if let Some(approved) = self.mass_answered.remove(key) {
+        if let Some((approved, approved_items)) = self.mass_answered.remove(key) {
             self.mass.insert(
                 key.clone(),
                 MassCount {
                     approved,
+                    approved_items,
                     ..MassCount::default()
                 },
             );
@@ -1552,15 +1593,6 @@ fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Fo
 /// thresholds.
 #[allow(clippy::many_single_char_names)] // the module's own short names: w, f, n a node, p its path, s its base, x a file
 fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
-    let synced_files = |mount: &str| {
-        f.before_obs
-            .nodes
-            .iter()
-            .filter(|n| {
-                n.mount.0 == mount && n.synced.as_ref().is_some_and(|s| s.kind == Kind::File)
-            })
-            .count() as u64
-    };
     let after: BTreeMap<u128, (&LocalPath, Hash)> = f
         .after
         .iter()
@@ -1620,7 +1652,6 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
             .changed_since_confirmed
             .iter()
             .any(|c| within(&nfc, c) || within(c, &nfc));
-        let total = synced_files(&mount);
         w.mass_restart_answered(&(mount.clone(), side));
         let c = w.mass.entry((mount.clone(), side)).or_default();
         if c.last_ns
@@ -1629,26 +1660,26 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
             *c = MassCount::default();
         }
         c.last_ns = Some(f.now_ns);
-        if changed {
+        // A file the approval did not show is a new decision too (MQ12).
+        if changed || (c.approved > 0 && !c.approved_items.contains(&id)) {
             c.fresh.insert(id.clone());
         }
         c.items.insert(id);
-        c.total = c.total.max(total);
+        let total = files_to_stay(f.before_obs, &mount, side, Some(&*c));
         // What the confirmation approved covers only the items unchanged
         // since it; a changed one counts afresh (the lead on MQ12).
         let fresh = c.fresh.len() as u64;
         let n = (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh;
         if !c.found
             && n > f.mass_change_count
-            && n.saturating_mul(1000) > c.total.saturating_mul(f.mass_change_per_mille)
+            && n.saturating_mul(1000) > total.saturating_mul(f.mass_change_per_mille)
         {
             c.found = true;
             out.push(found(
                 "pause",
                 None,
                 format!(
-                    "{n} files of mount {mount} removed or replaced on {side} since the last confirmation, of {} synced, with no pause (R1)",
-                    c.total
+                    "{n} files of mount {mount} removed or replaced on {side} since the last confirmation, of {total} to stay, with no pause (R1)"
                 ),
             ));
         }
@@ -2451,9 +2482,9 @@ pub fn paused_step(
 /// edit of the person's kept aside where Hearth's replace of the file
 /// was already waiting when the person made it (`MassCount::could`: the
 /// device may have counted it before it saw the edit). Returns the files
-/// removed or replaced so far and not approved, those that
-/// still could be, and the mount's size (the most synced files it had in
-/// the window).
+/// removed or replaced so far and not approved, those that still could
+/// be (their keys: what a confirmation approves), and R1's line, the files
+/// that are to stay (`files_to_stay`).
 fn world_mass_count(
     w: &Witness,
     obs: &Observation,
@@ -2461,7 +2492,7 @@ fn world_mass_count(
     hearth: &Hearth,
     mount: &str,
     side: &'static str,
-) -> (u64, u64, u64) {
+) -> (u64, BTreeSet<String>, u64) {
     let on_disk = person_view(disk);
     let on_hearth = hearth.person_tree();
     let synced: Vec<&NodeView> = obs
@@ -2487,9 +2518,10 @@ fn world_mass_count(
                 there.map(|(hash, _)| hash) != base || base.is_none()
             }
         })
-        .map(|n| format!("node {}", n.node.0))
+        .filter_map(|n| mass_key(n, side))
         .collect();
-    let (done, total) = w.mass.get(&(mount.to_owned(), side)).map_or((0, 0), |c| {
+    let count = w.mass.get(&(mount.to_owned(), side));
+    let done = count.map_or(0, |c| {
         let fresh = c.fresh.len() as u64;
         // An edit kept aside that the device may have counted before it
         // saw it (`MassCount::could`), unless counted already.
@@ -2498,11 +2530,9 @@ fn world_mass_count(
             .iter()
             .filter(|k| !c.items.contains(*k) && !pending.contains(*k))
             .count() as u64;
-        let done = (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh + could;
-        (done, c.total)
+        (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh + could
     });
-    let pending = pending.len() as u64;
-    (done, pending, total.max(synced.len() as u64))
+    (done, pending, files_to_stay(obs, mount, side, count))
 }
 
 /// A mass-change pause names only crossings: every mount and side it
@@ -2526,7 +2556,7 @@ pub fn pause_is_due(
     obs: Option<&Observation>,
     disk: &SimDisk,
     hearth: &Hearth,
-) -> (Vec<Found>, Vec<(String, &'static str, u64)>) {
+) -> (Vec<Found>, Vec<Approved>) {
     let PauseReason::MassChange(v) = p else {
         return (Vec::new(), Vec::new());
     };
@@ -2574,10 +2604,11 @@ pub fn pause_is_due(
             continue;
         }
         let Some(obs) = obs else {
-            agreed.push((i.mount.0.clone(), side, i.count));
+            agreed.push((i.mount.0.clone(), side, i.count, BTreeSet::new()));
             continue;
         };
-        let (done, pending, total) = world_mass_count(w, obs, disk, hearth, &i.mount.0, side);
+        let (done, still, total) = world_mass_count(w, obs, disk, hearth, &i.mount.0, side);
+        let pending = still.len() as u64;
         let count = done + pending;
         if over(count, total) {
             // The confirmation approves what is still to come, no more:
@@ -2585,7 +2616,7 @@ pub fn pause_is_due(
             // window (R1 lets the first files go before it asks), and no
             // more than could still be removed.
             let to_come = i.count.saturating_sub(done).min(pending);
-            agreed.push((i.mount.0.clone(), side, to_come));
+            agreed.push((i.mount.0.clone(), side, to_come, still));
         } else {
             out.push(found(
                 "pause",
@@ -5440,7 +5471,7 @@ mod tests {
         let mut w = Witness::default();
         assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
         // A confirmation of another mount's crossing restarts nothing here.
-        w.mass_confirmed(&[("share:1".to_owned(), "device", 51)]);
+        w.mass_confirmed(&[("share:1".to_owned(), "device", 51, BTreeSet::new())]);
         assert_eq!(remove(&mut w, &mut d, 30, 51), ["pause"]);
         // A confirmation that answers no mass-change crossing (a `confirm`
         // with no such pause standing, the lead's ruling on MR2) restarts
@@ -5459,7 +5490,9 @@ mod tests {
         // A confirmation approves the plan it answered, and no more.
         let mut d = setup();
         let mut w = Witness::default();
-        w.mass_confirmed(&[("home".to_owned(), "device", 51)]);
+        // The files it showed: the first 51 (nodes numbered from 1).
+        let shown = (1..=51).map(|i| format!("node {i}")).collect();
+        w.mass_confirmed(&[("home".to_owned(), "device", 51, shown)]);
         assert_eq!(remove(&mut w, &mut d, 0, 51), Vec::<&str>::new());
         assert_eq!(remove(&mut w, &mut d, 51, 60), Vec::<&str>::new());
         // R1, option (b): at least 86,400 s with nothing counted on that
@@ -6517,7 +6550,6 @@ mod tests {
             ("share:1".to_owned(), "device"),
             MassCount {
                 items: (0..40).map(|i| format!("e{i}")).collect(),
-                total: 100,
                 ..MassCount::default()
             },
         );
@@ -6534,7 +6566,9 @@ mod tests {
             let (found, agreed) = pause_is_due(&w, &pause, &cfg, Some(&o), &d, &h);
             (found.len(), agreed)
         };
-        let home = ("home".to_owned(), "device", 60);
+        let all_of_home: BTreeSet<String> =
+            o.nodes.iter().map(|n| format!("node {}", n.node.0)).collect();
+        let home = ("home".to_owned(), "device", 60, all_of_home);
         assert_eq!(judge(vec![item("home", 60, 60)]), (0, vec![home.clone()]));
         // The mutant's pause: the share's 40 named with it.
         assert_eq!(
@@ -6552,7 +6586,7 @@ mod tests {
         let mut confirmed = Witness::default();
         let share = ("share:1".to_owned(), "device");
         confirmed.mass.insert(share.clone(), w.mass[&share].clone());
-        confirmed.mass_confirmed(&[("share:1".to_owned(), "device", 20)]);
+        confirmed.mass_confirmed(&[("share:1".to_owned(), "device", 20, BTreeSet::new())]);
         let again = PauseReason::MassChange(MassChangeView {
             token: 2,
             items: vec![item("share:1", 60, 100)],
@@ -6666,17 +6700,16 @@ mod tests {
             share.clone(),
             MassCount {
                 items: (0..60).map(|i| format!("e{i}")).collect(),
-                total: 200,
                 ..MassCount::default()
             },
         );
         // The crossing confirmed, all 60 approved; the engine took it and
         // carried them out, and removed 30 more since with no pause.
-        w.mass_confirmed(&[("share:1".to_owned(), "device", 60)]);
+        let shown = (0..60).map(|i| format!("e{i}")).collect();
+        w.mass_confirmed(&[("share:1".to_owned(), "device", 60, shown)]);
         w.mass_restart_answered(&share);
         if let Some(c) = w.mass.get_mut(&share) {
             c.items = (0..60).chain(100..130).map(|i| format!("e{i}")).collect();
-            c.total = 200;
         }
         let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
         let item = |mount: &str, count, total| MassChangeItem {
@@ -6693,7 +6726,15 @@ mod tests {
         let (found, agreed) = pause_is_due(&w, &pause, &cfg, Some(&o), &d, &h);
         assert_eq!(
             (found.len(), agreed),
-            (1, vec![("home".to_owned(), "device", 60)]),
+            (
+                1,
+                vec![(
+                    "home".to_owned(),
+                    "device",
+                    60,
+                    o.nodes.iter().map(|n| format!("node {}", n.node.0)).collect()
+                )]
+            ),
             "the share's 30 since its confirmation are no crossing"
         );
     }

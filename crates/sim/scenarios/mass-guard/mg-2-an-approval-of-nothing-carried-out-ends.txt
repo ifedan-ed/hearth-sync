@@ -1,0 +1,280 @@
+# Hole 2: an approval never ends. The web removes 60 of 80; the device
+# asks; the web puts the 60 back; the person answers; nothing is removed.
+# Three days later the web removes the same 60: a question is due.
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "M"
+web create "M/f0.txt" c1
+web create "M/f1.txt" c2
+web create "M/f2.txt" c3
+web create "M/f3.txt" c4
+web create "M/f4.txt" c5
+web create "M/f5.txt" c6
+web create "M/f6.txt" c7
+web create "M/f7.txt" c8
+web create "M/f8.txt" c9
+web create "M/f9.txt" c10
+web create "M/f10.txt" c11
+web create "M/f11.txt" c12
+web create "M/f12.txt" c13
+web create "M/f13.txt" c14
+web create "M/f14.txt" c15
+web create "M/f15.txt" c16
+web create "M/f16.txt" c17
+web create "M/f17.txt" c18
+web create "M/f18.txt" c19
+web create "M/f19.txt" c20
+web create "M/f20.txt" c21
+web create "M/f21.txt" c22
+web create "M/f22.txt" c23
+web create "M/f23.txt" c24
+web create "M/f24.txt" c25
+web create "M/f25.txt" c26
+web create "M/f26.txt" c27
+web create "M/f27.txt" c28
+web create "M/f28.txt" c29
+web create "M/f29.txt" c30
+web create "M/f30.txt" c31
+web create "M/f31.txt" c32
+web create "M/f32.txt" c33
+web create "M/f33.txt" c34
+web create "M/f34.txt" c35
+web create "M/f35.txt" c36
+web create "M/f36.txt" c37
+web create "M/f37.txt" c38
+web create "M/f38.txt" c39
+web create "M/f39.txt" c40
+web create "M/f40.txt" c41
+web create "M/f41.txt" c42
+web create "M/f42.txt" c43
+web create "M/f43.txt" c44
+web create "M/f44.txt" c45
+web create "M/f45.txt" c46
+web create "M/f46.txt" c47
+web create "M/f47.txt" c48
+web create "M/f48.txt" c49
+web create "M/f49.txt" c50
+web create "M/f50.txt" c51
+web create "M/f51.txt" c52
+web create "M/f52.txt" c53
+web create "M/f53.txt" c54
+web create "M/f54.txt" c55
+web create "M/f55.txt" c56
+web create "M/f56.txt" c57
+web create "M/f57.txt" c58
+web create "M/f58.txt" c59
+web create "M/f59.txt" c60
+web create "M/f60.txt" c61
+web create "M/f61.txt" c62
+web create "M/f62.txt" c63
+web create "M/f63.txt" c64
+web create "M/f64.txt" c65
+web create "M/f65.txt" c66
+web create "M/f66.txt" c67
+web create "M/f67.txt" c68
+web create "M/f68.txt" c69
+web create "M/f69.txt" c70
+web create "M/f70.txt" c71
+web create "M/f71.txt" c72
+web create "M/f72.txt" c73
+web create "M/f73.txt" c74
+web create "M/f74.txt" c75
+web create "M/f75.txt" c76
+web create "M/f76.txt" c77
+web create "M/f77.txt" c78
+web create "M/f78.txt" c79
+web create "M/f79.txt" c80
+settle
+web delete "M/f0.txt"
+web delete "M/f1.txt"
+web delete "M/f2.txt"
+web delete "M/f3.txt"
+web delete "M/f4.txt"
+web delete "M/f5.txt"
+web delete "M/f6.txt"
+web delete "M/f7.txt"
+web delete "M/f8.txt"
+web delete "M/f9.txt"
+web delete "M/f10.txt"
+web delete "M/f11.txt"
+web delete "M/f12.txt"
+web delete "M/f13.txt"
+web delete "M/f14.txt"
+web delete "M/f15.txt"
+web delete "M/f16.txt"
+web delete "M/f17.txt"
+web delete "M/f18.txt"
+web delete "M/f19.txt"
+web delete "M/f20.txt"
+web delete "M/f21.txt"
+web delete "M/f22.txt"
+web delete "M/f23.txt"
+web delete "M/f24.txt"
+web delete "M/f25.txt"
+web delete "M/f26.txt"
+web delete "M/f27.txt"
+web delete "M/f28.txt"
+web delete "M/f29.txt"
+web delete "M/f30.txt"
+web delete "M/f31.txt"
+web delete "M/f32.txt"
+web delete "M/f33.txt"
+web delete "M/f34.txt"
+web delete "M/f35.txt"
+web delete "M/f36.txt"
+web delete "M/f37.txt"
+web delete "M/f38.txt"
+web delete "M/f39.txt"
+web delete "M/f40.txt"
+web delete "M/f41.txt"
+web delete "M/f42.txt"
+web delete "M/f43.txt"
+web delete "M/f44.txt"
+web delete "M/f45.txt"
+web delete "M/f46.txt"
+web delete "M/f47.txt"
+web delete "M/f48.txt"
+web delete "M/f49.txt"
+web delete "M/f50.txt"
+web delete "M/f51.txt"
+web delete "M/f52.txt"
+web delete "M/f53.txt"
+web delete "M/f54.txt"
+web delete "M/f55.txt"
+web delete "M/f56.txt"
+web delete "M/f57.txt"
+web delete "M/f58.txt"
+web delete "M/f59.txt"
+run 3000
+expect paused "Lap" mass_change
+web create "M/f0.txt" c1
+web create "M/f1.txt" c2
+web create "M/f2.txt" c3
+web create "M/f3.txt" c4
+web create "M/f4.txt" c5
+web create "M/f5.txt" c6
+web create "M/f6.txt" c7
+web create "M/f7.txt" c8
+web create "M/f8.txt" c9
+web create "M/f9.txt" c10
+web create "M/f10.txt" c11
+web create "M/f11.txt" c12
+web create "M/f12.txt" c13
+web create "M/f13.txt" c14
+web create "M/f14.txt" c15
+web create "M/f15.txt" c16
+web create "M/f16.txt" c17
+web create "M/f17.txt" c18
+web create "M/f18.txt" c19
+web create "M/f19.txt" c20
+web create "M/f20.txt" c21
+web create "M/f21.txt" c22
+web create "M/f22.txt" c23
+web create "M/f23.txt" c24
+web create "M/f24.txt" c25
+web create "M/f25.txt" c26
+web create "M/f26.txt" c27
+web create "M/f27.txt" c28
+web create "M/f28.txt" c29
+web create "M/f29.txt" c30
+web create "M/f30.txt" c31
+web create "M/f31.txt" c32
+web create "M/f32.txt" c33
+web create "M/f33.txt" c34
+web create "M/f34.txt" c35
+web create "M/f35.txt" c36
+web create "M/f36.txt" c37
+web create "M/f37.txt" c38
+web create "M/f38.txt" c39
+web create "M/f39.txt" c40
+web create "M/f40.txt" c41
+web create "M/f41.txt" c42
+web create "M/f42.txt" c43
+web create "M/f43.txt" c44
+web create "M/f44.txt" c45
+web create "M/f45.txt" c46
+web create "M/f46.txt" c47
+web create "M/f47.txt" c48
+web create "M/f48.txt" c49
+web create "M/f49.txt" c50
+web create "M/f50.txt" c51
+web create "M/f51.txt" c52
+web create "M/f52.txt" c53
+web create "M/f53.txt" c54
+web create "M/f54.txt" c55
+web create "M/f55.txt" c56
+web create "M/f56.txt" c57
+web create "M/f57.txt" c58
+web create "M/f58.txt" c59
+web create "M/f59.txt" c60
+confirm "Lap"
+settle
+expect hearth "M/f0.txt" file c1
+expect device "Lap" "M/f0.txt" file c1
+wait 259200
+web delete "M/f0.txt"
+web delete "M/f1.txt"
+web delete "M/f2.txt"
+web delete "M/f3.txt"
+web delete "M/f4.txt"
+web delete "M/f5.txt"
+web delete "M/f6.txt"
+web delete "M/f7.txt"
+web delete "M/f8.txt"
+web delete "M/f9.txt"
+web delete "M/f10.txt"
+web delete "M/f11.txt"
+web delete "M/f12.txt"
+web delete "M/f13.txt"
+web delete "M/f14.txt"
+web delete "M/f15.txt"
+web delete "M/f16.txt"
+web delete "M/f17.txt"
+web delete "M/f18.txt"
+web delete "M/f19.txt"
+web delete "M/f20.txt"
+web delete "M/f21.txt"
+web delete "M/f22.txt"
+web delete "M/f23.txt"
+web delete "M/f24.txt"
+web delete "M/f25.txt"
+web delete "M/f26.txt"
+web delete "M/f27.txt"
+web delete "M/f28.txt"
+web delete "M/f29.txt"
+web delete "M/f30.txt"
+web delete "M/f31.txt"
+web delete "M/f32.txt"
+web delete "M/f33.txt"
+web delete "M/f34.txt"
+web delete "M/f35.txt"
+web delete "M/f36.txt"
+web delete "M/f37.txt"
+web delete "M/f38.txt"
+web delete "M/f39.txt"
+web delete "M/f40.txt"
+web delete "M/f41.txt"
+web delete "M/f42.txt"
+web delete "M/f43.txt"
+web delete "M/f44.txt"
+web delete "M/f45.txt"
+web delete "M/f46.txt"
+web delete "M/f47.txt"
+web delete "M/f48.txt"
+web delete "M/f49.txt"
+web delete "M/f50.txt"
+web delete "M/f51.txt"
+web delete "M/f52.txt"
+web delete "M/f53.txt"
+web delete "M/f54.txt"
+web delete "M/f55.txt"
+web delete "M/f56.txt"
+web delete "M/f57.txt"
+web delete "M/f58.txt"
+web delete "M/f59.txt"
+run 3000
+expect paused "Lap" mass_change
+confirm "Lap"
+settle
