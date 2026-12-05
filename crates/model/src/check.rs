@@ -578,7 +578,7 @@ pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
 /// case: "a FOLDER Hearth moves into a folder the device cannot hold
 /// stays at its synced place with what is in it, listed `other_name`, its
 /// contents syncing by identity"). Checked at every settled point: an
-/// entry this device has synced, which Hearth now has inside a folder the
+/// entry this device has a synced row of now, which Hearth has inside a folder the
 /// device lists `device_refused` (it cannot hold that name), is held on
 /// the device: some item of its disk stands for Hearth's path (through
 /// its `other_name` pair). A device that took it away, under the folder's
@@ -588,14 +588,7 @@ pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
 #[must_use]
 pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
-    // Per device, every entry it has had a synced row of.
-    let mut ever: BTreeMap<&str, BTreeSet<EntryId>> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
-        for (name, d) in &step.after.devices {
-            ever.entry(name.as_str())
-                .or_default()
-                .extend(d.synced.ids.values().copied());
-        }
         if !matches!(step.event, Event::Settled) {
             continue;
         }
@@ -615,9 +608,12 @@ pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
                 }
                 false
             };
-            let known = ever.get(name.as_str());
+            // (By the synced rows the device holds now: after a lost base,
+            // a replaced root the person accepted (R5) or a lost database,
+            // there is no synced place to keep; the simulator's seed
+            // 20711.)
             for (path, id) in &server.ids {
-                if !known.is_some_and(|k| k.contains(id)) || !unheld(path) {
+                if d.synced.path_of(*id).is_none() || !unheld(path) {
                     continue;
                 }
                 let held = d

@@ -19,9 +19,10 @@
 //!   folder made again with files has them sent);
 //! - a folder whose known files all went and that holds only new names,
 //!   never deleted, read as made again (limit 3: the mount stops, listed);
-//! - a folder the person moved after all its known children had left it
-//!   (E36's inversion, `A/B` made `B/A`), read as deleted and made anew
-//!   at the target: sync.md 3.4 rule 3, "For folders, at least one known
+//! - a folder the person moved while it was empty (after all its known
+//!   children had left it, E36's inversion `A/B` made `B/A`; or holding
+//!   nothing at all), read as deleted and made anew at the target: sync.md
+//!   3.4 rule 3, "For folders, at least one known
 //!   child must still be inside, or, where the system gives a folder's
 //!   birth time ..., the same file id with an unchanged birth time ...
 //!   Where no birth time exists, only the known-child test applies. A
@@ -61,7 +62,7 @@ pub fn readings(trace: &Trace) -> Vec<Trace> {
             continue;
         }
         for (first, end) in windows(trace, &spec.name) {
-            for folder in mount_folders(trace.before(first), &spec.name) {
+            for folder in mount_folders(trace, first, &spec.name) {
                 out.extend(reading(trace, &spec.name, spec.volume, &folder, first, end));
             }
             out.extend(inversions(trace, &spec.name, first, end));
@@ -90,10 +91,16 @@ fn windows(trace: &Trace, device: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// The folders on `device`'s disk that are a mount's, as `at` shows the
-/// device's synced rows: where a present mount's root is synced, and a
-/// departed share's folder the device lists `no_longer_shared`.
-fn mount_folders(at: &Snapshot, device: &str) -> Vec<String> {
+/// The folders on `device`'s disk that are a mount's as the window at
+/// step `first` begins: where a present mount's root is synced, a
+/// departed share's folder the device lists `no_longer_shared`, and a
+/// place the mount had on Hearth before (by its identity) where the disk
+/// still has a folder: Hearth moved the mount and the device has not
+/// carried the move out yet (the simulator's
+/// `races/local-move-mount-remake-nfs`: the folder made again at the old
+/// place before the engine's rename).
+fn mount_folders(trace: &Trace, first: usize, device: &str) -> Vec<String> {
+    let at = trace.before(first);
     let Some(d) = at.device(device) else {
         return Vec::new();
     };
@@ -110,20 +117,31 @@ fn mount_folders(at: &Snapshot, device: &str) -> Vec<String> {
         ListedAt::Device(p) if why == "no_longer_shared" => Some(nfc_path(p)),
         _ => None,
     }));
+    let present: Vec<&String> = at.server.mounts.values().map(|m| &m.id).collect();
+    for earlier in
+        std::iter::once(&trace.start).chain(trace.steps[..first].iter().map(|s| &s.after))
+    {
+        for (place, m) in &earlier.server.mounts {
+            if !place.is_empty()
+                && present.contains(&&m.id)
+                && d.tree.get(place).is_some_and(Kind::is_folder)
+            {
+                out.push(nfc_path(place));
+            }
+        }
+    }
     out.sort();
     out.dedup();
     out
 }
 
-/// The readings of E36's inversion in the window `first..end` of
-/// `device`: each applied rename of a folder that had known children (the
-/// synced rows inside it as the window began) and was empty on the disk
-/// when the person moved it, told as that folder deleted and a new one
-/// made at the target.
+/// The readings of an empty folder's move in the window `first..end` of
+/// `device`: each applied rename of a folder that was empty on the disk
+/// when the person moved it (E36's inversion, whose known children all
+/// left it first; or a folder that held nothing, the simulator's seeds 50
+/// and 20700: "no known child, never a move"), told as that folder
+/// deleted and a new one made at the target.
 fn inversions(trace: &Trace, device: &str, first: usize, end: usize) -> Vec<Trace> {
-    let Some(start) = trace.before(first).device(device) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
     for i in first..end {
         let Event::Person {
@@ -142,9 +160,8 @@ fn inversions(trace: &Trace, device: &str, first: usize, end: usize) -> Vec<Trac
         };
         let from_nfc = nfc_path(from);
         let was_folder = before.tree.get(from).is_some_and(Kind::is_folder);
-        let had_known = !inside(&start.synced, &from_nfc).is_empty();
         let empty_now = inside(&before.tree, &from_nfc).is_empty();
-        if !(was_folder && had_known && empty_now) {
+        if !(was_folder && empty_now) {
             continue;
         }
         let mut steps: Vec<Step> = trace.steps[..i].to_vec();

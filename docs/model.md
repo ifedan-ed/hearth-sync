@@ -3182,6 +3182,28 @@ fixed at the root, each with its test; the proof on one head is recorded
 there. What the model does not cover is said here, so that nobody takes
 the gap for strength.
 
+The simulator's first nfs readings (2026-12-05; sim-final beeaa63, engine
+6947237), the model's alone:
+
+- M3 (seeds 50, 20700): an EMPTY folder moved, or renamed by case only,
+  reads on such a volume as a delete and a new folder (3.4 rule 3: no
+  known child, never a move); nothing is lost. The third reading takes
+  any folder that was empty when it moved, not only E36's inversion
+  (`nfs_an_empty_folder_moved_may_read_as_deleted_and_made_anew`, still
+  reported on ext4 and where the folder held a file).
+- M2 (`races/local-move-mount-remake-nfs`): a share moved on Hearth,
+  its folder deleted and made again EMPTY at the old place before the
+  device carried the move out (the device's rows already at the new
+  place). Limit 1 at the old place: the readings take a mount's earlier
+  places, by its identity, where the disk still has a folder
+  (`readings::mount_folders`;
+  `nfs_a_moved_mounts_folder_made_again_empty_at_its_old_place_may_read_as_emptied`,
+  on ext4 the share's files lost, reported).
+- M4 (seed 20711, a fault of note 6's rule): after a replaced root the
+  person accepted (R5, the base lost), there is no synced place to keep:
+  the rule asks for the synced rows the device holds now
+  (`sim_20711_no_synced_place_to_keep_after_the_base_is_lost`).
+
 A volume without birth times (2026-12-05): the readings cover a
 mount's folder made again and E36's inversion. The other rule of 3.4
 rule 3 that rests on birth times (`check_folder_deletes`: a deleted
