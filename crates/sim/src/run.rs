@@ -150,6 +150,11 @@ pub struct RunConfig {
     pub require_acts: bool,
     /// See `Sabotage`.
     pub sabotage: Option<Sabotage>,
+    /// Whether the log of a run the model judged carries what the model's
+    /// trace holds at every step (`--model-trace`), not only at the steps
+    /// its findings name: the whole trace for the model's author, whose
+    /// own replay runs the stand-in and not the engine.
+    pub model_trace: bool,
 }
 
 impl RunConfig {
@@ -163,6 +168,7 @@ impl RunConfig {
             require_faults: true,
             require_acts: true,
             sabotage: None,
+            model_trace: false,
         }
     }
 

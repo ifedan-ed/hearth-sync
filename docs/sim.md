@@ -1023,7 +1023,10 @@ exact, and with `--archive DIR` saved there with the commit, its outcome
 and `# status: open`. `hearth-sim replay <file>` prints its whole log.
 With `--model`, a failed run's log ends with what the model's trace
 holds at each step a model finding names and the twelve steps before
-it: the event, what the step changed on Hearth (its tree, its entry
+it (with `--model-trace` as well, at every step of the run, passed or
+not: `hearth-sim replay --model --model-trace <file>`, the whole trace for
+the model's author, whose own replay runs its stand-in, not the engine;
+a shrunk quick seed replays as generated only with its `# status:` line): the event, what the step changed on Hearth (its tree, its entry
 ids, what its writes kept) and on each device (disk, synced rows,
 listings, temporary places, recovered, trash, pause, root). The model
 counts steps its own way, so its step numbers are not lines of the log
