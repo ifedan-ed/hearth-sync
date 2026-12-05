@@ -1346,7 +1346,9 @@ fn mounts_moved(before: &Snapshot, after: &Snapshot) -> Vec<MountMoved> {
 ///   below its root when it moved (I9: a second copy of what it already
 ///   holds). A restore that puts the mount back where it was before the
 ///   move (R22) makes that place home's again, and what the device sends
-///   there goes into home, not into the mount (seed 38581).
+///   there goes into home, not into the mount (seed 38581); and the
+///   restore's own change of the mount's path is no move to follow (the
+///   resync without history judges what is sent there).
 ///
 /// That the device's folder is at the new place at the settled point is
 /// I8's.
@@ -1388,7 +1390,18 @@ pub fn check_mount_moves(trace: &Trace) -> Vec<Violation> {
             }
             _ => {}
         }
-        moved.extend(mounts_moved(before, &step.after));
+        // (A restore's change of a mount's path is no move to follow: it
+        // takes Hearth back, the device resyncs without history (R22,
+        // MQ10), and what it sends there is judged as such. Seed 38581
+        // again, once the stand-in followed the restored mount with its
+        // known folder: the person's file made before the backup's mount
+        // move went up into the restored mount, which no longer held it.)
+        if !matches!(
+            step.event,
+            Event::Admin(AdminOp::Restore | AdminOp::RestoreFound)
+        ) {
+            moved.extend(mounts_moved(before, &step.after));
+        }
         let Some((dev, r)) = request(&step.event) else {
             continue;
         };
