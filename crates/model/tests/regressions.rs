@@ -14755,6 +14755,89 @@ fn seed_44307_a_restore_keeps_which_folder_a_departed_mount_left_behind() {
     );
 }
 
+/// Seed 48541 of the generator at 1b0933a (I1 reported wrongly; a
+/// checker fault, the same on 2b3c164): offline, Desk's person deleted
+/// `Team/n2`; meanwhile Lap swapped the names of `n2` and `n3` in the
+/// share, and Hearth moved the mount to `Team d14`. Desk's delete went to
+/// its entry, now `Team d14/n3`, unchanged since Desk saw it: the
+/// person's own delete (R50). `check_mount_moves` found the deleted
+/// entry's item on Desk's disk by Hearth's place of it (`n3`), where Desk
+/// held the other file. Fixed: the entry's item is where the device's
+/// synced row of it is.
+const SEED_48541: &str = r#"hearth-sync-scenario 2
+seed 48541
+device "Lap" ntfs +0
+device "Desk" apfs +19800
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web create "Team/n2" c3
+web create "Team/n3" c4
+fault "Desk" offline
+"Lap" rename "Team/n2" "Team/n4"
+"Lap" rename "Team/n3" "Team/n2"
+"Lap" rename "Team/n4" "Team/n3"
+"Desk" delete "Team/n2"
+admin mount-move "Team" "Team d14"
+settle
+"#;
+
+#[test]
+fn seed_48541_a_delete_in_a_moved_mount_is_judged_by_the_devices_row() {
+    passes_text(SEED_48541);
+}
+
+/// Seed 48178 of the generator at 1b0933a (I3 reported wrongly; a
+/// checker fault, the same on 2b3c164): Hearth moved the share onto the
+/// person's own `n1`; the share's folder waits at `Team`, where the
+/// person made `Café.txt`, which HFS+ holds decomposed. Its upload into
+/// the share is the mount's own folder's, but `from_the_mounts_own_folder`
+/// looked for the composed name on the disk and found nothing. Fixed:
+/// the place is looked up as the disk spells it.
+const SEED_48178: &str = r#"hearth-sync-scenario 2
+seed 48178
+device "Desk" hfsplus -18000
+mount "Team" trash=no versions=yes perms=31 at-start=yes kind=share
+---
+fault "Desk" offline
+"Desk" mkdir "n1"
+"Desk" create "n1/n2" c133
+admin mount-move "Team" "n1"
+"Desk" create "Team/Cafe\u{301}.txt" c135
+settle
+"#;
+
+#[test]
+fn seed_48178_a_decomposed_name_in_a_mounts_waiting_folder_is_the_mounts() {
+    passes_text(SEED_48178);
+}
+
+/// Seed 48134 of the generator at 1b0933a (I7 reported wrongly; a
+/// checker fault, the same on 2b3c164): Desk's `Club/n2` is in use;
+/// Hearth moves the mount to `n3` and Desk follows, the file in use going
+/// along (3.10; the lead's ruling on seed 3669: a folder's move may take
+/// it). Lap's later edit waits on Desk, listed `in_use` at `n3/n2`. The
+/// exact statement set aside the fault's place `Club/n2` only, and judged
+/// `n3/n2` by the merge, which knows nothing of files in use. Fixed: a
+/// set-aside place follows the engine's moves on the disk.
+const SEED_48134: &str = r#"hearth-sync-scenario 2
+seed 48134
+device "Lap" ntfs +0
+device "Desk" ntfs +0
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Club/n2" c1
+fault "Desk" in-use "Club/n2"
+admin mount-move "Club" "n3"
+settle
+"Lap" edit "n3/n2" c5
+settle
+"#;
+
+#[test]
+fn seed_48134_a_file_in_use_moved_with_its_mount_stays_set_aside() {
+    passes_text(SEED_48134);
+}
+
 /// Seed 7452 (I7 reported wrongly; a checker gap of the lead's ruling on
 /// seed 14383): offline, Lap's person deleted the folder `n26` and then
 /// `n15` above it, while the web moved `n26` out of `n15` (to `d18`). Lap's

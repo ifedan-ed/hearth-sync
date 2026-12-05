@@ -988,10 +988,21 @@ fn from_the_mounts_own_folder(
         return false;
     };
     let end = &end;
-    // The device's place of Hearth's path `p` in the mount.
+    // The device's place of Hearth's path `p` in the mount, as the disk
+    // spells it where it holds an item there (seed 48178 of the generator
+    // at 1b0933a: HFS+ held the person's new `Café.txt` decomposed, and
+    // Hearth's composed name found nothing at the place).
     let here = |p: &str| {
         let p = nfc_path(p);
-        is_within(&p, mount).then(|| format!("{end}{}", &p[mount.len()..]))
+        is_within(&p, mount).then(|| {
+            let q = format!("{end}{}", &p[mount.len()..]);
+            held.tree
+                .entries
+                .keys()
+                .find(|k| nfc_path(k) == q)
+                .cloned()
+                .unwrap_or(q)
+        })
     };
     // Whether the device's synced row of `entry` lies in the mount's own
     // folder on the disk.
@@ -1332,6 +1343,32 @@ fn mounts_moved(before: &Snapshot, after: &Snapshot) -> Vec<MountMoved> {
     moved
 }
 
+/// For [`check_mount_moves`]: where `device`'s item of `entry`, an entry
+/// of the moved mount `m`, is on its disk, below the mount's old or new
+/// place (the path below it): where the device's synced row of the entry
+/// is, or, for an entry it has no row of, Hearth's place of it when the
+/// mount moved. None for an entry not in the mount when it moved, and for
+/// a row elsewhere. (Seed 48541 of the generator at 1b0933a: another
+/// device swapped two names in the mount, so the entry this device's
+/// person deleted stood on Hearth at the name of a file this disk still
+/// held.)
+fn moved_item_place(
+    before: &Snapshot,
+    device: &str,
+    entry: EntryId,
+    m: &MountMoved,
+) -> Option<String> {
+    let on_hearth = m.entries.get(&entry)?;
+    let Some(row) = before.device(device).and_then(|d| d.synced.path_of(entry)) else {
+        return Some(on_hearth.clone());
+    };
+    let row = nfc_path(row);
+    [&m.from, &m.to]
+        .into_iter()
+        .find(|top| is_within(&row, top))
+        .map(|top| row[top.len()..].trim_start_matches('/').to_string())
+}
+
 /// Contract (o), sync-api 4: "A mount's path, once placed, stays until
 /// the person moves it", and a mount found on a home entry's name "is
 /// moved to the next free numbered name, which a client sees as any
@@ -1344,7 +1381,9 @@ fn mounts_moved(before: &Snapshot, after: &Snapshot) -> Vec<MountMoved> {
 /// carried out:
 ///
 /// - no delete of an entry that was inside the mount when it moved, while
-///   the disk still has its item, at the old place or the new (I1: the
+///   the disk still has its item (where the device's synced row of the
+///   entry is, below the mount's old place or the new; by Hearth's place
+///   only for an entry it has no row of), at the old place or the new (I1: the
 ///   person's own delete in it is theirs, and so is a change of kind: a
 ///   path the person deleted or retyped since the last settled point,
 ///   before the move or after it, holds no item of the mount's any more,
@@ -1435,8 +1474,8 @@ pub fn check_mount_moves(trace: &Trace) -> Vec<Violation> {
                 RequestKind::Write(w)
                     if matches!(w.op, WriteOp::DeleteFile | WriteOp::DeleteFolder) =>
                 {
-                    if let Some(rel) = w.entry.and_then(|e| m.entries.get(&e))
-                        && (on_disk(&m.from, rel) || on_disk(&m.to, rel))
+                    if let Some(rel) = w.entry.and_then(|e| moved_item_place(before, dev, e, m))
+                        && (on_disk(&m.from, &rel) || on_disk(&m.to, &rel))
                     {
                         out.push(violation(
                             Guarantee::I1,
