@@ -2,7 +2,7 @@
 
 Choices with lasting effect, and why. Newest first.
 
-## 2026-12-05: the survivors at 6947237 (MH5, MH9, RR10, SD3, SD4; HB1 and SP3 of the round before)
+## 2026-12-05: the survivors at 6947237 (MH5, MH9, RR10, SD3, SD4; HB1 and SP3 of the round before; NB2 and NB4 again)
 
 Each mutant of the list that survived the whole core library suite at
 6947237 is now killed by a scene that fails with it applied and passes
@@ -34,6 +34,17 @@ without, or is shown equivalent by a run. Logs in the engine author's
   scene; SP3 now removes that look (`check_space`), and
   `rv9::rv9_a_start_with_nothing_listed_for_space_does_not_measure_the_disk`
   kills it.
+- NB2 and NB4 (the engine's read of a folder known by its number
+  alone, after its step aside, and after a move where one reading has
+  no birth time) were killed when they were written and survived the
+  whole list at 20b187c: the scenes gave the watcher's late news under
+  the folder's old path, which the engine follows since `moved`, so
+  that read and the redirect each ended the scene alone. Two scenes of
+  tests/nb_folder_acts.rs now run also with news of the folder above
+  only (a watcher that sees nothing made in a new folder before it
+  watches it); the folder made again is then named by no news, and
+  only the engine's own read looks inside. Both mutants are killed
+  there.
 - HB1 (the planner's branch of 5652339). Handled in the third round:
   the branch was removed, since no scene needed it (entry below).
 - MH5, equivalent. It forgets also the moves made while the finished
