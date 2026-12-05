@@ -164,10 +164,27 @@ were kept: either reading without one). One rule, no guess:
   place (the size and the time change), a rename of some of its files
   and the person emptying it are never the folder made again; made
   again with only new items it is the person's (`mount_root_missing`,
-  `mount_place_taken`, nothing sent, nothing deleted on Hearth).
-- A folder seen missing between two looks needs no rule: its picture is
-  gone or held as missing, so it is not found at its own place under
-  its number.
+  `mount_place_taken`, nothing sent, nothing deleted on Hearth). A
+  mount's folder known so, by what it holds, is read whenever the folder
+  above it is read: the watcher may name only the folder above (inotify
+  tells a folder removed and made in it, and nothing inside the new
+  one), and only the folder's own read shows what is gone from it.
+- A mount's folder seen missing (read gone, so listed
+  `mount_root_missing`; the scans' note of it, `absent_roots`, comes back
+  from that listing at a start while the folder has a base) is found
+  again at its place as the known folder only by a known child by number
+  and content: put back whole, it is the mount's again, planned again
+  and read through. A folder made at its place after it was seen
+  missing, empty or holding only names the mount had, is the person's:
+  `mount_root_missing` on the mount, `mount_place_taken` on the folder,
+  nothing sent and nothing deleted on Hearth (the ruling of 2026-12-02,
+  point 2: "full or empty, is theirs"), whatever folders the watcher
+  names (`tests/mount_folder_seen_missing.rs`). Before, an empty one was
+  taken for the mount's emptied, and the end hung on the news: news of
+  both folders deleted the mount's files on Hearth, news of one left
+  them on Hearth, not on the device and covered by nothing. Without
+  birth times, "seen missing" is what tells the two readings apart; with
+  them, the birth time does, as everywhere.
 
 Limits of that rule, all only on a volume that keeps no birth times
 and hands a freed number out again (NFS exports and some FUSE and
@@ -178,7 +195,9 @@ between two looks:
 1. Made again empty, it reads as emptied: the mount's files read as the
    person's deletions and are deleted on Hearth, behind R1's question
    where the count crosses it, and into Hearth's trash where the mount
-   has one.
+   has one, whatever folders the watcher names (the folder is read when
+   the folder above is). Not when the engine read the folder gone in
+   between: then it is the person's (above).
 2. Made again with an entry of any kind under a name the mount had (as
    the volume compares names), it reads as the known folder, and all
    that it holds is sent into the mount: a file under a name the mount
@@ -426,7 +445,10 @@ On a volume that keeps no birth times and gives a freed file number to
 the next new item (NFS exports, some FUSE and network file systems; not
 ext4, APFS, NTFS or HFS+), when a share's or home's synced folder is
 deleted and a folder is made at its place under the same number
-between two looks of the engine:
+between two looks of the engine (when the engine read the folder gone
+in between, the folder made afterwards is the person's whatever it
+holds: the mount is listed `mount_root_missing`, their folder
+`mount_place_taken`, nothing is sent or deleted):
 
 1. Made again empty: it reads as the person emptying it. The mount's
    files are deleted on Hearth (behind the mass-change question when
@@ -831,10 +853,13 @@ A hold keeps names and moves, never unsent content.
      entry's id, etag and hash, the contents on both sides, the folder
      and name on the device, the whole path on Hearth). An answer
      approves exactly those items, as shown, and those counts start
-     again from nothing (`Write::ApproveMassItem`). An item shown that
-     the plan no longer holds when the answer is taken (its node gone,
-     or neither waiting to be planned nor in the journal) is not
-     approved; its mark ends.
+     again from nothing (`Write::ApproveMassItem`). The answer is taken
+     at the start of the next pass, before anything is planned, so that
+     pass's decisions end the approval of an item whose change went
+     away (point 4). An item shown whose change was already carried out,
+     or whose node is gone, is approved as well and carries nothing: its
+     print is of the state the change ended, and node numbers are never
+     given again.
   4. An approval carries an item while the plan holds that change of
      that item with that print, and no longer: its mark ends when the
      plan decides the node clean or decides an operation that is not
@@ -851,9 +876,9 @@ A hold keeps names and moves, never unsent content.
      nothing. An operation in the journal that has not begun (a download
      before its swap; any other counted kind before its first step)
      whose approved items are no longer as shown is turned back, all
-     such operations together, at the start of the next pass and at the
-     step of the first one found (`turn_back_overtaken_approvals`), and
-     the pass
+     such operations together, at the step of the first one found (the
+     plan pass that follows the news plans nothing of a node in the
+     journal; `turn_back_overtaken_approvals`), and the pass
      journals no counted change while one of them is still leaving the
      journal (a download's temp file being cleared): what overtook them
      is counted in one pass and asked about before any of it runs. An
@@ -1175,7 +1200,13 @@ there, a download's temporary file, or that it
 wrote more than single items; every row counts, as in rule 2), and the test kit's disk and Hearth ask it
 at every call with the paths, entries (with the folders above them) and
 places the call names (`DiskCall`, `HearthCall`, `FakeFs::durability`,
-`FakeRemote::durability`). With batches pending a call fails the test
+`FakeRemote::durability`). The folders above an entry are those the
+device's pictures give it where it has a picture of the entry, as the
+engine's rule reads them: an entry Hearth moved that the device has not
+heard of sits in a folder the device cannot know of (a shrunk case of the
+R1 property, `props_r1::regression_r1_an_answer_then_hearth_not_reached_keeps_the_durability_boundary`,
+held an upload back for a batch about the folder the file had been moved
+into unheard; the same at 84e1758). With batches pending a call fails the test
 when one of them was wide, when it moves or removes a folder, when it is
 a change that names nothing (a marker, an acknowledgement), when one of
 its paths is at or under a pending path or, for a change, above one, or

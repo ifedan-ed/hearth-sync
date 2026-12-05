@@ -195,13 +195,12 @@ impl<S: Store> Engine<S> {
         if let Some(answer) = self.mass_approved.take() {
             self.approve_what_was_shown(answer, env.clock)?;
         }
-        // Journaled operations whose approved change news overtook go back
-        // to the plan together, and nothing counted is planned while one
-        // of them is still leaving the journal (point 5).
-        match self.turn_back_overtaken_approvals(env)? {
-            super::exec::TurnedBack::Now => return Ok(true),
-            super::exec::TurnedBack::Leaving => return Ok(false),
-            super::exec::TurnedBack::None => {}
+        // Journaled operations whose approved change news overtook went
+        // back to the plan together (`turn_back_overtaken_approvals`);
+        // nothing is planned while one of them is still leaving the
+        // journal, so that one pass counts them all (point 5).
+        if self.turned_back_still_leaving()? {
+            return Ok(false);
         }
         // The budget from a count: a full journal (the first sync, most of
         // the time) ends the pass before anything is read of it.
@@ -1026,11 +1025,14 @@ impl<S: Store> Engine<S> {
     /// The person's answer to a mass-change question (point 3): exactly
     /// the items it showed are approved, each with the change and the
     /// print it was shown with, and the counts it named start afresh (R1:
-    /// between two confirmations, never more than the thresholds). An item
-    /// shown that the plan no longer holds (its node gone, or neither
-    /// waiting to be planned nor in the journal) is not approved: its mark
-    /// ends with the answer, so nothing carries a change that is not
-    /// there. An item planned now that the question did not show is not
+    /// between two confirmations, never more than the thresholds). The
+    /// answer is taken before the pass plans anything, so an item whose
+    /// change went away (put back on Hearth, say) loses its approval at
+    /// its plan in this pass (`approvals_ended_by`). An item shown whose
+    /// change was already carried out, or whose node is gone, is approved
+    /// too and carries nothing: its print was of the state before the
+    /// change, which the change itself ended, and node numbers are never
+    /// given again. An item planned now that the question did not show is not
     /// approved: the count after this counts it, and asks about it once it
     /// is over the line.
     ///
@@ -1058,18 +1060,6 @@ impl<S: Store> Engine<S> {
     ) -> EngineResult<()> {
         let mut b = Vec::new();
         let kept = self.store.mass_counts()?;
-        // What the plan holds: the nodes waiting to be planned and those
-        // of the operations in the journal.
-        let mut held: BTreeSet<NodeId> = self.nodes_in_flight(&self.store.ops()?)?;
-        let mut after = None;
-        loop {
-            let page = self.store.dirty(after, DIRTY_PAGE)?;
-            let Some(last) = page.last().copied() else {
-                break;
-            };
-            after = Some(last);
-            held.extend(page);
-        }
         for ((mount, side), items) in answer.items {
             let row = kept.iter().find(|r| r.mount == mount && r.side == side);
             let ran_out = row.is_some_and(|r| self.quiet_ran_out(r, clock));
@@ -1090,16 +1080,6 @@ impl<S: Store> Engine<S> {
                     *kind,
                     *print,
                 ));
-                // A file below a folder's delete is held by the folder's
-                // operation; it counts as held while its node is there.
-                let holds = if *kind == OpKind::DeleteRemoteFolder {
-                    self.store.node(*n)?.is_some()
-                } else {
-                    held.contains(n) && self.store.node(*n)?.is_some()
-                };
-                if !holds {
-                    b.push(Write::DelApprovedMassCounted(*n));
-                }
             }
             // An item counted since the last answer that the question
             // did not show stays counted, not approved, and stays in the
@@ -1353,25 +1333,7 @@ impl<S: Store> Engine<S> {
         fresh: &BTreeSet<NodeId>,
         ran_out: &BTreeSet<(MountId, Side)>,
     ) -> EngineResult<u64> {
-        let mut going = BTreeSet::new();
-        for s in [Side::Local, Side::Remote] {
-            if ran_out.contains(&(mount.clone(), s)) {
-                continue;
-            }
-            for x in self.store.mass_approved_nodes(mount, s)? {
-                let removal = self.store.mass_counted(mount, s, x)?.is_some_and(|m| {
-                    matches!(
-                        m.kind,
-                        Some(
-                            OpKind::DeleteLocal | OpKind::DeleteRemote | OpKind::DeleteRemoteFolder
-                        )
-                    )
-                });
-                if removal && files.contains(&x) {
-                    going.insert(x);
-                }
-            }
-        }
+        // This count's items: those counted before, and this pass's.
         let mut counted: BTreeSet<NodeId> = if ran_out.contains(&(mount.clone(), side)) {
             BTreeSet::new()
         } else {
@@ -1381,6 +1343,35 @@ impl<S: Store> Engine<S> {
                 .collect()
         };
         counted.extend(fresh.iter().copied());
+        // Files an approval carries for a removal not yet carried out, and
+        // which this count does not hold afresh: an item counted again in
+        // this pass (its approved change no longer as shown) still has its
+        // approved mark until the pass is written, and is this count's
+        // planned change, which stays in the line as every planned one
+        // does (the ruling's 351 of 400). Taken for going, the question
+        // named 60 files against a line of 1 (the simulator's seed 20607).
+        let mut going = BTreeSet::new();
+        for s in [Side::Local, Side::Remote] {
+            if ran_out.contains(&(mount.clone(), s)) {
+                continue;
+            }
+            for x in self.store.mass_approved_nodes(mount, s)? {
+                if counted.contains(&x) || !files.contains(&x) {
+                    continue;
+                }
+                let removal = self.store.mass_counted(mount, s, x)?.is_some_and(|m| {
+                    matches!(
+                        m.kind,
+                        Some(
+                            OpKind::DeleteLocal | OpKind::DeleteRemote | OpKind::DeleteRemoteFolder
+                        )
+                    )
+                });
+                if removal {
+                    going.insert(x);
+                }
+            }
+        }
         let left = counted.iter().filter(|x| !files.contains(x)).count();
         let stay = files.len().saturating_sub(going.len());
         Ok(u64::try_from(stay.saturating_add(left)).unwrap_or(u64::MAX))

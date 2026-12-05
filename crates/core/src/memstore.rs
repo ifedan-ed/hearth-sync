@@ -138,6 +138,12 @@ impl MemStore {
                     st.temps.insert(o.id, t);
                 }
             }
+            // And its pictures of Hearth's entries, with their folders.
+            for rec in self.nodes.values() {
+                if let Some(r) = &rec.remote {
+                    st.pictured_parents.insert(r.id.clone(), r.parent.clone());
+                }
+            }
             self.witness = Some(DurabilityWitness(std::sync::Arc::new(
                 std::sync::Mutex::new(st),
             )));
@@ -261,6 +267,9 @@ impl MemStore {
                     st.pending_temps.push((o.id, temp));
                 }
                 Write::DelOp(id) => st.pending_temps.push((*id, None)),
+                Write::PutRemote(r) => {
+                    st.pictured_parents.insert(r.id.clone(), r.parent.clone());
+                }
                 // The place a download's file goes aside to, written before
                 // the rename: the temp exception ends (the engine's rule).
                 Write::PutTransfer(t) if t.aside.is_some() => st.pending_temps.push((t.op, None)),
