@@ -2671,6 +2671,19 @@ replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
 
+### A folder renamed, then made a file (the simulator's seed 22756; 2026-12-05)
+
+Offline, Desk's person renamed the folder `.hidden` to `a*b` and then
+made `a*b` a file. The engine, which looked between the two acts, sent
+the rename (the folder's entry moved to `a*b`) before the folder's
+delete and the new file. `check_folder_deletes` reported every move of a
+folder its person deleted ("what is made after it is a new folder"), but
+this move is the person's own, made before the delete: the entry goes to
+a place its item had (`EntryPlaces`), and no folder made anew takes it.
+Now such a move passes; a move to any other place stays the finding.
+`sim_22756_a_folder_renamed_then_made_a_file_may_be_moved_first`
+(failing on d189c46: .work/logs3/s22756-old.log).
+
 ### Names on real disks (the lead, 2026-12-05, GitHub run 47503601807)
 
 Measured on real NTFS and APFS: NTFS keeps apart `K\u{212a}`/`kk`,

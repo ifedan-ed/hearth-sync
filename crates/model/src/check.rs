@@ -3414,11 +3414,19 @@ pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
         let Some((dev, w)) = carried_write(&step.event) else {
             continue;
         };
+        // (Not where the move is its person's own rename before the
+        // delete: the folder was at the target, and the delete follows
+        // there; the simulator's seed 22756, `.hidden` renamed `a*b` and
+        // then made a file.)
         if let WriteOp::Move(to) = &w.op
             && let Some(entry) = w.entry
             && deleted_folders
                 .get(dev)
                 .is_some_and(|ids| ids.contains(&entry))
+            && !places
+                .of(dev, entry)
+                .iter()
+                .any(|p| nfc_path(p) == nfc_path(to))
         {
             out.push(violation(
                 Guarantee::I1,
