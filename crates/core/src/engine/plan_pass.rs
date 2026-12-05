@@ -953,10 +953,15 @@ impl<S: Store> Engine<S> {
             // Each item shown, as it was shown. One of a database older
             // than schema 14 has no kind to carry: it is left counted, and
             // its next plan counts it afresh (in doubt, the guard asks).
+            // An item whose node is gone (a removal carried out before
+            // the question) is approved too: left unapproved, it stayed
+            // one of the count's own, and the next crossing's denominator
+            // counted it among the mount's files at the time (a line too
+            // high: 190 of 740 files went with no question, judged
+            // against 800). Node numbers are never given again, so its
+            // mark carries nothing; it ends with the count.
             for (n, (kind, print)) in &items {
-                if let Some(kind) = kind
-                    && self.store.node(*n)?.is_some()
-                {
+                if let Some(kind) = kind {
                     b.push(Write::ApproveMassItem(
                         mount.clone(),
                         side,
