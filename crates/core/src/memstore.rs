@@ -61,6 +61,9 @@ pub struct MemStore {
     removal_approvals: BTreeMap<NodeId, Hash>,
     swap_members: BTreeMap<(OpId, u32), SwapMemberRow>,
     fail_after: Option<usize>,
+    /// Whether the reads of the mass-change guard's marks fail
+    /// (`fail_counted_item_reads`); off unless a test asks.
+    fail_item_reads: bool,
     /// The undo lists of the batches applied since the last `sync`, oldest
     /// first: what a power cut may still take away.
     unsynced: Vec<Vec<Undo>>,
@@ -292,6 +295,24 @@ impl MemStore {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .cut();
         }
+    }
+
+    /// Makes every read of the mass-change guard's marks (`mass_counted`,
+    /// `mass_counted_nodes`, `mass_counted_at`, `mass_approved_nodes`)
+    /// answer `StoreError::Injected` while `on`, the rest of the store
+    /// answering as before: the tests of the guard's error path (a read
+    /// that fails stops the pass, and is never taken for "no mark").
+    pub fn fail_counted_item_reads(&mut self, on: bool) {
+        self.fail_item_reads = on;
+    }
+
+    /// The injected failure of a read of the guard's marks, if a test
+    /// asked for one (`fail_counted_item_reads`).
+    fn item_read(&self) -> StoreResult<()> {
+        if self.fail_item_reads {
+            return Err(StoreError::Injected);
+        }
+        Ok(())
     }
 
     /// How many batches a power cut could take away now.
@@ -1063,10 +1084,12 @@ impl Store for MemStore {
         side: Side,
         node: NodeId,
     ) -> StoreResult<Option<MassItem>> {
+        self.item_read()?;
         Ok(self.mass_counted.get(&(mount.clone(), side, node)).cloned())
     }
 
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        self.item_read()?;
         Ok(self
             .mass_counted
             .iter()
@@ -1081,6 +1104,7 @@ impl Store for MemStore {
         side: Side,
         place: &str,
     ) -> StoreResult<Option<NodeId>> {
+        self.item_read()?;
         Ok(self
             .mass_counted
             .iter()
@@ -1091,6 +1115,7 @@ impl Store for MemStore {
     }
 
     fn mass_approved_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        self.item_read()?;
         Ok(self
             .mass_counted
             .iter()

@@ -121,8 +121,27 @@ pub enum Checked {
     /// the device verified the download by size and etag only, and its
     /// base records the hash the device computed, which Hearth's hash is
     /// compared with when it comes. The plan's words: "verified by size
-    /// and etag only, and says so" (docs/sync.md 4.5 item 2).
+    /// and etag only, and says so" (docs/sync.md 4.5 item 2). Also while
+    /// Hearth's hash, come later for the same etag, is not the base's:
+    /// until the second download is verified (R19, `checked_by`).
     SizeAndEtagOnly,
+}
+
+/// What a synced file's base stands checked by against Hearth's picture
+/// of the entry (R19). By hash when Hearth has one and, for the base's own
+/// etag, it is the base's hash. Hearth's hash for that same etag that is
+/// not the base's says the bytes the device verified by size and etag
+/// were wrong: the copy is downloaded again, and until that download is
+/// verified it stands checked by size and etag only (it was never checked
+/// by hash; read as `Hash`, the observation claimed a check that failed).
+/// A newer etag on Hearth is a change to come, judged as before by
+/// whether Hearth has a hash for it.
+fn checked_by(s: &crate::tree::SyncedRow, r: &crate::tree::RemoteRow) -> Checked {
+    match r.hash {
+        None => Checked::SizeAndEtagOnly,
+        Some(h) if r.etag == s.remote_etag && s.hash != Some(h) => Checked::SizeAndEtagOnly,
+        Some(_) => Checked::Hash,
+    }
 }
 
 /// The base of a node.
@@ -399,11 +418,7 @@ pub fn observe(
                 local_file_id: s.local_file_id,
                 checked: match &rec.remote {
                     Some(r) if s.kind == Kind::File && r.kind == Kind::File => {
-                        Some(if r.hash.is_some() {
-                            Checked::Hash
-                        } else {
-                            Checked::SizeAndEtagOnly
-                        })
+                        Some(checked_by(s, r))
                     }
                     _ => None,
                 },

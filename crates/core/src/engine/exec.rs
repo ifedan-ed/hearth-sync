@@ -683,7 +683,10 @@ impl<S: Store> Engine<S> {
         // seed 20619: the answer's downloads, journaled, then ran into a
         // folder Hearth had moved). Every other operation the same news
         // overtook goes back with it (`turn_back_overtaken_approvals`).
-        if !self.approvals_no_longer_as_shown(&op)?.is_empty() {
+        // A counted item heard in another mount since it was counted (the
+        // lead's ruling on the R1 property's case e2) is overtaken the same
+        // way: it leaves the old count and is counted afresh where it is.
+        if !self.overtaken_marks(&op)?.is_empty() {
             self.turn_back_overtaken_approvals(env)?;
             return Ok(());
         }
@@ -694,7 +697,9 @@ impl<S: Store> Engine<S> {
     /// The mass-change guard's point 5 (docs/core-design.md): every
     /// operation in the journal that has not begun and whose approved
     /// change is no longer as the question showed it
-    /// (`approvals_no_longer_as_shown`) loses that approval and goes back
+    /// (`approvals_no_longer_as_shown`) loses that approval, and every one
+    /// whose counted item has left the mount it was counted in
+    /// (`counted_in_a_mount_left`) leaves that count, and goes back
     /// to the plan, all of them at once, so that the next pass counts
     /// what overtook them together and asks before the first of it runs.
     /// Turned back one at a time, at each one's own step, each was
@@ -713,16 +718,11 @@ impl<S: Store> Engine<S> {
             if self.turned_back.contains(&op.id) {
                 continue;
             }
-            let stale = self.approvals_no_longer_as_shown(&op)?;
-            if stale.is_empty() {
+            let ends = self.overtaken_marks(&op)?;
+            if ends.is_empty() {
                 continue;
             }
-            self.commit(
-                stale
-                    .into_iter()
-                    .map(Write::DelApprovedMassCounted)
-                    .collect(),
-            )?;
+            self.commit(ends)?;
             self.turn_back(env, op)?;
         }
         Ok(())
@@ -3186,6 +3186,16 @@ impl<S: Store> Engine<S> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
         };
+        // E84 (the lead's ruling): a creation possibly sent before (tried,
+        // or kept by `start_recover` across a stop whose record of the
+        // answer was lost) is settled from the feed first, whatever the
+        // file is now: Hearth may hold it already, and then it is this
+        // device's own file, adopted with no transfer (3.5's creation row,
+        // the state of a lost database), never created again to be
+        // refused 409 `exists`.
+        if op.kind == OpKind::UploadNew && op.state == OpState::Planned && op.attempt > 0 {
+            return self.settle_own_upload(&op, &rec, rec.local.as_ref());
+        }
         let as_planned = rec
             .local
             .clone()
@@ -3964,15 +3974,12 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         // Tried before (a lost answer, or a stop: `start_recover` keeps the
-        // operation): the folder may exist on Hearth already. If the
-        // person removed or moved the folder since, what Hearth made is
-        // settled first (8.5), so it is never taken for somebody else's
-        // new folder and made again on the device.
-        let at_target = rec.local.as_ref().is_some_and(|l| {
-            l.parent == op.target_parent
-                && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name))
-        });
-        if op.attempt > 0 && !at_target {
+        // operation): the folder may exist on Hearth already. What Hearth
+        // made is settled first (8.5), wherever the folder is now on the
+        // device: moved or removed since, so it is never taken for
+        // somebody else's new folder and made again on the device; still
+        // there, so it is one folder, never made again (E84).
+        if op.attempt > 0 {
             return self.settle_own_upload(op, &rec, rec.local.as_ref());
         }
         let Some(l) = rec.local.clone() else {
