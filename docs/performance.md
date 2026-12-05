@@ -6,6 +6,28 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: the seventh review's F4: the sweep for overtaken approvals, before and after (counts, not times)
+
+The reviewer's speed probe (`review-core13/.work/tools/rc13_speed.rs`,
+counters of the plan passes and of the operations the look for an
+overtaken approval reads), a first sync of 3,000 files, release, on the
+test machine (which takes no timings: these are counts):
+
+| head | budget | plan passes | operations looked at | a file |
+| --- | --- | --- | --- | --- |
+| 6f067cd (the sweep at the start of every pass) | 1,000 | 15,006 | 13,471,176 | 4,490 |
+| 6f067cd | 100 | 15,006 | 1,493,389 | 497 |
+| this round (the look at an operation's own step only) | 1,000 | 15,006 | 12,001 | 4 |
+| this round | 100 | 15,006 | 12,001 | 4 |
+
+Logs: the reviewer's `review-core13/.work/speed.log` (before) and the
+engine author's `.work/f5-speed-after.log` (after; its second probe,
+the line while a count grows, does not settle within the kit's step
+bound, as in the reviewer's run). The quiet day's look at the journal
+(`count_waits_in_journal`) reads every operation once per count per
+pass and per reading of the slow timer: two point reads each, up to
+`max_ops_in_flight` operations, only while a count exists.
+
 ## 2026-12-05: a mount's folder known by what it holds is read with the folder above (volumes without birth times): not measured
 
 On a volume that keeps no birth times, every read of a folder that

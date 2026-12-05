@@ -154,6 +154,17 @@ struct Fail {
     no_permission: bool,
 }
 
+/// Whether a counted operation has begun its change, for the mass-change
+/// guard: a download from its swap, any other kind after its first step.
+/// One that has begun finishes the change it was counted or approved for
+/// (point 5); one that has not can go back to the plan.
+pub(super) fn begun_for_mass(op: &OpRow) -> bool {
+    match op.kind {
+        OpKind::Download => op.state >= OpState::Swapping,
+        _ => op.state != OpState::Planned,
+    }
+}
+
 impl Fail {
     fn new(failure: Failure) -> Fail {
         Fail {
@@ -528,7 +539,7 @@ impl<S: Store> Engine<S> {
     /// the batch that records what it changed (`w`), and its node is
     /// planned again. A transfer that verified ends the count of failed
     /// ones; a request that went through ends a refusal's hold.
-    fn op_done(&mut self, op: &OpRow, w: Batch) -> EngineResult<()> {
+    fn op_done(&mut self, op: &OpRow, w: Batch, clock: &dyn crate::env::Clock) -> EngineResult<()> {
         // A transfer that verified ends the count of failed ones;
         // a request that went through ends a refusal's hold.
         self.mismatches.remove(&op.node);
@@ -549,6 +560,9 @@ impl<S: Store> Engine<S> {
         // Taken before the batch is committed: the node's place as it was.
         let freed = self.name_freed_for_a_waiting_spelling(op, &w)?;
         let mut b = vec![Write::DelOp(op.id)];
+        // A counted change carried out: its count's quiet day starts again
+        // from here (the lead's ruling on the seventh review's F1).
+        b.extend(self.carried_out_for_a_count(op, clock)?);
         b.extend(covered.into_iter().map(Write::DelApprovedMassCounted));
         let gone = w
             .iter()
@@ -573,9 +587,8 @@ impl<S: Store> Engine<S> {
             self.refused_moves.remove(&op.node);
         }
         self.refused_against_held_rights.remove(&op.node);
-        for n in std::mem::take(&mut self.circle_refused_first) {
-            self.refused_against_held_rights
-                .insert(n, super::RefusedChange::circle());
+        for (n, change) in std::mem::take(&mut self.circle_refused_first) {
+            self.refused_against_held_rights.insert(n, change);
         }
         // The step the outside held up has gone through: the next save
         // is counted as on any file (the fourth review, N4).
@@ -710,10 +723,20 @@ impl<S: Store> Engine<S> {
                     .map(Write::DelApprovedMassCounted)
                     .collect(),
             )?;
-            self.fail_op(env, op.clone(), Fail::replan())?;
-            if self.store.op(op.id)?.is_some() {
-                self.turned_back.insert(op.id);
-            }
+            self.turn_back(env, op)?;
+        }
+        Ok(())
+    }
+
+    /// Turns an operation that has not begun back to the plan, for the
+    /// mass-change guard (point 5): its node is planned again and counted
+    /// afresh; one still leaving the journal (a download's temp file being
+    /// cleared) holds the passes back (`turned_back_still_leaving`).
+    pub(super) fn turn_back(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
+        let id = op.id;
+        self.fail_op(env, op, Fail::replan())?;
+        if self.store.op(id)?.is_some() {
+            self.turned_back.insert(id);
         }
         Ok(())
     }
@@ -762,7 +785,7 @@ impl<S: Store> Engine<S> {
     ) -> EngineResult<()> {
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
-            Outcome::Done(w) => self.op_done(op, w)?,
+            Outcome::Done(w) => self.op_done(op, w, env.clock)?,
             Outcome::Listed(w, kind, why) => {
                 self.runtime.remove(&op.id);
                 let mut b = vec![Write::DelOp(op.id)];
@@ -1361,7 +1384,7 @@ impl<S: Store> Engine<S> {
             }
             self.aborts_answered.remove(&op.id);
             if let Outcome::Done(w) = self.own_write_settled(&op, &rec, rec.local.as_ref())? {
-                return self.op_done(&op, w);
+                return self.op_done(&op, w, env.clock);
             }
         }
         self.leave_after_giving_up(env, &op)

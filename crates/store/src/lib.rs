@@ -427,18 +427,24 @@ impl SqliteStore {
             }
             // A new item, or a new change of one an approval carried; an
             // item counted since the approval stays as it was.
-            Write::PutMassCounted(m, side, n, kind) => Self::exec(
+            Write::PutMassCounted(m, side, n, kind, place) => Self::exec(
                 tx,
-                "INSERT INTO mass_counted(mount, side, node, approved, kind, shown) \
-                 VALUES (?1, ?2, ?3, 0, ?4, NULL) \
+                "INSERT INTO mass_counted(mount, side, node, approved, kind, shown, place) \
+                 VALUES (?1, ?2, ?3, 0, ?4, NULL, ?5) \
                  ON CONFLICT(mount, side, node) DO UPDATE SET approved = 0, kind = ?4, \
-                 shown = NULL WHERE approved = 1",
+                 shown = NULL, place = ?5 WHERE approved = 1",
                 params![
                     m.0,
                     side_code(*side),
                     int(n.0, "id")?,
-                    i64::from(kind.code())
+                    i64::from(kind.code()),
+                    place
                 ],
+            ),
+            Write::DelMassCounted(m, side, n) => Self::exec(
+                tx,
+                "DELETE FROM mass_counted WHERE mount = ?1 AND side = ?2 AND node = ?3",
+                params![m.0, side_code(*side), int(n.0, "id")?],
             ),
             Write::ApproveMassItem(m, side, n, kind, shown) => Self::exec(
                 tx,
@@ -888,7 +894,7 @@ impl Store for SqliteStore {
         let row = self
             .conn
             .prepare_cached(
-                "SELECT approved, kind, shown FROM mass_counted \
+                "SELECT approved, kind, shown, place FROM mass_counted \
                  WHERE mount = ?1 AND side = ?2 AND node = ?3",
             )
             .map_err(sql_err)?
@@ -897,11 +903,32 @@ impl Store for SqliteStore {
                     r.get::<_, i64>(0)?,
                     r.get::<_, Option<i64>>(1)?,
                     r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
                 ))
             })
             .optional()
             .map_err(sql_err)?;
-        row.map(|(a, k, p)| mass_item(a, k, p)).transpose()
+        row.map(|(a, k, p, at)| mass_item(a, k, p, at)).transpose()
+    }
+
+    fn mass_counted_at(
+        &self,
+        mount: &MountId,
+        side: Side,
+        place: &str,
+    ) -> StoreResult<Option<NodeId>> {
+        let node: Option<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT node FROM mass_counted \
+                 WHERE mount = ?1 AND side = ?2 AND place = ?3 AND approved = 0 \
+                 ORDER BY node LIMIT 1",
+            )
+            .map_err(sql_err)?
+            .query_row(params![mount.0, side_code(side), place], |r| r.get(0))
+            .optional()
+            .map_err(sql_err)?;
+        node.map(|n| uint(n, "node id").map(NodeId)).transpose()
     }
 
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {

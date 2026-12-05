@@ -472,7 +472,7 @@ pub struct Engine<S: Store> {
     /// `refused_against_held_rights` when the circle's operation leaves
     /// the journal (`op_done`, which ends the notes of an operation's
     /// node), so that its second refusal is undone by R18.
-    circle_refused_first: Vec<NodeId>,
+    circle_refused_first: Vec<(NodeId, RefusedChange)>,
     orphan_temps_pending: bool,
     /// Items found under one of the engine's moving names that no node or
     /// operation names (`names::is_moving_name`): a person's item a crash
@@ -1101,6 +1101,14 @@ impl<S: Store> Engine<S> {
     /// stopped with `dirty mark on missing nN` (the simulator's E20).
     fn forget_node(&mut self, n: NodeId) {
         Self::unlist(&mut self.blocked_on, &mut self.listed_for, n);
+        // The records of the nodes listed against this one go with it.
+        // Equivalent to keeping them (mutant RC27, shown by a probe run
+        // over the core suite that compared both answers at every reading,
+        // f3-rc27-probe-core.log): the only reader is the planner's
+        // `cannot_sync`, which answers alike for a holder that is gone
+        // (it has no listing) and for none; and each such node is woken by
+        // this removal and its record written anew at its next plan. Kept
+        // so that the memory holds no node that is gone.
         for listed in self.listed_for.remove(&n).unwrap_or_default() {
             self.blocked_on.remove(&listed);
         }
@@ -1467,6 +1475,14 @@ impl<S: Store> Engine<S> {
         n: NodeId,
         holder: NodeId,
     ) {
+        // Untested branch (mutant RC28): every node listed here was
+        // unlisted earlier in the same pass (`plan_pass`, before each
+        // plan), except a node decided in the pass's count ahead, which is
+        // planned for the count alone; no scene and no property case has a
+        // node listed against one holder and then, in a count ahead, against
+        // another (a probe over the core suite never met an old holder
+        // here: f3-rc28-probe-core.log). Kept so that a node's records
+        // never name two holders.
         Self::unlist(blocked_on, listed_for, n);
         blocked_on.insert(n, holder);
         listed_for.entry(holder).or_default().insert(n);
@@ -1620,7 +1636,7 @@ impl<S: Store> Engine<S> {
             self.next_problem_retry_ns = Some(now + secs(self.cfg.problem_retry_s));
             // The mass-change counts' quiet periods are read and stored
             // (R1), so a reboot loses at most one period of quiet time.
-            self.read_quiet_periods(env.clock)?;
+            self.read_quiet_periods(env)?;
             // The slow timer tries again what waits for a lock or a full
             // quota, and nothing else (R25): also an upload for owners
             // whose quota was full (14.2: "until the quota or the usage
@@ -1768,22 +1784,35 @@ impl RefusedChange {
         }
     }
 
-    /// Whether a planned step is this same change. A circle (R53) is
-    /// noted by its kind alone (`RefusedChange::circle`): the member it is
-    /// journaled on, and so its place, may change when it is planned
-    /// again, while the change is the same swap.
-    pub(super) fn is(&self, op: &crate::plan::PlannedOp) -> bool {
-        self.kind == op.kind
-            && (self.kind == OpKind::SwapRemote
-                || (self.target_parent == op.target_parent && self.target_name == op.target_name))
+    /// Whether node `n`'s planned step is this same change. A circle
+    /// (R53) is noted on each member with the place it gives that member
+    /// (`RefusedChange::circle`): the member the circle is journaled on may
+    /// change when it is planned again, so the circle planned is the same
+    /// one where it gives `n` the same place. Noted by the kind alone, a
+    /// circle the person changed after a first refusal (made a circle of
+    /// three) was taken for the same one and undone at its own first
+    /// refusal, with no read of the mounts (the seventh review, F5).
+    pub(super) fn is(&self, n: NodeId, op: &crate::plan::PlannedOp) -> bool {
+        if self.kind != op.kind {
+            return false;
+        }
+        if self.kind == OpKind::SwapRemote {
+            return op.swap.iter().any(|m| {
+                m.node == n
+                    && m.to_parent == self.target_parent
+                    && self.target_name.as_deref() == Some(m.to_name.as_str())
+            });
+        }
+        self.target_parent == op.target_parent && self.target_name == op.target_name
     }
 
-    /// The note of a circle's refusal, for each of its members.
-    pub(super) fn circle() -> RefusedChange {
+    /// The note of a circle's refusal for one member: the place the circle
+    /// gives it.
+    pub(super) fn circle(m: &crate::tree::SwapMemberRow) -> RefusedChange {
         RefusedChange {
             kind: OpKind::SwapRemote,
-            target_parent: None,
-            target_name: None,
+            target_parent: m.to_parent,
+            target_name: Some(m.to_name.clone()),
         }
     }
 

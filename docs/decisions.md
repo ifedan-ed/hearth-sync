@@ -2,6 +2,88 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the seventh review (origin/review-core13, c3ec4f0, of 6f067cd): the quiet day from what is carried out, approvals end with it, each file counted once, the sweep at an operation's step
+
+The review's scenes are kept as `tests/rc13_probes.rs` and its two
+shrunk property cases at the end of `tests/props_r1.rs`; at 6f067cd seven
+fail (f5-rc13-before.log): q1, q2, l2, n5, n6 and both shrunk cases. Two
+are adopted with their ends changed by the lead's rulings: n6 (the
+review's N5, ruled a limit: a web edit does not reach the moved file
+listed `read_only_move`, by I10, and the listing stays while it holds)
+and q2 (the approval ends with its count's quiet day, so the question
+may come while Hearth is still not reached; what is asked is that it
+comes before any of the sixty goes). docs/core-design.md, the guard's
+points 1, 5 and 6, says each rule.
+
+- F1 (blocking), the lead's ruling: a count's quiet day runs from its
+  last counted change carried out (`carried_out_for_a_count`, at every
+  operation done that carries one of its items), and a count never runs
+  out while an item it counts waits in the journal
+  (`count_waits_in_journal`). Its second shrunk shape (home, moves, a
+  day, budget 8) passes with the same change; it was the count of the
+  first ending a day after its plan while its items waited.
+- F2: an answer starts the answered count's reading (a count first met
+  at the question gets a row); a count that ends by its quiet day sends
+  back to the plan what its approvals let into the journal and is not
+  begun (`end_count`), to be counted afresh. Approvals held in the
+  journal do not keep the count alive; counted items do.
+- F3, the lead's ruling (fixed, not a limit: the person is never shown a
+  false number): a count's item is a file, known by its place (its whole
+  path within the mount, NFC, as the side it was counted on names it;
+  schema 18, `MassItem::place`, `Store::mass_counted_at`,
+  `Write::DelMassCounted`). Keyed by the path, not by the folder's node:
+  a folder above can come back as a new node too (rc13_l2 is a share's
+  files removed and put back; the lead's point). A new node counted at
+  the place of an item whose node is gone takes that item over, and the
+  line counts it once; a node still in the tree under another name is
+  another file, so a new file at its old place is new.
+- F4: the sweep for overtaken approvals runs at an operation's own step
+  only (it was taken out of the pass's start in this round before the
+  review reached the author): 13,471,176 operation looks become 12,001 on
+  the reviewer's probe (docs/performance.md). Scene that it still
+  happens where needed: `rc12_c3` and `mass_guard_edges`' download part
+  way.
+- F5: a circle's note is of its members and the places it gives each
+  (`RefusedChange::circle(member)`; the same circle refused again is one
+  whose every member is noted with this circle's place), so another
+  circle after a first refusal has its own first try (rc13_n5).
+- F6: docs/progress.md lists the public changes (the round's entry).
+- N1: the count's number is still kept beside its marks and equal to
+  them on every path read; reading it from the marks is the next step if
+  a path is found where they part (not changed now: no run shows one).
+- N2: a waiting node keeps its approval when its print changes until it
+  is planned for an operation (`approvals_ended_by`); point 4 now says so
+  plainly: such an approval can carry nothing, since the operation it
+  would let through is judged by its print at its own step
+  (`approvals_no_longer_as_shown`) and at the count. Its one effect is in
+  the line's "going" set, the safe side.
+- N3: the judge's tree at a question adds paths the synced tree may not
+  hold yet; it loosens the judge, never the engine. Kept, written in the
+  property's text.
+- N4: the generator's reach is as the review lists; the scenes of the
+  shapes it does not make are kept (`rc13_probes`).
+- N5 (the lead's ruling): a limit, as above.
+- N6: the kit asks 191 of 200 as ruled.
+
+The property itself, run to 20,000 cases in this round, found faults of
+its own judge, each kept as a named case at the end of `props_r1.rs`
+with the correction: a case's copy of the template shared the
+template's durability witness (each case now has its own, seeded with
+the store's pictures); a web move's source path was judged as a
+removal; the tree kept from a question, from a run's start and from the
+last rest (what the engine plans against); a standing question keeps
+its window through a day; conflict copies are files of the line. And
+one engine fault of this round's own code, found before it was pushed:
+a file put back at its place was counted both as staying and as an item
+that left (`regression_r1_files_put_back_are_not_also_counted_as_left`).
+At this round's code, 20,000 cases pass (f5-props-20000c.log).
+
+The reviewer's guard mutants not caught by the property in 2,000 cases,
+each against the suite (the scenes count, as the lead allowed):
+P2a is MG1 (killed by `rc12_a2`), P2b is MG2 (`rv8_mass`), P3b is MG14,
+P4a is MG3 (`rc12_a1`), P5a is MG15, P5b is MG9 (`faults`), P5c is MG7,
+P5d is MG8; their results are in the end-head mutant run.
+
 ## 2026-12-05: NTFS keeps two Unicode forms of a name as two files: `VolumeRules::WINDOWS` says so (the lead's ruling on the real-disk measurements)
 
 Measured by `two_spellings_of_a_name_are_what_the_engines_rules_say`

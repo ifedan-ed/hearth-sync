@@ -558,12 +558,17 @@ impl<S: Store> Engine<S> {
                 // circle once more where the rights allow it; a second
                 // such refusal is undone below (R18). Before, the first
                 // refusal undid the person's swap at once.
-                let noted = members.iter().any(|m| {
+                // The same circle refused before: every member noted with
+                // the place this circle gives it.
+                let noted = members.iter().all(|m| {
                     self.refused_against_held_rights.get(&m.node)
-                        == Some(&crate::engine::RefusedChange::circle())
+                        == Some(&crate::engine::RefusedChange::circle(m))
                 });
                 if !noted && self.held_rights_allow(op)? {
-                    self.circle_refused_first = members.iter().map(|m| m.node).collect();
+                    self.circle_refused_first = members
+                        .iter()
+                        .map(|m| (m.node, crate::engine::RefusedChange::circle(m)))
+                        .collect();
                     self.mounts_stale = true;
                     for m in others {
                         b.push(Write::MarkDirty(m.node));

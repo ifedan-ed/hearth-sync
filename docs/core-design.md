@@ -860,8 +860,15 @@ A hold keeps names and moves, never unsent content.
      its changes (R1 counts files), as a mark in the store
      (`Write::PutMassCounted`, written in the batch that journals what it
      counts), so an item planned again after a refusal, a restart or a
-     resync is not counted twice (E31). The count is the number of its
-     marks.
+     resync is not counted twice (E31). A file is known by its place, its
+     whole path within the mount in NFC as that side names it
+     (`MassItem::place`, schema 18): a file removed, put back (a new
+     node) and removed again is the item the count holds, which takes
+     the new node (`Write::DelMassCounted`, `Store::mass_counted_at`;
+     only from a node that is gone: a node still in the tree under
+     another name is another file). Keyed by nodes, a share of five
+     files removed and put back eleven times asked about "55 of 55" (the
+     seventh review, F3). The count is the number of its marks.
   2. The line is computed at every pass that counts a change into a
      count over the absolute threshold, from the store as it is then
      (never kept from an earlier pass): the files of that
@@ -896,8 +903,10 @@ A hold keeps names and moves, never unsent content.
      forgotten (`Write::DelNode`), and when its count ends. A node that
      waits, is listed or is not yet decidable keeps it: the change still
      stands, held up (ended there, an item that waits would be asked
-     about, approved, and asked about again, with no end); it still loses
-     it when its print changes and when its count ends. An item whose
+     about, approved, and asked about again, with no end); it loses it
+     at its next plan for an operation if its print changed meanwhile,
+     and when its count ends. Kept meanwhile, it carries nothing: an
+     operation is judged by its print at its own step. An item whose
      approval ended is counted afresh at its next counted change.
   5. "Before the first removal" (R1, R52). A paused engine carries out
      nothing. An operation in the journal that has not begun (a download
@@ -905,7 +914,9 @@ A hold keeps names and moves, never unsent content.
      whose approved items are no longer as shown is turned back, all
      such operations together, at the step of the first one found (the
      plan pass that follows the news plans nothing of a node in the
-     journal; `turn_back_overtaken_approvals`), and the pass
+     journal; `turn_back_overtaken_approvals`; looked for only at an
+     operation's own step, never per pass: the seventh review's F4), and
+     the pass
      journals no counted change while one of them is still leaving the
      journal (a download's temp file being cleared): what overtook them
      is counted in one pass and asked about before any of it runs. An
@@ -916,13 +927,23 @@ A hold keeps names and moves, never unsent content.
      alone, before it journals anything; what it counts is recorded, so
      the next cut pass of the same burst finds nothing new and does not
      plan ahead again.
-  6. A count ends after `mass_change_quiet_s` (at least a day) with no
-     counted change in that mount and side, with all its marks, approved
-     ones included (R1, Maintainer 2026-11-28: "fewer questions"), measured
-     on the machine's elapsed time (`Clock::monotonic_ns`, `QuietStamp`),
-     never on the wall clock; across a reboot only the time the machine
-     ran counts; a count the guard asks about keeps no reading and does
-     not run out while the question stands.
+  6. A count ends after `mass_change_quiet_s` (at least a day) since its
+     last counted change carried out (its reading starts with its first
+     item and again at every operation done that carries one of its
+     items, `carried_out_for_a_count`), and never while an item it counts
+     waits in the journal (the lead's ruling of 2026-12-05 on the seventh
+     review's F1: measured from the plan, a count ran out while its
+     removals waited for Hearth, and the next fifty went within the
+     hour). It ends with all its marks, approved ones included, and what
+     its approvals let into the journal and is not begun goes back to the
+     plan, to be counted afresh (`end_count`, F2). An answer starts the
+     answered count's reading (a count first met at the question gets a
+     row), so an approval ends a quiet day after the last change carried
+     out. Measured on the machine's elapsed time (`Clock::monotonic_ns`,
+     `QuietStamp`), never on the wall clock; across a reboot only the
+     time the machine ran counts; a count the guard asks about keeps no
+     reading and does not run out while the question stands (R1, Maintainer
+     2026-11-28: "fewer questions").
   Seen from outside (the property `r1_never_more_than_the_line_between_two_answers`):
   between two answers taken for a mount and side, no more than the line
   is removed or overwritten there without a question, and no question

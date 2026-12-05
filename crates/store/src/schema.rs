@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 17;
+pub(crate) const CURRENT: i64 = 18;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -539,6 +539,37 @@ fn to_v16(conn: &Connection) -> StoreResult<()> {
 /// that the next newer engine stopped for a change it never made.
 const V17: &str = "";
 
+/// Version 18 (the seventh review, F3): a mass-change count's item keeps
+/// its place, the whole path of the file within the mount (`MassItem::
+/// place`), so that a file removed, put back and removed again is counted
+/// once, though it comes back as a new node; looked up by the place
+/// (`Store::mass_counted_at`). An item of an earlier version has none,
+/// and stays as it was counted. As versions 12, 14 to 16, the step looks
+/// for the column first.
+fn to_v18(conn: &Connection) -> StoreResult<()> {
+    let has: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('mass_counted') WHERE name = 'place'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    let add = if has == 0 {
+        "ALTER TABLE mass_counted ADD COLUMN place TEXT;"
+    } else {
+        ""
+    };
+    step(
+        conn,
+        17,
+        18,
+        &format!(
+            "{add} CREATE INDEX IF NOT EXISTS mass_counted_place \
+             ON mass_counted(mount, side, place) WHERE approved = 0;"
+        ),
+    )
+}
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -583,6 +614,9 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
         to_v16(conn)?;
     }
     step(conn, version, 17, V17)?;
+    if version < 18 {
+        to_v18(conn)?;
+    }
     Ok(())
 }
 

@@ -251,9 +251,14 @@ pub enum Write {
     /// Record a node as counted in the mass-change count of a mount and
     /// side, so that a later pass does not count it again (E31: a file
     /// planned again and again was counted once per pass, "51 of 1").
-    /// It records the kind of the operation counted, and replaces an item
-    /// an approval carried (a new change of it counted afresh).
-    PutMassCounted(MountId, Side, NodeId, OpKind),
+    /// It records the kind of the operation counted and the item's place
+    /// (`MassItem::place`), and replaces an item an approval carried (a
+    /// new change of it counted afresh).
+    PutMassCounted(MountId, Side, NodeId, OpKind, String),
+    /// The item of a node leaves the mass-change count of a mount and
+    /// side: the file it is was counted again under another node (put
+    /// back as a new node, `MassItem::place`), whose item takes its place.
+    DelMassCounted(MountId, Side, NodeId),
     /// The person approved a mass-change question, and this item was one
     /// it showed, counted for an operation of this kind, with this print
     /// of its entry, contents and places as shown (`MassItem::shown`). The
@@ -369,6 +374,7 @@ impl Write {
             | Write::PutMassCount(_)
             | Write::DelMassCount(..)
             | Write::PutMassCounted(..)
+            | Write::DelMassCounted(..)
             | Write::ApproveMassItem(..) => WriteAbout::Everything,
         }
     }
@@ -729,6 +735,20 @@ pub trait Store {
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn mass_approved_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>>;
+    /// The node of the item counted since the last approval in the count
+    /// of a mount and side at this place (`MassItem::place`), if any: the
+    /// same file, counted under the node it had then.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
+    fn mass_counted_at(
+        &self,
+        mount: &MountId,
+        side: Side,
+        place: &str,
+    ) -> StoreResult<Option<NodeId>>;
     /// The content the person chose Remove for, of a node listed
     /// `no_trash` (`Write::PutRemovalApproval`).
     ///
