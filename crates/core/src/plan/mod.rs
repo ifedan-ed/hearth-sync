@@ -406,10 +406,6 @@ pub struct Planner<'a> {
     /// or is the folder they cannot go into, with that node: the engine
     /// plans them again when it changes.
     blockers: RefCell<BTreeMap<NodeId, NodeId>>,
-    /// The nodes whose entry this pass split off to a node of its own,
-    /// still current on Hearth under a name this device leaves out (R21
-    /// part 2, `split_remote`): taken by the engine with `take_split_off`.
-    split_off: RefCell<BTreeSet<NodeId>>,
     /// The nodes this pass set waiting for a listed item at the end of a
     /// way of waits (`listed_on_the_way`), each with the nodes on that way
     /// before the item: the engine wakes the node when any of them changes
@@ -499,7 +495,6 @@ impl<'a> Planner<'a> {
             mount_places: RefCell::new(None),
             claimed: RefCell::new(claimed),
             blockers: RefCell::new(BTreeMap::new()),
-            split_off: RefCell::new(BTreeSet::new()),
             ways: RefCell::new(BTreeMap::new()),
             inside_listings: RefCell::new(None),
             engine_names: crate::names::EngineNames::new(&cfg.volume),
@@ -560,12 +555,6 @@ impl<'a> Planner<'a> {
     /// way of waits, each with the nodes on the way before it.
     pub fn take_ways(&self) -> BTreeMap<NodeId, Vec<NodeId>> {
         std::mem::take(&mut self.ways.borrow_mut())
-    }
-
-    /// The nodes this pass split off a current entry (`split_remote`), for
-    /// the engine's note of them (`Engine::split_off`).
-    pub fn take_split_off(&self) -> BTreeSet<NodeId> {
-        std::mem::take(&mut self.split_off.borrow_mut())
     }
 
     /// Whether the holder `o` of a name `me` wants is listed as an item
@@ -893,7 +882,19 @@ impl<'a> Planner<'a> {
             // unselected item, its synced copy was removed from the device
             // and Hearth's entry never came back down, unlisted (the rc20
             // family at 150,000, 749 cases: case 2433).
+            // An item only on the device takes its folder's mount first,
+            // as anywhere (below): counted in another mount, it was not
+            // planned again when the share came back (only the share's
+            // own nodes are), and stayed on the device unsent and
+            // unlisted. The person's folder moved into the share's
+            // folder before the share left is split off into a node of
+            // the share (F5), and what is in it keeps its node in the
+            // mount it came from (the rc20 family at 150,000 on
+            // ff0b46d: case 57730, `known_share_back_cases`).
             view::Exclusion::Departed => {
+                if local_only && let Some(d) = self.pass_to_its_folders_mount(&rec)? {
+                    return Ok(d);
+                }
                 if rec.remote.is_none() {
                     return self.plan_unselected(&rec, mount);
                 }
@@ -955,17 +956,8 @@ impl<'a> Planner<'a> {
         // hold, unsent.
         // (The test of the mounts first: it is false for nearly every
         // item, and the other walks up through the folders above.)
-        if local_only
-            && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
-            && let Some(prec) = self.store.node(p)?
-            && prec.mount != rec.mount
-            && self.mounts.contains_key(&prec.mount)
-            && !self.is_a_held_copy_beside_an_entry(&rec)?
-        {
-            return Ok(Decision::Record(vec![
-                Write::PutNode(n, prec.mount),
-                Write::MarkDirty(n),
-            ]));
+        if local_only && let Some(d) = self.pass_to_its_folders_mount(&rec)? {
+            return Ok(d);
         }
         // A local move into another mount's folder (4.3 at Hearth 79c1a8ac).
         // Inside the primary store it is one move by id, carrying both
@@ -1224,7 +1216,6 @@ impl<'a> Planner<'a> {
                 w.push(Write::MarkDirty(c));
             }
         }
-        self.split_off.borrow_mut().insert(rec.node);
         Ok(Decision::Record(w))
     }
 
@@ -5059,7 +5050,6 @@ impl<'a> Planner<'a> {
             exec: lp.exec,
             trashed: None,
             removed_alone: false,
-            outside_versions: false,
         }));
         w.push(Write::MarkDirty(r));
         Ok(())
@@ -5230,6 +5220,26 @@ impl<'a> Planner<'a> {
         Ok(new)
     }
 
+    /// The node of an item only on the device passed to the mount of the
+    /// folder it is in on the disk, when that is another mount this device
+    /// knows (and the item is not a copy the engine made beside its entry
+    /// in a held folder, which stays in the entry's mount); `None` when it
+    /// is counted where it belongs.
+    fn pass_to_its_folders_mount(&self, rec: &NodeRecord) -> StoreResult<Option<Decision>> {
+        if let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
+            && let Some(prec) = self.store.node(p)?
+            && prec.mount != rec.mount
+            && self.mounts.contains_key(&prec.mount)
+            && !self.is_a_held_copy_beside_an_entry(rec)?
+        {
+            return Ok(Some(Decision::Record(vec![
+                Write::PutNode(rec.node, prec.mount),
+                Write::MarkDirty(rec.node),
+            ])));
+        }
+        Ok(None)
+    }
+
     /// The writes that give a node's local picture a node of its own (a
     /// retype, a move into another mount).
     fn split_local(&self, rec: &NodeRecord) -> StoreResult<Decision> {
@@ -5308,7 +5318,6 @@ impl<'a> Planner<'a> {
                 exec: l.exec,
                 trashed: None,
                 removed_alone: false,
-                outside_versions: false,
             }),
             Write::MarkDirty(rec.node),
         ])

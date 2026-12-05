@@ -54,13 +54,19 @@ fn listed(e: &Engine<MemStore>, path: &str) -> Vec<ProblemKind> {
         .collect()
 }
 
-/// A world whose home mount is an outside storage: no versions, no trash.
+/// A world with an outside storage `Ext` (a mount of kind `external`, the
+/// one kind of place where the computer's trash keeps what leaves, R56):
+/// no versions, no trash, holding `files` (paths below `Ext`).
 fn outside(seed: u64, files: &[(&[&str], &[u8])]) -> (World, Engine<MemStore>) {
     let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
-    w.remote.home_mut().trash = false;
-    w.remote.home_mut().versions = false;
+    w.remote
+        .add_mount("ext:1", "external", "ext:1", "Ext", "Maintainer");
+    w.remote.mount_mut("ext:1").trash = false;
+    w.remote.mount_mut("ext:1").versions = false;
     for (p, b) in files {
-        w.remote.client_write(p, b);
+        let mut at = vec!["Ext"];
+        at.extend_from_slice(p);
+        w.remote.client_write(&at, b);
     }
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
@@ -156,8 +162,8 @@ fn r52_outside_delete_and_replace_go_to_the_computers_trash() {
         5205,
         &[(&["d", "f1.txt"], b"one"), (&["d", "f2.txt"], b"two")],
     );
-    w.remote.client_delete(&["d", "f1.txt"]);
-    w.remote.client_write(&["d", "f2.txt"], b"two, new");
+    w.remote.client_delete(&["Ext", "d", "f1.txt"]);
+    w.remote.client_write(&["Ext", "d", "f2.txt"], b"two, new");
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     let mut t = trashed(&w);
@@ -165,13 +171,13 @@ fn r52_outside_delete_and_replace_go_to_the_computers_trash() {
     assert_eq!(
         t,
         vec![
-            ("d/f1.txt".to_string(), b"one".to_vec()),
-            ("d/f2.txt".to_string(), b"two".to_vec()),
+            ("Ext/d/f1.txt".to_string(), b"one".to_vec()),
+            ("Ext/d/f2.txt".to_string(), b"two".to_vec()),
         ]
     );
-    assert!(!w.fs.exists(&["d", "f1.txt"]));
+    assert!(!w.fs.exists(&["Ext", "d", "f1.txt"]));
     assert_eq!(
-        w.fs.read_file(&["d", "f2.txt"]).as_deref(),
+        w.fs.read_file(&["Ext", "d", "f2.txt"]).as_deref(),
         Some(&b"two, new"[..])
     );
     assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
@@ -179,17 +185,16 @@ fn r52_outside_delete_and_replace_go_to_the_computers_trash() {
 }
 
 /// behind-the-back-remove: a file removed on Hearth's disk behind its
-/// back (a `deleted` marker) on the home mount, which has a trash: the
-/// device's copy goes to the computer's trash, since Hearth's trash does
-/// not have it (R37).
+/// back (a `deleted` marker) on the home mount: the device takes Hearth's
+/// state, its copy removed, nothing in the computer's trash (R55).
 #[test]
-fn r52_a_removal_behind_hearths_back_goes_to_the_computers_trash() {
+fn r52_a_removal_behind_hearths_back_takes_hearths_state() {
     let (mut w, mut e) = synced(5206, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
     w.remote.backend_delete(&["a.txt"]);
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert_eq!(trashed(&w), vec![("a.txt".to_string(), b"a".to_vec())]);
-    assert_nothing_lost(&w, &[b"a"]);
+    assert!(!w.fs.exists(&["a.txt"]));
+    assert_eq!(trashed(&w), Vec::new());
 }
 
 /// no-trash: an outside mount on a volume with no trash. A delete
@@ -199,24 +204,30 @@ fn r52_a_removal_behind_hearths_back_goes_to_the_computers_trash() {
 fn r52_no_trash_leaves_a_deleted_file_listed_until_the_persons_remove() {
     let (mut w, mut e) = outside(5207, &[(&["a.txt"], b"a"), (&["b.txt"], b"b")]);
     w.fs.no_trash = Some("this volume has no trash".into());
-    w.remote.client_delete(&["a.txt"]);
-    w.remote.client_write(&["c.txt"], b"c");
+    w.remote.client_delete(&["Ext", "a.txt"]);
+    w.remote.client_write(&["Ext", "c.txt"], b"c");
     settle(&mut w, &mut e);
-    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"a"[..]));
-    assert_eq!(w.fs.read_file(&["c.txt"]).as_deref(), Some(&b"c"[..]));
-    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
+    assert_eq!(
+        w.fs.read_file(&["Ext", "a.txt"]).as_deref(),
+        Some(&b"a"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Ext", "c.txt"]).as_deref(),
+        Some(&b"c"[..])
+    );
+    assert_eq!(listed(&e, "Ext/a.txt"), vec![ProblemKind::NoTrash]);
     assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
     // Nothing more is tried while nothing changes.
     let before = w.remote.log.len();
     settle(&mut w, &mut e);
-    assert!(w.fs.exists(&["a.txt"]));
+    assert!(w.fs.exists(&["Ext", "a.txt"]));
     assert_eq!(w.remote.busy_requests_since(before), Vec::<String>::new());
     // The person's Remove.
-    let n = node_at(&e, "a.txt");
+    let n = node_at(&e, "Ext/a.txt");
     e.remove_without_trash(n).expect("ok");
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert!(!w.fs.exists(&["a.txt"]));
+    assert!(!w.fs.exists(&["Ext", "a.txt"]));
     assert_empty(&w.fs.trash);
     assert_empty(&e.observe().expect("ok").problems);
 }
@@ -227,18 +238,27 @@ fn r52_no_trash_leaves_a_deleted_file_listed_until_the_persons_remove() {
 fn r52_no_trash_leaves_a_replaced_file_in_place_until_the_persons_remove() {
     let (mut w, mut e) = outside(5208, &[(&["a.txt"], b"old")]);
     w.fs.no_trash = Some("this volume has no trash".into());
-    w.remote.client_write(&["a.txt"], b"new");
+    w.remote.client_write(&["Ext", "a.txt"], b"new");
     settle(&mut w, &mut e);
-    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"old"[..]));
-    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
+    assert_eq!(
+        w.fs.read_file(&["Ext", "a.txt"]).as_deref(),
+        Some(&b"old"[..])
+    );
+    assert_eq!(listed(&e, "Ext/a.txt"), vec![ProblemKind::NoTrash]);
     assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
     // Nothing was sent up: the device's old content is not an edit.
-    assert_eq!(w.remote.read_path(&["a.txt"]).as_deref(), Some(&b"new"[..]));
-    let n = node_at(&e, "a.txt");
+    assert_eq!(
+        w.remote.read_path(&["Ext", "a.txt"]).as_deref(),
+        Some(&b"new"[..])
+    );
+    let n = node_at(&e, "Ext/a.txt");
     e.remove_without_trash(n).expect("ok");
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"new"[..]));
+    assert_eq!(
+        w.fs.read_file(&["Ext", "a.txt"]).as_deref(),
+        Some(&b"new"[..])
+    );
     assert_empty(&e.observe().expect("ok").problems);
 }
 
@@ -251,17 +271,17 @@ fn r52_no_trash_leaves_a_replaced_file_in_place_until_the_persons_remove() {
 fn r52_no_trash_remove_survives_a_restart() {
     let (mut w, mut e) = outside(5214, &[(&["a.txt"], b"a"), (&["b.txt"], b"b")]);
     w.fs.no_trash = Some("this volume has no trash".into());
-    w.remote.client_delete(&["a.txt"]);
+    w.remote.client_delete(&["Ext", "a.txt"]);
     settle(&mut w, &mut e);
-    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
-    let n = node_at(&e, "a.txt");
+    assert_eq!(listed(&e, "Ext/a.txt"), vec![ProblemKind::NoTrash]);
+    let n = node_at(&e, "Ext/a.txt");
     e.remove_without_trash(n).expect("ok");
     // The stop, before any step: only the store goes on.
     let store = e.into_store();
     let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert!(!w.fs.exists(&["a.txt"]));
+    assert!(!w.fs.exists(&["Ext", "a.txt"]));
     assert_empty(&w.fs.trash);
     assert_empty(&e.observe().expect("ok").problems);
 }
@@ -275,28 +295,28 @@ fn r52_no_trash_remove_survives_a_restart() {
 fn r52_no_trash_remove_does_not_cover_a_content_changed_since() {
     let (mut w, mut e) = outside(5215, &[(&["a.txt"], b"a")]);
     w.fs.no_trash = Some("this volume has no trash".into());
-    w.remote.client_delete(&["a.txt"]);
+    w.remote.client_delete(&["Ext", "a.txt"]);
     settle(&mut w, &mut e);
-    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
-    let n = node_at(&e, "a.txt");
+    assert_eq!(listed(&e, "Ext/a.txt"), vec![ProblemKind::NoTrash]);
+    let n = node_at(&e, "Ext/a.txt");
     e.remove_without_trash(n).expect("ok");
-    w.fs.write(&["a.txt"], b"edited after the choice");
+    w.fs.write(&["Ext", "a.txt"], b"edited after the choice");
     e.notify(crate::engine::Event::FolderChanged(
-        crate::names::LocalPath::root(),
+        crate::names::LocalPath::from_strs(&["Ext"]),
     ));
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert_eq!(
-        w.remote.read_path(&["a.txt"]).as_deref(),
+        w.remote.read_path(&["Ext", "a.txt"]).as_deref(),
         Some(&b"edited after the choice"[..])
     );
-    w.remote.client_delete(&["a.txt"]);
+    w.remote.client_delete(&["Ext", "a.txt"]);
     settle(&mut w, &mut e);
     assert_eq!(
-        w.fs.read_file(&["a.txt"]).as_deref(),
+        w.fs.read_file(&["Ext", "a.txt"]).as_deref(),
         Some(&b"edited after the choice"[..])
     );
-    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
+    assert_eq!(listed(&e, "Ext/a.txt"), vec![ProblemKind::NoTrash]);
     assert_nothing_lost(&w, &[b"edited after the choice"]);
 }
 
@@ -305,11 +325,11 @@ fn r52_no_trash_remove_does_not_cover_a_content_changed_since() {
 #[test]
 fn r52_remove_without_trash_ignores_an_item_not_so_listed() {
     let (mut w, mut e) = outside(5209, &[(&["a.txt"], b"a")]);
-    let n = node_at(&e, "a.txt");
+    let n = node_at(&e, "Ext/a.txt");
     e.remove_without_trash(n).expect("ok");
-    w.remote.client_delete(&["a.txt"]);
+    w.remote.client_delete(&["Ext", "a.txt"]);
     settle(&mut w, &mut e);
-    assert_eq!(trashed(&w), vec![("a.txt".to_string(), b"a".to_vec())]);
+    assert_eq!(trashed(&w), vec![("Ext/a.txt".to_string(), b"a".to_vec())]);
 }
 
 /// A fault of the computer's trash that passes (an I/O error) is tried
@@ -319,11 +339,11 @@ fn r52_remove_without_trash_ignores_an_item_not_so_listed() {
 fn r52_a_trash_that_fails_once_is_tried_again() {
     let (mut w, mut e) = outside(5210, &[(&["a.txt"], b"a")]);
     w.fs.fail_call = Some(("move_to_system_trash", FsError::Io("busy".into())));
-    w.remote.client_delete(&["a.txt"]);
+    w.remote.client_delete(&["Ext", "a.txt"]);
     settle(&mut w, &mut e);
     assert!(w.fs.fail_call.is_none(), "the fault was met");
     assert_converged(&w, &e);
-    assert_eq!(trashed(&w), vec![("a.txt".to_string(), b"a".to_vec())]);
+    assert_eq!(trashed(&w), vec![("Ext/a.txt".to_string(), b"a".to_vec())]);
     assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
 }
 
@@ -332,9 +352,11 @@ fn r52_a_trash_that_fails_once_is_tried_again() {
 /// stop: whatever the point, the run settles with nothing lost, nothing
 /// left in the engine's places and the device equal to Hearth, the old
 /// contents in the computer's trash once each (or in none, where Hearth
-/// keeps them).
+/// keeps them). `trash`: the home mount, which keeps versions and a trash;
+/// otherwise the outside storage `Ext`, which keeps neither.
 fn crash_at_every_call(trash: bool, replace: bool) {
     let files: &[(&[&str], &[u8])] = &[(&["a.txt"], b"old")];
+    let at: &[&str] = if trash { &["a.txt"] } else { &["Ext", "a.txt"] };
     let fresh = || {
         let (mut w, e) = if trash {
             synced(5211, VolumeRules::LINUX, files)
@@ -342,9 +364,9 @@ fn crash_at_every_call(trash: bool, replace: bool) {
             outside(5211, files)
         };
         if replace {
-            w.remote.client_write(&["a.txt"], b"new");
+            w.remote.client_write(at, b"new");
         } else {
-            w.remote.client_delete(&["a.txt"]);
+            w.remote.client_delete(at);
         }
         (w, e)
     };
@@ -434,9 +456,9 @@ fn a_stop_inside_the_trash_call(replace: bool) {
     let fresh = || {
         let (mut w, e) = outside(5215, files);
         if replace {
-            w.remote.client_write(&["a.txt"], b"new");
+            w.remote.client_write(&["Ext", "a.txt"], b"new");
         } else {
-            w.remote.client_delete(&["a.txt"]);
+            w.remote.client_delete(&["Ext", "a.txt"]);
         }
         (w, e)
     };
@@ -696,17 +718,17 @@ fn e34_a_file_renamed_into_an_ignored_name_is_not_trashed() {
 fn e35_a_no_trash_listing_stays_until_the_removal_is_done() {
     let (mut w, mut e) = outside(5217, &[(&["b.txt"], b"old")]);
     w.fs.no_trash = Some("this volume has no trash".into());
-    w.remote.client_write(&["b.txt"], b"new");
+    w.remote.client_write(&["Ext", "b.txt"], b"new");
     settle(&mut w, &mut e);
-    assert_eq!(listed(&e, "b.txt"), vec![ProblemKind::NoTrash]);
-    let n = node_at(&e, "b.txt");
+    assert_eq!(listed(&e, "Ext/b.txt"), vec![ProblemKind::NoTrash]);
+    let n = node_at(&e, "Ext/b.txt");
     e.remove_without_trash(n).expect("ok");
-    assert_eq!(listed(&e, "b.txt"), vec![ProblemKind::NoTrash]);
+    assert_eq!(listed(&e, "Ext/b.txt"), vec![ProblemKind::NoTrash]);
     let mut steps = 0;
-    while w.fs.read_file(&["b.txt"]).as_deref() != Some(&b"new"[..]) {
+    while w.fs.read_file(&["Ext", "b.txt"]).as_deref() != Some(&b"new"[..]) {
         steps += 1;
         assert!(steps < BOUND, "the replace never went on");
-        assert_eq!(listed(&e, "b.txt"), vec![ProblemKind::NoTrash]);
+        assert_eq!(listed(&e, "Ext/b.txt"), vec![ProblemKind::NoTrash]);
         if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
             e.wait_remote(&mut w.env(), 0).expect("ok");
         }
@@ -772,7 +794,7 @@ fn swap_back_meets_a_changed_target(removed: bool) -> (World, Engine<MemStore>) 
     let fresh = || {
         let (mut w, e) = outside(5230, &[(&["a.txt"], b"old")]);
         w.fs.no_trash = Some("this volume has no trash".into());
-        w.remote.client_write(&["a.txt"], b"new");
+        w.remote.client_write(&["Ext", "a.txt"], b"new");
         (w, e)
     };
     // The disk calls of the replace without a fault: the second exchange
@@ -799,12 +821,12 @@ fn swap_back_meets_a_changed_target(removed: bool) -> (World, Engine<MemStore>) 
         }
     }
     // The person's change to the name, by a new file (a save by rename).
-    w.fs.remove(&["a.txt"]);
+    w.fs.remove(&["Ext", "a.txt"]);
     if !removed {
-        w.fs.write(&["a.txt"], b"mine");
+        w.fs.write(&["Ext", "a.txt"], b"mine");
     }
     e.notify(crate::engine::Event::FolderChanged(
-        crate::names::LocalPath::root(),
+        crate::names::LocalPath::from_strs(&["Ext"]),
     ));
     settle(&mut w, &mut e);
     assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
@@ -815,9 +837,12 @@ fn swap_back_meets_a_changed_target(removed: bool) -> (World, Engine<MemStore>) 
 #[test]
 fn finding_1_a_swap_back_that_meets_a_removed_target_puts_the_old_file_back() {
     let (w, e) = swap_back_meets_a_changed_target(true);
-    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"old"[..]));
     assert_eq!(
-        listed(&e, "a.txt"),
+        w.fs.read_file(&["Ext", "a.txt"]).as_deref(),
+        Some(&b"old"[..])
+    );
+    assert_eq!(
+        listed(&e, "Ext/a.txt"),
         vec![ProblemKind::NoTrash],
         "{:#?}",
         e.observe().expect("ok")
@@ -829,7 +854,7 @@ fn finding_1_a_swap_back_that_meets_a_saved_over_target_keeps_both() {
     let (w, e) = swap_back_meets_a_changed_target(false);
     assert_nothing_lost(&w, &[b"old", b"mine"]);
     assert!(
-        !listed(&e, "a.txt").contains(&ProblemKind::NoTrash),
+        !listed(&e, "Ext/a.txt").contains(&ProblemKind::NoTrash),
         "the person's new file is not the one the trash refused"
     );
 }
@@ -846,9 +871,9 @@ fn finding_7_a_failed_look_in_the_trash_step_keeps_the_operation() {
         // in `Trashing` for its retry.
         w.fs.fail_call = Some(("move_to_system_trash", FsError::Io("busy".into())));
         if replace {
-            w.remote.client_write(&["a.txt"], b"new");
+            w.remote.client_write(&["Ext", "a.txt"], b"new");
         } else {
-            w.remote.client_delete(&["a.txt"]);
+            w.remote.client_delete(&["Ext", "a.txt"]);
         }
         let mut steps = 0;
         while w.fs.fail_call.is_some() {
@@ -869,7 +894,7 @@ fn finding_7_a_failed_look_in_the_trash_step_keeps_the_operation() {
         );
         assert_eq!(
             trashed(&w),
-            vec![("a.txt".to_string(), b"old".to_vec())],
+            vec![("Ext/a.txt".to_string(), b"old".to_vec())],
             "replace {replace}"
         );
         assert_converged(&w, &e);

@@ -532,3 +532,24 @@ fn known_departure_round_cases() {
         .collect();
     assert_cases("departure_round", &cases);
 }
+
+/// The last I10 cases of the search at 150,000 (on ff0b46d): a folder the
+/// person moved into a share's folder before the share left is split off
+/// into a node of that share (F5), and what was in it keeps its node in the
+/// mount it came from. Below the departed folder that item is shut out
+/// (R6), counted in that other mount; when the share comes back, only the
+/// share's own nodes are planned again, so the file stays on the device,
+/// never sent and never listed. An item only on the device is counted in
+/// the mount of its folder there before it is shut out
+/// (`Exclusion::Departed`).
+#[test]
+fn known_share_back_cases() {
+    let all = sampled_cases(113_515);
+    let cases: Vec<Case> = [
+        56usize, 16_349, 36_144, 57_730, 60_364, 78_956, 89_562, 111_092, 113_514,
+    ]
+    .iter()
+    .map(|i| all[*i].clone())
+    .collect();
+    assert_cases("share_back", &cases);
+}

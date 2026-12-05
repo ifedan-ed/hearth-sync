@@ -334,14 +334,6 @@ impl SqliteStore {
                 Self::need_node(tx, *n)?;
                 Self::exec(tx, "DELETE FROM synced WHERE node = ?1", [int(n.0, "id")?])
             }
-            Write::MarkOutsideVersions(n) => {
-                Self::need_node(tx, *n)?;
-                Self::exec(
-                    tx,
-                    "UPDATE synced SET outside_versions = 1 WHERE node = ?1",
-                    [int(n.0, "id")?],
-                )
-            }
             Write::PutOp(o) => {
                 if Self::need_node(tx, o.node).is_err() {
                     return constraint(format!("{} on missing {}", o.id, o.node));

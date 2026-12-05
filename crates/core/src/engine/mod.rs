@@ -62,7 +62,6 @@ use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
 use crate::remote::Hello;
 use crate::store::{Batch, MetaKey, Store, StoreError, Write};
-use crate::tree::MountRow;
 use crate::tree::{
     ConflictRow, LocalRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, Subject,
 };
@@ -512,13 +511,6 @@ pub struct Engine<S: Store> {
     /// Failed adoptions of orphan temps so far, for the backoff.
     orphan_attempt: u32,
     split_deletes: BTreeSet<NodeId>,
-    /// Nodes whose entry the planner split off to a node of its own, still
-    /// current on Hearth under a name this device leaves out (R21 part 2):
-    /// a removal of such a node's synced file may be unlinked where a
-    /// current file on Hearth holds the content (E34), as Hearth reported
-    /// no removal. In memory: forgotten in a restart, the file goes to the
-    /// computer's trash instead, the safe side (`a_current_file_may_keep_it`).
-    split_off: BTreeSet<NodeId>,
     /// Upload sessions whose abort Hearth has answered, waiting for a feed
     /// round before the operation is settled (`step_abort`, E74): the abort
     /// is not asked again. In memory: a restart asks once more, which
@@ -576,15 +568,6 @@ pub struct Engine<S: Store> {
     /// A network change was reported: operations that back off are tried
     /// at the next step.
     retry_ops_now: bool,
-}
-
-/// Whether a mount keeps versions of what Hearth replaces or removes in
-/// it, for this device: it is held, keeps versions, and has not left
-/// (3.7, R52, E85). An unknown mount keeps none.
-fn keeps_versions(mounts: &[MountRow], mount: &MountId) -> bool {
-    mounts
-        .iter()
-        .any(|m| &m.id == mount && m.versions && !m.has_left())
 }
 
 impl<S: Store> Engine<S> {
@@ -655,7 +638,6 @@ impl<S: Store> Engine<S> {
             orphan_retry_ns: None,
             orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
-            split_off: BTreeSet::new(),
             aborts_answered: BTreeSet::new(),
             runtime: BTreeMap::new(),
             swap_refused: BTreeSet::new(),
@@ -872,11 +854,6 @@ impl<S: Store> Engine<S> {
         }
     }
 
-    /// `keeps_versions` by the mounts held now.
-    fn keeps_versions(&self, mount: &MountId) -> EngineResult<bool> {
-        Ok(keeps_versions(&self.store.mounts()?, mount))
-    }
-
     /// "Keep in my files" for a mount that left (R6): its folder becomes an
     /// ordinary folder of the person's own files and uploads from then on.
     ///
@@ -894,8 +871,6 @@ impl<S: Store> Engine<S> {
         let mut b = Vec::new();
         for n in self.store.mount_nodes(&gone.id)? {
             b.push(Write::PutNode(n, home.id.clone()));
-            // A mount that left keeps nothing for this device (E85).
-            b.push(Write::MarkOutsideVersions(n));
             b.push(Write::MarkDirty(n));
         }
         b.push(Write::Reselect(gone.root_node));
@@ -1213,7 +1188,6 @@ impl<S: Store> Engine<S> {
         self.refused_moves.remove(&n);
         self.refused_against_held_rights.remove(&n);
         self.split_deletes.remove(&n);
-        self.split_off.remove(&n);
         self.mismatches.remove(&n);
         self.refused.remove(&n);
         self.swap_refused.remove(&n);

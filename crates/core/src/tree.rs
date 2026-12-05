@@ -321,16 +321,6 @@ pub struct SyncedRow {
     /// delete applied (review 2026-11-29 delta, F6). Cleared when that id
     /// comes back, as `trashed` is; gone with the base.
     pub removed_alone: bool,
-    /// Set when the node passed, since this base was recorded, from a
-    /// mount that keeps no versions of what it replaces (or that left) to
-    /// another (E85): a replace or a removal Hearth made while the entry
-    /// was there kept no version of the base's content, and the mount the
-    /// node is in now cannot vouch for it. The device's copy then goes to
-    /// the computer's trash before it is replaced or removed (I1, R52),
-    /// whatever the mount it is in now keeps. A base recorded afresh (both
-    /// sides agreeing again) starts without it; one carried along (a move
-    /// recorded, a mark set) keeps it.
-    pub outside_versions: bool,
 }
 
 /// What an operation does. Each is one small state machine

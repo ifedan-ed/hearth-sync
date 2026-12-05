@@ -23,14 +23,15 @@
 //!   in the same step, so no edit can slip in between the look and the
 //!   removal (I2, 3.7).
 //! - What a removal takes away is only ever the synced content: anything
-//!   else goes back to its name, or beside it as a conflict copy. The
-//!   synced content is removed where Hearth keeps it (a `trashed` marker
-//!   on a mount with versions, R37 and E61; a current file holding it),
-//!   and otherwise moved to the
-//!   computer's trash (`Fs::move_to_system_trash`, as the journalled state
-//!   `Trashing`); where the computer has none, it goes back to its name
-//!   and is listed `no_trash` (R52). The engine never removes such a file
-//!   for good unless the person chose Remove.
+//!   else goes back to its name, or beside it as a conflict copy (I2). The
+//!   synced content is removed: Hearth is the source of truth (R55, the
+//!   owner's ruling of 2026-12-06). Only on an outside storage (`external`
+//!   or `remote`) without versions (a replace) or without a trash (a
+//!   removal) is it moved to the computer's trash instead
+//!   (`Fs::move_to_system_trash`, as the journalled state `Trashing`);
+//!   where the computer has none, it goes back to its name and is listed
+//!   `no_trash` (R52). The engine never removes such a file for good
+//!   unless the person chose Remove.
 //! - An upload whose session was started never leaves the journal before
 //!   the session is aborted on Hearth, unless it succeeded (R26).
 //! - A write that may have reached Hearth with its answer lost (tried
@@ -2072,7 +2073,6 @@ impl<S: Store> Engine<S> {
             exec: l.exec,
             trashed: None,
             removed_alone: false,
-            outside_versions: false,
         }
     }
 
@@ -3021,12 +3021,12 @@ impl<S: Store> Engine<S> {
     }
 
     /// The replaced file, examined and found to be the synced content (or
-    /// the very content that replaced it), is taken away (3.7, R52): it is
-    /// removed where Hearth keeps
-    /// what it replaced (a mount with versions; an identical replacement
-    /// loses nothing; the person's Remove of a `no_trash` listing for this
-    /// very content, `taken`), and otherwise moved to the computer's trash
-    /// (`Trashing`). The person's Remove leaves the store in the batch
+    /// the very content that replaced it), is taken away (3.7, R55): it is
+    /// removed, as Hearth is the source of truth, except where an outside
+    /// storage without versions replaced it (`computer_trash_keeps_a_replace`):
+    /// there it is moved to the computer's trash (`Trashing`), unless the
+    /// replacement is identical (nothing is lost) or the person chose
+    /// Remove of a `no_trash` listing for this very content (`taken`). The person's Remove leaves the store in the batch
     /// that uses it or finds it was for another content. The swap was made
     /// durable before it was recorded (`download_swap`).
     fn download_take_away(
@@ -3038,17 +3038,15 @@ impl<S: Store> Engine<S> {
         identical: bool,
     ) -> EngineResult<Outcome> {
         let temp = layout::temp_for(op.id);
-        let (Some(l), Some(target), true) = (
-            rec.local.clone(),
-            self.path(op.node)?,
-            self.mount_of(rec)?.is_some(),
-        ) else {
+        let (Some(l), Some(target), Some(mount)) =
+            (rec.local.clone(), self.path(op.node)?, self.mount_of(rec)?)
+        else {
             return fail(Fail::replan());
         };
         // The swap is durable already: it was flushed before it was
         // recorded `Swapped`, and nothing reaches this step before that.
         let (approved, approval) = self.removal_approval(op.node, taken)?;
-        if self.versions_keep_the_base(rec)? || identical || approved {
+        if !Self::computer_trash_keeps_a_replace(&mount) || identical || approved {
             if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
                 return fail(Fail::fs(&e));
             }
@@ -3067,8 +3065,8 @@ impl<S: Store> Engine<S> {
         self.download_to_trash(env, op, rec)
     }
 
-    /// A replace on a mount without versions: the replaced, synced file
-    /// goes from the temporary name to the computer's trash, recorded at
+    /// A replace on an outside storage without versions: the replaced,
+    /// synced file goes from the temporary name to the computer's trash, recorded at
     /// the target's place. After a crash, one no longer under the
     /// temporary name went there. Where the computer has no trash for it,
     /// the replace is undone (`download_unswap`) and the item listed.
@@ -3709,7 +3707,6 @@ impl<S: Store> Engine<S> {
                 exec: r.exec,
                 trashed: None,
                 removed_alone: false,
-                outside_versions: false,
             };
             return Ok(Some(vec![
                 Write::DelRemote(c),
@@ -4077,7 +4074,6 @@ impl<S: Store> Engine<S> {
             exec: entry.exec,
             trashed: None,
             removed_alone: false,
-            outside_versions: false,
         }));
         Ok(Outcome::Done(b))
     }
@@ -4484,14 +4480,12 @@ impl<S: Store> Engine<S> {
     ///    the name was taken meanwhile; the node is planned again (row B
     ///    sends an edit up again). No edit can slip in between the look and
     ///    the removal.
-    /// 3. The synced content is taken away: removed where Hearth keeps it
-    ///    (its trash took the entry on a mount with versions, R37 and E61,
-    ///    or a current file holds it: the person stopped syncing the
-    ///    folder), or else moved to the computer's trash (`Trashing`): a
-    ///    delete on a mount without a trash, a `trashed` removal on a mount
-    ///    without versions, a removal Hearth reported `deleted`, a listing
-    ///    that lacked the entry. The person's Remove of a `no_trash` listing
-    ///    removes it for good (`Engine::remove_without_trash`).
+    /// 3. The synced content is taken away: removed (R55: Hearth is the
+    ///    source of truth, whatever the marker's reason, and when the
+    ///    person stopped syncing the folder), except on an outside storage
+    ///    without a trash, where it is moved to the computer's trash
+    ///    (`Trashing`). The person's Remove of a `no_trash` listing removes
+    ///    it for good (`Engine::remove_without_trash`).
     /// 4. Where the computer has no trash for it, the file goes back to its
     ///    name (`Restoring`) and is listed `no_trash`; nothing is removed.
     fn op_delete_local(&mut self, env: &mut Env<'_>, mut op: OpRow) -> EngineResult<Outcome> {
@@ -4676,18 +4670,11 @@ impl<S: Store> Engine<S> {
             return fail(Fail::fs(&e));
         }
         let (approved, approval) = self.removal_approval(op.node, content)?;
-        let versions = self.versions_keep_the_base(rec)?;
-        let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec, versions) {
-            true
-        } else if !self.a_current_file_may_keep_it(rec, versions) {
-            false
-        } else {
-            match Self::a_current_file_holds(self.outside(env)?, rec, content) {
-                Ok(k) => k,
-                Err(f) => return Ok(Outcome::Fail(f)),
-            }
-        };
-        if kept {
+        let to_trash = !approved
+            && self
+                .mount_of(rec)?
+                .is_some_and(|m| Self::computer_trash_keeps_a_removal(&m));
+        if !to_trash {
             if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
                 return fail(Fail::fs(&e));
             }
@@ -4705,99 +4692,32 @@ impl<S: Store> Engine<S> {
         self.delete_to_trash(env, op, rec, l, path)
     }
 
-    /// Whether Hearth keeps, as a version, the content the device's copy
-    /// held when a replace or a removal takes it (3.7, R52): the mount the
-    /// node is in now keeps versions (`keeps_versions`), and the node has
-    /// not left a mount that keeps none since the base was recorded
-    /// (`SyncedRow::outside_versions`). E85 (the simulator's seed 23185):
-    /// a file synced in a share without versions, edited on the web there
-    /// and moved into home, was downloaded over its old content as though
-    /// home's versions held it; the replace was made in the share, which
-    /// kept none, and the old content was nowhere (I1). Either mount may
-    /// be where Hearth replaced or removed it; only both keeping versions
-    /// shows that a version holds it.
-    fn versions_keep_the_base(&self, rec: &NodeRecord) -> EngineResult<bool> {
-        let outside = rec.synced.as_ref().is_some_and(|s| s.outside_versions);
-        Ok(!outside && self.keeps_versions(&rec.mount)?)
+    /// Whether the computer's trash keeps the synced content a replace
+    /// takes (R55 as amended by the owner, 2026-12-06): only on an outside
+    /// storage (a mount of kind `external` or `remote`, contract section 4)
+    /// that keeps no versions. Everywhere else Hearth is the source of
+    /// truth: home, shares, team folders and libraries follow Hearth with
+    /// no copy, whatever their `versions` say (E85, the simulator's seed
+    /// 23185, is such a case).
+    fn computer_trash_keeps_a_replace(mount: &crate::tree::MountRow) -> bool {
+        Self::outside_storage(mount) && !mount.versions
     }
 
-    /// Whether Hearth keeps the content a removal from the disk takes, by
-    /// the pictures alone, so that the device's copy is unlinked rather
-    /// than moved to the computer's trash (3.7, R52): Hearth's trash took
-    /// the entry (a `trashed` marker, R37; never the mount's trash flag),
-    /// and the mount keeps versions (`versions`, the node's mount as listed
-    /// now; a mount that left counts as keeping none).
-    ///
-    /// Why the versions: the marker says only that the entry went to the
-    /// trash, not with which content. The feed gives an entry once, at its
-    /// latest change, so a replace on Hearth followed by the delete reaches
-    /// the device as the marker alone; on a mount without versions the
-    /// replaced content is then nowhere on Hearth, and the device's copy
-    /// may be the last one (E61, I1; the lead's widening of R52,
-    /// docs/decisions.md 2026-12-02). With versions, the replaced content
-    /// is a version of the trashed entry. Without them, only a current
-    /// file holding the very content shows that Hearth keeps it
-    /// (`a_current_file_holds`, asked by the caller), and failing that the
-    /// file goes to the computer's trash.
-    ///
-    /// That a current file holds the content (the person stopped syncing
-    /// the folder, 3.13) is asked of Hearth at that moment instead
-    /// (`a_current_file_holds`): the remote picture is as of the last feed
-    /// page, and a replace on a mount without versions since then leaves the
-    /// device's copy the only one (I1 "at that moment"; review 2026-11-29
-    /// finding 9). Every other removal (a `deleted` marker, a mount
-    /// without a trash, a listing that lacked the entry) goes to the trash,
-    /// unless the person chose Remove for it (`removal_approval`).
-    fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord, versions: bool) -> bool {
-        versions && rec.synced.as_ref().is_some_and(|s| s.trashed.is_some())
+    /// Whether the computer's trash keeps the synced content a removal
+    /// takes: only on an outside storage that keeps no trash (R55 as
+    /// amended). A removal on any other mount, and one on an outside
+    /// storage that has a trash, is taken off the disk with no copy.
+    fn computer_trash_keeps_a_removal(mount: &crate::tree::MountRow) -> bool {
+        Self::outside_storage(mount) && !mount.trash
     }
 
-    /// Whether a current file on Hearth holding the very content may stand
-    /// for Hearth keeping what a removal takes (`a_current_file_holds`).
-    /// Of the removals Hearth reports, only a `trashed` one on a mount
-    /// without versions (E61). R52 sends every other removal Hearth keeps
-    /// nothing of to the computer's trash with no exception: a delete on a
-    /// mount without a trash, and every removal Hearth reports `deleted`
-    /// (the lead's ruling on E69: a file renamed on an outside storage's
-    /// far side, reported `deleted`, was removed for good because the web
-    /// had copied its content to a name this device ignores, on a storage
-    /// that keeps no versions).
-    ///
-    /// Outside R52's cases, where Hearth reported no removal and the
-    /// node's own entry is still current, the check stands: a folder the
-    /// person stopped syncing (the node still holds its entry; finding 9)
-    /// and a file the web renamed into a name this device leaves out (its
-    /// entry split off to a node of its own, `split_off`; R21 part 2, E34).
-    fn a_current_file_may_keep_it(&self, rec: &NodeRecord, versions: bool) -> bool {
-        let trashed = rec.synced.as_ref().is_some_and(|s| s.trashed.is_some());
-        (!versions && trashed) || rec.remote.is_some() || self.split_off.contains(&rec.node)
-    }
-
-    /// Whether one of Hearth's current files in the node's mount holds this
-    /// content, asked of Hearth (the hash check, section 12: current files
-    /// only), for a removal that the pictures alone would send to the
-    /// computer's trash (E34), and for every removal of a folder the person
-    /// stopped syncing (finding 9). A file the web renamed into a name the
-    /// device ignores is such a case: its entry left this node for one of
-    /// its own (R21 part 2), and Hearth's current file holds the content,
-    /// so nothing is lost by unlinking it (I1: "among Hearth's current
-    /// files"). A failure 3.10 retries is retried; any other answer counts
-    /// as "not held", which only sends the file to the trash.
-    fn a_current_file_holds(
-        env: &mut Env<'_>,
-        rec: &NodeRecord,
-        content: Option<Hash>,
-    ) -> Result<bool, Box<Fail>> {
-        let Some(h) = content else {
-            return Ok(false);
-        };
-        match env.remote.hashes_have(&rec.mount, &[h]) {
-            Ok(have) => Ok(have.iter().any(|x| x.hash == h)),
-            Err(e) => match classify_remote(&e) {
-                Failure::Retry { .. } | Failure::Stop(_) => Err(Box::new(Fail::remote(&e))),
-                Failure::WaitForChange(..) | Failure::Replan | Failure::Resync => Ok(false),
-            },
-        }
+    /// An outside storage: a mount of kind `external` or `remote`
+    /// (contract section 4), whose files live beyond Hearth's own storage.
+    fn outside_storage(mount: &crate::tree::MountRow) -> bool {
+        matches!(
+            mount.kind,
+            crate::tree::MountKind::External | crate::tree::MountKind::Remote
+        )
     }
 
     /// Whether the person chose Remove (3.7, R52) for exactly the content a

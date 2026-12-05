@@ -1,15 +1,15 @@
 //! The simulator's faults E54 to E61 (sim-fix runs 11; docs/progress.md,
 //! 2026-12-02), each fixed at its root, with its regressions here.
 //!
-//! E61 (the simulator's seed 7122, I1; the lead's widening of R52,
-//! docs/decisions.md 2026-12-02): a `trashed` marker says the entry went to
-//! Hearth's trash, not with which content. The feed gives an entry once, at
-//! its latest change, so a replace on the web followed by its delete reaches
-//! the device as the marker alone. On a mount that keeps no versions the
-//! replaced content is then nowhere on Hearth, and the device's copy may be
-//! the last one anywhere. So a `trashed` removal on such a mount goes to the
-//! computer's trash, unless a current file on Hearth holds the very content
-//! the device removes.
+//! E61 (the simulator's seed 7122): a `trashed` marker says the entry went
+//! to Hearth's trash, not with which content; a replace on the web followed
+//! by its delete reaches the device as the marker alone. The lead's
+//! widening of R52 (2026-12-02) sent such a removal on a mount without
+//! versions to the computer's trash. The owner's ruling of 2026-12-06
+//! (R55, "Hearth is source of truth") replaces it: on Hearth's own storage
+//! (home, shares, team folders, libraries) a change made on Hearth is taken
+//! as it is, the device's synced copy removed with no copy in the
+//! computer's trash, whatever the mount keeps.
 
 use super::*;
 use crate::engine::Event;
@@ -38,11 +38,11 @@ fn trash_no_versions(seed: u64, files: &[(&[&str], &[u8])]) -> (World, Engine<Me
 }
 
 /// The simulator's scene, on one device: the web replaces the file, which
-/// keeps no version of the old content, then deletes it. Hearth's trash
-/// holds only the new content; the device learns only `trashed`, and its
-/// copy of the old content must go to the computer's trash, not away.
+/// keeps no version of the old content, then deletes it. The device takes
+/// Hearth's state (R55): its copy is removed, nothing in the computer's
+/// trash.
 #[test]
-fn e61_a_trashed_file_on_a_mount_without_versions_goes_to_the_computers_trash() {
+fn e61_a_trashed_file_on_a_mount_without_versions_is_removed() {
     let (mut w, mut e) = trash_no_versions(6101, &[(&["n1"], b"c2")]);
     w.remote.client_write(&["n1"], b"c7");
     w.remote.client_delete(&["n1"]);
@@ -53,26 +53,25 @@ fn e61_a_trashed_file_on_a_mount_without_versions_goes_to_the_computers_trash() 
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["n1"]));
-    assert_eq!(trashed(&w), vec![("n1".to_string(), b"c2".to_vec())]);
-    assert_nothing_lost(&w, &[b"c2", b"c7"]);
+    assert_eq!(trashed(&w), Vec::new());
+    assert_nothing_lost(&w, &[b"c7"]);
 }
 
-/// The same with no replace: the device cannot tell this case from the one
-/// above, so its copy goes to the computer's trash as well (a second copy
-/// of what Hearth's trash holds, the cost the ruling accepts).
+/// The same with no replace: removed as well, nothing in the computer's
+/// trash (Hearth's trash holds the content).
 #[test]
-fn e61_a_plain_trash_on_a_mount_without_versions_also_goes_to_the_computers_trash() {
+fn e61_a_plain_trash_on_a_mount_without_versions_is_removed() {
     let (mut w, mut e) = trash_no_versions(6102, &[(&["n1"], b"c2")]);
     w.remote.client_delete(&["n1"]);
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert_eq!(trashed(&w), vec![("n1".to_string(), b"c2".to_vec())]);
+    assert!(!w.fs.exists(&["n1"]));
+    assert_eq!(trashed(&w), Vec::new());
     assert_nothing_lost(&w, &[b"c2"]);
 }
 
-/// The device can show Hearth keeps the very content when a current file
-/// of the mount holds it (the hash check): then the file is removed, not
-/// trashed.
+/// A current file of the mount holding the same content changes nothing:
+/// the file is removed.
 #[test]
 fn e61_a_trashed_file_whose_content_a_current_file_holds_is_removed() {
     let (mut w, mut e) = trash_no_versions(6103, &[(&["n1"], b"c2"), (&["keep"], b"c2")]);
