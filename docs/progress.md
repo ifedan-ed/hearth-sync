@@ -2,6 +2,48 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (late): seed 44307, the R1 ruling on case e2 (the disk's side), three checker faults of span 48000 (sync-model, branch model-fix, not merged)
+
+From 2b3c164. Every fix with a test run first on the older code and
+seen to fail there (logs in the worktree's .work/logs4).
+
+- Seed 44307 (I10, a checker fault, failing the same on 78394f8 and
+  4f5710f): Hearth moved a share onto the person's own `n1`, a restore
+  took the device's synced row of the share's root, and the share left.
+  `History::note_mounts` found the root synced nowhere and took Hearth's
+  place for the device's folder: `n1` read as the departed share's.
+  Where no row holds the root, the folder the device knows as the
+  mount's (`known_folders`, which a restore keeps) is where it left from.
+  `seed_44307_a_restore_keeps_which_folder_a_departed_mount_left_behind`.
+- The lead's R1 ruling on case e2 ("a counted change belongs to the
+  mount the file is in when the change is carried out"): Hearth's side
+  followed it already; the disk's did not. A removal or overwrite on the
+  disk was placed by its disk path in Hearth's tree, so after Hearth moved
+  a mount, while the device's folder was still at the old place
+  (removals go before moves), the mount's files counted in home, and the
+  line held them in no mount. Now a disk path, a row of the line, and an
+  item of a pause's plan are in the mount their synced rows say
+  (`MountPlaces::of_row`), for the checker and the stand-in alike.
+  `r1_a_removal_in_a_mount_hearth_moved_counts_in_that_mount` (silent on
+  2b3c164: no question asked, none reported) and its twin
+  `r1_the_line_of_a_mount_hearth_moved_holds_its_files_where_the_device_has_them`
+  (2b3c164 asked, 60 against no line). docs/model.md, the guard's
+  rulings.
+- Span 48000-49999 on 1b0933a, three checker faults (the same on
+  2b3c164): 48541, `check_mount_moves` found a deleted entry's item on
+  the disk by Hearth's place of it, where another device's swap of two
+  names had put the other file (`moved_item_place`: by the device's
+  row); 48178, `from_the_mounts_own_folder` looked for the composed name
+  of a file HFS+ holds decomposed in a mount's waiting folder; 48134, the
+  exact statement set a file in use aside at the fault's place only,
+  and the engine's move of the mount took it elsewhere
+  (`SetAside::follow_engine_move`). One regression each.
+
+Spans (release, MODEL_REQUIRE_CELLS=1): on 1b0933a 0-1999, 44000-45999,
+46000-47999 green, 48000-49999 red (above). Round two on 0a4cc77: all
+four spans green (.work/spans-0a4cc77), with every release suite (1,115
+tests), clippy -D warnings and fmt clean on the same head.
+
 ## 2026-12-05: the mass-change guard's wrong runs and the lead's rulings on R1's line, an approval's end, a backend act and overtaking (sync-model, branch model-fix-guard, for model-fix; not merged)
 
 On fcbab0d. docs/model.md, "The mass-change guard's rulings of
