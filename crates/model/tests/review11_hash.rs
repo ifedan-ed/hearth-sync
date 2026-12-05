@@ -250,14 +250,14 @@ fn review11_finding_4_an_upload_before_its_mounts_feed_is_read_is_no_finding() {
                 &t.steps[*i].event,
                 Event::Engine {
                     action: EngineAction::Request(Request {
-                        kind: RequestKind::Changes | RequestKind::Tree,
+                        kind: RequestKind::MountRead { .. },
                         outcome: Outcome::Done,
                     }),
                     ..
                 }
             )
         })
-        .expect("a read");
+        .expect("a read (the first: home's feed, the stand-in naming each)");
     let mut wrong = t.clone();
     let after = wrong.steps[read].after.clone();
     wrong.steps.insert(

@@ -405,12 +405,12 @@ pub struct Request {
 pub enum RequestKind {
     /// `/sync/wait` (the only request allowed once quiet, I7).
     Wait,
-    /// `/sync/changes`, of a mount and page the trace does not name: it
-    /// tells that something changed, never which of Hearth's paths the
-    /// device has heard (the feed is per mount and paged, sync-api 6.3).
+    /// `/sync/changes`, of a mount and page the trace does not name. A
+    /// runner's fault in any trace (the lead's ruling on the twelfth
+    /// review's finding 1: `check::check_reads_named`); every producer
+    /// traces a read as [`RequestKind::MountRead`].
     Changes,
-    /// `/sync/tree`, of a mount and page the trace does not name (as
-    /// [`RequestKind::Changes`]; sync-api 6.4).
+    /// `/sync/tree`, unnamed: as [`RequestKind::Changes`].
     Tree,
     /// `/sync/changes` or `/sync/tree` of one mount, named (sync-api 6.3,
     /// 6.4: `mount` is required): what the answer tells of that mount's

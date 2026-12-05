@@ -144,6 +144,15 @@ impl World {
     }
 }
 
+/// A read of home's feed to its last page, as every producer names it
+/// (`RequestKind::MountRead`; an unnamed read is the runner's fault).
+fn home_read() -> RequestKind {
+    RequestKind::MountRead {
+        mount: "home".into(),
+        last_page: true,
+    }
+}
+
 /// A trace from a start and, per step, the event and the world after.
 fn trace(start: &World, steps: Vec<(Event, World)>) -> Trace {
     Trace {
@@ -708,7 +717,7 @@ fn crash_in_the_window(first: Option<RequestKind>) -> Trace {
 #[test]
 fn r24_after_a_crash_in_the_window_the_copy_comes_before_any_request() {
     clean(&crash_in_the_window(None), Guarantee::I2);
-    for kind in [RequestKind::Changes, RequestKind::Wait, upload("g", "c2")] {
+    for kind in [home_read(), RequestKind::Wait, upload("g", "c2")] {
         let asked = found(&crash_in_the_window(Some(kind.clone())), Guarantee::I2);
         assert_eq!(asked.len(), 1, "{kind:?}: {asked:?}");
     }
@@ -1094,7 +1103,7 @@ fn r25_only_the_slow_retry_of_a_waiting_item_is_sent_once_settled() {
             2,
         ),
         at(RequestKind::Mounts, 3),
-        at(RequestKind::Tree, 4),
+        at(home_read(), 4),
         at(RequestKind::Other("hello".into()), 5),
     ];
     let n = others.len();
@@ -1153,7 +1162,7 @@ fn r46_what_follows_a_refused_retry() {
     );
     one(&then_more, Guarantee::I7, "refused again");
     let stale = (upload("g", "c2"), Outcome::Refused(412, "etag".into()), 10);
-    let reads = settled_then("refused:quota", vec![stale, at(RequestKind::Changes, 11)]);
+    let reads = settled_then("refused:quota", vec![stale, at(home_read(), 11)]);
     clean(&reads, Guarantee::I7);
 }
 
@@ -1813,7 +1822,7 @@ fn hello_after_a_network_change(died: bool) -> Trace {
         (fault(FaultOp::NetworkChange), f.clone()),
         (sends(RequestKind::Other("hello".into())), f.clone()),
         (sends(RequestKind::Mounts), f.clone()),
-        (sends(RequestKind::Changes), f.clone()),
+        (sends(home_read()), f.clone()),
         (sends(RequestKind::Wait), f.clone()),
         (Event::Settled, f.clone()),
     ]);
@@ -3026,7 +3035,7 @@ fn mq12_an_approval_holds_each_item_as_its_pause_showed_it() {
     // the regression `ruling_mq12_*` has the change not yet heard.)
     let heard = |mut then: Vec<(Event, World)>| {
         let world = then.last().map(|(_, w)| w.clone()).expect("a step");
-        then.push((sends(RequestKind::Changes), world));
+        then.push((sends(home_read()), world));
         then
     };
     let g_gone = vec![(
@@ -3269,7 +3278,7 @@ fn seed_11710_an_entry_moved_out_of_sync_is_due_and_an_ordinary_rename_is_not() 
 #[test]
 fn mq3_a_feed_read_after_the_owner_renames_a_shared_top() {
     let w = synced_f();
-    let changes = sends(RequestKind::Changes);
+    let changes = sends(home_read());
     let with_act = trace(
         &w,
         vec![

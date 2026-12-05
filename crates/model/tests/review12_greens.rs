@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use common::{Mutant, run};
 use hearth_sync_model::check::{
-    CheckConfig, Items, LineViews, MountPlaces, check_trace, line_total,
+    CheckConfig, Items, LineViews, MountPlaces, Violation, check_trace, line_total,
 };
 use hearth_sync_model::scenario::Scenario;
 use hearth_sync_model::trace::{
@@ -67,6 +67,17 @@ fn file(hash: &str) -> Kind {
 /// again, refused 409), with the read as `read`. The adopt check's
 /// findings.
 fn adopt_case(read: impl FnOnce(&Snapshot) -> RequestKind) -> usize {
+    adopt_trace(read)
+        .into_iter()
+        .filter(|v| {
+            v.expected
+                .starts_with("a file equal on both sides with no row adopted as one node")
+        })
+        .count()
+}
+
+/// [`adopt_case`]'s run, with every finding of the checkers.
+fn adopt_trace(read: impl FnOnce(&Snapshot) -> RequestKind) -> Vec<Violation> {
     let text = "hearth-sync-scenario 2\nseed 22768\ndevice \"Work\" hfsplus -18000\n---\n\
         \"Work\" create \"n3\" c9\nsettle\n";
     let mut t = run(&parse(text), Mutant::None);
@@ -103,31 +114,26 @@ fn adopt_case(read: impl FnOnce(&Snapshot) -> RequestKind) -> usize {
         &after,
     ));
     check_trace(&t, &CheckConfig::plan_defaults())
-        .into_iter()
-        .filter(|v| {
-            v.expected
-                .starts_with("a file equal on both sides with no row adopted as one node")
-        })
-        .count()
 }
 
-/// Finding 1. Seed 22768's wrong run (E84) as the simulator traces it: its
-/// read of the feed is `RequestKind::Changes` (the sim's adapter has no
-/// other form; nor has the stand-in, tests/common). Hearth holds `n3`
-/// with `c9`, home has one mount, the read is Done, and the engine sends
-/// the same bytes again: the adopt check says nothing.
+/// Finding 1, by the lead's ruling on it ("An unnamed read (Changes/Tree)
+/// in a trace is reported as a runner fault, so no producer can silently
+/// skip the check"): seed 22768's wrong run with its read traced as
+/// `RequestKind::Changes` is reported, as the runner's fault.
 #[test]
-#[ignore = "review12 finding 1: fails at cd3c5bd"]
 fn review12_finding_1_the_adopt_check_judges_a_read_as_any_engine_traces_it() {
-    assert_eq!(
-        adopt_case(|_| RequestKind::Changes),
-        1,
-        "the bytes sent again after a read of the only mount's feed: no finding"
+    let found = adopt_trace(|_| RequestKind::Changes);
+    assert!(
+        found.iter().any(
+            |v| v.guarantee == hearth_sync_model::check::Guarantee::Runner
+                && v.expected.starts_with("every feed read named")
+        ),
+        "{found:?}"
     );
 }
 
-/// Finding 1's control: the same run with the read named as no trace
-/// producer names it (`MountRead` of home, last page) is reported.
+/// Finding 1's control: the same run with the read named (`MountRead` of
+/// home, last page) is reported by the adopt check.
 #[test]
 fn review12_holds_finding_1_a_named_read_is_judged() {
     assert_eq!(
@@ -139,34 +145,36 @@ fn review12_holds_finding_1_a_named_read_is_judged() {
     );
 }
 
-/// Finding 1, the reach: no run of the stand-in, the property suite's
-/// engine, emits `MountRead`, so the property runs never judge the
-/// adopt check either. In a run that reads much (a share, a lost
-/// record, a restore), every read is `Changes`.
+/// Finding 1, the reach, by the ruling: the stand-in names every feed
+/// read, so the property runs judge the adopt check; no read of its is
+/// unnamed.
 #[test]
-fn review12_holds_finding_1_the_stand_in_never_names_a_read() {
+fn review12_holds_finding_1_the_stand_in_names_every_read() {
     let text = "hearth-sync-scenario 2\nseed 0\ndevice \"A\" ext4 +0\n\
         mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=share\n---\n\
         \"A\" create \"Team/n\" c1\nweb create \"x\" c2\nsettle\nfault \"A\" db-deleted\nsettle\n\
         admin restore\nsettle\n";
     let t = run(&parse(text), Mutant::None);
-    let named = t
-        .steps
-        .iter()
-        .filter(|s| {
-            matches!(
-                &s.event,
+    let reads = |named: bool| {
+        t.steps
+            .iter()
+            .filter(|s| match &s.event {
                 Event::Engine {
-                    action: EngineAction::Request(Request {
-                        kind: RequestKind::MountRead { .. },
-                        ..
-                    }),
+                    action: EngineAction::Request(Request { kind, .. }),
                     ..
+                } => {
+                    if named {
+                        matches!(kind, RequestKind::MountRead { .. })
+                    } else {
+                        matches!(kind, RequestKind::Changes | RequestKind::Tree)
+                    }
                 }
-            )
-        })
-        .count();
-    assert_eq!(named, 0);
+                _ => false,
+            })
+            .count()
+    };
+    assert!(reads(true) > 0);
+    assert_eq!(reads(false), 0);
 }
 
 // ---------------------------------------------------------------------
@@ -203,9 +211,12 @@ fn torn_download(t: &Trace, torn: &str) -> Trace {
 }
 
 /// A's download of `G` (hash known) altered in flight and refused by the
-/// stand-in, then `F` made a hash-null file (R19) and downloaded.
+/// stand-in, then `F` made a hash-null file (R19) and downloaded. (The
+/// fault comes before `G` is made: the stand-in syncs after every step, so
+/// a fault after it altered the next download, `F`'s own; the model's
+/// answer to the probe as first written.)
 const CORRUPT_G_THEN_HASH_NULL_F: &str = "hearth-sync-scenario 2\nseed 0\ndevice \"A\" ext4 +0\n---\n\
-    web create \"G\" c7\nfault \"A\" corrupt 1\nsettle\n\
+    fault \"A\" corrupt 1\nweb create \"G\" c7\nsettle\n\
     web mkdir \"F\"\nsettle\nadmin backend-retype \"F\" c1\nsettle\n";
 
 /// Finding 2. I4: a file is never visible at its real name half written.
@@ -217,7 +228,6 @@ const CORRUPT_G_THEN_HASH_NULL_F: &str = "hearth-sync-scenario 2\nseed 0\ndevice
 /// check. `check_i4_i5`'s `corrupted` is per device for the whole run,
 /// so the torn `F` passes.
 #[test]
-#[ignore = "review12 finding 2: fails at cd3c5bd"]
 fn review12_finding_2_a_corrupt_fault_on_another_file_excuses_a_torn_hash_null_download() {
     let t = run(&parse(CORRUPT_G_THEN_HASH_NULL_F), Mutant::None);
     assert_eq!(all_found(&t), "", "the stand-in's own run");
@@ -254,8 +264,10 @@ fn team_tree() -> PathTree {
 /// R1's line of `Team` for a device whose synced tree and view of Hearth
 /// are [`team_tree`] and whose last look at its disk is the same, but
 /// `Team/a` stands at home's `a` with `content`: the person's move out of
-/// the mount (ruling (a), on both sides: not to stay).
+/// the mount (ruling (a), on both sides: not to stay), which the trace
+/// shows as the person's move (`LineViews::moves`).
 fn line_after_move_out(content: &str) -> usize {
+    let moves = [("Team/a".to_string(), "a".to_string())];
     let synced = team_tree();
     let mut look = team_tree();
     look.ids.clear();
@@ -270,6 +282,7 @@ fn line_after_move_out(content: &str) -> usize {
             synced: &synced,
             remote_view: &synced,
             local_view: &look,
+            moves: &moves,
         },
         &mounts,
         &team_id,
@@ -293,7 +306,6 @@ fn review12_holds_finding_3_a_plain_move_out_leaves_the_line() {
 /// (3.4); the ruling (a) is of files moved out, edited or not. A line one
 /// file too large per such move is a pause the model does not ask for.
 #[test]
-#[ignore = "review12 finding 3: fails at cd3c5bd"]
 fn review12_finding_3_a_move_out_with_an_edit_stays_in_the_line() {
     assert_eq!(line_after_move_out("c9"), 3);
 }
@@ -324,23 +336,26 @@ fn waiting_with_row(row: Option<&str>) -> Trace {
 fn with_row(text: &str, row: Option<&str>) -> Trace {
     let mut t = run(&parse(text), Mutant::None);
     assert_eq!(all_found(&t), "", "the stand-in's own run");
-    let d = t
+    // (From the last settled point on, where I8 reads it: the probe as
+    // first written changed only the last step, the wait after it, and no
+    // settled point read the row; the model's answer to note 5.)
+    let settled = t
         .steps
-        .last_mut()
-        .expect("steps")
-        .after
-        .devices
-        .get_mut("Lap")
-        .expect("Lap");
-    assert_eq!(d.synced.hash_at("Club/f").map(String::as_str), Some("c5"));
-    d.synced = edited(&d.synced, |s| {
-        if let Some(h) = row {
-            s.entries.insert("Club/f".into(), file(h));
-        } else {
-            s.entries.remove("Club/f");
-            s.ids.remove("Club/f");
-        }
-    });
+        .iter()
+        .rposition(|s| matches!(s.event, Event::Settled))
+        .expect("a settled point");
+    for step in &mut t.steps[settled..] {
+        let d = step.after.devices.get_mut("Lap").expect("Lap");
+        assert_eq!(d.synced.hash_at("Club/f").map(String::as_str), Some("c5"));
+        d.synced = edited(&d.synced, |s| {
+            if let Some(h) = row {
+                s.entries.insert("Club/f".into(), file(h));
+            } else {
+                s.entries.remove("Club/f");
+                s.ids.remove("Club/f");
+            }
+        });
+    }
     t
 }
 
@@ -371,9 +386,11 @@ fn review12_holds_a_false_row_elsewhere_is_reported() {
     assert_ne!(all_found(&with_row(text, Some("c9"))), "");
 }
 
-/// The reach, as the ruling reads (no probe): with history kept
-/// (no restore), the row dropped under the waiting folder passes too.
+/// The lead's scoping of the ruling (the twelfth review's note 5): rows
+/// under a waiting mount folder are excused only after a restore or a
+/// resync without history; a device that kept its history and drops such
+/// a row is reported as before.
 #[test]
-fn review12_holds_a_dropped_row_under_a_waiting_folder_with_history_passes() {
-    assert_eq!(all_found(&waiting_with_row(None)), "");
+fn review12_note_5_a_dropped_row_under_a_waiting_folder_with_history_is_reported() {
+    assert_ne!(all_found(&waiting_with_row(None)), "");
 }

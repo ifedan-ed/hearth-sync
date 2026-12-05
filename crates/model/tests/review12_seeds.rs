@@ -37,7 +37,6 @@ fn found(text: &str) -> String {
 /// target refused 403 `e2ee_required`), while Hearth still holds the
 /// entry at that name: a fault of the stand-in, the checker is right.
 #[test]
-#[ignore = "review12 finding 4: fails at cd3c5bd"]
 fn review12_seed_62121() {
     assert_eq!(found(include_str!("review12_seeds/62121.txt")), "");
 }
@@ -46,7 +45,6 @@ fn review12_seed_62121() {
 /// deletes a folder above it and the web moves another. I10: a listed
 /// folder (`holds_listed`) not left untouched.
 #[test]
-#[ignore = "review12 finding 4: fails at cd3c5bd"]
 fn review12_seed_63648() {
     assert_eq!(found(include_str!("review12_seeds/63648.txt")), "");
 }
@@ -61,7 +59,6 @@ fn review12_seed_63648() {
 /// 57715: the file reached the folder that left by a web move the
 /// deleting device never saw.
 #[test]
-#[ignore = "review12 finding 4: fails at cd3c5bd"]
 fn review12_seed_65078() {
     assert_eq!(found(include_str!("review12_seeds/65078.txt")), "");
 }
@@ -70,7 +67,7 @@ fn review12_seed_65078() {
 /// folder of 53 files into a folder at a path Lap's disk denies. Lap is
 /// paused (`mass_change`) at Settled; at full size, I1 and I8.
 #[test]
-#[ignore = "review12 finding 4: fails at cd3c5bd"]
+#[ignore = "open: classified a stand-in fault (R42 point 4: an item Hearth moved into a place the device cannot hold stays where it is; the stand-in removes it and pauses for a mass change), not yet fixed"]
 fn review12_seed_64928() {
     assert_eq!(found(include_str!("review12_seeds/64928.txt")), "");
 }
@@ -80,7 +77,7 @@ fn review12_seed_64928() {
 /// Lap is paused (`mass_change`) at Settled; at full size, I1, I8, I10
 /// and a pause the checker finds unasked (3.11).
 #[test]
-#[ignore = "review12 finding 4: fails at cd3c5bd"]
+#[ignore = "open: classified a stand-in fault (R42 point 4: an item Hearth moved into a place the device cannot hold stays where it is; the stand-in removes it and pauses for a mass change), not yet fixed"]
 fn review12_seed_65625() {
     assert_eq!(found(include_str!("review12_seeds/65625.txt")), "");
 }

@@ -14782,6 +14782,23 @@ fn restore_a_waiting_mount_folder_stays_rowless_until_it_moves() {
     );
 }
 
+/// Seed 59779's names the other way: the file in use is `\u{212b}ngström`,
+/// which sorts after `\u{c5}ngström`, and the person makes it a folder:
+/// the watch must hold the file the fault names by its own spelling, not
+/// the first of the NFC path's names (the twelfth review's mutant
+/// `in-use-first-spelling`).
+#[test]
+fn seed_59779_the_other_name_in_use() {
+    passes_text(
+        "hearth-sync-scenario 2\nseed 59779\ndevice \"Desk\" ntfs -18000\n---\n\
+         web mkdir \"d1\"\nfault \"Desk\" offline\n\
+         \"Desk\" create \"d1/\\u{c5}ngstr\\u{f6}m\" c8\n\
+         \"Desk\" create \"d1/\\u{212b}ngstr\\u{f6}m\" c9\n\
+         fault \"Desk\" in-use \"d1/\\u{212b}ngstr\\u{f6}m\"\n\
+         \"Desk\" retype \"d1/\\u{212b}ngstr\\u{f6}m\" c12\nsettle\n",
+    );
+}
+
 /// Seed 58489 of the generator at c71d250 (I10 reported wrongly; a checker
 /// fault, the same on fd6d9bf): Desk's person renamed `d11/n3` to a name
 /// Hearth refuses (a tab), kept on Desk and listed `name_refused:control`,
@@ -22349,7 +22366,13 @@ fn sim_21481_companion_with_versions_the_listing_is_untrue() {
 fn seed_20645_only_a_mounts_answer_tells_a_device_that_a_mount_left() {
     let sc = Scenario::parse(SEED_20837_NEVER_TOLD).expect("the scenario");
     for (kind, told) in [
-        (hearth_sync_model::trace::RequestKind::Changes, false),
+        (
+            hearth_sync_model::trace::RequestKind::MountRead {
+                mount: "home".into(),
+                last_page: true,
+            },
+            false,
+        ),
         (hearth_sync_model::trace::RequestKind::Wait, false),
         (hearth_sync_model::trace::RequestKind::Mounts, true),
     ] {
@@ -24857,7 +24880,10 @@ fn mq12_moved_under_the_approval(heard: bool) -> Trace {
                 Event::Engine {
                     device: "Lap".into(),
                     action: EngineAction::Request(Request {
-                        kind: RequestKind::Changes,
+                        kind: RequestKind::MountRead {
+                            mount: "home".into(),
+                            last_page: true,
+                        },
                         outcome: Outcome::Done,
                     }),
                 },
@@ -25038,7 +25064,10 @@ fn mount_remade_told(volume: &str, base: &str, told: &str) -> Trace {
             Event::Engine {
                 device: "Lap".into(),
                 action: EngineAction::Request(Request {
-                    kind: RequestKind::Changes,
+                    kind: RequestKind::MountRead {
+                        mount: "home".into(),
+                        last_page: true,
+                    },
                     outcome: Outcome::Done,
                 }),
             },
@@ -26108,9 +26137,10 @@ fn sim_22117_ntfs_compares_names_by_its_upcase_table() {
 /// `made`: the scene's lines that give Lap's `n3.md`; the stand-in's run,
 /// with Lap's downloaded bytes told as altered (`cX`, same size) from the
 /// step that places them, and the alteration in flight shown where it
-/// happened: a `corrupt` fault on Lap just before (the lead on the eleventh
-/// review's finding 3: R19 relaxes the hash check only, and only bytes
-/// altered in flight are a complete download of another content).
+/// happened: a `corrupt` fault on Lap just before that download (the lead
+/// on the eleventh review's finding 3: R19 relaxes the hash check only;
+/// on the twelfth's finding 2: the excuse covers only the download the
+/// fault altered).
 fn hash_null_download_altered(made: &str) -> Trace {
     use hearth_sync_model::scenario::FaultOp;
     use hearth_sync_model::trace::Step;
@@ -26129,6 +26159,19 @@ fn hash_null_download_altered(made: &str) -> Trace {
                     .is_some_and(|h| h == "c2")
         })
         .expect("the download placed");
+    // (The fault just before Lap's download of `n3.md`: the read it alters.)
+    let read = t.steps[..placed]
+        .iter()
+        .rposition(|s| {
+            matches!(&s.event, Event::Engine {
+                device,
+                action: EngineAction::Request(hearth_sync_model::trace::Request {
+                    kind: hearth_sync_model::trace::RequestKind::Download { path, .. },
+                    ..
+                }),
+            } if device == "Lap" && path == "n3.md")
+        })
+        .expect("the download of n3.md");
     for s in &mut t.steps[placed..] {
         let d = s.after.devices.get_mut("Lap").expect("Lap");
         let alter = |tree: &Shared| {
@@ -26148,9 +26191,9 @@ fn hash_null_download_altered(made: &str) -> Trace {
             device: "Lap".into(),
             fault: FaultOp::Corrupt(1),
         },
-        t.before(placed).clone(),
+        t.before(read).clone(),
     );
-    t.steps.insert(placed, fault);
+    t.steps.insert(read, fault);
     t
 }
 
@@ -26263,11 +26306,12 @@ fn sim_22756_a_folder_renamed_then_made_a_file_may_be_moved_first() {
 
 /// The simulator's seed 22768 as `sim_22768_*` builds it (the stand-in's
 /// run of Work's new file `n3`, its row then dropped: the lost record; a
-/// read of home's feed to its last page; the upload of `c9` again,
+/// read of home's feed, to its last page where `last_page`; the upload of
+/// `c9` again,
 /// refused 409), with `between` made to Hearth's tree in a web step after
 /// the read and before the upload (`None`: no such step). The adopt
 /// check's findings.
-fn adopt_case(between: Option<&dyn Fn(&mut PathTree)>) -> Vec<Violation> {
+fn adopt_case(between: Option<&dyn Fn(&mut PathTree)>, last_page: bool) -> Vec<Violation> {
     use hearth_sync_model::scenario::{Act, Side};
     use hearth_sync_model::trace::{Outcome, Request, RequestKind, Step};
     let text = "hearth-sync-scenario 2\nseed 22768\ndevice \"Work\" hfsplus -18000\n---\n\
@@ -26308,7 +26352,7 @@ fn adopt_case(between: Option<&dyn Fn(&mut PathTree)>) -> Vec<Violation> {
     t.steps.push(step(
         RequestKind::MountRead {
             mount: home,
-            last_page: true,
+            last_page,
         },
         Outcome::Done,
         &after,
@@ -26345,6 +26389,75 @@ fn adopt_case(between: Option<&dyn Fn(&mut PathTree)>) -> Vec<Violation> {
         .collect()
 }
 
+/// The adopt check on the stand-in's own reads (the twelfth review's
+/// finding 1: it judged no run, since no producer named a read). Work's
+/// `n3` is synced; its database is lost; with news on the web, the
+/// stand-in's new life reads home's feed, named. The wrong engine, whose
+/// record of `n3` is gone when that read is answered, sends the bytes
+/// again right after it: reported by the adopt check, on the stand-in's
+/// own named read.
+#[test]
+fn the_adopt_check_judges_the_stand_ins_reads() {
+    use hearth_sync_model::trace::{Outcome, Request, RequestKind, Step};
+    let text = "hearth-sync-scenario 2\nseed 22768\ndevice \"Work\" hfsplus -18000\n---\n\
+        \"Work\" create \"n3\" c9\nsettle\nfault \"Work\" db-deleted\nweb create \"m\" c4\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    assert_eq!(all_found(&t), "");
+    let lost = t
+        .steps
+        .iter()
+        .position(|s| matches!(s.event, Event::Fault { .. }))
+        .expect("the lost database");
+    let read = (lost..t.steps.len())
+        .find(|i| {
+            matches!(
+                &t.steps[*i].event,
+                Event::Engine {
+                    action: EngineAction::Request(Request {
+                        kind: RequestKind::MountRead { .. },
+                        outcome: Outcome::Done,
+                    }),
+                    ..
+                }
+            )
+        })
+        .expect("the new life's read, named");
+    // (No row of `n3` when the read is answered: the record lost, as the
+    // store cut of seed 22768 took it.)
+    let d = t.steps[read].after.devices.get_mut("Work").expect("Work");
+    d.synced = edited(&d.synced, |s| {
+        s.entries.remove("n3");
+        s.ids.remove("n3");
+    });
+    let after = t.steps[read].after.clone();
+    t.steps.insert(
+        read + 1,
+        Step::new(
+            Event::Engine {
+                device: "Work".into(),
+                action: EngineAction::Request(Request {
+                    kind: RequestKind::Upload {
+                        path: "n3".into(),
+                        entry: None,
+                        hash: "c9".into(),
+                    },
+                    outcome: Outcome::Refused(409, "exists".into()),
+                }),
+            },
+            after,
+        ),
+    );
+    assert!(
+        check_trace(&t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v
+                .expected
+                .starts_with("a file equal on both sides with no row adopted as one node")),
+        "{}",
+        all_found(&t)
+    );
+}
+
 /// The simulator's seed 22768 and the lead's ruling (E84): after a store
 /// cut took the record of its upload, Work's new life reads the changes
 /// (Hearth holds `n3` with `c9`, its disk `n3` with `c9`, no row) and
@@ -26352,7 +26465,15 @@ fn adopt_case(between: Option<&dyn Fn(&mut PathTree)>) -> Vec<Violation> {
 /// equal files as one node with no transfer ([`adopt_case`]).
 #[test]
 fn sim_22768_an_equal_file_with_no_row_is_adopted_not_sent_again() {
-    assert_eq!(adopt_case(None).len(), 1);
+    assert_eq!(adopt_case(None, true).len(), 1);
+}
+
+/// A read short of the feed's last page tells of no path (sync-api 6.3:
+/// paged; the twelfth review's mutant `mount-read-any-page`): the same
+/// upload after such a read is no repeat of anything heard.
+#[test]
+fn the_adopt_check_hears_a_feed_only_to_its_last_page() {
+    assert_eq!(adopt_case(None, false), Vec::new());
 }
 
 /// The adopt check binds only what the device heard: a web edit of `n3`
@@ -26372,12 +26493,12 @@ fn the_adopt_check_binds_only_the_entry_and_content_heard() {
             },
         );
     };
-    assert_eq!(adopt_case(Some(edited_after)), Vec::new());
+    assert_eq!(adopt_case(Some(edited_after), true), Vec::new());
     let made_again: &dyn Fn(&mut PathTree) = &|t| {
         let fresh = t.ids.values().max().copied().unwrap_or_default() + 1000;
         t.ids.insert("n3".into(), fresh);
     };
-    assert_eq!(adopt_case(Some(made_again)), Vec::new());
+    assert_eq!(adopt_case(Some(made_again), true), Vec::new());
 }
 
 /// R19's "held to Hearth's bytes once known": `F` is a file a backend act

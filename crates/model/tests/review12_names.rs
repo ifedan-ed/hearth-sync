@@ -18,7 +18,6 @@ use hearth_sync_model::name::{Volume, volume_key};
 /// letters as they are, so each pair is two names on NTFS; the model's
 /// `upcase` (Rust's present Unicode) joins them.
 #[test]
-#[ignore = "review12 note 9: fails at cd3c5bd"]
 fn review12_note_9_ntfs_keeps_letters_newer_than_its_table_apart() {
     for (small, capital) in [
         ("\u{10d0}", "\u{1c90}"),
