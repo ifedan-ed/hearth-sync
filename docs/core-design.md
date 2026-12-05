@@ -1012,6 +1012,26 @@ nothing and the node is planned again. A folder made on disk after
 Hearth's entry had gone would have no base, be taken for the person's
 new folder and be made again on Hearth (the kill stage's F3).
 
+A download checks every range's answer before its bytes are written:
+the length asked, the whole size the feed announced (`X-Hearth-Size`),
+and the etag the download was planned against (the answer's `ETag`
+equal to the `If-Match` sent). Any of them different is not this
+download's bytes: nothing is written and the read is tried again by the
+ordinary backoff (`Failure::Retry`), never listed and never placed. Once
+whole, the temp file is hashed and compared with Hearth's hash. Where
+Hearth knows no hash (`hash: null`, contract 7, R19) there is nothing to
+compare it with: the file is verified by size and etag only, as the plan
+says (docs/sync.md 4.5 item 2), and the hash computed is recorded in the
+base as the content the device holds. The observation says so
+(`SyncedView::checked`, `Checked::SizeAndEtagOnly`, while Hearth's
+picture has no hash). When Hearth's hash comes for that etag, the
+planner compares it with the base's like any hash of Hearth
+(`remote_file_change`): equal, nothing; different, Hearth's side is the
+edit, so the file is downloaded again and verified, never uploaded over.
+A same-size alteration of an unhashed download on the way is therefore
+placed until Hearth's hash arrives: the plan's accepted limit
+(docs/decisions.md, "Unhashed downloads"; `tests/r19_unhashed.rs`).
+
 A transfer whose bytes fail their hash check (a download whose temp file
 does not hash to Hearth's hash, an upload Hearth answers 422
 `hash_mismatch`) is a fault on the way, not a verdict (E13). Nothing of
@@ -1720,7 +1740,7 @@ blocks until it has an answer or gives up. An implementation:
 | `mounts` | Every field of section 4, `owner` and `ownerName` included. The engine itself refuses to act on a list without the home mount (R31). |
 | `changes`, `tree`, `entry` | Entries as section 5, unknown fields ignored, `list` where present. 400 `cursor_invalid` is `ErrorCode::CursorExpired`. |
 | `wait` | Blocks up to `wait_s` seconds; endable by the host (above). |
-| `read` | `If-Match` with the etag given, one range. `bytes` is what arrived, `total` the whole file's size. The engine checks the length and the hash. |
+| `read` | `If-Match` with the etag given, one range. `bytes` is what arrived, `total` the whole file's size (`X-Hearth-Size`), `etag` the answer's `ETag` as given (never filled in from the request). The engine checks the length, the size and the etag of every range, and the hash where Hearth knows one. |
 | `create_file`, `replace_content` | The whole body in one request (the engine sends only files up to `bodyMax` this way), `X-Hearth-Hash`, the condition in its header form. |
 | `make_folder`, `move_entry`, `copy` | Conditions in the body. The engine sends no `replace` on a move. |
 | `delete_file`, `delete_folder` | The marker's `reason` from the answer. |

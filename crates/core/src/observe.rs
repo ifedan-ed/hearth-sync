@@ -111,6 +111,20 @@ pub struct LocalView {
     pub hash: Option<Hash>,
 }
 
+/// What a synced file's content stands checked by against Hearth's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// Hearth's picture of the entry has a hash: the base's hash is
+    /// compared with it (I5).
+    Hash,
+    /// Hearth has no hash for the entry (`hash: null`, contract 7, R19):
+    /// the device verified the download by size and etag only, and its
+    /// base records the hash the device computed, which Hearth's hash is
+    /// compared with when it comes. The plan's words: "verified by size
+    /// and etag only, and says so" (docs/sync.md 4.5 item 2).
+    SizeAndEtagOnly,
+}
+
 /// The base of a node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncedView {
@@ -128,6 +142,10 @@ pub struct SyncedView {
     pub remote_etag: Option<Etag>,
     /// Local file id then.
     pub local_file_id: FileId,
+    /// For a file on Hearth's picture, what its content stands checked
+    /// by (R19); `None` for a folder, or a file Hearth's picture no longer
+    /// has.
+    pub checked: Option<Checked>,
 }
 
 /// One node as observed.
@@ -379,6 +397,16 @@ pub fn observe(
                 hash: s.hash,
                 remote_etag: s.remote_etag.clone(),
                 local_file_id: s.local_file_id,
+                checked: match &rec.remote {
+                    Some(r) if s.kind == Kind::File && r.kind == Kind::File => {
+                        Some(if r.hash.is_some() {
+                            Checked::Hash
+                        } else {
+                            Checked::SizeAndEtagOnly
+                        })
+                    }
+                    _ => None,
+                },
             }),
             local_path: if rec.local.is_some() {
                 view::local_path(store, n)?
