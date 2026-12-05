@@ -1903,8 +1903,11 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
 #[derive(Default)]
 struct InUseWatch {
     /// (Device, the file's path in NFC) to the content it holds while in
-    /// use and the path its fault named.
-    at: BTreeMap<(String, String), (Hash, String)>,
+    /// use, the path its fault named, and the file's path as the disk
+    /// spells it (`listing::file_in_use_spelled`; seed 59779: another
+    /// name of the same NFC path is another file, never in use by this
+    /// fault).
+    at: BTreeMap<(String, String), (Hash, String, String)>,
 }
 
 /// What an engine step did to one file in use: its device, its path
@@ -1925,12 +1928,14 @@ impl InUseWatch {
                 device,
                 fault: FaultOp::InUse(path),
             } => {
-                let path = nfc_path(path);
-                let held = before
-                    .device(device)
-                    .and_then(|d| content_at_nfc(&d.tree, &path));
-                if let Some(h) = held {
-                    self.at.insert((device.clone(), path.clone()), (h, path));
+                let held = before.device(device).and_then(|d| {
+                    let spelled = crate::listing::file_in_use_spelled(&d.tree, path)?;
+                    Some((d.tree.hash_at(&spelled)?.clone(), spelled))
+                });
+                if let Some((h, spelled)) = held {
+                    let path = nfc_path(path);
+                    self.at
+                        .insert((device.clone(), path.clone()), (h, path, spelled));
                 }
             }
             Event::Fault {
@@ -1938,42 +1943,45 @@ impl InUseWatch {
                 fault: FaultOp::InUseEnd(path),
             } => {
                 let end = nfc_path(path);
-                self.at
-                    .retain(|(d, at), (_, named)| !(d == device && (*at == end || *named == end)));
+                self.at.retain(|(d, at), (_, named, _)| {
+                    !(d == device && (*at == end || *named == end))
+                });
             }
             Event::Engine { device, .. } => {
                 if let (Some(b), Some(a)) = (before.device(device), after.device(device))
                     && a.root == RootState::Present
                 {
+                    // (As the disk spells them: the file is followed by its
+                    // own spelling, its NFC path with it.)
                     let moved = match disk_change(&b.tree, &a.tree) {
-                        DiskChange::Moved { from, to } => Some((nfc_path(&from), nfc_path(&to))),
+                        DiskChange::Moved { from, to } => Some((from, to)),
                         _ => None,
                     };
                     let mut followed = BTreeMap::new();
-                    for ((d, path), (held, named)) in std::mem::take(&mut self.at) {
+                    for ((d, path), (held, named, spelled)) in std::mem::take(&mut self.at) {
                         if d != *device {
-                            followed.insert((d, path), (held, named));
+                            followed.insert((d, path), (held, named, spelled));
                             continue;
                         }
-                        let now_at = match &moved {
-                            Some((from, to)) if is_within(&path, from) && path != *from => {
-                                format!("{to}{}", &path[from.len()..])
+                        let now_spelled = match &moved {
+                            Some((from, to)) if is_within(&spelled, from) && spelled != *from => {
+                                format!("{to}{}", &spelled[from.len()..])
                             }
-                            _ => path.clone(),
+                            _ => spelled.clone(),
                         };
                         let (was, now) = (
-                            content_at_nfc(&b.tree, &path),
-                            content_at_nfc(&a.tree, &now_at),
+                            b.tree.hash_at(&spelled).cloned(),
+                            a.tree.hash_at(&now_spelled).cloned(),
                         );
                         seen.push((d.clone(), path, held.clone(), was, now));
-                        followed.insert((d, now_at), (held, named));
+                        followed.insert((d, nfc_path(&now_spelled)), (held, named, now_spelled));
                     }
                     self.at = followed;
                 }
             }
             _ => {}
         }
-        self.at.retain(|(device, path), (held, _)| {
+        self.at.retain(|(device, _), (held, _, spelled)| {
             if engine == Some(device.as_str()) {
                 return true;
             }
@@ -1983,7 +1991,7 @@ impl InUseWatch {
             if d.root != RootState::Present {
                 return true;
             }
-            match content_at_nfc(&d.tree, path) {
+            match d.tree.hash_at(spelled).cloned() {
                 Some(h) => {
                     *held = h;
                     true
@@ -1999,15 +2007,6 @@ impl InUseWatch {
         self.at
             .contains_key(&(device.to_string(), path.to_string()))
     }
-}
-
-/// The content of the file `tree` (a disk, spelled as on it) holds at
-/// `path` in NFC.
-fn content_at_nfc(tree: &PathTree, path: &str) -> Option<Hash> {
-    tree.entries
-        .iter()
-        .find(|(p, _)| nfc_path(p) == path)
-        .and_then(|(_, k)| k.hash().cloned())
 }
 
 /// The trace as the checks other than [`check_local_picture`] read it:
@@ -7182,6 +7181,22 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
         }
         match at {
             ListedAt::Device(path) => {
+                // A device item whose Hearth end this run let go (its pair's
+                // `other_name` listing gone by the run's end: Hearth deleted
+                // the entry) has no reason left as the item it was: 3.5's
+                // row D removes it, and what the run lists at its name
+                // after (a program's write the compare kept, 3.7) is a
+                // new item (seed 58489 of the generator at c71d250: Desk's
+                // file renamed to a name Hearth refuses, the entry deleted
+                // by Lap, the removal put back for a program's write).
+                let pair_ended = was.listed.iter().any(|(h, c)| {
+                    matches!(h, ListedAt::Hearth(_))
+                        && c.strip_prefix("other_name:") == Some(path.as_str())
+                        && still.get(h) != Some(c)
+                });
+                if pair_ended {
+                    continue;
+                }
                 // A folder made again for what Hearth holds in it (R21
                 // part 3) is on both sides and syncs like any folder:
                 // Hearth may rename it, and the device follows (seed
