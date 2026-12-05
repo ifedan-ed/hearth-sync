@@ -65,18 +65,20 @@ three `rights-edit-*-back` pass too.
   seeds/e75-an-approved-replace-whose-folder-another-device-moved-counts-afresh.txt
   (status open): the shrinker, keeping `pause[World]`, reaches the
   finding below first.
-- Open, not yet classed (the shrink of seed 20619 under the new world,
-  .work/logs/h2-seed20619-shrink.log, h8-replay-shrunk-world.log; the
-  world before finds it too): Phone-1 edits `d11/m27.txt` while the web
-  replaces 51 files of `d11`, and pauses naming home with 51 of 52; the
-  world's judge says at most 50 of 52 were or could be removed or
-  replaced since the last confirmation (`pause[World]`, a pause naming
-  more than is due). The question is whether the file both sides
-  edited (a conflict, the person's content kept as a copy) counts as
-  replaced on the device; the model does not report it. Not in any
-  list: no seed of the sets ends with it first.
-  Replay: `hearth-sim replay <the shrunk text of the quick run> --model`
-  with `# status: open` as its first line (.work/s20619-archived.txt).
+- The simulator's own (classed by the lead's ruling, as for quick
+  21253, 2026-12-05; found by the shrink of seed 20619,
+  .work/logs/h2-seed20619-shrink.log, h8-replay-shrunk-world.log):
+  Phone-1's person edits `d11/m27.txt` while the web's replace of 51
+  files of `d11` waits; Phone-1 pauses naming home with 51 of 52; the
+  world said at most 50 could be (`pause[World]`). R1's count is made
+  from what the device knows when it plans: Phone-1's store counted
+  m27 at t1416, its picture showed the edit only at t1453 (a probe of
+  the store's `mass_counted_nodes` in a scratch run), and the edit was
+  then kept aside as a conflict copy. A count made before the edit was
+  seen is right and not taken back; the world's bound now allows such a
+  file once (`MassCount::could`, `Witness::edited_over_waiting`). The
+  shrunk scene's `pause[World]` is gone (h11-shrunk-could.log; before:
+  h9-shrunk-newcount.log).
 - R18b (named `races/rights-rename-refused-1`,
   `races/rights-move-refused-2`): the lead's ruling of 2026-12-05 on a
   person's move or rename refused 403 `no_permission` against the rights

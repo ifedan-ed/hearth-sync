@@ -411,6 +411,15 @@ struct MassCount {
     /// The device's time on (ns) at the last removal or replace counted
     /// here: a window ends after a quiet day of it (`QUIET_DAY_NS`).
     last_ns: Option<i64>,
+    /// Files the person edited on this device while Hearth's replace of
+    /// them was already waiting on Hearth (`Witness::edited_over_waiting`):
+    /// the device may have planned and counted that replace before it saw
+    /// the edit, and such a count is not taken back when the edit is
+    /// then kept aside as a conflict copy (the lead's ruling, as for
+    /// quick 21253, 2026-12-05: R1's count is made from what the device
+    /// knows when it plans, and errs toward asking). So they may be
+    /// counted; the world's bound allows them (`world_mass_count`).
+    could: BTreeSet<String>,
 }
 
 /// R1 as the owner chose it (option (b), "fewer questions"): a mount and
@@ -501,6 +510,17 @@ impl Witness {
         for (mount, side, n) in approved {
             self.mass_answered.insert((mount.clone(), *side), *n);
         }
+    }
+
+    /// The person edited on this device the synced file `item` ("node
+    /// <n>") of this mount while Hearth's replace of it was already
+    /// waiting on Hearth (`MassCount::could`).
+    pub fn edited_over_waiting(&mut self, mount: &str, item: String) {
+        self.mass
+            .entry((mount.to_owned(), "device"))
+            .or_default()
+            .could
+            .insert(item);
     }
 
     /// The engine removes or replaces a file of this mount on this side:
@@ -2394,8 +2414,11 @@ pub fn paused_step(
 /// the model's seeds on d6c6115: 10 carried out before the first pause,
 /// 43 still to come, the plan changed under the confirmation and the
 /// engine asked again naming 53). So a crossing the world's count does
-/// not reach is none. Returns the files removed or replaced so far and
-/// not approved, those that
+/// not reach is none. On the device's side the files so far also hold an
+/// edit of the person's kept aside where Hearth's replace of the file
+/// was already waiting when the person made it (`MassCount::could`: the
+/// device may have counted it before it saw the edit). Returns the files
+/// removed or replaced so far and not approved, those that
 /// still could be, and the mount's size (the most synced files it had in
 /// the window).
 fn world_mass_count(
@@ -2413,7 +2436,7 @@ fn world_mass_count(
         .iter()
         .filter(|n| n.mount.0 == mount && n.synced.as_ref().is_some_and(|s| s.kind == Kind::File))
         .collect();
-    let pending = synced
+    let pending: BTreeSet<String> = synced
         .iter()
         .filter(|n| {
             let base = n.synced.as_ref().and_then(|s| s.hash);
@@ -2431,12 +2454,21 @@ fn world_mass_count(
                 there.map(|(hash, _)| hash) != base || base.is_none()
             }
         })
-        .count() as u64;
+        .map(|n| format!("node {}", n.node.0))
+        .collect();
     let (done, total) = w.mass.get(&(mount.to_owned(), side)).map_or((0, 0), |c| {
         let fresh = c.fresh.len() as u64;
-        let done = (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh;
+        // An edit kept aside that the device may have counted before it
+        // saw it (`MassCount::could`), unless counted already.
+        let could = c
+            .could
+            .iter()
+            .filter(|k| !c.items.contains(*k) && !pending.contains(*k))
+            .count() as u64;
+        let done = (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh + could;
         (done, c.total)
     });
+    let pending = pending.len() as u64;
     (done, pending, total.max(synced.len() as u64))
 }
 
@@ -6678,6 +6710,33 @@ mod tests {
         );
         assert!(!w.told_present("share:1"), "told that the share is away");
         assert!(w.told_present("home"));
+    }
+
+    /// The lead's ruling as for quick 21253 (2026-12-05), on the shrink of
+    /// quick 20619: a file the person edited on the device while Hearth's
+    /// replace of it was waiting may have been counted for R1 before the
+    /// device saw the edit, and the world's bound for "could be removed or
+    /// replaced" allows it, once, unless it is counted already.
+    #[test]
+    fn an_edit_over_a_waiting_replace_may_be_counted() {
+        let h = with_share(31);
+        let d = disk();
+        let o = obs(&[]);
+        let mut w = Witness::default();
+        assert_eq!(world_mass_count(&w, &o, &d, &h, "home", "device").0, 0);
+        w.edited_over_waiting("home", "node 7".to_owned());
+        assert_eq!(world_mass_count(&w, &o, &d, &h, "home", "device").0, 1);
+        w.mass
+            .get_mut(&("home".to_owned(), "device"))
+            .expect("the count")
+            .items
+            .insert("node 7".to_owned());
+        assert_eq!(
+            world_mass_count(&w, &o, &d, &h, "home", "device").0,
+            1,
+            "counted once"
+        );
+        assert_eq!(world_mass_count(&w, &o, &d, &h, "home", "hearth").0, 0);
     }
 
     /// The lead, 2026-12-05, and the rule for the final set of that day.
