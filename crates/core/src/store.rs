@@ -749,11 +749,17 @@ pub trait Store {
 pub fn check_consistency(store: &dyn Store) -> StoreResult<Vec<String>> {
     let mut bad = Vec::new();
     let nodes = store.all_nodes()?;
+    let mounts: std::collections::BTreeSet<_> = store.mounts()?.into_iter().map(|m| m.id).collect();
     for &n in &nodes {
         let Some(rec) = store.node(n)? else {
             bad.push(format!("{n} listed but not readable"));
             continue;
         };
+        // A node is of a mount the store has: one left behind in a mount
+        // that was forgotten would be planned by rules of nothing.
+        if !mounts.contains(&rec.mount) {
+            bad.push(format!("{n}: its mount {} is not in the store", rec.mount));
+        }
         if let Some(l) = &rec.local {
             if l.node != n {
                 bad.push(format!("{n}: local row names {}", l.node));

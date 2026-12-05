@@ -2,6 +2,64 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: an approval is taken by the count after it unless that count names more (R1; the simulator's seed 21253)
+
+The person's answer to a mass change was taken only when the pass
+after it counted exactly what was shown. Where the plan had shrunk
+meanwhile (the person had deleted one of the files to be replaced, so
+fifty stood where fifty-one were shown and nothing was over the line),
+the answer was dropped unused: the number ran on from before the
+answer, and nine more files brought a second question naming sixty,
+the files replaced before the first one among them. R1 counts between
+two confirmations, and the person had confirmed.
+
+Now the answer is for the first count after it, and is taken where
+that count asks nothing beyond what was shown: the same plan, less of
+it, or nothing over the line at all. The counting of the mounts and
+sides the answer named starts afresh then, as before. A count that
+names more than was shown is another plan and is asked about (as
+before: an approval does not carry over to a larger plan). An answer
+not taken by that count is gone.
+
+Regressions, tests/rv8_mass.rs:
+`seed_21253_an_approval_is_taken_when_the_plan_shrank_before_the_count_after_it`
+(one of the files deleted, and all six that brought the question;
+fails before with a second question naming 59),
+`seed_21253_a_plan_that_grows_after_its_approval_is_asked_about_only_for_the_growth`
+and `an_approval_is_not_taken_for_a_count_that_names_more_than_was_shown`
+(both guards). Mutants MA1, MA2, MA3 killed.
+
+## 2026-12-05: a node is of a mount the store has (review, second round, finding 6)
+
+`check_consistency` (I11) now says so. A share that left and whose
+folder is then gone is forgotten (`note_root_absent`), and a node that
+outlives it (a file the person took out of the folder first) passes to
+home in the same batch. No test looked: left in the forgotten mount the
+node was moved on by the planner a pass later, so the end was the same
+and only the rows were wrong for a while (the reviewer's mutant S12).
+Scenes `a_file_taken_out_of_a_left_shares_folder_before_it_is_removed_goes_up_into_home`
+(kills S12 by the new check) and
+`a_left_shares_folder_renamed_unseen_goes_up_into_home_with_what_it_holds`.
+Of the same finding: S4 and S16 have scenes (the entry on the limits),
+A8's check is gone (the entry on finding 5), M7 has its reason at the
+code. AB3, AB5 (the two halves of `is_a_held_copy_beside_an_entry`
+alone) and BK2 remain without a scene of their own.
+
+## 2026-12-05: three costs taken out by reading (review, second round, finding 7; no timings)
+
+- The planner asked of every item that is only on the device whether
+  it is a held conflict copy (a walk up through the folders above)
+  before the test of the mounts, which is false for nearly all of
+  them. The cheap test runs first; the meaning is the same.
+- A changed node found the nodes listed against it by walking the
+  whole record of who is listed for whom. The record is kept the other
+  way round as well (`Engine::listed_for`), one lookup.
+- A read of a folder asks of every folder it meets whether it is a
+  mount's, and each answer read the mounts table from the store. The
+  roots are read once and kept until a batch writes a mount
+  (`Engine::mount_roots`, cleared in `durable` where every batch
+  passes). Mutant MR1 (never cleared).
+
 ## 2026-12-05: the limits of the folder rule without birth times, as they are (review, second round, finding 4)
 
 docs/core-design.md, "A folder's identity", now says all of what the
