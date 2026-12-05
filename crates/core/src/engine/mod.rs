@@ -1171,6 +1171,14 @@ impl<S: Store> Engine<S> {
                 _ => None,
             })
             .collect();
+        // The nodes this batch lists (any kind).
+        let listed_here: BTreeSet<NodeId> = batch
+            .iter()
+            .filter_map(|w| match w {
+                Write::PutProblem(p) => p.subject.node(),
+                _ => None,
+            })
+            .collect();
         let mut targets: BTreeSet<NodeId> = BTreeSet::new();
         let mut changed: BTreeSet<NodeId> = BTreeSet::new();
         for w in &batch {
@@ -1193,12 +1201,18 @@ impl<S: Store> Engine<S> {
                 // lead to it, and decided again they wait inside its
                 // listing (`Planner::listed_on_the_way`; the twelfth
                 // review's F5, scene J2: planned in the pass that listed
-                // it, such a node was listed `Stuck`). Not for a `Stuck`
-                // listing, which only reports nodes that wait: waking them
-                // would plan them again for ever.
+                // it, such a node was listed `Stuck`). Only for a new
+                // listing: the same problem listed again (a planner's
+                // note is written at every plan of its node) changes
+                // nothing for them, and woke a node that waits for any
+                // operation and carries such a note at every pass, for
+                // ever (the thirteenth review's L3). Not for a `Stuck`
+                // listing either, which only reports nodes that wait;
+                // and a node is never woken by its own listing (below).
                 Write::PutProblem(p) => {
                     targets.extend(p.subject.node());
-                    if p.kind != crate::tree::ProblemKind::Stuck {
+                    let before = self.store.problem(&p.subject)?.map(|r| r.kind);
+                    if p.kind != crate::tree::ProblemKind::Stuck && before != Some(p.kind) {
                         targets.insert(crate::store::WAIT_ANY);
                     }
                 }
@@ -1251,8 +1265,10 @@ impl<S: Store> Engine<S> {
             }
             for w in ws {
                 // A node listed and taken off the dirty set by this very
-                // batch does not wake itself.
-                if !removed.contains(&w) && (w != *t || !listed_clean.contains(&w)) {
+                // batch does not wake itself, nor through the wake of
+                // those waiting for any operation that its listing gives.
+                let own_listing = *t == crate::store::WAIT_ANY && listed_here.contains(&w);
+                if !removed.contains(&w) && (w != *t || !listed_clean.contains(&w)) && !own_listing {
                     woken.push(Write::MarkDirty(w));
                 }
             }

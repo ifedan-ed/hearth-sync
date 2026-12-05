@@ -321,3 +321,52 @@ fn a_wait_on_hearth_behind_a_listed_folder_is_inside_its_listing() {
         "a wait behind a listed folder listed as a fault: {problems:?}"
     );
 }
+
+/// L3 (the thirteenth review, blocking): a node that waits for any
+/// operation and carries a planner's note must not wake itself. `a/b`
+/// synced on a Windows volume; the device moves `b` to the top and `a`
+/// into `b`, so `a`'s move waits on Hearth for `b`'s; Hearth renames `a`
+/// to `a:`, a name Windows cannot hold, so `a` is noted `name_not_holdable`
+/// at every plan. That note's listing woke the nodes waiting for any
+/// operation, `a` among them: planned again at every pass, for ever, the
+/// engine never idled and `b`'s move never ran. With and without 503s
+/// on the moves, and without the rename as the control, the run comes to
+/// rest, nothing `Stuck`, each listing written a few times at most.
+#[test]
+fn a_noted_wait_for_any_operation_does_not_wake_itself() {
+    for (rename, refusals) in [(false, 40), (true, 0), (true, 40)] {
+        let (mut w, mut e) = synced(
+            19_013,
+            VolumeRules::WINDOWS,
+            &[(&["a", "f.txt"], b"a"), (&["a", "b", "g.txt"], b"b")],
+        );
+        w.fs.rename(&["a", "b"], &["b"]);
+        w.fs.rename(&["a"], &["b", "a"]);
+        if rename {
+            w.remote.client_move(&["a"], &["a:"]);
+        }
+        for _ in 0..refusals {
+            w.remote.faults.push_back(Fault::RefuseRequest(
+                "move".into(),
+                503,
+                "unavailable".into(),
+            ));
+        }
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        let out = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+        let tag = format!("rename {rename}, {refusals} refusals");
+        assert!(matches!(out, Settled::Idle { .. }), "{tag}: {out:?}");
+        let problems = listed(&e);
+        assert!(
+            !problems.iter().any(|(k, _)| *k == ProblemKind::Stuck),
+            "{tag}: {problems:?}"
+        );
+        let rows = e.store().problems().expect("readable");
+        assert!(
+            rows.iter().all(|p| p.count < 100),
+            "{tag}: listings written again and again: {:?}",
+            rows.iter().map(|p| (p.kind, p.count)).collect::<Vec<_>>()
+        );
+    }
+}

@@ -40,7 +40,13 @@ store refusing a batch) are the engine author's, fixed on core-fix
   and were then listed `Stuck` (scene J2: a new folder with a name Hearth
   refuses, a moved folder in it, and a folder moved into that). A
   `Stuck` listing wakes nobody: it only reports nodes that wait, and
-  waking them would plan them again for ever. Open: a wait through a
+  waking them would plan them again for ever. Only a new listing wakes
+  them (no row of that kind for the subject before the batch), and never
+  the listed node itself: a planner's note is written again at every
+  plan of its node, and a node that waited for any operation and carried
+  one woke itself at every pass, for ever (the thirteenth review's L3,
+  blocking: `a_noted_wait_for_any_operation_does_not_wake_itself`, fails
+  at e0fca72, c19-l3-before.log). Open: a wait through a
   listed item whose way also runs past a folder that could still move
   of its own accord wakes only with the listed item (no scene of this
   was found; the searches pass).

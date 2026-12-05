@@ -748,7 +748,8 @@ the cell into its first step and checks that step's preconditions:
   whose waits lead to a listed item is a wait for that item instead
   (`Planner::listed_on_the_way`): the waiting node is inside its listing
   (E10), never listed `Stuck` (the twelfth review's F5); a new listing
-  (not `Stuck`) wakes those waiting for any operation, so a node planned
+  (not `Stuck`, not the same problem listed again, never the listed node
+  itself) wakes those waiting for any operation, so a node planned
   in the pass that listed the item decides again. A move to a name
   Hearth refuses is not sent. And a folder the
   person removed keeps, for what stays in it on Hearth, a child the
