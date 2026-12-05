@@ -702,6 +702,9 @@ words, which the model does not know:
     fault "<device>" throttle|server-error|unavailable|duplicate <n>
     fault "<device>" bitrot <n>             the n-th local read
     fault "<device>" in-use <path>
+    fault "<device>" deny-end <path>        the denial of `deny` at that path is lifted
+                                            (a settle lifts every one; both are the
+                                            model's `deny-end` in the trace)
     fault "<device>" in-use-end <path>      the program holding the file closes it
                                             (a settle closes every one; both are
                                             the model's `in-use-end` in the trace,
@@ -1120,6 +1123,7 @@ should know:
   | `fault throttle`, `unavailable`, `draining` | `fault drop` | `Event::Fault(Drop)` |
   | `fault server-error` | `fault lose-answer` | `Event::Fault(LoseAnswer)` |
   | `fault bitrot` | `fault corrupt` | `Event::Fault(Corrupt)` |
+  | `fault deny <path>`, `deny-end <path>` | the same | `Event::Fault(Deny)`, `Event::Fault(DenyEnd)` (a settle records a `deny-end` for every denial it lifts; model-fix d4f7d64) |
   | `fault in-use <path>`, `in-use-end <path>` | the same | `Event::Fault(InUse)`, `Event::Fault(InUseEnd)` (a settle records an `in-use-end` for every file it closes); each refusal of the disk for that file is `EngineAction::DiskRefused`; on NTFS a folder holding such a file cannot be moved or removed either (the engine's NTFS ruling), and that refusal is `DiskRefused` at the folder, `in_use` (model-fix 7c9d85e) |
   | `fault root-vanish-at <n>` | the same | `Event::Fault(RootVanishAt)` when armed; where the root goes, an engine step of its own that sends no request (`SimEvent::RootWent`, `EngineAction::Note("the sync root went")`): the device as the step found it, but for its disk, now out of sight, and the engine's local picture as the step left it (I6 judges that picture across this step); placed after the step's requests sent while the root was there and before those sent after it (each request's record says which: `Logged::root_away`) |
   | `fault edit-after-rename <n> <content>` | the same | `Event::Fault(EditAfterRename)` when armed; the content in the device's `temporary` at the records of the engine step the program wrote it in, though that step put the file back at its name before it ended; that step is recorded in two, split at the write (`SimDisk::take_moment`): its records up to the write show the disk as the write left it, and the rest of the step is a record of its own, so no record holds two visible changes (quick 7015, 20139, 20383; `regressions/sim-a-programs-write-inside-a-swap-splits-the-step`) |

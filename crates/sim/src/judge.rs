@@ -580,8 +580,8 @@ impl Witness {
             self.mass.insert(
                 key.clone(),
                 MassCount {
-                    approved,
                     approved_items,
+                    approved,
                     ..MassCount::default()
                 },
             );
@@ -6566,8 +6566,11 @@ mod tests {
             let (found, agreed) = pause_is_due(&w, &pause, &cfg, Some(&o), &d, &h);
             (found.len(), agreed)
         };
-        let all_of_home: BTreeSet<String> =
-            o.nodes.iter().map(|n| format!("node {}", n.node.0)).collect();
+        let all_of_home: BTreeSet<String> = o
+            .nodes
+            .iter()
+            .map(|n| format!("node {}", n.node.0))
+            .collect();
         let home = ("home".to_owned(), "device", 60, all_of_home);
         assert_eq!(judge(vec![item("home", 60, 60)]), (0, vec![home.clone()]));
         // The mutant's pause: the share's 40 named with it.
@@ -6732,7 +6735,10 @@ mod tests {
                     "home".to_owned(),
                     "device",
                     60,
-                    o.nodes.iter().map(|n| format!("node {}", n.node.0)).collect()
+                    o.nodes
+                        .iter()
+                        .map(|n| format!("node {}", n.node.0))
+                        .collect()
                 )]
             ),
             "the share's 30 since its confirmation are no crossing"
