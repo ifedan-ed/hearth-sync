@@ -29,7 +29,7 @@ use hearth_sync_model::apply::{Namespace, apply_act, lookup};
 use hearth_sync_model::check::{
     ApprovalWatch, CheckConfig, DiskChange, ItemNo, Items, LineViews, Loss, MountPlaces,
     QUIET_DAY_US, Sides, approved_loss, disk_change, disk_losses, files_changed_at, hearth_losses,
-    line_total, outcome_of, pending_removals,
+    line_total, outcome_of, pending_removals, person_moves,
 };
 use hearth_sync_model::name::{
     Stamp, conflict_name, hearth_refuses_local, name_key, nfc, swap_name, volume_key,
@@ -797,6 +797,35 @@ impl World {
         self.engine(device, EngineAction::Request(Request { kind, outcome }));
     }
 
+    /// The device reads the feeds (sync-api 6.3: one per mount, `mount`
+    /// required), each named in the trace (`RequestKind::MountRead`, the
+    /// lead's ruling on the twelfth review's finding 1): home's first, then
+    /// each present mount's, each to its last page (the stand-in reads a
+    /// feed whole). `done`: the reads are answered; else the first, home's,
+    /// fails, and the round reads nothing more.
+    fn read_feeds(&mut self, device: &str, done: bool) {
+        let mut mounts = vec![HOME_ID.to_string()];
+        if done {
+            mounts.extend(
+                self.mounts
+                    .iter()
+                    .filter(|m| m.present)
+                    .map(|m| m.name.clone()),
+            );
+        }
+        for mount in mounts {
+            let outcome = if done { Outcome::Done } else { Outcome::Failed };
+            self.request(
+                device,
+                RequestKind::MountRead {
+                    mount,
+                    last_page: done,
+                },
+                outcome,
+            );
+        }
+    }
+
     /// Where an arriving mount goes (contract (o), sync-api 4: "placed
     /// under the first free numbered name ('Team (2)')"): `wanted` where
     /// no entry of Hearth's holds that name, else `<stem> (n)<ext>` for the
@@ -1449,7 +1478,7 @@ impl World {
         self.past_thresholds(
             &approval.base,
             &PathTree::default(),
-            &PathTree::default(),
+            (&PathTree::default(), &[]),
             &Items::new(),
             &total,
             &BTreeMap::new(),
@@ -2225,7 +2254,7 @@ impl World {
             return;
         }
         if self.mutant == Mutant::ReadsFeedOnNetworkChange {
-            self.request(device, RequestKind::Changes, Outcome::Done);
+            self.read_feeds(device, true);
         }
         self.request(device, RequestKind::Wait, Outcome::Done);
     }
@@ -2271,7 +2300,7 @@ impl World {
         self.record(Event::Settled);
         for name in &names {
             if self.mutant == Mutant::ReadsFeedWhenSettled {
-                self.request(name, RequestKind::Changes, Outcome::Done);
+                self.read_feeds(name, true);
             }
             if self.mutant == Mutant::SyncLoop {
                 let file = self
@@ -2476,7 +2505,7 @@ impl World {
                 d.remote_view = server_paths.clone();
                 d.news = false;
             }
-            self.request(name, RequestKind::Changes, Outcome::Done);
+            self.read_feeds(name, true);
         }
         self.refuse_top_folders(name);
         let Some(dev) = self.devs.get(name).cloned() else {
@@ -2669,7 +2698,11 @@ impl World {
                         .path(*held)
                         .is_some_and(|p| is_within(&nfc(h), &nfc(&p.join("/"))))
                 }));
-                if covered {
+                // (Never an entry of Hearth's under one of the engine's
+                // own names: R21 part 1 lists every such entry, held folder
+                // or not; seed 62121, `d1/x.hearthtmp` in a folder moved
+                // into one the encryption policy refuses.)
+                if covered && code != "engine_name" {
                     continue;
                 }
                 if other_there {
@@ -2838,7 +2871,7 @@ impl World {
                         .insert(ListedAt::Device(path), "no_longer_shared".into());
                 }
             }
-            self.request(name, RequestKind::Changes, Outcome::Failed);
+            self.read_feeds(name, false);
             return true;
         }
         if dev.disk_full_next {
@@ -5335,7 +5368,7 @@ impl World {
         &self,
         base: &IdTree,
         heard: &PathTree,
-        look: &PathTree,
+        look: (&PathTree, &[(String, String)]),
         items: &Items,
         counted: &MassCounts,
         pending: &BTreeMap<String, usize>,
@@ -5350,7 +5383,8 @@ impl World {
                     &LineViews {
                         synced: &synced,
                         remote_view: heard,
-                        local_view: look,
+                        local_view: look.0,
+                        moves: look.1,
                     },
                     &mounts,
                     m,
@@ -5364,10 +5398,14 @@ impl World {
             .collect()
     }
 
+    /// The person's moves on the device's disk since the last settled
+    /// point (`check::person_moves`), for the line as the checker reads it.
+    fn moves_now(&self, dev: &Dev) -> Vec<(String, String)> {
+        person_moves(&self.trace, &dev.ctx.device, self.trace.steps.len())
+    }
+
     /// The device's record of which file is which (`check::Items`),
-    /// followed through every step recorded so far: the line reads which
-    /// of a count's items have left (`Items::has_left`), and a removal of
-    /// the round before is followed out only by the steps after it.
+    /// followed through every step recorded so far.
     fn items_now(&self, dev: &Dev) -> Items {
         let mut items = dev.mass.items.clone();
         items.catch_up(&self.trace, &dev.ctx.device, self.trace.steps.len());
@@ -5417,7 +5455,7 @@ impl World {
                 .past_thresholds(
                     &dev.base,
                     &dev.remote_view,
-                    &dev.local_view,
+                    (&dev.local_view, &self.moves_now(dev)),
                     &self.items_now(dev),
                     &total,
                     &BTreeMap::new(),
@@ -5468,7 +5506,7 @@ impl World {
             .past_thresholds(
                 &dev.base,
                 &dev.remote_view,
-                &dev.local_view,
+                (&dev.local_view, &self.moves_now(dev)),
                 &self.items_now(dev),
                 &with,
                 &pending,
@@ -5537,7 +5575,7 @@ impl World {
             .past_thresholds(
                 &dev.base,
                 &dev.remote_view,
-                &dev.local_view,
+                (&dev.local_view, &self.moves_now(dev)),
                 &self.items_now(dev),
                 &window,
                 pending,

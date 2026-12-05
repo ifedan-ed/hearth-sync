@@ -628,7 +628,7 @@ fn cut_after_the_feed_read(mut t: Trace) -> Trace {
                     &s.event,
                     Event::Engine {
                         action: EngineAction::Request(Request {
-                            kind: RequestKind::Changes,
+                            kind: RequestKind::MountRead { .. },
                             ..
                         }),
                         ..

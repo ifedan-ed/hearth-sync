@@ -1166,6 +1166,7 @@ impl Approval {
         let line = Line {
             at,
             heard: at,
+            moves: person_moves(trace, device, self.at),
             device,
             pending: &self.pending_before,
             items,
@@ -1462,6 +1463,7 @@ impl Guard {
         let line = Line {
             at: trace.before(run_start),
             heard: trace.before(i),
+            moves: person_moves(trace, device, i),
             device,
             pending,
             items: &self.items,
@@ -1768,6 +1770,7 @@ impl Guard {
                         Line {
                             at: trace.before(approval.at),
                             heard: trace.before(approval.at),
+                            moves: person_moves(trace, device, approval.at),
                             device,
                             pending: &approval.pending_before,
                             items: &self.items,
@@ -1855,6 +1858,7 @@ impl Guard {
             let total = Line {
                 at: trace.before(step.run_start),
                 heard: trace.before(step.at),
+                moves: person_moves(trace, device, step.at),
                 device,
                 pending,
                 items: &self.items,
@@ -1971,6 +1975,9 @@ struct Line<'a> {
     pending: &'a BTreeMap<String, usize>,
     /// Which file each counted item is.
     items: &'a Items,
+    /// The person's moves on the disk since the last settled point, up to
+    /// the judgement ([`person_moves`]).
+    moves: Vec<(String, String)>,
 }
 
 impl Line<'_> {
@@ -1986,6 +1993,7 @@ impl Line<'_> {
                 synced: &d.synced,
                 remote_view: &h.remote_view,
                 local_view: &h.local_view,
+                moves: &self.moves,
             },
             &MountPlaces::of(self.at),
             mount,
@@ -2064,15 +2072,44 @@ pub struct LineViews<'a> {
     pub remote_view: &'a PathTree,
     /// The device's last look at its disk (its local tree).
     pub local_view: &'a PathTree,
+    /// The person's moves on the disk since the last settled point, in
+    /// order ([`person_moves`]): the disk's own identity of a file, which
+    /// ties its places where the content alone cannot (the twelfth
+    /// review's finding 3: moved out of the mount and edited).
+    pub moves: &'a [(String, String)],
+}
+
+/// The person's moves on `device`'s disk (from, to, as the disk spells
+/// them) from the last settled point before step `upto` to it, in order:
+/// each step of that device's person whose one visible change is a move
+/// ([`disk_move_at`]). The stand-in reads its line by the same moves.
+#[must_use]
+pub fn person_moves(trace: &Trace, device: &str, upto: usize) -> Vec<(String, String)> {
+    let upto = upto.min(trace.steps.len());
+    let from = trace.steps[..upto]
+        .iter()
+        .rposition(|s| matches!(s.event, Event::Settled))
+        .map_or(0, |at| at + 1);
+    (from..upto)
+        .filter(|j| {
+            matches!(&trace.steps[*j].event,
+                Event::Person { side: Side::Device(d), applied: true, .. } if d == device)
+        })
+        .filter_map(|j| disk_move_at(trace.before(j), &trace.steps[j].after, device))
+        .collect()
 }
 
 /// For [`line_total`]: the synced rows (their paths) of files of `mount`
 /// that the person moved out of it on the disk, as the device's last look
-/// shows it: the row's place holds no file there now, and a file of the
-/// row's content stands at a place of another mount that the synced tree
-/// does not hold with that content (a new place). Each such file stands
-/// for one row (a content moved out twice is two rows, once each). A disk
-/// knows no ids: the content is what ties the two places.
+/// shows it. Where the person's moves (`views.moves`) take the row's place
+/// to a place of another mount that the look holds as a file, the file is
+/// that one, whatever its content now (the disk's identity of the file:
+/// moved and edited, the twelfth review's finding 3). Else, where the
+/// look no longer holds the row's place and holds the row's content at a
+/// new place of another mount (one the synced tree does not hold with
+/// that content), the content ties the two (each such file stands for one
+/// row; the limit: a file both moved by a way the trace does not show and
+/// edited is not found).
 fn moved_out_on_the_disk<'s>(
     views: &LineViews<'s>,
     mounts: &MountPlaces,
@@ -2085,8 +2122,25 @@ fn moved_out_on_the_disk<'s>(
         .iter()
         .map(|(p, k)| (nfc_path(p), k))
         .collect();
-    // Per content, how many files of it stand at new places outside the
-    // mount.
+    let is_file = |p: &str| look.get(p).is_some_and(|k| !k.is_folder());
+    let mut out = BTreeSet::new();
+    // By the person's moves.
+    for (p, k) in &synced.entries {
+        if k.is_folder() || mounts.of_row(synced, p) != mount {
+            continue;
+        }
+        let mut at = p.clone();
+        for (from, to) in views.moves {
+            let (from, to) = (nfc_path(from), nfc_path(to));
+            if is_within(&at, &from) {
+                at = format!("{to}{}", &at[from.len()..]);
+            }
+        }
+        if at != *p && is_file(&at) && mounts.of_row(synced, &at) != mount {
+            out.insert(p.as_str());
+        }
+    }
+    // By content, for what the moves do not show.
     let mut elsewhere: BTreeMap<&Hash, usize> = BTreeMap::new();
     for (p, k) in &look {
         let Some(h) = k.hash() else { continue };
@@ -2094,10 +2148,12 @@ fn moved_out_on_the_disk<'s>(
             *elsewhere.entry(h).or_insert(0) += 1;
         }
     }
-    let mut out = BTreeSet::new();
     for (p, k) in &synced.entries {
         let Some(h) = k.hash() else { continue };
-        if look.contains_key(&nfc_path(p)) || mounts.of_row(synced, p) != mount {
+        if out.contains(p.as_str())
+            || look.contains_key(&nfc_path(p))
+            || mounts.of_row(synced, p) != mount
+        {
             continue;
         }
         if let Some(n) = elsewhere.get_mut(h).filter(|n| **n > 0) {

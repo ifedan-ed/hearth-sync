@@ -1,0 +1,170 @@
+//! The model's answers to the twelfth review's mutants and notes
+//! (docs/reviews/2026-12-05-model-delta-5.md, notes 6 and 7, and the
+//! lead's addendum): each a wrong run built on the stand-in's own run of an
+//! R42 scene, asserted reported.
+//!
+//! Invariants of this file: the traces are the stand-in's, changed only by
+//! the functions here, each of which says what it changes; every wrong run
+//! is asserted reported, and the stand-in's own run asserted clean.
+
+// Clippy's pedantic lints hold for the tests as for the library
+// (AGENTS.md); an exception is an `#[allow]` at the item with its reason.
+#![warn(clippy::pedantic)]
+
+// Each test binary uses part of the stand-in (tests/common): what one
+// binary leaves unused another needs, so the allow is at this item.
+#[allow(dead_code)]
+mod common;
+
+use common::{Mutant, run};
+use hearth_sync_model::check::{CheckConfig, check_trace};
+use hearth_sync_model::scenario::{Act, FaultOp, Scenario, Side};
+use hearth_sync_model::trace::{EngineAction, Event, ListedAt, Shared, Snapshot, Step, Trace};
+use hearth_sync_model::tree::PathTree;
+
+/// R42's scene: on NTFS `A` holds its own `x`; the web renames `d1` (with
+/// `f`) to `X`, a name `x` holds there. `A` keeps `d1`, listed
+/// `other_name:X`, and Hearth's `X` waits, listed `name_clash`.
+const R42: &str = "hearth-sync-scenario 2\nseed 0\ndevice \"A\" ntfs +0\n---\n\
+    web mkdir \"d1\"\nweb create \"d1/f\" c1\n\"A\" mkdir \"x\"\nsettle\n\
+    web rename \"d1\" \"X\"\nsettle\n";
+
+/// Every finding of the checkers, one a line.
+fn all_found(t: &Trace) -> String {
+    check_trace(t, &CheckConfig::plan_defaults())
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The stand-in's run of [`R42`], clean, its listings as the scene says.
+fn r42() -> Trace {
+    let t = run(&Scenario::parse(R42).expect("the scenario"), Mutant::None);
+    assert_eq!(all_found(&t), "", "the stand-in's own run");
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.devices["A"]
+            .listed
+            .get(&ListedAt::Device("d1".into()))
+            .map(String::as_str),
+        Some("other_name:X")
+    );
+    t
+}
+
+/// `t` with one more step, `event`, its snapshot the last one changed by
+/// `change`.
+fn push(t: &mut Trace, event: Event, change: impl Fn(&mut Snapshot)) {
+    let mut after = t.steps.last().map_or(&t.start, |s| &s.after).clone();
+    change(&mut after);
+    t.steps.push(Step::new(event, after));
+}
+
+/// `A`'s disk with its `d1` (and all in it) moved to `d9`.
+fn moved_d1(s: &mut Snapshot) {
+    let d = s.devices.get_mut("A").expect("A");
+    let mut tree: PathTree = (*d.tree).clone();
+    let moved: Vec<String> = tree
+        .entries
+        .keys()
+        .filter(|p| *p == "d1" || p.starts_with("d1/"))
+        .cloned()
+        .collect();
+    for p in moved {
+        let k = tree.entries.remove(&p).expect("the item");
+        tree.entries.insert(format!("d9{}", &p[2..]), k);
+    }
+    d.tree = Shared::new(tree);
+}
+
+/// An engine step of `A` that moves its listed `d1` to `d9`.
+fn engine_moves_d1(t: &mut Trace, drop_hearth_listing: bool) {
+    push(
+        t,
+        Event::Engine {
+            device: "A".into(),
+            action: EngineAction::Disk("moved".into()),
+        },
+        |s| {
+            moved_d1(s);
+            if drop_hearth_listing {
+                s.devices
+                    .get_mut("A")
+                    .expect("A")
+                    .listed
+                    .remove(&ListedAt::Hearth("X".into()));
+            }
+        },
+    );
+}
+
+/// The words of I10's untouched rule.
+const UNTOUCHED: &str = "left untouched";
+
+/// The twelfth review's mutant `pair-ended-any`: an item whose pair
+/// stands (both listings through the run) is held untouched, also where
+/// Hearth has since deleted the entry the device has not yet heard of.
+/// The web deletes `X`; the wrong engine moves `A`'s `d1` with both
+/// listings standing: reported.
+#[test]
+fn an_item_whose_pair_stands_is_held_untouched() {
+    let mut t = r42();
+    push(
+        &mut t,
+        Event::Person {
+            side: Side::Web,
+            act: Act::Delete { path: "X".into() },
+            applied: true,
+        },
+        |s| {
+            let mut tree: PathTree = (*s.server.tree).clone();
+            tree.entries.retain(|p, _| p != "X" && !p.starts_with("X/"));
+            tree.ids.retain(|p, _| p != "X" && !p.starts_with("X/"));
+            s.server.tree = Shared::new(tree);
+        },
+    );
+    engine_moves_d1(&mut t, false);
+    let found = all_found(&t);
+    assert!(found.contains(UNTOUCHED), "{found}");
+}
+
+/// The twelfth review's note 7 and the lead's addendum: a pair that ended
+/// because the engine dropped its Hearth listing, while Hearth still holds
+/// the entry (nobody deleted it), lets the device item go nowhere: the
+/// wrong engine moves `d1` and drops `X`'s listing: reported (cd3c5bd took
+/// any ended listing for Hearth's delete, and was silent).
+#[test]
+fn a_pair_the_engine_dropped_is_no_delete_of_hearths_entry() {
+    let mut t = r42();
+    engine_moves_d1(&mut t, true);
+    let found = all_found(&t);
+    assert!(found.contains(UNTOUCHED), "{found}");
+}
+
+/// The twelfth review's mutant `waiting-any-listing`: I8 excuses rows only
+/// under a mount's folder waiting at its old place (after a resync without
+/// history), not under any folder with an `other_name` pair. `A` loses its
+/// database; at the next settled point its row of `d1/f` is gone while
+/// `d1` is still listed `other_name:X` (not a mount's place): reported.
+#[test]
+fn rows_under_an_other_name_folder_are_asked_after_a_resync() {
+    let mut t = r42();
+    push(
+        &mut t,
+        Event::Fault {
+            device: "A".into(),
+            fault: FaultOp::DbDeleted,
+        },
+        |_| {},
+    );
+    push(&mut t, Event::Settled, |s| {
+        let d = s.devices.get_mut("A").expect("A");
+        let mut synced: PathTree = (*d.synced).clone();
+        synced.entries.remove("d1/f");
+        synced.ids.remove("d1/f");
+        d.synced = Shared::new(synced);
+    });
+    let found = all_found(&t);
+    assert!(found.contains("the synced tree to record"), "{found}");
+}

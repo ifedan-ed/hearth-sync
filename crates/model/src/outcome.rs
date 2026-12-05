@@ -761,6 +761,46 @@ fn folder_places(
     out
 }
 
+/// For R8: the files Hearth holds (entry, content) in the folder a device's
+/// person moves from `from`, found by the device's synced row of the
+/// folder (its entry), wherever Hearth has the folder now: the engine's
+/// move of the folder takes them along on Hearth, also those that reached
+/// it there after the device last read (seed 65078). None for the web's
+/// own moves (their files are Hearth's tree already) or a folder with no
+/// row.
+fn moved_folder_on_hearth(
+    side: &Side,
+    from: &str,
+    before: &Snapshot,
+    volume: Option<crate::name::Volume>,
+) -> Vec<(crate::tree::EntryId, Hash)> {
+    let Side::Device(d) = side else {
+        return Vec::new();
+    };
+    let Some(dv) = before.device(d) else {
+        return Vec::new();
+    };
+    let want = side_key(volume, from);
+    let Some(row) = dv
+        .synced
+        .entries
+        .keys()
+        .find(|p| side_key(volume, p) == want)
+    else {
+        return Vec::new();
+    };
+    let server = &before.server.tree;
+    let Some(folder) = dv.synced.id_at(row).and_then(|id| server.path_of(id)) else {
+        return Vec::new();
+    };
+    server
+        .entries
+        .iter()
+        .filter(|(p, _)| is_within(p, folder) && *p != folder)
+        .filter_map(|(p, k)| Some((server.id_at(p)?, k.hash()?.clone())))
+        .collect()
+}
+
 /// For R8: the folders above `path` on `side` before the act, each as its
 /// path and its entry (`item_places`, through the person's moves), so
 /// that a folder is known whatever either side has renamed it to since
@@ -1893,6 +1933,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // eleventh review's finding 9, seed 57715, Lap's FAT
                 // `report.pdf` for Hearth's `Report.pdf`; the move out of
                 // the folder another device deleted went unrecorded.)
+                // (And what Hearth holds in the moved folder's entry: the
+                // engine's move of the folder takes it along, also what
+                // reached it on Hearth after this device last read; seed
+                // 65078 of the generator at cd3c5bd: the web moved `n2`
+                // into `d9/d11`, Lap, offline, moved `d9/d11` out of `d9`,
+                // and Desk deleted `d9`.)
+                let on_hearth = moved_folder_on_hearth(&side, from, before, volume);
                 let from = side_key(volume, from);
                 for (stored, k) in tree.map(|t| t.entries.iter()).into_iter().flatten() {
                     if let Some(h) = k.hash()
@@ -1903,6 +1950,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             side.clone(),
                             h.clone(),
                             item,
+                            from_up.clone(),
+                            to_up.clone(),
+                        ));
+                    }
+                }
+                for (id, h) in on_hearth {
+                    if !moved
+                        .iter()
+                        .any(|m| m.0 == side && m.2.contains(&Place::Entry(id)))
+                    {
+                        moved.push((
+                            side.clone(),
+                            h,
+                            BTreeSet::from([Place::Entry(id)]),
                             from_up.clone(),
                             to_up.clone(),
                         ));

@@ -183,7 +183,7 @@ fn unheard_after(mut t: Trace, device: &str, from: usize) -> Trace {
             device: d,
             action:
                 EngineAction::Request(Request {
-                    kind: RequestKind::Changes | RequestKind::Tree,
+                    kind: RequestKind::MountRead { .. },
                     ..
                 }),
         } = &step.event
@@ -380,7 +380,7 @@ fn approval_end_heard_restored_by_the_watch() {
                 Event::Engine {
                     device,
                     action: EngineAction::Request(Request {
-                        kind: RequestKind::Changes,
+                        kind: RequestKind::MountRead { .. },
                         ..
                     }),
                 } if device == "A"
