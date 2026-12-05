@@ -110,7 +110,20 @@ three `rights-edit-*-back` pass too.
   empty folder loses nothing. The model reports I1 (a folder deleted
   that its person did not delete): its readings on nfs do not include
   this one. The model's, for its author. Replay: .work/s50-archived.txt
-  (.work/logs/q1-681877d-quick.log, q2-s50-replay.log).
+  (.work/logs/q1-681877d-quick.log, q2-s50-replay.log). Quick 20700 is
+  the same (shrunk to three ops: the web makes the folder `n2.pdf`,
+  Desk on nfs renames it to `N2.PDF`).
+- M4 (quick 20711, the model of model-fix cdbecaf alone; on 32a8475,
+  model 0ba826b, the seed passes with the same run: 760 steps; shrunk
+  to seven ops, .work/s20711-archived.txt, r38-s20711-replay.log): the
+  web moves the synced file into a folder `trailing.` that the device
+  (ntfs) cannot hold, after the device's root was replaced and the
+  person said go on (R5: the new empty root becomes the root and is
+  synced as after a lost database). The model expects the item "this
+  device synced" to stay at its synced place, listed `other_name`
+  (the plan ruling of 2026-12-05); but after the accepted replaced root
+  the device holds no history and never had the file on this root. The
+  model's rule does not end with the base lost; for its author.
 - R18b (named `races/rights-rename-refused-1`,
   `races/rights-move-refused-2`): the lead's ruling of 2026-12-05 on a
   person's move or rename refused 403 `no_permission` against the rights
