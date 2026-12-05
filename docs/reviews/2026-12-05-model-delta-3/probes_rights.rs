@@ -373,7 +373,6 @@ fn review10_rights_show_other_share_and_cross() {
 /// and never sent, passes because another share's rights changed and
 /// something crossed that share's edge in the same window.
 #[test]
-#[ignore = "fails on 0edef9f and 3c02761: the finding of the review"]
 fn review10_rights_finding_3_an_undo_in_another_mount_is_judged_whatever_crossed_a_share_with_rights_unread()
  {
     let t = undone_unsent(&other_share_and_cross(15, true));
