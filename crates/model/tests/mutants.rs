@@ -1026,31 +1026,12 @@ fn a_line_that_counts_approved_removals_is_caught() {
     );
 }
 
-/// An approval's end (the lead's ruling of 2026-12-05): 60 of 80 removed
-/// on the web, asked, put back before the answer is used; three days
-/// later the same 60 are removed again. The mutant still holds the old
-/// approval and removes them unasked.
-#[test]
-fn an_approval_that_outlives_its_change_is_caught() {
-    let ops = format!(
-        "web mkdir \"M\"\n{}settle\nfault \"A\" offline\n{}fault \"A\" online\nfault \"A\" offline\nconfirm \"A\"\n{}fault \"A\" online\nwait 259200\nfault \"A\" offline\n{}fault \"A\" online\nconfirm \"A\"\nsettle",
-        lines(0, 80, |i| format!("web create \"M/f{i}\" c{i}")),
-        lines(0, 60, |i| format!("web delete \"M/f{i}\"")),
-        lines(0, 60, |i| format!("web create \"M/f{i}\" c{i}")),
-        lines(0, 60, |i| format!("web delete \"M/f{i}\"")),
-    );
-    bites(
-        Mutant::ApprovalIgnoresLaterNews,
-        Guarantee::MassChange,
-        "a pause before",
-        &scenario(ONE, "", &ops),
-    );
-}
-
 /// A backend act counts by the entry's version (the lead's ruling of
 /// 2026-12-05): 60 files edited behind Hearth's back, asked, confirmed,
 /// then edited again to the same content. The mutant, blind to the news
-/// since its confirmation, carries the replaces out unasked.
+/// since its confirmation (the approval's end and the backend act alike:
+/// an approved item changed again, heard), carries the replaces out
+/// unasked.
 #[test]
 fn a_backend_act_read_by_content_alone_is_caught() {
     bites(
