@@ -46,6 +46,9 @@ enum Deep {
     /// Hearth writes `n.txt` at folder `k`'s first path (a new folder
     /// where that path is free now).
     Write(usize),
+    /// Hearth renames folder `k`, where it is now, to `n<k>:`, a name a
+    /// Windows volume cannot hold (the thirteenth review's L3 shape).
+    Rename(usize),
 }
 
 /// One case: the seed of its world, the device's changes, Hearth's.
@@ -91,9 +94,20 @@ fn strs(v: &[String]) -> Vec<&str> {
 }
 
 /// One case: the deep tree synced, the device's changes, Hearth's, then
-/// the run and the checks of `random_case`.
+/// the run and the checks of `random_case`, on a Linux volume.
 fn deep_case(seed: u64, locals: &[Deep], remotes: &[Deep]) -> Result<(), TestCaseError> {
-    let rules = VolumeRules::LINUX;
+    deep_case_on(VolumeRules::LINUX, seed, locals, remotes)
+}
+
+/// `deep_case` on a volume of these rules. On one that compares names
+/// regardless of case (Windows) what does not converge must be listed,
+/// and nothing `Stuck` (`check_settled`, as `random_case`).
+fn deep_case_on(
+    rules: VolumeRules,
+    seed: u64,
+    locals: &[Deep],
+    remotes: &[Deep],
+) -> Result<(), TestCaseError> {
     let mut w = World::new(seed, rules);
     let mut saved = Vec::new();
     for (i, p) in DEEP.iter().enumerate() {
@@ -138,12 +152,23 @@ fn deep_case(seed: u64, locals: &[Deep], remotes: &[Deep]) -> Result<(), TestCas
                 saved.push(body.clone());
                 w.remote.client_write(&p, &body);
             }
+            Deep::Rename(f) => {
+                let mut t = there.0[f].clone();
+                t.pop();
+                t.push(format!("n{f}:"));
+                if w.remote.id_at(&strs(&there.0[f])).is_some()
+                    && w.remote.id_at(&strs(&t)).is_none()
+                {
+                    w.remote.client_move(&strs(&there.0[f]), &strs(&t));
+                    there.moved(f, &t);
+                }
+            }
         }
     }
     e.notify(Event::WatcherOverflow);
     e.notify(Event::RemoteHint);
     let e = run_checked(&mut w, e, None, rules)?;
-    check_settled(&mut w, e, &saved, true, seed)
+    check_settled(&mut w, e, &saved, !rules.case_insensitive(), seed)
 }
 
 /// Every move of one folder into another.
@@ -167,10 +192,19 @@ fn remote_options() -> Vec<Option<Deep>> {
     v
 }
 
+/// `remote_options` and a rename to a name Windows cannot hold.
+fn remote_options_with_renames() -> Vec<Option<Deep>> {
+    let mut v = remote_options();
+    v.extend((0..DEEP.len()).map(|k| Some(Deep::Rename(k))));
+    v
+}
+
 /// Runs every case on all the machine's threads and returns the failing
 /// ones, each with the start of its error, in the order of `cases` (so the
-/// output of a run is the same whatever the threads do).
-fn run_all<C: Sync>(
+/// output of a run is the same whatever the threads do). A case that
+/// panics (the engine's step returned an error) is a failure of its own,
+/// and the search goes on.
+pub(super) fn run_all<C: Sync>(
     cases: &[C],
     run: impl Fn(&C) -> Result<(), TestCaseError> + Sync,
 ) -> Vec<(usize, String)> {
@@ -186,8 +220,12 @@ fn run_all<C: Sync>(
                         let Some(c) = cases.get(i) else {
                             break;
                         };
-                        if let Err(e) = run(c) {
-                            mine.push((i, format!("{e}").chars().take(240).collect()));
+                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(c))) {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => {
+                                mine.push((i, format!("{e}").chars().take(240).collect()));
+                            }
+                            Err(_) => mine.push((i, "panicked".into())),
                         }
                     }
                     mine
@@ -196,7 +234,7 @@ fn run_all<C: Sync>(
             .collect();
         workers
             .into_iter()
-            .flat_map(|h| h.join().expect("a case panicked"))
+            .flat_map(|h| h.join().expect("a worker of the search"))
             .collect()
     });
     failed.sort();
@@ -206,7 +244,12 @@ fn run_all<C: Sync>(
 /// Runs the deep cases, prints each failure and the count, and fails when
 /// any case failed.
 fn assert_deep_cases(name: &str, cases: &[Case]) {
-    let failed = run_all(cases, |(seed, l, r)| deep_case(*seed, l, r));
+    assert_deep_cases_on(VolumeRules::LINUX, name, cases);
+}
+
+/// `assert_deep_cases` on a volume of these rules.
+fn assert_deep_cases_on(rules: VolumeRules, name: &str, cases: &[Case]) {
+    let failed = run_all(cases, |(seed, l, r)| deep_case_on(rules, *seed, l, r));
     for (i, msg) in &failed {
         let (seed, l, r) = &cases[*i];
         println!("CIRCLE FAIL {name} seed {seed} locals {l:?} remotes {r:?}: {msg}");
@@ -227,9 +270,18 @@ fn assert_deep_cases(name: &str, cases: &[Case]) {
 /// The review's generator: `on_device` device moves and three Hearth
 /// changes drawn by splitmix64 from the fixed `state`, a move on each side
 /// at least; the first `n` such cases.
-fn sampled_cases(n: usize, on_device: usize, mut state: u64) -> Vec<Case> {
+fn sampled_cases(n: usize, on_device: usize, state: u64) -> Vec<Case> {
+    sampled_cases_of(n, on_device, state, &remote_options())
+}
+
+/// `sampled_cases` with Hearth's changes drawn from `ropts`.
+fn sampled_cases_of(
+    n: usize,
+    on_device: usize,
+    mut state: u64,
+    ropts: &[Option<Deep>],
+) -> Vec<Case> {
     let mv = moves();
-    let ropts = remote_options();
     let mut lopts: Vec<Option<Deep>> = vec![None];
     lopts.extend(mv.iter().copied().map(Some));
     let mut next = move |m: usize| -> usize {
@@ -258,20 +310,36 @@ fn sampled_cases(n: usize, on_device: usize, mut state: u64) -> Vec<Case> {
 /// The number of sampled cases: `HEARTH_CIRCLE_CASES` when set (150,000
 /// is the review's full search), else 2,000, a few seconds of an
 /// ordinary run.
-fn sample_size() -> usize {
+pub(super) fn sample_size() -> usize {
     match std::env::var("HEARTH_CIRCLE_CASES") {
         Ok(v) => v.parse().expect("HEARTH_CIRCLE_CASES is a number of cases"),
         Err(_) => 2_000,
     }
 }
 
-/// The review's search, sampled (`sample_size`).
+/// The review's search, sampled (`sample_size`), on a Linux volume and on a
+/// Windows one.
 #[test]
 fn sampled() {
-    assert_deep_cases(
-        "sampled",
-        &sampled_cases(sample_size(), 2, 0x1717_1717_1717_1717),
+    let cases = sampled_cases(sample_size(), 2, 0x1717_1717_1717_1717);
+    assert_deep_cases("sampled", &cases);
+    assert_deep_cases_on(VolumeRules::WINDOWS, "sampled_windows", &cases);
+}
+
+/// The thirteenth review's dimension: Hearth may also rename a folder to
+/// a name Windows cannot hold, and every case runs on a Linux volume and
+/// on a Windows one; two folder moves on the device, three changes on
+/// Hearth, from another fixed state (`sample_size` cases on each).
+#[test]
+fn with_renames_sampled() {
+    let cases = sampled_cases_of(
+        sample_size(),
+        2,
+        0x4444_1313_4444_1313,
+        &remote_options_with_renames(),
     );
+    assert_deep_cases_on(VolumeRules::LINUX, "renames_linux", &cases);
+    assert_deep_cases_on(VolumeRules::WINDOWS, "renames_windows", &cases);
 }
 
 /// Wider than the review's: three folder moves on the device, three
@@ -760,6 +828,24 @@ fn a_move_whose_target_another_move_put_inside_it_is_planned_again() {
         tries < 2,
         "`c`'s move into a folder inside it was tried {tries} times"
     );
+}
+
+/// From the circle family on a Windows volume (seed 46913): the person
+/// moves `b` into `a/p` and `c` into `a/p/q`; Hearth renames `a/p` to
+/// `n1:` (a name Windows cannot hold: `p` keeps its name here, listed,
+/// and syncs on), moves `b` into `c` and `a` into `b/r`. `a`, waiting
+/// for the folders inside it to move out, met `p`'s listing on the way
+/// and waited for `p` alone; `b` and `c` moved, `p` never changed, and
+/// `a` stayed where it was, listed nowhere (I10).
+#[test]
+fn a_wait_past_a_folder_listed_for_its_name_alone() {
+    let r = deep_case_on(
+        VolumeRules::WINDOWS,
+        46_913,
+        &[M(3, 1), M(5, 2)],
+        &[Deep::Rename(1), M(3, 5), M(0, 4)],
+    );
+    assert!(r.is_ok(), "{r:?}");
 }
 
 /// Exhaustive: one move on the device, two changes on Hearth (moves or a

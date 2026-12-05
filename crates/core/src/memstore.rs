@@ -64,6 +64,9 @@ pub struct MemStore {
     /// Whether the reads of the mass-change guard's marks fail
     /// (`fail_counted_item_reads`); off unless a test asks.
     fail_item_reads: bool,
+    /// How many writes the store has applied, all batches together
+    /// (`writes_applied`): a settled engine writes nothing (I7).
+    writes: u64,
     /// The undo lists of the batches applied since the last `sync`, oldest
     /// first: what a power cut may still take away.
     unsynced: Vec<Vec<Undo>>,
@@ -306,6 +309,15 @@ impl MemStore {
         self.fail_item_reads = on;
     }
 
+    /// How many writes this store has applied since it was made, in the
+    /// batches that were applied whole (a refused batch counts nothing):
+    /// the test kit's check that an engine at rest writes nothing (I7,
+    /// `tests::props`).
+    #[must_use]
+    pub fn writes_applied(&self) -> u64 {
+        self.writes
+    }
+
     /// The injected failure of a read of the guard's marks, if a test
     /// asked for one (`fail_counted_item_reads`).
     fn item_read(&self) -> StoreResult<()> {
@@ -323,6 +335,7 @@ impl MemStore {
 
     /// Applies a batch all or nothing, and returns its undo list.
     fn apply_whole(&mut self, batch: Batch) -> StoreResult<Vec<Undo>> {
+        let count = u64::try_from(batch.len()).unwrap_or(u64::MAX);
         let mut undo = Vec::with_capacity(batch.len() * 2);
         for w in batch {
             if let Some(n) = self.fail_after.as_mut() {
@@ -337,6 +350,7 @@ impl MemStore {
                 return Err(e);
             }
         }
+        self.writes = self.writes.saturating_add(count);
         Ok(undo)
     }
 

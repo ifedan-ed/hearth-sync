@@ -272,9 +272,10 @@ fn rc16_f5_a_count_left_by_an_item_counts_one_fewer() {
         .expect("ok")
         .len();
     assert_eq!(marks, 0, "the item left home's count");
+    // And a count left with no mark ends (the thirteenth review, N4).
     assert!(
-        remote_count(&e, "home").is_none_or(|r| r.count == 0),
-        "home's count holds a number with no mark behind it: {:?}",
+        remote_count(&e, "home").is_none(),
+        "home's count stands with no mark behind it: {:?}",
         e.store().mass_counts()
     );
 }
