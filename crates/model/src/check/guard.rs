@@ -1155,16 +1155,24 @@ impl Approval {
     }
 
     /// Whether `loss` takes away an item the pause showed to be replaced
-    /// (by its synced row on the disk, its entry on Hearth).
+    /// (by its synced row on the disk, its entry on Hearth) before that
+    /// replace was carried out: the content it takes is still the synced
+    /// one. A removal after the replace is a later, new change, counted as
+    /// any other (proof seed 30253: Hearth's folder removed by another
+    /// device after Lap had put the approved contents in place).
     fn overtakes(&self, loss: &Loss) -> bool {
         self.items.iter().any(|item| {
-            !item.removal && item.side == loss.side && item.mount == loss.mount && {
-                if loss.side == "hearth" {
-                    item.row == nfc_path(&loss.path)
-                } else {
-                    item.row == nfc_path(&path_before_moves(&loss.path, self.watch.moves()))
+            !item.removal
+                && item.side == loss.side
+                && item.mount == loss.mount
+                && item.hash == loss.hash
+                && {
+                    if loss.side == "hearth" {
+                        item.row == nfc_path(&loss.path)
+                    } else {
+                        item.row == nfc_path(&path_before_moves(&loss.path, self.watch.moves()))
+                    }
                 }
-            }
         })
     }
 
@@ -1200,10 +1208,18 @@ impl Approval {
         };
         for item in self.items.iter().filter(|item| !item.removal) {
             let synced = d.synced.path_of(item.id).is_some();
+            // (Not yet replaced: the side to lose it still holds the synced
+            // content.)
             let known = if item.side == "device" {
                 d.remote_view.path_of(item.id).is_none()
+                    && d.tree.hash_at(&item.row) == Some(&item.hash)
             } else {
-                at.server.tree.path_of(item.id).is_some() && d.tree.hash_at(&item.row).is_none()
+                at.server
+                    .tree
+                    .path_of(item.id)
+                    .and_then(|p| at.server.tree.hash_at(p))
+                    == Some(&item.hash)
+                    && d.tree.hash_at(&item.row).is_none()
             };
             if synced && known {
                 *out.entry((item.side, item.mount.clone())).or_insert(0) += 1;

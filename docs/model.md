@@ -2428,6 +2428,13 @@ and the checker reported. The stand-in now names such a window only where
 it is past the line as the checker counts the new pause's window (what
 came afresh in it, with the approved items the plan carries).
 `proof_seed_10411_a_pause_during_an_approval_names_only_counts_over_the_line`.
+Proof seed 30253 met the overtaking rule itself: Lap's approved replaces
+were carried out, and only then did another device remove Hearth's
+folder; the fifty removals that followed are a later change, under the
+line, and the rule had reported them. A removal overtakes an approved
+replace only while the replace is not done (the content it takes is still
+the synced one), and the removals "known" ahead are only those of items
+not yet replaced. `proof_seed_30253_a_removal_after_the_replace_is_no_overtaking`.
 
 And the ninth review's note 17, sent on by the lead the same day: a
 device hears of another's change of an entry also through an answer
