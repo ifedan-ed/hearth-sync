@@ -55,9 +55,26 @@ three `rights-edit-*-back` pass too.
   Phone-1's move reached Hearth before Lap paused; from 6be663d (the
   birth-time merge, which only moved the timing) it fails
   (.work/logs/r22-seed20619-core-*.log, r25-s20619-full-replay-*.log).
-  The world's own count of R1 has the same gap (it does not take an
-  approved item moved by another side as fresh) and is to be made to
-  follow the ruling with the engine's fix.
+  The world's own count of R1 had the same gap: another device's
+  change reached a device's count only as that device's own act. Now a
+  device's write carried out on Hearth (a replace, a delete, a move at
+  both its places) is a change by another side to every other device,
+  and the world finds the seed too (`pause[World]`; on the world before,
+  the model alone: .work/logs/h7-archive-oldworld.log, h1-seed20619-
+  newworld.log). Archived unshrunk as
+  seeds/e75-an-approved-replace-whose-folder-another-device-moved-counts-afresh.txt
+  (status open): the shrinker, keeping `pause[World]`, reaches the
+  finding below first.
+- Open, not yet classed (the shrink of seed 20619 under the new world,
+  .work/logs/h2-seed20619-shrink.log, h8-replay-shrunk-world.log; the
+  world before finds it too): Phone-1 edits `d11/m27.txt` while the web
+  replaces 51 files of `d11`, and pauses naming home with 51 of 52; the
+  world's judge says at most 50 of 52 were or could be removed or
+  replaced since the last confirmation (`pause[World]`, a pause naming
+  more than is due). The question is whether the file both sides
+  edited (a conflict, the person's content kept as a copy) counts as
+  replaced on the device; the model does not report it. Not in any
+  list: no seed of the sets ends with it first.
   Replay: `hearth-sim replay <the shrunk text of the quick run> --model`
   with `# status: open` as its first line (.work/s20619-archived.txt).
 - R18b (named `races/rights-rename-refused-1`,
