@@ -25820,3 +25820,23 @@ fn a_listing_for_a_denial_is_untrue_once_the_device_has_read_again_or_its_retry_
     let v = check_trace(&due, &CheckConfig::plan_defaults());
     assert!(v.iter().any(untrue_or_due), "due: {}", all_found(&due));
 }
+
+/// The property run's seed 3560 (with the new judge, 4a4eca6): Hearth's
+/// `n2` denied on Lap's disk, and Lap's person makes `d2/Ångström` with
+/// the Ångström sign (U+212B), which NFC spells `Å`. Exact since a
+/// denial elsewhere no longer turns the exact outcome off, the outcome
+/// compared the names as spelt, and the device's name and the merge's
+/// differed in spelling only. Names are compared in NFC (I8).
+#[test]
+fn sim_prop_3560_the_exact_outcome_compares_names_in_nfc() {
+    let text = "hearth-sync-scenario 2\nseed 3560\ndevice \"Lap\" ntfs +19800\n---\n\
+        web mkdir \"d2\"\nweb create \"n2\" c15\nfault \"Lap\" deny \"n2\"\n\
+        \"Lap\" create \"d2/\\u{212b}ngstr\\u{f6}m\" c16\nsettle\nweb edit \"n2\" c18\nsettle\n";
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}

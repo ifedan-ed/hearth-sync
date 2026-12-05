@@ -2440,6 +2440,18 @@ replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
 
+### The exact outcome compares names in NFC (the property run's seed 3560; 2026-12-05)
+
+With a denial no longer turning the exact outcome off (4a4eca6), a
+window holding a name the person typed with the Ångström sign (U+212B)
+was compared with the merge's outcome by spelling: the device's
+`d2/\u{212b}ngström` and the merge's NFC `d2/Ångström` were two paths,
+each reported I7. I8 asks names equal in NFC; the outcome's comparison
+(`outcome::tree_diff`) now compares them so.
+`sim_prop_3560_the_exact_outcome_compares_names_in_nfc` (failing on
+2445df7: .work/logs3/p3560-old.log). The span's other red seeds (547,
+1700, 3111) are in the old proof's list, which another helper classifies.
+
 ### The tenth review's finding 9: the device's own write, as ruled (2026-12-05)
 
 The ruling on seed 21844 is of content the device downloaded and wrote
