@@ -372,3 +372,51 @@ fn proof_seed_2530_a_restore_forgets_what_was_synced_into_an_unheld_folder() {
          settle\n",
     );
 }
+
+/// Seed 40309 (I8, found rightly; new, seen in the span 40000-41999 on
+/// 9d836de and failing the same on model-fix 4f5710f). A fault of the
+/// model's merge (`reconcile::settled_base`): a file Hearth moved into a
+/// folder the device cannot hold (`a>b` on NTFS) stays at its synced
+/// place `n1/n4`, listed (the lead's plan ruling of 2026-12-05); when the
+/// web then made a folder `n1/n4`, which waits on Hearth (`name_clash`),
+/// the merge took that place for "another entry's" and put the file's
+/// row at Hearth's place inside the folder the device cannot hold, where
+/// the synced tree has no folder: the row was lost. Only an entry the
+/// device holds at that place has a row there (seed 39393's case). Fixed:
+/// the place is another's only where the device holds that entry.
+#[test]
+fn proof_seed_40309_a_kept_file_keeps_its_row_beside_a_waiting_name_clash() {
+    passes(
+        "hearth-sync-scenario 2\nseed 40309\ndevice \"Lap\" ext4 -18000\ndevice \"Desk\" ntfs -18000\n---\n\
+         \"Lap\" mkdir \"n1\"\n\
+         web mkdir \"a>b\"\n\
+         \"Lap\" create \"n3\" c13\n\
+         \"Lap\" copy \"n3\" \"n1/n4\"\n\
+         \"Lap\" rename \"n1/n4\" \"a>b/n5\"\n\
+         web mkdir \"n1/n4\"\n\
+         settle\n",
+    );
+}
+
+/// Seeds 5385 and 40397 (the run panicked; new, seen in the spans on
+/// 9d836de, the same on model-fix 4f5710f). A fault of the model's merge
+/// (stage 8's name clashes): on NTFS the person made `Straße` and
+/// `STRAẞE`, which the volume holds as two names, and the web renamed
+/// the second to `straße`, which the volume holds as one with the first.
+/// The merge asked whether an item already holds its name by the
+/// engine's key (`ẞ` folds to `ß`), so the renamed item counted as
+/// holding `straße`, and the disk was asked for `Straße` and `straße`
+/// side by side; the stand-in could not place them. R7: the disk decides
+/// ("whatever the key estimates"). Fixed: holders by the volume's own
+/// comparison (`volume_key`).
+#[test]
+fn proof_seed_5385_a_name_the_volume_holds_as_anothers_is_a_clash_not_a_hold() {
+    passes(
+        "hearth-sync-scenario 2\nseed 5385\ndevice \"Desk\" ntfs +3600\n---\n\
+         web mkdir \"d1\"\n\
+         \"Desk\" create \"d1/Stra\\u{df}e\" c4\n\
+         \"Desk\" create \"d1/STRA\\u{1e9e}E\" c5\n\
+         web rename \"d1/STRA\\u{1e9e}E\" \"d1/stra\\u{df}e\"\n\
+         settle\n",
+    );
+}

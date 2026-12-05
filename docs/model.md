@@ -2642,7 +2642,20 @@ fails on 3b3f891:
   `check_kept_out_of_unheld_folders` forgot the rows a device held at a
   lost database or an accepted replaced root, not at a restore, whose
   resync has no history either; a restore now ends them too.
-- C9 (open, the guard): 10411, 16037, 30253. A pause shown while an
+- C12 (the model's merge; spans on 9d836de: 5385, 40397, the run
+  panicked): stage 8's clash loop took an item renamed on Hearth to a
+  spelling the engine's key calls its own (`ẞ` folds to `ß`) for the
+  holder of that name, though the volume (NTFS, FAT: their upcase table)
+  holds it apart and holds the new spelling as one with another item;
+  the disk was asked for both. A rename to another spelling holds the
+  name only where the volume holds the two as one (R7: the disk decides).
+- C13 (the model's merge; span 40000 on 9d836de: 40309):
+  `settled_base` put the row of a file kept at its synced place (moved by
+  Hearth into a folder the device cannot hold) at Hearth's place when an
+  entry waiting on Hearth alone (a name clash) had its device place; the
+  row then hung below a folder the synced tree lacks, and was lost. Only
+  an entry the device holds has a row to meet.
+- C9 (fixed by the guard): 10411, 16037, 30253. A pause shown while an
   approval runs names, by the stand-in's rule of seed 6630, the running
   approval's counts whose items are still in the plan; the checker's MR2
   rule finds such a count under the thresholds and reports it. Still
