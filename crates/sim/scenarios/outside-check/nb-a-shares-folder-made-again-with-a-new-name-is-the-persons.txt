@@ -1,0 +1,34 @@
+# The independent review of the model (2026-12-05), area (a), on a volume
+# without birth times: the share's folder Team (a, b, c) is deleted and
+# made again holding only a new name, at a quiet moment, before a look.
+# A mount's folder that holds something and nothing known is the person's
+# (docs/core-design.md, "A folder's identity"; limit 3 reads the same):
+# listed mount_root_missing and mount_place_taken, nothing sent, nothing
+# deleted on Hearth.
+hearth-sync-scenario 2
+seed 0
+device "Lap" nfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/a.txt" c1
+web create "Team/b.txt" c2
+web create "Team/c.txt" c3
+settle
+"Lap" delete "Team"
+run 0
+"Lap" mkdir "Team"
+run 0
+"Lap" create "Team/secret.txt" c9
+settle
+expect listed "Lap" "Team" MountRootMissing
+expect listed "Lap" "Team" MountPlaceTaken
+expect hearth "Team/a.txt" file c1
+expect hearth "Team/b.txt" file c2
+expect hearth "Team/c.txt" file c3
+expect hearth "Team/secret.txt" absent
+expect device "Lap" "Team/secret.txt" file c9
+expect never-sent "Lap" delete-file
+expect never-sent "Lap" delete-folder
+expect never-sent "Lap" create
+expect never-sent "Lap" upload-start
+expect never-sent "Lap" copy

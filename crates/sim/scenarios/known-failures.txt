@@ -5,3 +5,14 @@
 # accepts and the world allows.
 races/local-move-mount-remake-nfs M2 I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"Crew/theirs.txt"
 races/local-move-mount-remake-then-scan-nfs M2 I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"Crew/theirs.txt"
+# E77: on a volume without birth times a share's folder made again empty
+# between two looks is neither read as emptied (limit 1: its files deleted
+# on Hearth, behind R1's question over the line) nor brought back: the
+# files stay on Hearth, missing on the device, unlisted. With the engine's
+# author.
+outside-check/nb-a-shares-folder-made-again-empty-reads-as-emptied E77 I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model] @"Team/a.txt"
+outside-check/nb-a-shares-folder-made-again-empty-over-the-line-asks-first E77 expect[Run]
+# M5: the model takes the share's folder kept at its old place (its new
+# place held by the person's folder) for the person's folder, and reports
+# what goes into the share through it (area (b)); for the model's author.
+outside-check/b-a-share-kept-at-its-old-place-takes-only-what-is-put-into-it M5 I3 no remote write without a seen condition[Model] @"Crew/new.txt"

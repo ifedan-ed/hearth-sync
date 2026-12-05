@@ -25,6 +25,27 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The outside check of the review of the model (2026-12-05; core-fix 4166c7e)
+
+Named scenes `outside-check/*` (areas (a) to (d) of the lead's list),
+acts between two looks separated by `run 0`
+(.work/logs/y3-outside-check.log):
+
+- E77 (`nb-a-shares-folder-made-again-empty-reads-as-emptied` and its
+  60-file twin): on nfs the share's folder made again empty is neither
+  read as emptied (limit 1: deleted on Hearth, behind R1's question over
+  the line) nor brought back: the files stay on Hearth, missing on the
+  device, nothing listed for them (the world's I8, the model's I8 and
+  I10). The engine's; with its author.
+- M5 (`b-a-share-kept-at-its-old-place-takes-only-what-is-put-into-it`,
+  the model alone): the share's folder kept at Team while the person's
+  folder holds its new place Crew; the person's new file and moved home
+  file in Team go into the share, as the lead asked; the model reports
+  them as written into the mount from a folder at its place.
+- Every other scene passes every judge: limits 2, 3, 4 and 5 exactly as
+  written, the edit and the rename refused twice against rights held,
+  and a left share's leftover made again on ext4 going into home.
+
 ## The fresh range 21600 to 21999 on fec9055 (core-fix 4166c7e, model-fix b7d62d4)
 
 The final set's dry run (.work/final-set/fec9055/; the shrunk texts in
