@@ -578,6 +578,11 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// (docs/contract-questions.md M20) is that the extension is then cut
 /// from its end too, after the whole stem, so that the copy is still a
 /// name Hearth holds and syncs like any file. The marker is never cut.
+///
+/// A conflict on a file whose name is itself a conflict copy's gives one
+/// marker, never a marker inside a marker: the copy is named from the
+/// name with its markers taken off ([`without_conflict_markers`]; the
+/// lead's ruling on the ninth review's finding 5, MQ10).
 #[must_use]
 pub fn conflict_name(
     original: &str,
@@ -586,7 +591,33 @@ pub fn conflict_name(
     n: u32,
     max_bytes: usize,
 ) -> String {
-    marked_name(original, "conflict", device, stamp, n, max_bytes)
+    marked_name(
+        &without_conflict_markers(original),
+        "conflict",
+        device,
+        stamp,
+        n,
+        max_bytes,
+    )
+}
+
+/// `name` with every conflict marker at its end (before its extension)
+/// taken off: the name a copy of it is made from. A marker is only what
+/// the copy's own name format writes in full, `(conflict <label>,
+/// <yyyy-MM-dd HH.mm.ss>[ n])` ([`parse_conflict_name`]); any other
+/// bracket stays. The lead, on the ninth review's finding 5: "a conflict
+/// on an engine-made conflict copy gives ONE marker: the new copy's name
+/// is the original's name (the marker stripped ...) with a new marker
+/// ... never a marker inside a marker, also for names without an
+/// extension" (whose marker's time holds the dots a plain split of the
+/// extension would take).
+#[must_use]
+pub fn without_conflict_markers(name: &str) -> String {
+    let mut out = name.to_string();
+    while let Some(c) = parse_conflict_name(&out) {
+        out = format!("{}{}", c.stem, c.ext);
+    }
+    out
 }
 
 /// The transient name of a swap of names on the device (sync.md 3.17,
@@ -719,7 +750,8 @@ pub fn is_conflict_copy_of(copy: &str, original: &str, device: &str) -> bool {
     let Some(parsed) = parse_conflict_name(copy) else {
         return false;
     };
-    let (stem, ext) = split_extension(original);
+    let original = without_conflict_markers(original);
+    let (stem, ext) = split_extension(&original);
     parsed.ext == ext
         && stem.starts_with(&parsed.stem)
         && parsed.device == conflict_device_label(device)

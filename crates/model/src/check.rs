@@ -246,6 +246,7 @@ fn check_exact(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_held_edits(trace));
     out.extend(check_rights(trace));
     out.extend(check_moves_undone_unread(trace));
+    out.extend(check_quota_retry_due(trace, cfg));
     out.extend(check_kept_out_of_unheld_folders(trace));
     out.extend(check_e2ee_refusals(trace));
     out.extend(check_mount_moves(trace));
@@ -299,7 +300,7 @@ pub fn check_mount_place_taken(trace: &Trace) -> Vec<Violation> {
                 history: &history,
             };
             for (_, mount) in taken_places(&facts) {
-                if from_the_mounts_own_folder(dev, &r.kind, mount, held, &before.server) {
+                if from_the_mounts_own_folder(dev, &r.kind, mount, held, &before.server, &history) {
                     continue;
                 }
                 if let Some(p) = sent.iter().find(|p| is_within(&nfc_path(p), mount)) {
@@ -535,29 +536,89 @@ pub fn check_rights(trace: &Trace) -> Vec<Violation> {
 /// listing's twin in `untrue_listings`), or after a mounts answer that
 /// gives the rights the move needs with no second 403 since (the move is
 /// sent again then; a second 403 against rights just confirmed is undone
-/// by R18). An undo is an engine step that moves the item from the
-/// move's target back to its source on the disk.
+/// by R18). An undo is judged by where the item ends: engine steps that
+/// take it from the move's target back to its source, in one step or by
+/// way of other names (the ninth review's finding 4 (b)); a person's act
+/// on the device in between makes it the person's.
+///
+/// And at every settled point, whatever the item is listed as (the ninth
+/// review's finding 3: the rule bit only on `read_only_*` listings): no
+/// such refusal of a device that is online with its root is still owed,
+/// unread (the mounts read is owed) or confirmed (the write is owed
+/// again). "Whatever the listing's name, an edit must not stay unsent for
+/// good, and a move must not stay half-way, while the rights the device
+/// was last told allow it and no second refusal came."
 #[must_use]
 pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut history = History::default();
+    // Per (device, the refused move's source on Hearth, NFC), where on
+    // the disk (NFC) the item is that an engine step took from the move's
+    // target to another name than the source.
+    let mut on_its_way: BTreeMap<(String, String), String> = BTreeMap::new();
+    // The devices cut off from Hearth now (`fault <device> offline`): they
+    // can read nothing and send nothing.
+    let mut offline: BTreeSet<String> = BTreeSet::new();
+    let why = |state: Option<RightsRefusal>| match state {
+        Some(RightsRefusal::Unread) => Some("no mounts answer since the refusal"),
+        Some(RightsRefusal::Confirmed) => Some(
+            "the mounts answer since the refusal gives the rights the move needs, and no second refusal came",
+        ),
+        Some(RightsRefusal::Again) | None => None,
+    };
     for (i, step) in trace.steps.iter().enumerate() {
         let before = trace.before(i);
+        note_offline(&mut offline, &step.event);
+        if let Event::Person {
+            side: Side::Device(d),
+            ..
+        } = &step.event
+        {
+            on_its_way.retain(|(dev, _), _| dev != d);
+        }
         if let Event::Engine { device, .. } = &step.event
             && let (Some(b), Some(a)) = (before.device(device), step.after.device(device))
             && let DiskChange::Moved { from, to } = disk_change(&b.tree, &a.tree)
         {
             let listings = Listings::of(b);
-            let state = |p: &str| history.rights_refusal(device, &listings.to_hearth(&nfc_path(p)));
-            let found = match (state(&from), state(&to)) {
-                (Some(RightsRefusal::Unread), Some(RightsRefusal::Unread)) => {
-                    Some("no mounts answer since the refusal")
-                }
-                (Some(RightsRefusal::Confirmed), Some(RightsRefusal::Confirmed)) => Some(
-                    "the mounts answer since the refusal gives the rights the move needs, and no second refusal came",
-                ),
+            let hearth = |p: &str| listings.to_hearth(&nfc_path(p));
+            let state = |p: &str| history.rights_refusal(device, &hearth(p));
+            // Straight back: the same refusal stands at both places.
+            let mut found = match (state(&from), state(&to)) {
+                (here, there) if here == there => why(here),
                 _ => None,
             };
+            let way = on_its_way
+                .iter()
+                .find(|((d, _), at)| d == device && **at == nfc_path(&from))
+                .map(|(key, _)| key.clone());
+            if let Some(key) = way {
+                // An item on its way from a refused move's target: back at
+                // the source, or on to another name.
+                on_its_way.remove(&key);
+                if hearth(&to) == key.1 {
+                    found = found.or_else(|| why(state(&to)));
+                } else {
+                    on_its_way.insert(key, nfc_path(&to));
+                }
+            } else if found.is_none() && why(state(&from)).is_some() {
+                // It leaves an owed refused move's target for another name.
+                let target = hearth(&from);
+                let source = history.rights_refusals_owed(device).into_iter().find_map(
+                    |(place, _, kind)| match kind {
+                        RequestKind::Write(w) if place == target => match &w.op {
+                            WriteOp::Move(to) if nfc_path(to) == target => Some(nfc_path(&w.path)),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                );
+                if let Some(source) = source
+                    && source != hearth(&to)
+                {
+                    on_its_way.insert((device.clone(), source), nfc_path(&to));
+                }
+            }
             if let Some(why) = found {
                 out.push(violation(
                     Guarantee::I10,
@@ -569,7 +630,134 @@ pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
                 ));
             }
         }
+        if matches!(step.event, Event::Settled) {
+            out.extend(refusals_owed(i, &step.after, &history, &offline));
+        }
         history.note(&step.event, before, &step.after);
+    }
+    out
+}
+
+/// The settled point's half of [`check_moves_undone_unread`]: at the
+/// settled point `i` (`after`), each write refused 403 against the rights
+/// held that a device online with its root still owes (a mounts read, or
+/// the write again), whatever it lists.
+fn refusals_owed(
+    i: usize,
+    after: &Snapshot,
+    history: &History,
+    offline: &BTreeSet<String>,
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (name, d) in &after.devices {
+        if offline.contains(name) || d.root != RootState::Present {
+            continue;
+        }
+        for (place, state, kind) in history.rights_refusals_owed(name) {
+            // A move's refusal stands at both its places: judged once, at
+            // its source.
+            if let RequestKind::Write(w) = &kind
+                && matches!(w.op, WriteOp::Move(_))
+                && nfc_path(&w.path) != place
+            {
+                continue;
+            }
+            out.push(violation(
+                Guarantee::I10,
+                i,
+                Some(name),
+                Some(&place),
+                "a write refused 403 no_permission against the rights the device holds: the mounts read at once, and the write sent again while the rights read allow it and no second refusal came, under whatever listing (the lead's rulings of 2026-12-05 on R46 and R18)".into(),
+                format!(
+                    "at a settled point the refusal is still {}",
+                    if state == RightsRefusal::Unread {
+                        "unread: no mounts answer since it"
+                    } else {
+                        "confirmed by the mounts answer, and the write not sent again"
+                    }
+                ),
+            ));
+        }
+    }
+    out
+}
+
+/// Keeps `offline` to the devices a `fault <device> offline` cut off from
+/// Hearth and no `online` has brought back: they can read nothing and
+/// send nothing, so what a settled point owes from a device is owed only
+/// while it is online.
+fn note_offline(offline: &mut BTreeSet<String>, event: &Event) {
+    match event {
+        Event::Fault {
+            device,
+            fault: FaultOp::Offline,
+        } => {
+            offline.insert(device.clone());
+        }
+        Event::Fault {
+            device,
+            fault: FaultOp::Online,
+        } => {
+            offline.remove(device);
+        }
+        _ => {}
+    }
+}
+
+/// R46 with the lead's ruling on the simulator's seeds 21301 and 21545:
+/// a quota listing that rests on a 507 the device received (for the item,
+/// or for another upload of the owner's mount) is true "until its retry
+/// is due", and the slow timer retries a quota refusal once a period
+/// (`CheckConfig::slow_period_us`). At every settled point, of a device
+/// online with its root: such a listing with no request for the item and
+/// no upload into that mount for more than a period is a finding (I10;
+/// the ninth review's finding 6: the model checked that a listed item is
+/// retried at most once a period, never that it is retried at all). A
+/// listing true because Hearth refuses there now is not judged here.
+#[must_use]
+pub fn check_quota_retry_due(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let mut history = History::default();
+    let mut offline: BTreeSet<String> = BTreeSet::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        note_offline(&mut offline, &step.event);
+        if matches!(step.event, Event::Settled) {
+            for (name, d) in &step.after.devices {
+                if offline.contains(name) || d.root != RootState::Present {
+                    continue;
+                }
+                let listings = Listings::of(d);
+                for (at, code) in &d.listed {
+                    if Reason::parse(code) != Reason::Refused("quota") {
+                        continue;
+                    }
+                    let path = match at {
+                        ListedAt::Device(p) => listings.to_hearth(&nfc_path(p)),
+                        ListedAt::Hearth(p) => nfc_path(p),
+                        ListedAt::Recovered(_) => continue,
+                    };
+                    let Some(tried) =
+                        history.quota_listing_tried_at(name, &path, &step.after.server)
+                    else {
+                        continue;
+                    };
+                    if step.after.time - tried > cfg.slow_period_us {
+                        out.push(violation(
+                            Guarantee::I10,
+                            i,
+                            Some(name),
+                            Some(at.path()),
+                            "a quota listing that rests on a 507 is true until its retry is due: the item or an upload into the owner's mount tried again within a period of the slow timer (R46; the lead's ruling on seeds 21301 and 21545)".into(),
+                            format!(
+                                "{at:?} listed as {code:?}, last tried {} s before",
+                                (step.after.time - tried) / 1_000_000
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        history.note(&step.event, trace.before(i), &step.after);
     }
     out
 }
@@ -578,7 +766,7 @@ pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
 /// case: "a FOLDER Hearth moves into a folder the device cannot hold
 /// stays at its synced place with what is in it, listed `other_name`, its
 /// contents syncing by identity"). Checked at every settled point: an
-/// entry this device has synced, which Hearth now has inside a folder the
+/// entry this device has a synced row of now, which Hearth has inside a folder the
 /// device lists `device_refused` (it cannot hold that name), is held on
 /// the device: some item of its disk stands for Hearth's path (through
 /// its `other_name` pair). A device that took it away, under the folder's
@@ -588,14 +776,7 @@ pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
 #[must_use]
 pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
-    // Per device, every entry it has had a synced row of.
-    let mut ever: BTreeMap<&str, BTreeSet<EntryId>> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
-        for (name, d) in &step.after.devices {
-            ever.entry(name.as_str())
-                .or_default()
-                .extend(d.synced.ids.values().copied());
-        }
         if !matches!(step.event, Event::Settled) {
             continue;
         }
@@ -615,9 +796,12 @@ pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
                 }
                 false
             };
-            let known = ever.get(name.as_str());
+            // (By the synced rows the device holds now: after a lost base,
+            // a replaced root the person accepted (R5) or a lost database,
+            // there is no synced place to keep; the simulator's seed
+            // 20711.)
             for (path, id) in &server.ids {
-                if !known.is_some_and(|k| k.contains(id)) || !unheld(path) {
+                if d.synced.path_of(*id).is_none() || !unheld(path) {
                     continue;
                 }
                 let held = d
@@ -663,9 +847,10 @@ pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
 ///   review's finding 2);
 /// - a move of an entry is the mount's own by where it is on the disk:
 ///   its synced row lies in the mount's folder (a move inside the share),
-///   or the device holds an item at the target's place in that folder
-///   (the person moved a file of home into the share's folder: "a move
-///   into the share, sent with its edit"). A file the person moved into
+///   or the device holds, at the target's place in that folder, the file
+///   its person moved there from that entry's synced place (the person
+///   moved a file of home into the share's folder: "a move into the
+///   share, sent with its edit"). A file the person moved into
 ///   their OWN folder at the place is theirs and is held with that
 ///   folder: sent as a move into the share Hearth has there, it is the
 ///   person's folder entering the share;
@@ -678,15 +863,28 @@ fn from_the_mounts_own_folder(
     mount: &str,
     held: &DeviceView,
     server: &ServerView,
+    history: &History,
 ) -> bool {
-    let Some(end) = server
+    // The mount's own folder on the disk: where its root is synced, or,
+    // where the device's rows already follow Hearth's move of the mount
+    // while its folder stays at the old place (the simulator's
+    // `outside-check/b-a-share-kept-at-its-old-place-*`), the folder the
+    // device knows as the mount's root there.
+    let row = server
         .tree
         .id_at(mount)
         .and_then(|root| held.synced.path_of(root))
-        .filter(|end| end.as_str() != mount)
-    else {
+        .cloned();
+    let known = server.mounts.get(mount).and_then(|m| {
+        history
+            .known_folders_of(device, &m.id)
+            .into_iter()
+            .find(|p| p != mount && held.tree.get(p).is_some_and(Kind::is_folder))
+    });
+    let Some(end) = row.filter(|end| end.as_str() != mount).or(known) else {
         return false;
     };
+    let end = &end;
     // The device's place of Hearth's path `p` in the mount.
     let here = |p: &str| {
         let p = nfc_path(p);
@@ -739,8 +937,21 @@ fn from_the_mounts_own_folder(
                 || entry.is_some_and(|e| !row_in_the_mount(e) && in_the_mount_on_hearth(e))
         }
         RequestKind::Write(w) => match (w.entry, &w.op) {
+            // (The item at the target's place is that very entry's file,
+            // which its person moved there from the entry's synced place:
+            // the ninth review's finding 2, any item there passed a move
+            // of any entry.)
             (Some(entry), WriteOp::Move(to)) => {
-                row_in_the_mount(entry) || here(to).is_some_and(|q| held.tree.get(&q).is_some())
+                row_in_the_mount(entry)
+                    || here(to).is_some_and(|q| {
+                        held.tree.get(&q).is_some()
+                            && held.synced.path_of(entry).is_some_and(|row| {
+                                history
+                                    .earlier_places(device, &q)
+                                    .iter()
+                                    .any(|p| p != &nfc_path(&q) && *p == nfc_path(row))
+                            })
+                    })
             }
             (Some(entry), _) => row_in_the_mount(entry) || in_the_mount_on_hearth(entry),
             (None, _) => source(&w.path).is_some(),
@@ -1463,8 +1674,10 @@ fn rows_moved_with(
 pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     // (device, the file's path in NFC) while the disk reports it in use,
-    // to the content it had then: what the file in use keeps.
-    let mut in_use: BTreeMap<(String, String), Hash> = BTreeMap::new();
+    // to the content it had then (what the file in use keeps) and the
+    // path its fault named, by which `in-use-end` names it after an
+    // engine's move of a folder above it (the simulator's seed 21973).
+    let mut in_use: BTreeMap<(String, String), (Hash, String)> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         let engine = engine_device(&step.event);
         match &step.event {
@@ -1479,14 +1692,16 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
                     .device(device)
                     .and_then(|d| content_at_nfc(&d.tree, &path));
                 if let Some(h) = held {
-                    in_use.insert((device.clone(), path), h);
+                    in_use.insert((device.clone(), path.clone()), (h, path));
                 }
             }
             Event::Fault {
                 device,
                 fault: FaultOp::InUseEnd(path),
             } => {
-                in_use.remove(&(device.clone(), nfc_path(path)));
+                let end = nfc_path(path);
+                in_use
+                    .retain(|(d, at), (_, named)| !(d == device && (*at == end || *named == end)));
             }
             Event::Engine { device, .. } => {
                 let (Some(b), Some(a)) =
@@ -1502,9 +1717,9 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
                     _ => None,
                 };
                 let mut followed = BTreeMap::new();
-                for ((d, path), held) in std::mem::take(&mut in_use) {
+                for ((d, path), (held, named)) in std::mem::take(&mut in_use) {
                     if d != *device {
-                        followed.insert((d, path), held);
+                        followed.insert((d, path), (held, named));
                         continue;
                     }
                     let now_at = match &moved {
@@ -1538,7 +1753,7 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
                         )),
                         _ => {}
                     }
-                    followed.insert((d, now_at), held);
+                    followed.insert((d, now_at), (held, named));
                 }
                 in_use = followed;
             }
@@ -1549,7 +1764,7 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
         // gone).
         // What another hand writes there (the person's edit) is what the
         // file in use holds from then on.
-        in_use.retain(|(device, path), held| {
+        in_use.retain(|(device, path), (held, _)| {
             if engine == Some(device.as_str()) {
                 return true;
             }
@@ -3764,7 +3979,7 @@ fn synced_without_both(
 
 /// The files each device's disk refuses to read, by the faults that say
 /// so: a file in use by another program until its `in-use-end` (3.10),
-/// and a denied path, for the rest of the run, with all below it.
+/// and a denied path, with all below it, until its `deny-end`.
 #[derive(Default)]
 struct Unreadable {
     /// (Device, path in NFC) of each file in use.
@@ -3788,6 +4003,9 @@ impl Unreadable {
             }
             FaultOp::Deny(p) => {
                 self.denied.insert((device.clone(), nfc_path(p)));
+            }
+            FaultOp::DenyEnd(p) => {
+                self.denied.remove(&(device.clone(), nfc_path(p)));
             }
             _ => {}
         }
@@ -5283,16 +5501,23 @@ pub fn check_i9(trace: &Trace) -> Vec<Violation> {
         .collect();
     for (i, step) in trace.steps.iter().enumerate() {
         match &step.event {
+            // A name a person typed: a create, and a rename or copy that
+            // changes the name. A move into another folder under the same
+            // name does not make an engine's copy the person's (the lead
+            // on the ninth review's finding 5).
             Event::Person {
-                act:
-                    Act::Create { path, .. }
-                    | Act::Rename { to: path, .. }
-                    | Act::Copy { to: path, .. }
-                    | Act::Mkdir { path },
+                act: Act::Create { path, .. } | Act::Mkdir { path },
                 applied: true,
                 ..
             } => {
                 person_names.insert(nfc(base_name(path)));
+            }
+            Event::Person {
+                act: Act::Rename { from, to } | Act::Copy { from, to },
+                applied: true,
+                ..
+            } if nfc(base_name(from)) != nfc(base_name(to)) => {
+                person_names.insert(nfc(base_name(to)));
             }
             Event::Settled => {
                 for path in step.after.server.tree.entries.keys() {
@@ -6308,14 +6533,51 @@ fn moved_back(
 /// held file took its copy's name once, Hearth's version coming down at
 /// its place (the lead's rulings on point 3's conflict copy and on a held
 /// file's delete-and-recreate).
+///
+/// Only the file those rulings speak of (the ninth review's finding 9: a
+/// never-synced file of the person's passed): an entry's file, which its
+/// person moved into the folder from the place of the entry's synced row
+/// in `was` (`History::earlier_places`), holding an edit the row does not
+/// have; and by the run's end either Hearth's version of that entry is on
+/// the disk at the file's place, or Hearth deleted the entry and holds
+/// another file at the row's name.
 fn took_its_copys_name(
     device: &str,
     touched: &str,
     kind: &Kind,
-    now: &DeviceView,
+    (was, now): (&DeviceView, &DeviceView),
     run_end: &Snapshot,
+    history: &History,
 ) -> bool {
     if now.tree.get(touched).is_some() {
+        return false;
+    }
+    let held_entry = history
+        .earlier_places(device, touched)
+        .into_iter()
+        .skip(1)
+        .find_map(|place| {
+            let row = was.synced.get(&place)?;
+            (!row.is_folder() && !row.same_content(kind))
+                .then(|| was.synced.id_at(&place).map(|id| (place, id)))
+                .flatten()
+        });
+    let Some((row, entry)) = held_entry else {
+        return false;
+    };
+    let hearth = &run_end.server.tree;
+    let came_down = run_end
+        .device(device)
+        .and_then(|d| d.tree.get(touched))
+        .is_some_and(|k| {
+            hearth
+                .path_of(entry)
+                .and_then(|h| hearth.get(h))
+                .is_some_and(|h| h.same_content(k))
+        });
+    let made_anew =
+        hearth.path_of(entry).is_none() && hearth.get(&row).is_some_and(|k| !k.is_folder());
+    if !(came_down || made_anew) {
         return false;
     }
     let folder = parent_path(touched);
@@ -6490,7 +6752,14 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                         .filter(|(touched, kind)| {
                             !(reason == Reason::MountPlaceTaken
                                 && *touched != path
-                                && took_its_copys_name(dev, touched, kind, now, run_end))
+                                && took_its_copys_name(
+                                    dev,
+                                    touched,
+                                    kind,
+                                    (was, now),
+                                    run_end,
+                                    history,
+                                ))
                         })
                 {
                     out.push(violation(

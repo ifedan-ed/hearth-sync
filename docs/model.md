@@ -657,6 +657,24 @@ pause already showed) is followed back to where the pause showed it
 its folder takes along) stays approved while nobody else wrote at its
 path or a folder above it (seed 3183).
 
+The lead's ruling of 2026-12-05 on MQ12 (the simulator's seed 20619):
+"MQ12 as written stands (an approved item whose place or content
+changed after the confirmation counts afresh), but 'changed' binds a
+device from the moment it has HEARD of the change: a Changes answer it
+received (or its own look, for a change on its disk). A step it carries
+out under the approval before that news reached it is covered, exactly
+as R1's count is made from what the device knows when it plans (the
+21253 ruling)." Built in `ApprovalWatch`: a write of another device, the
+web or the operator binds the approval from the device's next changes
+(or tree) answer after it (`unheard`); the person's changes on the
+disk bind it at once, as the engine's looks follow its disk. The
+stand-in reads the changes whenever another's write changed Hearth
+since its last read (`Dev::news`), also where Hearth's tree ends as it
+was (an entry moved away and back: `review3_m4_*`).
+`ruling_mq12_an_approval_holds_until_the_device_hears_of_the_change`
+(the move unheard: covered; heard: the replaces after the answer count
+afresh, reported without a pause).
+
 ### R1's quiet day (Maintainer, 2026-11-28; the plan at Hearth main 6ed0732a)
 
 The plan's text: "R1, the quiet day (Maintainer, 2026-11-28: 'fewer
@@ -2400,6 +2418,249 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### A leftover's listing not yet dropped (the simulator's seed 21813; 2026-12-05)
+
+The scene: the share `p20` leaves and Desk is told; offline, its person
+deletes the folder and makes a new `p20` with a file; the share arrives
+again and Desk lists `p20` `mount_place_taken`. Right by the lead's
+rulings on seed 20837 ("a folder made after the leftover was removed is
+the person's (if the device meets it only at the return:
+mount_place_taken, nothing of it into the share)"). The model read the
+listing as untrue: an offline engine writes nothing down, so its record
+still listed `p20` `no_longer_shared` when the person made the new
+folder, and `History::note_departed_folders` took the new folder back as
+the leftover from that listing. Now a listing brings no folder back that
+its person removed since the mount left (`person_removals`, as for
+finding 7). `sim_21813_a_folder_made_after_the_leftover_was_removed_is_listed_at_the_return`
+(the old checker: the simulator's I10 at `p20`); the leftover kept is
+still the share's at its return (`seed_20837_*` and its companion).
+
+### A file in use whose folder moved, and its end (the simulator's seed 21973; 2026-12-05)
+
+The scene: a file held open by another program in `d2` on Desk (apfs);
+Lap renames `d2` to `D2` by case only; Desk's engine follows the
+folder's rename; the program lets go and Phone deletes `D2/f4.txt`, and
+Desk deletes it too. The plan's row, sync.md 3.10 ("File in use: an item
+the disk reports in use is listed "in use" after two failures ... A
+retry never writes a download into a file in use (I2)") and the lead's
+ruling on seed 3669 ("NTFS and a file in use" above: "the folder moved
+with the file, where the system allows it, or the move waiting ...
+report any outcome where the file in use is changed, lost or
+overwritten") speak of the file; a move of a folder above it is no
+touching of it, and the model already took the file along with such a
+move. The plan reads as the lead reads it. The finding was the model's
+own: the watch moved to `D2/f4.txt`, and the simulator's `in-use-end`
+names the file by the path its fault named, `d2/f4.txt`, so the model
+held the file in use for ever and read Desk's delete after the end as
+"the file in use left its path" (I2). Now `check_in_use`,
+`History::in_use` and the stand-in keep with each watch the path its
+fault named, and `in-use-end` ends the watch named by either path.
+`sim_21973_a_file_in_use_ends_by_the_path_its_fault_named_after_its_folder_moved`
+(the old checker: the simulator's I2 at `D2/f4.txt`); its companion, the
+file deleted while still in use after the move, is reported.
+
+### The 403 rules' end and their window (2026-12-05)
+
+Three items of the lead on the merged 403 work (140d7b8, "The ninth
+review's findings 3, 4 and 6" below).
+
+(a) What ends an owed refusal. Built: a carried-out write, a lost answer
+or a mounts answer. The lead: a re-sent write answered with another code
+(412, 409, 507) ends it too, "the device did send again; the new answer
+is judged by its own rule", or a correct device is reported. Now any
+answered request at the refusal's places ends it (`History::note_refusals`:
+carried out, answer lost, or refused, other than a 403 `no_permission`
+against the rights held, which is the second refusal); only a request
+whose answer never came ends nothing.
+`ruling_403_a_write_sent_again_and_answered_another_code_owes_nothing`
+(507 then listed `refused:quota`: nothing found; 412 and 409: the 403
+rule owes nothing); its companion `ruling_403_companion_an_unanswered_send_ends_no_owed_refusal`
+(a send whose answer never came, and no send after the read: still owed).
+
+(b) A 403 `no_permission` in a window, and the exact outcome. Built in
+140d7b8: such a refusal set its whole mount aside from the exact outcome
+for that window. A companion built for this item showed what that left
+open: in a window with a 403 of one file, a device that undid its
+person's rename of another file of the same mount, and sent nothing,
+passed (both sides equal, so I8 saw nothing). Now a 403 sets aside only
+what the refused write leaves (`outcome::Window::refused_places`): the
+item at its place (a move's source and target) and what is below it
+(a conflict copy an edit the rights refuse becomes, R9, comes only where
+the rights read differ from those held, which sets the whole mount
+aside, below; the first build also set such copies aside, which no run
+needed: the ninth review's way of a mutant noticed by no test); the
+rest of the mount is exact; a rename, move or copy across the
+edge of such a place makes the window inexact. A mount whose rights a
+device acted on holding others than Hearth's (`rights_held_otherwise`)
+is still set aside whole for the window: what the device plans there
+rests on rights it has not read.
+What is still judged in such a window of what is set aside, as of every
+item at every step and settled point: I1 to I6 (nothing saved removed,
+nothing unsynced overwritten, every remote write with its condition,
+nothing half written, the hashes), I8 at the settled point (both sides
+equal, or the item listed), I9, I10 (each listing true, a listed item
+untouched, and the 403 rules: a refusal against the rights held owed at
+a settled point, a refused move undone only as R18 and the rulings
+allow, `check_moves_undone_unread`), I11 and I12. Not judged there: that
+the device reaches the model's settled outcome (I7's exact statement),
+so a person's change of a set-aside item that the device undoes or
+leaves unsent while both sides stay equal is caught only by the 403
+rules.
+`ruling_403_companion_a_window_with_a_403_still_reports_an_undo_or_a_loss`
+(the undo of another file's rename, I7; a new file deleted unsent, I1)
+and `ruling_403_companion_a_window_with_a_403_still_reports_what_was_left_unsent`.
+
+(c) The settled-point 403 rules ask nothing of a device that is offline
+(`fault <device> offline` without its `online`) or whose root is not
+present: it can read nothing and send nothing. The lead's confirmation
+of 2026-12-05: "the offline exemption of the settled-point 403 rules
+stands".
+
+### The ninth review's findings 5, 7, 8 and 9 (2026-12-05)
+
+docs/reviews/2026-12-05-model-delta-2.md (review-model8). Each probe
+`review9_finding_N_*` (crates/model/tests/review9.rs, the review's
+probes.rs) was run failing on fcbab0d and is no longer ignored.
+
+Finding 8, the inversion's reading by the disk at the look. The plan,
+sync.md 3.4 rule 3: "For folders, at least one known child must still be
+inside ... Where no birth time exists, only the known-child test
+applies." `readings::inversions` gave the reading "deleted, and a new
+folder made at the target" when the folder was empty at the step of the
+rename; the engine sees the disk at its next look. Now the reading is
+also closed where, at the window's end, the renamed folder holds a child
+the engine knew in it as the window began (each known item followed
+through the person's renames and deletes in the window,
+`readings::known_child_inside_at_the_look`): `B` moved out, `A` renamed
+`C`, `B` moved back into `C` is `A` moved, on every volume.
+`review9_finding_8_a_folder_with_its_known_child_inside_at_the_look_is_no_inversion`;
+the allowed twin (`B` stays out) is
+`nfs_an_inversion_may_read_as_the_folder_deleted_and_made_anew`.
+
+Finding 9, a never-synced file in a listed folder took a copy's name.
+The rulings: point 3's copy ("Hearth's version is restored at the
+file's device place"), and the held delete-and-recreate ("the device's
+becomes exactly one conflict copy uploaded beside it; on the device the
+file takes the copy's name once inside the held folder").
+`check::took_its_copys_name` asked nothing of the file's history. Now
+only the file those rulings speak of may take the name: an entry's file
+its person moved into the folder from the place of the entry's synced
+row, holding an edit the row does not have, where by the end of the
+engine's run Hearth's version of that entry is on the disk at the file's
+place (point 3) or Hearth deleted the entry and holds another file at
+the row's name (the delete-and-recreate).
+`review9_finding_9_a_never_synced_file_in_a_listed_folder_does_not_take_a_copys_name`;
+the allowed twins
+`ruling_held_delete_and_recreate_the_file_takes_its_copys_name_in_the_held_folder`
+and `ruling_holds_point_3_the_file_is_listed_itself_inside_the_persons_folder`.
+
+Finding 5, I9 and the model's own outcome disagreed. The lead's ruling
+(2026-12-05): "a conflict on an engine-made conflict copy gives ONE
+marker: the new copy's name is the original's name (the marker
+stripped: a marker is only what the engine's own name format wrote in
+full: label, date, time) with a new marker, numbered " 2" if that name
+is taken; never a marker inside a marker, also for names without an
+extension"; and "a two-marker name passes I9 only where a person typed
+that NAME (a rename that changes the name; a move into another folder
+does not make it theirs)". `name::conflict_name` names a copy from the
+name with its markers taken off (`name::without_conflict_markers`; a
+marker is what `parse_conflict_name` reads in full), which the settled
+outcome and the stand-in both use; before, a copy of `f (conflict Desk,
+...35)` was `f (conflict Desk, 2026-11-25 14.03 (conflict ...).35)`.
+`is_conflict_copy_of` reads the original the same way. `check_i9` takes
+a person's name from a create and from a rename or copy that changes
+the name, no longer from a move under the same name.
+`review9_finding_5_the_models_own_outcome_is_no_copy_of_a_copy` (with
+and without an extension), `review9_finding_5_a_copy_a_person_moved_is_still_the_engines_copy`.
+Changed as the ruling requires: `sim_43_companion_a_copy_of_a_file_the_person_named_like_a_copy_passes`
+(its scenario untouched): the stand-in's copy of a file the person named
+like a copy carries one marker, and the run passes; a copy named with a
+second marker after the name the person typed still passes I9.
+
+Finding 7 (ext4), a folder made after a departed share's leftover was
+removed passed as the leftover. The lead on seed 20837 ("Mounts by what
+the device was told", above): "Only the folder the share left behind is
+taken up by content when the share returns; a folder made after the
+leftover was removed is the person's", and, seen before any return, "an
+ordinary folder of home: it goes up into home, nothing listed".
+`History::departed_folder` read the place alone: a folder at the place a
+mount left from was the leftover, whatever the person did to it since.
+Now the person's deletes, renames away and changes of kind on a device
+are kept (`History::person_removals`), and a folder at the place is the
+leftover only while its person has not removed the one there since the
+mount left (a removal before the device is told stays `removed_untold`'s,
+the mount's root missing). So a `no_longer_shared` listing of the new
+folder is untrue (I10), and what the device does with it is judged as of
+an ordinary folder of home.
+`review9_finding_7_a_folder_made_after_the_leftover_was_removed_does_not_enter_the_share`;
+the allowed twins: the leftover kept and taken up at the return
+(`seed_20837_a_mount_is_judged_by_what_the_device_was_told`), and on
+`nfs` limit 4 (the leftover made again with a name it held), which is a
+reading with no delete (`review9_holds_the_written_limits_pass_on_nfs_only`).
+
+### The ninth review's findings 3, 4 and 6 (2026-12-05)
+
+docs/reviews/2026-12-05-model-delta-2.md (review-model8). Findings 3, 4
+and 6 here; the others are answered beside them. The review's probes
+for them are tests/review9_rights (in the regressions binary), each
+with its allowed twin.
+
+Finding 3, the 403 rules bit only on `read_only_*` listings. The lead's
+rulings (as the lead's brief for these findings gives them, 2026-12-05): "a write refused 403 against held rights: the device reads the
+mounts once and plans again: rights back, the write goes again, nothing
+stays listed; rights gone, listed by held rights until a Mounts answer
+returns them; a second 403 against rights just confirmed stays listed
+and is not retried by a timer"; for a move, "one mounts read; rights
+gone, R18 (undone, or listed `read_only_move`); rights allow, sent
+again; a second 403, R18"; and "whatever the listing's name, an edit
+must not stay unsent for good, and a move must not stay half-way, while
+the rights the device was last told allow it and no second refusal
+came". Built: at every settled point, a refusal against held rights of
+a device online with its root that is still `Unread` (the read is owed)
+or `Confirmed` (the write is owed again) is a finding (I10,
+`check_moves_undone_unread`), whatever is listed; a move's refusal is
+judged once, at its source. A later mounts answer judges a confirmed
+refusal again too: rights gone, it is owed no more.
+`review9_finding_3_*` (2), the twins `review9_companion_3_*` (sent
+again after the read; refused twice and listed under the refusal's
+code). The twin "sent again" is also the review's mutant "a write
+carried out ending its refusal" (note 13): kept, the confirmed refusal
+stays owed and is reported.
+
+Finding 4 (a): a `share-perms` step ended every exact window for the
+rest of the run. Narrowed to what a device acts on unread: a mount
+whose rights some device held otherwise than Hearth's at one of its
+engine steps in the window (`History::rights_held_otherwise`; it holds
+them again from its next mounts answer, and the planning round after
+that answer ends in the same window), or where Hearth refused a write
+403 `no_permission` in the window, has its items left to the general
+statement for that window (`Window::rights_unread`); a rename, move or
+copy across such a mount's edge makes the window inexact; the rest is
+exact. A step that changed no rights, or rights taken and given back
+while the device made no request, changes nothing.
+`review9_finding_4_a_rename_the_rights_allow_is_not_undone_unsent` (no
+change; another share's rights set to what they were; Team's rights
+taken and given back while away; a change read before the rename), the
+twin `review9_companion_4_the_stand_ins_runs_of_the_rights_scenes_pass`.
+
+Finding 4 (b): an undo is judged by where the item ends: an engine step
+that takes the item from a refused move's target to another name starts
+a way, followed by later engine steps, and its arrival at the source is
+the undo (a person's act on the device ends the following).
+`review9_finding_4_a_refused_move_undone_in_two_steps_*`, twin
+`review9_companion_4_a_move_refused_twice_may_be_undone_in_two_steps`.
+
+Finding 6: R46 retries a quota refusal once a period, and the lead's
+ruling makes a listing that rests on a 507 true "until its retry is
+due". At every settled point, of a device online with its root: a
+`refused:quota` listing true only by a 507 the device received (Hearth
+refuses nothing there now) with no request for the item and no upload
+into that mount (or 507 there) for more than `slow_period_us` is a
+finding (I10, `check_quota_retry_due`; `History::quota_listing_tried_at`).
+`review9_finding_6_*`, twin `review9_companion_6_a_quota_listing_retried_within_the_period_is_true`;
+and `review9_companion_6_a_delete_carried_out_does_not_end_what_the_507_said`
+for the review's mutant "`quota_told` ended by any request".
+
 ### The eighth review's findings; the rulings of 2026-12-05 built (2026-12-05)
 
 The review of the model's third stretch (docs/reviews/2026-12-05-model-delta.md
@@ -2424,7 +2685,25 @@ other write of an entry: its row in the mount's folder, or Hearth has it
 in the mount. A create: of what the mount's folder holds at the place.
 `review8_a_file_moved_into_the_persons_folder_at_the_place_does_not_enter_the_share`,
 `review8_the_persons_own_file_is_not_sent_over_the_shares`, and the
-allowed twins `review8_companion_the_mounts_own_content_is_sent`.
+allowed twins `review8_companion_the_mounts_own_content_is_sent`. The
+ninth review's finding 2 (blocking): the move arm asked only that the
+device hold some item at the target's place, so a home file nobody
+moved could be moved into the share at the name of a file the person
+made there. The item there must be that entry's file, moved there by
+its person from the entry's synced place (`History::earlier_places`).
+`review9_finding_2_a_home_file_nobody_moved_is_not_moved_into_the_share`. And a
+false red of the same rule (the simulator's
+`outside-check/b-a-share-kept-at-its-old-place-*`): where the engine's
+synced rows follow Hearth's move of the mount at once while its folder
+stays at the old place, the mount's folder is the one the device knows
+as the mount's root (`History::known_folders_of`), not the root's row
+(`kept_share_takes_what_is_put_into_it_when_the_rows_follow_hearth`).
+
+A deny ends (2026-12-05): `fault <device> deny-end <path>` (`FaultOp::DenyEnd`);
+the simulator lifts every denial at a settle, and the model held a deny
+for the rest of the run, judging reads that then succeeded as refused
+(its seeds 21655, 21844). `a_deny_ends_and_the_read_pairs_equal_content`,
+with its companion (no end: a row for the unread file still reported).
 
 A quota listing from a 507 (finding 2): "true from the moment the
 device received a 507 for that owner until its retry is due". The 507
@@ -2555,6 +2834,20 @@ acts that leave the same disk (deletes and creates in the kept folder,
 or the folder deleted and made again with its end content);
 `check_trace` passes a run whose exact reading fails when one of these
 passes, and reports the exact reading's findings otherwise.
+The ninth review's finding 1 (blocking): the reading "the known folder"
+was given to every mount's folder made again, whatever it held; a folder
+made again with only new names (the person's, limit 3 and the exact
+reading) passed as the known one, the share's files deleted on Hearth
+and the person's file sent into it. That reading is now open only on the
+disks the limits name: made again empty (1), holding an entry under a
+name the mount had, as the volume compares names (2, and 4 for a
+departed share's leftover by what the disk held in it), or of a mount
+synced empty (5) (`readings::reading`, the known names from the mount
+root's synced rows, `MountFolder`).
+`review9_finding_1_a_mounts_folder_made_again_with_only_new_names_is_the_persons`;
+`nfs_a_mounts_folder_made_again_may_be_read_as_the_known_one` now tells
+limit 2 (it told the limit-3 disk and passed it); limit 3's three
+conditions each have a run (`review9_limit_3_*`).
 `nfs_a_volume_without_birth_times_is_read_with_ext4_names`,
 `nfs_a_mounts_folder_made_again_may_be_read_as_the_known_one`,
 `nfs_a_mounts_folder_with_only_new_names_may_be_read_as_made_again`
@@ -2970,7 +3263,10 @@ are, so a device may be named `web` (the review's note 39).
     settle
 
 Header lines: `seed <n>`, `device <name> <volume> <utc offset seconds>`
-(volumes `ext4`, `apfs`, `hfsplus`, `ntfs`, `fat`), `mount <path>
+(volumes `ext4`, `apfs`, `hfsplus`, `ntfs`, `fat`, and `nfs`: ext4's
+names, no birth times, a freed file number handed out again; read with
+the readings of `crate::readings`, never drawn by the generator),
+`mount <path>
 trash= versions= perms= at-start= kind=` (every key required; `kind` is
 the contract's, one of `share`, `team`, `library`, `external`, `remote`:
 plan 4.3 judges a move between mounts by it). Version 1 texts (the
@@ -2993,7 +3289,14 @@ store, which is what that version meant. After `---`:
   mount's top moves it the same way), `admin e2ee-required on|off` (an
   organisation's encryption policy, contract (p): while on, a plain
   folder made directly in home's root is refused 403 `e2ee_required` by
-  the sync API and the web);
+  the sync API and the web), `admin share-perms <mount> <bits>` (a
+  share's rights change to `bits`, sync-api 4's rights in one byte; a
+  device learns them only from its next mounts answer, R46: the window
+  in which a device acts on rights it holds otherwise than Hearth sets
+  that mount aside from the exact outcome, and a 403 `no_permission`
+  sets aside the refused write's places, "The 403 rules' end and their
+  window"; a step that changes no rights, or rights taken and given back
+  while no device made a request, changes nothing);
 - `fault <device> root-vanish-at <n>`: the root goes inside one of the
   device's engine steps, after that step found it there (the simulator's
   word, which counts disk calls; the stand-in counts its engine steps
@@ -3016,7 +3319,9 @@ store, which is what that version meant. After `---`:
   write's arrival, contract (l)),
   `fault <device> drop|stall|lose-answer|crash|disk-full|corrupt <n>`
   (at the device's n-th request or disk call from then), `fault <device>
-  deny <path>`, `fault <device> skew <seconds>`;
+  deny <path>` and `fault <device> deny-end <path>` (the disk refuses
+  access at the path, and stops refusing), `fault <device> skew
+  <seconds>`;
 - `confirm <device>`: the person says "go on" to a pause;
 - `remove <device> <path>`: the person presses "Remove" on an item
   listed `no_trash`;
@@ -3024,6 +3329,7 @@ store, which is what that version meant. After `---`:
 
 An act whose target is missing when it runs is skipped and recorded so;
 shrinking and timing may remove what an act needed.
+
 
 ## The generator
 
@@ -3163,6 +3469,28 @@ on the branch review-model-2) that blocked or had to be fixed soon are
 fixed at the root, each with its test; the proof on one head is recorded
 there. What the model does not cover is said here, so that nobody takes
 the gap for strength.
+
+The simulator's first nfs readings (2026-12-05; sim-final beeaa63, engine
+6947237), the model's alone:
+
+- M3 (seeds 50, 20700): an EMPTY folder moved, or renamed by case only,
+  reads on such a volume as a delete and a new folder (3.4 rule 3: no
+  known child, never a move); nothing is lost. The third reading takes
+  any folder that was empty when it moved, not only E36's inversion
+  (`nfs_an_empty_folder_moved_may_read_as_deleted_and_made_anew`, still
+  reported on ext4 and where the folder held a file).
+- M2 (`races/local-move-mount-remake-nfs`): a share moved on Hearth,
+  its folder deleted and made again EMPTY at the old place before the
+  device carried the move out (the device's rows already at the new
+  place). Limit 1 at the old place: the readings take a mount's earlier
+  places, by its identity, where the disk still has a folder
+  (`readings::mount_folders`;
+  `nfs_a_moved_mounts_folder_made_again_empty_at_its_old_place_may_read_as_emptied`,
+  on ext4 the share's files lost, reported).
+- M4 (seed 20711, a fault of note 6's rule): after a replaced root the
+  person accepted (R5, the base lost), there is no synced place to keep:
+  the rule asks for the synced rows the device holds now
+  (`sim_20711_no_synced_place_to_keep_after_the_base_is_lost`).
 
 A volume without birth times (2026-12-05): the readings cover a
 mount's folder made again and E36's inversion. The other rule of 3.4

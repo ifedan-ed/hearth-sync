@@ -341,6 +341,13 @@ pub struct History {
     /// whose hold ended because the device was told the mount left
     /// (`History::note_told`): the mount left no folder behind there.
     removed_before_leaving: std::collections::BTreeMap<(String, String), usize>,
+    /// Each delete, rename away or change of kind a device's person made,
+    /// as (device, path in NFC, step): a departed share's folder at or
+    /// below that path removed after the share left is gone, and a folder
+    /// made at its place later is the person's (the lead on seed 20837:
+    /// "a folder made after the leftover was removed is the person's";
+    /// the ninth review's finding 7).
+    person_removals: Vec<(String, String, usize)>,
     /// Per (device, mount), the step at which the device was last told
     /// that the mount is gone (`told_mounts`): until then its person's
     /// moves of the mount's folder are moves of a present mount's folder,
@@ -358,8 +365,12 @@ pub struct History {
     lost_database: BTreeSet<String>,
     /// Per (device, file path in NFC) the disk reports in use (`fault
     /// <device> in-use`, until `in-use-end`), how many of the engine's
-    /// disk operations on it the disk refused for that since (3.10).
-    in_use: std::collections::BTreeMap<(String, String), usize>,
+    /// disk operations on it the disk refused for that since (3.10), and
+    /// the path the fault named: the file keeps its watch where an
+    /// engine's move of a folder above it takes it, and `in-use-end` names
+    /// it by the path its fault named (the simulator's seed 21973: the
+    /// folder renamed `d2` to `D2`, the end naming `d2/f4.txt`).
+    in_use: std::collections::BTreeMap<(String, String), (usize, String)>,
     /// Whether an organisation's encryption policy is on now (`admin
     /// e2ee-required`; contract (p)). Its change is an item of the home
     /// feed on which every refused create is retried (contract (q)), so
@@ -385,6 +396,17 @@ pub struct History {
     /// its finding 2: kept for the rest of the run, it made every later
     /// quota listing in the mount true).
     quota_told: BTreeSet<(String, String)>,
+    /// Per (device, mount), the time (Hearth's clock) of the device's
+    /// last request into that mount that carried bytes (an upload, a
+    /// create, a replace, whatever its answer) or was answered `quota`:
+    /// when the owner's room was last tried. R46: the slow timer retries
+    /// a quota refusal once a period, so a listing that rests on a 507 is
+    /// true only until its retry is due (the ninth review's finding 6).
+    room_tried: std::collections::BTreeMap<(String, String), i64>,
+    /// Per (device, Hearth path in NFC), the time of the device's last
+    /// upload or write for that path (a move: its source and its target)
+    /// that Hearth answered: the item's own retry.
+    requested: std::collections::BTreeMap<(String, String), i64>,
     /// The rights each device holds for each mount, by (device, the
     /// mount's identity): those of the run's start and of the last mounts
     /// answer it received (sync-api 4). The lead's ruling of 2026-12-05
@@ -395,7 +417,10 @@ pub struct History {
     /// `no_permission` although the rights the device held for its mount
     /// allowed it, with where it stands ([`RightsRefusal`]), until the
     /// mounts answer after it takes the rights away, or a write there is
-    /// carried out: the lead's rulings of 2026-12-05, "the device reads
+    /// answered (carried out, its answer lost, or refused with another
+    /// code: the lead, 2026-12-05, "the device did send again; the new
+    /// answer is judged by its own rule"): the lead's rulings of
+    /// 2026-12-05, "the device reads
     /// the mounts again at once, one read a refusal, and plans on that
     /// answer" (writes; and moves, R18 with R46). For a move, its source
     /// and its target.
@@ -552,7 +577,8 @@ impl History {
     pub fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
         self.seen += 1;
         self.note_removals(event, before, after);
-        self.note_refusals(event, before);
+        self.note_refusals(event, before, after.time);
+        self.note_denials(event);
         self.note_item_acts(event, before, after);
         self.note_mounts(before, after);
         // (The start before the first step is judged: seed 1375.)
@@ -564,17 +590,12 @@ impl History {
         self.note_known_folders(event, before, after);
         self.note_departed_folders(after);
         self.note_in_use_places(event, before, after);
+        self.note_in_use_faults(event, before);
         match event {
             Event::Admin(AdminOp::Refuse { path, code }) => {
                 self.refused.insert((nfc_path(path), code.clone()));
             }
             Event::Admin(AdminOp::E2eeRequired { on }) => self.e2ee_on = *on,
-            Event::Fault {
-                device,
-                fault: FaultOp::Deny(path),
-            } => {
-                self.denied.insert((device.clone(), nfc_path(path)));
-            }
             Event::Fault {
                 device,
                 fault: FaultOp::DbDeleted,
@@ -587,48 +608,21 @@ impl History {
             } => {
                 self.no_trash.insert(device.clone());
             }
-            // Only a file the disk has can be in use (a path with none:
-            // the fault does nothing).
-            Event::Fault {
-                device,
-                fault: FaultOp::InUse(path),
+            Event::Person {
+                side: Side::Device(device),
+                act: Act::Delete { path } | Act::Retype { path, .. },
+                applied: true,
             } => {
-                let path = nfc_path(path);
-                if before
-                    .devices
-                    .get(device)
-                    .is_some_and(|d| has_file(&d.tree, &path))
-                {
-                    self.in_use.insert((device.clone(), path), 0);
-                }
-            }
-            Event::Fault {
-                device,
-                fault: FaultOp::InUseEnd(path),
-            } => {
-                self.in_use.remove(&(device.clone(), nfc_path(path)));
-            }
-            Event::Engine {
-                device,
-                action: crate::trace::EngineAction::DiskRefused { path, reason },
-            } if reason == "in_use" => {
-                // The disk refuses an operation on a file in use, or on a
-                // folder that holds one (NTFS refuses to move a folder
-                // while a file in it is open without delete sharing: the
-                // lead's ruling on seed 3669's reading): each file in use
-                // at or below the path counts the failure.
-                let at = nfc_path(path);
-                for ((d, file), n) in &mut self.in_use {
-                    if d == device && is_within(file, &at) {
-                        *n += 1;
-                    }
-                }
+                self.person_removals
+                    .push((device.clone(), nfc_path(path), self.seen));
             }
             Event::Person {
                 side: Side::Device(device),
                 act: Act::Rename { from, to },
                 applied: true,
             } => {
+                self.person_removals
+                    .push((device.clone(), nfc_path(from), self.seen));
                 // By the disk's own spelling of the two places, where the
                 // step shows the move: the person names a file as the
                 // volume finds it, which may be another spelling of the
@@ -666,13 +660,26 @@ impl History {
     /// device lists `no_longer_shared`, kept while its disk has a folder
     /// at that place (a root that is away hides its disk; the folder is
     /// not gone).
+    ///
+    /// A listing the device has not yet dropped does not bring back a
+    /// folder its person removed since the mount left: a folder made at
+    /// the place after that is the person's (the simulator's seed 21813;
+    /// the lead on seed 20837, and the ninth review's finding 7).
     fn note_departed_folders(&mut self, after: &Snapshot) {
         for (name, d) in &after.devices {
             for (at, why) in &d.listed {
                 if let ListedAt::Device(p) = at
                     && why == "no_longer_shared"
                 {
-                    self.departed_folders.insert((name.clone(), nfc_path(p)));
+                    let place = nfc_path(p);
+                    let left = self.left_at.get(&place).map_or(0, |(step, _)| *step);
+                    let removed_since = self
+                        .person_removals
+                        .iter()
+                        .any(|(dv, q, step)| dv == name && is_within(&place, q) && *step > left);
+                    if !removed_since {
+                        self.departed_folders.insert((name.clone(), place));
+                    }
                 }
             }
         }
@@ -689,6 +696,54 @@ impl History {
     fn holds_departed_folder(&self, device: &str, place: &str) -> bool {
         self.departed_folders
             .contains(&(device.to_string(), place.to_string()))
+    }
+
+    /// The files in use' part of [`History::note`] for the faults and the
+    /// disk's refusals: a watch begins, ends, or counts a refusal.
+    fn note_in_use_faults(&mut self, event: &Event, before: &Snapshot) {
+        match event {
+            // Only a file the disk has can be in use (a path with none:
+            // the fault does nothing).
+            Event::Fault {
+                device,
+                fault: FaultOp::InUse(path),
+            } => {
+                let path = nfc_path(path);
+                if before
+                    .devices
+                    .get(device)
+                    .is_some_and(|d| has_file(&d.tree, &path))
+                {
+                    self.in_use
+                        .insert((device.clone(), path.clone()), (0, path));
+                }
+            }
+            Event::Fault {
+                device,
+                fault: FaultOp::InUseEnd(path),
+            } => {
+                let end = nfc_path(path);
+                self.in_use
+                    .retain(|(d, at), (_, named)| !(d == device && (*at == end || *named == end)));
+            }
+            Event::Engine {
+                device,
+                action: crate::trace::EngineAction::DiskRefused { path, reason },
+            } if reason == "in_use" => {
+                // The disk refuses an operation on a file in use, or on a
+                // folder that holds one (NTFS refuses to move a folder
+                // while a file in it is open without delete sharing: the
+                // lead's ruling on seed 3669's reading): each file in use
+                // at or below the path counts the failure.
+                let at = nfc_path(path);
+                for ((d, file), (n, _)) in &mut self.in_use {
+                    if d == device && is_within(file, &at) {
+                        *n += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The files in use' part of [`History::note`]: where each still is.
@@ -770,10 +825,13 @@ impl History {
         // Each refusal of this device against the rights it held is read:
         // confirmed where the answer gives the rights it needs, ended
         // where it takes them away (R18 and the listing by rights hold).
+        // A confirmed one not yet sent again is read again too: rights
+        // gone by a later answer, it is owed no more (the ninth review's
+        // finding 3: an owed refusal is judged at every settled point).
         let refusals: Vec<((String, String), RequestKind)> = self
             .rights_refusals
             .iter()
-            .filter(|((d, _), (_, state))| d == device && *state == RightsRefusal::Unread)
+            .filter(|((d, _), (_, state))| d == device && *state != RightsRefusal::Again)
             .map(|(k, (kind, _))| (k.clone(), kind.clone()))
             .collect();
         for (key, kind) in refusals {
@@ -1323,7 +1381,14 @@ impl History {
             return None;
         }
         if let Some(left) = left_here(&at) {
-            return Some(left);
+            // The folder at the place is the one left behind only while
+            // its person has not removed that one since the mount left (a
+            // removal before the device was told is `removed_untold`'s).
+            let removed_since = self
+                .person_removals
+                .iter()
+                .any(|(d, p, step)| d == device && is_within(&at, p) && *step > left.0);
+            return (!removed_since).then_some(left);
         }
         let mut latest = 0usize;
         for r in self.renames.iter().rev() {
@@ -1384,6 +1449,17 @@ impl History {
             .contains_key(&(device.to_string(), id.to_string()))
     }
 
+    /// The places (NFC) on `device`'s disk of the folders the device knows
+    /// as mount `id`'s root (`known_folders`).
+    #[must_use]
+    pub fn known_folders_of(&self, device: &str, id: &str) -> Vec<String> {
+        self.known_folders
+            .iter()
+            .filter(|((d, _), m)| d == device && *m == id)
+            .map(|((_, place), _)| place.clone())
+            .collect()
+    }
+
     /// Whether the folder at `place` (NFC) on `device`'s disk is one the
     /// device knows as mount `id`'s root (`known_folders`).
     fn knows_folder(&self, device: &str, place: &str, id: &str) -> bool {
@@ -1392,10 +1468,28 @@ impl History {
             .is_some_and(|known| known == id)
     }
 
+    /// The denials' part of [`History::note`]: a path its disk denies,
+    /// until the denial ends (`deny-end`).
+    fn note_denials(&mut self, event: &Event) {
+        let Event::Fault { device, fault } = event else {
+            return;
+        };
+        match fault {
+            FaultOp::Deny(path) => {
+                self.denied.insert((device.clone(), nfc_path(path)));
+            }
+            FaultOp::DenyEnd(path) => {
+                self.denied.remove(&(device.clone(), nfc_path(path)));
+            }
+            _ => {}
+        }
+    }
+
     /// The refusals' part of [`History::note`]: what each device was last
     /// told by Hearth about each path it sent, and for which mounts it
-    /// was told the quota is used up.
-    fn note_refusals(&mut self, event: &Event, before: &Snapshot) {
+    /// was told the quota is used up; and when (`time`, the step's) it
+    /// last tried each path and each mount's room.
+    fn note_refusals(&mut self, event: &Event, before: &Snapshot, time: i64) {
         let Event::Engine {
             device,
             action: crate::trace::EngineAction::Request(r),
@@ -1438,6 +1532,19 @@ impl History {
             },
             _ => vec![key.1.clone()],
         };
+        // When the item, and the owner's room, were last tried (R46's
+        // slow retry). A request whose answer never came is no try that
+        // Hearth answered.
+        if !matches!(r.outcome, crate::trace::Outcome::Failed) {
+            for place in &places {
+                self.requested.insert((device.clone(), place.clone()), time);
+            }
+            if takes_room
+                || matches!(&r.outcome, crate::trace::Outcome::Refused(_, code) if code == "quota")
+            {
+                self.room_tried.insert(mount(), time);
+            }
+        }
         match &r.outcome {
             crate::trace::Outcome::Refused(403, code)
                 if code == "no_permission"
@@ -1454,13 +1561,21 @@ impl History {
                     self.rights_refusals.insert(key, (r.kind.clone(), state));
                 }
             }
-            crate::trace::Outcome::Done | crate::trace::Outcome::AnswerLost => {
+            // The write sent again (or another write there) and answered:
+            // carried out, its answer lost, or refused with another code
+            // (412, 409, 507, or a 403 against rights the device does not
+            // hold). The device did send again; the new answer is judged
+            // by its own rule (the lead, 2026-12-05). Only a request whose
+            // answer never came ends nothing.
+            crate::trace::Outcome::Done
+            | crate::trace::Outcome::AnswerLost
+            | crate::trace::Outcome::Refused(..) => {
                 for place in &places {
                     self.rights_refusals
                         .remove(&(device.clone(), place.clone()));
                 }
             }
-            _ => {}
+            crate::trace::Outcome::Failed => {}
         }
         match &r.outcome {
             crate::trace::Outcome::Refused(_, code) => {
@@ -1500,6 +1615,62 @@ impl History {
                     device.to_string(),
                     server.mount_of(path).map_or_default(|(m, _)| m.clone()),
                 )))
+    }
+
+    /// R46 with the lead's ruling on seeds 21301 and 21545 ("until its
+    /// retry is due"): for a `refused:quota` listing of `device` at
+    /// Hearth's path `path` (NFC) that rests on a 507 the device received
+    /// (Hearth refuses nothing there now, [`History::told_refused`]), the
+    /// time the item itself or the owner's room was last tried; `None`
+    /// where the listing does not rest on such a 507. The slow timer
+    /// retries once a period, so past a period from that time the retry
+    /// was due and did not come (the ninth review's finding 6).
+    #[must_use]
+    pub fn quota_listing_tried_at(
+        &self,
+        device: &str,
+        path: &str,
+        server: &ServerView,
+    ) -> Option<i64> {
+        if self.refuses(path, "quota") || !self.told_refused(device, path, "quota", server) {
+            return None;
+        }
+        let mount = (
+            device.to_string(),
+            server.mount_of(path).map_or_default(|(m, _)| m.clone()),
+        );
+        let item = self.requested.get(&(device.to_string(), path.to_string()));
+        item.max(self.room_tried.get(&mount)).copied()
+    }
+
+    /// The mounts (by identity) whose rights, as Hearth has them
+    /// (`server`), differ from those `device` holds by its last mounts
+    /// answer, or that it holds none for: a change of a share's rights
+    /// reaches a device only by a mounts answer (R46 and the lead's 403
+    /// ruling), so what it does there meanwhile may rest on rights Hearth
+    /// no longer has.
+    #[must_use]
+    pub fn rights_held_otherwise(&self, device: &str, server: &ServerView) -> BTreeSet<String> {
+        server
+            .mounts
+            .values()
+            .filter(|m| self.held_rights.get(&(device.to_string(), m.id.clone())) != Some(&m.perms))
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// Each write of `device` refused 403 `no_permission` against the
+    /// rights it held that is still owed: `Unread` (the mounts are owed a
+    /// read) or `Confirmed` (the write is owed again), with its place
+    /// (NFC) and the request refused. (A move's refusal stands at its
+    /// source and at its target.)
+    #[must_use]
+    pub fn rights_refusals_owed(&self, device: &str) -> Vec<(String, RightsRefusal, RequestKind)> {
+        self.rights_refusals
+            .iter()
+            .filter(|((d, _), (_, state))| d == device && *state != RightsRefusal::Again)
+            .map(|((_, place), (kind, state))| (place.clone(), *state, kind.clone()))
+            .collect()
     }
 
     /// Whether the rights `device` holds allow the request `kind` as
@@ -1596,7 +1767,7 @@ impl History {
     fn listed_in_use(&self, device: &str, path: &str) -> bool {
         self.in_use
             .get(&(device.to_string(), path.to_string()))
-            .is_some_and(|n| *n >= 2)
+            .is_some_and(|(n, _)| *n >= 2)
     }
 
     /// Whether a file at or below `folder` (NFC) on `device`'s disk is in
@@ -1604,7 +1775,7 @@ impl History {
     fn in_use_within(&self, device: &str, folder: &str) -> bool {
         self.in_use
             .iter()
-            .any(|((d, file), n)| d == device && is_within(file, folder) && *n >= 2)
+            .any(|((d, file), (n, _))| d == device && is_within(file, folder) && *n >= 2)
     }
 
     /// Whether `device`'s disk denies access at `path` (NFC).

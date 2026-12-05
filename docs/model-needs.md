@@ -336,7 +336,11 @@ storage's epoch and nothing else (MQ11). `wait <seconds>` moves
 Hearth's clock (and every device's `on_time`) on by that much and does
 nothing else: no step of its own (R1's quiet day). `admin backend-edit`, `backend-delete`
 and `backend-retype` act on Hearth's backend behind its back (R37,
-R52). `fault <device> root-replaced` puts another, empty folder at the root's place and leaves the original disk untouched; `fault <device> root-back` then brings the original disk back with everything it held (the lead's ruling MQ7), and a `confirm` instead makes the new, empty root the root. `fault <device> no-trash` takes the computer's trash away for the
+R52). `fault <device> root-replaced` puts another, empty folder at the root's place and leaves the original disk untouched; `fault <device> root-back` then brings the original disk back with everything it held (the lead's ruling MQ7), and a `confirm` instead makes the new, empty root the root. `fault <device> deny <path>` denies the path on the device's disk (no
+read, no write there or below) until `fault <device> deny-end <path>`
+(2026-12-05: a runner whose disk lifts denials, at a settle say,
+records one `deny-end` for each path it lifts, as `in-use-end` for a
+file in use). `fault <device> no-trash` takes the computer's trash away for the
 rest of the run (`settle` does not bring it back), and `remove <device>
 <path>` is the person's "Remove" on a `no_trash` listing.
 
