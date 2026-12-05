@@ -662,6 +662,14 @@ fn refusals_owed(
             {
                 continue;
             }
+            // Nothing is left to send where the person took the act back:
+            // the device's item at the place is Hearth's, and a refused
+            // move's target holds nothing of it (the tenth review's
+            // finding 8, a false red). An engine's own undo is judged at
+            // its step (`check_moves_undone_unread`).
+            if taken_back(&kind, &place, d, &after.server.tree) {
+                continue;
+            }
             out.push(violation(
                 Guarantee::I10,
                 i,
@@ -680,6 +688,27 @@ fn refusals_owed(
         }
     }
     out
+}
+
+/// For [`refusals_owed`]: whether the write `kind` refused at `place`
+/// (NFC) has nothing left to send at the settled point: the device holds
+/// at the place what Hearth holds there, and for a move, nothing at its
+/// target.
+fn taken_back(kind: &RequestKind, place: &str, d: &DeviceView, hearth: &PathTree) -> bool {
+    let same = |p: &str| match (find_on_side(&d.tree, None, p), hearth.get(p)) {
+        (Some(a), Some(b)) => a.is_folder() == b.is_folder() && a.hash() == b.hash(),
+        _ => false,
+    };
+    match kind {
+        RequestKind::Write(w) => match &w.op {
+            WriteOp::Move(to) => {
+                same(place) && find_on_side(&d.tree, None, &nfc_path(to)).is_none()
+            }
+            _ => same(place),
+        },
+        RequestKind::Upload { .. } => same(place),
+        _ => false,
+    }
 }
 
 /// Keeps `offline` to the devices a `fault <device> offline` cut off from
@@ -934,6 +963,12 @@ fn from_the_mounts_own_folder(
         .id_at(mount)
         .and_then(|root| held.synced.path_of(root))
         .cloned();
+    // (Only a known folder still on the disk: without that condition the
+    // first known place may be one gone from the disk, where every arm
+    // that asks the disk finds nothing and only the rows of the mount's
+    // own entries lie: a stricter reading, never a wider one. The tenth
+    // review's mutant `known-any-place` finds no wrong run for that
+    // reason.)
     let known = server.mounts.get(mount).and_then(|m| {
         history
             .known_folders_of(device, &m.id)
@@ -988,6 +1023,18 @@ fn from_the_mounts_own_folder(
             // the person moved into the mount's folder: "a move into the
             // share, sent with its edit").
             source(path).is_some_and(|q| held.tree.hash_at(&q) == Some(hash))
+                // Or the mount's own file, known by its entry, at its
+                // synced row in the mount's own folder, kept there under
+                // a name other than Hearth's (R10, R42: "the content ...
+                // goes on syncing by identity"; seed 22128 of the proof
+                // on 2d15e0e: the edit of the mount's `Team/n2` went up
+                // to its entry, which Hearth had renamed `CON` and moved
+                // with the mount, while the device's row stayed at `n2`).
+                || entry.is_some_and(|e| {
+                    held.synced.path_of(e).is_some_and(|row| {
+                        is_within(row, end) && held.tree.hash_at(row) == Some(hash)
+                    })
+                })
                 // Or an edit of an entry the device synced elsewhere that
                 // Hearth has moved into the mount: the person's edit goes
                 // to its entry there (the decision of 2026-12-04 on case
@@ -1299,7 +1346,9 @@ fn mounts_moved(before: &Snapshot, after: &Snapshot) -> Vec<MountMoved> {
 ///   below its root when it moved (I9: a second copy of what it already
 ///   holds). A restore that puts the mount back where it was before the
 ///   move (R22) makes that place home's again, and what the device sends
-///   there goes into home, not into the mount (seed 38581).
+///   there goes into home, not into the mount (seed 38581); and the
+///   restore's own change of the mount's path is no move to follow (the
+///   resync without history judges what is sent there).
 ///
 /// That the device's folder is at the new place at the settled point is
 /// I8's.
@@ -1341,7 +1390,18 @@ pub fn check_mount_moves(trace: &Trace) -> Vec<Violation> {
             }
             _ => {}
         }
-        moved.extend(mounts_moved(before, &step.after));
+        // (A restore's change of a mount's path is no move to follow: it
+        // takes Hearth back, the device resyncs without history (R22,
+        // MQ10), and what it sends there is judged as such. Seed 38581
+        // again, once the stand-in followed the restored mount with its
+        // known folder: the person's file made before the backup's mount
+        // move went up into the restored mount, which no longer held it.)
+        if !matches!(
+            step.event,
+            Event::Admin(AdminOp::Restore | AdminOp::RestoreFound)
+        ) {
+            moved.extend(mounts_moved(before, &step.after));
+        }
         let Some((dev, r)) = request(&step.event) else {
             continue;
         };
@@ -1720,38 +1780,94 @@ fn rows_moved_with(
 /// `in-use-end`) keeps its content at its path; what its engine puts
 /// there instead is reported, and so is an engine step that takes the
 /// file away or moves it (the disk refuses both: `DiskRefused` is the
-/// trace's word for that). The watch ends only at `in-use-end` or a step
-/// that is not the engine's leaving no file there (the person's delete
-/// or move: seed 2561), never at an engine step: an engine that first
-/// moves the file to its temporary name and then puts the download there
-/// changes the content of a file in use in two steps (the third review's
-/// finding 11, probe p6). A move of a folder above it by the engine takes
-/// the file along untouched, and the watch follows it. (The listing "in
-/// use", after two failures in a row, is judged with the other listings:
-/// [`crate::listing`].)
+/// trace's word for that). Which files are in use, and from when to
+/// when, is [`InUseWatch`]'s, the one rule R27's unread files read too.
+/// (The listing "in use", after two failures in a row, is judged with
+/// the other listings: [`crate::listing`].)
 #[must_use]
 pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
-    // (device, the file's path in NFC) while the disk reports it in use,
-    // to the content it had then (what the file in use keeps) and the
-    // path its fault named, by which `in-use-end` names it after an
-    // engine's move of a folder above it (the simulator's seed 21973).
-    let mut in_use: BTreeMap<(String, String), (Hash, String)> = BTreeMap::new();
+    let mut watch = InUseWatch::default();
     for (i, step) in trace.steps.iter().enumerate() {
-        let engine = engine_device(&step.event);
-        match &step.event {
-            // Only a file the disk has can be in use ([`has_file`]).
+        for (device, path, held, was, now) in watch.note(&step.event, trace.before(i), &step.after)
+        {
+            match &now {
+                None if was.is_some() => out.push(violation(
+                    Guarantee::I2,
+                    i,
+                    Some(&device),
+                    Some(&path),
+                    "an engine never takes away or moves a file in use: the disk refuses it (3.10, I2)".into(),
+                    "the file in use left its path at this engine step".into(),
+                )),
+                // Its content changed, at once or after the file
+                // was moved aside (probe p6).
+                Some(h) if *h != held && was != now => out.push(violation(
+                    Guarantee::I2,
+                    i,
+                    Some(&device),
+                    Some(&path),
+                    "a retry never writes a download into a file in use (3.10, I2)".into(),
+                    format!("its content went from {held:?} to {h:?}"),
+                )),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The files each device's disk reports in use (3.10), step by step: one
+/// rule for every checker that asks (I2's [`check_in_use`] and R27's
+/// unread files in [`check_i3`]; seeds 547, 9767, 31185 and 22 others of
+/// the proof on 2d15e0e, where R27 kept a fault's path as unread that
+/// held no file, or after the person had moved the file away).
+///
+/// Invariants: a watch starts only at an `in-use` fault on a path where
+/// the disk has a file (docs/model-needs.md: "only a file the disk has at
+/// that path can be (at a path with none the fault does nothing)"; a
+/// root that is away has none); it ends only at `in-use-end` (named by
+/// the path it has now or the one its fault named) or at a step that is
+/// not the engine's leaving no file there (the person's delete or move:
+/// seed 2561; a root that is away hides its disk, the file is not gone),
+/// never at an engine step: an engine that first moves the file to its
+/// temporary name and then puts the download there changes the content
+/// of a file in use in two steps (the third review's finding 11, probe
+/// p6). A move of a folder above it by the engine takes the file along
+/// untouched, and the watch follows it (the simulator's seed 21973).
+/// What another hand writes there (the person's edit) is what the file
+/// in use holds from then on.
+#[derive(Default)]
+struct InUseWatch {
+    /// (Device, the file's path in NFC) to the content it holds while in
+    /// use and the path its fault named.
+    at: BTreeMap<(String, String), (Hash, String)>,
+}
+
+/// What an engine step did to one file in use: its device, its path
+/// before the step, the content it holds in use, and the content at its
+/// path before and after the step (after a move of a folder above it, at
+/// the path it was taken to).
+type InUseSeen = (String, String, Hash, Option<Hash>, Option<Hash>);
+
+impl InUseWatch {
+    /// Takes in one step (`before` and `after` its snapshots) and returns
+    /// what an engine step did to the files in use of its device.
+    fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) -> Vec<InUseSeen> {
+        let mut seen = Vec::new();
+        let engine = engine_device(event);
+        match event {
+            // Only a file the disk has can be in use.
             Event::Fault {
                 device,
                 fault: FaultOp::InUse(path),
             } => {
                 let path = nfc_path(path);
-                let held = trace
-                    .before(i)
+                let held = before
                     .device(device)
                     .and_then(|d| content_at_nfc(&d.tree, &path));
                 if let Some(h) = held {
-                    in_use.insert((device.clone(), path.clone()), (h, path));
+                    self.at.insert((device.clone(), path.clone()), (h, path));
                 }
             }
             Event::Fault {
@@ -1759,75 +1875,46 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
                 fault: FaultOp::InUseEnd(path),
             } => {
                 let end = nfc_path(path);
-                in_use
+                self.at
                     .retain(|(d, at), (_, named)| !(d == device && (*at == end || *named == end)));
             }
             Event::Engine { device, .. } => {
-                let (Some(b), Some(a)) =
-                    (trace.before(i).device(device), step.after.device(device))
-                else {
-                    continue;
-                };
-                if a.root != RootState::Present {
-                    continue;
-                }
-                let moved = match disk_change(&b.tree, &a.tree) {
-                    DiskChange::Moved { from, to } => Some((nfc_path(&from), nfc_path(&to))),
-                    _ => None,
-                };
-                let mut followed = BTreeMap::new();
-                for ((d, path), (held, named)) in std::mem::take(&mut in_use) {
-                    if d != *device {
-                        followed.insert((d, path), (held, named));
-                        continue;
-                    }
-                    let now_at = match &moved {
-                        Some((from, to)) if is_within(&path, from) && path != *from => {
-                            format!("{to}{}", &path[from.len()..])
-                        }
-                        _ => path.clone(),
+                if let (Some(b), Some(a)) = (before.device(device), after.device(device))
+                    && a.root == RootState::Present
+                {
+                    let moved = match disk_change(&b.tree, &a.tree) {
+                        DiskChange::Moved { from, to } => Some((nfc_path(&from), nfc_path(&to))),
+                        _ => None,
                     };
-                    let (was, now) = (
-                        content_at_nfc(&b.tree, &path),
-                        content_at_nfc(&a.tree, &now_at),
-                    );
-                    match &now {
-                        None if was.is_some() => out.push(violation(
-                            Guarantee::I2,
-                            i,
-                            Some(device),
-                            Some(&path),
-                            "an engine never takes away or moves a file in use: the disk refuses it (3.10, I2)".into(),
-                            "the file in use left its path at this engine step".into(),
-                        )),
-                        // Its content changed, at once or after the file
-                        // was moved aside (probe p6).
-                        Some(h) if *h != held && was != now => out.push(violation(
-                            Guarantee::I2,
-                            i,
-                            Some(device),
-                            Some(&path),
-                            "a retry never writes a download into a file in use (3.10, I2)".into(),
-                            format!("its content went from {held:?} to {h:?}"),
-                        )),
-                        _ => {}
+                    let mut followed = BTreeMap::new();
+                    for ((d, path), (held, named)) in std::mem::take(&mut self.at) {
+                        if d != *device {
+                            followed.insert((d, path), (held, named));
+                            continue;
+                        }
+                        let now_at = match &moved {
+                            Some((from, to)) if is_within(&path, from) && path != *from => {
+                                format!("{to}{}", &path[from.len()..])
+                            }
+                            _ => path.clone(),
+                        };
+                        let (was, now) = (
+                            content_at_nfc(&b.tree, &path),
+                            content_at_nfc(&a.tree, &now_at),
+                        );
+                        seen.push((d.clone(), path, held.clone(), was, now));
+                        followed.insert((d, now_at), (held, named));
                     }
-                    followed.insert((d, now_at), (held, named));
+                    self.at = followed;
                 }
-                in_use = followed;
             }
             _ => {}
         }
-        // A step that is not the engine's leaving no file there ends the
-        // watch (a root that is away hides its disk; the file is not
-        // gone).
-        // What another hand writes there (the person's edit) is what the
-        // file in use holds from then on.
-        in_use.retain(|(device, path), (held, _)| {
+        self.at.retain(|(device, path), (held, _)| {
             if engine == Some(device.as_str()) {
                 return true;
             }
-            let Some(d) = step.after.device(device) else {
+            let Some(d) = after.device(device) else {
                 return false;
             };
             if d.root != RootState::Present {
@@ -1841,8 +1928,14 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
                 None => false,
             }
         });
+        seen
     }
-    out
+
+    /// Whether `device`'s disk reports its file at `path` (NFC) in use.
+    fn holds(&self, device: &str, path: &str) -> bool {
+        self.at
+            .contains_key(&(device.to_string(), path.to_string()))
+    }
 }
 
 /// The content of the file `tree` (a disk, spelled as on it) holds at
@@ -2991,7 +3084,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     for (i, step) in trace.steps.iter().enumerate() {
         held.note(&step.after);
         note_last_seen(&mut last_seen, trace.before(i));
-        unreadable.note(&step.event);
+        unreadable.note(&step.event, trace.before(i), &step.after);
         written.note(&step.event, trace.before(i), &step.after);
         note_window_event(&mut windows, &step.event);
         let Some(dev) = engine_device(&step.event) else {
@@ -3996,8 +4089,7 @@ fn synced_without_both(
                     places.contains(&q) || places.contains(&listings.to_hearth(&q))
                 }
             })
-        };
-        // Or the item held it when its latest read in the window took it,
+        }; // Or the item held it when its latest read in the window took it,
         // the read being what Hearth then confirmed (the sequel to MR27,
         // races/upload-edit-12 and upload-delete-12): a later edit or
         // delete is the person's new change, judged at the next settled
@@ -4056,6 +4148,10 @@ fn synced_without_both(
 struct EngineWritten {
     /// (Device, path in NFC) to the content the engine wrote there.
     at: BTreeMap<(String, String), Hash>,
+    /// (Device, content) of each file the engine moved from the disk into
+    /// its temporary places (a swap's first half): putting it back is no
+    /// download (the tenth review's finding 9).
+    aside: BTreeSet<(String, Hash)>,
 }
 
 impl EngineWritten {
@@ -4069,15 +4165,32 @@ impl EngineWritten {
                 // (A content that came from the engine's temporary places,
                 // its download, and that the disk held nowhere before: no
                 // file the engine moved or put back.)
+                for k in b.tree.entries.values() {
+                    if let Some(h) = k.hash()
+                        && !a.tree.holds(h)
+                        && a.temporary.contains(h)
+                    {
+                        self.aside.insert((device.clone(), h.clone()));
+                    }
+                }
                 for (p, k) in &a.tree.entries {
                     let Some(h) = k.hash() else { continue };
                     if b.tree.get(p).and_then(Kind::hash) != Some(h)
                         && b.temporary.contains(h)
                         && !b.tree.holds(h)
+                        && !self.aside.contains(&(device.clone(), h.clone()))
                     {
                         self.at.insert((device.clone(), nfc_path(p)), h.clone());
                     }
                 }
+            }
+            // A lost database forgets what the engine wrote: its record of
+            // the download went with it (the tenth review's finding 9).
+            Event::Fault {
+                device,
+                fault: FaultOp::DbDeleted,
+            } => {
+                self.at.retain(|(d, _), _| d != device);
             }
             Event::Person {
                 side: Side::Device(device),
@@ -4110,30 +4223,25 @@ impl EngineWritten {
     }
 }
 
-/// The files each device's disk refuses to read, by the faults that say
-/// so: a file in use by another program until its `in-use-end` (3.10),
-/// and a denied path, with all below it, until its `deny-end`.
+/// The files each device's disk refuses to read: a file in use by
+/// another program, as [`InUseWatch`] follows it (3.10), and a denied
+/// path, with all below it, until its `deny-end`.
 #[derive(Default)]
 struct Unreadable {
-    /// (Device, path in NFC) of each file in use.
-    in_use: BTreeSet<(String, String)>,
+    /// The files in use.
+    in_use: InUseWatch,
     /// (Device, path in NFC) of each denied path.
     denied: BTreeSet<(String, String)>,
 }
 
 impl Unreadable {
-    /// Takes in the faults of `event`.
-    fn note(&mut self, event: &Event) {
+    /// Takes in one step (`before` and `after` its snapshots).
+    fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
+        self.in_use.note(event, before, after);
         let Event::Fault { device, fault } = event else {
             return;
         };
         match fault {
-            FaultOp::InUse(p) => {
-                self.in_use.insert((device.clone(), nfc_path(p)));
-            }
-            FaultOp::InUseEnd(p) => {
-                self.in_use.remove(&(device.clone(), nfc_path(p)));
-            }
             FaultOp::Deny(p) => {
                 self.denied.insert((device.clone(), nfc_path(p)));
             }
@@ -4146,8 +4254,7 @@ impl Unreadable {
 
     /// Whether `device`'s disk refuses to read its file at `path` (NFC).
     fn refuses(&self, device: &str, path: &str) -> bool {
-        self.in_use
-            .contains(&(device.to_string(), path.to_string()))
+        self.in_use.holds(device, path)
             || self
                 .denied
                 .iter()

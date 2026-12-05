@@ -685,11 +685,7 @@ impl History {
                 {
                     let place = nfc_path(p);
                     let left = self.left_at.get(&place).map_or(0, |(step, _)| *step);
-                    let removed_since = self
-                        .person_removals
-                        .iter()
-                        .any(|(dv, q, step)| dv == name && is_within(&place, q) && *step > left);
-                    if !removed_since {
+                    if !self.removed_since(name, &place, left) {
                         self.departed_folders.insert((name.clone(), place));
                     }
                 }
@@ -1154,6 +1150,25 @@ impl History {
         });
     }
 
+    /// Whether `device`'s person removed the folder at `place` (NFC), or
+    /// one above it, after step `left`, and the folder there now is not
+    /// that one moved back: a folder its person renamed away and back is
+    /// the same folder (the lead, 2026-12-05, on the tenth review's note
+    /// 12: where the volume tells a folder's identity it is not removed;
+    /// a rename keeps the identity on every volume).
+    fn removed_since(&self, device: &str, place: &str, left: usize) -> bool {
+        let removed = self
+            .person_removals
+            .iter()
+            .any(|(d, p, step)| d == device && is_within(place, p) && *step > left);
+        removed
+            && !self
+                .earlier_places(device, place)
+                .iter()
+                .skip(1)
+                .any(|p| p == place)
+    }
+
     /// The places the device item now at `path` had on `device`'s disk:
     /// `path` itself (in NFC) first, then each earlier place, walking the
     /// person's renames and the engine's moves back from the latest. Every place returned is one
@@ -1164,11 +1179,29 @@ impl History {
     pub fn earlier_places(&self, device: &str, path: &str) -> Vec<String> {
         let mut at = nfc_path(path);
         let mut out = vec![at.clone()];
+        // The step of the move last followed back: the item was at `at`
+        // from the rename looked at to then.
+        let mut since = usize::MAX;
         for r in self.renames.iter().rev() {
-            if r.device == device && is_within(&at, &r.to) {
-                at = format!("{}{}", r.from, &at[r.to.len()..]);
-                out.push(at.clone());
+            if r.device != device || !is_within(&at, &r.to) {
+                continue;
             }
+            // By identity, not by path: where its person took the item at
+            // `at` away between that rename and the later move (moved it
+            // out, deleted it, changed its kind), the item there now is
+            // another one, which came after (the tenth review's findings
+            // 4 and 5: a home file moved through the share's folder and
+            // out again lent its place to a new file made there). An
+            // engine's own move makes no new item.
+            let taken_away = self.person_removals.iter().any(|(d, p, step)| {
+                d == device && *step > r.at && *step < since && is_within(&at, p)
+            });
+            if taken_away {
+                break;
+            }
+            at = format!("{}{}", r.from, &at[r.to.len()..]);
+            out.push(at.clone());
+            since = r.at;
         }
         out
     }
@@ -1396,11 +1429,7 @@ impl History {
             // The folder at the place is the one left behind only while
             // its person has not removed that one since the mount left (a
             // removal before the device was told is `removed_untold`'s).
-            let removed_since = self
-                .person_removals
-                .iter()
-                .any(|(d, p, step)| d == device && is_within(&at, p) && *step > left.0);
-            return (!removed_since).then_some(left);
+            return (!self.removed_since(device, &at, left.0)).then_some(left);
         }
         let mut latest = 0usize;
         for r in self.renames.iter().rev() {

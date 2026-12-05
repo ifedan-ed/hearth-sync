@@ -340,7 +340,14 @@ R52). `fault <device> root-replaced` puts another, empty folder at the root's pl
 read, no write there or below) until `fault <device> deny-end <path>`
 (2026-12-05: a runner whose disk lifts denials, at a settle say,
 records one `deny-end` for each path it lifts, as `in-use-end` for a
-file in use). `fault <device> no-trash` takes the computer's trash away for the
+file in use). A denial before the engine's own download into the path
+(the regression `sim_21844_*`, as in the simulator's seed 21844, where
+the denial came before the engine wrote the file): the simulator's disk
+let the download be written, and the lead's ruling of 2026-12-05 lets
+the row take up what the engine itself wrote; the model judges no
+engine write into a denied path (it has no check against one), so a
+runner whose denial also refuses writes simply never shows that run.
+`fault <device> no-trash` takes the computer's trash away for the
 rest of the run (`settle` does not bring it back), and `remove <device>
 <path>` is the person's "Remove" on a `no_trash` listing.
 

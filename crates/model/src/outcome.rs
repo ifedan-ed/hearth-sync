@@ -65,7 +65,7 @@ use crate::trace::{
     EngineAction, Event, ListedAt, Outcome, Request, RequestKind, RootState, Shared, Snapshot,
     Trace, WriteOp,
 };
-use crate::tree::{Hash, IdTree, Kind, NodeId, PathTree, is_within, nfc_path};
+use crate::tree::{EntryId, Hash, IdTree, Kind, NodeId, PathTree, is_within, nfc_path};
 
 /// The folders device `d` keeps local and lists so, in NFC, with whether
 /// the hold keeps content too: refused `e2ee_required` (contract (p): the
@@ -909,6 +909,49 @@ fn moved_after_loss(
         .collect()
 }
 
+/// After a lost database, of the files still unread (the disk refuses
+/// the read: in use, a denied path) that the disk keeps past settled
+/// points ([`LostDisk::keep_only`]), those the person deleted while
+/// Hearth holds that content at their path, by content (one moved away
+/// is [`moved_after_loss`]'s: the files gone less those of that content
+/// at a new place). While
+/// a file is unread, it and Hearth's entry at its name are two items
+/// (the lead's ruling of 2026-12-05 on an unread file); the person's
+/// delete of the file is no act on Hearth's entry, which the device has
+/// no row of and so cannot send a delete for: Hearth's file stays and
+/// comes down, once per such file (I12: "files a person deleted on the
+/// device whose deletes had not reached Hearth yet come back"; seed 4336
+/// of the proof on 2d15e0e: the file in use, deleted after the resync's
+/// settled point, read as a content its person had deleted, back on
+/// Hearth).
+fn deleted_unread(
+    kept: &PathTree,
+    now: &PathTree,
+    hearth: &PathTree,
+    volume: Option<crate::name::Volume>,
+) -> BTreeMap<Hash, usize> {
+    let on_hearth = files_by_key(hearth, volume);
+    let here = files_by_key(now, volume);
+    let held = files_by_key(kept, volume);
+    let mut gone: BTreeMap<Hash, usize> = BTreeMap::new();
+    for f in &held {
+        if !here.contains(f) && on_hearth.contains(f) {
+            *gone.entry(f.1.clone()).or_insert(0) += 1;
+        }
+    }
+    let arrived = |h: &Hash| {
+        here.iter()
+            .filter(|f| f.1 == *h && !held.contains(*f))
+            .count()
+    };
+    gone.into_iter()
+        .filter_map(|(h, n)| {
+            let deleted = n.saturating_sub(arrived(&h));
+            (deleted > 0).then_some((h, deleted))
+        })
+        .collect()
+}
+
 /// A disk as its database was lost: without history every local file
 /// that differs from Hearth's is kept as a conflict copy (I12), so those
 /// are live again. The disk is the one at the loss (never a step later:
@@ -923,9 +966,26 @@ struct LostDisk {
     counted: BTreeMap<Hash, usize>,
     /// Of [`moved_after_loss`], what is already let stay, by content.
     moved: BTreeMap<Hash, usize>,
+    /// Whether the disk holds only the files still unread past the
+    /// engine's next look ([`Self::keep_only`]).
+    unread_only: bool,
+    /// Of [`deleted_unread`], what is already let stay, by content.
+    deleted: BTreeMap<Hash, usize>,
 }
 
 impl LostDisk {
+    /// The disk `disk` of a device of `volume` as its database was lost.
+    fn new(disk: Shared, volume: Option<crate::name::Volume>) -> Self {
+        LostDisk {
+            disk,
+            volume,
+            counted: BTreeMap::new(),
+            moved: BTreeMap::new(),
+            unread_only: false,
+            deleted: BTreeMap::new(),
+        }
+    }
+
     /// Keeps of the disk only the files at the paths (NFC) `keep` names;
     /// whether any is left.
     fn keep_only(&mut self, keep: impl Fn(&str) -> bool) -> bool {
@@ -934,7 +994,26 @@ impl LostDisk {
         disk.ids.retain(|p, _| keep(&nfc_path(p)));
         let left = !disk.entries.is_empty();
         self.disk = std::sync::Arc::new(disk);
+        self.unread_only = true;
         left
+    }
+
+    /// Lets Hearth's file stay once for each file still unread that the
+    /// person deleted or moved away since ([`deleted_unread`]); `now` is
+    /// the disk with its root there (a root that is away hides the disk,
+    /// it deletes nothing).
+    fn note_deleted_unread(&mut self, may: &mut MayStay, hearth: &PathTree, now: &PathTree) {
+        if !self.unread_only {
+            return;
+        }
+        for (h, n) in deleted_unread(&self.disk, now, hearth, self.volume) {
+            let c = self.deleted.entry(h.clone()).or_insert(0);
+            if n > *c {
+                let allowed = may.get(&h).copied().unwrap_or(0);
+                excuse(may, &h, allowed + (n - *c));
+                *c = n;
+            }
+        }
     }
 
     /// Counts what differs now; only files the disk still holds as they
@@ -1496,12 +1575,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             if let Some(d) = step.after.device(&dev)
                 && d.root == RootState::Present
             {
-                let mut lost = LostDisk {
-                    disk: d.tree.clone(),
-                    volume: trace.scenario.device(&dev).map(|spec| spec.volume),
-                    counted: BTreeMap::new(),
-                    moved: BTreeMap::new(),
-                };
+                let mut lost = LostDisk::new(
+                    d.tree.clone(),
+                    trace.scenario.device(&dev).map(|spec| spec.volume),
+                );
                 lost.update(&mut live, &mut may, &step.after.server.tree, None);
                 lost_disks.insert(dev.clone(), lost);
                 lost_db.remove(&dev);
@@ -2333,12 +2410,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // Hearth's is kept as a conflict copy (I12): [`LostDisk`].
                 match step.after.device(device) {
                     Some(d) if d.root == RootState::Present => {
-                        let mut lost = LostDisk {
-                            disk: d.tree.clone(),
-                            volume: trace.scenario.device(device).map(|spec| spec.volume),
-                            counted: BTreeMap::new(),
-                            moved: BTreeMap::new(),
-                        };
+                        let mut lost = LostDisk::new(
+                            d.tree.clone(),
+                            trace.scenario.device(device).map(|spec| spec.volume),
+                        );
                         lost.update(&mut live, &mut may, &step.after.server.tree, None);
                         lost_disks.insert(device.clone(), lost);
                     }
@@ -2535,6 +2610,11 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         for (dev, lost) in &mut lost_disks {
             let now = step.after.device(dev).map(|d| &*d.tree);
             lost.update(&mut live, &mut may, &step.after.server.tree, now);
+            if let Some(d) = step.after.device(dev)
+                && d.root == RootState::Present
+            {
+                lost.note_deleted_unread(&mut may, &step.after.server.tree, &d.tree);
+            }
         }
         // The lead's ruling MQ10 (contract 6.8, R22): after a restore a
         // device compares without a base, and every content of its disk
@@ -2793,6 +2873,13 @@ struct Window {
     remote: IdTree,
     /// Each device's tree, followed act by act.
     local: BTreeMap<String, IdTree>,
+    /// Each node of Hearth's tree at the window's start, to its entry on
+    /// Hearth: the exact outcome tells entries apart by it, not by their
+    /// paths alone (the tenth review's finding 4: a home file moved
+    /// through a share's folder and out again, read as the home entry
+    /// moved into the share and a new file made at home, left the same
+    /// paths and contents).
+    entries: BTreeMap<NodeId, (EntryId, String)>,
     next_id: NodeId,
     /// Devices whose person acted in this window.
     changed: BTreeSet<String>,
@@ -2915,8 +3002,19 @@ impl Window {
             }
             local.insert(name.clone(), tree);
         }
+        let entries = hearth_ids
+            .iter()
+            .filter_map(|(path, node)| {
+                snapshot
+                    .server
+                    .tree
+                    .id_at(path)
+                    .map(|e| (*node, (e, path.clone())))
+            })
+            .collect();
         Window {
             clean,
+            entries,
             remote: hearth,
             base: synced_only,
             local,
@@ -3003,11 +3101,11 @@ impl Window {
         }
     }
 
-    /// Whether the window's outcome is exact at its settled point `after`
-    /// once the items of the mounts in `rights_unread`, and those at the
-    /// `refused_places`, are left out: no rename, move or copy crossed the
-    /// edge of one of them.
-    fn exact_beside_rights_unread(&self, after: &Snapshot) -> bool {
+    /// The renames, moves and copies of the window that cross the edge of
+    /// a mount in `rights_unread`, or of a refused place: their two ends
+    /// are set aside with that mount (the tenth review's finding 6: such a
+    /// crossing made the whole window inexact, for every mount).
+    fn crossing_unread_edges(&self, after: &Snapshot) -> Vec<&(String, String)> {
         let unread = |p: &str| {
             after
                 .server
@@ -3017,15 +3115,17 @@ impl Window {
         let refused = |p: &str| self.refused_places.iter().any(|r| is_within(p, r));
         self.crossings
             .iter()
-            .all(|(from, to)| unread(from) == unread(to) && refused(from) == refused(to))
+            .filter(|(from, to)| unread(from) != unread(to) || refused(from) != refused(to))
+            .collect()
     }
 
     /// Whether the violation `v` of the exact statement is of an item of
     /// a mount in `rights_unread` (as Hearth's mounts stand at `after`),
-    /// or at one of the `refused_places`: the item there, or what is
-    /// below it. (A conflict copy an edit the rights refuse becomes, R9,
-    /// comes only where the rights read differ from those held, and the
-    /// whole mount is then in `rights_unread`.)
+    /// at one of the `refused_places` (the item there, or what is below
+    /// it), or at either end of a crossing of their edge. (A conflict copy
+    /// an edit the rights refuse becomes, R9, comes only where the rights
+    /// read differ from those held, and the whole mount is then in
+    /// `rights_unread`.)
     fn of_rights_unread(&self, v: &Violation, after: &Snapshot) -> bool {
         v.path.as_deref().is_some_and(|p| {
             let p = nfc_path(p);
@@ -3034,6 +3134,10 @@ impl Window {
                 .mount_of(&p)
                 .is_some_and(|(_, m)| self.rights_unread.contains(&m.id))
                 || self.refused_places.iter().any(|r| is_within(&p, r))
+                || self
+                    .crossing_unread_edges(after)
+                    .iter()
+                    .any(|(from, to)| is_within(&p, from) || is_within(&p, to))
         })
     }
 
@@ -3176,7 +3280,6 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
             Event::Settled => {
                 if w.clean
                     && w.changed.len() <= 1
-                    && w.exact_beside_rights_unread(&step.after)
                     && set_aside.crossed_by(&w.crossings, &step.after)
                     && let Some(found) = compare_exact(trace, &w, i)
                 {
@@ -3404,12 +3507,16 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Option<Vec<Violation>> 
         }
     }
     let expected_server = server.to_paths();
-    out.extend(tree_diff(
+    let by_path = tree_diff(
         i,
         None,
         &without_ignored(&expected_server),
         &without_ignored(&after.server.tree),
-    ));
+    );
+    if by_path.is_empty() {
+        out.extend(entries_misplaced(w, &server, after, i));
+    }
+    out.extend(by_path);
     for (name, s) in &devices {
         // A device that was online while the web changed things saw the
         // steps in between; where its volume refuses or clashes a name,
@@ -3554,6 +3661,43 @@ fn device_candidates(s: &Settled) -> Vec<PathTree> {
     trees.iter().map(IdTree::to_paths).collect()
 }
 
+/// For [`compare_exact`] at settled point `i`: each entry of Hearth's
+/// tree at the window's start that the outcome (`server`) keeps is at the
+/// outcome's place (within its mount: a move between mounts may give a
+/// new entry, plan 4.3), whatever stands at the paths.
+fn entries_misplaced(w: &Window, server: &IdTree, after: &Snapshot, i: usize) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (node, (entry, was)) in &w.entries {
+        let Some(want) = server.path(*node).map(|p| p.join("/")) else {
+            continue;
+        };
+        let mount = |p: &str| after.server.mount_of(p).map(|(m, _)| m.clone());
+        if mount(was) != mount(&want) || crate::check::ignored_path(&after.server.tree, &want) {
+            continue;
+        }
+        // (An entry Hearth no longer has is no other entry's place: a
+        // device's edit of an entry deleted on Hearth goes up as a new
+        // file at its last synced path, R52 row B, which the merge
+        // keeps as the same node.)
+        let Some(at) = after.server.tree.path_of(*entry).map(|p| nfc_path(p)) else {
+            continue;
+        };
+        if at != nfc_path(&want) {
+            out.push(Violation {
+                guarantee: Guarantee::I7,
+                step: Some(i),
+                device: None,
+                path: Some(want.clone()),
+                expected: format!(
+                    "the model's settled outcome: Hearth's entry {entry} at this path"
+                ),
+                found: format!("the entry at {at:?}"),
+            });
+        }
+    }
+    out
+}
+
 /// The differences between an expected and an observed tree, as
 /// violations of I7 (the settled outcome), one per path.
 fn tree_diff(
@@ -3563,11 +3707,18 @@ fn tree_diff(
     observed: &PathTree,
 ) -> Vec<Violation> {
     let mut out = Vec::new();
-    let paths: BTreeSet<&String> = expected
-        .entries
-        .keys()
-        .chain(observed.entries.keys())
-        .collect();
+    // Names compared in NFC (I8: "names are equal in NFC"): a device keeps
+    // a name as its person typed it (`\u{212b}` for `Å`), which the merge
+    // may spell in NFC (the simulator's property seed 3560, exact since a
+    // denial elsewhere no longer turns the exact outcome off).
+    let nfc_tree = |t: &PathTree| -> BTreeMap<String, Kind> {
+        t.entries
+            .iter()
+            .map(|(p, k)| (nfc_path(p), k.clone()))
+            .collect()
+    };
+    let (expected, observed) = (nfc_tree(expected), nfc_tree(observed));
+    let paths: BTreeSet<&String> = expected.keys().chain(observed.keys()).collect();
     for path in paths {
         let (wanted, seen) = (expected.get(path), observed.get(path));
         let same = match (wanted, seen) {

@@ -1491,10 +1491,18 @@ impl World {
             if old.present == new.present {
                 continue;
             }
+            // A share the restore brings back is back as any return is:
+            // a device never told that it left has nothing to learn (seeds
+            // 3111, 25565 and others of the proof on 2d15e0e: offline
+            // across the leave and the restore, the device was told of the
+            // leave afterwards, and shut its folder out of a share that
+            // was there).
+            if new.present {
+                self.tell_share_back(&new.name, &new.path);
+                continue;
+            }
             for name in &names {
-                if new.present {
-                    self.share_back_on(name, &new.name, &new.path);
-                } else if let Some(root) = lookup(&before, Namespace::Hearth, &old.path) {
+                if let Some(root) = lookup(&before, Namespace::Hearth, &old.path) {
                     self.share_left_on(name, &old.name, root, &old.path);
                 }
             }
@@ -1959,7 +1967,14 @@ impl World {
                     .tree
                     .nodes
                     .iter()
-                    .filter(|(id, _)| !d.base.has(**id) && !d.local_only.contains(id))
+                    // (A mount's root folder the device knows keeps its
+                    // id: a restore drops the rows, not which folder is
+                    // the mount's, R22 part 2; `Dev::with_known_mount_roots`.)
+                    .filter(|(id, _)| {
+                        !d.base.has(**id)
+                            && !d.local_only.contains(id)
+                            && !d.known_mounts.contains(id)
+                    })
                     .filter(|(id, n)| {
                         let there_as_here = self
                             .server
@@ -2367,10 +2382,11 @@ impl World {
         }
         // (The mutant's base: Hearth's listing, as if the disk had held
         // all of it before the database was lost.)
+        let known_base = dev.with_known_mount_roots();
         let base = if self.mutant == Mutant::DeletesAfterDbLoss && dev.after_db_loss {
             &self.server
         } else {
-            &dev.base
+            &known_base
         };
         // What Hearth has in a mount whose folder the person removed is
         // not synced here (the lead's `mount_root_missing`): to this
@@ -3062,14 +3078,24 @@ impl World {
         // lost database it has none (the lead's ruling of 2026-12-05 on
         // an unread file: "when the read succeeds, equal content is one
         // item"; R27: a row records what the engine observed).
-        let ns = Namespace::Device(d.ctx.volume);
+        // The paths are compared in NFC, exactly, as the round's holds
+        // compare them: a denied `d3/f4.txt` does not deny the person's
+        // `d3/F4.TXT` on a volume that holds the two as one name, so what
+        // the round sent from there is recorded (seeds 4773, 12048 and
+        // others of the proof on 2d15e0e: the round uploaded the edit,
+        // and this lookup by the volume's name kept the old row).
         let unread: Vec<NodeId> = d
-            .in_use
-            .keys()
-            .chain(d.denied.iter())
-            .filter_map(|p| lookup(&d.tree, ns, p))
-            .flat_map(|top| d.tree.subtree(top))
-            .filter(|id| d.tree.get(*id).is_some_and(|n| !n.kind.is_folder()))
+            .tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| !n.kind.is_folder())
+            .filter(|(id, _)| {
+                d.tree.path(**id).is_some_and(|p| {
+                    let p = nfc(&p.join("/"));
+                    d.in_use.contains_key(&p) || d.denied.iter().any(|q| is_within(&p, q))
+                })
+            })
+            .map(|(id, _)| *id)
             .collect();
         for id in unread {
             match (
@@ -3527,7 +3553,23 @@ impl World {
                 .flatten()
                 .map(|p| nfc(&p.join("/")))
                 .collect();
-            let Some((root, reason)) = blocked.iter().find(|(b, r)| {
+            // A row the merge would take up for a file the disk refuses
+            // to read is decided by that refusal, ahead of a path Hearth
+            // refuses there: nothing was sent, so Hearth's refusal decided
+            // nothing (the lead on seed 10749: the listing names the
+            // refusal that decided), and the row stays unread (seeds 5754
+            // and 16108 of the proof on 2d15e0e: a denied file of a lost
+            // database at a path Hearth refuses kept neither a row nor a
+            // listing, the refusal's hold finding nothing to change).
+            let unread = (s.base.get(id) != dev.base.get(id))
+                .then(|| dev.tree.path(id).map(|p| nfc(&p.join("/"))))
+                .flatten()
+                .and_then(|here| {
+                    blocked.iter().find(|(b, r)| {
+                        matches!(r.as_str(), "in_use" | "denied") && is_within(&here, b)
+                    })
+                });
+            let found = blocked.iter().find(|(b, r)| {
                 // (A file in use is the one on the disk at that path now.)
                 let here: Vec<String> = dev
                     .tree
@@ -3604,7 +3646,8 @@ impl World {
                 candidates.iter().any(|p| is_within(p, b))
                     || (r == "mount_place_taken"
                         && end.is_some_and(|(_, end)| here.iter().any(|p| is_within(p, end))))
-            }) else {
+            });
+            let Some((root, reason)) = unread.or(found) else {
                 continue;
             };
             // A refused or denied path: the stand-in holds back
@@ -6374,11 +6417,9 @@ impl World {
                         .get(**id)
                         .is_some_and(|o| o.kind.same_content(&n.kind))
             })
-            .filter(|(_, n)| {
-                !dev.tree
-                    .to_paths()
-                    .holds(n.kind.hash().map_or("", String::as_str))
-            })
+            // What the disk already holds where the engine may read it
+            // is copied there, not downloaded.
+            .filter(|(_, n)| !dev.reads_locally(n.kind.hash().map_or("", String::as_str)))
             .filter_map(|(id, n)| {
                 s.device
                     .path(*id)
@@ -6564,6 +6605,48 @@ impl Dev {
                 self.roots_missing.insert(id);
             }
         }
+    }
+
+    /// The base the round merges from: the synced tree, with the root
+    /// row of each mount this device knows as its folder's
+    /// (`known_mounts`) where a restore's resync emptied it and the disk
+    /// still holds the folder. A restore drops what the device held from
+    /// Hearth, not which local folder is the mount's (R22 part 2, as the
+    /// checker's `History::known_folders` reads it), so a mount Hearth
+    /// moved meanwhile is followed there (contract (o)), never read as
+    /// the person's folder, sent as a new folder of home, beside one made
+    /// new for the mount (seed 35279 of the proof on 2d15e0e; for the same
+    /// reason `forget_identities` leaves such a folder its id). A row of a
+    /// folder records no content (R27 judges contents).
+    fn with_known_mount_roots(&self) -> IdTree {
+        let mut base = self.base.clone();
+        for root in &self.known_mounts {
+            if base.has(*root) {
+                continue;
+            }
+            if let Some(n) = self.tree.get(*root)
+                && n.kind.is_folder()
+                && base.has(n.parent)
+            {
+                base.insert(*root, n.parent, &n.name, Kind::Folder);
+            }
+        }
+        base
+    }
+
+    /// Whether the disk holds `hash` in a file the engine may read: not
+    /// a file in use (3.10) and not one under a denied path, whose bytes
+    /// the disk refuses. Only such a file may stand in for a download
+    /// (seeds 29611 and 30528 of the proof on 2d15e0e: the stand-in put
+    /// Hearth's file in place from a denied file's bytes, and from a file
+    /// in use, with no download; a real disk would have refused the read).
+    fn reads_locally(&self, hash: &str) -> bool {
+        self.tree.to_paths().entries.iter().any(|(p, k)| {
+            let p = nfc(p);
+            k.hash().is_some_and(|h| h == hash)
+                && !self.in_use.contains_key(&p)
+                && !self.denied.iter().any(|d| is_within(&p, d))
+        })
     }
 
     /// Ends the use of every file in use whose path the disk no longer

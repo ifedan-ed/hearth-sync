@@ -761,6 +761,23 @@ pub fn is_conflict_copy_of(copy: &str, original: &str, device: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A copy of an engine's copy is a copy of the original (one marker,
+    /// the ninth review's finding 5), also without an extension, whose
+    /// marker's time holds the dots a plain split would take (the tenth
+    /// review's mutant `no-strip-in-copy-of`).
+    #[test]
+    fn a_copy_of_a_copy_is_a_copy_of_the_original() {
+        let first = "f (conflict Desk, 2026-11-25 14.03.35)";
+        let second = "f (conflict Desk, 2026-11-25 14.03.56)";
+        assert!(is_conflict_copy_of(second, first, "Desk"));
+        assert!(is_conflict_copy_of(second, "f", "Desk"));
+        assert_eq!(without_conflict_markers(first), "f");
+        assert_eq!(
+            without_conflict_markers("f (conflict Desk, 2026-11-25 14.03.35).txt"),
+            "f.txt"
+        );
+    }
+
     #[test]
     fn hearth_rules_follow_the_table() {
         assert_eq!(hearth_refuses("a\u{301}"), Some(HearthRefusal::NotNfc));

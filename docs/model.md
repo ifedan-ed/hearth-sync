@@ -2418,6 +2418,58 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### The proof seeds of 2d15e0e (2026-12-05)
+
+The dry run of the proof at 2d15e0e (spans of 2,000 seeds of
+`naive_sync_satisfies_every_checker`, 0 to 39999) failed in every span:
+69 seeds. Replayed one by one on 3b3f891, 66 still failed (4455, 22266
+and 34383 were the conflict copy of a conflict copy, fixed by e8865b1).
+Nine causes; eight fixed, each with a test in tests/proof_seeds.rs that
+fails on 3b3f891:
+
+- C1 (checker): R27's unread files (`check_i3`) took every `in-use`
+  fault as a file the disk refuses to read, also where the disk had no
+  file there (a root away, a file made later) and after the watch of
+  3.10 ended (the person moved the file away, a replaced root was
+  confirmed). One watch of files in use now serves I2 and R27
+  (`InUseWatch`, the rules of `check_in_use` unchanged). 21 seeds.
+- C2 (stand-in): a download was skipped where the disk held the content
+  anywhere, also in a file the disk refuses to read (denied, in use); the
+  file was put in place from bytes no engine could read. Only a readable
+  file stands in for a download (`reads_locally`).
+- C3 (stand-in): the commit found denied and in-use files by the volume's
+  name while the round compares paths in NFC exactly, so a file the round
+  had sent from `d3/F4.TXT` kept the old row of the denied `d3/f4.txt`.
+  27 seeds (case, final sigma, sharp s).
+- C4 (stand-in): a share that left while the device was offline and that
+  a restore brought back before the device read the mounts was still
+  told as gone; the restore's return now goes the way of any return
+  (`tell_share_back`). 7 seeds.
+- C5 (stand-in): a row the round would take up for an unread file at a
+  path Hearth also refuses is held for the denial or the use, ahead of
+  the refusal: before, the refusal's hold found nothing to change, and
+  the file kept neither a row nor a listing. 5 seeds.
+- C6 (checker): `check_mount_place_taken` took the mount's own file, kept
+  under another name than Hearth's (R10) in the mount's own folder (case
+  (b)), whose edit went up to its entry, for the person's folder sending
+  into the mount.
+- C7 (stand-in): after a restore the stand-in gave the folder it knew as
+  a mount's a new id and merged without the mount's root row, so a mount
+  Hearth moved meanwhile was not followed (`with_known_mount_roots`;
+  `forget_identities` keeps that id). Its consequence for seed 38581: a
+  restore's own change of a mount's path is no move for
+  `check_mount_moves` to follow.
+- C8 (checker): after a lost database a file still unread and Hearth's
+  entry at its name are two items (the lead's ruling of 2026-12-05); the
+  person's delete of the file is no act on the entry, and Hearth's file
+  may stay and come down (`outcome::deleted_unread`).
+- C9 (open, the guard): 10411, 16037, 30253. A pause shown while an
+  approval runs names, by the stand-in's rule of seed 6630, the running
+  approval's counts whose items are still in the plan; the checker's MR2
+  rule finds such a count under the thresholds and reports it. Still
+  failing on the guard's branch at 87bb1ab; the guard's author has the
+  scenario.
+
 ### The tenth review's findings 1, 2 and 3 (2026-12-05)
 
 docs/reviews/2026-12-05-model-delta-3.md (review-model9). Finding 1
@@ -2439,6 +2491,76 @@ held a row of since its base was last lost (a deleted database, or a
 replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
+
+### The exact outcome compares names in NFC (the property run's seed 3560; 2026-12-05)
+
+With a denial no longer turning the exact outcome off (4a4eca6), a
+window holding a name the person typed with the Ångström sign (U+212B)
+was compared with the merge's outcome by spelling: the device's
+`d2/\u{212b}ngström` and the merge's NFC `d2/Ångström` were two paths,
+each reported I7. I8 asks names equal in NFC; the outcome's comparison
+(`outcome::tree_diff`) now compares them so.
+`sim_prop_3560_the_exact_outcome_compares_names_in_nfc` (failing on
+2445df7: .work/logs3/p3560-old.log). The span's other red seeds (547,
+1700, 3111) are in the old proof's list, which another helper classifies.
+
+### The tenth review's finding 9: the device's own write, as ruled (2026-12-05)
+
+The ruling on seed 21844 is of content the device downloaded and wrote
+in this run. `check::EngineWritten` also took a file the engine put back
+from its temporary place (a swap undone), and kept its mark past a lost
+database. Now a content the engine moved from the disk into its
+temporary places is no download when it comes back, and a lost database
+forgets the marks. `review10_rights_finding_6_*` (2; failing on 3109fe0:
+.work/logs3/f9b-old.log); `sim_21844_*` still pass.
+
+### The tenth review's finding 8: a 403 write its person took back (2026-12-05)
+
+A false red: a write refused 403 against the rights held, the mounts read
+confirming them, and the person then took the act back (renamed the file
+back, edited it back): nothing is left to send, and the refusal was
+still owed at the settled point. Now a refusal is not owed where the
+device holds at the place what Hearth holds there, and for a move,
+nothing at its target (`check::taken_back`); an engine's own undo stays
+judged at its step (`check_moves_undone_unread`), and a refusal with
+something still to send stays owed (`review9_finding_3_*`).
+`review10_rights_finding_2_a_write_its_person_took_back_is_owed_no_more`
+(failing on ba36fee: .work/logs3/f8-old.log).
+
+### The tenth review's finding 6: a crossing at a share's edge (2026-12-05)
+
+A rename, move or copy across the edge of a mount whose rights a device
+held otherwise than Hearth (or of a refused place) made the whole window
+inexact, for every mount: a person's rename in another share, undone and
+unsent, passed. Now such a crossing sets aside only its two ends (and
+what is below them) with that mount (`Window::crossing_unread_edges`);
+the rest of the window is exact.
+`review10_rights_finding_3_an_undo_in_another_mount_is_judged_whatever_crossed_a_share_with_rights_unread`
+(failing on c069d44: .work/logs3/f6-old.log), its twin
+`review10_rights_holds_the_undo_without_the_crossing_or_the_rights_change_is_reported`.
+
+### The tenth review's findings 4 and 5: `earlier_places` by identity (2026-12-05)
+
+`History::earlier_places` followed renames back by path alone, so a new
+file made where another item had passed through took that item's
+earlier places: a home file moved through the share's folder and back
+out lent `d2/n2` to the new `Team/n2`, whose move "into the share" then
+passed case (b)'s I3 allowance (finding 4); and a never-synced file made
+at a place a held file passed took a copy's name and was sent (finding
+5, the ninth review's finding 9 again). Now the walk back stops where its
+person took the item at that place away between the rename and the
+later move (moved it out, deleted it, changed its kind:
+`person_removals`); an engine's own move makes no new item.
+`review10_mounts_finding_1_case_b_*`, `review10_mounts_finding_3_*`
+(failing on 3474753: .work/logs3/f45-old.log). The same misreading in a
+share at its own place (no case (b)) passed too, older than the range:
+the exact outcome compared paths and contents only, and both readings
+leave the same ones. Now it tells entries apart: each entry of Hearth's
+tree at the window's start that the outcome keeps within its mount is at
+the outcome's place (`Window::entries`; an entry Hearth no longer has is
+skipped, R52 row B's new file being the merge's same node).
+`review10_mounts_finding_1_a_home_file_moved_through_the_shares_folder_stays_out_of_the_share`
+(both halves; failing on 8b84bda: .work/logs3/f4b-old.log).
 
 ### One lasting step no longer ends the exact outcome (the tenth review's must-fix; 2026-12-05)
 
@@ -2959,10 +3081,12 @@ file id with an unchanged birth time: then it is the same folder
 wherever its children went, so turning A/B into B/A moves A on Hearth
 ... Where no birth time exists, only the known-child test applies. A
 child that moved out is never evidence". So on `nfs` a person's move of
-a folder that had known children, all gone from it before it moved
-(within one look), may read as that folder deleted and a new one made
-at the target: the third reading (`readings::inversions`), only where
-the folder was empty when it moved. It loses nothing only if every
+a folder that was empty when it moved (its known children all gone from
+it before, within one look, or none known at all: since c2ef67d, the
+simulator's seeds 50 and 20700), and that holds no known child at the
+engine's next look (the ninth review's finding 8), may read as that
+folder deleted and a new one made at the target: the third reading
+(`readings::inversions`). It loses nothing only if every
 former child keeps its entry where its own move put it; a folder
 deleted on Hearth now takes with it only what its person removed
 (`check_folder_deletes`: an entry the device synced inside it that its
