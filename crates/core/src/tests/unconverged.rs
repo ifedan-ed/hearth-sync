@@ -1079,3 +1079,73 @@ fn seed_20983_a_folder_moved_into_a_folder_the_device_cannot_hold_stays_and_sync
     assert_converged(&w, &e);
     assert_eq!(under(w.fs.user_files(), "what/dir/"), want);
 }
+
+/// A volume with Windows' rules for names that keeps two forms of one
+/// name side by side (the simulator's FAT).
+const WINDOWS_NAMES_BOTH_FORMS: VolumeRules = VolumeRules {
+    windows_names: true,
+    ..VolumeRules::LINUX
+};
+
+/// The simulator's seed 21773: two files whose names are one name in NFC
+/// (the Ångström sign and a composed Å) on a volume that keeps both. One
+/// goes up; the other, a second spelling of that name, is listed
+/// `name_clash` by its path. Hearth then moves the first away (renamed
+/// within the folder, or moved out of it), and the engine follows: the
+/// name is free in the folder, and the second spelling goes up, nothing
+/// listed. Before, it stayed listed for good: nothing read the folder
+/// again after the engine's own move of the holder.
+#[test]
+fn seed_21773_a_second_spelling_goes_up_when_the_holder_of_its_name_leaves() {
+    for (rules, to) in [
+        (VolumeRules::LINUX, &["d1", "other.txt"][..]),
+        (VolumeRules::LINUX, &["time 10:30"][..]),
+        // Windows' names on a volume that keeps both forms, as the
+        // simulator's FAT does.
+        (WINDOWS_NAMES_BOTH_FORMS, &["d1", "other.txt"][..]),
+        (WINDOWS_NAMES_BOTH_FORMS, &["time 10:30"][..]),
+    ] {
+        let (mut w, mut e) = setup(21_773, rules);
+        w.remote.client_mkdir(&["d1"]);
+        settle(&mut w, &mut e);
+        w.fs.write(&["d1", "\u{212b}ngstr\u{f6}m"], b"c6");
+        w.fs.write(&["d1", "\u{c5}ngstr\u{f6}m"], b"c7");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["d1"])));
+        settle(&mut w, &mut e);
+        let l = listed(&e);
+        assert!(
+            l.iter().any(|(k, _, _)| *k == ProblemKind::NameClash),
+            "one is a second spelling: {l:?}\n{}",
+            shown(&w, &e)
+        );
+        let up = w
+            .remote
+            .files()
+            .into_iter()
+            .find(|(p, _)| p.starts_with("d1/"))
+            .map(|(p, _)| p)
+            .expect("one went up");
+        let name = up.trim_start_matches("d1/").to_owned();
+        w.remote.client_move(&["d1", name.as_str()], to);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        // Nothing is listed as a clash any more, and both contents are on
+        // Hearth. (Moved out under a name the volume cannot hold, the
+        // first is listed `other_name` where it now stands: R10.)
+        let l = listed(&e);
+        assert!(
+            l.iter().all(|(k, _, _)| *k != ProblemKind::NameClash),
+            "to {to:?}: {l:?}\n{}",
+            shown(&w, &e)
+        );
+        let on_hearth: Vec<Vec<u8>> = w.remote.files().into_values().collect();
+        assert!(
+            on_hearth.contains(&b"c6".to_vec()) && on_hearth.contains(&b"c7".to_vec()),
+            "to {to:?}: both went up\n{}",
+            shown(&w, &e)
+        );
+        assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
+    }
+}
