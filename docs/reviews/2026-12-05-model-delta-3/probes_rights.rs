@@ -603,7 +603,6 @@ fn review10_rights_show_unread_taken_after_db_loss() {
 /// never observed (R27; the ruling on an unread file), whether or not
 /// its download once went through its temporary place.
 #[test]
-#[ignore = "fails on 0edef9f and 3c02761: the finding of the review"]
 fn review10_rights_finding_6_a_lost_database_forgets_what_the_engine_wrote() {
     let t = unread_taken_after_db_loss(true);
     assert!(
@@ -1089,7 +1088,6 @@ fn review10_rights_show_unswap_run() {
 }
 
 #[test]
-#[ignore = "fails on 0edef9f and 3c02761: the finding of the review"]
 fn review10_rights_finding_6_a_file_put_back_from_the_temporary_place_is_not_the_engines_download() {
     let t = unswap_run(true);
     assert!(

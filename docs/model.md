@@ -2440,6 +2440,16 @@ replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
 
+### The tenth review's finding 9: the device's own write, as ruled (2026-12-05)
+
+The ruling on seed 21844 is of content the device downloaded and wrote
+in this run. `check::EngineWritten` also took a file the engine put back
+from its temporary place (a swap undone), and kept its mark past a lost
+database. Now a content the engine moved from the disk into its
+temporary places is no download when it comes back, and a lost database
+forgets the marks. `review10_rights_finding_6_*` (2; failing on 3109fe0:
+.work/logs3/f9b-old.log); `sim_21844_*` still pass.
+
 ### The tenth review's finding 8: a 403 write its person took back (2026-12-05)
 
 A false red: a write refused 403 against the rights held, the mounts read
