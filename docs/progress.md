@@ -519,6 +519,68 @@ Not yet done (next):
 6. Clippy with dependencies fails in crates/core on core-fix b0e8897
    (plan_pass.rs:705, `map(..).unwrap_or_default()`): the engine's; the
    simulator's own (`--no-deps`) is clean.
+## 2026-12-05 (night): the proof seeds of 2d15e0e (sync-model, branch model-proof-seeds, not merged)
+
+The proof's dry run at 2d15e0e failed in every span (69 seeds over 0 to
+39999). Replayed one by one on 3b3f891: 66 still failed. Eight causes
+fixed (docs/model.md, "The proof seeds of 2d15e0e"): three checker faults
+(C1 one watch of files in use for I2 and R27; C6 the mount's own file
+under another name; C8 an unread file deleted after a lost database) and
+five stand-in faults (C2 local copies from unreadable files; C3 deny
+spellings at the commit; C4 a share a restore brings back; C5 an unread
+row at a refused path; C7 a known mount's folder after a restore, with
+its consequence for `check_mount_moves`, seed 38581). Each with a test in
+tests/proof_seeds.rs (12), all failing on 3b3f891, passing here; merged
+with model-fix 40c1e7e, every suite green (regressions 679), clippy and
+fmt clean. Open: C9, a pause shown during an approval naming a count
+under the line (10411, 16037, 30253), the guard's (model-fix-guard).
+Built against the contract pin in `CONTRACT`. Logs and the seed table in
+the worktree's .work (seeds-table.md, REPORT-final.md).
+
+## 2026-12-05 (night): the tenth review answered (sync-model, branch model-fix, not merged)
+
+docs/reviews/2026-12-05-model-delta-3.md (review-model9 a7bfd89, merged).
+Each fix failed first with the reviewer's probe on the head before it
+(logs in .work/logs3); docs/model.md has a section for each.
+
+| Finding | Commit | Probe (failing first) |
+| --- | --- | --- |
+| 1 (blocking), 2, 3 | 3b3f891 | `review10_readings_finding_1..3` (rd10-old.log) |
+| 4 (case (b) half), 5 | c069d44 | `review10_mounts_finding_1_case_b_*`, `_finding_3_*` (f45-old.log); the share-at-its-place half is older and open |
+| 6 | ba36fee | `review10_rights_finding_3_*` (f6-old.log) |
+| 7 | 4a4eca6 | `review10_refuse_*` |
+| 8 | 3109fe0 | `review10_rights_finding_2_*` (f8-old.log) |
+| 9 | 56f95ba | `review10_rights_finding_6_*` (2; f9b-old.log) |
+
+Also the deny-end scenes (664d048). The notes, answered:
+
+- 10: the two reading guards matter only where the exact outcome is off;
+  since 4a4eca6 that is far rarer (a set-aside place). Their tests stand.
+- 11: as the review says, limit 1 as written; nothing to change.
+- 12: by the lead's ruling, a departed share's folder its person renames
+  away and back is the same folder: `History::removed_since` asks that
+  the folder now there is not that one moved back (by identity,
+  `earlier_places`). `review10_mounts_note_12_*` (failing on 56f95ba:
+  n12-old.log).
+- 13: the two runs count for nothing, as the review says.
+- 14: docs/model.md's E36 text fixed; docs/model-needs.md says where
+  `sim_21844_*` puts the denial and what the model does not judge.
+  Regressions at this head: 678.
+- 15, the four mutants: `no-strip-in-copy-of` is now noticed by
+  `name::tests::a_copy_of_a_copy_is_a_copy_of_the_original`;
+  `left-here-removals-ignored` by
+  `review9_finding_7_the_new_folders_leftover_listing_is_untrue`;
+  `i9-person-names-every-rename` by the ninth review's probe
+  `review9_finding_5_a_copy_a_person_moved_*` (no longer ignored, in the
+  review9 suite); `known-any-place` changes nothing that can pass: the
+  reason is written at the code (check.rs, `from_the_mounts_own_folder`).
+  Logs .work/m9/logs15.
+- 16: read only, as the review says.
+
+Not yet: the property spans with every change (the rule: two spans of
+2,000 seeds, release, `MODEL_REQUIRE_CELLS=1`, before a head is called
+done), the merge of model-fix-guard and of model-proof-seeds.
+
 ## 2026-12-05 (evening): the readings' last two mutants and the review's note 10 (sync-model, branch model-fix, not merged)
 
 The lead: build the wrong run each of the readings' two unnoticed guards
