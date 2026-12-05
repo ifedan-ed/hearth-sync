@@ -26085,3 +26085,24 @@ fn sim_22768_an_equal_file_with_no_row_is_adopted_not_sent_again() {
         all_found(&t)
     );
 }
+
+/// The property run's seed 42310 (span 42000-43999 at d189c46): Lap's
+/// file `d2/n3` is denied by its path; after a restore under a write the
+/// base is lost, and Lap's person moves `d2` into `d10`. The file is then
+/// at `d10/d2/n3`, which the disk does not deny: the resync reads it there
+/// and takes up its row. The rule read the file as unread because the
+/// path it once had is denied.
+#[test]
+fn sim_prop_42310_a_file_moved_out_of_a_denied_path_is_read_at_its_place() {
+    let text = "hearth-sync-scenario 2\nseed 42310\ndevice \"Lap\" fat +0\n---\n\
+        web mkdir \"d2\"\nweb create \"d2/n2\" c1\n\"Lap\" create \"d2/n3\" c11\nsettle\n\
+        fault \"Lap\" deny \"d2/n3\"\nfault \"Lap\" restore-under-write\n\"Lap\" edit \"d2/n2\" c13\n\
+        admin e2ee-required on\n\"Lap\" mkdir \"d10\"\n\"Lap\" rename \"d2\" \"d10/d2\"\nsettle\n";
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}

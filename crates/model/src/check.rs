@@ -4131,7 +4131,9 @@ fn synced_without_both(
         // of 2026-12-05 on an unread file: "when the read succeeds, equal
         // content is one item"). A read that got through (an upload's)
         // still counts.
-        let unread = places.iter().any(|q| unreadable(q));
+        // (Where the item is now: a file its person moved out of a denied
+        // path is read at its new place; the property run's seed 42310.)
+        let unread = places.last().is_some_and(|q| unreadable(q));
         // But a device knows what it wrote: content its own engine put at
         // the place (its download, written in this run) and no person
         // changed since is observed, even where the disk then refuses a
