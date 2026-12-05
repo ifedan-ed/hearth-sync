@@ -80,10 +80,14 @@ impl<S: Store> Engine<S> {
     /// Forgets the moves a finished full scan has read over: those made
     /// before that scan (number `done`) began. One made while it ran
     /// stays for the next, since the scan may have passed the folder's
-    /// place before the rename. (No scene tells this half: a step reads
-    /// the disk before it runs an operation, so no rename is made while
-    /// a full scan is under way; mutant MH5 survives. The rule is kept
-    /// as it would be needed if that order ever changed.)
+    /// place before the rename. (No run can tell this half today, mutant
+    /// MH5: the engine renames a folder only in an operation's step, and
+    /// a running engine takes an operation (`op_work`) only after
+    /// `scan_work` found the queue empty, which ends the full scan
+    /// first; R24's window runs downloads and removals only, which
+    /// rename no folder. So no rename is ever made while a full scan
+    /// runs. The rule is kept as it would be needed if that order ever
+    /// changed.)
     pub(super) fn forget_moves_read_by_a_full_scan(&mut self, done: u64) {
         self.old_places.retain(|m| m.scans_begun >= done);
     }
@@ -99,6 +103,9 @@ impl<S: Store> Engine<S> {
     /// other). The place named may be among them; it is queued once.
     pub(super) fn places_now_of_a_hint(&self, path: &LocalPath) -> Vec<LocalPath> {
         let mut found: Vec<LocalPath> = Vec::new();
+        // Speed only, for every hint of a run in which the engine moved
+        // no folder: the walk below finds nothing in an empty list
+        // either (mutant MH9).
         if self.old_places.is_empty() {
             return found;
         }

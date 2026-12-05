@@ -82,7 +82,7 @@ fn a_file_database_survives_reopening() {
     let path = dir.0.join("state.db");
     {
         let mut s = SqliteStore::open(&path).expect("opens");
-        assert_eq!(s.schema_version().expect("ok"), 14);
+        assert_eq!(s.schema_version().expect("ok"), 15);
         s.apply(vec![Write::PutMeta(MetaKey::InstanceId, "x".into())])
             .expect("applies");
     }
@@ -135,7 +135,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
         .expect("a version 1 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 14);
+    assert_eq!(s.schema_version().expect("ok"), 15);
     let mounts = s.mounts().expect("ok");
     assert_eq!(mounts.len(), 1);
     assert_eq!(mounts[0].owner, "");
@@ -178,7 +178,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
     // A second opening changes nothing.
     drop(s);
     let s = SqliteStore::open(&path).expect("reopens");
-    assert_eq!(s.schema_version().expect("ok"), 14);
+    assert_eq!(s.schema_version().expect("ok"), 15);
 }
 
 /// A database of schema version 3 (a mass-change count with no items, as
@@ -217,7 +217,7 @@ fn a_version_3_database_migrates_with_its_mass_count_kept() {
         .expect("a version 3 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 14);
+    assert_eq!(s.schema_version().expect("ok"), 15);
     let counts = s.mass_counts().expect("ok");
     assert_eq!(counts.len(), 1);
     assert_eq!(counts[0].count, 12);
@@ -260,7 +260,7 @@ fn a_version_5_database_migrates_with_no_removal_approved() {
         .expect("a version 5 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 14);
+    assert_eq!(s.schema_version().expect("ok"), 15);
     assert!(s.node(NodeId(7)).expect("ok").is_some());
     assert_eq!(s.removal_approval(NodeId(7)).expect("ok"), None);
     let h = hearth_sync_core::ids::Hash::of(b"a");
@@ -307,7 +307,7 @@ fn a_version_6_database_migrates_with_no_swap_members() {
             .expect("a version 6 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 14);
+    assert_eq!(s.schema_version().expect("ok"), 15);
     assert_eq!(s.ops().expect("ok"), vec![op]);
     assert_eq!(
         s.swap_members(OpId(3)).expect("ok"),
@@ -386,7 +386,7 @@ fn a_version_7_database_migrates_with_its_counts_unread() {
         .expect("a version 7 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 14);
+    assert_eq!(s.schema_version().expect("ok"), 15);
     let counts = s.mass_counts().expect("ok");
     assert_eq!(counts.len(), 1);
     assert_eq!((counts[0].count, counts[0].quiet.clone()), (30, None));
@@ -442,7 +442,7 @@ fn a_version_8_database_migrates_with_its_birth_times_unread() {
             .expect("a version 8 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 14);
+    assert_eq!(s.schema_version().expect("ok"), 15);
     let read = |s: &SqliteStore| s.node(NodeId(1)).expect("ok").and_then(|r| r.local);
     assert_eq!(read(&s), Some(row(None)));
     s.apply(vec![Write::PutLocal(row(Some(1_795_000_000_000_000_000)))])
@@ -491,7 +491,7 @@ fn a_version_10_database_migrates_with_its_rows_and_new_indexes() {
         current
     };
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 14);
+    assert_eq!(s.schema_version().expect("ok"), 15);
     let c = rusqlite::Connection::open(&path).expect("opens");
     assert_eq!(index_names(&c), before, "the indexes of a new database");
     assert_eq!(conformance::dump(&s), rows, "every row kept");
@@ -530,7 +530,7 @@ fn a_version_11_database_migrates_with_its_remote_pictures_from_the_feed() {
             .expect("a version 11 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 14);
+    assert_eq!(s.schema_version().expect("ok"), 15);
     let pictures = |s: &SqliteStore| -> Vec<_> {
         s.all_nodes()
             .expect("ok")
@@ -578,7 +578,7 @@ fn a_version_12_database_migrates_with_its_bases_unmarked() {
             .expect("a version 12 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 14);
+    assert_eq!(s.schema_version().expect("ok"), 15);
     assert_eq!(conformance::dump(&s), rows, "every row kept, unmarked");
     let mut base = s
         .all_nodes()
@@ -623,7 +623,7 @@ fn a_version_13_database_migrates_with_its_mass_items_counted() {
         .expect("a version 13 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 14);
+    assert_eq!(s.schema_version().expect("ok"), 15);
     assert_eq!(
         s.mass_counted_nodes(&home, Side::Local).expect("ok"),
         vec![NodeId(2), NodeId(4)]
@@ -632,12 +632,16 @@ fn a_version_13_database_migrates_with_its_mass_items_counted() {
         s.mass_counted(&home, Side::Local, NodeId(4)).expect("ok"),
         Some(hearth_sync_core::tree::MassItem {
             kind: None,
-            approved: false
+            approved: false,
+            shown: None
         }),
         "an earlier row recorded no kind"
     );
-    s.apply(vec![Write::ApproveMassCounted(home.clone(), Side::Local)])
-        .expect("applies");
+    s.apply(vec![
+        Write::ApproveMassItem(home.clone(), Side::Local, NodeId(2), OpKind::DeleteLocal, 1),
+        Write::ApproveMassItem(home.clone(), Side::Local, NodeId(4), OpKind::DeleteLocal, 2),
+    ])
+    .expect("applies");
     assert_eq!(
         s.mass_counted_nodes(&home, Side::Local).expect("ok"),
         Vec::<NodeId>::new()
@@ -663,6 +667,62 @@ fn a_version_13_database_migrates_with_its_mass_items_counted() {
         s.mass_counted_nodes(&home, Side::Remote).expect("ok"),
         vec![NodeId(4)],
         "an item no approval carries stays"
+    );
+}
+
+/// Schema 15 (the simulator's seed 20619, MQ12): a database of version 14
+/// keeps its mass-change items; one an earlier approval carried reads
+/// with no print, so the engine counts it afresh at its next plan; an
+/// approval written after the migration carries its print.
+#[test]
+fn a_version_14_database_migrates_with_its_approved_items_unprinted() {
+    let dir = Scratch::new("migrate-14-15");
+    let path = dir.0.join("state.db");
+    let home = MountId("home".into());
+    {
+        let mut s = SqliteStore::open(&path).expect("opens");
+        s.apply(vec![
+            Write::PutMassCounted(home.clone(), Side::Local, NodeId(4), OpKind::Download),
+            Write::PutMassCounted(home.clone(), Side::Local, NodeId(2), OpKind::Download),
+        ])
+        .expect("applies");
+    }
+    {
+        let c = rusqlite::Connection::open(&path).expect("opens");
+        c.execute_batch(
+            "UPDATE mass_counted SET approved = 1 WHERE node = 4; \
+             ALTER TABLE mass_counted DROP COLUMN shown; PRAGMA user_version = 14;",
+        )
+        .expect("a version 14 database");
+    }
+    let mut s = SqliteStore::open(&path).expect("migrates");
+    assert_eq!(s.schema_version().expect("ok"), 15);
+    assert_eq!(
+        s.mass_counted(&home, Side::Local, NodeId(4)).expect("ok"),
+        Some(hearth_sync_core::tree::MassItem {
+            kind: Some(OpKind::Download),
+            approved: true,
+            shown: None
+        }),
+        "an earlier approval has no print"
+    );
+    assert_eq!(
+        s.mass_counted_nodes(&home, Side::Local).expect("ok"),
+        vec![NodeId(2)]
+    );
+    s.apply(vec![Write::ApproveMassItem(
+        home.clone(),
+        Side::Local,
+        NodeId(2),
+        OpKind::Download,
+        9,
+    )])
+    .expect("applies");
+    assert_eq!(
+        s.mass_counted(&home, Side::Local, NodeId(2))
+            .expect("ok")
+            .and_then(|i| i.shown),
+        Some(9)
     );
 }
 
@@ -692,7 +752,7 @@ fn a_version_9_database_migrates_with_its_session_tag() {
                 .expect("a version 9 database");
         }
         let s = SqliteStore::open(&path).expect("migrates");
-        assert_eq!(s.schema_version().expect("ok"), 14);
+        assert_eq!(s.schema_version().expect("ok"), 15);
         assert_eq!(
             s.meta(MetaKey::SessionTag).expect("ok").as_deref(),
             marker.map(|_| "0123456789abcdef"),

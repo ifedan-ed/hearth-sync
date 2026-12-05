@@ -1554,6 +1554,99 @@ seeds 0 to 53999 in 27 spans with the coverage gate, determinism pairs
 0, 17000 and 52000), and the "ready for the delta review" entry only on
 an all-clean result. The proof worktree and its two volumes, and the
 worktree and volume used to replay on feaf097, are removed.
+## 2026-12-05 (night): the engine author's round after 6947237 (survivors, the real-disk merge, the fourth review)
+
+Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin).
+docs/decisions.md has each point in full, with the scene names; every
+log named here is in the engine author's worktree, `.work/`, and opens
+with its exact command line.
+
+- The survivors at 6947237: RR10, SD3, SD4 killed by new scenes (a
+  conflict copy's rename refused for rights; a folder renamed on Hearth
+  between the plan that brings it back and its step); SP3 at this head
+  (the space look with nothing listed) killed; NB2 and NB4, which the
+  redirect of `moved` had come to hide, killed again by scenes with the
+  watcher's news of the folder above only; MH5 and MH9 written down as
+  equivalent (MH5 with a probe over the core suite and the properties
+  at 20,000 cases: e6-mh5-probe-core.log, e6-mh5-probe-props.log). HB1
+  was handled in the third round (branch removed). Mutant logs
+  e6mut-<ID>.log.
+- Merged origin/core-fix-realdisk (01019a3) with a merge commit; the
+  docs keep both sides' facts and now read APFS's moving birth time
+  through `same_birth`. The fs crate's tests on the test machine:
+  e6-fs.log (28 passed then; the tests without birth times printed NOT
+  RUN, see N6 below).
+- The written limits gathered in plain words in docs/core-design.md,
+  "The written limits, in plain words": limits 1 to 5 of volumes
+  without birth times (the 5th: a share synced empty whose folder is
+  made again with files sends them into the share), 6, 7, 8, and the
+  consequence after a crash of a save over a downloaded file not yet
+  recorded.
+- The fourth review (origin/review-core10, 0d936b6), each with a scene
+  that fails before (logs in decisions.md's entries):
+  - Must fix 1, the note of a refusal against the rights held dropped
+    at `epoch`, `ahead` and `invalid` (three scenes).
+  - Must fix 2 and N1, a mass-change answer approves exactly the items
+    its question showed; the token names them.
+  - Must fix 3, a file brought back under a name another item holds is
+    listed `name_clash`, not `Stuck`.
+  - N2, the lead's ruling on R18 and R46: a rename refused 403 against
+    the rights held reads the mounts once and is sent again where they
+    allow it; a second refusal is undone by R18.
+  - N3: M12, M22, M33 are SD3, NB4, NB2 (killed); M14 killed by a new
+    scene (RC14); M27 and M28 survive, written down (no end differs; no
+    scene built: open).
+  - N4: a held-up step that went through leaves no mark (scene, fixed).
+  - N5: the space timer counts the bytes promised to running downloads
+    (scene, fixed).
+  - N6: the real-disk tests without birth times are ignored unless
+    asked for, never reported passed; asked for without the variable
+    they fail (e6-fs2.log: 14 passed, 14 ignored;
+    e6-fs2-ignored-unset.log: 14 failed). The test machine cannot make
+    such a volume: no loop mount, and its tmpfs keeps birth times
+    (e6-fs-nobirth-probe.log). The docs say which table cells are only
+    printed, give 0 to 199, and write down FAT/exFAT and a creation
+    time set by a program as untested.
+  - N7 (MH5): as above. N8: no action.
+- Seed 20619 (MQ12, the lead's ruling): an approval carries each item
+  only as the question showed it (entry, contents, place; a move of a
+  folder above it on Hearth included); changed, it is counted afresh,
+  also when its operation was journaled by the answer's pass. Schema 15
+  stores the print. Two scenes in tests/rv8_mass.rs, the first failing
+  on 6947237 and 0626390. The simulator's own replay of seed 20619
+  still fails with this engine (e6-20619-sim.log): the device read no
+  news between its question and 48 of the 51 replaces; a question for
+  the lead (decisions.md).
+- For the owners of `crates/sim` and `crates/model`: `Store::transfer_bytes_left`
+  takes `except: Option<OpId>`; `Write::ApproveMassCounted(mount, side)`
+  is replaced by `Write::ApproveMassItem(mount, side, node, kind, print)`
+  and `MassItem` has `shown` (the simulator's store adapter and
+  boundary list need the two changes; done in a scratch copy only); `MassChangeView::token` names the
+  items as well as the counts, and an answer approves exactly the
+  items shown; a rename the person made, refused 403 against the
+  rights held, is sent again after one read of the mounts (the lead's
+  ruling), no longer undone at once.
+- The review's scenes are kept as `tests/rc10_probes.rs`.
+- The mutant list (core-mutants/mutants26.py) gained MH9 and SP3 in
+  their forms at this head and RC1, RC3a, RC14, RC27, RC28, RC-N4,
+  RC-N5.
+
+End-head runs at the final head's exact tree (a clean export,
+`.work/e6final`; the runs of an earlier export at 0626390 are
+superseded, its partial mutant results kept in
+`.work/superseded-0626390/`): e6-final-core.log, e6-final-props.log
+(PROPTEST_CASES=20000; e6-final-props-cases1.log at 1 case, to show the
+setting takes), e6-final-store.log (STORE_SEEDS=2000), e6-final-fs.log,
+e6-final-clippy.log, e6-final-fmt.log, and the whole mutant list in
+e6-final-mut-*.txt with each mutant's log e6mut-<ID>-final.log.
+
+Open: W1 (the planner's wake of a file parked on a folder that comes to
+stay) survives the whole suite; it is reached by the seed 20556 scene
+(a probe, e6-w1-probe.log), which ends the same without it by another
+wake not traced; not shown equivalent, no scene that needs it. M27 and
+M28 as above. The earlier survivors written down at the code (the
+table of the round of 2026-12-04 night) stand as written.
+
 ## 2026-12-05 (later): the engine author's round on core-fix after 2721066 (a new author; the list of the lead)
 
 Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin).
@@ -1623,6 +1716,132 @@ docs/decisions.md has each point in full. One commit per item.
   after. Mutants MH1 to MH8: MH5 survives (forgetting also a move made
   while the finished full scan ran: a step reads the disk before it
   runs an operation, so no scene has such a move; reason at the code).
+
+## 2026-12-05: real disks held to the identity rules (branch core-fix-realdisk)
+
+Tests only, and the one reading they need; no rule of the engine
+changed, no public type of the core changed.
+
+Done:
+
+- `crates/fs/src/identity.rs`: `identity::read(path)`, one look at one
+  item as the core's `fs::Meta` (kind, number, birth time, size, times)
+  on Linux (statx), macOS (lstat) and Windows (one handle, the 128-bit
+  file id). For the owner of `crates/fs`: the Linux layer on the client
+  branches builds its `Meta` in `LinuxFs::meta` from a statx mask
+  without `BTIME` and has no `birth_ns` yet; when it meets this branch
+  it should build from `identity` (or the tests be pointed at it), so
+  that what is tested is what the engine reads. That crate there
+  forbids `unsafe`; the Windows file id here needs one small block.
+- `crates/fs/tests/real_disk_identity.rs`: twelve scenes (fourteen
+  after the corrections below), each run on
+  the build directory's volume (with birth times) and, on Linux, on a
+  volume without (`HEARTH_FS_NOBIRTH_DIR`). The list and the rule each
+  leans on are in the file.
+- `.github/workflows/ci.yml`: the ubuntu runner makes and mounts an ext2
+  image with 128-byte inodes and sets the variable.
+
+Ran on the test machine (Linux x86, ext4 under the build directory),
+`cargo test -p hearth-sync-fs`, with clippy and the format check: 23
+passed, 1 failed (ruled on below). The scenes without birth times did not run there (no
+right to mount; they printed so); with the variable pointed at a tmpfs
+they fail as they must ("reports birth times").
+
+Ruled by the lead the same day: ext4 gives an item deleted and made
+again at once its old number and birth time (148 of 200 lives of a file,
+156 of 200 of a folder, on the test machine), because a birth time has
+the grain of the kernel's clock tick. It is the disk's truth: the scene
+now asserts that the pair comes back only while the volume's clock has
+not stepped since the first was made
+(`an_item_made_again_at_once_has_its_old_pair_only_within_one_clock_step`),
+and the wording that claimed more is corrected (crates/core/src/fs.rs,
+a comment; docs/core-design.md, limit 6). No rule changed. With
+origin/core-fix merged, the fs crate's tests, clippy and the format
+check pass on the test machine.
+
+The run on GitHub's three systems (726af2f): it compiled and passed
+clippy on all three. Linux, 24 of 24, the ext2 volume without birth
+times among them (the number came back in 200 of 200 lives there).
+macOS: one failure, the predicted one: APFS moved a file's birth time
+to a modification time set before it. Windows: two failures, both my
+assertion of tunnelling: a remade file and the file a save by
+replacement leaves had a new creation time.
+
+The corrections, by the lead's ruling: Windows asserts the number only
+and prints whether the creation time was tunnelled; the macOS scene
+asserts what is true (number unchanged, birth time never later) and
+ext4 and NTFS that nothing moves, over two sets back and one forward;
+two new scenes, `a_birth_time_moves_by_no_other_act` (permissions, an
+attribute, a write, children, a later modification time, a rename) and
+`a_number_handed_out_again_over_two_thousand_lives` (asserted never on
+APFS); every scene prints what it read before it asserts. 28 of 28 on
+the test machine; macOS and Windows wait for the next run.
+
+The second run (b090ed9) passed on all three systems. Measured:
+
+| | ext4 | ext2, 128-byte inodes | APFS | NTFS |
+| --- | --- | --- | --- | --- |
+| Birth time reported | yes | no (none, never zero) | yes | yes |
+| Moved by a write, a rename, children, permissions, an attribute, a later modification time | no | - | no | no |
+| Moved by a modification time set before it | no | - | yes: back to that time, never forward (file and folder) | no |
+| A copy by the system's call | new number, own birth time | new number | new number, the original's birth time (a clone) | new number, own birth time |
+| Number of an item made again at its name, 200 lives | comes back (109 to 200 of 200) | comes back (200 of 200) | never | never |
+| Old number and old birth time together | only within one step of the clock (0 to 198 of 200, by kernel) | - | never | never |
+| Old birth time under another number | within one clock step | - | never | 70 of 200 files, 83 of 200 folders (tunnelling) |
+| A number seen twice in 4,021 items made in turn | about 3,900 | 4,017 | 0 | 0 |
+| At the name after a save by replacement | new number, new file's birth time | new number | new number, new file's birth time | new number, new file's birth time (not tunnelled) |
+| Change time | moves with a rename and a hidden edit | the same | the same | not read (0) |
+
+After it: the asserts are tightened to what was measured (APFS: the
+birth time is exactly the earlier of what it was and the modification
+time set; a clone has the original's birth time and another number;
+NTFS: no number twice in 4,021); every line of the log names the
+volume's file system as the system gives it (on Windows with the drive,
+serial and flags); on Windows every scene runs again on the system
+drive. 28 of 28 on the test machine; macOS and Windows wait for the
+third run.
+
+Open:
+
+- For the engine author, through the lead: on APFS a birth time is not
+  stable and a clone shares its original's (docs/core-design.md, "A
+  folder's identity", the table and the two points after it).
+  `fs::Meta::birth_ns` still says "it never changes for one item"; no
+  engine code or comment was changed for it here.
+- Unproven until the third run: the tightened asserts on macOS and
+  Windows, the volume names, the scenes on the system drive.
+- The first two runs' Windows volume (D:) was never named; the third
+  run's log says what it is.
+
+For the client layer (the owner of `crates/fs`):
+
+- `LinuxFs::meta` on the client branches must build its `Meta` from
+  `identity::read`'s reading (its statx mask has no `BTIME`, and its
+  `Meta` no `birth_ns`), or these tests be pointed at `LinuxFs`:
+  otherwise what is tested is not what the engine reads.
+- That crate has `#![forbid(unsafe_code)]`; the Windows 128-bit file id
+  needs one small `unsafe` block (std's `file_index` is not stable).
+  One of the two gives way at the merge.
+- `list_dir` against `stat`: no listing exists to test. A Windows
+  directory enumeration returns sizes and times cached in the folder's
+  entry, which can lag the file's own, and 64-bit ids only; the listing
+  needs a scene of its own that holds it equal to `identity::read`.
+- Windows change time: `identity` reports `ctime_ns` 0 (`fs::Meta`: "0
+  where the OS has none"), so an edit of the same length with its
+  modification time put back reads as no change there (asserted in
+  `the_change_time_moves_with_a_rename_and_with_a_hidden_edit`). NTFS
+  keeps a change time (`FILE_BASIC_INFO::ChangeTime`); reading it is a
+  decision for the layer.
+- FAT and exFAT on Windows are untested: the file index comes from the
+  place of the entry in its folder, and tunnelling gives a name deleted
+  within 15 seconds its old creation time, so a folder made again may
+  have the number and the birth time it had, for longer than one clock
+  step. A virtual disk on the Windows runner could hold a scene.
+- `exchange` on macOS (`renamex_np`) and Windows (`ReplaceFileW`) is
+  untested: only Linux has the call here.
+- A mount point or an item of another device as `Special`, and
+  `FileId::volume` against `Fs::volume()`, need the sync root and are
+  the layer's, not `identity`'s.
 
 ## 2026-12-04 (night): the core author's round on core-fix (review-core7's findings, the simulator's seeds, two merges)
 

@@ -32,6 +32,21 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Lints of the simulator with the model (review N29)
         run: cargo clippy -p hearth-sync-sim --features model --all-targets --locked -- -D warnings
+      # The real-disk identity tests (crates/fs/tests/real_disk_identity.rs)
+      # run every scene a second time on a volume that keeps no birth
+      # times: an ext2 image with 128-byte inodes, which have no room for
+      # one. Those tests are ignored unless asked for (the step after the
+      # tests asks); asked for, they fail if the folder named here reports
+      # birth times or the variable is not set.
+      - name: A volume without birth times
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          truncate -s 64M "$RUNNER_TEMP/nobirth.img"
+          mkfs.ext2 -q -F -I 128 "$RUNNER_TEMP/nobirth.img"
+          mkdir "$RUNNER_TEMP/nobirth"
+          sudo mount -o loop "$RUNNER_TEMP/nobirth.img" "$RUNNER_TEMP/nobirth"
+          sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/nobirth"
+          echo "HEARTH_FS_NOBIRTH_DIR=$RUNNER_TEMP/nobirth" >> "$GITHUB_ENV"
       - name: Tests
         env:
           PROPTEST_CASES: "2048"
@@ -40,3 +55,9 @@ jobs:
         run: |
           ulimit -c 0 || true
           cargo test --workspace --locked
+      - name: The real-disk tests on a volume without birth times
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          ulimit -c 0 || true
+          cargo test -p hearth-sync-fs --test real_disk_identity --locked -- --ignored

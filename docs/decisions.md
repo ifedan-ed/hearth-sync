@@ -2,6 +2,335 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the fifth review (origin/review-core11, 23df50a): three must-fix items, the notes of a refused change, and the mutants told by nothing
+
+Each fix with the review's scene failing first (the review's scenes are
+kept as `tests/rc11_probes.rs`; at 57b151c `rc11_b3`, `rc11_c2` and
+`rc11_c4` fail: e7-rc11-before.log).
+
+F1 (R1, a regression of 32ec6d9). An answer to a question of a count
+whose quiet period had run out was not taken: the answered row went
+back with the ended count's stamp, and the count after it set the
+approvals aside and asked again after every answer until the slow
+timer read. The ended count now ends first, in the batch before the
+approvals, and the answered count starts as a new one
+(`approve_what_was_shown`).
+
+F2 and F3 (R18, R46, the lead's ruling of 2026-12-05), one rule: a note
+of a refused change belongs to one pending change of one node
+(`RefusedChange`: its kind and where it puts the node) and ends with it:
+the change done; planned clean or for another step (withdrawn by the
+person, overtaken); for a move the person made, the item no longer at
+the place they gave it; and any mounts answer that changes a mount's
+rights. It never speaks for a later change. The notes of this kind, the
+engine's memory keyed by node, each with its end:
+
+| note | what it says | ends |
+| --- | --- | --- |
+| `refused_against_held_rights` | a write or move refused 403 though the rights held allow it | the change done or gone from the plan (this entry), a rights change, a mount's past dropped (R22), the node forgotten |
+| `refused_moves` | a move the person made that Hearth refused for rights (R18 undoes it) | undone or done, the item off the place given (this entry), a rights change (this entry), a mount's past dropped, the node forgotten |
+| `refused` | a refusal's hold of one request (`same_request`) | already of that request only: a different request is not held by it; the operation done; a mount's past dropped |
+| `lock_ends` | Hearth's lock of the file, until when | a fact about the file, not about a change: a later change of a locked file waits for the same lock; the operation done; a mount's past dropped |
+| `mismatches` | transfers whose bytes did not hash, by Hearth's etag | already of one content (the etag); the transfer verified; a mount's past dropped |
+| `swap_refused` | a circle's member to step aside first | the circle done or dropped; a mount's past dropped |
+| `in_use`, `hash_tries`, `changed_again`, `held_up_outside` | counts of what the disk or the outside did to the file | each ends with its operation done or the file read changed; none decides a request to Hearth |
+
+Found beside them, by the scene written for the review's mutant X4: the
+items of a count removed before the question (their nodes forgotten)
+were left unapproved by the answer and stayed the count's own, so the
+next crossing's denominator counted them among the mount's files: 190
+of 740 files went with no question, judged against 800. They are
+approved with the rest (node numbers are never given again; the mark
+carries nothing and ends with the count). Scene
+`rv8_mass::after_an_answer_the_line_is_a_quarter_of_the_files_at_the_next_crossing`
+(fails before: e7-x4.log); it also kills X4 (as X4r). The review's X1
+(approve a shown item whose node is gone) is now the rule.
+
+The lead's ruling on seed 20619's replay (MQ12 binds a device by what
+it has heard): a step carried out before the news of the change reached
+the device goes under the approval; after it, the item counts afresh.
+Pinned by `rv8_mass::seed_20619_steps_before_the_news_go_under_the_approval_and_those_after_count_afresh`.
+
+The notes:
+
+- N3, mutants told by nothing, each with its reason (by reading, unless
+  a run is named): PR1 (the entry's id in the print): a node's Hearth
+  id changes only by a resync, which compares by content and keeps both
+  where they differ, so no counted replace or removal is planned on a
+  changed id with the rest equal. P6 (the look also once the step has
+  begun): a begun step is not turned back by design (part of it is on
+  the disk or on Hearth); no scene changes a place mid-transfer. P7 (an
+  item carried for another kind counts as changed at the look):
+  equivalent: an operation of another kind was planned after its plan
+  counted the item afresh, which replaced the mark with an unapproved
+  one, so the look finds no approval. X2 (`count: 0` for the answered
+  count): equivalent since F1: nothing is counted while a question
+  stands, the question showed every unapproved mark of its count, and
+  an ended count now ends first. X5 (the ended count's marks shown and
+  approved): an ended count's marks are of changes already carried out
+  or planned since; approved with their present print they carry only a
+  change identical to the present state, none. Y4 (the read of the
+  mounts after a move refusal the held rights explain): no end differs:
+  the held rights already decide the undo, and any change of them is
+  reported by the feed. Z1 and Z2 (two of the clash branch's
+  conditions): an item on the device has its R42 listing from
+  `remote_place` before this branch; an item without a base gets
+  Hearth's own place, which a second item where Hearth has it cannot
+  hold (two entries of one name). W1 and W2 (a download's look counting
+  its own bytes; the memory store ignoring `except`): equivalent:
+  `no_room_for` runs only at a download's `Planned` step, before its
+  transfer is `Transferring`, so its own bytes are never among those
+  counted. X4: killed (above). X8, X8b: the token changes nothing a test
+  sees, as the review says; it stays, as the question's name.
+- N5 (an approved change that goes away keeps its mark until its node
+  is forgotten or the count ends): decided as the review states: the
+  same change of the same file to the same content at the same place is
+  exactly what was shown and approved.
+- N7 (a delete carried out when it became allowed, an unbounded time
+  after the person made it): for the lead; not changed.
+- N8: the answering loop of `faults::approve_until_settled` is bounded.
+- N4: docs/performance.md, the cost by reading.
+- N1: the progress entry names the four mutants that did not apply
+  (RR5, MA1 to MA3) and what replaced them, and is written after its
+  runs.
+
+## 2026-12-05: an approval carries each item only as the question showed it (MQ12; the simulator's seed 20619; the lead's ruling)
+
+A confirmation approves exactly the plan shown: each item only while
+its entry, its contents and its place are as the question showed them.
+Changed since by Hearth or a person, a move of a folder above it
+included, it is a new decision and counts afresh.
+
+Built on the item approval of the entry below (must fix 2): the
+question keeps, with each item, a print of it (`mass_print`: its entry
+on Hearth, its contents on both sides, its folder and name on the
+device, its whole path on Hearth). The answer writes each item as
+approved with that print (`Write::ApproveMassItem`, which replaces the
+approval of a whole count). The count skips an approved item only for
+the same kind of change and the same print; and before an operation of
+a counted kind has changed anything (a download until its swap, the
+others before their first step), an item whose print changed has its
+approval withdrawn and is planned again (`approvals_no_longer_as_shown`),
+so what is planned is counted afresh. The device's own place is its
+folder and name, not its whole path: the engine's own move of a folder
+above it, following Hearth's, is told by Hearth's path, and is no new
+decision; a whole local path read every following move as one and
+asked about the same plan again. The print is stored: schema 15 adds
+`mass_counted.shown` (an approval of an earlier version has none and is
+counted afresh at its next plan; in doubt, the guard asks).
+
+Scenes, tests/rv8_mass.rs:
+`seed_20619_an_approval_does_not_carry_items_whose_place_changed_since_the_question`
+(the move before the answer's pass; fails on 6947237 and on 0626390:
+e6-20619-before-6947237.log, e6-20619-before-0626390.log) and
+`seed_20619_replaces_journaled_by_the_answer_are_counted_afresh_when_their_folder_moves`
+(the move after the answer's pass has journaled the replaces). The
+store: `a_version_14_database_migrates_with_its_approved_items_unprinted`.
+
+Not closed: the simulator's own run of seed 20619, replayed with this
+engine in a scratch copy of sim-final (d0bb18a, its two store adapters
+changed to the new trait), still fails 3.11 (e6-20619-sim.log). By its
+trace the device read no changes from Hearth between its question
+(t1549) and t2329, the move having been made at t1555, and carried out
+48 of the 51 approved replaces in that time, as shown, at the place it
+knew; the last three came after it read the move and were counted
+afresh. The engine learns of Hearth's moves by the feed; whether an
+approved replace must ask Hearth for news before it goes is for the
+lead (sent).
+
+## 2026-12-05: the fourth review's notes N3 to N5
+
+N4 (`held_up_outside`). The mark that the outside did not take a step
+stayed when a later try went through, until the next read found the
+file changed, and that save was then not counted toward
+`still_changing`. A done operation now takes it out
+(`op_done`). Scene `rv9::rv9_n4_a_held_up_step_that_went_through_leaves_the_count_as_it_was`:
+listed after 5 saves instead of 4 before (e6-n4-before.log), the same
+count as a file never held up after (e6-n4-after.log).
+
+N5 (`check_space`). The space timer measured the room without the
+bytes the downloads under way still have to write, which a download's
+own look (`no_room_for`) counts: an item a running download kept out
+was ended at every period and listed again by its download's look (the
+disk measured twice a period, the listing written anew each time). The
+timer now takes those bytes off too. To ask for all of them,
+`Store::transfer_bytes_left` takes `except: Option<OpId>` (a public
+trait of the core: both stores and the conformance check changed with
+it). Scene `rv9::rv9_n5_the_space_timer_counts_the_bytes_promised_to_downloads_under_way`:
+"measured once a period: 10 in 5" before (e6-n5-before.log), passes
+after (e6-n5-after.log); the store package at 200 seeds passes
+(e6-n5-store.log).
+
+N3, the review's surviving mutants:
+
+- M12 and M22, M33 are this author's SD3, NB4 and NB2: killed (the
+  entry "The survivors at 6947237").
+- M14 (the `other_name` note of `place_with_no_place_here` dropped).
+  In a share without the right to delete the item's own listing
+  (`read_only`, the delete that cannot go) stands over the note while
+  it waits, so no scene of that shape tells; in home, where Hearth's
+  edit wins over the person's delete, the note is the only listing.
+  Killed (as RC14) by
+  `unconverged::seed_21045_a_file_coming_back_is_listed_with_hearths_name_while_it_waits`.
+- M27 (`forget_node` leaves the records of the nodes listed against a
+  forgotten holder) and M28 (`list_against` without `unlist`): both
+  survive the whole suite (RC27, RC28). Neither changes an end: the
+  holder's removal wakes every node listed against it in the batch
+  that removes it (`commit`, `listed_for`), and each such node, planned
+  in the next pass, has its record taken out and written anew
+  (`plan_pass`); a stale reverse entry (M28) costs a node one more plan
+  when its old holder changes. What they can change is the reason a
+  third item's listing gives for one pass. No scene was built for that;
+  they are written down, not shown equivalent.
+
+## 2026-12-05: the fourth review (origin/review-core10): three must-fix items and the lead's ruling on R18 and R46
+
+Each fix with a scene that fails on the code before it (logs in the
+engine author's `.work`, e6-*). The review's own scenes are kept as
+`tests/rc10_probes.rs`.
+
+Must fix 1 (R22). The note that a write was refused for rights the
+device holds (`refused_against_held_rights`) is a fact about Hearth's
+rights, and outlived `epoch`, `ahead` and `invalid`: the first refusal
+after a restore counted as the second, and the item stayed listed
+`read_only` and unsent for good with every right given.
+`drop_held_of_mount` drops it with the rest. Scenes:
+`rights_refused::a_refusal_against_held_rights_is_forgotten_at_a_restore`,
+`..._at_a_cursor_ahead`, `..._at_an_invalid_cursor` (all three fail
+before: e6-mf1-before.log; pass: e6-mf1-after.log), and the review's
+`rc10_a1`. The other memory added since 25b7cf4, looked at for the
+same mistake: `old_places` (the engine's own renames on the disk),
+`listed_for` (who is listed against whom, decided again when each node
+is planned, and a resync marks every node of the mount dirty),
+`mount_roots` (dropped at every batch that writes a mount) and
+`held_up_outside` (that the outside did not take a step: it changes
+only what a later save counts for `still_changing`, never a request;
+dropped by the next read that finds the file changed). None is a fact
+of Hearth that a decision about Hearth uses after a resync.
+
+Must fix 2 and N1 (R1). The pass after the person's answer took the
+answer for whatever plan it held, judged by the counts per mount and
+side, and set those counts to nothing: the files shown put back and as
+many others changed before that pass went with no question, and so
+did a different plan of the same size (the token named only the
+counts). Now the question keeps the items it counted
+(`ShownMassChange`); the answer approves exactly those, the counts it
+named start afresh, and anything planned beyond them is counted from
+there, and asked about over the line (`approve_what_was_shown`). The
+token names the items too. Seed 21253's case (the plan shrank before
+the pass after the answer) holds: the items still planned are among
+those shown. A test that wanted a grown plan asked about as a whole
+(`an_approval_is_not_taken_for_a_count_that_names_more_than_was_shown`)
+is rewritten to the lead's rule: the nineteen not shown run on, and the
+count goes on from them
+(`an_approval_covers_the_items_shown_and_what_was_planned_beyond_them_counts_on`,
+fails before: e6-mf2-rv8-before.log). The review's `rc10_a2` scenes
+fail before (e6-rc10-old.log) and pass (e6-mf2-after.log).
+`MassChangeView::token` is public: its meaning changed (it names the
+items), its type did not.
+
+Must fix 3 (I10). A file that must come back under the name it had
+(seed 21045's rule), where another item holds that name exactly and
+Hearth has that item there too, waited for the holder for good and was
+listed `Stuck`, the engine's fault word. The holder has nowhere to go:
+the item is a name another item holds (R42), listed `name_clash`
+against it and planned again when it changes or goes; the entry stays
+on Hearth (`Planner::check_local_target`). The executor's look needs
+nothing more: the steps that make an item at a new name look at the
+disk and the store first (`name_taken_locally`); a check added there
+was told by no scene and is not kept. Scenes: the review's `rc10_a3`
+(a file and a folder holding the name) and
+`unconverged::seed_21045_a_file_whose_old_name_is_taken_after_the_plan_is_listed_as_a_name_clash`
+(the name taken after the plan); both fail before
+(e6-mf3-n2-before.log).
+
+The lead's ruling of 2026-12-05 on R18 and R46 (the review's N2). A
+move or rename the person made, refused 403 `no_permission` though the
+rights the device holds allow it, has not shown that the rights
+changed until the mounts are read: R18 speaks of a refusal "after the
+rights changed". So it follows the rule of a write: the mounts are read
+once and the move planned again on the answer. Rights confirmed gone:
+R18 as written (undone, or listed `read_only_move` where the item
+cannot go back). Rights allow it: sent again, once. A second 403
+against rights just confirmed: undone by R18, with no further request
+and no timer (R46). A refusal the held rights already explain is
+undone at once, as before (`op_move_remote`). Scenes in
+tests/rights_refused.rs: sent again after one read
+(`a_rename_refused_against_the_rights_held_is_sent_again_after_one_read_of_the_mounts`),
+refused again and undone (`a_rename_refused_again_against_rights_just_confirmed_is_undone`),
+both failing before; rights truly gone, undone after the read (a
+neighbour that passed before); and the review's `rc10_a5`. The older
+`rulings::r18_a_late_refusal_undoes_the_move` injected a refusal with
+the rights unchanged on Hearth; it now takes the rights away on Hearth,
+which is what it describes.
+
+## 2026-12-05: the survivors at 6947237 (MH5, MH9, RR10, SD3, SD4; HB1 and SP3 of the round before; NB2 and NB4 again)
+
+Each mutant of the list that survived the whole core library suite at
+6947237 is now killed by a scene that fails with it applied and passes
+without, or is shown equivalent by a run. Logs in the engine author's
+`.work` (e6-*).
+
+- RR10 (the rights a rename on Hearth needs, judged by the right to
+  read alone). Killed by
+  `rights_refused::a_refused_rename_the_held_rights_explain_reads_no_mounts`:
+  a conflict copy's rename on Hearth (R11) planned, the share losing
+  the right to delete, or to create, before the step; the rename is
+  refused and the held rights explain it, so no mounts are read. With
+  the mutant the mounts were read a second time. A move the person made
+  never reaches this test (`op_move_remote` answers its own 403).
+- SD3 and SD4 (either half of the executor's test that lets a step
+  bring an item back under its old name). A file's download cannot
+  tell them: Hearth's rename gives the file a new etag, and the etag
+  check before the step plans it again first. A folder has no etag.
+  Killed by two scenes of seed 21045's shape for an empty folder
+  renamed on Hearth between the plan that brings it back and the step:
+  `unconverged::seed_21045_a_folder_whose_return_was_planned_under_its_old_name_takes_hearths_new_name`
+  (SD3 made it at its old name and moved it after) and
+  `..._under_hearths_name_comes_back_under_its_old_name` (SD4 made it
+  at a name it never had here and Hearth no longer gives).
+- SP3. The mutant of the round before (a start's space timer set
+  whatever waits) survived because that is the right rule: the commit
+  that followed made the timer due at every start. Its other half, that
+  the first look with nothing listed asks the disk nothing, had no
+  scene; SP3 now removes that look (`check_space`), and
+  `rv9::rv9_a_start_with_nothing_listed_for_space_does_not_measure_the_disk`
+  kills it.
+- NB2 and NB4 (the engine's read of a folder known by its number
+  alone, after its step aside, and after a move where one reading has
+  no birth time) were killed when they were written and survived the
+  whole list at 20b187c: the scenes gave the watcher's late news under
+  the folder's old path, which the engine follows since `moved`, so
+  that read and the redirect each ended the scene alone. Two scenes of
+  tests/nb_folder_acts.rs now run also with news of the folder above
+  only (a watcher that sees nothing made in a new folder before it
+  watches it); the folder made again is then named by no news, and
+  only the engine's own read looks inside. Both mutants are killed
+  there.
+- HB1 (the planner's branch of 5652339). Handled in the third round:
+  the branch was removed, since no scene needed it (entry below).
+- MH5, equivalent. It forgets also the moves made while the finished
+  full scan ran. The engine renames a folder only in an operation's
+  step (`note_folder_moved_by_the_engine` has two callers, both in the
+  executor's rename steps). A running engine takes an operation
+  (`op_work`) only after `scan_work` found the scan queue empty in the
+  same step, which ends the running full scan first; R24's window runs
+  only downloads and local removals, which rename no folder, and it is
+  the only operation a start's stages run (`start_window`). So no
+  rename is
+  ever recorded while a full scan runs, and `>=` and `>` keep the same
+  moves. The run: a probe that panics when a folder rename is recorded
+  while a full scan runs, over the whole core library (749 tests) and
+  the properties at PROPTEST_CASES=20000: never hit
+  (e6-mh5-probe-core.log, e6-mh5-probe-props.log).
+- MH9, equivalent. Its old text (a return for a path with no keys) is
+  no longer in the code; at this head MH9 removes the early return of
+  `places_now_of_a_hint` for an empty list of moves. The walk after it
+  asks `one_move_on`, whose loop over that empty list finds nothing,
+  so the answer is the same empty list: the return is speed only, for
+  every hint of a run in which the engine moved no folder. It survives
+  the whole suite (e6mut-MH9.log), as it must.
+
 ## 2026-12-05: a write refused for rights the device holds has the mounts read again, once (the simulator's scenes races/rights-edit-6-back to -8-back; the lead's ruling; R46 as written)
 
 A share turns read-only on Hearth while a device's upload is under
@@ -87,8 +416,9 @@ try at the person's next save); a later refusal of the same item (no
 second mounts read); a refusal the held rights explain, for update,
 create and delete (no mounts read; a neighbour in its end); a change
 of the rights ending what was confirmed. Mutants RR1 to RR11: RR10
-survives (the rights a rename on Hearth needs: no scene refuses one
-for rights the device holds; said at the code).
+survived at 6947237 (the rights a rename on Hearth needs) and is
+killed since by `a_refused_rename_the_held_rights_explain_reads_no_mounts`
+(the entry "The survivors at 6947237" below).
 
 The test kit: a session's finish judged the session's epochs against
 the home storage's epoch alone, so a session into a share could never
@@ -132,8 +462,9 @@ in both orders (everything seen at one look; the delete sent and
 refused first), then a stop, then Hearth's rename to a name that can
 be held, which the file takes. Fails before in both orders. Mutants
 SD1, SD2 killed; SD3 and SD4 (either half of the executor's test of
-the name alone) survive: the two together are killed, and no scene has
-Hearth rename the entry between the plan and the step.
+the name alone) survived at 6947237 and are killed since by two scenes
+of a folder renamed on Hearth between the plan and the step (the
+entry "The survivors at 6947237" below).
 
 The lead's question: a FOLDER with files that Hearth moves into a
 folder this device cannot hold. The engine does what R10 and R42's
@@ -308,7 +639,8 @@ full scan finds it); and the end (two folders listed for a hint before
 a full scan, one after). Mutants MH1 to MH8; MH5 survives (forgetting
 also the moves made while the finished full scan was under way: no
 scene has the engine rename a folder while a full scan runs, since a
-read of the disk goes before an operation's step).
+read of the disk goes before an operation's step; equivalent, shown in
+the entry "The survivors at 6947237" below).
 
 ## 2026-12-05: the store's crash test writes the mount of its nodes (the check of 0242c07 stands)
 

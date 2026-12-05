@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 14;
+pub(crate) const CURRENT: i64 = 15;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -446,9 +446,9 @@ fn to_v13(conn: &Connection) -> StoreResult<()> {
 }
 
 /// Version 14 (the simulator's E59): on a mass-change count's item,
-/// whether the person's approval of the count carries it
-/// (`Write::ApproveMassCounted`), and the kind of operation it was counted
-/// for (`MassItem`; none for an earlier row). An item of an earlier version is taken
+/// whether the person's approval of the count carries it (then a write
+/// per count; per item since version 15), and the kind of operation it
+/// was counted for (`MassItem`; none for an earlier row). An item of an earlier version is taken
 /// as counted since the last approval, the reading it had before: it is
 /// not counted again until the count ends, which can only make the guard
 /// ask later for that one file, as every version before did. As version
@@ -482,6 +482,28 @@ fn to_v14(conn: &Connection) -> StoreResult<()> {
              ON mass_counted(node) WHERE approved = 1;"
         ),
     )
+}
+
+/// Version 15 (the simulator's seed 20619; MQ12, the fourth review's must
+/// fix 2): an approved mass-change item keeps the print of its entry,
+/// contents and places as the question showed it, and is carried only
+/// while they are the same. An item an earlier version approved has none,
+/// and counts afresh at its next plan: in doubt, the guard asks. As
+/// versions 12 and 14, the step looks for the column first.
+fn to_v15(conn: &Connection) -> StoreResult<()> {
+    let has: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('mass_counted') WHERE name = 'shown'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    let add = if has == 0 {
+        "ALTER TABLE mass_counted ADD COLUMN shown INTEGER;"
+    } else {
+        ""
+    };
+    step(conn, 14, 15, add)
 }
 
 /// Brings the database to the current schema, one version at a time.
@@ -520,6 +542,9 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     }
     if version < 14 {
         to_v14(conn)?;
+    }
+    if version < 15 {
+        to_v15(conn)?;
     }
     Ok(())
 }

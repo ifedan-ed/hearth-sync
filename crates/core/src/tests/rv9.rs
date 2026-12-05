@@ -153,6 +153,24 @@ fn rv9_a_download_listed_for_space_stays_listed_while_the_disk_is_full() {
     }
 }
 
+/// The other side of the start's measure: with nothing listed for
+/// space, the timer a start makes due stops at its first look, and the
+/// disk is not asked for its room (`check_space`). Mutant SP3 (the look
+/// for listed items removed) asked it at every start.
+#[test]
+fn rv9_a_start_with_nothing_listed_for_space_does_not_measure_the_disk() {
+    let (mut w, e) = synced(49_706, VolumeRules::LINUX, &[(&["D", "f.txt"], b"c1")]);
+    let mut e = restart(e);
+    let from = w.fs.calls.len();
+    settle(&mut w, &mut e);
+    assert!(
+        !w.fs.calls[from..].contains(&"free_space"),
+        "{:?}",
+        &w.fs.calls[from..]
+    );
+    assert_converged(&w, &e);
+}
+
 /// A neighbour that passed before: the person saves into the file
 /// instead. Their content is kept as a conflict copy, Hearth's comes
 /// down, nothing is listed.
@@ -268,4 +286,129 @@ fn rv9_n3_a_file_that_changes_under_each_attempt_is_still_listed() {
             Some(&b"version 11, saved again"[..])
         );
     }
+}
+
+/// How many saves under the engine's attempts it takes before the file
+/// is listed `still_changing`: each save lands after the read and before
+/// the upload's step, which turns back.
+fn saves_before_still_changing(w: &mut World, e: &mut Engine<MemStore>) -> usize {
+    for i in 0..20 {
+        w.fs.write(&["f.txt"], format!("version {i} of the file").as_bytes());
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        for _ in 0..BOUND {
+            if !e.observe().expect("observable").ops.is_empty() {
+                break;
+            }
+            let _ = step_or_wake(w, e);
+        }
+        w.fs.write(&["f.txt"], format!("version {i}, saved again").as_bytes());
+        let _ = step_or_wake(w, e);
+        if listed(e)
+            .iter()
+            .any(|(k, _)| *k == ProblemKind::StillChanging)
+        {
+            return i;
+        }
+    }
+    panic!("never listed");
+}
+
+/// The fourth review's N4: a step the outside did not take, whose next
+/// try then went through, leaves nothing behind. The saves that follow
+/// count as on a file that was never held up: it is listed after as
+/// many saves under the engine's attempts. Before, the mark of the
+/// held-up step stayed until the next read that found the file changed,
+/// and that save was not counted.
+#[test]
+fn rv9_n4_a_held_up_step_that_went_through_leaves_the_count_as_it_was() {
+    let (mut w, mut e) = synced(49_740, VolumeRules::LINUX, &[(&["f.txt"], b"synced")]);
+    let plain = saves_before_still_changing(&mut w, &mut e);
+    let (mut w, mut e) = synced(49_740, VolumeRules::LINUX, &[(&["f.txt"], b"synced")]);
+    for _ in 0..40 {
+        w.remote.faults.push_back(crate::testkit::Fault::LostBefore);
+    }
+    w.fs.write(&["f.txt"], b"saved while Hearth was away");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    for _ in 0..30 {
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    w.remote.faults.clear();
+    e.notify(Event::NetworkChanged);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["f.txt"]).as_deref(),
+        Some(&b"saved while Hearth was away"[..]),
+        "the held-up upload went through"
+    );
+    assert_eq!(saves_before_still_changing(&mut w, &mut e), plain);
+}
+
+/// The fourth review's N5: the space timer measures the room as a
+/// download's own look does, less the bytes the downloads under way
+/// still have to write. Two new contents, of 40 and 20 bytes, with 45
+/// free: one download runs (Hearth then stops answering its reads), the
+/// other is listed `no_space` by its own look, which counts the 40
+/// promised. Before, the timer saw 45 free, ended the listing, and the
+/// download's look listed it again, every period: the disk measured
+/// twice a period and the listing written anew each time. Now it stays
+/// listed, measured once a period, until the room is there.
+#[test]
+fn rv9_n5_the_space_timer_counts_the_bytes_promised_to_downloads_under_way() {
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.range_size = 4;
+    cfg.disk_reserve_bytes = 0;
+    let mut w = World::new(49_750, VolumeRules::LINUX);
+    let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
+    w.remote.client_write(&["D", "a.bin"], b"a");
+    w.remote.client_write(&["D", "b.txt"], b"b");
+    settle(&mut w, &mut e);
+    w.fs.capacity = w.fs.used_bytes() + 45;
+    w.remote.client_write(&["D", "a.bin"], &[b'A'; 40]);
+    w.remote.client_write(&["D", "b.txt"], &[b'B'; 20]);
+    e.notify(Event::RemoteHint);
+    let from = w.remote.log.len();
+    for _ in 0..BOUND {
+        if w.remote.log[from..].iter().any(|r| r == "read") {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    for _ in 0..80 {
+        w.remote
+            .faults
+            .push_back(crate::testkit::Fault::RefuseRequest(
+                "read".into(),
+                503,
+                "unavailable".into(),
+            ));
+    }
+    let before = w.clock.now_ns();
+    let checks = w.fs.calls.len();
+    for _ in 0..400 {
+        let _ = step_or_wake(&mut w, &mut e);
+        if w.clock.now_ns() - before > 5 * 60_000_000_000 {
+            break;
+        }
+    }
+    let periods = usize::try_from((w.clock.now_ns() - before) / 60_000_000_000).expect("fits");
+    assert!(periods >= 3, "several periods passed: {periods}");
+    let measured = w.fs.calls[checks..]
+        .iter()
+        .filter(|c| **c == "free_space")
+        .count();
+    assert!(
+        measured <= periods + 2,
+        "measured once a period: {measured} in {periods}"
+    );
+    let l = listed(&e);
+    assert!(
+        l.iter().filter(|(k, _)| *k == ProblemKind::NoSpace).count() == 1,
+        "{l:?}"
+    );
+    w.remote.faults.clear();
+    w.fs.capacity += 100;
+    w.clock.advance(61_000_000_000);
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
 }

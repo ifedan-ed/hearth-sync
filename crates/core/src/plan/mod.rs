@@ -3314,6 +3314,29 @@ impl<'a> Planner<'a> {
                 ),
             ));
         }
+        if o_name.as_deref() == Some(place.name.as_str())
+            && rec.local.is_none()
+            && rec.synced.is_some()
+            && self.local_place(&orec) == self.remote_place(&orec)?
+        {
+            // An item the person deleted here that comes back under the
+            // name it had (`place_with_no_place_here`: Hearth's name is
+            // one this volume cannot hold), where another item now holds
+            // that name, exactly, and Hearth has that one there too. The
+            // holder has nowhere to go, so waiting for it was waiting for
+            // ever, listed `Stuck` as a fault (the fourth review, must fix
+            // 3). It is a name another item holds (R42): listed
+            // `name_clash`, and planned again when the holder changes or
+            // goes. Nothing is lost: the entry stays on Hearth.
+            return Ok(self.clash(
+                rec.node,
+                o,
+                format!(
+                    "the name it had here is held by {:?}, which Hearth keeps there",
+                    o_name.unwrap_or_default()
+                ),
+            ));
+        }
         if o_name.as_deref() == Some(place.name.as_str()) {
             // E48's twin (the simulator's seed 20556): the holder may
             // have decided while this node was leaving Hearth's name (a

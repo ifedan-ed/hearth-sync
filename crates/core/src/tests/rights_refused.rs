@@ -313,3 +313,228 @@ fn a_change_of_the_rights_ends_what_was_confirmed() {
     assert_empty(&listed(&e));
     assert_converged(&w, &e);
 }
+
+/// The same for a rename on Hearth: the person makes a folder `x` while
+/// Hearth gets a file `x`, so Hearth's file is to step aside under a
+/// conflict copy's name there (R11), which needs both the right to
+/// delete and the right to create (sync-api.md 5.3). The device hears
+/// that the share lost one of them after the rename was planned; the
+/// rename is refused. The held rights explain it: no mounts are read
+/// for it, and when the feed reports the right back the file steps
+/// aside and the folder goes up. Before this scene no rename on Hearth
+/// was refused for rights (mutant RR10: a rename judged by the right to
+/// read alone read the mounts again here).
+#[test]
+fn a_refused_rename_the_held_rights_explain_reads_no_mounts() {
+    for (lost, perms) in [("delete", 31 - 8), ("create", 31 - 4)] {
+        let (mut w, mut e) = share(51_070, b"c1");
+        w.fs.mkdir_all(&["Team", "x"]);
+        w.remote.client_write(&["Team", "x"], b"hearth's");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        e.notify(Event::RemoteHint);
+        for _ in 0..BOUND {
+            if e.observe()
+                .expect("observable")
+                .ops
+                .iter()
+                .any(|o| o.kind == crate::tree::OpKind::ConflictAsideRemote)
+            {
+                break;
+            }
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        assert!(
+            e.observe()
+                .expect("observable")
+                .ops
+                .iter()
+                .any(|o| o.kind == crate::tree::OpKind::ConflictAsideRemote),
+            "{lost}: Hearth's file is to step aside"
+        );
+        w.remote.mount_mut("team:1").perms = perms;
+        let from = w.remote.log.len();
+        // The feed's news of the mounts comes first, then the rename's
+        // step.
+        e.wait_remote(&mut w.env(), 0).expect("no store failure");
+        settle(&mut w, &mut e);
+        assert_eq!(
+            sent(&w, from, "move"),
+            1,
+            "{lost}: the planned rename went and was refused: {:?}",
+            &w.remote.log[from..]
+        );
+        assert_eq!(
+            sent(&w, from, "mounts"),
+            1,
+            "{lost}: the feed's, and no other"
+        );
+        w.remote.mount_mut("team:1").perms = 31;
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_converged(&w, &e);
+        assert!(w.remote.id_at(&["Team", "x"]).is_some(), "{lost}");
+        assert!(w.fs.exists(&["Team", "x"]), "{lost}");
+        assert_eq!(w.remote.files().len(), 2, "{lost}: f.txt and the copy");
+    }
+}
+
+/// R22 for the note of a refusal against the held rights: it is a fact
+/// about Hearth, so a restore (`epoch`), a cursor `ahead` of Hearth's or
+/// one Hearth calls `invalid` ends it with everything else held of the
+/// mount (`drop_held_of_mount`). A new file refused twice (a server that
+/// contradicts itself) is listed `read_only`; after the restore the
+/// file is sent again and refused once more, which is a FIRST refusal:
+/// one read of the mounts, and it goes up. Before, the note outlived the
+/// restore, that refusal counted as the second, and the file stayed
+/// listed and unsent with every right given (the fourth review, must
+/// fix 1).
+#[test]
+fn a_refusal_against_held_rights_is_forgotten_at_a_restore() {
+    refusal_forgotten_with_the_mounts_past("epoch");
+}
+
+/// The same for a cursor ahead of Hearth's.
+#[test]
+fn a_refusal_against_held_rights_is_forgotten_at_a_cursor_ahead() {
+    refusal_forgotten_with_the_mounts_past("ahead");
+}
+
+/// The same for a cursor Hearth calls invalid.
+#[test]
+fn a_refusal_against_held_rights_is_forgotten_at_an_invalid_cursor() {
+    refusal_forgotten_with_the_mounts_past("invalid");
+}
+
+/// The scene of the three above; `how` is the way the mount's past
+/// ends: `epoch`, or the reason of a `cursor_expired`.
+fn refusal_forgotten_with_the_mounts_past(how: &str) {
+    use crate::remote::Details;
+    let (mut w, mut e) = synced(51_080, VolumeRules::LINUX, &[(&["f.txt"], b"c1")]);
+    w.fs.write(&["new.txt"], b"new here");
+    refuse(&mut w, "create_file");
+    refuse(&mut w, "create_file");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(w.remote.faults.is_empty(), "{how}: refused twice");
+    assert_eq!(
+        listed(&e),
+        [(ProblemKind::ReadOnly, "new.txt".to_owned())],
+        "{how}"
+    );
+    if how == "epoch" {
+        w.remote.new_epoch("restored");
+    } else {
+        w.remote.faults.push_back(Fault::RefuseWith(
+            "changes".into(),
+            410,
+            "cursor_expired".into(),
+            Box::new(Details {
+                reason: Some(how.into()),
+                ..Details::default()
+            }),
+        ));
+    }
+    e.notify(Event::RemoteHint);
+    // The resync's own reading first, then the file's new try,
+    // refused once.
+    for _ in 0..BOUND {
+        if w.remote.faults.is_empty() {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert!(w.remote.faults.is_empty(), "{how}: the resync began");
+    refuse(&mut w, "create_file");
+    let from = w.remote.log.len();
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(w.remote.faults.is_empty(), "{how}: refused after it");
+    assert_eq!(sent(&w, from, "create_file"), 2, "{how}");
+    assert_eq!(
+        w.remote.read_path(&["new.txt"]).as_deref(),
+        Some(&b"new here"[..]),
+        "{how}: up after one refusal since the restore: {:?}",
+        listed(&e)
+    );
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+}
+
+// ----- a rename the person made, refused against the rights held (the
+// lead's ruling of 2026-12-05 on R18 and R46) -----
+
+/// The person renames a file in a share that gives every right; Hearth
+/// refuses the move once 403 `no_permission` (rights taken and given
+/// back before the device read the mounts). The refusal does not show
+/// that the rights changed until the mounts are read: they are read
+/// once, they confirm the rights, and the move is sent once more and
+/// taken. Before, R18 undid the rename at once.
+#[test]
+fn a_rename_refused_against_the_rights_held_is_sent_again_after_one_read_of_the_mounts() {
+    let (mut w, mut e) = share(51_090, b"c1");
+    w.fs.rename(&["Team", "f.txt"], &["Team", "g.txt"]);
+    refuse(&mut w, "move");
+    let from = w.remote.log.len();
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    assert!(w.remote.faults.is_empty(), "it was refused");
+    assert_eq!(sent(&w, from, "mounts"), 1);
+    assert_eq!(sent(&w, from, "move"), 2);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["Team", "g.txt"]).as_deref(),
+        Some(&b"c1"[..])
+    );
+    assert!(w.fs.exists(&["Team", "g.txt"]));
+    assert_converged(&w, &e);
+}
+
+/// The second refusal of the move, against rights just confirmed (a
+/// server that contradicts itself), is undone by R18: the file goes
+/// back to its name, one read of the mounts, two moves, and nothing
+/// more across three periods of the slow timer (no timer for rights).
+#[test]
+fn a_rename_refused_again_against_rights_just_confirmed_is_undone() {
+    let (mut w, mut e) = share(51_091, b"c1");
+    w.fs.rename(&["Team", "f.txt"], &["Team", "g.txt"]);
+    refuse(&mut w, "move");
+    refuse(&mut w, "move");
+    let from = w.remote.log.len();
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    settle(&mut w, &mut e);
+    for _ in 0..3 {
+        w.clock.advance(3_600_000_000_000);
+        settle(&mut w, &mut e);
+    }
+    assert!(w.remote.faults.is_empty(), "refused twice");
+    assert_eq!(sent(&w, from, "mounts"), 1);
+    assert_eq!(sent(&w, from, "move"), 2);
+    assert!(w.fs.exists(&["Team", "f.txt"]), "undone (R18)");
+    assert!(!w.fs.exists(&["Team", "g.txt"]));
+    assert_converged(&w, &e);
+}
+
+/// Rights truly gone, which the device did not know: the refusal reads
+/// the mounts, the answer shows the share read-only, and R18 undoes the
+/// rename as written, with one move sent.
+#[test]
+fn a_rename_refused_for_rights_the_mounts_read_shows_gone_is_undone() {
+    let (mut w, mut e) = share(51_092, b"c1");
+    w.fs.rename(&["Team", "f.txt"], &["Team", "g.txt"]);
+    w.remote.mount_mut("team:1").perms = 1;
+    let from = w.remote.log.len();
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+    for _ in 0..BOUND {
+        if sent(&w, from, "move") > 0 {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert_eq!(sent(&w, from, "move"), 1, "the move went");
+    settle(&mut w, &mut e);
+    assert_eq!(sent(&w, from, "move"), 1, "and not again");
+    assert!(w.fs.exists(&["Team", "f.txt"]), "undone (R18)");
+    assert!(!w.fs.exists(&["Team", "g.txt"]));
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+}

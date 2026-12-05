@@ -571,6 +571,9 @@ impl<S: Store> Engine<S> {
             self.refused_moves.remove(&op.node);
         }
         self.refused_against_held_rights.remove(&op.node);
+        // The step the outside held up has gone through: the next save
+        // is counted as on any file (the fourth review, N4).
+        self.held_up_outside.remove(&op.node);
         self.commit(b)?;
         Ok(())
     }
@@ -599,7 +602,31 @@ impl<S: Store> Engine<S> {
         {
             return Ok(());
         }
-        let outcome = match op.kind {
+        // MQ12: an approved change goes only as the question showed it.
+        // Its entry, contents or places changed since (Hearth moved a
+        // folder above it, say), it is a new decision: planned again and
+        // counted afresh, before anything of it is done (the simulator's
+        // seed 20619: the answer's downloads, journaled, then ran into a
+        // folder Hearth had moved).
+        let stale = self.approvals_no_longer_as_shown(&op)?;
+        let outcome = if stale.is_empty() {
+            self.run_op_kind(env, &op)?
+        } else {
+            self.commit(
+                stale
+                    .into_iter()
+                    .map(Write::DelApprovedMassCounted)
+                    .collect(),
+            )?;
+            Outcome::Fail(Box::new(Fail::replan()))
+        };
+        self.after_outcome(env, &op, outcome)
+    }
+
+    /// The step of `op` by its kind.
+    fn run_op_kind(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {
+        let op = op.clone();
+        Ok(match op.kind {
             OpKind::Download => self.op_download(env, op.clone())?,
             OpKind::MkdirLocal => self.op_mkdir_local(env, &op)?,
             OpKind::Upload | OpKind::UploadNew => self.op_upload(env, op.clone())?,
@@ -613,10 +640,20 @@ impl<S: Store> Engine<S> {
             OpKind::ConflictAsideLocal => self.op_aside_local(env, &op)?,
             OpKind::ConflictAsideRemote => self.op_aside_remote(env, &op)?,
             OpKind::SwapRemote => self.op_swap_remote(env, op.clone())?,
-        };
+        })
+    }
+
+    /// What an operation's step answered, acted on: the journal, the
+    /// pictures and the listings.
+    fn after_outcome(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        outcome: Outcome,
+    ) -> EngineResult<()> {
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
-            Outcome::Done(w) => self.op_done(&op, w)?,
+            Outcome::Done(w) => self.op_done(op, w)?,
             Outcome::Listed(w, kind, why) => {
                 self.runtime.remove(&op.id);
                 let mut b = vec![Write::DelOp(op.id)];
@@ -783,7 +820,7 @@ impl<S: Store> Engine<S> {
         // again on that answer (`refused_against_held_rights`).
         if f.no_permission
             && self.held_rights_allow(&op)?
-            && self.refused_against_held_rights.insert(op.node)
+            && super::RefusedChange::note_first(&mut self.refused_against_held_rights, &op)
         {
             self.mounts_stale = true;
             f.failure = Failure::Replan;
@@ -1420,9 +1457,11 @@ impl<S: Store> Engine<S> {
             OpKind::Upload => Perms::UPDATE,
             OpKind::UploadNew | OpKind::MkdirRemote => Perms::CREATE,
             OpKind::DeleteRemote | OpKind::DeleteRemoteFolder => Perms::DELETE,
-            // (No scene refuses a rename on Hearth for rights the
-            // device holds: mutant RR10 survives. A move the person
-            // made has its own answer to 403, in `op_move_remote`.)
+            // A conflict copy's rename and a circle's moves come here
+            // through `fail_op`
+            // (`a_refused_rename_the_held_rights_explain_reads_no_mounts`);
+            // a move the person made through `op_move_remote`, whose
+            // answer to 403 ends in R18.
             OpKind::MoveRemote | OpKind::ConflictAsideRemote | OpKind::SwapRemote => {
                 Perms::DELETE | Perms::CREATE
             }
@@ -1573,7 +1612,14 @@ impl<S: Store> Engine<S> {
         // place planned, though it is not Hearth's. Held to Hearth's
         // name here, such a download was planned again at every step,
         // for ever (the simulator's seed 21045, once its file was to
-        // come back).
+        // come back). Hearth's rename between the plan and the step is
+        // told here for a folder made again; a file's download meets
+        // the etag check first, as Hearth's move gives a new etag
+        // (`seed_21045_a_folder_whose_return_was_planned_...`).
+        // Whether that name is still free is not asked here: the steps
+        // that make an item at a new name look at the disk and the store
+        // first (`op_download`, `op_mkdir_local`: `name_taken_locally`),
+        // and the planner lists the clash (R42).
         let base_name = rec.synced.as_ref().map(|s| to_nfc(&s.name));
         Ok(target.is_some()
             && target == base_name
@@ -2002,7 +2048,7 @@ impl<S: Store> Engine<S> {
                 )));
             }
         };
-        let promised = self.bytes_promised_to_downloads(op)?;
+        let promised = self.bytes_promised_to_downloads(Some(op))?;
         let needed = size
             .saturating_add(self.cfg.disk_reserve_bytes)
             .saturating_add(promised);
@@ -2018,7 +2064,7 @@ impl<S: Store> Engine<S> {
 
     /// The bytes the downloads under way, other than `except`, have still
     /// to write to their temp files.
-    fn bytes_promised_to_downloads(&self, except: crate::ids::OpId) -> EngineResult<u64> {
+    fn bytes_promised_to_downloads(&self, except: Option<crate::ids::OpId>) -> EngineResult<u64> {
         Ok(self
             .store
             .transfer_bytes_left(OpKind::Download, OpState::Transferring, except)?)
@@ -2054,12 +2100,19 @@ impl<S: Store> Engine<S> {
             return Ok(());
         }
         waiting.sort_by_key(|p| (p.first_ns, p.subject.clone()));
+        // Measured as a download's own look measures it (`no_room_for`):
+        // less the reserve and the bytes the downloads under way have
+        // still to write. Without them, an item a running download keeps
+        // out was ended here and listed again by its download's look at
+        // every period (the fourth review, N5).
+        let promised = self.bytes_promised_to_downloads(None)?;
         let mut room = self
             .outside(env)?
             .fs
             .free_space()
             .unwrap_or(0)
-            .saturating_sub(self.cfg.disk_reserve_bytes);
+            .saturating_sub(self.cfg.disk_reserve_bytes)
+            .saturating_sub(promised);
         let mut b = Vec::new();
         let mut still_waiting = false;
         for p in waiting {
@@ -4041,10 +4094,27 @@ impl<S: Store> Engine<S> {
                 }
             }
             Err(e) if e.code() == Some(&ErrorCode::NoPermission) => {
-                // Refused for lack of rights (they changed meanwhile): the
-                // local move is undone (R18), and the mounts read again.
-                self.refused_moves.insert(op.node);
-                self.mounts_stale = true;
+                // A refusal the rights the device holds do not explain, the first since
+                // they were confirmed, has not shown that the rights
+                // changed until that read says so (the lead's ruling of
+                // 2026-12-05 on R18 and R46): the move is planned again on
+                // the answer, sent once more where the rights allow it, and
+                // undone by R18 where they are gone. Otherwise (the rights
+                // held explain it, or they were just confirmed and Hearth
+                // refuses again) the local move is undone (R18); the
+                // mounts are read for a refusal the rights held explain,
+                // as before, and not for the repeat (no further request).
+                let change = super::RefusedChange::of(op);
+                if self.held_rights_allow(op)? {
+                    if super::RefusedChange::note_first(&mut self.refused_against_held_rights, op) {
+                        self.mounts_stale = true;
+                    } else {
+                        self.refused_moves.insert(op.node, change);
+                    }
+                } else {
+                    self.refused_moves.insert(op.node, change);
+                    self.mounts_stale = true;
+                }
                 fail(Fail::replan())
             }
             Err(e) => fail(Fail::remote(&e)),

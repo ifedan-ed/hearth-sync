@@ -14,3 +14,13 @@
 //!
 //! A watcher event is a hint that a folder needs looking at, never a
 //! fact: this crate reports what it then reads from disk.
+//!
+//! What exists here today: `identity`, the reading of one item's kind,
+//! file number, birth time, size and times on Linux, macOS and Windows,
+//! and the tests that hold a real disk of each system to what the
+//! engine's rules assume of those facts (`tests/real_disk_identity.rs`).
+//! On any other system the crate offers nothing, so no client can be
+//! built there against an unproven reading by mistake.
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod identity;

@@ -321,6 +321,14 @@ fn approve_until_settled(
             Settled::Idle { .. } => return asks,
             Settled::Paused(crate::engine::PauseReason::MassChange(v)) => {
                 asks += 1;
+                // Each question is over the line, so names more than 50
+                // of the `total` files, and its answer lets them go: more
+                // questions than that is an answer not taken, which must
+                // fail here, never loop (the fifth review, N8).
+                assert!(
+                    asks <= total / 50 + 2,
+                    "asked {asks} times for {total} files: an answer was not taken"
+                );
                 let removed = at_last_confirmation - w.remote.files().len();
                 assert!(
                     removed <= approved + limit,
