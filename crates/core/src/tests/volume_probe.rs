@@ -76,6 +76,8 @@ fn a_folder_moved_to_a_disk_that_answers_otherwise_stops_naming_the_changes() {
             "accented_case_one_name",
             "forms_one_name",
             "angstrom_one_name",
+            "long_s_one_name",
+            "sharp_s_one_name",
             "name_lengths",
             "three_byte_255"
         ]

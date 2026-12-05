@@ -2,6 +2,46 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: each system's name key follows its measured comparison of case (GitHub run 47503601807; the lead's ruling)
+
+Measured on real disks (core-fix-hash d216367, the letters scene): APFS
+takes `ß`, `ẞ` and `ss` as one name, `ſ` as `s`, the Kelvin sign as
+`k`, and keeps `ı` and `İ` apart from `i` and `I`: Unicode's full
+folding. NTFS (both drives) keeps all nine pairs apart: its upper-case
+table maps one unit to one and nothing outside ASCII into it. The
+engine folded every insensitive volume by simple folding: on APFS
+`Straße`/`STRASSE` and `ẞ`/`ss` were two names where the volume holds
+one (the unsafe direction: the second create collides, and the scene
+`case_rules::on_apfs_...` never settles with the old key); on NTFS
+`ſ`/`s` and `ẞ`/`ß` were one where the volume keeps two (needless
+clashes).
+
+- `VolumeRules::case: CaseRule` (`Sensitive`, `Upcase`, `Folded`)
+  replaces `case_insensitive: bool` (now a method). One setting, read
+  from the probe: `long_s_one_name` and `sharp_s_one_name` tell `Folded`
+  (both one) from `Upcase` (both two); any other answer is refused.
+  Question set 3.
+- The Kelvin sign stays one name with `K` on every volume, NTFS too:
+  NFC makes it `K` (Hearth holds names in NFC), the rule for every name
+  one in NFC (as the Angstrom sign on NTFS). The real-disk scene exempts
+  that pair from its check of the engine's key, saying so.
+- The kit's volumes compare by their own readings of APFS and NTFS, not
+  by the engine's key, so a scene shows where the two differ.
+- Stored keys: rebuilt at a start whose rule differs from the stored one
+  (`MetaKey::NameKeys`), every store before this one included (none
+  stored). Not a schema step: the store cannot build keys without the
+  volume's rules, which only the engine has at a start. Left with the
+  old keys, a start reads a file under its new key as another item:
+  the rebuild scene with the rebuild taken out lost Hearth's file
+  (f10-mut-norekey2.log).
+- Not measured: the rest of NTFS's table (set by the Windows version
+  that formatted the volume) beyond these letters; the engine follows
+  the standard library's Unicode tables for the rest.
+
+Logs: f10-before.log (the key test fails at 3547d03), f10-core2.log,
+f10-mut-oldkey.log (all three scenes fail with the old key),
+f10-mut-norekey2.log.
+
 ## 2026-12-05: the eighth review (origin/review-core14, 31a5f39, of 226a12e)
 
 - F1 (blocking), the lead's ruling: a mount's line counts the files

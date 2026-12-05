@@ -143,6 +143,8 @@ fn a_record_names_each_fact_that_changed() {
             "accented_case_one_name",
             "forms_one_name",
             "angstrom_one_name",
+            "long_s_one_name",
+            "sharp_s_one_name",
             "name_lengths",
             "three_byte_255",
             "births",
@@ -191,7 +193,7 @@ fn a_new_question_is_never_a_change_of_the_volume() {
 #[test]
 fn a_volume_is_its_facts_and_their_rules() {
     let v = Volume::from_facts(expected::apfs()).expect("APFS");
-    assert!(v.case_insensitive);
+    assert!(v.case_insensitive());
     assert_eq!(*v.rules(), VolumeRules::MACOS);
     assert_eq!(*v.facts(), expected::apfs());
 }

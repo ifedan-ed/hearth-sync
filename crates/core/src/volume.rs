@@ -39,7 +39,7 @@ use std::ops::Deref;
 use unicode_normalization::{is_nfc, is_nfd};
 
 use crate::fs::Meta;
-use crate::names::{TEMP_SUFFIX, VolumeRules};
+use crate::names::{CaseRule, TEMP_SUFFIX, VolumeRules};
 
 /// One measured answer, or why it was not measured. There is no third
 /// form: a fact is never assumed.
@@ -155,6 +155,15 @@ pub struct VolumeFacts {
     pub forms_one_name: Fact<bool>,
     /// The Angstrom sign (U+212B) finds a composed `Å` (U+00C5).
     pub angstrom_one_name: Fact<bool>,
+    /// The long s (`ſ`, U+017F) finds `s`: true where case is folded by
+    /// Unicode's folding (APFS), false where by an upper-case table that
+    /// maps nothing outside ASCII into it (NTFS) and where case is kept.
+    pub long_s_one_name: Fact<bool>,
+    /// `ß` finds `ss`: true where case is folded fully, a letter to
+    /// several (APFS), false where one unit maps to one (NTFS) and where
+    /// case is kept. With `long_s_one_name` it tells the volume's
+    /// `names::CaseRule`.
+    pub sharp_s_one_name: Fact<bool>,
     /// How a listing hands back a name made composed.
     pub listed_composed: Fact<ListedForm>,
     /// How a listing hands back a name made decomposed.
@@ -202,7 +211,7 @@ pub const REUSE_TRIES: u32 = 4;
 /// record (`VolumeFacts::record`). Raised whenever a question is added,
 /// removed or asked differently, so a record of another set is compared
 /// on the facts both hold only (`VolumeFacts::changes_from`).
-pub const QUESTIONS: u32 = 2;
+pub const QUESTIONS: u32 = 3;
 
 /// The name of the record's line that holds `QUESTIONS`.
 const QUESTIONS_LINE: &str = "questions";
@@ -347,6 +356,14 @@ impl VolumeFacts {
             (
                 "angstrom_one_name",
                 self.angstrom_one_name.written(|b| yes_no(*b).into()),
+            ),
+            (
+                "long_s_one_name",
+                self.long_s_one_name.written(|b| yes_no(*b).into()),
+            ),
+            (
+                "sharp_s_one_name",
+                self.sharp_s_one_name.written(|b| yes_no(*b).into()),
             ),
             (
                 "listed_composed",
@@ -499,8 +516,12 @@ impl VolumeRules {
     /// contradict the engine's assumptions, the volume is refused, naming
     /// the fact, instead of being given a rule that would be wrong for it.
     ///
-    /// - `case_insensitive`: `a` finds `A`. The accented pair must answer
-    ///   the same: the engine folds every letter or none.
+    /// - `case`: `a` finds `A`. The accented pair must answer the same:
+    ///   the engine folds every letter or none. Where case is folded, the
+    ///   long s and `ß` tell how: both one name with `s` and `ss`, Unicode's
+    ///   full folding (`CaseRule::Folded`, APFS); both two, an upper-case
+    ///   table (`CaseRule::Upcase`, NTFS); where case is kept, both must be
+    ///   two. Any other answer is a rule the engine does not know.
     /// - `forms_distinct`: a composed name does not find its decomposed
     ///   form. The Angstrom pair must answer the same.
     /// - `windows_names`: any of the trailing dot, the trailing space and
@@ -529,46 +550,7 @@ impl VolumeRules {
     ///
     /// `Unsupported`, naming the first fact the engine cannot work with.
     pub fn from_facts(f: &VolumeFacts) -> Result<VolumeRules, Unsupported> {
-        let case = *needed("ascii_case_one_name", &f.ascii_case_one_name)?;
-        let accented = *needed("accented_case_one_name", &f.accented_case_one_name)?;
-        if accented != case {
-            return Err(Unsupported {
-                fact: "accented_case_one_name",
-                why: format!(
-                    "ASCII case is {} one name, accented case {}: the engine folds every \
-                     letter's case or none",
-                    if case { "" } else { "not" },
-                    if accented { "is" } else { "is not" }
-                ),
-            });
-        }
-        let forms_one = *needed("forms_one_name", &f.forms_one_name)?;
-        let angstrom_one = *needed("angstrom_one_name", &f.angstrom_one_name)?;
-        // HFS+ (Mac OS Extended) answers so: forms one name, but U+2000 to
-        // U+2FFF left undecomposed (Apple's TN1150). Refused at set-up with
-        // that said, until a real HFS+ disk is measured (the lead's ruling
-        // of 2026-12-05 on the eighth review's N2; docs/decisions.md).
-        if forms_one && !angstrom_one {
-            return Err(Unsupported {
-                fact: "angstrom_one_name",
-                why: "the disk answers as HFS+ (Mac OS Extended) does: a composed and a \
-                      decomposed name are one, the Angstrom sign and a composed A with its \
-                      ring are two. Sync does not support HFS+ yet: use a disk formatted \
-                      APFS, or another disk"
-                    .into(),
-            });
-        }
-        if angstrom_one != forms_one {
-            return Err(Unsupported {
-                fact: "angstrom_one_name",
-                why: format!(
-                    "the Angstrom sign and a composed A with its ring are {} one name, while a \
-                     composed and a decomposed name are {}: the engine knows no rule for that",
-                    if angstrom_one { "" } else { "not" },
-                    if forms_one { "one" } else { "two" }
-                ),
-            });
-        }
+        let (case, forms_one) = case_and_forms(f)?;
         let dot = needed("trailing_dot", &f.trailing_dot)?;
         let space = needed("trailing_space", &f.trailing_space)?;
         let chars = needed("windows_characters", &f.windows_characters)?;
@@ -622,7 +604,7 @@ impl VolumeRules {
             }
         }
         Ok(VolumeRules {
-            case_insensitive: case,
+            case,
             windows_names,
             max_name_bytes,
             max_name_utf16,
@@ -630,6 +612,77 @@ impl VolumeRules {
             forms_distinct: !forms_one,
         })
     }
+}
+
+/// How the volume compares case and Unicode forms
+/// (`VolumeRules::from_facts`): its `CaseRule`, and whether two forms of a
+/// name are one name.
+fn case_and_forms(f: &VolumeFacts) -> Result<(CaseRule, bool), Unsupported> {
+    let case = *needed("ascii_case_one_name", &f.ascii_case_one_name)?;
+    let accented = *needed("accented_case_one_name", &f.accented_case_one_name)?;
+    if accented != case {
+        return Err(Unsupported {
+            fact: "accented_case_one_name",
+            why: format!(
+                "ASCII case is {} one name, accented case {}: the engine folds every \
+                     letter's case or none",
+                if case { "" } else { "not" },
+                if accented { "is" } else { "is not" }
+            ),
+        });
+    }
+    let forms_one = *needed("forms_one_name", &f.forms_one_name)?;
+    let angstrom_one = *needed("angstrom_one_name", &f.angstrom_one_name)?;
+    // HFS+ (Mac OS Extended) answers so: forms one name, but U+2000 to
+    // U+2FFF left undecomposed (Apple's TN1150). Refused at set-up with
+    // that said, until a real HFS+ disk is measured (the lead's ruling
+    // of 2026-12-05 on the eighth review's N2; docs/decisions.md).
+    if forms_one && !angstrom_one {
+        return Err(Unsupported {
+            fact: "angstrom_one_name",
+            why: "the disk answers as HFS+ (Mac OS Extended) does: a composed and a \
+                      decomposed name are one, the Angstrom sign and a composed A with its \
+                      ring are two. Sync does not support HFS+ yet: use a disk formatted \
+                      APFS, or another disk"
+                .into(),
+        });
+    }
+    if angstrom_one != forms_one {
+        return Err(Unsupported {
+            fact: "angstrom_one_name",
+            why: format!(
+                "the Angstrom sign and a composed A with its ring are {} one name, while a \
+                     composed and a decomposed name are {}: the engine knows no rule for that",
+                if angstrom_one { "" } else { "not" },
+                if forms_one { "one" } else { "two" }
+            ),
+        });
+    }
+    let long_s = *needed("long_s_one_name", &f.long_s_one_name)?;
+    let sharp_s = *needed("sharp_s_one_name", &f.sharp_s_one_name)?;
+    let case = match (case, long_s, sharp_s) {
+        (false, false, false) => CaseRule::Sensitive,
+        (true, false, false) => CaseRule::Upcase,
+        (true, true, true) => CaseRule::Folded,
+        _ => {
+            return Err(Unsupported {
+                fact: if long_s == sharp_s {
+                    "ascii_case_one_name"
+                } else {
+                    "sharp_s_one_name"
+                },
+                why: format!(
+                    "case is {} one name, the long s and s {}, sharp s and ss {}: the \
+                         engine knows case kept, an upper-case table, and Unicode's full \
+                         folding, and this is none of them",
+                    if case { "" } else { "not" },
+                    if long_s { "one" } else { "two" },
+                    if sharp_s { "one" } else { "two" },
+                ),
+            });
+        }
+    };
+    Ok((case, forms_one))
 }
 
 /// The name length limit the four lengths show (`VolumeRules::from_facts`).
@@ -851,6 +904,8 @@ pub fn probe(disk: &mut impl ProbeDisk) -> Result<VolumeFacts, ProbeError> {
     let accented_case_one_name = Fact::Measured(one_name(disk, "case-\u{e9}", "case-\u{c9}")?);
     let forms_one_name = Fact::Measured(one_name(disk, "form-\u{e9}", "form-e\u{301}")?);
     let angstrom_one_name = Fact::Measured(one_name(disk, "sign-\u{212b}", "sign-\u{c5}")?);
+    let long_s_one_name = Fact::Measured(one_name(disk, "fold-\u{17f}", "fold-s")?);
+    let sharp_s_one_name = Fact::Measured(one_name(disk, "fold-\u{df}", "fold-ss")?);
     let listed_composed = Fact::Measured(listed_form(disk, "listed-c-\u{e9}")?);
     let listed_decomposed = Fact::Measured(listed_form(disk, "listed-d-e\u{301}")?);
     let trailing_dot = Fact::Measured(name_answer(disk, "dot.")?);
@@ -877,6 +932,8 @@ pub fn probe(disk: &mut impl ProbeDisk) -> Result<VolumeFacts, ProbeError> {
         accented_case_one_name,
         forms_one_name,
         angstrom_one_name,
+        long_s_one_name,
+        sharp_s_one_name,
         listed_composed,
         listed_decomposed,
         trailing_dot,
@@ -1206,6 +1263,8 @@ pub mod expected {
             accented_case_one_name: Fact::Measured(one_name),
             forms_one_name: Fact::Measured(one_name),
             angstrom_one_name: Fact::Measured(one_name),
+            long_s_one_name: Fact::Measured(one_name),
+            sharp_s_one_name: Fact::Measured(one_name),
             listed_composed: Fact::Measured(ListedForm::AsGiven),
             listed_decomposed: Fact::Measured(ListedForm::AsGiven),
             trailing_dot: Fact::Measured(NameAnswer::Kept),
@@ -1252,7 +1311,8 @@ pub mod expected {
     }
 
     /// APFS as macOS formats it by default: case and form are one name,
-    /// names kept as given, a birth time pulled back by a modification
+    /// case by Unicode's full folding (GitHub run 47503601807: `ß`, `ẞ`
+    /// and `ss` one name, the long s one with `s`), names kept as given, a birth time pulled back by a modification
     /// time set before it, numbers never seen again.
     #[must_use]
     pub fn apfs() -> VolumeFacts {
@@ -1282,7 +1342,9 @@ pub mod expected {
     /// U+2000 to U+2FFF left undecomposed, so the Angstrom sign (U+212B)
     /// and a composed `Å` are two names while a composed and a decomposed
     /// `é` are one. Not measured on a real disk here (no HFS+ volume on the
-    /// test machines); the answers follow the format's documentation.
+    /// test machines); the answers follow the format's documentation, and
+    /// its case answers are APFS's, unasked (the Angstrom answer refuses
+    /// the volume before they are read).
     #[must_use]
     pub fn hfs_plus() -> VolumeFacts {
         let mut f = apfs();
@@ -1317,6 +1379,8 @@ pub mod expected {
             accented_case_one_name: Fact::Measured(true),
             forms_one_name: Fact::Measured(false),
             angstrom_one_name: Fact::Measured(false),
+            long_s_one_name: Fact::Measured(false),
+            sharp_s_one_name: Fact::Measured(false),
             listed_composed: Fact::Measured(ListedForm::AsGiven),
             listed_decomposed: Fact::Measured(ListedForm::AsGiven),
             trailing_dot: Fact::Measured(NameAnswer::StoredAs("U+0064 U+006F U+0074".into())),

@@ -468,7 +468,7 @@ fn random_case(
     remotes: &[Change],
     crash: Option<usize>,
 ) -> Result<(), TestCaseError> {
-    let strict = !rules.case_insensitive;
+    let strict = !rules.case_insensitive();
     let mut w = World::new(seed, rules);
     let mut saved = initial(&mut w);
     let e = Engine::new(new_store(&mut w), World::config(rules)).expect("ok");
@@ -503,7 +503,7 @@ fn midway_case(
     later: &[Change],
     after: usize,
 ) -> Result<(), TestCaseError> {
-    let strict = !rules.case_insensitive;
+    let strict = !rules.case_insensitive();
     let mut w = World::new(seed, rules);
     let mut saved = initial(&mut w);
     let e = Engine::new(new_store(&mut w), World::config(rules)).expect("ok");

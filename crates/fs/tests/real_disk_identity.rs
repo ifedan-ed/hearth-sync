@@ -49,7 +49,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hearth_sync_core::fs::{EntryKind, Meta};
 use hearth_sync_core::ids::FileId;
-use hearth_sync_core::names::{VolumeRules, key_of_str};
+use hearth_sync_core::names::{VolumeRules, key_of_str, to_nfc};
 use hearth_sync_fs::identity;
 
 mod common;
@@ -1501,12 +1501,12 @@ fn two_spellings_of_a_name_are_what_the_engines_rules_say(v: &Volume) {
         let seen = TwoSpellings::make(v, &format!("names {i}"), first, second);
         let one_by_rules = match differ {
             Differ::Form => !RULES.forms_distinct,
-            Differ::Case => RULES.case_insensitive,
+            Differ::Case => RULES.case_insensitive(),
         };
         let one_for_sync = key_of_str(first, &RULES) == key_of_str(second, &RULES);
         say(&format!(
             "{}: names, {what}: first [{}], second [{}]: {}; the engine's rules: {} on the \
-             volume (forms_distinct {}, case_insensitive {}), {} for sync",
+             volume (forms_distinct {}, case {:?}), {} for sync",
             v.label,
             code_points(first),
             code_points(second),
@@ -1517,7 +1517,7 @@ fn two_spellings_of_a_name_are_what_the_engines_rules_say(v: &Volume) {
                 "two names"
             },
             RULES.forms_distinct,
-            RULES.case_insensitive,
+            RULES.case,
             if one_for_sync {
                 "one name"
             } else {
@@ -1533,47 +1533,47 @@ fn two_spellings_of_a_name_are_what_the_engines_rules_say(v: &Volume) {
     );
 }
 
-/// Letters whose case the systems may compare otherwise than Unicode's
+/// Letters whose case the systems compare otherwise than Unicode's
 /// simple case folding: the Kelvin sign, the long s, the sharp s and its
-/// capital, the Turkish dotless and dotted i. Each pair with what the
-/// lead ruled each system holds, until measured (2026-12-05): ext4 two
-/// names for every pair; APFS two unless shown otherwise; NTFS two for
-/// the first five (its upper-case table maps one UTF-16 unit to one), and
-/// one for the dotless i against `I` and `i` (the eighth review's N3: the
-/// table upper-cases `ı` to `I`). Order: (Linux, macOS, Windows), true
-/// for one name.
+/// capital, the Turkish dotless and dotted i. Each pair as measured
+/// (GitHub run 47503601807, 2026-12-05; the lead's ruling that each
+/// system's key follows the measurement): ext4 two names for every pair;
+/// APFS one for the first five (Unicode's full folding) and two for the
+/// dotless and dotted i; NTFS two for all nine, on both drives (its
+/// upper-case table maps nothing outside ASCII into it and no letter to
+/// several). Order: (Linux, macOS, Windows), true for one name.
 const LETTERS: [(&str, &str, &str, [bool; 3]); 9] = [
-    ("the Kelvin sign", "K\u{212a}", "kk", [false, false, false]),
-    ("the long s", "\u{17f}.txt", "s.txt", [false, false, false]),
+    ("the Kelvin sign", "K\u{212a}", "kk", [false, true, false]),
+    ("the long s", "\u{17f}.txt", "s.txt", [false, true, false]),
     (
         "the sharp s and SS",
         "Stra\u{df}e",
         "STRASSE",
-        [false, false, false],
+        [false, true, false],
     ),
     (
         "the capital sharp s and ss",
         "\u{1e9e}.txt",
         "ss.txt",
-        [false, false, false],
+        [false, true, false],
     ),
     (
         "the capital and the small sharp s",
         "\u{1e9e}.txt",
         "\u{df}.txt",
-        [false, false, false],
+        [false, true, false],
     ),
     (
         "the dotless i and I",
         "\u{131}.txt",
         "I.txt",
-        [false, false, true],
+        [false, false, false],
     ),
     (
         "the dotless i and i",
         "\u{131}.txt",
         "i.txt",
-        [false, false, true],
+        [false, false, false],
     ),
     (
         "the dotted capital I and i",
@@ -1590,10 +1590,14 @@ const LETTERS: [(&str, &str, &str, [bool; 3]); 9] = [
 ];
 
 /// The letters above, made as two spellings each (`TwoSpellings`), held
-/// to the lead's ruling for this system. The engine's own answer (its
-/// name key for this system, `key_of_str` with `RULES`) is printed beside
-/// each, not asserted: where the measurement and the engine differ, the
-/// engine's comparison is changed by a ruling, with a core test first.
+/// to the measurement for this system, and the engine's own answer (its
+/// name key for this system, `key_of_str` with `RULES`) held to it too:
+/// the regression of the keys on every system. One pair is exempt from
+/// the second where the volume says two: the Kelvin sign is canonically
+/// the letter K, so `K\u{212a}` and `KK` are one name in NFC, which is
+/// how Hearth holds names, and the engine takes names one in NFC as one
+/// name everywhere (`names::name_key`; as the Angstrom sign on NTFS); the
+/// second is listed as a clash, never synced over the first.
 fn letters_systems_compare_otherwise_are_one_name_or_two_as_ruled(v: &Volume) {
     let column = if cfg!(target_os = "macos") {
         1
@@ -1623,11 +1627,25 @@ fn letters_systems_compare_otherwise_are_one_name_or_two_as_ruled(v: &Volume) {
                 "two names"
             },
         ));
-        wrong.extend(seen.against(what, ruled[column], "the ruling"));
+        wrong.extend(seen.against(what, ruled[column], "the measurement"));
+        // A spelling NFC changes (the Kelvin sign): one name for sync
+        // where the volume keeps two is the engine's rule, not a fault.
+        let nfc_changes = to_nfc(first) != first || to_nfc(second) != second;
+        if one_for_the_engine != ruled[column] && !(one_for_the_engine && nfc_changes) {
+            wrong.push(format!(
+                "{what}: the engine's key says {}, the volume {}",
+                if one_for_the_engine {
+                    "one name"
+                } else {
+                    "two names"
+                },
+                if ruled[column] { "one" } else { "two" },
+            ));
+        }
     }
     assert!(
         wrong.is_empty(),
-        "{}: the volume answers otherwise than ruled: {wrong:#?}",
+        "{}: the volume or the engine's key answers otherwise than measured: {wrong:#?}",
         v.label
     );
 }

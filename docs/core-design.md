@@ -401,18 +401,35 @@ compare otherwise than Unicode's simple case folding: the Kelvin sign
 (`K\u{212A}` against `kk`), the long s, `Straße` against `STRASSE`, the
 capital sharp s against `ss` and against `ß`, the dotless `ı` against
 `I` and `i`, the dotted `İ` against `i` and `I`. It holds each system to
-the lead's ruling until measured (ext4 two names for all; APFS two;
-NTFS two, but one for `ı` against `I` and `i`, the eighth review's N3:
-its upper-case table maps one UTF-16 unit to one), and prints the
-engine's own key beside each, unasserted. The engine's key on a
-case-insensitive volume is NFC, then Unicode's simple case folding
-(`names::key_of_str`), not NTFS's upper-case table: they differ for `ı`
-(folding keeps it, upper-casing makes it `I`) and `ẞ` (folding makes it
-`ß`, upper-casing keeps both), and NFC makes the Kelvin sign `K` before
-any comparison. Where a measurement shows the disk otherwise than the
-key, the key is changed by a ruling (a migration of the stored keys),
-with a core test first. ext4 answers as ruled (2026-12-05); APFS and
-NTFS wait for a CI run.
+what GitHub run 47503601807 measured (ext4 two names for all; APFS one
+for the first five, two for the four i pairs; NTFS two for all nine, on
+both drives), and the engine's key to the same, but for the Kelvin
+sign, which NFC makes `K` before any comparison (names one in NFC are
+one name for sync everywhere).
+
+The engine's key (`names::key_of_str`) is the NFC name, then, by the
+volume's `CaseRule` (the lead's ruling of 2026-12-05, each system's key
+following its measurement):
+
+- `Sensitive` (ext4): nothing more.
+- `Upcase` (NTFS, FAT): each character to its simple upper case where
+  that is one character of the Basic Multilingual Plane, except into
+  ASCII from outside it (`ı` and `ſ` stay themselves, measured).
+- `Folded` (APFS): the decomposed name, each character by Unicode's full
+  folding (CaseFolding.txt statuses C and F: `ß` and `ẞ` to `ss`, `ſ` to
+  `s`, `İ` to `i` and its dot), composed again.
+
+The probe tells the rule by two questions besides `a`/`A` and `é`/`É`:
+`ſ` against `s` and `ß` against `ss` (`long_s_one_name`,
+`sharp_s_one_name`, question set 3): both one name is `Folded`, both two
+`Upcase` where case is folded, `Sensitive` where it is not; any other
+answer is refused. The stored keys carry the rule they were built by
+(`MetaKey::NameKeys`, `VolumeRules::key_rule`): a start under another
+rule, or a store from before the rule was stored, builds every local
+row's key again in one batch before the scan
+(`Engine::name_keys_for_these_rules`). No schema change: the keys are a
+column the engine writes, and the store cannot build them, not knowing
+the volume.
 
 What the real disks answered (the runs of 2026-12-05 on CI's three
 systems and on the test machine). Each line is asserted by a scene, so
@@ -1718,10 +1735,14 @@ from the folder's mode and ACL.
 The fake's volume with Windows' rules compares names as NTFS does, by
 code points through an upper-case table with no normalisation
 (`NameCompare::CodePoints`), so two Unicode forms of one name are two
-files on it, as measured on NTFS (the lead's ruling of 2026-12-05). Its
-other case-insensitive volume (macOS' rules) compares by the engine's
-own key (NFC, then simple case folding), as APFS does. A test may set
-`FakeFs::names` to build the other combination.
+files on it, as measured on NTFS (the lead's ruling of 2026-12-05); its
+table is the kit's own reading of NTFS's (nothing outside ASCII
+upper-cased into it, nothing beyond the Basic Multilingual Plane). Its
+other case-insensitive volume (macOS' rules, `NameCompare::Folded`)
+compares by the kit's own reading of APFS (decomposed, Unicode's full
+folding read from CaseFolding.txt), apart from the engine's key, so a
+scene shows where the two differ. A test may set `FakeFs::names` to
+build the other combination.
 
 ### `Remote`: Hearth's sync API
 

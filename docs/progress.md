@@ -75,6 +75,12 @@ types of the core changed, AGENTS.md):
   the item's place (a fifth field, a `String`); `Write::DelMassCounted`
   and `Store::mass_counted_at(mount, side, place)` (required) are new;
   `MassItem::place` is new and `MassItem` is no longer `Copy`.
+- The keys by each system's case (the lead's ruling after GitHub run
+  47503601807): `VolumeRules::case_insensitive` is now a method; the
+  field is `VolumeRules::case: names::CaseRule` (`Sensitive`, `Upcase`,
+  `Folded`); `VolumeRules::key_rule` is new; `VolumeFacts` has
+  `long_s_one_name` and `sharp_s_one_name`, and `volume::QUESTIONS` is
+  3; `store::MetaKey::NameKeys` is new (`MetaKey::ALL` has 20).
 - The probe (the HFS+ finding): `VolumeRules::max_name_nfd_utf16` and
   `names::nfd_utf16_len` are new; `VolumeFacts::three_byte_255` is a new
   fact and `volume::QUESTIONS` is 2 (a record of set 1 is compared on the
