@@ -975,6 +975,9 @@ pub struct StepFacts<'a> {
     pub mass_change_count: u64,
     /// ...and more than this many per mille of the mount's synced files.
     pub mass_change_per_mille: u64,
+    /// The device's ignore patterns (`Config::ignore`): a place sync
+    /// ignores is no place of a synced item (R16).
+    pub ignore: &'a [String],
     /// The step's number.
     pub tick: u64,
     /// The device's time on when the step was judged (ns): its monotonic
@@ -1989,6 +1992,14 @@ fn copy_before_delete_across_the_edge(f: &StepFacts<'_>, out: &mut Vec<Found>) {
         let Some(from) = &l.path else { continue };
         let Some(at) = item_place(f, l) else { continue };
         if !f.hearth_now.crosses_the_edge(from, &at) {
+            continue;
+        }
+        // A move to a name sync ignores takes the item out of sync: a
+        // delete on Hearth, the device keeping the file (R16; the lead
+        // on quick 21746, 2026-12-05). No copy is owed there.
+        let (ignore, _) = IgnoreRules::new(f.ignore);
+        let parts: Vec<&str> = at.split('/').collect();
+        if ignore.is_ignored(&parts, f.disk.is_folder(&LocalPath::from_strs(&parts))) {
             continue;
         }
         let at_nfc: String = at.nfc().collect();
@@ -4932,6 +4943,7 @@ mod tests {
                 person_moves: &BTreeSet::new(),
                 mass_change_count: 50,
                 mass_change_per_mille: 250,
+                ignore: &[],
                 replaced_meanwhile: &BTreeSet::new(),
                 written_meanwhile: &[],
                 tick: 7,

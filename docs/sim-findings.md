@@ -25,6 +25,32 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The fresh range 21600 to 21999 on fec9055 (core-fix 4166c7e, model-fix b7d62d4)
+
+The final set's dry run (.work/final-set/fec9055/; the shrunk texts in
+sim-final-out/fresh-21600/). Eight seeds fail; kept out of the lists
+until the final heads (the lead).
+
+- 21655 (the model's I3; the engine's by the lead): a synced file the
+  disk then refuses to read, and the database deleted: on the resync the
+  engine records the file as synced with Hearth's content, without
+  having read it, and lists nothing.
+- 21773 (the world's I10 and I8, the model's I10; the engine's): on
+  FAT two files whose names are one name once composed (U+212B and
+  U+00C5 "Ångström"); one goes up and the web renames it away; the
+  other stays listed `name_clash` and never goes up.
+- 21746 (the world's edge rule; the simulator's): a file moved across
+  the primary store's edge to a name sync ignores is out of sync (R16),
+  a delete on Hearth; the rule now leaves out an ignored target.
+  Archived fixed: seeds/sim-a-move-to-an-ignored-name-across-the-edge-is-a-delete.txt.
+- 21844 (the model's I3; the model's by the lead): a download whose
+  read-back the disk refuses is synced with what the engine wrote.
+- 21784 (M3 again), 21973 (the model's I2: a file in use whose folder
+  is renamed by case), 21813 (the model's I10 on a `mount_place_taken`
+  the rulings give), 21612 (the model's I8: a stale row of a file the
+  person renamed to a refused name while another device made the name a
+  folder): for the model's author to class.
+
 ## The reading on core-fix 6947237 and model-fix 0ba826b (sim-final, 2026-12-05)
 
 The quick sets on e063950 (the two merges, the judges unchanged; the

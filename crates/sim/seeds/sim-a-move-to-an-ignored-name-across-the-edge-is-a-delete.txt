@@ -1,0 +1,14 @@
+# found: on sim-final fec9055 with core-fix 4166c7e and model-fix b7d62d4 (the fresh range 21600, seed 21746, shrunk 16 -> 5 ops): the world's edge rule reported a move across the primary store's edge to a name sync ignores, which takes the file out of sync (R16).
+# fixed: the world's edge rule leaves out a target sync ignores (the lead, 2026-12-05); a simulator fault.
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 21746
+device "Desk" apfs +0
+mount "Ext" trash=no versions=no perms=31 at-start=yes kind=external
+---
+settle
+"Desk" allow-mount "Ext"
+settle
+"Desk" create "Ext/n2.pdf" c3
+"Desk" rename "Ext/n2.pdf" "Thumbs.db"
