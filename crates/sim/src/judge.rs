@@ -1156,6 +1156,10 @@ pub struct StepFacts<'a> {
     /// content Hearth replaced or removed, by a change another side made,
     /// is no loss (I1). Content Hearth never had stays protected.
     pub hearth_took: &'a BTreeMap<Hash, BTreeSet<String>>,
+    /// Of those, the contents that left an outside storage (`external`,
+    /// `remote`): R55 as the owner amended it (2026-12-06) keeps the
+    /// computer's trash there, so I1 still holds them.
+    pub outside_took: &'a BTreeSet<Hash>,
     /// The requests the step made, in order.
     pub requests: &'a [Logged],
     /// The items (file ids) this device's person moved or renamed since
@@ -1404,9 +1408,13 @@ fn parked_node(p: &LocalPath) -> Option<u64> {
 /// disk name it) that a change made on Hearth by another side (the web,
 /// the operator, another device) took out of Hearth's files, versions and
 /// trash is no loss when the device takes Hearth's state. A content Hearth
-/// never received is never covered: it is not in `hearth_took`.
+/// never received is never covered: it is not in `hearth_took`. R55 as the
+/// owner amended it the same day: on outside storage (`external`,
+/// `remote`) the device keeps the computer's trash, so a content that left
+/// one is still held to I1 (`outside_took`).
 fn taken_by_hearth(f: &StepFacts<'_>, synced: &BTreeSet<Hash>, h: Hash) -> bool {
     synced.contains(&h)
+        && !f.outside_took.contains(&h)
         && f.hearth_took
             .get(&h)
             .is_some_and(|who| who.iter().any(|d| d != f.device))
@@ -5264,6 +5272,7 @@ mod tests {
         // judges have nothing to say here.
         let hearth_now = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
         let took = TOOK.with(|t| t.borrow().clone());
+        let outside = OUTSIDE.with(|t| t.borrow().clone());
         step(
             w,
             &StepFacts {
@@ -5284,6 +5293,7 @@ mod tests {
                 unverified: &unverified,
                 let_go,
                 hearth_took: &took,
+                outside_took: &outside,
                 requests,
                 person_moves: &BTreeSet::new(),
                 mass_change_count: 50,
@@ -5304,6 +5314,10 @@ mod tests {
         /// (`StepFacts::hearth_took`).
         static TOOK: std::cell::RefCell<BTreeMap<Hash, BTreeSet<String>>> =
             const { std::cell::RefCell::new(BTreeMap::new()) };
+        /// What left an outside storage, for the helpers
+        /// (`StepFacts::outside_took`).
+        static OUTSIDE: std::cell::RefCell<BTreeSet<Hash>> =
+            const { std::cell::RefCell::new(BTreeSet::new()) };
     }
 
     fn kinds(found: &[Found]) -> Vec<&'static str> {
@@ -5398,6 +5412,10 @@ mod tests {
         assert_none(&judge(&synced, "Desk"));
         assert_eq!(judge(&synced, "Lap"), ["I1"], "this device's own change");
         assert_eq!(judge(&obs(&[]), "hearth"), ["I1"], "never synced here");
+        // R55 as amended: outside storage keeps the computer's trash.
+        OUTSIDE.with(|t| t.borrow_mut().insert(Hash::of(b"mine")));
+        assert_eq!(judge(&synced, "hearth"), ["I1"], "left an outside storage");
+        OUTSIDE.with(|t| t.borrow_mut().clear());
     }
 
     /// I1 since R52: a file the engine takes away from its temporary name

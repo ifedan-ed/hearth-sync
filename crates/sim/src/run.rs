@@ -617,6 +617,11 @@ pub struct World<'r> {
     /// Hearth's state; synced content Hearth replaced or removed is no
     /// loss for any other device (`judge::StepFacts::hearth_took`).
     hearth_took: BTreeMap<Hash, BTreeSet<String>>,
+    /// Of those, the contents that left an outside storage (a mount of
+    /// kind `external` or `remote`): there the device keeps the computer's
+    /// trash (R55 as amended by the owner, 2026-12-06), so they are still
+    /// judged by I1.
+    outside_took: BTreeSet<Hash>,
     /// The steps and requests of the settle in progress, counted by
     /// device and by what they were (a request's name and outcome, or how
     /// a step ended): what a run that does not settle is busy with.
@@ -805,6 +810,7 @@ impl<'r> World<'r> {
             unverified: BTreeSet::new(),
             outside_changed: BTreeSet::new(),
             hearth_took: BTreeMap::new(),
+            outside_took: BTreeSet::new(),
             settle_tally: BTreeMap::new(),
             races_armed: 0,
             person_names: BTreeSet::new(),
@@ -873,20 +879,26 @@ impl<'r> World<'r> {
             .unwrap_or_else(|| panic!("the scenario names a device it does not have: {name:?}"))
     }
 
-    /// Hearth's files, versions and trash now (`Hearth::all_hashes`).
-    fn hearth_files(&self) -> BTreeSet<Hash> {
-        self.hearth.borrow().all_hashes()
+    /// Hearth's files, versions and trash now (`Hearth::all_hashes`), and
+    /// the contents of the files on outside storage.
+    fn hearth_files(&self) -> (BTreeSet<Hash>, BTreeSet<Hash>) {
+        let h = self.hearth.borrow();
+        (h.all_hashes(), h.outside_hashes())
     }
 
     /// What a change made on Hearth (the web, the operator) took out of
-    /// Hearth's files, versions and trash since `before` (`hearth_took`).
-    fn hearth_changed_from(&mut self, before: &BTreeSet<Hash>) {
-        let now = self.hearth_files();
-        for h in before.difference(&now) {
+    /// Hearth's files, versions and trash since `before` (`hearth_took`,
+    /// `outside_took`).
+    fn hearth_changed_from(&mut self, before: &(BTreeSet<Hash>, BTreeSet<Hash>)) {
+        let (now, _) = self.hearth_files();
+        for h in before.0.difference(&now) {
             self.hearth_took
                 .entry(*h)
                 .or_default()
                 .insert("hearth".to_owned());
+            if before.1.contains(h) {
+                self.outside_took.insert(*h);
+            }
         }
     }
 
@@ -1974,6 +1986,7 @@ impl<'r> World<'r> {
             unverified: &self.unverified,
             let_go: &self.outside_changed,
             hearth_took: &self.hearth_took,
+            outside_took: &self.outside_took,
             mass_change_count: dev.cfg.mass_change_count,
             mass_change_per_mille: dev.cfg.mass_change_per_mille,
             ignore: &dev.cfg.ignore,
@@ -2036,6 +2049,9 @@ impl<'r> World<'r> {
                     .entry(r.hash)
                     .or_default()
                     .insert(name.clone());
+                if self.hearth.borrow().on_outside_storage(&r.path) {
+                    self.outside_took.insert(r.hash);
+                }
             }
         }
         self.find_all(Judge::World, Some(&name), all);
