@@ -657,6 +657,24 @@ pause already showed) is followed back to where the pause showed it
 its folder takes along) stays approved while nobody else wrote at its
 path or a folder above it (seed 3183).
 
+The lead's ruling of 2026-12-05 on MQ12 (the simulator's seed 20619):
+"MQ12 as written stands (an approved item whose place or content
+changed after the confirmation counts afresh), but 'changed' binds a
+device from the moment it has HEARD of the change: a Changes answer it
+received (or its own look, for a change on its disk). A step it carries
+out under the approval before that news reached it is covered, exactly
+as R1's count is made from what the device knows when it plans (the
+21253 ruling)." Built in `ApprovalWatch`: a write of another device, the
+web or the operator binds the approval from the device's next changes
+(or tree) answer after it (`unheard`); the person's changes on the
+disk bind it at once, as the engine's looks follow its disk. The
+stand-in reads the changes whenever another's write changed Hearth
+since its last read (`Dev::news`), also where Hearth's tree ends as it
+was (an entry moved away and back: `review3_m4_*`).
+`ruling_mq12_an_approval_holds_until_the_device_hears_of_the_change`
+(the move unheard: covered; heard: the replaces after the answer count
+afresh, reported without a pause).
+
 ### R1's quiet day (Maintainer, 2026-11-28; the plan at Hearth main 6ed0732a)
 
 The plan's text: "R1, the quiet day (Maintainer, 2026-11-28: 'fewer
