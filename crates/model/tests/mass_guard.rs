@@ -32,6 +32,7 @@
 #[allow(dead_code)]
 mod common;
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use common::{Mutant, run};
@@ -651,6 +652,75 @@ fn a_file_removed_restored_and_removed_again_counts_once() {
         lines(0, 30, |i| format!("web delete \"M/f{i}.txt\"")),
     );
     let t = run(&scenario(ONE, &ops), Mutant::None);
+    assert_eq!(all_found(&t), "");
+    assert_eq!(pauses(&t, "A").len(), 0, "{}", all_found(&t));
+}
+
+/// The scene of the lead's R1 ruling on the engine's case e2 ("a counted
+/// change belongs to the mount the file is in when the change is carried
+/// out"), its device side: `files` files in the share `Team`, synced;
+/// offline, Hearth moves the mount to `x` and the web removes 60 of them
+/// there; online, the device's round takes the 60 away while its folder
+/// is still at `Team` (removals go before moves, 3.7) and then moves it.
+/// Home holds `M` with `home` files.
+fn moved_mount_scene(files: usize, home: usize) -> Scenario {
+    let home = if home > 0 {
+        home_files(home)
+    } else {
+        String::new()
+    };
+    let team = lines(5000, files, |i| {
+        format!("web create \"Team/t{i}.txt\" c{i}")
+    });
+    let ops = format!(
+        "{home}{team}settle\nfault \"A\" offline\nadmin mount-move \"Team\" \"x\"\n{}fault \"A\" online\nconfirm \"A\"\nsettle",
+        lines(5000, 60, |i| format!("web delete \"x/t{i}.txt\"")),
+    );
+    scenario(
+        &format!("{ONE}\nmount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=share"),
+        &ops,
+    )
+}
+
+/// The mounts the mass-change pauses of `device` in `t` name, by side.
+fn paused_mounts(t: &Trace, device: &str) -> BTreeSet<(String, String)> {
+    t.steps
+        .iter()
+        .filter_map(|s| s.after.device(device))
+        .filter(|d| d.paused.as_deref() == Some("mass_change"))
+        .flat_map(|d| d.pause_crossings.iter().flatten())
+        .map(|c| (c.side.clone(), c.mount.clone()))
+        .collect()
+}
+
+/// The R1 ruling on case e2, device side: the 60 removals the device
+/// carries out at `Team/...` after Hearth moved the mount to `x` are the
+/// mount's (all 60 of its files): it asks, naming the disk's side of `x`,
+/// and an engine that asks nothing is reported. 2b3c164 placed each
+/// removal by its disk path in Hearth's tree, home (60 of 1,060), so the
+/// stand-in asked nothing and the checker said nothing: the wrong run
+/// passed.
+#[test]
+fn r1_a_removal_in_a_mount_hearth_moved_counts_in_that_mount() {
+    let t = run(&moved_mount_scene(60, 1000), Mutant::None);
+    assert_eq!(all_found(&t), "");
+    assert_eq!(pauses(&t, "A").len(), 1, "{}", all_found(&t));
+    assert_eq!(
+        paused_mounts(&t, "A"),
+        BTreeSet::from([("device".to_string(), "x".to_string())])
+    );
+    let wrong = without_pause(t, "A", 0);
+    assert!(reported(&wrong, UNASKED), "{}", all_found(&wrong));
+}
+
+/// Its twin, the line: the same 60 removals of a mount of 300 files are
+/// 60 of 300 in `x`, below a quarter: no question, and none reported.
+/// 2b3c164 read the line by the rows' paths too: the 300 files counted in
+/// no mount (their paths in home, their places heard in `x`), so 60
+/// removals in home of 100 asked.
+#[test]
+fn r1_the_line_of_a_mount_hearth_moved_holds_its_files_where_the_device_has_them() {
+    let t = run(&moved_mount_scene(300, 100), Mutant::None);
     assert_eq!(all_found(&t), "");
     assert_eq!(pauses(&t, "A").len(), 0, "{}", all_found(&t));
 }
