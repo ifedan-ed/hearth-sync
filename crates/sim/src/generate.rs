@@ -56,11 +56,14 @@ use crate::volume::VolumeKind;
 
 /// The volumes a generated device's root is on: every kind but FAT (NFS,
 /// without birth times, among them: its runs are judged by the world and
-/// the engine only, as the model has no such volume yet).
+/// the engine only, as the model has no such volume yet) and HFS+, which
+/// the engine refuses at set-up until a real disk is measured (the lead's
+/// ruling on the eighth review's N2). APFS stands twice, in HFS+'s old
+/// place, so every other draw of a seed stays as it was.
 const ROOT_VOLUMES: [VolumeKind; 5] = [
     VolumeKind::Ext4,
     VolumeKind::Apfs,
-    VolumeKind::HfsPlus,
+    VolumeKind::Apfs,
     VolumeKind::Ntfs,
     VolumeKind::Nfs,
 ];
@@ -135,7 +138,7 @@ pub fn names_scenarios() -> Vec<(String, Scenario)> {
         "names/from-hearth-to-every-volume".to_owned(),
         Scenario {
             seed: 0,
-            devices: VolumeKind::ALL.iter().map(|v| dev(*v)).collect(),
+            devices: VolumeKind::SYNCED.iter().map(|v| dev(*v)).collect(),
             mounts: Vec::new(),
             ops,
             // Every name is tried on every volume: one the volume or
@@ -143,7 +146,7 @@ pub fn names_scenarios() -> Vec<(String, Scenario)> {
             acts_may_fail: true,
         },
     ));
-    for v in VolumeKind::ALL {
+    for v in VolumeKind::SYNCED {
         let d = dev(v);
         let mut ops = vec![Op::Settle];
         for (i, n) in names.iter().enumerate() {

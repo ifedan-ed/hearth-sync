@@ -1,7 +1,8 @@
-# The simulator's own fault (quick seed 20437 on c176228): on NTFS the
-# engine's estimate of the volume's names folds "Straße" and "STRAẞE"
-# together (plan 3.17, R7), so the second is listed `name_clash` and never
-# comes down. The person deletes the folder holding both. What the device
+# The simulator's own fault (quick seed 20437 on c176228): on a volume
+# that holds "Straße" and "STRAẞE" as one name (APFS, measured; first
+# written for NTFS, which the engine then took to fold them, and which
+# holds them as two since the measured table), the second is listed
+# `name_clash` and never comes down. The person deletes the folder holding both. What the device
 # does not hold as synced it does not delete on Hearth, and the folders
 # above it stay (R21 part 3): "STRAẞE" and "d1" stay on Hearth. Once
 # "Straße" is gone the clash is gone, and the device rightly takes in
@@ -11,7 +12,7 @@
 # keeps what the device listed as not synced when its person deleted.
 hearth-sync-scenario 2
 seed 0
-device "Desk" ntfs +0
+device "Desk" apfs +0
 ---
 web mkdir "d1"
 web create "d1/Stra\u{df}e" c9

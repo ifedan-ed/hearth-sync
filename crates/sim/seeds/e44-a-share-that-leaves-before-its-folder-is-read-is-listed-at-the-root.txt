@@ -6,7 +6,7 @@
 # status: fixed
 hearth-sync-scenario 1
 seed 73
-device "My:PC|with a name over thirty characters" hfsplus +46800
+device "My:PC|with a name over thirty characters" apfs +46800
 mount "Team" trash=yes versions=no perms=31 at-start=yes
 ---
 fault "My:PC|with a name over thirty characters" online
