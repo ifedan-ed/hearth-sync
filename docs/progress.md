@@ -2,6 +2,50 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (night): the tenth review answered (sync-model, branch model-fix, not merged)
+
+docs/reviews/2026-12-05-model-delta-3.md (review-model9 a7bfd89, merged).
+Each fix failed first with the reviewer's probe on the head before it
+(logs in .work/logs3); docs/model.md has a section for each.
+
+| Finding | Commit | Probe (failing first) |
+| --- | --- | --- |
+| 1 (blocking), 2, 3 | 3b3f891 | `review10_readings_finding_1..3` (rd10-old.log) |
+| 4 (case (b) half), 5 | c069d44 | `review10_mounts_finding_1_case_b_*`, `_finding_3_*` (f45-old.log); the share-at-its-place half is older and open |
+| 6 | ba36fee | `review10_rights_finding_3_*` (f6-old.log) |
+| 7 | 4a4eca6 | `review10_refuse_*` |
+| 8 | 3109fe0 | `review10_rights_finding_2_*` (f8-old.log) |
+| 9 | 56f95ba | `review10_rights_finding_6_*` (2; f9b-old.log) |
+
+Also the deny-end scenes (664d048). The notes, answered:
+
+- 10: the two reading guards matter only where the exact outcome is off;
+  since 4a4eca6 that is far rarer (a set-aside place). Their tests stand.
+- 11: as the review says, limit 1 as written; nothing to change.
+- 12: by the lead's ruling, a departed share's folder its person renames
+  away and back is the same folder: `History::removed_since` asks that
+  the folder now there is not that one moved back (by identity,
+  `earlier_places`). `review10_mounts_note_12_*` (failing on 56f95ba:
+  n12-old.log).
+- 13: the two runs count for nothing, as the review says.
+- 14: docs/model.md's E36 text fixed; docs/model-needs.md says where
+  `sim_21844_*` puts the denial and what the model does not judge.
+  Regressions at this head: 678.
+- 15, the four mutants: `no-strip-in-copy-of` is now noticed by
+  `name::tests::a_copy_of_a_copy_is_a_copy_of_the_original`;
+  `left-here-removals-ignored` by
+  `review9_finding_7_the_new_folders_leftover_listing_is_untrue`;
+  `i9-person-names-every-rename` by the ninth review's probe
+  `review9_finding_5_a_copy_a_person_moved_*` (no longer ignored, in the
+  review9 suite); `known-any-place` changes nothing that can pass: the
+  reason is written at the code (check.rs, `from_the_mounts_own_folder`).
+  Logs .work/m9/logs15.
+- 16: read only, as the review says.
+
+Not yet: the property spans with every change (the rule: two spans of
+2,000 seeds, release, `MODEL_REQUIRE_CELLS=1`, before a head is called
+done), the merge of model-fix-guard and of model-proof-seeds.
+
 ## 2026-12-05 (evening): the readings' last two mutants and the review's note 10 (sync-model, branch model-fix, not merged)
 
 The lead: build the wrong run each of the readings' two unnoticed guards
