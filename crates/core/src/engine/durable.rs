@@ -625,7 +625,7 @@ mod tests {
         b.push(local(4, Some(2), "old.txt", Kind::File));
         b.push(Write::PutOp(op.clone()));
         store.apply(b).expect("applies");
-        let cfg = Config::recommended("Laptop", VolumeRules::LINUX);
+        let cfg = Config::recommended("Laptop", crate::testkit::kit_volume(VolumeRules::LINUX));
         let mut e = Engine::new(store, cfg).expect("valid settings");
         e.make_durable().expect("flushes");
         e

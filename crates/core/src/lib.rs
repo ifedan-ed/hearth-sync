@@ -49,6 +49,7 @@ pub mod store;
 pub mod testkit;
 pub mod tree;
 pub mod view;
+pub mod volume;
 
 #[cfg(test)]
 mod tests;

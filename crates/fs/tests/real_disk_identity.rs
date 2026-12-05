@@ -8,7 +8,9 @@
 //! these tests are the only proof of what ext4, APFS and NTFS really
 //! answer. Each test names the rule that leans on the fact it checks; a
 //! system that answers otherwise fails here, in a test run, and not on a
-//! person's files.
+//! person's files. One scene holds the volume's comparison of names to
+//! the engine's `VolumeRules` for the system (two Unicode forms, two
+//! cases of one name: one name or two).
 //!
 //! How they run:
 //!
@@ -47,7 +49,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hearth_sync_core::fs::{EntryKind, Meta};
 use hearth_sync_core::ids::FileId;
+use hearth_sync_core::names::{VolumeRules, key_of_str};
 use hearth_sync_fs::identity;
+
+mod common;
+use common::{say, volume_type};
 
 /// The variable naming a folder on a volume without birth times (Linux).
 const NOBIRTH_DIR: &str = "HEARTH_FS_NOBIRTH_DIR";
@@ -59,13 +65,6 @@ const REMAKES: usize = 200;
 /// in case for one name: APFS and NTFS as the runners have them do, ext4
 /// and ext2 do not.
 const CASE_BLIND: bool = cfg!(any(target_os = "macos", windows));
-
-/// One line on the error stream, written past the test harness's capture
-/// so that it shows in the log of a passing run too.
-fn say(line: &str) {
-    let mut err = std::io::stderr().lock();
-    writeln!(err, "real-disk: {line}").expect("the error stream");
-}
 
 /// Whether the volume under test keeps birth times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,98 +279,6 @@ impl Volume {
             );
         }
     }
-}
-
-/// The volume a folder is on, for the log, as the system names it: the
-/// file system's magic number on Linux (with its usual name), its type
-/// name on macOS, and on Windows the volume's root, its file system's
-/// name, its serial number and its flags.
-#[cfg(target_os = "linux")]
-fn volume_type(dir: &Path) -> String {
-    let magic = rustix::fs::statfs(dir).expect("statfs").f_type;
-    let name = match u64::try_from(magic).unwrap_or(0) {
-        0xEF53 => "ext2/ext3/ext4",
-        0x9123_683E => "btrfs",
-        0x5846_5342 => "xfs",
-        0x0102_1994 => "tmpfs",
-        0x794C_7630 => "overlayfs",
-        _ => "another file system",
-    };
-    format!("{name}, statfs type {magic:#x}")
-}
-
-/// See the Linux one: `statfs`'s type name (`apfs`, `hfs`, `msdos`).
-#[cfg(target_os = "macos")]
-fn volume_type(dir: &Path) -> String {
-    let st = rustix::fs::statfs(dir).expect("statfs");
-    // The name is ASCII in a fixed array, ended by a zero.
-    let name: String = st
-        .f_fstypename
-        .iter()
-        .take_while(|c| **c != 0)
-        .map(|c| char::from(c.unsigned_abs()))
-        .collect();
-    format!("{name}, statfs type {:#x}", st.f_type)
-}
-
-/// See the Linux one: `GetVolumePathNameW` for the root of the volume
-/// the folder is on, `GetVolumeInformationW` for what that volume is.
-#[cfg(windows)]
-fn volume_type(dir: &Path) -> String {
-    use std::os::windows::ffi::OsStrExt as _;
-    use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
-
-    /// Room for any volume root and any file system name (`MAX_PATH`
-    /// and one more, as the documentation of both calls asks).
-    const ROOM: u32 = 261;
-    /// The text in a buffer up to its ending zero.
-    fn text(buffer: &[u16]) -> String {
-        let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
-        String::from_utf16_lossy(&buffer[..end])
-    }
-
-    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
-    let mut root = [0u16; ROOM as usize];
-    // SAFETY: `path` is a live buffer ending in a zero, as the call
-    // reads a string; `root` is a live, writable buffer of exactly the
-    // `ROOM` characters the call is told it may write.
-    let ok = unsafe { GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), ROOM) };
-    assert!(
-        ok != 0,
-        "the volume of {}: {}",
-        dir.display(),
-        std::io::Error::last_os_error()
-    );
-    let mut name = [0u16; ROOM as usize];
-    let (mut serial, mut longest_name, mut flags) = (0u32, 0u32, 0u32);
-    // SAFETY: `root` holds the zero-ended string the call above wrote;
-    // no volume label is asked for (a null buffer of length 0, which the
-    // call allows); the three numbers are live, writable `u32`s; `name`
-    // is a live, writable buffer of exactly the `ROOM` characters the
-    // call is told it may write.
-    let ok = unsafe {
-        GetVolumeInformationW(
-            root.as_ptr(),
-            std::ptr::null_mut(),
-            0,
-            &raw mut serial,
-            &raw mut longest_name,
-            &raw mut flags,
-            name.as_mut_ptr(),
-            ROOM,
-        )
-    };
-    assert!(
-        ok != 0,
-        "what the volume {} is: {}",
-        text(&root),
-        std::io::Error::last_os_error()
-    );
-    format!(
-        "{} {}, serial {serial:08x}, flags {flags:#x}",
-        text(&root),
-        text(&name)
-    )
 }
 
 /// Nanoseconds since 1970 now, by the computer's clock.
@@ -1408,6 +1315,178 @@ fn the_engines_swap_moves_both_items_whole(v: &Volume) {
     assert_eq!(v.who(&free), old);
 }
 
+/// The engine's rules for names on the volumes of this system, as the
+/// constants give them: Linux's (ext4, btrfs, xfs), macOS's (APFS) or
+/// Windows' (NTFS). On a real host the engine's rules are built from the
+/// facts the set-up probe measures (`hearth_sync_fs::probe`,
+/// `tests/real_disk_probe.rs`); the constants are what the tests compare
+/// those with, and what the scene of names below holds the disk to.
+const RULES: VolumeRules = if cfg!(target_os = "macos") {
+    VolumeRules::MACOS
+} else if cfg!(windows) {
+    VolumeRules::WINDOWS
+} else {
+    VolumeRules::LINUX
+};
+
+/// How two spellings of a name differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Differ {
+    /// In Unicode form only: one name in NFC, two by code points.
+    Form,
+    /// In the case of a letter only: both in NFC.
+    Case,
+}
+
+/// The pairs of spellings the scene of names makes, each with what it
+/// differs by and a word for the log.
+const SPELLINGS: [(&str, &str, &str, Differ); 4] = [
+    (
+        "the Angstrom sign and a composed A with its ring",
+        "\u{212b}ngstr\u{f6}m",
+        "\u{c5}ngstr\u{f6}m",
+        Differ::Form,
+    ),
+    (
+        "NFC and NFD of one name",
+        "\u{e9}t\u{e9}.txt",
+        "e\u{301}te\u{301}.txt",
+        Differ::Form,
+    ),
+    (
+        "case of ASCII letters",
+        "report.txt",
+        "REPORT.txt",
+        Differ::Case,
+    ),
+    (
+        "case of a non-ASCII letter",
+        "\u{e9}t\u{e9}.txt",
+        "\u{c9}t\u{c9}.txt",
+        Differ::Case,
+    ),
+];
+
+/// A name's code points, for the log: `U+00E9 U+0074 ...`.
+fn code_points(name: &str) -> String {
+    name.chars()
+        .map(|c| format!("U+{:04X}", u32::from(c)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Two spellings of one name, as the person's programs make them: can a
+/// folder hold both at once? For each pair the first is made; the second
+/// is made with create-new semantics (`create_new`: refused if anything
+/// answers to that name); the folder is listed and each name it holds is
+/// printed as stored, by code points; and each spelling is opened to see
+/// which file answers. Every observed value is printed before anything is
+/// judged.
+///
+/// Rule: the engine's `VolumeRules` for this system (`RULES`), which say
+/// what the volume takes as one name: two forms of a name are one where
+/// `forms_distinct` is false (APFS), two where it is true (ext4, and NTFS
+/// as measured on 2026-12-05, the lead's ruling); two cases are one where
+/// `case_insensitive` holds. Where the rules say one name, the second
+/// create must be refused as existing (or reach the first file); where
+/// they say two, both files must stand side by side, each under its own
+/// spelling and answering to it. A system that answers otherwise fails
+/// here: the engine's rules are wrong for it, and that is for a ruling,
+/// not for this test to bend to.
+fn two_spellings_of_a_name_are_what_the_engines_rules_say(v: &Volume) {
+    let mut wrong = Vec::new();
+    for (i, (what, first, second, differ)) in SPELLINGS.into_iter().enumerate() {
+        let folder = v.path(&format!("names {i}"));
+        fs::create_dir(&folder).unwrap();
+        let (a, b) = (folder.join(first), folder.join(second));
+        fs::write(&a, b"first").unwrap();
+        let made = match OpenOptions::new().write(true).create_new(true).open(&b) {
+            Ok(mut f) => {
+                f.write_all(b"second").unwrap();
+                true
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(e) => panic!("{}: making {} failed otherwise: {e}", v.label, b.display()),
+        };
+        let stored: Vec<String> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        // Which file answers to each spelling: its content and number.
+        let answer = |p: &Path| {
+            fs::read(p)
+                .ok()
+                .map(|c| (String::from_utf8_lossy(&c).into_owned(), v.look(p).file_id))
+        };
+        let (by_a, by_b) = (answer(&a), answer(&b));
+        let one_by_rules = match differ {
+            Differ::Form => !RULES.forms_distinct,
+            Differ::Case => RULES.case_insensitive,
+        };
+        let one_for_sync = key_of_str(first, &RULES) == key_of_str(second, &RULES);
+        say(&format!(
+            "{}: names, {what}: first [{}], second [{}]: second create {}; stored {:?}; \
+             the first spelling opens {:?}, the second {:?}; the engine's rules: {} on the \
+             volume (forms_distinct {}, case_insensitive {}), {} for sync",
+            v.label,
+            code_points(first),
+            code_points(second),
+            if made { "made" } else { "refused as existing" },
+            stored.iter().map(|n| code_points(n)).collect::<Vec<_>>(),
+            by_a.as_ref().map(|x| &x.0),
+            by_b.as_ref().map(|x| &x.0),
+            if one_by_rules {
+                "one name"
+            } else {
+                "two names"
+            },
+            RULES.forms_distinct,
+            RULES.case_insensitive,
+            if one_for_sync {
+                "one name"
+            } else {
+                "two names"
+            },
+        ));
+        let first_file = by_a.as_ref().map(|x| x.1);
+        let as_one = stored.len() == 1
+            && by_a.as_ref().map(|x| x.0.as_str()) == Some("first")
+            && by_b.as_ref().map(|x| x.1) == first_file;
+        let as_two = made
+            && stored.len() == 2
+            && stored.iter().any(|n| n == first)
+            && stored.iter().any(|n| n == second)
+            && by_a.as_ref().map(|x| x.0.as_str()) == Some("first")
+            && by_b.as_ref().map(|x| x.0.as_str()) == Some("second")
+            && by_b.as_ref().map(|x| x.1) != first_file;
+        if one_by_rules && !as_one {
+            wrong.push(format!(
+                "{what}: the rules say one name, the volume holds {}",
+                if as_two {
+                    "two"
+                } else {
+                    "neither one nor two cleanly"
+                }
+            ));
+        }
+        if !one_by_rules && !as_two {
+            wrong.push(format!(
+                "{what}: the rules say two names, the volume holds {}",
+                if as_one {
+                    "one"
+                } else {
+                    "neither one nor two cleanly"
+                }
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{}: the volume answers otherwise than the engine's rules for this system: {wrong:#?}",
+        v.label
+    );
+}
+
 /// Each scene as a test on the volume of the build directory, which
 /// keeps birth times; on Linux, as a second test on the volume without
 /// them that `HEARTH_FS_NOBIRTH_DIR` names; on Windows, as a second test
@@ -1467,6 +1546,7 @@ on_real_disks! {
     a_file_and_a_folder_under_one_name_are_never_confused,
     no_two_items_share_a_number_while_both_exist,
     the_change_time_moves_with_a_rename_and_with_a_hidden_edit,
+    two_spellings_of_a_name_are_what_the_engines_rules_say,
     #[cfg(target_os = "linux")]
     the_engines_swap_moves_both_items_whole,
 }

@@ -73,6 +73,7 @@ pub(crate) fn mass_item(
     approved: i64,
     kind: Option<i64>,
     shown: Option<i64>,
+    place: Option<String>,
 ) -> StoreResult<MassItem> {
     let kind = match kind {
         None => None,
@@ -84,6 +85,7 @@ pub(crate) fn mass_item(
         kind,
         approved: approved != 0,
         shown: shown.map(print_of_column),
+        place,
     })
 }
 
