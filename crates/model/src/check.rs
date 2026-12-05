@@ -828,7 +828,8 @@ pub fn check_quota_retry_due(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation>
 pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     // Per device, every entry it has held a synced row of since its base
-    // was last lost: a device that drops its rows takes away nothing the
+    // was last lost (a lost database, a replaced root its person accepted,
+    // a restore): a device that drops its rows takes away nothing the
     // ruling keeps (the tenth review's finding 3: the rule asked only of
     // the rows held at the settled point).
     let mut ever: BTreeMap<String, BTreeSet<EntryId>> = BTreeMap::new();
@@ -857,6 +858,12 @@ pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
             Event::Confirm { device } if replaced.remove(device) => {
                 ever.remove(device);
             }
+            // A restore's resync has no history either (R22, 6.8): every
+            // device's rows are gone with it (seed 2530 of the spans on
+            // 691ec56: the device sent its folder up as new, and Hearth's
+            // item in the folder it cannot hold was read as one it had
+            // synced and taken away).
+            Event::Admin(AdminOp::Restore | AdminOp::RestoreFound) => ever.clear(),
             _ => {}
         }
         for (name, d) in &step.after.devices {
