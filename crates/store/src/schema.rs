@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 20;
+pub(crate) const CURRENT: i64 = 19;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -592,27 +592,6 @@ fn to_v19(conn: &Connection) -> StoreResult<()> {
     step(conn, 18, 19, add)
 }
 
-/// Version 20 (E85): a base keeps whether its node passed out of a mount
-/// that keeps no versions since it was recorded
-/// (`SyncedRow::outside_versions`). A base of an earlier version has not
-/// been marked; it starts unmarked, as every base did before. As version
-/// 19, the step looks for the column first.
-fn to_v20(conn: &Connection) -> StoreResult<()> {
-    let has: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('synced') WHERE name = 'outside_versions'",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(sql_err)?;
-    let add = if has == 0 {
-        "ALTER TABLE synced ADD COLUMN outside_versions INTEGER NOT NULL DEFAULT 0;"
-    } else {
-        ""
-    };
-    step(conn, 19, 20, add)
-}
-
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -662,9 +641,6 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     }
     if version < 19 {
         to_v19(conn)?;
-    }
-    if version < 20 {
-        to_v20(conn)?;
     }
     Ok(())
 }

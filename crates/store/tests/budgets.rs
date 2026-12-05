@@ -141,7 +141,6 @@ fn rows(n: u64, folders: u64, synced: bool) -> Vec<Write> {
             exec: false,
             trashed: None,
             removed_alone: false,
-            outside_versions: false,
         }));
     }
     w

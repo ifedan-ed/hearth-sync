@@ -899,17 +899,13 @@ fn a_removal_planned_before_the_entry_came_back_is_planned_again() {
         w.fs.read_file(&["a.txt"]).as_deref(),
         Some(&b"new content"[..])
     );
-    // Finding 9's basis under R52 (T10c): the old content is in no current
-    // file and in no version (the mount keeps none, and the restore took it
-    // out of Hearth's trash), so the replace put it in the computer's trash;
-    // nothing rests on a record that it was "a current file" any more.
-    assert!(
-        w.fs.trash.iter().any(|t| t.bytes == b"old content"),
-        "{:?}",
-        w.fs.trash
-    );
-    assert!(!w.remote.keeps(&crate::ids::Hash::of(b"old content")));
-    assert_nothing_lost(&w, &[b"old content"]);
+    // The restore and the new content are Hearth's state, taken as they
+    // are (R55, the owner's ruling of 2026-12-06): the old synced content
+    // was replaced on Hearth's own storage, by someone's choice, and is not
+    // kept in the computer's trash; nothing rests on a record that it was
+    // "a current file".
+    assert_empty(&w.fs.trash);
+    assert_nothing_lost(&w, &[b"new content"]);
 }
 
 /// Steps until an operation of this kind is journalled (planned, not yet

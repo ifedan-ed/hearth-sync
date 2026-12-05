@@ -1247,18 +1247,17 @@ copy when the name was taken, and the node is planned again). Both the
 download and the removal are in R24's window while something
 unexamined is under the temporary name; a single fault there keeps the
 file under that name and tries again, never moving it elsewhere. The
-synced content is then removed where Hearth keeps it (a replace on a
-mount with versions or by an identical content; a removal whose entry
-left by a `trashed` marker on a mount with versions, R37 and E61, or whose entry's current file holds the
-same content, or, asked of the hash check, any current file of the mount, E34) and otherwise moved to the computer's trash, as the
-journalled state `Trashing`. "A mount with versions" is the node's
-mount now, held, not left, and keeping versions, for a base that has
-not left a mount without them since it was recorded: a node that passes
-out of a mount that keeps none (rule 4 of the feed, a restore into
-another mount, a departed mount's folder becoming the person's own) has
-its base marked `outside_versions` (schema 20, `Write::MarkOutsideVersions`),
-because the replace or removal may have been made while the entry was
-there (E85). A base recorded afresh starts unmarked. A refusal of the trash undoes the step
+synced content is then removed: Hearth is the source of truth (R55,
+the owner's ruling of 2026-12-06, as R56 amends it). Only on an outside
+storage (a mount of kind `external` or `remote`, contract section 4)
+does the computer's trash keep it: a replace there on a mount without
+versions (unless the replacement is identical), a removal there on a
+mount without a trash, whatever the marker's reason; such a file is
+moved to the computer's trash, as the journalled state `Trashing`. On
+Hearth's own storage (home, shares, team folders, libraries), with
+versions or a trash off and for every `deleted` report, the device
+follows Hearth with no copy. No hash check is asked before any removal,
+a folder the person stopped syncing (3.13) included. A refusal of the trash undoes the step
 (`Restoring`: a removal's file renamed back, written down first; a
 replace swapped back and the downloaded file dropped), and the item is
 listed `no_trash` until it or Hearth's side changes, or the person
@@ -1957,7 +1956,7 @@ rulings_r20_r41.rs, named after the ruling.
 | R33 typing the code, R34 guests | The host's (what it shows) and the server's. A guest's 403 `forbidden` to an item's own request is listed as a refusal like any request the engine got wrong; to a request of the whole root (hello, the mounts, the feed, the wait, the ack) it stops the root, `Paused(Forbidden(message))`, as 14.1 says (`failure::classify_feed`). The host that signs in sees it first. |
 | R35 `owner` | `MountInfo::owner` is kept on the mount row and compared for equality only: after a 507, uploads to mounts with that owner are listed as waiting without being sent, until the slow timer tries one or an upload for that owner succeeds. `owner_name` is only shown (`MountView::owner_name`). |
 | R36 events | `Event::RemoteHint` carries nothing. |
-| R37 a change of kind; the trash basis | "Hearth's trash has it" is known only from a `trashed` marker that took the entry (the base keeps that id until the entry is back): then, on a mount with versions, the device's copy is removed; on a mount without versions the marker does not show which content the trash holds (a replace and a delete reach the device as the marker alone), so only a current file holding the content does (E61); any other removal goes to the computer's trash (R52). A changed `type` is R22 part 3. |
+| R37 a change of kind; the trash basis | A `trashed` marker's id is kept on the base until the entry is back, so a restore (an upsert of the same id) finds its node again. It takes no part in where the device's copy goes (R56: only the mount's kind and its `versions` or `trash`). A changed `type` is R22 part 3. |
 | R38 `replace.ifHash` | HTTP passes `failed` through as text; the engine plans again for any 412. It sends no `replace`. |
 | R39 times on S3 | Nothing: the engine records the answer's `mtime`. |
 | R40 a create whose folder moved | Nothing: the answer's entry says where the file is, and the feed says where the folder is. |
