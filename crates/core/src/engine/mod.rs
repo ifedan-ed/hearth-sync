@@ -1154,31 +1154,7 @@ impl<S: Store> Engine<S> {
                 _ => None,
             })
             .collect();
-        let cleaned: BTreeSet<NodeId> = batch
-            .iter()
-            .filter_map(|w| match w {
-                Write::ClearDirty(n) => Some(*n),
-                _ => None,
-            })
-            .collect();
-        let listed_clean: BTreeSet<NodeId> = batch
-            .iter()
-            .filter_map(|w| match w {
-                Write::PutProblem(p) => match p.subject {
-                    Subject::Node(n) if cleaned.contains(&n) => Some(n),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        // The nodes this batch lists (any kind).
-        let listed_here: BTreeSet<NodeId> = batch
-            .iter()
-            .filter_map(|w| match w {
-                Write::PutProblem(p) => p.subject.node(),
-                _ => None,
-            })
-            .collect();
+        let (listed_here, listed_clean) = listed_in(&batch);
         let mut targets: BTreeSet<NodeId> = BTreeSet::new();
         let mut changed: BTreeSet<NodeId> = BTreeSet::new();
         for w in &batch {
@@ -1268,7 +1244,8 @@ impl<S: Store> Engine<S> {
                 // batch does not wake itself, nor through the wake of
                 // those waiting for any operation that its listing gives.
                 let own_listing = *t == crate::store::WAIT_ANY && listed_here.contains(&w);
-                if !removed.contains(&w) && (w != *t || !listed_clean.contains(&w)) && !own_listing {
+                let own_clean = w == *t && listed_clean.contains(&w);
+                if !removed.contains(&w) && !own_clean && !own_listing {
                     woken.push(Write::MarkDirty(w));
                 }
             }
@@ -1868,5 +1845,94 @@ impl RefusedChange {
         let first = notes.get(&op.node) != Some(&change);
         notes.insert(op.node, change);
         first
+    }
+}
+
+/// The nodes a batch lists (any kind), and of them those the batch also
+/// takes off the dirty set (`Engine::commit`: neither wakes itself by its
+/// own listing).
+fn listed_in(batch: &Batch) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
+    let cleaned: BTreeSet<NodeId> = batch
+        .iter()
+        .filter_map(|w| match w {
+            Write::ClearDirty(n) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    let listed: BTreeSet<NodeId> = batch
+        .iter()
+        .filter_map(|w| match w {
+            Write::PutProblem(p) => p.subject.node(),
+            _ => None,
+        })
+        .collect();
+    let clean = listed.intersection(&cleaned).copied().collect();
+    (listed, clean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Engine;
+    use crate::ids::{MountId, NodeId};
+    use crate::memstore::MemStore;
+    use crate::names::VolumeRules;
+    use crate::store::{Store, WAIT_ANY, Write};
+    use crate::testkit::World;
+    use crate::tree::{ProblemKind, ProblemRow, Subject};
+
+    fn listing(n: NodeId, kind: ProblemKind) -> Write {
+        Write::PutProblem(ProblemRow {
+            subject: Subject::Node(n),
+            kind,
+            reason: "a reason".into(),
+            first_ns: 1,
+            last_ns: 1,
+            count: 1,
+        })
+    }
+
+    fn dirty(e: &Engine<MemStore>, n: NodeId) -> bool {
+        e.store()
+            .dirty(None, usize::MAX)
+            .expect("readable")
+            .contains(&n)
+    }
+
+    /// Which listings wake the nodes that wait for any operation (the
+    /// twelfth review's F5, the thirteenth's L3): a new listing of another
+    /// node does; the same problem listed again does not (a planner's note
+    /// is written at every plan of its node, and two such nodes would wake
+    /// each other for ever); a `Stuck` listing does not; and a node is
+    /// never woken by its own listing.
+    #[test]
+    fn a_listing_wakes_those_waiting_for_any_operation_only_when_new() {
+        let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::WINDOWS))
+            .expect("valid settings");
+        let (x, w) = (NodeId(10), NodeId(11));
+        let mount = MountId("home".into());
+        let wait = |e: &mut Engine<MemStore>| {
+            e.commit(vec![Write::ClearDirty(w), Write::Wait(w, WAIT_ANY)])
+                .expect("committed");
+            assert!(!dirty(e, w));
+        };
+        e.commit(vec![
+            Write::PutNode(x, mount.clone()),
+            Write::PutNode(w, mount),
+        ])
+        .expect("committed");
+        wait(&mut e);
+        e.commit(vec![listing(x, ProblemKind::NameNotHoldable)])
+            .expect("committed");
+        assert!(dirty(&e, w), "a new listing wakes it");
+        wait(&mut e);
+        e.commit(vec![listing(x, ProblemKind::NameNotHoldable)])
+            .expect("committed");
+        assert!(!dirty(&e, w), "the same problem listed again does not");
+        e.commit(vec![listing(x, ProblemKind::Stuck)])
+            .expect("committed");
+        assert!(!dirty(&e, w), "a `Stuck` listing does not");
+        e.commit(vec![listing(w, ProblemKind::NameNotHoldable)])
+            .expect("committed");
+        assert!(!dirty(&e, w), "nor its own listing");
     }
 }

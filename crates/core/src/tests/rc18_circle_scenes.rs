@@ -370,3 +370,55 @@ fn a_noted_wait_for_any_operation_does_not_wake_itself() {
         );
     }
 }
+
+/// L3 with two such nodes: each waits for any operation and carries a
+/// planner's note, and each note is written again at every plan. A
+/// listing written again must wake neither: otherwise each node's note
+/// woke the other at every pass, for ever. `a/b` and `c/d` synced on a
+/// Windows volume; the device moves `b` and `d` to the top and `a` into
+/// `b`, `c` into `d`, whose moves Hearth refuses for a while; Hearth
+/// renames `a`, and some steps later `c`, to names Windows cannot hold.
+#[test]
+fn two_noted_waits_for_any_operation_do_not_wake_each_other() {
+    let (mut w, mut e) = synced(
+        19_014,
+        VolumeRules::WINDOWS,
+        &[
+            (&["a", "f.txt"], b"a"),
+            (&["a", "b", "g.txt"], b"b"),
+            (&["c", "f.txt"], b"c"),
+            (&["c", "d", "g.txt"], b"d"),
+        ],
+    );
+    w.fs.rename(&["a", "b"], &["b"]);
+    w.fs.rename(&["a"], &["b", "a"]);
+    w.fs.rename(&["c", "d"], &["d"]);
+    w.fs.rename(&["c"], &["d", "c"]);
+    w.remote.client_move(&["a"], &["a:"]);
+    // The moves of `b` and `d` are refused for a while, so `a` and `c`
+    // keep waiting.
+    for _ in 0..40 {
+        w.remote.faults.push_back(Fault::RefuseRequest(
+            "move".into(),
+            503,
+            "unavailable".into(),
+        ));
+    }
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    for _ in 0..50 {
+        e.step(&mut w.env()).expect("no store failure");
+    }
+    // `c`'s note comes in a later pass than `a`'s: the two are never
+    // listed in one batch.
+    w.remote.client_move(&["c"], &["c:"]);
+    e.notify(Event::RemoteHint);
+    let out = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    assert!(matches!(out, Settled::Idle { .. }), "{out:?}");
+    let rows = e.store().problems().expect("readable");
+    assert!(
+        rows.iter().all(|p| p.count < 100),
+        "listings written again and again: {:?}",
+        rows.iter().map(|p| (p.kind, p.count)).collect::<Vec<_>>()
+    );
+}

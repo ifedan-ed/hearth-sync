@@ -46,7 +46,11 @@ store refusing a batch) are the engine author's, fixed on core-fix
   plan of its node, and a node that waited for any operation and carried
   one woke itself at every pass, for ever (the thirteenth review's L3,
   blocking: `a_noted_wait_for_any_operation_does_not_wake_itself`, fails
-  at e0fca72, c19-l3-before.log). Open: a wait through a
+  at e0fca72, c19-l3-before.log). The rule's four halves each have a
+  test that fails without them (`engine::tests::a_listing_wakes_those_waiting_for_any_operation_only_when_new`;
+  for the listed node itself also
+  `two_noted_waits_for_any_operation_do_not_wake_each_other`, unbounded
+  without it: mutlogs3/w6..w10-*.log). Open: a wait through a
   listed item whose way also runs past a folder that could still move
   of its own accord wakes only with the listed item (no scene of this
   was found; the searches pass).
