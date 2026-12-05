@@ -341,6 +341,13 @@ pub struct History {
     /// whose hold ended because the device was told the mount left
     /// (`History::note_told`): the mount left no folder behind there.
     removed_before_leaving: std::collections::BTreeMap<(String, String), usize>,
+    /// Each delete, rename away or change of kind a device's person made,
+    /// as (device, path in NFC, step): a departed share's folder at or
+    /// below that path removed after the share left is gone, and a folder
+    /// made at its place later is the person's (the lead on seed 20837:
+    /// "a folder made after the leftover was removed is the person's";
+    /// the ninth review's finding 7).
+    person_removals: Vec<(String, String, usize)>,
     /// Per (device, mount), the step at which the device was last told
     /// that the mount is gone (`told_mounts`): until then its person's
     /// moves of the mount's folder are moves of a present mount's folder,
@@ -632,9 +639,19 @@ impl History {
             }
             Event::Person {
                 side: Side::Device(device),
+                act: Act::Delete { path } | Act::Retype { path, .. },
+                applied: true,
+            } => {
+                self.person_removals
+                    .push((device.clone(), nfc_path(path), self.seen));
+            }
+            Event::Person {
+                side: Side::Device(device),
                 act: Act::Rename { from, to },
                 applied: true,
             } => {
+                self.person_removals
+                    .push((device.clone(), nfc_path(from), self.seen));
                 // By the disk's own spelling of the two places, where the
                 // step shows the move: the person names a file as the
                 // volume finds it, which may be another spelling of the
@@ -1332,7 +1349,14 @@ impl History {
             return None;
         }
         if let Some(left) = left_here(&at) {
-            return Some(left);
+            // The folder at the place is the one left behind only while
+            // its person has not removed that one since the mount left (a
+            // removal before the device was told is `removed_untold`'s).
+            let removed_since = self
+                .person_removals
+                .iter()
+                .any(|(d, p, step)| d == device && is_within(&at, p) && *step > left.0);
+            return (!removed_since).then_some(left);
         }
         let mut latest = 0usize;
         for r in self.renames.iter().rev() {

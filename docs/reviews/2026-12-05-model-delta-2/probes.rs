@@ -1473,7 +1473,6 @@ fn review9_show_n5b_the_leftover_run_step_by_step() {
 /// person's", and seen before any return "is an ordinary folder of
 /// home: it goes up into home, nothing listed".
 #[test]
-#[ignore = "finding 7: fails on 2d15e0e"]
 fn review9_finding_7_a_folder_made_after_the_leftover_was_removed_does_not_enter_the_share() {
     let t = a_folder_made_after_the_leftover_was_removed_goes_into_the_share("ext4");
     // The person's file is in the share.

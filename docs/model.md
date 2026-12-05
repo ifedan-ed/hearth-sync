@@ -2479,6 +2479,27 @@ Changed as the ruling requires: `sim_43_companion_a_copy_of_a_file_the_person_na
 like a copy carries one marker, and the run passes; a copy named with a
 second marker after the name the person typed still passes I9.
 
+Finding 7 (ext4), a folder made after a departed share's leftover was
+removed passed as the leftover. The lead on seed 20837 ("Mounts by what
+the device was told", above): "Only the folder the share left behind is
+taken up by content when the share returns; a folder made after the
+leftover was removed is the person's", and, seen before any return, "an
+ordinary folder of home: it goes up into home, nothing listed".
+`History::departed_folder` read the place alone: a folder at the place a
+mount left from was the leftover, whatever the person did to it since.
+Now the person's deletes, renames away and changes of kind on a device
+are kept (`History::person_removals`), and a folder at the place is the
+leftover only while its person has not removed the one there since the
+mount left (a removal before the device is told stays `removed_untold`'s,
+the mount's root missing). So a `no_longer_shared` listing of the new
+folder is untrue (I10), and what the device does with it is judged as of
+an ordinary folder of home.
+`review9_finding_7_a_folder_made_after_the_leftover_was_removed_does_not_enter_the_share`;
+the allowed twins: the leftover kept and taken up at the return
+(`seed_20837_a_mount_is_judged_by_what_the_device_was_told`), and on
+`nfs` limit 4 (the leftover made again with a name it held), which is a
+reading with no delete (`review9_holds_the_written_limits_pass_on_nfs_only`).
+
 ### The ninth review's findings 3, 4 and 6 (2026-12-05)
 
 docs/reviews/2026-12-05-model-delta-2.md (review-model8). Findings 3, 4
