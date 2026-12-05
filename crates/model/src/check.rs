@@ -963,6 +963,12 @@ fn from_the_mounts_own_folder(
         .id_at(mount)
         .and_then(|root| held.synced.path_of(root))
         .cloned();
+    // (Only a known folder still on the disk: without that condition the
+    // first known place may be one gone from the disk, where every arm
+    // that asks the disk finds nothing and only the rows of the mount's
+    // own entries lie: a stricter reading, never a wider one. The tenth
+    // review's mutant `known-any-place` finds no wrong run for that
+    // reason.)
     let known = server.mounts.get(mount).and_then(|m| {
         history
             .known_folders_of(device, &m.id)

@@ -3012,10 +3012,12 @@ file id with an unchanged birth time: then it is the same folder
 wherever its children went, so turning A/B into B/A moves A on Hearth
 ... Where no birth time exists, only the known-child test applies. A
 child that moved out is never evidence". So on `nfs` a person's move of
-a folder that had known children, all gone from it before it moved
-(within one look), may read as that folder deleted and a new one made
-at the target: the third reading (`readings::inversions`), only where
-the folder was empty when it moved. It loses nothing only if every
+a folder that was empty when it moved (its known children all gone from
+it before, within one look, or none known at all: since c2ef67d, the
+simulator's seeds 50 and 20700), and that holds no known child at the
+engine's next look (the ninth review's finding 8), may read as that
+folder deleted and a new one made at the target: the third reading
+(`readings::inversions`). It loses nothing only if every
 former child keeps its entry where its own move put it; a folder
 deleted on Hearth now takes with it only what its person removed
 (`check_folder_deletes`: an entry the device synced inside it that its
