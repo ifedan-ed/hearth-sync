@@ -180,6 +180,15 @@ pub struct FakeRemote {
     /// How many of the next reads return damaged bytes (a fault in the
     /// network or a proxy; I5 must keep them off the disk).
     pub corrupt_reads: u32,
+    /// How many of the next reads are answered with the entry's bytes but
+    /// a wrong description of them: another etag than the one asked for
+    /// (a server or proxy that did not keep the `If-Match`), or, with
+    /// `misreport_size`, another whole size (sync-api.md 7's
+    /// `X-Hearth-Size`). The engine must place neither.
+    pub misreported_reads: u32,
+    /// Whether `misreported_reads` misstates the size rather than the
+    /// etag.
+    pub misreport_size: bool,
     /// The next this many bodies Hearth receives (a whole file or an
     /// upload's chunk) arrive with their first byte altered on the way.
     pub corrupt_writes: u32,
@@ -262,6 +271,8 @@ impl FakeRemote {
             acks: Vec::new(),
             listing_skips: BTreeSet::new(),
             corrupt_reads: 0,
+            misreported_reads: 0,
+            misreport_size: false,
             corrupt_writes: 0,
             limits: Limits {
                 page_max: 1000,
@@ -1932,7 +1943,8 @@ impl Remote for FakeRemote {
         self.check_file_condition(i, &FileCondition::IfMatch(etag.clone()))?;
         self.check_up(i)?;
         let e = &self.entries[&i];
-        let total = e.content.len() as u64;
+        let mut total = e.content.len() as u64;
+        let mut answered = Etag(format!("t{}", e.etag));
         if offset > 0 && offset >= total {
             return Err(api(416, "range", Details::default()));
         }
@@ -1950,7 +1962,20 @@ impl Remote for FakeRemote {
                 *b ^= 0x20;
             }
         }
-        Ok(ReadAnswer { bytes, total, hash })
+        if self.misreported_reads > 0 {
+            self.misreported_reads -= 1;
+            if self.misreport_size {
+                total += 1;
+            } else {
+                answered = Etag(format!("{}-other", answered.0));
+            }
+        }
+        Ok(ReadAnswer {
+            bytes,
+            total,
+            hash,
+            etag: answered,
+        })
     }
 
     fn create_file(

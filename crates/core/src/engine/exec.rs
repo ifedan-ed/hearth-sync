@@ -2383,7 +2383,19 @@ impl<S: Store> Engine<S> {
                         Err(e) => return fail(Fail::remote(&e)),
                     };
                     if ans.bytes.len() as u64 != len || ans.total != t.total {
-                        // A short body: the connection was cut (7).
+                        // A short body (the connection was cut, 7), or a
+                        // whole size other than the feed announced: not
+                        // the bytes this download was planned for.
+                        return fail(Fail::new(Failure::Retry { after_s: None }));
+                    }
+                    if ans.etag != etag {
+                        // An answer for another version than the one asked
+                        // (`If-Match` not kept, by Hearth or a proxy). For
+                        // a file Hearth has no hash of, the etag and the
+                        // size are all the check there is (contract 7,
+                        // docs/sync.md 4.5 item 2): such bytes are never
+                        // written, and the read is tried again by the
+                        // ordinary backoff.
                         return fail(Fail::new(Failure::Retry { after_s: None }));
                     }
                     if let Err(e) = self
@@ -2406,6 +2418,13 @@ impl<S: Store> Engine<S> {
                     Ok(h) => h,
                     Err(e) => return fail(Fail::fs(&e)),
                 };
+                // Where Hearth knows no hash (`hash: null`, R19), the
+                // check is the size and the etag only, each range's answer
+                // checked above: a same-size alteration on the way is not
+                // seen here (docs/decisions.md, "Unhashed downloads"). The
+                // hash computed is recorded as the content the device holds
+                // (`expect_hash`), so that Hearth's hash for this etag,
+                // when it comes and differs, plans the download again.
                 if let Some(want) = r.hash
                     && want != got
                 {

@@ -513,6 +513,21 @@ impl Device {
         self.missed_until = Some(self.missed_until.map_or(until, |t| t.max(until)));
     }
 
+    /// A permission the disk refused the engine came back at world time
+    /// `now_ns` (`deny-end`, or a settle lifting every `deny` and
+    /// `read-only`). The host's event names the folder that holds the
+    /// path (its attributes changed), and a read of that folder wakes only
+    /// the denied items in it; a write refused deeper down the engine
+    /// looks at again on its slow timer, within one `problem_retry_s`
+    /// (E39, E47: `wake_denied_writes`). Settling lets time pass to that
+    /// look, as for a file closed (quick seed 22598 on core-fix-hash
+    /// 0eaf242: a folder refused inside a top folder made read-only stayed
+    /// listed `denied` at the next settled point, the run giving the slow
+    /// look no time).
+    fn permission_back(&mut self, now_ns: i64) {
+        self.files_closed(now_ns);
+    }
+
     /// The root is there again after it was missing, replaced or another
     /// volume's (`root-back`, or the host plugging the disk in while
     /// settling). The host's watcher saw nothing while the volume was
@@ -3447,6 +3462,7 @@ impl<'r> World<'r> {
                 let keys = path_keys(&dev.disk, p);
                 dev.disk.faults.denied.remove(&keys);
                 dev.denied_paths.retain(|x| x != p);
+                dev.permission_back(self.time.now_ns());
                 if let Some(e) = dev.engine.as_mut() {
                     e.notify(Event::FolderChanged(
                         lp(p).parent().unwrap_or_else(LocalPath::root),
@@ -3769,6 +3785,9 @@ impl<'r> World<'r> {
             // item's attributes changed); a file another program closes
             // is not, and waits for the engine's own slow retry.
             let lifted = std::mem::take(&mut dev.denied_paths);
+            if !lifted.is_empty() {
+                dev.permission_back(self.time.now_ns());
+            }
             if let Some(e) = dev.engine.as_mut() {
                 for p in lifted {
                     e.notify(Event::FolderChanged(
