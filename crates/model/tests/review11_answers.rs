@@ -288,11 +288,8 @@ fn a_known_mount_folder_counts_only_where_the_held_disk_has_it() {
         confirm \"Lap\"\nweb create \"Club/f\" c5\nsettle\nfault \"Lap\" offline\n\"Lap\" mkdir \"n1\"\n\
         \"Lap\" create \"n1/n2\" c246\nadmin mount-move \"Club\" \"n1\"\nsettle\nadmin restore\nsettle\n";
     let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
-    // (The stand-in's own run is not clean here: after the restore Lap's
-    // waiting `Club/f` has no row, which I8 reports; open, in the report
-    // of this work. Only the rule's own finding is asked below.)
     let rule = "nothing in a folder that takes a mount's place uploaded or written into the mount";
-    assert!(!all_found(&t).contains(rule), "the stand-in's own run");
+    assert_eq!(all_found(&t), "", "the stand-in's own run");
     let after = t.steps.last().map_or(&t.start, |s| &s.after).clone();
     let entry = after.server.tree.id_at("n1/f");
     assert!(entry.is_some(), "the share's f on Hearth");
