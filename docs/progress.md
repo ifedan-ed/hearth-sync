@@ -1390,6 +1390,76 @@ seeds 0 to 53999 in 27 spans with the coverage gate, determinism pairs
 0, 17000 and 52000), and the "ready for the delta review" entry only on
 an all-clean result. The proof worktree and its two volumes, and the
 worktree and volume used to replay on feaf097, are removed.
+## 2026-12-05 (later): the engine author's round on core-fix after 2721066 (a new author; the list of the lead)
+
+Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin).
+docs/decisions.md has each point in full. One commit per item.
+
+- Item 1, volumes without birth times: a folder the engine renames by
+  its number alone is read afterwards, with everything below it
+  (`Engine::read_a_folder_known_by_its_number_alone`; a move, a step
+  aside, a move finished after a stop). `tests/nb_folder_acts.rs`, 10
+  scenes: 7 fail before. Core library tests: 708 before, 718 after, all
+  pass (the test machine); clippy workspace-wide, all targets, -D
+  warnings, and fmt --check: clean. Mutants NB1 to NB6: all killed
+  (NB6 by a scene added for it). No timings (the test machine takes
+  none); the cost is said in decisions.md. Not replayed on the
+  simulator (crates/sim is not this author's). Public types: none
+  changed. For the owner of `crates/sim`: nothing to change. The test
+  kit: `mkdir_reusing_id` and `write_reusing_id` take their number out
+  of the free ones.
+- Item 3, merged on the lead's word: core-fix-birth (f3de615,
+  `scan::same_birth`: under the same number a birth time equal to or
+  earlier than the known one is the same item; limit 7). The real-disk
+  tests of crates/fs measured no act that moves a birth time later on
+  a living item; the measured facts are under limit 7 in
+  docs/core-design.md. Core library tests on the merged tree: 722
+  pass; clippy and fmt clean.
+- Item 2, the review's third round (origin/review-core9). Must fix 1:
+  a listing for space ends when the room is measured to be there, and
+  a start measures at once (`check_space`, `start_recover`); older
+  than the reviewed delta (run on the tree before 6702f9e). Must fix
+  2: HB1 survives, as the reviewer said; the branch is removed. Limit
+  8 written (the same-size save with its time put back inside one
+  run). `tests/rv9.rs`, 3 scenes, 2 fail before. Core library tests:
+  731 before, 734 after. Mutants SP1, SP2 killed. Notes N1, N3, N6 and
+  TR1 answered in decisions.md; N3 is with the lead.
+- Note N3, ruled by the lead: `still_changing` no longer counts a
+  save that follows a step the outside did not take (six saves while
+  Hearth cannot be reached: not listed). `tests/rv9.rs`, 2 more
+  scenes, 1 fails before. Mutants HU1 to HU3 killed.
+- Seed 21045: a file deleted here that must come back (no right to
+  delete where Hearth moved it), under a name of Hearth's the volume
+  cannot hold, comes back under the name it had, listed `other_name`
+  (`Planner::place_with_no_place_here`, and the executor's look before
+  a download). `tests/unconverged.rs`, 1 scene in both orders, fails
+  before. Mutants SD1, SD2 killed; SD3, SD4 survive (below). The
+  lead's question on a folder moved into a folder the device cannot
+  hold: already as ruled, pinned by a scene.
+- Item 2b (the simulator's races/rights-edit-N-back): a write refused
+  403 `no_permission` though the rights the device holds allow it has
+  the mounts read again, once, and the item planned again on the
+  answer; a second such refusal is listed and left (R46 kept as
+  written; the lead's first rule, the slow timer, was withdrawn
+  against R46's text). decisions.md has the table of every listing
+  kind and what wakes it. `tests/rights_refused.rs`, 7 scenes, 5 fail
+  before. Mutants RR1 to RR11: RR10 survives (below). The test kit: a
+  session into a share can finish (its epochs were judged against
+  home's alone).
+- The heavy run's one red test, `crates/store/tests/crash.rs`: its
+  writer made nodes without their mount, which `check_consistency`
+  refuses since 0242c07; the check is right, the fixture now writes the
+  mount with its first node. Store package at STORE_SEEDS=2000: 21 and
+  the crash test pass; properties at 20,000 (release): 33 pass.
+- Found beside item 1, ruled by the lead and built: news told under
+  the old path of a folder the engine moved is read where the folder
+  is now, on every volume (`engine/moved.rs`; in memory, until a full
+  scan has read over the new place). `tests/moved_hints.rs`, 9 scenes,
+  6 fail with the redirect off. Core library tests: 722 before, 731
+  after. Mutants MH1 to MH8: MH5 survives (forgetting also a move made
+  while the finished full scan ran: a step reads the disk before it
+  runs an operation, so no scene has such a move; reason at the code).
+
 ## 2026-12-04 (night): the core author's round on core-fix (review-core7's findings, the simulator's seeds, two merges)
 
 docs/decisions.md has each point in full; this is the list, what ran,
@@ -1449,6 +1519,7 @@ the list but those below. Survivors, each with its reason at the code:
 | DP2, DP3 | the two tests that spare reading a downloaded file again | the read alone gives the same answer; they are speed |
 | DP5 | the base's size where the file in place is the person's | only R19's comparison reads it, for an entry whose hash Hearth does not know |
 | DP8 | the hash rule on a removal put back | no scene stops a removal between the way back and its record with a save between |
+| BT3 | `held_elsewhere` back to equal birth times | no scene has a read miss the pairing of a folder whose birth time moved back |
 | CS4 | a holder listed `name_clash` with no holder of its own counts as unable to sync | no scene has another item want such an item's name |
 | CS7 | a chain of listings that comes round without the asker | the planner breaks a ring as it forms; none stands to be asked about |
 | NA3 | the identity look where the read after a start put the picture at the target | that read took the item by the scanner's identity already |

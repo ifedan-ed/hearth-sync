@@ -426,6 +426,11 @@ impl<S: Store> Engine<S> {
             row.versions = info.versions;
             row.prompt_ask = info.prompt == "ask";
             batch.push(Write::PutNode(row.root_node, row.id.clone()));
+            if rights_changed {
+                // What was refused against the rights held before is
+                // judged afresh against these.
+                self.refused_against_held_rights.clear();
+            }
             if rights_changed || path_changed {
                 // Items listed as read-only, or a mount the person moved in
                 // the web app, are planned again.
