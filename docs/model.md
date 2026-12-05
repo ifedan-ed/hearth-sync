@@ -2671,6 +2671,21 @@ replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
 
+### An equal file with no row is adopted, not sent again (the simulator's seed 22768; 2026-12-05)
+
+The lead (E84 for the engine): "the engine must adopt, not send again":
+after a store cut took the record of an upload, the new life read
+changes in which Hearth held `n3` with `c9`, its disk `n3` with `c9`,
+and no row, the state after a lost record (I12), and sent the bytes
+again (refused 409). The plan's 3.5 creation row (sync.md:518, "file and
+file, equal hash -> adopt as one node, no transfer"), and its lines on
+equal contents adopted after a lost database. `check_equal_adopted`: a
+device that has heard (a changes or tree answer) that Hearth holds at a
+path, under the same entry still, the content its own file there holds,
+and has no synced row there, never uploads that content there (I11 kept
+strict beside it). `sim_22768_an_equal_file_with_no_row_is_adopted_not_sent_again`
+(failing on 6cb72d2: .work/logs3/s22768-old.log).
+
 ### A folder renamed, then made a file (the simulator's seed 22756; 2026-12-05)
 
 Offline, Desk's person renamed the folder `.hidden` to `a*b` and then
