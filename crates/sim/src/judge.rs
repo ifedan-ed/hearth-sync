@@ -437,6 +437,27 @@ fn mass_key(n: &NodeView, side: &str) -> Option<String> {
 /// the files an approval is still removing, and less the files the web or
 /// another device moved out of the mount once the device has heard of the
 /// move, carried out or not (ruling (a)).
+/// The mount a node's synced base lies in: the mount of the top of its
+/// synced tree (its synced parents followed up). The lead's rulings on
+/// R1's line (2026-12-05, F1 and the model's eleventh review, finding 5):
+/// the line counts the files whose synced base is in the mount's synced
+/// tree; a move heard into the mount and not followed yet is not in the
+/// new mount's line. None for a node with no synced base, or a chain
+/// that does not end.
+fn synced_mount<'o>(obs: &'o Observation, n: &'o NodeView) -> Option<&'o str> {
+    n.synced.as_ref()?;
+    let mut cur = n;
+    for _ in 0..=obs.nodes.len() {
+        // A folder above with no synced base (a mount's root folder) is
+        // the top.
+        match cur.synced.as_ref().and_then(|s| s.parent) {
+            Some(p) => cur = obs.node(p)?,
+            None => return Some(cur.mount.0.as_str()),
+        }
+    }
+    None
+}
+
 fn files_to_stay(
     w: &Witness,
     hearth: &Hearth,
@@ -463,7 +484,8 @@ fn files_to_stay(
     let mut there: BTreeSet<String> = obs
         .nodes
         .iter()
-        .filter(|n| n.mount.0 == mount && n.synced.as_ref().is_some_and(|s| s.kind == Kind::File))
+        .filter(|n| n.synced.as_ref().is_some_and(|s| s.kind == Kind::File))
+        .filter(|n| synced_mount(obs, n) == Some(mount))
         .filter(|n| !moved_out_heard(n))
         .filter_map(|n| mass_key(n, side))
         .collect();
@@ -7213,6 +7235,24 @@ mod tests {
             2,
             "heard"
         );
+    }
+
+    /// The lead's rulings on R1's line (F1, and the model's eleventh
+    /// review, finding 5): a file counts in the line of the mount its
+    /// synced base lies in. A node the engine already places in the share
+    /// (heard moved there, not followed yet) whose base is still in home's
+    /// synced tree is in home's line, not the share's.
+    #[test]
+    fn the_line_goes_by_the_synced_base_place() {
+        let mut o = obs(&[("d", b""), ("d/f.txt", b"x")]);
+        o.nodes[0].synced.as_mut().expect("a base").kind = Kind::Folder;
+        let f = &mut o.nodes[1];
+        f.mount = MountId("Team".into());
+        f.synced.as_mut().expect("a base").parent = Some(NodeId(1));
+        let h = with_share(31);
+        let w = Witness::default();
+        assert_eq!(files_to_stay(&w, &h, &o, "Team", "device", None), 0);
+        assert_eq!(files_to_stay(&w, &h, &o, "home", "device", None), 1);
     }
 
     /// R1's quiet end (option (b), ruling r1-quiet-day-ends-the-count): a
