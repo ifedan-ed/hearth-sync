@@ -76,6 +76,11 @@ pub type ItemNo = u64;
 ///   file at its old path later is another item.
 /// - Only files already named by a loss are followed, so a run with no
 ///   deletes costs nothing here.
+/// - A file that left and comes back at the same place with the same
+///   content (restored, put back) is the file it was: it takes its old
+///   number again (the lead's ruling of 2026-12-05: "counts are of files,
+///   each file once (a file removed, restored and removed again is not
+///   counted twice)").
 #[derive(Debug, Clone, Default)]
 pub struct Items {
     /// The next step of the trace to follow.
@@ -89,6 +94,10 @@ pub struct Items {
     /// Each item's path when a loss first named it (for a pause that names
     /// its items, the lead's MR2).
     first_paths: BTreeMap<ItemNo, String>,
+    /// The files followed that left, by side, the place they left and the
+    /// content they had: one that comes back there with that content is
+    /// the same file.
+    gone: BTreeMap<(&'static str, String, Hash), ItemNo>,
 }
 
 impl Items {
@@ -133,10 +142,12 @@ impl Items {
                 Some((from, to)) if is_within(&path, from) => {
                     format!("{to}{}", &path[from.len()..])
                 }
-                _ => path,
+                _ => path.clone(),
             };
             if after.get(&now).is_some_and(|k| !k.is_folder()) {
                 self.disk.insert(now, no);
+            } else if let Some(hash) = before.hash_at(&path) {
+                self.gone.insert(("device", path, hash.clone()), no);
             }
         }
     }
@@ -163,6 +174,10 @@ impl Items {
                 .filter(|new| !then.contains(new));
             if let Some(new) = replaced_by {
                 self.hearth.insert(new, no);
+            } else if let Some(path) = before.path_of(id)
+                && let Some(hash) = before.hash_at(path)
+            {
+                self.gone.insert(("hearth", path.clone(), hash.clone()), no);
             }
         }
     }
@@ -176,15 +191,22 @@ impl Items {
             *next += 1;
             *next
         };
+        // (A file back where it left, with the content it had, is the file
+        // it was.)
+        let back = self
+            .gone
+            .get(&(loss.side, loss.path.clone(), loss.hash.clone()))
+            .copied();
+        let mut known = || back.unwrap_or_else(&mut fresh);
         let no = if loss.side == "hearth" {
             match hearth_before.id_at(&loss.path) {
-                Some(id) => *self.hearth.entry(id).or_insert_with(fresh),
+                Some(id) => *self.hearth.entry(id).or_insert_with(&mut known),
                 // (An entry without an id: a runner that broke R50. It is
                 // a file of its own, followed no further.)
-                None => fresh(),
+                None => known(),
             }
         } else {
-            *self.disk.entry(loss.path.clone()).or_insert_with(fresh)
+            *self.disk.entry(loss.path.clone()).or_insert_with(known)
         };
         self.first_paths
             .entry(no)
@@ -846,7 +868,7 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                 // crossing after a lost approval is right ... A count
                 // restarts only by a confirmation the device took and
                 // used").
-                g.note_death(&step.event);
+                g.note_step(trace, i, device, cfg, &mut out);
                 let was_paused = before.device(device).is_some_and(|d| d.paused.is_some());
                 if !was_paused
                     && step.after.device(device).and_then(|d| d.paused.as_deref())
@@ -1001,6 +1023,10 @@ struct Approval {
     plan_shown: BTreeMap<(&'static str, String), usize>,
     /// The approved items already let through: each lets one loss go.
     taken: BTreeSet<Loss>,
+    /// The device's elapsed time ([`elapsed`]) at the confirmation or at
+    /// the last step that counted a change while the approval ran: a quiet
+    /// day from it ends the approval ([`Guard::note_step`]).
+    last_change: (bool, i64),
     /// The items of the plan the pause showed, each with its change
     /// ([`plan_items`], read at the confirmation).
     items: Vec<PlanItem>,
@@ -1048,6 +1074,9 @@ impl Approval {
         losses: &[(Loss, ItemNo)],
     ) {
         self.watch.catch_up(trace, i);
+        if !losses.is_empty() {
+            self.last_change = elapsed(&trace.steps[i].after, device);
+        }
         let shown = Sides::of(trace.before(self.at), device);
         let now = Sides::of(trace.before(i), device);
         let mut step = ApprovedStep {
@@ -1474,6 +1503,38 @@ impl Guard {
         }
     }
 
+    /// Before engine step `i` of `device` is counted: notes the death of
+    /// the engine's process ([`Guard::note_death`]), and ends the approval
+    /// running where a quiet day of the device's elapsed time has passed
+    /// since its confirmation or its last counted change carried out, with
+    /// none of its removals still waiting (the lead's ruling of
+    /// 2026-12-05 from the seventh engine review: "an R1 count's quiet day
+    /// runs from the last counted change CARRIED OUT (not planned); a
+    /// count with removals still waiting never runs out; an answered
+    /// count's approval ends by the same quiet day"). It is judged as at
+    /// any other end; what follows counts as outside it.
+    fn note_step(
+        &mut self,
+        trace: &Trace,
+        i: usize,
+        device: &str,
+        cfg: &CheckConfig,
+        out: &mut Vec<Violation>,
+    ) {
+        self.note_death(&trace.steps[i].event);
+        let now = elapsed(trace.before(i), device);
+        let quiet = self.approval.as_ref().is_some_and(|a| {
+            a.last_change.0 == now.0
+                && now.1 - a.last_change.1 >= QUIET_DAY_US
+                && a.pending_removals(trace.before(i), device, i)
+                    .values()
+                    .all(|n| *n == 0)
+        });
+        if quiet {
+            self.end_approval(trace, device, cfg, out);
+        }
+    }
+
     /// Notes the death of the engine's process, if `event` is one, while
     /// an approval runs.
     fn note_death(&mut self, event: &Event) {
@@ -1536,6 +1597,7 @@ impl Guard {
                 plan
             },
             taken: BTreeSet::new(),
+            last_change: elapsed(trace.before(i), device),
             items: plan_items(trace.before(i), device),
             pending_before,
             watch: ApprovalWatch::new(device, i),

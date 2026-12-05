@@ -1065,6 +1065,7 @@ impl World {
                             approved: MassCounts::new(),
                             afresh: MassCounts::new(),
                             taken: BTreeSet::new(),
+                            last_change: self.time,
                             watch: ApprovalWatch::new(device, at),
                         });
                     }
@@ -1341,6 +1342,30 @@ impl World {
             if let Some(d) = self.devs.get_mut(&name) {
                 d.mass.counted = standing;
             }
+        }
+    }
+
+    /// Ends the approval `name` holds where a quiet day has passed since
+    /// its confirmation or its last counted change, with none of its
+    /// removals still waiting (the lead's ruling of 2026-12-05: "an
+    /// answered count's approval ends by the same quiet day"; as the
+    /// checker's `Guard::note_step`).
+    fn end_quiet_approval(&mut self, name: &str) {
+        let Some(a) = self.devs.get(name).and_then(|d| d.mass.approval.as_ref()) else {
+            return;
+        };
+        let now = self
+            .trace
+            .steps
+            .last()
+            .map_or(&self.trace.start, |s| &s.after);
+        let quiet = self.mutant != Mutant::MassCountIgnoresQuietDay
+            && self.time - a.last_change >= QUIET_DAY_US
+            && pending_removals(&a.shown, now, name, &a.watch, usize::MAX)
+                .values()
+                .all(|n| *n == 0);
+        if quiet {
+            self.end_confirmations(Some(name));
         }
     }
 
@@ -2256,6 +2281,7 @@ impl World {
     // the outcome, keep back what must be, send, fetch, commit.
     #[allow(clippy::too_many_lines)]
     fn sync_device(&mut self, name: &str) -> bool {
+        self.end_quiet_approval(name);
         let Some(dev) = self.devs.get(name).cloned() else {
             return false;
         };
@@ -5443,6 +5469,9 @@ impl World {
                 for (loss, approved, file) in losses {
                     let key = (loss.side == "hearth", loss.mount.clone());
                     d.mass.last_change.insert(key.clone(), now);
+                    if let Some(a) = &mut d.mass.approval {
+                        a.last_change = now;
+                    }
                     let counted = match &mut d.mass.approval {
                         Some(a) if approved => {
                             a.taken.insert(loss);
@@ -7220,6 +7249,11 @@ struct MassApproval {
     afresh: MassCounts,
     /// The approved items already let through: each lets one loss go.
     taken: BTreeSet<Loss>,
+    /// Hearth's clock at the confirmation or at the last change counted
+    /// while it ran: a quiet day from it, with none of its removals still
+    /// waiting, ends it (the lead's ruling of 2026-12-05, as
+    /// `check::Guard::note_step`).
+    last_change: i64,
     /// What changed since other than by this engine, and the moves that
     /// place an item where the pause showed it (`check::ApprovalWatch`).
     watch: ApprovalWatch,
