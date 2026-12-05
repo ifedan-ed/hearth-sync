@@ -16,3 +16,8 @@ outside-check/nb-a-shares-folder-made-again-empty-over-the-line-asks-first E77 e
 # place held by the person's folder) for the person's folder, and reports
 # what goes into the share through it (area (b)); for the model's author.
 outside-check/b-a-share-kept-at-its-old-place-takes-only-what-is-put-into-it M5 I3 no remote write without a seen condition[Model] @"Crew/new.txt"
+# E78: the engine saw the share's folder missing, then the person made an
+# empty folder there: the documents give both listings (mount_root_missing
+# and mount_place_taken, nothing sent or deleted); the engine lists only
+# mount_root_missing (the lead: its fault, being fixed).
+outside-check/nb-a-shares-folder-seen-missing-then-made-again-empty E78 expect[Run]+I10 unsyncable items listed and untouched[Model]

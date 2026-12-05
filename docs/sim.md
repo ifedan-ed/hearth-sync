@@ -1035,7 +1035,7 @@ On a volume without birth times the world accepts either reading of a
 mount's folder made again under its number (the lead's rule for the
 final set), so there the named scenes' `expect` lines are the outside
 check of the written limits (`outside-check/nb-*`, held by the mutants
-nb-old-name-not-known, nb-empty-share-not-known and nb-leftover-not-known).
+nb-old-name-not-known, for limits 2 and 4, and nb-empty-share-not-known).
 
 
 `tools/mutants.py` applies small deliberate defects to scratch copies of
