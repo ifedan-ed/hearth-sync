@@ -3555,12 +3555,11 @@ impl<'a> Planner<'a> {
             if cur == me {
                 break;
             }
-            // A listed node held where it is, or one already waiting inside
-            // a listing (its own wait leads there: the thirteenth review's
-            // search, seed 242155, where the way passed a folder that
-            // waited behind its listed folder of a name Hearth refuses).
-            if self.problems.contains_key(&cur) || self.waits_inside_a_listing(cur)?
-            {
+            // A listed node, or one already waiting inside a listing (its
+            // own wait leads there: the thirteenth review's search, seed
+            // 242155, where the way passed a folder that waited behind its
+            // listed folder of a name Hearth refuses).
+            if self.problems.contains_key(&cur) || self.waits_inside_a_listing(cur)? {
                 return Ok(Some((cur, way)));
             }
             if way.contains(&cur) {
