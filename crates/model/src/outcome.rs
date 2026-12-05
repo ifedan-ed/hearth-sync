@@ -3568,11 +3568,18 @@ fn tree_diff(
     observed: &PathTree,
 ) -> Vec<Violation> {
     let mut out = Vec::new();
-    let paths: BTreeSet<&String> = expected
-        .entries
-        .keys()
-        .chain(observed.entries.keys())
-        .collect();
+    // Names compared in NFC (I8: "names are equal in NFC"): a device keeps
+    // a name as its person typed it (`\u{212b}` for `Å`), which the merge
+    // may spell in NFC (the simulator's property seed 3560, exact since a
+    // denial elsewhere no longer turns the exact outcome off).
+    let nfc_tree = |t: &PathTree| -> BTreeMap<String, Kind> {
+        t.entries
+            .iter()
+            .map(|(p, k)| (nfc_path(p), k.clone()))
+            .collect()
+    };
+    let (expected, observed) = (nfc_tree(expected), nfc_tree(observed));
+    let paths: BTreeSet<&String> = expected.keys().chain(observed.keys()).collect();
     for path in paths {
         let (wanted, seen) = (expected.get(path), observed.get(path));
         let same = match (wanted, seen) {
