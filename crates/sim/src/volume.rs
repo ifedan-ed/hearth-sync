@@ -25,21 +25,20 @@
 //! - Nothing here is taken from the engine's name code, so a wrong idea
 //!   of a volume in the engine shows as a disagreement in a run.
 //!
-//! Case on APFS and HFS+ is folded, not lowered: `Σ`, `σ` and the final
-//! `ς` are one letter there, as are `S`, `s` and the long `ſ`. APFS folds
-//! fully, as real disks answered (GitHub run 47503601807, the lead's
-//! table of 2026-12-05): `ß` and `ẞ` are `ss`, the Kelvin sign is `k`;
-//! the dotless `ı` stays itself and the dotted `İ` folds to `i` with a
+//! Case on APFS is folded, not lowered: `Σ`, `σ` and the final `ς` are
+//! one letter there, as are `S`, `s` and the long `ſ`. APFS folds fully,
+//! as real disks answered (GitHub run 47503601807, the lead's table of
+//! 2026-12-05): `ß` and `ẞ` are `ss`, the Kelvin sign is `k`; the
+//! dotless `ı` stays itself and the dotted `İ` folds to `i` with a
 //! combining dot, so neither is `i` or `I`. It is computed as the lower
-//! case of the upper case, twice (`fold_case_full`). HFS+ keeps Unicode's
-//! simple folding (one letter to one letter: `ß` stays `ß`), computed as
-//! "the lower case of the upper case, where both are one letter", with
-//! the dotless `ı` kept by an exception (finding 20 of the review); HFS+
-//! was not measured. NTFS (and FAT here) compares each UTF-16 unit by its
-//! own upper-case table, one unit to one unit, which merges none of the
-//! measured pairs: Unicode's simple upper case less the long `ſ` and the
-//! dotless `ı`, which that table leaves as they are (measured; other
-//! letters where the table and Unicode differ are not known).
+//! case of the upper case, twice (`fold_case_full`). HFS+ compares by
+//! Apple's lower-case table, one unit to one, after decomposing (TN1150;
+//! not measured): `ß`, `ſ` and the final `ς` stay themselves
+//! (`lower_one_unit`). NTFS (and FAT here) compares each UTF-16 unit by
+//! the upper-case table Windows 7 writes into the volume
+//! (crates/core/data/ntfs-upcase-windows-7.txt, measured data), which
+//! merges none of the measured pairs and neither the final sigma nor the
+//! micro sign with their letters (`ntfs_upcase`).
 //!
 //! Not modelled: ext4's per-folder casefold attribute, NTFS's per-folder
 //! case sensitivity, 8.3 short names, path length limits of 260 and
@@ -167,28 +166,19 @@ impl VolumeKind {
                 folded.nfc().collect::<String>().into_bytes()
             }
             VolumeKind::HfsPlus => {
-                let folded: String = s.nfd().map(fold_case).collect();
+                let folded: String = s.nfd().map(lower_one_unit).collect();
                 folded.nfc().collect::<String>().into_bytes()
             }
             // NTFS compares UTF-16 units through its upper-case table: one
             // unit to one unit, no normalisation.
-            VolumeKind::Ntfs | VolumeKind::Fat => s
-                .chars()
-                .map(|c| {
-                    // Measured (GitHub run 47503601807): NTFS's own table
-                    // leaves the long `ſ` and the dotless `ı` as they are,
-                    // where Unicode's upper case makes them `S` and `I`.
-                    if matches!(c, '\u{17f}' | '\u{131}') {
-                        return c;
-                    }
-                    let mut up = c.to_uppercase();
-                    match (up.next(), up.next()) {
-                        (Some(u), None) if u.len_utf16() == c.len_utf16() => u,
-                        _ => c,
-                    }
-                })
-                .collect::<String>()
-                .into_bytes(),
+            VolumeKind::Ntfs | VolumeKind::Fat => {
+                let table = ntfs_upcase();
+                let units: Vec<u16> = s
+                    .encode_utf16()
+                    .map(|u| table.get(&u).copied().unwrap_or(u))
+                    .collect();
+                String::from_utf16_lossy(&units).into_bytes()
+            }
         }
     }
 
@@ -234,6 +224,41 @@ fn fold_case(c: char) -> char {
     let mut low = upper.to_lowercase();
     match (low.next(), low.next()) {
         (Some(l), None) => l,
+        _ => c,
+    }
+}
+
+/// The upper-case table Windows 7 writes into an NTFS volume (`$UpCase`),
+/// as measured data (crates/core/data/ntfs-upcase-windows-7.txt: one
+/// "unit;upper" line in hexadecimal per unit not mapped to itself), read
+/// once. Data, not the engine's name code: the engine keys by Unicode's
+/// simple upper case.
+fn ntfs_upcase() -> &'static std::collections::BTreeMap<u16, u16> {
+    static TABLE: std::sync::OnceLock<std::collections::BTreeMap<u16, u16>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        include_str!("../../core/data/ntfs-upcase-windows-7.txt")
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(|l| {
+                let (a, b) = l.split_once(';').expect("unit;upper");
+                (
+                    u16::from_str_radix(a.trim(), 16).expect("a unit"),
+                    u16::from_str_radix(b.trim(), 16).expect("an upper case"),
+                )
+            })
+            .collect()
+    })
+}
+
+/// HFS+'s case comparison of one letter (TN1150, "Case-Insensitive
+/// Comparison"): Apple's lower-case table, one unit to one, so a letter
+/// whose lower case is several letters, or that is lower case already
+/// (`ß`, `ſ`, the final `ς`), stays itself. Not measured on a disk.
+fn lower_one_unit(c: char) -> char {
+    let mut low = c.to_lowercase();
+    match (low.next(), low.next()) {
+        (Some(l), None) if l.len_utf16() == c.len_utf16() => l,
         _ => c,
     }
 }
@@ -333,6 +358,46 @@ mod tests {
             assert_eq!(one(VolumeKind::Apfs), apfs, "APFS {a:?} {b:?}");
             assert!(!one(VolumeKind::Ext4), "ext4 {a:?} {b:?}");
         }
+    }
+
+    /// NTFS (and FAT here) compares each UTF-16 unit by the upper-case
+    /// table Windows writes into the volume (crates/core/data/
+    /// ntfs-upcase-windows-7.txt, measured data): it maps neither the final
+    /// sigma nor the micro sign, which Unicode's upper case does, and maps
+    /// `é` to `É` and `a` to `A`.
+    #[test]
+    fn ntfs_compares_by_its_own_table() {
+        let one = |a: &str, b: &str| {
+            VolumeKind::Ntfs.key(a.as_bytes()) == VolumeKind::Ntfs.key(b.as_bytes())
+        };
+        assert!(one("a", "A"));
+        assert!(one("\u{e9}", "\u{c9}"));
+        assert!(
+            !one("\u{3c2}", "\u{3c3}"),
+            "the final sigma is its own letter"
+        );
+        assert!(
+            !one("\u{b5}", "\u{3bc}"),
+            "the micro sign is its own letter"
+        );
+        assert!(!one("e\u{301}", "\u{e9}"), "no normalisation");
+    }
+
+    /// HFS+ compares case by Apple's lower-case table, one unit to one,
+    /// after decomposing (TN1150, "Case-Insensitive Comparison"; not
+    /// measured on a disk): `ß` and `ss`, the long `ſ` and `s`, the final
+    /// sigma and `σ` stay apart, which the engine's probe reads as an
+    /// upper-case table with Unicode forms one name.
+    #[test]
+    fn hfs_plus_folds_one_unit_to_one() {
+        let one = |a: &str, b: &str| {
+            VolumeKind::HfsPlus.key(a.as_bytes()) == VolumeKind::HfsPlus.key(b.as_bytes())
+        };
+        assert!(one("a", "A"));
+        assert!(one("\u{e9}", "E\u{301}"));
+        assert!(!one("\u{df}", "ss"));
+        assert!(!one("\u{17f}", "s"));
+        assert!(!one("\u{3c2}", "\u{3c3}"));
     }
 
     #[test]
