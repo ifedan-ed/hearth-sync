@@ -47,6 +47,7 @@ mod rc12_probes;
 mod rc12_rulings;
 mod rc13_probes;
 mod rc15_f3;
+mod rc15_guard_reads;
 mod recovery;
 mod rights_refused;
 mod rulings;

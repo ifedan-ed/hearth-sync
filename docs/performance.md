@@ -6,6 +6,32 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-05: the read of a folder while anything is listed: the mounts read once, not once per mount (counts, not times)
+
+A read of a folder, while any item is listed, looks for listed items it
+wakes, among them a mount's own folder placed in it (E81). Each mount's
+place was found through a helper that read the whole mount table again,
+so every folder read cost the square of the mounts in mount rows. It now
+reads the table once per folder read (and once per slow look at denied
+writes, `wake_denied_writes`, which had the same shape per listed item).
+A probe (`.work/probe/scan_mounts_probe.kept.rs` in the engine author's
+worktree, not kept in the tree: a counter on the in-memory store's
+`mounts()`), one full scan of 100 folders with one item listed, release,
+on the test machine (which takes no timings: these are counts):
+
+| mounts | mount-table reads before | rows read before | reads after | rows after |
+| --- | --- | --- | --- | --- |
+| 10 | 1,584 | 17,424 | 352 | 3,872 |
+| 40 | 6,264 | 256,824 | 442 | 18,122 |
+| 160 | 42,984 | 6,920,424 | 802 | 129,122 |
+
+Against the budget of a full scan of 1,000,000 files in 30 s: at 100,000
+folders and 160 mounts the old form read about 2.6 billion mount rows in
+16 million queries for one scan while anything was listed, well past the
+budget on any store; the new one reads 16 million rows in 100,000
+queries. Logs: `.work/g4-probe-g4b.log` (before), `.work/g4-probe-g4a.log`
+(after).
+
 ## 2026-12-05: the seventh review's F4: the sweep for overtaken approvals, before and after (counts, not times)
 
 The reviewer's speed probe (`review-core13/.work/tools/rc13_speed.rs`,
