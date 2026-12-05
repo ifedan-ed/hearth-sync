@@ -664,3 +664,16 @@ fn a_move_into_a_folder_inside_a_departed_share() {
     let all = sampled_cases(17_262);
     assert_cases("into_departed", &[all[17_261].clone()]);
 }
+
+/// The search's cases that took an item Hearth holds in a synced mount for
+/// an unselected one, through a folder of a share that had left (R6) on
+/// one of its pictures' parents: its synced copy was removed from the
+/// device and Hearth's entry never came back down, unlisted (#2433, the
+/// I10 class of the rc20 family at 150,000 on 124c744), or listed `Stuck`
+/// (#472). Decided as any item where Hearth holds it (`Exclusion::Departed`).
+#[test]
+fn known_departed_exclusion() {
+    let all = sampled_cases(2_434);
+    let cases: Vec<Case> = [2_433usize, 472].iter().map(|i| all[*i].clone()).collect();
+    assert_cases("departed", &cases);
+}

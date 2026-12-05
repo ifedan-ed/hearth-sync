@@ -883,6 +883,21 @@ impl<'a> Planner<'a> {
                 });
             }
             view::Exclusion::Unselected => return self.plan_unselected(&rec, mount),
+            // Below a departed share's folder by one of its pictures'
+            // parents, and not on Hearth: that folder's, shut out (E51).
+            // Held by Hearth in a mount this device syncs, it is planned
+            // as any item, below: its copy is under the departed
+            // folder only because the device has not followed Hearth yet
+            // (Hearth moved its folder out of the share before the share
+            // left), or its folder on Hearth is such an item. Taken for an
+            // unselected item, its synced copy was removed from the device
+            // and Hearth's entry never came back down, unlisted (the rc20
+            // family at 150,000, 749 cases: case 2433).
+            view::Exclusion::Departed => {
+                if rec.remote.is_none() {
+                    return self.plan_unselected(&rec, mount);
+                }
+            }
         }
         // R21: an entry on Hearth under an ignored name, or under one of
         // the engine's own, is left out of the planner's input.
@@ -1047,6 +1062,14 @@ impl<'a> Planner<'a> {
 
     // ----- exclusions -----
 
+    /// Whether `n` is the folder of a mount that has left (R6), which
+    /// stays on the disk unselected.
+    fn departed_root(&self, n: NodeId) -> bool {
+        self.mounts
+            .values()
+            .any(|m| m.root_node == n && m.has_left())
+    }
+
     /// Whether a node is out of sync by selection or encryption (the same
     /// answer as `view::exclusion`), with each folder's answer kept for the
     /// pass.
@@ -1084,6 +1107,8 @@ impl<'a> Planner<'a> {
         self.excluded.borrow_mut().insert(n, view::Exclusion::None);
         let e = if depth > 1_000 {
             view::Exclusion::None
+        } else if self.unselected.contains(&n) && self.departed_root(n) {
+            view::Exclusion::Departed
         } else if self.unselected.contains(&n) {
             view::Exclusion::Unselected
         } else {

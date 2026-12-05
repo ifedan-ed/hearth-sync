@@ -2,6 +2,27 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: an item Hearth holds in a synced mount is never taken for unselected through a departed share's folder (the rc20 family's I10 class)
+
+The rc20 family at 150,000 on 124c744 had 749 cases unconverged and
+unlisted, every one with a share leaving. Traced on #2433 (seed 796730):
+Hearth moved `Team/s` out of the share into home before the share left;
+the device had moved `Team/s/v` into home's `c` as `m8`; `v`'s folder on
+Hearth (`a/p/m7`, Team/s's node) still had its copy under the departed
+share's folder. The planner's exclusion walks both pictures' parents, and
+the departed share's root is unselected (R6, `mount_left`): `c/m8/f.txt`
+was taken for an item of an unselected folder, its synced copy removed
+from the device (`plan_unselected`), and Hearth's entry, remote-only, was
+planned `Clean` there for good. The same cause listed `c` `Stuck` in the
+circles helper's #472 (seed 550831). Now the exclusion says `Departed`
+for what lies below a departed share's folder; such an item with no
+picture of Hearth's is that folder's and shut out as before (E51), and
+one that Hearth holds in a mount this device syncs is planned as any item
+(its copy is there only because the device has not followed Hearth yet).
+Both cases are kept as `props::rc20_circles::known_departed_exclusion`,
+failing at 124c744 (z6-departed-before.log) and passing
+(z6-departed-after.log).
+
 ## 2026-12-05: the fourteenth review (origin/review-core20, a85670a): the engine author's share
 
 F1 is the earlier entry (an upload given up when its mount leaves).
@@ -42,11 +63,15 @@ F2, F3 and the circle survivors of F6 are the circles helper's.
 - F7, traced with the review's replay (case 154, seed 949418): a
   folder's making refused 423 `locked` was listed for the slow retry,
   and a child's removal ending marked the folder dirty: the same making
-  went out again at once. A write refused for a slow-retry cause is now
-  held (`Engine::slow_held`) and not sent again, unchanged, before its
-  slow period or the lock's end, whatever marks it dirty meanwhile. Scene
-  `rc20_f7_a_locked_folder_making_waits_for_its_slow_retry` fails at
-  284ffdc and passes; case 154 replays clean (y4-case154.log).
+  went out again at once. An item listed for a slow-retry cause now
+  sends no write to Hearth before its slow period has passed since the
+  listing, or the lock's end, whatever marks it dirty meanwhile; decided
+  from the listing, which is durable (a first form held the refused
+  request in memory, and the rc20 family at 150,000 found 14 cases where
+  a stop lost it and the making went out again). Scene
+  `rc20_f7_a_locked_folder_making_waits_for_its_slow_retry` (with a
+  stop after the refusal) fails at 284ffdc and passes; case 154 replays
+  clean (y4-case154.log).
 - F6, R13rest: `props::the_at_rest_check_catches_a_store_written_by_a_round_that_ends_idle`
   (a settled node marked dirty behind the engine's back; the round plans
   it and writes the mark away; the check must fail) kills it

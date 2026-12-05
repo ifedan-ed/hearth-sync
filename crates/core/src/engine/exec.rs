@@ -276,12 +276,16 @@ fn same_request(a: &OpRow, b: &OpRow) -> bool {
 }
 
 impl<S: Store> Engine<S> {
-    /// Whether the slow retry of an item held by `slow_held` is due: a
-    /// whole slow period since its listing was written (or a listing
-    /// written later than now, by a run whose clock was set back since),
-    /// as `slow_retries_due` has it; no listing left; or the lock's end
-    /// reached (that wake forgets the hold itself).
+    /// Whether an item may send its write to Hearth: it is not listed for
+    /// a cause R46's slow retry waits out, or that retry is due: a whole
+    /// slow period since its listing was written (or a listing written
+    /// later than now, by a run whose clock was set back since), as
+    /// `slow_retries_due` has it, or the lock's end reached
+    /// (`lock_ended`).
     fn slow_retry_due(&self, n: NodeId, now: i64) -> EngineResult<bool> {
+        if self.lock_ended.contains(&n) {
+            return Ok(true);
+        }
         let Some(p) = self.store.problem(&Subject::Node(n))? else {
             return Ok(true);
         };
@@ -293,6 +297,22 @@ impl<S: Store> Engine<S> {
             .saturating_add(super::secs(self.cfg.problem_retry_s));
         Ok(now >= due || p.last_ns > now)
     }
+}
+
+/// Whether an operation of this kind sends a write to Hearth (the
+/// requests R46's slow retry holds back).
+fn writes_to_hearth(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::Upload
+            | OpKind::UploadNew
+            | OpKind::MkdirRemote
+            | OpKind::MoveRemote
+            | OpKind::DeleteRemote
+            | OpKind::DeleteRemoteFolder
+            | OpKind::ConflictAsideRemote
+            | OpKind::SwapRemote
+    )
 }
 
 /// A request Hearth refused for the state it assumed (E23): the
@@ -694,20 +714,22 @@ impl<S: Store> Engine<S> {
         if super::plan_pass::needs_root_check(op.kind) && !self.root_is_ours(env)? {
             return Ok(());
         }
-        // R46 and E23: a write refused for a cause the slow retry waits
-        // out is not sent again, unchanged, before it is due.
+        // R46 and E23: an item listed for a cause the slow retry waits out
+        // (a lock, a full quota, a scan Hearth could not make) sends no
+        // write to Hearth before its retry is due, whatever marks it to be
+        // planned again meanwhile (a child's removal marked a folder
+        // whose making was refused 423, and the making went out again at
+        // once: the fourteenth review, F7). Read from the listing, which
+        // is durable: held in memory, the hold was lost at a restart and
+        // the write went again (the rc20 family, 14 cases with a stop).
         if op.state == OpState::Planned
-            && self
-                .slow_held
-                .get(&op.node)
-                .is_some_and(|held| same_request(held, &op))
+            && writes_to_hearth(op.kind)
+            && !self.slow_retry_due(op.node, self.timeline.now(env.clock))?
         {
-            if !self.slow_retry_due(op.node, self.timeline.now(env.clock))? {
-                self.runtime.remove(&op.id);
-                return self.commit(vec![Write::DelOp(op.id), Write::ClearDirty(op.node)]);
-            }
-            self.slow_held.remove(&op.node);
+            self.runtime.remove(&op.id);
+            return self.commit(vec![Write::DelOp(op.id), Write::ClearDirty(op.node)]);
         }
+        self.lock_ended.remove(&op.node);
         if op.state == OpState::Planned
             && self
                 .refused
@@ -1062,9 +1084,6 @@ impl<S: Store> Engine<S> {
                 self.commit(vec![Write::PutOp(op)])?;
             }
             Failure::WaitForChange(kind, why) => {
-                if kind.waits_for_the_slow_retry() {
-                    self.slow_held.insert(op.node, op.clone());
-                }
                 if kind == ProblemKind::Quota {
                     self.note_quota_full(&op, f.quota_owner)?;
                 }
