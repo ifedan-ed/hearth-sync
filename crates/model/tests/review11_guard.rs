@@ -154,7 +154,6 @@ fn later_from(mut t: Trace, from: usize, us: i64) -> Trace {
 /// mount's place, so the count starts again at `x` and an engine that asks
 /// nothing passes.
 #[test]
-#[ignore = "review11 probe: fails at 9dd6134 (finding 1)"]
 fn review11_finding_1_a_count_runs_on_across_a_mount_move() {
     let ops = format!(
         "{}settle\n{}settle\nadmin mount-move \"Team\" \"x\"\nsettle\n{}confirm \"A\"\nsettle",
@@ -192,7 +191,6 @@ fn review11_holds_finding_1_without_the_move_the_same_removals_are_reported() {
 /// in the device's view of Hearth, so it is 400 here (60 under 100) and
 /// the engine that asks nothing passes.
 #[test]
-#[ignore = "review11 probe: fails at 9dd6134 (finding 2)"]
 fn review11_finding_2_the_persons_moves_out_of_a_mount_leave_its_line() {
     let ops = format!(
         "{}fault \"A\" offline\n{}{}fault \"A\" online\nconfirm \"A\"\nconfirm \"A\"\nsettle",
@@ -294,7 +292,7 @@ fn review11_holds_a_count_with_removals_waiting_never_runs_out() {
 /// files), takes 400, and reports it. The stand-in, which reads its line
 /// by the same function, asks.
 #[test]
-#[ignore = "review11 probe: fails at 9dd6134 (finding 5)"]
+#[ignore = "model RULING NEEDED: in this scene the 49 new files are heard, not yet synced; whether a heard arrival counts in the line's files to stay is not ruled (the by-item half: mass_guard's line_a_departed_item_whose_name_holds_a_synced_new_file_stays_departed)"]
 fn review11_finding_5_a_departed_item_whose_name_holds_a_new_file_stays_departed() {
     let ops = format!(
         "{}fault \"A\" offline\n{}fault \"A\" online\nsettle\nfault \"A\" offline\n{}{}fault \"A\" online\nconfirm \"A\"\nsettle",
@@ -362,7 +360,6 @@ fn review11_holds_a_question_for_one_side_leaves_the_other_sides_line_lower() {
 /// person's delete, made before the folder came back, as a removal of the
 /// leftover (a false red). The probe prints each step.
 #[test]
-#[ignore = "review11 probe: fails at 9dd6134 (finding 8, seed 54821)"]
 fn review11_finding_8_seed_54821_a_team_folder_deleted_then_left_twice() {
     let text = "hearth-sync-scenario 2\nseed 54821\ndevice \"Phone-1\" hfsplus -18000\n\
         mount \"Team\" trash=no versions=yes perms=1 at-start=yes kind=team\n---\n\
@@ -393,7 +390,6 @@ fn review11_finding_8_seed_54821_a_team_folder_deleted_then_left_twice() {
 /// takes the delete of the folder for a delete of the file (a false red).
 /// The probe prints the end state.
 #[test]
-#[ignore = "review11 probe: fails at 9dd6134 (finding 9, seed 57715)"]
 fn review11_finding_9_seed_57715_a_file_moved_out_while_an_offline_device_deleted_its_folder() {
     let text = "hearth-sync-scenario 2\nseed 57715\ndevice \"Lap\" fat -18000\n\
         device \"Desk\" ntfs -18000\ndevice \"Phone-1\" ext4 -18000\n---\n\

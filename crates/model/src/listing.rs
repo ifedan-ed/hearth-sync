@@ -354,6 +354,9 @@ pub struct History {
     /// Per (device, mount), the step of a removal in `roots_missing`
     /// whose hold ended because the device was told the mount left
     /// (`History::note_told`): the mount left no folder behind there.
+    /// Ended when the device's synced tree holds the mount's root at a
+    /// folder of its disk again (`note_mount_roots_synced`): a later
+    /// leave leaves that folder behind.
     removed_before_leaving: std::collections::BTreeMap<(String, String), usize>,
     /// Each delete, rename away or change of kind a device's person made,
     /// as (device, path in NFC, step): a departed share's folder at or
@@ -1083,6 +1086,12 @@ impl History {
             {
                 self.known_folders
                     .insert((name.clone(), here), mount.id.clone());
+                // The folder is the mount's again: a removal from before
+                // an earlier leave no longer says it left none behind
+                // (the eleventh review's finding 8, seed 54821: deleted,
+                // left, back with its folder brought down, left again).
+                self.removed_before_leaving
+                    .remove(&(name.clone(), mount.id.clone()));
             }
         }
     }
