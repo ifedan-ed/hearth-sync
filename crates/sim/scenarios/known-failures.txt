@@ -5,8 +5,11 @@
 # author (its APFS key).
 world/names-as-real-disks-measured-them M10 I10 unsyncable items listed and untouched[Model] @"STRASSE.txt"
 names/from-hearth-to-every-volume M10 I10 unsyncable items listed and untouched[Model] @"names/STRASSE"
-# M7: a denied listing whose denial a settle lifted: the model holds it
-# untrue once a slow-timer period has passed (7199 s) with the item still
-# listed; the world and the engine find nothing. For the model's author
-# (the engine's slow look, or the model's period).
-regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name M7 I10 unsyncable items listed and untouched[Model] @"n1.md/n2.txt"
+# E86 (was M7; the lead's ruling 2026-12-06: the engine's): after a deny
+# ends at a settle the engine does not look at the denied place again
+# within a slow period; the world now finds it too.
+regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name E86 I10[World]+I10 unsyncable items listed and untouched[Model] @"n1.md/n2.txt"
+# E85 as the owner ruled (2026-12-06, "Hearth is source of truth"): the
+# engine at 4c757c7 still keeps the synced c2 Hearth replaced in the
+# computer's trash; the engine's author is reverting that rule.
+regressions/e85-a-replace-made-in-a-share-without-versions-then-moved-home E85 expect[Run]

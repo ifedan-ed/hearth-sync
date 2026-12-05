@@ -1,11 +1,11 @@
-# E85 (quick 23185 on sim-final 9204253, engine core-fix 284ffdc; the
-# engine's, the world and the model agree): a file synced as c2 in a
-# share without versions is edited on the web (c5: the share keeps no
-# version of c2) and then moved by the web into home, which keeps
-# versions. A device that held c2 follows the move, then downloads c5
-# over its c2 without putting c2 in the computer's trash, as if home had
-# kept a version of it: c2 is nowhere any more (I1). The version that
-# c5 replaced was made in the share, which keeps none.
+# E85 (quick 23185 on sim-final 9204253), as the owner ruled on
+# 2026-12-06: "Hearth is source of truth". A file synced as c2 in a
+# share without versions is edited on the web (c5) and then moved by the
+# web into home. The device follows the move and takes c5: Hearth made
+# the change, so c2, which Hearth had, is no loss, and no copy of it is
+# kept in the computer's trash. (Before the ruling the engine kept c2
+# there, core-fix e8f2c47; the twin with a local edit,
+# e85-...-after-a-local-edit, keeps the device's unsynced content.)
 hearth-sync-scenario 2
 seed 23185
 device "Desk" ntfs +46800
@@ -16,3 +16,7 @@ web create "Team (2)/f3.txt" c2
 settle
 web edit "Team (2)/f3.txt" c5
 web rename "Team (2)/f3.txt" "f5.txt"
+settle
+expect hearth "f5.txt" file c5
+expect device "Desk" "f5.txt" file c5
+expect not-computer-trash "Desk" c2

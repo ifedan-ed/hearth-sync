@@ -604,6 +604,13 @@ pub struct World<'r> {
     /// with versions, until someone saves them again: R52's accepted risk
     /// (`judge::StepFacts::let_go`).
     outside_changed: BTreeSet<Hash>,
+    /// Contents that left Hearth's files, versions and trash through a
+    /// change made on Hearth, each with who made it ("hearth" for the web
+    /// and the operator, else the device whose write it was): the owner's
+    /// ruling of 2026-12-06, "Hearth is source of truth". A device takes
+    /// Hearth's state; synced content Hearth replaced or removed is no
+    /// loss for any other device (`judge::StepFacts::hearth_took`).
+    hearth_took: BTreeMap<Hash, BTreeSet<String>>,
     /// The steps and requests of the settle in progress, counted by
     /// device and by what they were (a request's name and outcome, or how
     /// a step ended): what a run that does not settle is busy with.
@@ -791,6 +798,7 @@ impl<'r> World<'r> {
             hearth_ever: BTreeSet::new(),
             unverified: BTreeSet::new(),
             outside_changed: BTreeSet::new(),
+            hearth_took: BTreeMap::new(),
             settle_tally: BTreeMap::new(),
             races_armed: 0,
             person_names: BTreeSet::new(),
@@ -857,6 +865,23 @@ impl<'r> World<'r> {
             .iter()
             .position(|d| d.spec.name == name)
             .unwrap_or_else(|| panic!("the scenario names a device it does not have: {name:?}"))
+    }
+
+    /// Hearth's files, versions and trash now (`Hearth::all_hashes`).
+    fn hearth_files(&self) -> BTreeSet<Hash> {
+        self.hearth.borrow().all_hashes()
+    }
+
+    /// What a change made on Hearth (the web, the operator) took out of
+    /// Hearth's files, versions and trash since `before` (`hearth_took`).
+    fn hearth_changed_from(&mut self, before: &BTreeSet<Hash>) {
+        let now = self.hearth_files();
+        for h in before.difference(&now) {
+            self.hearth_took
+                .entry(*h)
+                .or_default()
+                .insert("hearth".to_owned());
+        }
     }
 
     fn note_hearth_contents(&mut self) {
@@ -1942,6 +1967,7 @@ impl<'r> World<'r> {
             hearth_ever: &self.hearth_ever,
             unverified: &self.unverified,
             let_go: &self.outside_changed,
+            hearth_took: &self.hearth_took,
             mass_change_count: dev.cfg.mass_change_count,
             mass_change_per_mille: dev.cfg.mass_change_per_mille,
             ignore: &dev.cfg.ignore,
@@ -1996,6 +2022,14 @@ impl<'r> World<'r> {
                 for p in &changed {
                     other.witness.others_changed(p);
                 }
+            }
+        }
+        for l in &seen.requests {
+            for r in &l.removed {
+                self.hearth_took
+                    .entry(r.hash)
+                    .or_default()
+                    .insert(name.clone());
             }
         }
         self.find_all(Judge::World, Some(&name), all);
@@ -2204,10 +2238,14 @@ impl<'r> World<'r> {
         self.log(format!("op {}", op_text(op)));
         match op {
             Op::Person { side, act } => {
+                let before = self.hearth_files();
                 let applied = match side {
                     Side::Web => self.web_act(act),
                     Side::Device(name) => self.device_act(name, act),
                 };
+                if matches!(side, Side::Web) {
+                    self.hearth_changed_from(&before);
+                }
                 self.note_hearth_contents();
                 self.log(format!("  applied {applied}"));
                 if applied {
@@ -2224,7 +2262,9 @@ impl<'r> World<'r> {
                 self.act_carried_out(op, applied);
             }
             Op::Admin(a) => {
+                let before = self.hearth_files();
                 let applied = self.admin(a);
+                self.hearth_changed_from(&before);
                 self.log(format!("  applied {applied}"));
                 if applied {
                     self.excuse_moves(op);
@@ -3449,6 +3489,7 @@ impl<'r> World<'r> {
                 dev.disk.faults.full_at.insert(at);
             }
             Fault::Deny(p) => {
+                dev.witness.denied_again(p);
                 let keys = path_keys(&dev.disk, p);
                 dev.witness
                     .blocked(p, files_below(&dev.disk, p), judge::Blocked::Denied);
@@ -3462,6 +3503,7 @@ impl<'r> World<'r> {
                 let keys = path_keys(&dev.disk, p);
                 dev.disk.faults.denied.remove(&keys);
                 dev.denied_paths.retain(|x| x != p);
+                dev.witness.denial_ended(p, dev.clock.on_time_ns());
                 dev.permission_back(self.time.now_ns());
                 if let Some(e) = dev.engine.as_mut() {
                     e.notify(Event::FolderChanged(
@@ -3470,6 +3512,7 @@ impl<'r> World<'r> {
                 }
             }
             Fault::ReadOnly(p) => {
+                dev.witness.denied_again(p);
                 let keys = path_keys(&dev.disk, p);
                 // The engine's refusal of a write there is the disk's
                 // denial (`Denied`), so the listing's judge reads it as one.
@@ -3787,6 +3830,10 @@ impl<'r> World<'r> {
             let lifted = std::mem::take(&mut dev.denied_paths);
             if !lifted.is_empty() {
                 dev.permission_back(self.time.now_ns());
+            }
+            let at = dev.clock.on_time_ns();
+            for p in &lifted {
+                dev.witness.denial_ended(p, at);
             }
             if let Some(e) = dev.engine.as_mut() {
                 for p in lifted {

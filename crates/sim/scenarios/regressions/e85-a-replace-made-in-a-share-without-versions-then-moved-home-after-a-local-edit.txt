@@ -1,0 +1,24 @@
+# The twin of e85-a-replace-made-in-a-share-without-versions-then-moved-
+# home (the owner's ruling of 2026-12-06, "Hearth is source of truth",
+# which still protects what Hearth never received): the device's person
+# edits the file (c9) while the device is offline, before the web's edit
+# (c5) and move. The device takes Hearth's c5 at f5.txt and keeps its own
+# c9 as a conflict copy, which reaches Hearth.
+hearth-sync-scenario 2
+seed 23185
+device "Desk" ntfs +46800
+device "Phone-1" apfs +46800
+mount "Team (2)" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+web create "Team (2)/f3.txt" c2
+settle
+fault "Desk" offline
+"Desk" edit "Team (2)/f3.txt" c9
+web edit "Team (2)/f3.txt" c5
+web rename "Team (2)/f3.txt" "f5.txt"
+fault "Desk" online
+settle
+expect hearth "f5.txt" file c5
+expect device "Desk" "f5.txt" file c5
+expect device-holds "Desk" c9
+expect hearth-holds c9
