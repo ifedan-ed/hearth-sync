@@ -3076,10 +3076,13 @@ pub fn check_exact(trace: &Trace) -> Vec<Violation> {
 pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
     let mut compared = 0usize;
     let mut out = Vec::new();
-    // A denied or refused path stays so for the rest of the run, and the
-    // merge knows nothing of either: no later window is exact (seeds 286,
-    // 400, 402, 886).
-    let mut blocked_ever = false;
+    // A denied, refused or in-use path, the encryption policy and a
+    // computer without a trash stay so for the rest of the run, and the
+    // merge knows nothing of them (seeds 286, 400, 402, 886): what they
+    // bind is set aside from every later exact outcome, the rest is
+    // judged (the tenth review: one `admin refuse` anywhere turned the
+    // exact outcome off for the whole run).
+    let mut set_aside = SetAside::default();
     let mut w = Window::from(&trace.start);
     // The rights each device holds, by its mounts answers.
     let mut history = crate::listing::History::default();
@@ -3122,13 +3125,14 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 // the rest of the run, and the merge knows nothing of
                 // either; nor of a file in use (3.10), which ends no
                 // sooner than the run is no longer exact.
-                FaultOp::Deny(_)
-                | FaultOp::DenyEnd(_)
-                | FaultOp::NoTrash
-                | FaultOp::InUse(_)
-                | FaultOp::InUseEnd(_) => {
-                    blocked_ever = true;
-                    w.clean = false;
+                FaultOp::Deny(path)
+                | FaultOp::DenyEnd(path)
+                | FaultOp::InUse(path)
+                | FaultOp::InUseEnd(path) => {
+                    set_aside.places.insert(nfc_path(path));
+                }
+                FaultOp::NoTrash => {
+                    set_aside.no_trash.insert(device.clone());
                 }
                 // (A program's write under the temporary name is a
                 // person's edit the window's acts do not name.)
@@ -3147,11 +3151,12 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 // share's rights, which a device learns only from a mounts
                 // answer (R46 and the lead's 403 ruling), is judged item
                 // by item: `Window::rights_unread`.)
-                if matches!(
-                    a,
-                    AdminOp::Refuse { .. } | AdminOp::E2eeRequired { on: true }
-                ) {
-                    blocked_ever = true;
+                match a {
+                    AdminOp::Refuse { path, .. } => {
+                        set_aside.places.insert(nfc_path(path));
+                    }
+                    AdminOp::E2eeRequired { on: true } => set_aside.home = true,
+                    _ => {}
                 }
                 if let Some(act) = crate::check::backend_act(a) {
                     // (One that changed nothing changes nothing here.)
@@ -3170,17 +3175,15 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
             }
             Event::Settled => {
                 if w.clean
-                    && !blocked_ever
                     && w.changed.len() <= 1
                     && w.exact_beside_rights_unread(&step.after)
+                    && set_aside.crossed_by(&w.crossings, &step.after)
                     && let Some(found) = compare_exact(trace, &w, i)
                 {
                     compared += 1;
-                    out.extend(
-                        found
-                            .into_iter()
-                            .filter(|v| !w.of_rights_unread(v, &step.after)),
-                    );
+                    out.extend(found.into_iter().filter(|v| {
+                        !w.of_rights_unread(v, &step.after) && !set_aside.holds(v, &step.after)
+                    }));
                 }
                 w = Window::from(&step.after);
             }
@@ -3194,6 +3197,89 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
         }
     }
     (out, compared)
+}
+
+/// What the exact outcome leaves to the general statement for the rest of
+/// the run, because the merge knows nothing of it.
+///
+/// - A path Hearth refuses (`admin refuse`), or a device's disk denies or
+///   holds in use (`fault deny`, `in-use`, also after their end, whose
+///   listings and kept folders the merge does not know): the item there,
+///   what is below it, the folders above it (R44 keeps them on the device
+///   for it) and its conflict copies beside it.
+/// - The encryption policy (`admin e2ee-required on`): it binds home's
+///   root, so every item of home (not of another mount).
+/// - A device without a trash (`fault no-trash`): its removals, each kept
+///   on that device and listed `no_trash` (R52): the items it lists so,
+///   and what is related to them as above.
+///
+/// A rename, move or copy that touches a set-aside place (inside it, or a
+/// folder above it), or goes between home and a mount while home is set
+/// aside, makes the window inexact.
+#[derive(Default)]
+struct SetAside {
+    /// Paths (NFC) of refusals, denials and files in use.
+    places: BTreeSet<String>,
+    /// Whether the encryption policy was switched on.
+    home: bool,
+    /// The devices that have no trash.
+    no_trash: BTreeSet<String>,
+}
+
+/// Whether `p` (NFC) is the item at `place`, below it, a folder above it,
+/// or a conflict copy of it beside it.
+fn related(p: &str, place: &str) -> bool {
+    let copy = crate::name::parse_conflict_name(crate::tree::base_name(p)).is_some()
+        && crate::tree::parent_path(p) == crate::tree::parent_path(place)
+        && crate::name::without_conflict_markers(crate::tree::base_name(p))
+            == crate::tree::base_name(place);
+    is_within(p, place) || is_within(place, p) || copy
+}
+
+impl SetAside {
+    /// Whether `p` (NFC) is in home while the policy is on (as Hearth's
+    /// mounts stand at `after`).
+    fn in_bound_home(&self, p: &str, after: &Snapshot) -> bool {
+        self.home && after.server.mount_of(p).is_none_or(|(m, _)| m.is_empty())
+    }
+
+    /// The paths (NFC) a device without a trash lists `no_trash`, on
+    /// either side.
+    fn no_trash_places<'a>(&'a self, after: &'a Snapshot) -> impl Iterator<Item = String> + 'a {
+        self.no_trash
+            .iter()
+            .filter_map(|d| after.devices.get(d))
+            .flat_map(|d| d.listed.iter())
+            .filter(|(_, code)| code.as_str() == "no_trash")
+            .map(|(at, _)| nfc_path(at.path()))
+    }
+
+    /// Whether `p` (NFC) is related to what is set aside.
+    fn binds(&self, p: &str, after: &Snapshot) -> bool {
+        self.places.iter().any(|q| related(p, q))
+            || self.in_bound_home(p, after)
+            || self.no_trash_places(after).any(|q| related(p, &q))
+    }
+
+    /// Whether no rename, move or copy of the window (`crossings`)
+    /// touches what is set aside: the window may be exact.
+    fn crossed_by(&self, crossings: &[(String, String)], after: &Snapshot) -> bool {
+        crossings.iter().all(|(from, to)| {
+            !self
+                .places
+                .iter()
+                .any(|q| related(from, q) || related(to, q))
+                && self.in_bound_home(from, after) == self.in_bound_home(to, after)
+        })
+    }
+
+    /// Whether the violation `v` of the exact statement is of what is set
+    /// aside.
+    fn holds(&self, v: &Violation, after: &Snapshot) -> bool {
+        v.path
+            .as_deref()
+            .is_some_and(|p| self.binds(&nfc_path(p), after))
+    }
 }
 
 /// The time written on the content an act made, read from the side's

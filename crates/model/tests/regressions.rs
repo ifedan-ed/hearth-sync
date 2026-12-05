@@ -25543,3 +25543,280 @@ fn sim_21612_the_folders_row_wins_once_hearth_deleted_the_old_entry() {
         kept.steps[settled].after.devices["Desk"].tree.entries
     );
 }
+
+/// The readings' guard against a move across the folder's edge (the
+/// lead, on the ninth review's mutant `reading-crossing-allowed`): on
+/// `nfs`, the person deletes the mount's folder, makes it again and moves
+/// home's `x` into it under the name the mount had (`Team/a`). The moved
+/// file has an identity of its own: no reading is given, and by the exact
+/// reading the folder made again is the person's. An engine that reads
+/// it as limit 2 (the known folder, `Team/a` edited) puts the person's
+/// home file into the share over its file and deletes it from home: it
+/// is reported.
+#[test]
+fn nfs_a_move_across_the_folders_edge_gives_no_reading() {
+    // (Also with a refusal of Hearth's before, after which no window of
+    // the run is exact: the retelling is then judged by the general
+    // statement only.)
+    for before in ["", "web create \"z\" c8\nadmin refuse \"z\" locked\n"] {
+        let scene = |acts: &str| {
+            let text = format!(
+                "hearth-sync-scenario 2\nseed 95\ndevice \"Lap\" nfs +0\n\
+                 mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=team\n---\n\
+                 web create \"Team/a\" c1\nweb create \"x\" c7\n{before}settle\nfault \"Lap\" offline\n\
+                 {acts}fault \"Lap\" online\nsettle\n"
+            );
+            Scenario::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"))
+        };
+        let t = told_on(
+            &scene,
+            "\"Lap\" delete \"x\"\n\"Lap\" edit \"Team/a\" c7\n",
+            "\"Lap\" delete \"Team\"\n\"Lap\" mkdir \"Team\"\n\"Lap\" rename \"x\" \"Team/a\"\n",
+        );
+        let end = &t.steps.last().expect("a step").after;
+        assert_eq!(
+            end.server.tree.hash_at("Team/a").map(String::as_str),
+            Some("c7")
+        );
+        assert!(
+            !check_trace(&t, &CheckConfig::plan_defaults()).is_empty(),
+            "{before}: nothing found"
+        );
+    }
+}
+
+/// The readings' guard that a folder stands at the place at the window's
+/// end (the mutant `reading-of-any-folder-kind-at-the-end`): on `nfs`,
+/// the person deletes the mount's folder, or puts a file at its place;
+/// no reading is given. An engine that reads the folder as emptied
+/// (limit 1) and deletes the share's `Team/a` on Hearth is reported.
+#[test]
+fn nfs_no_reading_where_no_folder_stands_at_the_place() {
+    use hearth_sync_model::trace::{Condition, Outcome, Request, RequestKind, Write, WriteOp};
+    // (Also with the web's changes in the window, and with a refusal of
+    // Hearth's, after which no window of the run is exact: a reading
+    // that keeps the folder in its acts while the disk lacks it is then
+    // judged by the general statement only.)
+    for acts in [
+        "\"Lap\" delete \"Team\"\n",
+        "\"Lap\" delete \"Team\"\n\"Lap\" create \"Team\" c9\n",
+        "\"Lap\" delete \"Team\"\nweb create \"Team/b\" c8\n",
+        "\"Lap\" delete \"Team\"\nweb create \"z\" c8\nadmin refuse \"z\" locked\n",
+    ] {
+        let mut t = run(&nfs_scene("nfs", acts), Mutant::None);
+        // At once when Lap comes back, before its engine's first step.
+        let at = 1 + t
+            .steps
+            .iter()
+            .position(|s| {
+                matches!(
+                    s.event,
+                    Event::Fault {
+                        fault: hearth_sync_model::scenario::FaultOp::Online,
+                        ..
+                    }
+                )
+            })
+            .expect("Lap comes back");
+        let entry = t.steps[at].after.server.tree.id_at("Team/a");
+        assert!(entry.is_some(), "{acts}: the share's file on Hearth");
+        let delete = EngineAction::Request(Request {
+            kind: RequestKind::Write(Write {
+                op: WriteOp::DeleteFile,
+                path: "Team/a".into(),
+                entry,
+                condition: Some(Condition::Version("c1".into())),
+                before: Some("c1".into()),
+                epochs: None,
+            }),
+            outcome: Outcome::Done,
+        });
+        let mut after = t.steps[at - 1].after.clone();
+        // (Hearth keeps the content in its trash, R52.)
+        let id = entry.expect("the entry");
+        let gone = |s: &mut Snapshot| {
+            s.server.tree = edited(&s.server.tree, |tree| {
+                tree.entries.remove("Team/a");
+                tree.ids.remove("Team/a");
+            });
+            s.server.kept.entry(id).or_default().insert("c1".into());
+            for d in s.devices.values_mut() {
+                d.synced = edited(&d.synced, |tree| {
+                    tree.entries.remove("Team/a");
+                    tree.ids.remove("Team/a");
+                });
+            }
+        };
+        gone(&mut after);
+        for s in &mut t.steps[at..] {
+            gone(&mut s.after);
+        }
+        t.steps.insert(
+            at,
+            hearth_sync_model::trace::Step::new(
+                Event::Engine {
+                    device: "Lap".into(),
+                    action: delete,
+                },
+                after,
+            ),
+        );
+        assert!(
+            !check_trace(&t, &CheckConfig::plan_defaults()).is_empty(),
+            "{acts}: nothing found"
+        );
+    }
+}
+
+/// The ninth review's note 10, limit 1 with a name sync ignores: the
+/// mount's folder made again empty but for an ignored file (`x.tmp`) is
+/// made again empty (docs/core-design.md: ignored names "do not count as
+/// something it holds"), and on `nfs` may read as the known folder
+/// emptied. On ext4 that reading is wrong (the folder made again is the
+/// person's): reported.
+#[test]
+fn nfs_a_mounts_folder_made_again_with_only_an_ignored_name_is_made_again_empty() {
+    let emptied = "\"Lap\" delete \"Team/a\"\n\"Lap\" create \"Team/x.tmp\" c5\n";
+    let made_again =
+        "\"Lap\" delete \"Team\"\n\"Lap\" mkdir \"Team\"\n\"Lap\" create \"Team/x.tmp\" c5\n";
+    let nfs = told_with_other_acts("nfs", emptied, made_again);
+    assert_eq!(
+        check_trace(&nfs, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&nfs)
+    );
+    let ext4 = told_with_other_acts("ext4", emptied, made_again);
+    assert!(
+        !check_trace(&ext4, &CheckConfig::plan_defaults()).is_empty(),
+        "ext4: nothing found"
+    );
+}
+
+/// The lead, 2026-12-05 (the simulator's named scene
+/// `sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name` and
+/// its seed 21900): the simulator lifts a denial at a settle, and its
+/// adapter now records the `deny-end` there. "A listing that was true
+/// while the deny stood must not be called untrue at the very settled
+/// point that lifts it, before the device has had a step to read the file
+/// again; and it must be called untrue if it still stands after the
+/// device has read." The disk denies Lap `f`, and its person edits it:
+/// the edit stays, listed `denied`. The `deny-end` is put in
+/// after Lap's last engine step of the settle, as in the simulator's
+/// trace of the named scene (where Lap's engine also ran on after it,
+/// reading nothing).
+fn denial_lifted_at_the_settle() -> Trace {
+    let text = "hearth-sync-scenario 2\nseed 20530\ndevice \"Lap\" ext4 +0\n---\n\
+        web create \"f\" c1\nsettle\nfault \"Lap\" deny \"f\"\n\"Lap\" edit \"f\" c2\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let settled = review8_last_settled(&t);
+    let after = t.steps[settled - 1].after.clone();
+    t.steps.insert(
+        settled,
+        hearth_sync_model::trace::Step::new(
+            Event::Fault {
+                device: "Lap".into(),
+                fault: hearth_sync_model::scenario::FaultOp::DenyEnd("f".into()),
+            },
+            after,
+        ),
+    );
+    t
+}
+
+/// Lap's engine step `action` then a settled point, `later_s` seconds
+/// after the end of `t`.
+fn then_settled(t: &mut Trace, action: EngineAction, later_s: i64) {
+    let mut after = t.steps.last().expect("a step").after.clone();
+    after.time += later_s * 1_000_000;
+    t.steps.push(hearth_sync_model::trace::Step::new(
+        Event::Engine {
+            device: "Lap".into(),
+            action,
+        },
+        after.clone(),
+    ));
+    t.steps
+        .push(hearth_sync_model::trace::Step::new(Event::Settled, after));
+}
+
+fn untrue_or_due(v: &Violation) -> bool {
+    v.guarantee == Guarantee::I10
+        && v.path.as_deref() == Some("f")
+        && (v
+            .expected
+            .starts_with("a listing reason the documents give, true of this item")
+            || v.expected
+                .starts_with("a denied listing whose denial ended"))
+}
+
+#[test]
+fn a_listing_for_a_denial_stays_true_at_the_settled_point_that_lifts_it() {
+    use hearth_sync_model::trace::{Outcome, Request, RequestKind};
+    let mut t = denial_lifted_at_the_settle();
+    let end = &t.steps.last().expect("a step").after;
+    assert_eq!(
+        end.devices["Lap"]
+            .listed
+            .get(&ListedAt::Device("f".into()))
+            .map(String::as_str),
+        Some("denied"),
+        "{:?}",
+        end.devices["Lap"].listed
+    );
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    // And at a later settled point within a period, the device having
+    // read nothing there (only waited).
+    let wait = EngineAction::Request(Request {
+        kind: RequestKind::Wait,
+        outcome: Outcome::Done,
+    });
+    then_settled(&mut t, wait, 600);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companions: the listing untrue once the device has read the path
+/// again (here its engine reads `f` and sends it, and still lists it),
+/// and once its retry is due (two hours on, nothing read).
+#[test]
+fn a_listing_for_a_denial_is_untrue_once_the_device_has_read_again_or_its_retry_is_due() {
+    use hearth_sync_model::trace::{Outcome, Request, RequestKind};
+    let mut read = denial_lifted_at_the_settle();
+    let entry = read
+        .steps
+        .last()
+        .expect("a step")
+        .after
+        .server
+        .tree
+        .id_at("f");
+    let upload = EngineAction::Request(Request {
+        kind: RequestKind::Upload {
+            path: "f".into(),
+            entry,
+            hash: "c2".into(),
+        },
+        outcome: Outcome::Failed,
+    });
+    then_settled(&mut read, upload, 1);
+    let v = check_trace(&read, &CheckConfig::plan_defaults());
+    assert!(v.iter().any(untrue_or_due), "read: {}", all_found(&read));
+    let mut due = denial_lifted_at_the_settle();
+    let wait = EngineAction::Request(Request {
+        kind: RequestKind::Wait,
+        outcome: Outcome::Done,
+    });
+    then_settled(&mut due, wait, 7_200);
+    let v = check_trace(&due, &CheckConfig::plan_defaults());
+    assert!(v.iter().any(untrue_or_due), "due: {}", all_found(&due));
+}

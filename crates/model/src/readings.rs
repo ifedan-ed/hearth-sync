@@ -151,7 +151,16 @@ fn mount_folders(trace: &Trace, first: usize, device: &str, volume: Volume) -> V
             .flat_map(|s| s.server.mounts.iter())
             .filter(|(p, other)| other.id == m.id && !p.is_empty())
             .map(|(p, _)| nfc_path(p))
-            .filter(|p| *p != row && d.tree.get(p).is_some_and(Kind::is_folder));
+            .filter(|p| *p != row && d.tree.get(p).is_some_and(Kind::is_folder))
+            // Only a folder there that is no other synced entry's: a
+            // mount's folder or a home folder standing at the old place
+            // with its own row borrows no known names (the tenth review's
+            // findings 1 and 2).
+            .filter(|p| {
+                d.synced
+                    .id_at(p)
+                    .is_none_or(|id| at.server.tree.id_at(place) == Some(id))
+            });
         let mut places: Vec<String> = vec![row.clone()];
         places.extend(earlier);
         places.sort();
@@ -415,8 +424,12 @@ fn reading(
     // The names the folder holds at the window's end, relative to it, as
     // the volume compares them.
     let key = |p: &str| crate::check::side_key(Some(volume), p);
+    // What sync leaves alone does not count as something it holds
+    // (docs/core-design.md; the ninth review's note 10: a folder made
+    // again empty but for an ignored file is made again empty).
     let held: Vec<String> = s1
         .iter()
+        .filter(|(p, _)| !crate::check::outside_sync(&finish.tree, p, volume))
         .map(|(p, _)| key(&nfc_path(p)[folder.len() + 1..]))
         .collect();
     let new_acts = if deleted {
