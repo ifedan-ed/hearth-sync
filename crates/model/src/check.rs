@@ -662,6 +662,14 @@ fn refusals_owed(
             {
                 continue;
             }
+            // Nothing is left to send where the person took the act back:
+            // the device's item at the place is Hearth's, and a refused
+            // move's target holds nothing of it (the tenth review's
+            // finding 8, a false red). An engine's own undo is judged at
+            // its step (`check_moves_undone_unread`).
+            if taken_back(&kind, &place, d, &after.server.tree) {
+                continue;
+            }
             out.push(violation(
                 Guarantee::I10,
                 i,
@@ -680,6 +688,27 @@ fn refusals_owed(
         }
     }
     out
+}
+
+/// For [`refusals_owed`]: whether the write `kind` refused at `place`
+/// (NFC) has nothing left to send at the settled point: the device holds
+/// at the place what Hearth holds there, and for a move, nothing at its
+/// target.
+fn taken_back(kind: &RequestKind, place: &str, d: &DeviceView, hearth: &PathTree) -> bool {
+    let same = |p: &str| match (find_on_side(&d.tree, None, p), hearth.get(p)) {
+        (Some(a), Some(b)) => a.is_folder() == b.is_folder() && a.hash() == b.hash(),
+        _ => false,
+    };
+    match kind {
+        RequestKind::Write(w) => match &w.op {
+            WriteOp::Move(to) => {
+                same(place) && find_on_side(&d.tree, None, &nfc_path(to)).is_none()
+            }
+            _ => same(place),
+        },
+        RequestKind::Upload { .. } => same(place),
+        _ => false,
+    }
 }
 
 /// Keeps `offline` to the devices a `fault <device> offline` cut off from
@@ -934,6 +963,12 @@ fn from_the_mounts_own_folder(
         .id_at(mount)
         .and_then(|root| held.synced.path_of(root))
         .cloned();
+    // (Only a known folder still on the disk: without that condition the
+    // first known place may be one gone from the disk, where every arm
+    // that asks the disk finds nothing and only the rows of the mount's
+    // own entries lie: a stricter reading, never a wider one. The tenth
+    // review's mutant `known-any-place` finds no wrong run for that
+    // reason.)
     let known = server.mounts.get(mount).and_then(|m| {
         history
             .known_folders_of(device, &m.id)
@@ -4041,8 +4076,7 @@ fn synced_without_both(
                     places.contains(&q) || places.contains(&listings.to_hearth(&q))
                 }
             })
-        };
-        // Or the item held it when its latest read in the window took it,
+        }; // Or the item held it when its latest read in the window took it,
         // the read being what Hearth then confirmed (the sequel to MR27,
         // races/upload-edit-12 and upload-delete-12): a later edit or
         // delete is the person's new change, judged at the next settled
@@ -4101,6 +4135,10 @@ fn synced_without_both(
 struct EngineWritten {
     /// (Device, path in NFC) to the content the engine wrote there.
     at: BTreeMap<(String, String), Hash>,
+    /// (Device, content) of each file the engine moved from the disk into
+    /// its temporary places (a swap's first half): putting it back is no
+    /// download (the tenth review's finding 9).
+    aside: BTreeSet<(String, Hash)>,
 }
 
 impl EngineWritten {
@@ -4114,15 +4152,32 @@ impl EngineWritten {
                 // (A content that came from the engine's temporary places,
                 // its download, and that the disk held nowhere before: no
                 // file the engine moved or put back.)
+                for k in b.tree.entries.values() {
+                    if let Some(h) = k.hash()
+                        && !a.tree.holds(h)
+                        && a.temporary.contains(h)
+                    {
+                        self.aside.insert((device.clone(), h.clone()));
+                    }
+                }
                 for (p, k) in &a.tree.entries {
                     let Some(h) = k.hash() else { continue };
                     if b.tree.get(p).and_then(Kind::hash) != Some(h)
                         && b.temporary.contains(h)
                         && !b.tree.holds(h)
+                        && !self.aside.contains(&(device.clone(), h.clone()))
                     {
                         self.at.insert((device.clone(), nfc_path(p)), h.clone());
                     }
                 }
+            }
+            // A lost database forgets what the engine wrote: its record of
+            // the download went with it (the tenth review's finding 9).
+            Event::Fault {
+                device,
+                fault: FaultOp::DbDeleted,
+            } => {
+                self.at.retain(|(d, _), _| d != device);
             }
             Event::Person {
                 side: Side::Device(device),
