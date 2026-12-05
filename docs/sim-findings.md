@@ -25,6 +25,27 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The mass-change guard rewritten (engine core-fix 6f067cd, model-fix 507f926; sim-final dcd8fc1 and after)
+
+- M6 (mass-guard/mg-1 and mg-5, the model alone): the model's R1 line is
+  the files still synced, without the count's own removed files, which
+  the lead's ruling (b) counts as there; its two findings in mg-1 fall
+  before any question was due (sim-final-out/mass-guard-1-dcd8fc1.txt).
+- E79 (mass-guard/mg-1c, the world): the lead's ruling (a): files the
+  web moved out of the mount, heard of in the same read as 140 removals,
+  are no files that are to stay; the engine removes 51 of the 149 left
+  with no question (.work/logs/la2-mg1c-newworld.log).
+- E80 (quick 20607, the world): the engine pauses counting 61 files of a
+  mount that has 5 (the world's check that a pause's own numbers hold).
+- M7 (regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name,
+  the model alone): with `deny-end` in the trace (a settle lifted the
+  deny) the model takes the listing of the folder kept for a listed item
+  as untrue; the only named run whose result `deny-end` changed. Quick
+  21900 (the fresh range) is of the same kind: a `denied` listing the
+  model holds untrue.
+- Off the lists with these heads: M2, M3, M4, M5 (model-fix), E75 (seed
+  20619: the engine's guard and the model's MQ12 as narrowed).
+
 ## The outside check of the review of the model (2026-12-05; core-fix 4166c7e)
 
 Named scenes `outside-check/*` (areas (a) to (d) of the lead's list),

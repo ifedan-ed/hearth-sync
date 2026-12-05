@@ -1,10 +1,4 @@
 # Named scenes that fail for a written-up reason (docs/sim-findings.md).
-# M2: the model's readings of the written limits on nfs do not cover a
-# share's folder made again before the engine's move of it for Hearth's
-# move of the share (limit 1), which the lead's rule for the final set
-# accepts and the world allows.
-races/local-move-mount-remake-nfs M2 I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"Crew/theirs.txt"
-races/local-move-mount-remake-then-scan-nfs M2 I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"Crew/theirs.txt"
 # E77: on a volume without birth times a share's folder made again empty
 # between two looks is neither read as emptied (limit 1: its files deleted
 # on Hearth, behind R1's question over the line) nor brought back: the
@@ -12,12 +6,19 @@ races/local-move-mount-remake-then-scan-nfs M2 I3 no remote write without a seen
 # author.
 outside-check/nb-a-shares-folder-made-again-empty-reads-as-emptied E77 I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model] @"Team/a.txt"
 outside-check/nb-a-shares-folder-made-again-empty-over-the-line-asks-first E77 expect[Run]
-# M5: the model takes the share's folder kept at its old place (its new
-# place held by the person's folder) for the person's folder, and reports
-# what goes into the share through it (area (b)); for the model's author.
-outside-check/b-a-share-kept-at-its-old-place-takes-only-what-is-put-into-it M5 I3 no remote write without a seen condition[Model] @"Crew/new.txt"
 # E78: the engine saw the share's folder missing, then the person made an
 # empty folder there: the documents give both listings (mount_root_missing
 # and mount_place_taken, nothing sent or deleted); the engine lists only
 # mount_root_missing (the lead: its fault, being fixed).
 outside-check/nb-a-shares-folder-seen-missing-then-made-again-empty E78 expect[Run]+I10 unsyncable items listed and untouched[Model]
+# M6: the model's R1 line leaves out the count's own removed files, which
+# the lead's ruling (b) counts as there (sim-final-out/mass-guard-1-dcd8fc1.txt).
+mass-guard/mg-1-the-line-is-the-mounts-present-size M6 3.11 mass change pauses[Model] @""
+mass-guard/mg-5-the-line-counts-what-is-to-stay M6 3.11 mass change pauses[Model] @""
+# E79: the lead's ruling (a): files moved out of the mount, heard of in one
+# read, are no files that are to stay; the engine removes 51 of the 149 left
+# with no question (engine 6f067cd).
+mass-guard/mg-1c-a-move-out-heard-in-one-read-lowers-the-line E79 pause[World]
+# M7: with deny-end in the trace the model holds a listing of a folder kept
+# for a listed item untrue (a deny lifted at a settle); for the model's author.
+regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name M7 I10 unsyncable items listed and untouched[Model] @"n1.md/n2.txt"
