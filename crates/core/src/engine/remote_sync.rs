@@ -428,8 +428,11 @@ impl<S: Store> Engine<S> {
             batch.push(Write::PutNode(row.root_node, row.id.clone()));
             if rights_changed {
                 // What was refused against the rights held before is
-                // judged afresh against these.
+                // judged afresh against these, and a move refused for
+                // rights is planned again on them (R18 undoes it only
+                // where these rights refuse it too: the fifth review, F3).
                 self.refused_against_held_rights.clear();
+                self.refused_moves.clear();
             }
             if rights_changed || path_changed {
                 // Items listed as read-only, or a mount the person moved in

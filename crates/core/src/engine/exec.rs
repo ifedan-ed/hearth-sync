@@ -820,7 +820,7 @@ impl<S: Store> Engine<S> {
         // again on that answer (`refused_against_held_rights`).
         if f.no_permission
             && self.held_rights_allow(&op)?
-            && self.refused_against_held_rights.insert(op.node)
+            && super::RefusedChange::note_first(&mut self.refused_against_held_rights, &op)
         {
             self.mounts_stale = true;
             f.failure = Failure::Replan;
@@ -4104,14 +4104,16 @@ impl<S: Store> Engine<S> {
                 // refuses again) the local move is undone (R18); the
                 // mounts are read for a refusal the rights held explain,
                 // as before, and not for the repeat (no further request).
+                let change = super::RefusedChange::of(op);
                 if self.held_rights_allow(op)? {
-                    if self.refused_against_held_rights.insert(op.node) {
+                    if super::RefusedChange::note_first(&mut self.refused_against_held_rights, op)
+                    {
                         self.mounts_stale = true;
                     } else {
-                        self.refused_moves.insert(op.node);
+                        self.refused_moves.insert(op.node, change);
                     }
                 } else {
-                    self.refused_moves.insert(op.node);
+                    self.refused_moves.insert(op.node, change);
                     self.mounts_stale = true;
                 }
                 fail(Fail::replan())

@@ -251,6 +251,8 @@ impl<S: Store> Engine<S> {
         let mut problems: Vec<(NodeId, ProblemKind, String)> = Vec::new();
         let mut cleared: Vec<NodeId> = Vec::new();
         let mut unhashed: Vec<NodeId> = Vec::new();
+        self.end_moves_refused_for_a_place_left()?;
+        let refused_moves: BTreeSet<NodeId> = self.refused_moves.keys().copied().collect();
         {
             let mut planner = Planner::new(
                 &self.store,
@@ -265,7 +267,7 @@ impl<S: Store> Engine<S> {
                 &self.split_deletes,
                 name_max,
                 &listed,
-                &self.refused_moves,
+                &refused_moves,
                 root,
                 &next_node,
                 claimed,
@@ -292,6 +294,20 @@ impl<S: Store> Engine<S> {
                         continue;
                     }
                     let decision = planner.plan(n)?;
+                    // A refusal noted against the rights held speaks for
+                    // that change only: planned clean, or for another
+                    // step, the change is gone (withdrawn by the person,
+                    // or overtaken), and so is its note.
+                    if let Some(change) = self.refused_against_held_rights.get(&n) {
+                        let same = match &decision {
+                            Decision::Op(op) => change.is(op),
+                            Decision::Clean => false,
+                            _ => true,
+                        };
+                        if !same {
+                            self.refused_against_held_rights.remove(&n);
+                        }
+                    }
                     // Decided afresh: what an earlier pass recorded of
                     // this node being listed against a holder ends here,
                     // and is recorded again after the pass if it still
@@ -1036,6 +1052,30 @@ impl<S: Store> Engine<S> {
             }
         }
         Ok(stale)
+    }
+
+    /// Ends the note of each refused move whose item no longer stands at
+    /// the place the person gave it (`Engine::refused_moves`): moved
+    /// again, or back, the item carries another change, which the note
+    /// must not undo (the fifth review, F3: a rename made days later was
+    /// put back on the device with no request).
+    fn end_moves_refused_for_a_place_left(&mut self) -> EngineResult<()> {
+        let mut gone = Vec::new();
+        for (n, change) in &self.refused_moves {
+            let here = self
+                .store
+                .node(*n)?
+                .and_then(|r| r.local)
+                .map(|l| (l.parent, l.name.as_str().map(crate::names::to_nfc)));
+            let there = (change.target_parent, change.target_name.clone());
+            if here != Some(there) {
+                gone.push(*n);
+            }
+        }
+        for n in gone {
+            self.refused_moves.remove(&n);
+        }
+        Ok(())
     }
 
     /// The print of a counted item as it stands (`MassItem::shown`): its
