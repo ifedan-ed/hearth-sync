@@ -28,7 +28,10 @@
 //!   Where no birth time exists, only the known-child test applies. A
 //!   child that moved out is never evidence". Only where the folder was
 //!   empty when it moved, so that nothing in it goes with the delete;
-//!   every former child stays with its own move (the lead, 2026-12-05).
+//!   every former child stays with its own move (the lead, 2026-12-05);
+//!   and only where the folder holds no known child at the engine's next
+//!   look (a child moved back in before the look makes it the known
+//!   folder moved: the ninth review's finding 8).
 //!
 //! Each reading is the same run with the person's acts on that folder,
 //! between two looks of the device's engine, replaced by acts that leave
@@ -198,7 +201,13 @@ fn inversions(trace: &Trace, device: &str, first: usize, end: usize) -> Vec<Trac
         let from_nfc = nfc_path(from);
         let was_folder = before.tree.get(from).is_some_and(Kind::is_folder);
         let empty_now = inside(&before.tree, &from_nfc).is_empty();
-        if !(was_folder && empty_now) {
+        // The plan's test is of what the engine sees, the disk at its next
+        // look: a folder holding a child it knew in it there is the known
+        // folder moved, however empty it was at the rename (the ninth
+        // review's finding 8: `B` moved out, `A` renamed `C`, `B` moved
+        // back into `C`).
+        if !(was_folder && empty_now) || known_child_inside_at_the_look(trace, device, first, end, i)
+        {
             continue;
         }
         let mut steps: Vec<Step> = trace.steps[..i].to_vec();
@@ -225,6 +234,96 @@ fn inversions(trace: &Trace, device: &str, first: usize, end: usize) -> Vec<Trac
         });
     }
     out
+}
+
+/// Whether the folder the person renamed at step `i` (inside the window
+/// `first..end` of `device`) holds, at the window's end (the engine's
+/// next look), a child the engine knew in it as the window began: sync.md
+/// 3.4 rule 3, "at least one known child must still be inside". Every
+/// known item (a synced row with an item at its path on the disk as the
+/// window began) is followed through the person's renames and deletes in
+/// the window; a folder that was no known item had no known child.
+fn known_child_inside_at_the_look(
+    trace: &Trace,
+    device: &str,
+    first: usize,
+    end: usize,
+    i: usize,
+) -> bool {
+    let Some(start) = trace.before(first).device(device) else {
+        return false;
+    };
+    // (where the item was as the window began, where it is now; None once
+    // deleted)
+    let mut places: Vec<(String, Option<String>)> = start
+        .synced
+        .entries
+        .keys()
+        .filter(|p| start.tree.get(p).is_some())
+        .map(|p| (nfc_path(p), Some(nfc_path(p))))
+        .collect();
+    let mut folder: Option<String> = None;
+    for j in first..end {
+        let Event::Person {
+            side: Side::Device(d),
+            act,
+            applied: true,
+        } = &trace.steps[j].event
+        else {
+            continue;
+        };
+        if d != device {
+            continue;
+        }
+        if j == i
+            && let Act::Rename { from, .. } = act
+        {
+            let from = nfc_path(from);
+            folder = places
+                .iter()
+                .find(|(_, now)| now.as_deref() == Some(from.as_str()))
+                .map(|(origin, _)| origin.clone());
+        }
+        follow(&mut places, act);
+    }
+    let Some(origin) = folder else {
+        return false;
+    };
+    let Some(Some(now)) = places
+        .iter()
+        .find(|(o, _)| *o == origin)
+        .map(|(_, now)| now.clone())
+    else {
+        return false;
+    };
+    places.iter().any(|(o, n)| {
+        *o != origin && is_within(o, &origin) && n.as_deref().is_some_and(|n| is_within(n, &now))
+    })
+}
+
+/// `places` (each item's present path, NFC) after the person's `act`: a
+/// rename carries what lies within its source along, a delete or a change
+/// of kind ends what lies within its path.
+fn follow(places: &mut [(String, Option<String>)], act: &Act) {
+    for (_, now) in places.iter_mut() {
+        let Some(p) = now.as_deref() else {
+            continue;
+        };
+        match act {
+            Act::Rename { from, to } => {
+                let (from, to) = (nfc_path(from), nfc_path(to));
+                if is_within(p, &from) {
+                    *now = Some(format!("{to}{}", &p[from.len()..]));
+                }
+            }
+            Act::Delete { path } | Act::Retype { path, .. } => {
+                if is_within(p, &nfc_path(path)) {
+                    *now = None;
+                }
+            }
+            Act::Create { .. } | Act::Edit { .. } | Act::Mkdir { .. } | Act::Copy { .. } => {}
+        }
+    }
 }
 
 /// The paths (NFC) an applied act of the person's touches, the first its
