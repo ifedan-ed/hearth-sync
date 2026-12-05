@@ -2418,6 +2418,23 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### What a device wrote itself, under a denial (the simulator's seed 21844; 2026-12-05)
+
+The lead: "a row may take up content the device ITSELF downloaded and
+wrote in this run, even where the disk then refuses a read of that
+path: a device knows what it wrote. R27 stays for content the device did
+not write and could not read (a file found on the disk)." `check_i3`'s
+rule on a row's content (`synced_without_both`) now counts, beside a
+read, the content the device's own engine put at the place
+(`EngineWritten`: a step of its engine after which the disk holds there
+a content that came from the engine's temporary places, its download,
+and that the disk held nowhere before), until the person acts on that
+place. `sim_21844_a_row_takes_up_what_the_device_itself_downloaded_into_a_denied_path`
+(the old checker: the simulator's I3 at `n2.pdf`); its companion, the
+same file found on the disk (no download of the engine's), is reported.
+The simulator's adapter at 86f2462 records no `deny-end` yet (the lead:
+the simulator's author has that task).
+
 ### A leftover's listing not yet dropped (the simulator's seed 21813; 2026-12-05)
 
 The scene: the share `p20` leaves and Desk is told; offline, its person
