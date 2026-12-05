@@ -136,6 +136,13 @@ struct Window {
     /// draw's case, seed 6354106494979544281: 48 at the plan, 46 at the
     /// take). The judge is the more lenient by this, never the stricter.
     line_max: usize,
+    /// The engine's nodes of the files in `used`: a file taken again under
+    /// another path (overwritten in `d`, then removed as `Team/d/...`
+    /// after Hearth moved the folder) is the same file, one take (R1
+    /// counts files; the triage's case e1, seed 16485337296508155119).
+    /// A file put back at its place is a new node and the same file by
+    /// its path, as the engine keeps it (`MassItem::place`).
+    nodes: BTreeSet<NodeId>,
 }
 
 /// The judge: the windows, by (in the share, side), and the paths of
@@ -405,11 +412,17 @@ impl Judge {
                 let line = (tree.len() + left).max(win.line_max);
                 let allowed = win.allow + ABSOLUTE.max(line / 4);
                 // A file taken again in the window (replaced, then
-                // removed) is the same file (R1 counts files): judged
-                // when first taken, against the line then.
-                let ok = win.used.contains(path) || win.used.len() < allowed;
-                let used = win.used.len() + usize::from(!win.used.contains(path));
-                win.used.insert(path.clone());
+                // removed), at its path or under another (`Window::nodes`),
+                // is the same file (R1 counts files): judged when first
+                // taken, against the line then.
+                let node = node_at.0.get(path).copied();
+                let again = win.used.contains(path) || node.is_some_and(|n| win.nodes.contains(&n));
+                let ok = again || win.used.len() < allowed;
+                let used = win.used.len() + usize::from(!again);
+                if !again {
+                    win.used.insert(path.clone());
+                }
+                win.nodes.extend(node);
                 win.last_ns = now;
                 prop_assert!(
                     ok,
@@ -1403,4 +1416,43 @@ fn regression_r1_a_window_stays_while_its_removals_wait_in_the_journal() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The property's shrunk cases at other seeds (`PROPTEST_RNG_SEED` 8675309
+/// and 4242 at 4d69ff4), traced by the triage of 2026-12-05.
+///
+/// - e1, the judge's: a file of `d` overwritten, then Hearth moved `d`
+///   into the share, then the file removed as `Team/d/...`: one file, one
+///   take; the judge keyed files by path and took it twice.
+#[test]
+fn regression_r1_a_file_taken_under_two_paths_is_one_take() {
+    let acts = [
+        Act::WebReplace(false, 3),
+        Act::Settle,
+        Act::WebRemove(false, 10),
+        Act::Steps(7),
+        Act::WebMoveFolder(true),
+    ];
+    if let Err(e) = r1_case(16_485_337_296_508_155_119, 8, &acts, false) {
+        panic!("{e}");
+    }
+}
+
+/// - e2, the engine's (the lead's ruling): five overwrites counted in
+///   home's count and journaled ran after Hearth moved `d` into the share;
+///   a counted change belongs to the mount the file is in when it is
+///   carried out, so they leave home's count and are counted afresh in
+///   the share's before they run.
+#[test]
+fn regression_r1_a_counted_change_moves_to_the_mount_it_is_carried_out_in() {
+    let acts = [
+        Act::WebReplace(false, 5),
+        Act::Steps(12),
+        Act::WebMoveFolder(true),
+        Act::Settle,
+        Act::WebRemove(true, 11),
+    ];
+    if let Err(e) = r1_case(15_525_091_295_021_556_792, 1000, &acts, false) {
+        panic!("{e}");
+    }
 }

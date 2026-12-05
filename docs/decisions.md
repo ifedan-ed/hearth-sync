@@ -2,6 +2,40 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: a counted change belongs to the mount it is carried out in (the lead's ruling on the R1 property's case e2), and the property's open cases
+
+The R1 property at 20,000 cases failed in 3 of 4 runs at 4d69ff4, and at
+other seeds (8675309, 4242), and once on Windows (GitHub run
+47515630604). A triage traced each case; fixed by its findings, each
+case a named regression beside the property that fails first:
+
+- Engine, case c (seed 71839618025794333): an approval was looked for
+  under the node's present mount; after Hearth moved `d` into the share
+  fourteen approved downloads ran unchecked. The mark is looked for in
+  every mount (MQ12: an approved item whose place changed counts afresh).
+- Engine, case e2 (seed 15525091295021556792), the lead's ruling: a
+  counted change belongs to the mount the file is in when the change is
+  carried out. A counted, journaled change not yet begun whose item has
+  been heard in another mount leaves the old count and is counted afresh
+  in the new mount's before it runs (`counted_in_a_mount_left`); the
+  question, if due, is asked of the mount where the person sees the file
+  go. It extends MQ12 to unapproved items and errs toward more questions,
+  never fewer. Only an item its present mount does not count leaves: one
+  counted there too holds this change there. A begun change finishes in
+  its count, which takes the reading of its quiet day when it is carried
+  out, found by the item's mark (`carried_out_for_a_count`; before, by
+  the node's present mount, the scene
+  `r1_a_begun_change_carried_out_after_a_move_stamps_the_count_it_was_counted_in`).
+- The judge (tests/props_r1.rs), cases a2, d (seeds 777220245344631110,
+  7969631988889184319): its line had no base paths; files moved one by
+  one into the share and their folder after them are the share's by their
+  bases. Cases a1, w1 (1603941683841435854, 21307035847832478): it ended
+  a window by the quiet day while a counted change of its side waited in
+  the journal (the ruling on the seventh review's F1). Case e1
+  (16485337296508155119): it keyed files by path, and a file overwritten
+  in `d` then removed as `Team/d/...` was two takes; files are keyed by
+  node and by path (a file put back at its place is the same file).
+
 ## 2026-12-05: the ninth review (origin/review-core15, 41c08f1): R1's line by the synced places, the property's judge from the engine's bases, E84
 
 - F3 (must fix): a file counts in a mount's line where its synced

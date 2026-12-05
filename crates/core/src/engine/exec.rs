@@ -683,7 +683,10 @@ impl<S: Store> Engine<S> {
         // seed 20619: the answer's downloads, journaled, then ran into a
         // folder Hearth had moved). Every other operation the same news
         // overtook goes back with it (`turn_back_overtaken_approvals`).
-        if !self.approvals_no_longer_as_shown(&op)?.is_empty() {
+        // A counted item heard in another mount since it was counted (the
+        // lead's ruling on the R1 property's case e2) is overtaken the same
+        // way: it leaves the old count and is counted afresh where it is.
+        if !self.overtaken_marks(&op)?.is_empty() {
             self.turn_back_overtaken_approvals(env)?;
             return Ok(());
         }
@@ -694,7 +697,9 @@ impl<S: Store> Engine<S> {
     /// The mass-change guard's point 5 (docs/core-design.md): every
     /// operation in the journal that has not begun and whose approved
     /// change is no longer as the question showed it
-    /// (`approvals_no_longer_as_shown`) loses that approval and goes back
+    /// (`approvals_no_longer_as_shown`) loses that approval, and every one
+    /// whose counted item has left the mount it was counted in
+    /// (`counted_in_a_mount_left`) leaves that count, and goes back
     /// to the plan, all of them at once, so that the next pass counts
     /// what overtook them together and asks before the first of it runs.
     /// Turned back one at a time, at each one's own step, each was
@@ -713,16 +718,11 @@ impl<S: Store> Engine<S> {
             if self.turned_back.contains(&op.id) {
                 continue;
             }
-            let stale = self.approvals_no_longer_as_shown(&op)?;
-            if stale.is_empty() {
+            let ends = self.overtaken_marks(&op)?;
+            if ends.is_empty() {
                 continue;
             }
-            self.commit(
-                stale
-                    .into_iter()
-                    .map(Write::DelApprovedMassCounted)
-                    .collect(),
-            )?;
+            self.commit(ends)?;
             self.turn_back(env, op)?;
         }
         Ok(())

@@ -945,7 +945,17 @@ A hold keeps names and moves, never unsent content.
      only from a node that is gone: a node still in the tree under
      another name is another file). Keyed by nodes, a share of five
      files removed and put back eleven times asked about "55 of 55" (the
-     seventh review, F3). The count is the number of its marks.
+     seventh review, F3). The count is the number of its marks. A
+     counted change belongs to the mount the file is in when the change
+     is carried out (the lead's ruling of 2026-12-05 on the R1
+     property's case e2): one not yet begun whose item has since been
+     heard in another mount leaves its count (`Write::DelMassCounted`,
+     the count's number with it) and goes back to the plan, which counts
+     it afresh in the mount it is in, so the question, if due, names the
+     mount where the person sees the file go (point 5,
+     `counted_in_a_mount_left`). One begun finishes in the count it was
+     counted in, and that count, found by the item's mark, takes the
+     reading of point 6 when it is carried out.
   2. The line is computed at every pass that counts a change into a
      count over the absolute threshold, from the store as it is then
      (never kept from an earlier pass): the files of that
@@ -992,7 +1002,11 @@ A hold keeps names and moves, never unsent content.
      such operations together, at the step of the first one found (the
      plan pass that follows the news plans nothing of a node in the
      journal; `turn_back_overtaken_approvals`; looked for only at an
-     operation's own step, never per pass: the seventh review's F4), and
+     operation's own step, never per pass: the seventh review's F4; an
+     approval's mark is looked for in every mount, as the item may have
+     left the one it was approved in, `overtaken_marks`; and so is an
+     operation whose counted item left the mount it was counted in,
+     point 1), and
      the pass
      journals no counted change while one of them is still leaving the
      journal (a download's temp file being cleared): what overtook them

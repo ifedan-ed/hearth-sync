@@ -1247,6 +1247,101 @@ impl<S: Store> Engine<S> {
         Ok(stale)
     }
 
+    /// The items of `op` counted, unapproved, in the count of a mount they
+    /// have left since, with that mount: the lead's ruling of 2026-12-05
+    /// on the R1 property's case e2 (seed 15525091295021556792). A
+    /// counted change belongs to the mount the file is in when the change
+    /// is carried out: one counted and journaled whose item has since
+    /// been heard in another mount (Hearth moved its folder into a share)
+    /// leaves the old count and is counted afresh in the new mount's,
+    /// before it is carried out, so a question that is due is asked of
+    /// the mount where the person sees the file go. Left in the old count,
+    /// five overwrites planned in home ran in the share, and the share's
+    /// count, which asked of eleven, never held them. (It extends MQ12,
+    /// approved items whose place changed, to unapproved ones; it errs
+    /// toward more questions, never fewer.)
+    ///
+    /// Only an item the mount it is in now does not count: one counted
+    /// there too holds this change there, and its old mark is of a change
+    /// already carried out in the old mount, which stays that count's.
+    /// Asked, as `approvals_no_longer_as_shown`, before the operation has
+    /// begun; a begun one finishes in the count it was counted in.
+    pub(super) fn counted_in_a_mount_left(
+        &self,
+        op: &OpRow,
+    ) -> EngineResult<Vec<(MountId, NodeId)>> {
+        let Some(side) = mass_side(op.kind) else {
+            return Ok(Vec::new());
+        };
+        if super::exec::begun_for_mass(op) || self.store.node(op.node)?.is_none() {
+            return Ok(Vec::new());
+        }
+        let mounts = self.store.mounts()?;
+        let mut left = Vec::new();
+        for item in self.op_items(op)? {
+            let Some(here) = self.store.node(item)?.map(|r| r.mount) else {
+                continue;
+            };
+            if self.store.mass_counted(&here, side, item)?.is_some() {
+                continue;
+            }
+            for m in &mounts {
+                if m.id == here {
+                    continue;
+                }
+                if self
+                    .store
+                    .mass_counted(&m.id, side, item)?
+                    .is_some_and(|mark| !mark.approved && mark.kind == Some(op.kind))
+                {
+                    left.push((m.id.clone(), item));
+                }
+            }
+        }
+        Ok(left)
+    }
+
+    /// The writes that end what news overtook of `op`'s counted items
+    /// before it has begun (point 5): the approvals no longer as shown
+    /// (`approvals_no_longer_as_shown`) and the marks of a mount the item
+    /// has left (`counted_in_a_mount_left`, each taken off its count, the
+    /// count's number with it). Empty when nothing was overtaken; else the
+    /// operation goes back to the plan, which counts its items afresh.
+    pub(super) fn overtaken_marks(&self, op: &OpRow) -> EngineResult<Vec<Write>> {
+        let mut writes: Vec<Write> = self
+            .approvals_no_longer_as_shown(op)?
+            .into_iter()
+            .map(Write::DelApprovedMassCounted)
+            .collect();
+        let left = self.counted_in_a_mount_left(op)?;
+        if left.is_empty() {
+            return Ok(writes);
+        }
+        let side = mass_side(op.kind).unwrap_or(Side::Local);
+        let mut counts: BTreeMap<MountId, MassCountRow> = self
+            .store
+            .mass_counts()?
+            .into_iter()
+            .filter(|r| r.side == side)
+            .map(|r| (r.mount.clone(), r))
+            .collect();
+        let mut changed = BTreeSet::new();
+        for (mount, item) in left {
+            writes.push(Write::DelMassCounted(mount.clone(), side, item));
+            if let Some(row) = counts.get_mut(&mount) {
+                row.count = row.count.saturating_sub(1);
+                changed.insert(mount);
+            }
+        }
+        writes.extend(
+            counts
+                .into_iter()
+                .filter(|(m, _)| changed.contains(m))
+                .map(|(_, r)| Write::PutMassCount(r)),
+        );
+        Ok(writes)
+    }
+
     /// Ends the note of each refused move whose item no longer stands at
     /// the place the person gave it (`Engine::refused_moves`): moved
     /// again, or back, the item carries another change, which the note
@@ -1372,6 +1467,14 @@ impl<S: Store> Engine<S> {
     /// last counted change carried out (the lead's ruling of 2026-12-05 on
     /// the seventh review's F1). Nothing for an operation of no count, or
     /// of a count with a question standing (it keeps no reading).
+    ///
+    /// The count is the one that holds the item, whatever mount the node
+    /// is in now: an operation begun before Hearth moved its item into
+    /// another mount finishes in the count it was counted in (point 5;
+    /// one not begun leaves it, `counted_in_a_mount_left`). Found by the
+    /// node's present mount, such a change carried out left the count it
+    /// was counted in without its reading (the triage's note on cases c
+    /// and e2).
     pub(super) fn carried_out_for_a_count(
         &self,
         op: &OpRow,
@@ -1380,24 +1483,23 @@ impl<S: Store> Engine<S> {
         let Some(side) = mass_side(op.kind) else {
             return Ok(Vec::new());
         };
-        let Some(rec) = self.store.node(op.node)? else {
-            return Ok(Vec::new());
-        };
-        let Some(row) = self
-            .store
-            .mass_counts()?
-            .into_iter()
-            .find(|r| r.mount == rec.mount && r.side == side)
-        else {
-            return Ok(Vec::new());
-        };
-        if row.quiet.is_none() || !self.op_carries_an_item(op, &rec.mount, side)? {
+        if self.store.node(op.node)?.is_none() {
             return Ok(Vec::new());
         }
-        Ok(vec![Write::PutMassCount(MassCountRow {
-            quiet: Some(QuietStamp::fresh(clock)),
-            ..row
-        })])
+        let mut b = Vec::new();
+        for row in self.store.mass_counts()? {
+            if row.side != side
+                || row.quiet.is_none()
+                || !self.op_carries_an_item(op, &row.mount, side)?
+            {
+                continue;
+            }
+            b.push(Write::PutMassCount(MassCountRow {
+                quiet: Some(QuietStamp::fresh(clock)),
+                ..row
+            }));
+        }
+        Ok(b)
     }
 
     /// Whether an operation in the journal carries an item counted in the
