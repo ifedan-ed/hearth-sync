@@ -842,6 +842,11 @@ pub fn check_quota_retry_due(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation>
 /// listing alone (the model's reading before the ruling), is reported
 /// (I8; the eighth review's note 6: only the file's case had a checker
 /// companion, and the folder taken away with its file found nothing).
+/// So is one inside a place the device lists `denied` on Hearth's side
+/// (its disk denies the path): R42's point 4 holds for any place the
+/// device cannot hold, "otherwise it stays where it is" (seed 64928 of
+/// the spans on fa74156: sixty files the web moved into a folder at a
+/// denied path were taken off the disk, and nothing was reported).
 #[must_use]
 pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -901,7 +906,10 @@ pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
             let unheld = |p: &str| {
                 let mut up = parent_path(p);
                 while !up.is_empty() {
-                    if matches!(listings.hearth_reason(up), Some(Reason::DeviceRefused(_))) {
+                    if matches!(
+                        listings.hearth_reason(up),
+                        Some(Reason::DeviceRefused(_) | Reason::Denied)
+                    ) {
                         return true;
                     }
                     up = parent_path(up);

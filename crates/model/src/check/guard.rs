@@ -49,7 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::disk::{DiskChange, disk_change, disk_losses, hearth_losses};
 use super::{CheckConfig, Guarantee, Violation, violation};
 use crate::scenario::{AdminOp, Side};
-use crate::trace::{Crossing, Event, Shared, Snapshot, Trace};
+use crate::trace::{Crossing, Event, ListedAt, Shared, Snapshot, Trace};
 use crate::tree::{EntryId, Hash, Kind, PathTree, is_within, nfc_path, parent_path};
 
 /// The files deleted or overwritten, by side (`device`, `hearth`) and
@@ -301,7 +301,7 @@ fn add_counts(counted: &mut Counted, more: &Counted) {
 
 /// What an approval reads of one moment (the lead's ruling MQ12):
 /// Hearth's tree with its entry ids, a device's disk and its synced
-/// tree.
+/// tree, and the device's listings (which say what has left sync for it).
 #[derive(Debug, Clone, Copy)]
 pub struct Sides<'a> {
     /// Hearth's tree, with its entry ids (R50).
@@ -310,18 +310,48 @@ pub struct Sides<'a> {
     pub disk: &'a PathTree,
     /// The device's synced tree, by Hearth path, with ids.
     pub synced: &'a PathTree,
+    /// The device's listings.
+    pub listed: &'a BTreeMap<ListedAt, String>,
 }
 
 impl<'a> Sides<'a> {
-    /// The three trees of `device` in `s`, where the device is in it.
+    /// The trees and listings of `device` in `s`, where the device is in
+    /// it.
     #[must_use]
     pub fn of(s: &'a Snapshot, device: &str) -> Option<Self> {
         s.device(device).map(|d| Sides {
             hearth: &s.server.tree,
             disk: &d.tree,
             synced: &d.synced,
+            listed: &d.listed,
         })
     }
+
+    /// Whether Hearth's `path` has left sync for this device
+    /// ([`left_sync`]).
+    #[must_use]
+    pub fn left_sync(&self, path: &str) -> bool {
+        left_sync(self.hearth, self.listed, path)
+    }
+}
+
+/// Whether Hearth's `path` (in `hearth`) has left sync for a device whose
+/// listings are `listed`: a name on it is outside sync (R21 part 2; seed
+/// 11710), or it lies in a mount whose folder the device's person removed,
+/// listed `mount_root_missing` as its root. Such a mount is not synced on
+/// that device, and what Hearth moves into it leaves the device by the
+/// ordinary rows (the lead's ruling of 2026-12-03 on seeds 9157, 9276 and
+/// 14315): a removal of the plan, as for an entry Hearth no longer has
+/// (seed 65625 of the spans on fa74156: sixty files another device moved
+/// into such a mount were paused for, and after the confirmation counted
+/// afresh, pause after pause).
+#[must_use]
+fn left_sync(hearth: &PathTree, listed: &BTreeMap<ListedAt, String>, path: &str) -> bool {
+    super::ignored_path(hearth, path)
+        || listed.iter().any(|(at, code)| {
+            matches!(at, ListedAt::Hearth(root)
+                if code == "mount_root_missing" && is_within(path, &nfc_path(root)))
+        })
 }
 
 /// What an approval follows from step to step (the lead's ruling MQ12):
@@ -521,19 +551,29 @@ impl ApprovalWatch {
     /// file of synced row `id` (at `row` when the pause was shown) whose
     /// content is `hash`: Hearth again holds that content at the entry or
     /// at the row's place (a restore, an edit back), so nothing is to be
-    /// removed or replaced there (a place under a name outside sync keeps
-    /// nothing). The item's approval ended then, and a
+    /// removed or replaced there (a place that has left sync for the
+    /// device, by its listings `listed`, keeps nothing: [`left_sync`]). The
+    /// item's approval ended then, and a
     /// later change of it is a new one (the lead's ruling of 2026-12-05 on
     /// an approval's end; the review of the engine's fixes, F2).
     #[must_use]
-    pub fn heard_kept(&self, id: EntryId, row: Option<&str>, hash: &Hash, upto: usize) -> bool {
+    pub fn heard_kept(
+        &self,
+        id: EntryId,
+        row: Option<&str>,
+        hash: &Hash,
+        listed: &BTreeMap<ListedAt, String>,
+        upto: usize,
+    ) -> bool {
         self.views
             .iter()
             .take_while(|(i, _)| *i < upto)
             .any(|(_, v)| {
-                // (An entry under a name outside sync has left it, R21 part 2:
-                // its content there keeps nothing on the device; seed 11710.)
-                let kept_at = |p: &str| v.hash_at(p) == Some(hash) && !super::ignored_path(v, p);
+                // (An entry that has left sync, under a name outside it (R21
+                // part 2; seed 11710) or in a mount whose folder the person
+                // removed (seed 65625): its content there keeps nothing on
+                // the device.)
+                let kept_at = |p: &str| v.hash_at(p) == Some(hash) && !left_sync(v, listed, p);
                 v.path_of(id).is_some_and(|p| kept_at(p)) || row.is_some_and(kept_at)
             })
     }
@@ -673,7 +713,7 @@ pub fn approved_loss(
                 // never counted as the one shown).
                 let at_then = shown.hearth.path_of(id);
                 let hearth_then = at_then.and_then(|p| shown.hearth.hash_at(p));
-                let left_sync = at_then.is_some_and(|p| super::ignored_path(shown.hearth, p));
+                let left_sync = at_then.is_some_and(|p| shown.left_sync(p));
                 // The change shown: a replace by the content Hearth held
                 // then, or a removal (gone, or gone out of sync).
                 let as_shown = match hearth_then.filter(|_| !left_sync) {
@@ -684,7 +724,7 @@ pub fn approved_loss(
                 (hearth_then != Some(&loss.hash) || left_sync)
                     && as_shown
                     && !watch.entries.contains(&id)
-                    && !watch.heard_kept(id, row, &loss.hash, usize::MAX)
+                    && !watch.heard_kept(id, row, &loss.hash, shown.listed, usize::MAX)
             }
             None => {
                 shown.hearth.hash_at(&nfc_path(&then)) != Some(&loss.hash)
@@ -1329,7 +1369,12 @@ fn plan_items(at: &Snapshot, device: &str) -> Vec<PlanItem> {
             .iter()
             .find(|(p, _)| nfc_path(p) == *row)
             .and_then(|(_, k)| k.hash());
-        let hearth = server.path_of(id).and_then(|p| server.hash_at(p));
+        // (An entry that has left sync for the device is one its plan
+        // removes from the disk, as one Hearth no longer has.)
+        let hearth = server
+            .path_of(id)
+            .filter(|p| !left_sync(server, &d.listed, p))
+            .and_then(|p| server.hash_at(p));
         let (side, removal) = match (seen == Some(h), hearth == Some(h)) {
             (true, false) => ("device", hearth.is_none()),
             (false, true) => ("hearth", seen.is_none()),
@@ -1381,7 +1426,7 @@ fn pending_of(
         let still = d.synced.path_of(item.id).is_some()
             && !watch.heard_written(item.id)
             && !(item.side == "device"
-                && watch.heard_kept(item.id, Some(&item.row), &item.hash, upto));
+                && watch.heard_kept(item.id, Some(&item.row), &item.hash, &d.listed, upto));
         if still {
             *out.entry(item.mount.clone()).or_insert(0) += 1;
         }

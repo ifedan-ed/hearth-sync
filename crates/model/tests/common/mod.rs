@@ -3701,6 +3701,29 @@ impl World {
                 .flatten()
                 .map(|p| nfc(&p.join("/")))
                 .collect();
+            // A synced item the disk still holds, which Hearth moved to a
+            // place the disk denies, cannot follow there: R42, point 4,
+            // "otherwise it stays where it is", as for a folder the device
+            // cannot hold by its name (the lead's plan ruling on seed
+            // 20983). It is held by the denial at Hearth's place, where
+            // the round meant to put it (seed 64928 of the spans on
+            // fa74156: the web moved a folder of sixty files into a folder
+            // at the path of a file the disk denies, and the merge took
+            // them off the disk, a mass removal the guard paused for).
+            // Only an item Hearth moved there since it was synced: one whose
+            // synced row is in the denied place already is the disk's own
+            // case (seed 3861: the person moved it out by a swap of names).
+            let moved_in = self
+                .server
+                .path(id)
+                .zip(dev.base.path(id))
+                .filter(|_| dev.tree.has(id))
+                .map(|(hearth, row)| (nfc(&hearth.join("/")), nfc(&row.join("/"))));
+            let moved_into = |b: &str| {
+                moved_in
+                    .as_ref()
+                    .is_some_and(|(hearth, row)| is_within(hearth, b) && !is_within(row, b))
+            };
             // A row the merge would take up for a file the disk refuses
             // to read is decided by that refusal, ahead of a path Hearth
             // refuses there: nothing was sent, so Hearth's refusal decided
@@ -3756,6 +3779,7 @@ impl World {
                     }
                 }
                 let candidates = match r.as_str() {
+                    "denied" if moved_into(b) => return true,
                     "denied" => &local_paths,
                     "in_use" => &here,
                     "no_longer_shared" if dev.base.has(id) => &here,
@@ -3916,7 +3940,37 @@ impl World {
             .map(|(id, _, _)| *id)
             .collect();
         let kept_folders = self.keep_folders_of_kept_back(dev, s, listed, &blocked_nodes, &covered);
+        // What Hearth moved into a place the disk denies while the disk
+        // keeps it where it was (`denied_paths`): the topmost such item is
+        // listed, `other_name` here and the denial at Hearth's place; what
+        // went along inside it is covered by its folder's pair, as R10
+        // has a folder's contents go on under the old name (a listing of
+        // its own would point through that pair back at the kept folder,
+        // which the disk does not deny).
+        let moved_into_denied: BTreeSet<NodeId> = blocked_why
+            .iter()
+            .filter(|(id, root, reason)| {
+                reason == "denied"
+                    && dev
+                        .tree
+                        .path(*id)
+                        .is_some_and(|p| !is_within(&nfc(&p.join("/")), root))
+                    && self
+                        .server
+                        .path(*id)
+                        .is_some_and(|p| is_within(&nfc(&p.join("/")), root))
+            })
+            .map(|(id, _, _)| *id)
+            .collect();
         for (id, root, reason) in &blocked_why {
+            if moved_into_denied.contains(id)
+                && dev
+                    .tree
+                    .get(*id)
+                    .is_some_and(|n| moved_into_denied.contains(&n.parent))
+            {
+                continue;
+            }
             // Listed on the side whose path the block covers; when the
             // other side has the item under another path, a pointer there
             // (docs/model-needs.md, "One item under two paths").
@@ -5312,6 +5366,7 @@ impl World {
             hearth: &hearth,
             disk: &disk,
             synced: &synced,
+            listed: &dev.listed,
         };
         let mut taken = approval.map_or_else(BTreeSet::new, |a| a.taken.clone());
         // What each loss's place holds when the plan is done, as the
