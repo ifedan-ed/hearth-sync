@@ -2567,7 +2567,12 @@ fn world_mass_count(
         })
         .filter_map(|n| mass_key(n, side))
         .collect();
-    let count = w.mass.get(&(mount.to_owned(), side));
+    // A count with nothing counted for a quiet day has ended (R1, option
+    // (b)), though the world forgets it only when it counts the next file.
+    let count = w
+        .mass
+        .get(&(mount.to_owned(), side))
+        .filter(|c| !c.last_ns.is_some_and(|last| w.now_ns - last >= QUIET_DAY_NS));
     let done = count.map_or(0, |c| {
         let fresh = c.fresh.len() as u64;
         // An edit kept aside that the device may have counted before it
@@ -7047,6 +7052,39 @@ mod tests {
             2,
             "heard"
         );
+    }
+
+    /// R1's quiet end (option (b), ruling r1-quiet-day-ends-the-count): a
+    /// count with nothing counted for a quiet day has ended, also when the
+    /// world reads it to judge a pause and what its answer approves (mass-
+    /// guard mg-1c: the engine's question "140 of 149" came after a quiet
+    /// day; the world took the ended count's 51 as done in this window,
+    /// approved only 89 of the 140, and reported the rest). And R1 asks
+    /// above a quarter: 100 of 400 is no crossing, 101 is.
+    #[test]
+    fn a_count_ended_by_a_quiet_day_is_no_part_of_a_pause() {
+        let h = with_share(31);
+        let names: Vec<String> = (0..149).map(|i| format!("M/f{i}.txt")).collect();
+        let synced: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        let o = obs(&synced);
+        let d = disk();
+        let mut w = Witness::default();
+        w.mass.insert(
+            ("home".to_owned(), "device"),
+            MassCount {
+                items: (1000..1051).map(|i| format!("node {i}")).collect(),
+                fresh: (1000..1051).map(|i| format!("node {i}")).collect(),
+                last_ns: Some(0),
+                ..MassCount::default()
+            },
+        );
+        w.now_ns = QUIET_DAY_NS - 1;
+        assert_eq!(world_mass_count(&w, &o, &d, &h, "home", "device").0, 51);
+        w.now_ns = QUIET_DAY_NS;
+        let (done, _, total) = world_mass_count(&w, &o, &d, &h, "home", "device");
+        assert_eq!((done, total), (0, 149), "the count ended with its quiet day");
+        let over = |n: u64, total: u64| n > 50 && n * 1000 > total * 250;
+        assert!(!over(100, 400) && over(101, 400));
     }
 
     /// The lead, 2026-12-05, and the rule for the final set of that day.
