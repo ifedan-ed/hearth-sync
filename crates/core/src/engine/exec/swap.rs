@@ -552,7 +552,16 @@ impl<S: Store> Engine<S> {
             }) => {
                 for m in members {
                     if m.step == SwapStep::Move {
-                        self.refused_moves.insert(m.node);
+                        // The member's own move, to the place the person
+                        // gave it.
+                        self.refused_moves.insert(
+                            m.node,
+                            crate::engine::RefusedChange {
+                                kind: crate::tree::OpKind::MoveRemote,
+                                target_parent: m.to_parent,
+                                target_name: Some(m.to_name.clone()),
+                            },
+                        );
                     }
                 }
                 self.mounts_stale = true;

@@ -60,12 +60,14 @@ pub struct Meta {
     pub exec: bool,
     /// When the item was made, nanoseconds since 1970, where the system
     /// keeps it (statx's `btime` on Linux, the creation time on macOS,
-    /// Windows and FAT); none where it does not, never a guess. It never
-    /// changes for one item, and an item made again under its number has
-    /// another birth time unless both were made within one step of the
-    /// volume's clock (measured on ext4: a few milliseconds), so a folder
-    /// found at a new place with the same file id and the same birth time
-    /// is the same folder (3.4 rule 3, E36). An item the engine has known
+    /// Windows and FAT); none where it does not, never a guess. It
+    /// moves for one item only on APFS, and there only back (a
+    /// modification time set before it), and an item made again under
+    /// its number has a later birth time unless both were made within one
+    /// step of the volume's clock (measured on ext4: a few milliseconds),
+    /// so a folder found at a new place with the same file id and the
+    /// same or an earlier birth time is the same folder (3.4 rule 3, E36;
+    /// `scan::same_birth`, limit 7). An item the engine has known
     /// across a look cannot be met as a remade one with its number and
     /// birth time unless it was made, read, removed and made again within
     /// that step (docs/core-design.md, "A folder's identity", limit 6;

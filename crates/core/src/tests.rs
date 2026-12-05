@@ -32,7 +32,10 @@ mod r1_quiet;
 mod r42_r51;
 mod r52;
 mod r53;
+mod rc10_probes;
+mod rc11_probes;
 mod recovery;
+mod rights_refused;
 mod rulings;
 mod rulings_r20_r41;
 mod rv8_birth;
@@ -40,6 +43,7 @@ mod rv8_crash_looks;
 mod rv8_looks;
 mod rv8_mass;
 mod rv8_replay;
+mod rv9;
 mod unconverged;
 
 use std::collections::{BTreeMap, BTreeSet};

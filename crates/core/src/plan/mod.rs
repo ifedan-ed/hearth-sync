@@ -928,15 +928,15 @@ impl<'a> Planner<'a> {
             // outside the read-only share (the simulator's seed 20841).
             let gone = if rec.remote.is_none() {
                 match self.local_child_survives(n)? {
-                    // Below a folder held out of sync it stays an item
-                    // of the mount it left: a hold never keeps unsent
-                    // content, so the rows send it up new in its last
-                    // synced folder there, under that mount's rights
-                    // (`place_onto_hearth`; the lead's ruling on finding
-                    // 5 of the second review of 2026-12-04). Passed to
-                    // the mount around it, it waited behind the hold,
-                    // unsent and unlisted.
-                    Some(true) if self.hold_above(&rec)?.is_some_and(|(_, held)| held) => true,
+                    // Also below a folder held out of sync: a hold never
+                    // keeps unsent content, and the rows send the item up
+                    // new in its last synced folder, under the rights of
+                    // that folder's mount, whichever mount the node is
+                    // counted in (`place_onto_hearth`; the lead's ruling
+                    // on finding 5 of the second review of 2026-12-04).
+                    // A branch that kept such a node in the mount it
+                    // left changed no end and was told by no scene; it
+                    // is gone (third review, must fix 2).
                     Some(true) => {
                         let mut w =
                             vec![Write::PutNode(n, prec.mount.clone()), Write::MarkDirty(n)];
@@ -1275,6 +1275,42 @@ impl<'a> Planner<'a> {
         view::local_place(rec)
     }
 
+    /// The place on this device of a node that has none here, given
+    /// Hearth's place `p`: Hearth's place as it is. But for an item the
+    /// device held and holds no more (the person deleted it here) that
+    /// is to come back (its delete is not sent: the mount gives no right
+    /// to delete, or Hearth changed it) while Hearth's name is one this
+    /// volume cannot hold: it comes back as an item that never left
+    /// would stand, in Hearth's folder under the name it had, listed
+    /// with Hearth's name (R10). Given Hearth's name, an entry Hearth
+    /// had moved into a share without the right to delete, under such a
+    /// name, while the person deleted the file, was listed as a name
+    /// that cannot be held and never brought back (the simulator's seed
+    /// 21045).
+    fn place_with_no_place_here(&self, rec: &NodeRecord, p: Place) -> Place {
+        let at_root = p.parent == Some(self.root);
+        if let (Some(r), Some(base), Some(_)) =
+            (rec.remote.as_ref(), view::base_place(rec), p.parent)
+            && hold_refusal(&p.name, &self.cfg.volume, at_root).is_some()
+        {
+            self.notes.borrow_mut().insert(
+                rec.node,
+                (
+                    ProblemKind::NameNotHoldable,
+                    format!(
+                        "other_name: Hearth calls it {:?}, which this device cannot hold",
+                        r.name
+                    ),
+                ),
+            );
+            return Place {
+                parent: p.parent,
+                name: base.name,
+            };
+        }
+        p
+    }
+
     /// Hearth's place of a node as this device can follow it. When Hearth
     /// gives an item a name this device cannot hold, only the name stays
     /// behind (R10): the item keeps its local name in Hearth's folder, its
@@ -1292,7 +1328,7 @@ impl<'a> Planner<'a> {
             return Ok(None);
         };
         let Some(lp) = self.local_place(rec) else {
-            return Ok(Some(p));
+            return Ok(Some(self.place_with_no_place_here(rec, p)));
         };
         // Hearth moved an item the device keeps where the base has it
         // into a folder this device cannot hold (3.8: such a folder is
@@ -1788,8 +1824,8 @@ impl<'a> Planner<'a> {
     /// a conflict copy the engine made of a file waiting in the held
     /// folder (A at the entry, `content_at_the_entry`), the folder of
     /// that file's entry, so the copy stands beside it; in both cases
-    /// under the name the item has on the device, and only inside the
-    /// node's own mount. The base then
+    /// under the name the item has on the device, under the rights of
+    /// that folder's mount. The base then
     /// records the place sent (`exec`), and the item's place on the device
     /// reads as the person's move, which waits with the held folder. With
     /// it the folder to wait at when the step must wait for one not on
@@ -1822,12 +1858,12 @@ impl<'a> Planner<'a> {
         });
         // That folder's mount decides the rights, whichever mount the
         // node is counted in: a held conflict copy is a node of its
-        // entry's mount (`is_a_held_copy_beside_an_entry`), an item with
-        // a base below a hold stays in its base's mount (`plan`), and
-        // one passed to the mount around it before the folder above
-        // came to be held is sent to its base's folder all the same,
-        // or listed there where that mount gives no right to create
-        // (`rv8_q5_...`, the `held_later` halves). The check that kept
+        // entry's mount (`is_a_held_copy_beside_an_entry`), and an
+        // item with a base passed to the mount around it (`plan`),
+        // before or after the folder above came to be held, is sent to
+        // its base's folder all the same, or listed there where that
+        // mount gives no right to create (`rv8_q5_...`, all four
+        // halves). The check that kept
         // such an item where it stood (mutant A8) is gone with its
         // reason: it made the item wait behind the hold.
         if let Some(there) = there
@@ -3274,6 +3310,29 @@ impl<'a> Planner<'a> {
                 o,
                 format!(
                     "the name is held on this device by {:?}, which Hearth keeps there",
+                    o_name.unwrap_or_default()
+                ),
+            ));
+        }
+        if o_name.as_deref() == Some(place.name.as_str())
+            && rec.local.is_none()
+            && rec.synced.is_some()
+            && self.local_place(&orec) == self.remote_place(&orec)?
+        {
+            // An item the person deleted here that comes back under the
+            // name it had (`place_with_no_place_here`: Hearth's name is
+            // one this volume cannot hold), where another item now holds
+            // that name, exactly, and Hearth has that one there too. The
+            // holder has nowhere to go, so waiting for it was waiting for
+            // ever, listed `Stuck` as a fault (the fourth review, must fix
+            // 3). It is a name another item holds (R42): listed
+            // `name_clash`, and planned again when the holder changes or
+            // goes. Nothing is lost: the entry stays on Hearth.
+            return Ok(self.clash(
+                rec.node,
+                o,
+                format!(
+                    "the name it had here is held by {:?}, which Hearth keeps there",
                     o_name.unwrap_or_default()
                 ),
             ));

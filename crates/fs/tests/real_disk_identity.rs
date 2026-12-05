@@ -21,9 +21,10 @@
 //! - On Linux each scene runs again in `without_birth_times`, on a volume
 //!   that keeps none: the folder named by `HEARTH_FS_NOBIRTH_DIR`, which
 //!   the workflow prepares (.github/workflows/ci.yml: an ext2 image with
-//!   128-byte inodes). With the variable unset those tests say on the
-//!   error stream that they did not run, and why; with it set, a folder
-//!   that does report birth times fails them.
+//!   128-byte inodes). Those tests are marked ignored, so a run that does
+//!   not ask for them reports them as ignored, never as passed; they run
+//!   with `-- --ignored` (or `--include-ignored`), and then the variable
+//!   unset, or a folder that does report birth times, fails them.
 //! - On Windows each scene runs again in `on_the_system_drive`, in a
 //!   folder of the drive Windows is on: the build directory of a runner
 //!   may be on another drive with another file system, and NTFS's own
@@ -142,19 +143,18 @@ impl Volume {
     }
 
     /// A scratch folder on the volume without birth times that
-    /// `HEARTH_FS_NOBIRTH_DIR` names; none, said aloud, when the variable
-    /// is not set. A folder that is set and reports a birth time is a
-    /// failure: the scenes would otherwise pass without testing the rule
-    /// they are for.
+    /// `HEARTH_FS_NOBIRTH_DIR` names. The variable unset is a failure, as
+    /// is a folder that reports a birth time: these tests run only when
+    /// asked for (they are ignored otherwise), and a test asked for that
+    /// cannot test its rule must not pass.
     #[cfg(target_os = "linux")]
-    fn without_birth_times(test: &str) -> Option<Volume> {
+    fn without_birth_times(test: &str) -> Volume {
         let Some(dir) = std::env::var_os(NOBIRTH_DIR) else {
-            say(&format!(
-                "NOT RUN: without_birth_times::{test}: {NOBIRTH_DIR} is not set (it names a \
-                 folder on a volume that keeps no birth times, such as an ext2 image made \
-                 with `mkfs.ext2 -I 128`; .github/workflows/ci.yml prepares one)"
-            ));
-            return None;
+            panic!(
+                "without_birth_times::{test}: {NOBIRTH_DIR} is not set (it names a folder on a \
+                 volume that keeps no birth times, such as an ext2 image made with \
+                 `mkfs.ext2 -I 128`; .github/workflows/ci.yml prepares one)"
+            );
         };
         let dir = PathBuf::from(dir);
         let v =
@@ -171,7 +171,7 @@ impl Volume {
             dir.display(),
             v.label,
         );
-        Some(v)
+        v
     }
 
     /// A scratch folder on the system drive (Windows), so that every
@@ -1437,15 +1437,16 @@ macro_rules! on_real_disks {
             )*
         }
 
+        // Ignored unless asked for: a run without a volume that keeps
+        // no birth times reports them as ignored, not as passed.
         #[cfg(target_os = "linux")]
         mod without_birth_times {
             $(
                 $(#[$attr])*
                 #[test]
+                #[ignore = "needs HEARTH_FS_NOBIRTH_DIR, a folder on a volume without birth times; run with -- --ignored"]
                 fn $scene() {
-                    if let Some(v) = super::Volume::without_birth_times(stringify!($scene)) {
-                        super::$scene(&v);
-                    }
+                    super::$scene(&super::Volume::without_birth_times(stringify!($scene)));
                 }
             )*
         }

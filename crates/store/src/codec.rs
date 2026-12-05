@@ -65,9 +65,15 @@ fn small<T: TryFrom<i64>>(v: i64, what: &str) -> StoreResult<T> {
 }
 
 /// A mass-change item's row (`MassItem`): whether an approval carries it,
-/// and the kind of operation it was counted for (none in a row from before
-/// schema 14).
-pub(crate) fn mass_item(approved: i64, kind: Option<i64>) -> StoreResult<MassItem> {
+/// the kind of operation it was counted for (none in a row from before
+/// schema 14), and its print as shown (none before schema 15, or without
+/// an approval; the column holds the print's 64 bits as SQLite's signed
+/// integer, `print_of_column`).
+pub(crate) fn mass_item(
+    approved: i64,
+    kind: Option<i64>,
+    shown: Option<i64>,
+) -> StoreResult<MassItem> {
     let kind = match kind {
         None => None,
         Some(k) => {
@@ -77,7 +83,20 @@ pub(crate) fn mass_item(approved: i64, kind: Option<i64>) -> StoreResult<MassIte
     Ok(MassItem {
         kind,
         approved: approved != 0,
+        shown: shown.map(print_of_column),
     })
+}
+
+/// A print (`MassItem::shown`) as SQLite's signed 64-bit integer: the same
+/// 64 bits, read back by `print_of_column`. A print is only compared for
+/// equality, so its sign means nothing.
+pub(crate) fn print_column(print: u64) -> i64 {
+    i64::from_le_bytes(print.to_le_bytes())
+}
+
+/// The print a column holds (`print_column`).
+pub(crate) fn print_of_column(v: i64) -> u64 {
+    u64::from_le_bytes(v.to_le_bytes())
 }
 
 fn kind_code(k: Kind) -> i64 {

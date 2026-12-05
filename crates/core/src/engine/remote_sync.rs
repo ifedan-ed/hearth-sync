@@ -426,6 +426,14 @@ impl<S: Store> Engine<S> {
             row.versions = info.versions;
             row.prompt_ask = info.prompt == "ask";
             batch.push(Write::PutNode(row.root_node, row.id.clone()));
+            if rights_changed {
+                // What was refused against the rights held before is
+                // judged afresh against these, and a move refused for
+                // rights is planned again on them (R18 undoes it only
+                // where these rights refuse it too: the fifth review, F3).
+                self.refused_against_held_rights.clear();
+                self.refused_moves.clear();
+            }
             if rights_changed || path_changed {
                 // Items listed as read-only, or a mount the person moved in
                 // the web app, are planned again.
@@ -767,8 +775,11 @@ impl<S: Store> Engine<S> {
     /// hold names an entry id of the past: kept, it had the next start
     /// read that id while the listing was untrusted (review 2026-11-30
     /// delta, G1). The same goes for a lock's end, a move refused for
-    /// rights, a circle's step-aside choice and a count of failed hashes
-    /// (which names Hearth's etag); and, for each operation of the mount,
+    /// rights, a write refused against the rights held (a fact about
+    /// Hearth's rights: kept, the first refusal after a restore counted
+    /// as a second, and the item stayed listed for good; the fourth
+    /// review, must fix 1), a circle's step-aside choice and a count of
+    /// failed hashes (which names Hearth's etag); and, for each operation of the mount,
     /// the reason it was to be listed for after its abort, its circle's
     /// refusal and its wait for the feed's echo. Each node is planned
     /// again from what the listing says, as after a restart.
@@ -796,6 +807,7 @@ impl<S: Store> Engine<S> {
             self.refused_moves.remove(n);
             self.swap_refused.remove(n);
             self.mismatches.remove(n);
+            self.refused_against_held_rights.remove(n);
         }
         for op in self.store.ops()? {
             let members = self.nodes_in_flight(std::slice::from_ref(&op))?;

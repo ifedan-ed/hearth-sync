@@ -354,6 +354,14 @@ pub struct Engine<S: Store> {
     /// that finds the file clean, which follows every step of its that
     /// is done (`Engine::changed_again`).
     changed_again: BTreeMap<NodeId, u32>,
+    /// The nodes whose last step the outside did not take (Hearth gave
+    /// no answer or refused, the disk would not): what holds their
+    /// change up is that, not the file. The next read that finds such a
+    /// file changed does not count it as changing under the engine
+    /// (`changed_again`), and takes it out; so does an operation of the
+    /// node that is done (the step went through after all). In memory,
+    /// as the count is.
+    held_up_outside: BTreeSet<NodeId>,
     absent_roots: BTreeSet<NodeId>,
     /// Transfers whose bytes did not hash to what they should, per node:
     /// what was being moved and how often in a row (`exec::Mismatch`).
@@ -403,7 +411,50 @@ pub struct Engine<S: Store> {
     /// not known whether such a node is listed for a reason of its own
     /// or against a holder (`Planner::cannot_sync`).
     clash_not_decided: BTreeSet<NodeId>,
-    refused_moves: BTreeSet<NodeId>,
+    /// The moves the person made that Hearth refused for rights, each
+    /// with the change it was (the place the person gave the item): the
+    /// planner undoes such a move on the device (R18). A note of one
+    /// pending change (`RefusedChange`): it ends when that move is undone
+    /// or done, when the item no longer stands at that place (the person
+    /// moved it again, or back), and when a mounts answer changes a
+    /// mount's rights (`end_notes_of_changes_gone`, `remote_sync`). Kept
+    /// past those, a rename the person made days later was put back with
+    /// no request, and a move listed for rights stayed listed after the
+    /// rights came back (the fifth review, F3).
+    refused_moves: BTreeMap<NodeId, RefusedChange>,
+    /// The nodes whose write Hearth refused 403 `no_permission` though
+    /// the rights the device held allowed it, since their last
+    /// operation that was done and the last mounts answer that changed
+    /// a mount's rights.
+    ///
+    /// Such a refusal contradicts the mounts the device holds: rights
+    /// were taken away and the device has not heard. R46 leaves an item
+    /// refused for rights to "a change that the feed reports", and the
+    /// feed cannot report this one when the rights come back before
+    /// the device has read the mounts: the mounts tag is then the one
+    /// it holds, and nothing is ever told (the simulator's scenes
+    /// races/rights-edit-6-back to -8-back: the edit stayed listed
+    /// `read_only` and unsent for good with the share writable). So the
+    /// first such refusal of a node has the mounts read again, one
+    /// request, and the node planned again on that answer: if Hearth
+    /// still gives no right the plan lists it by the rights held, and
+    /// the feed reports their return; if it gives the right, the write
+    /// goes once more. A second refusal while the node is in this set
+    /// is against rights just confirmed, a server that contradicts
+    /// itself: listed `read_only`, and left to a change of the item or
+    /// of the mounts, with no timer and no further request. A fact about
+    /// Hearth: dropped with the rest at `epoch`, `ahead` or `invalid`
+    /// (`drop_held_of_mount`, R22). In memory: a start plans a listed
+    /// item again, which costs one write and one mounts read.
+    ///
+    /// Each note is of one pending change of one node (`RefusedChange`):
+    /// it ends with that change (done; or planned clean or for another
+    /// step, so withdrawn by the person or overtaken), and never speaks
+    /// for a later one (`end_notes_of_changes_gone`). Kept past its
+    /// change, a later first refusal was taken for a second: an edit
+    /// listed `read_only` and never sent with every right given (the
+    /// fifth review, F2).
+    refused_against_held_rights: BTreeMap<NodeId, RefusedChange>,
     orphan_temps_pending: bool,
     /// Items found under one of the engine's moving names that no node or
     /// operation names (`names::is_moving_name`): a person's item a crash
@@ -447,9 +498,12 @@ pub struct Engine<S: Store> {
     /// changed since, with the feed round at which each began to wait
     /// for the feed to say what Hearth holds (`settle_own_upload`).
     awaiting_echo: BTreeMap<OpId, u64>,
-    /// The mass change the person approved, until the next count takes
-    /// the answer or asks anew (`plan_pass`).
-    mass_approved: Option<MassChangeView>,
+    /// The mass-change question standing, with the items it showed,
+    /// until the person answers it (`approve_mass_change`).
+    mass_shown: Option<plan_pass::ShownMassChange>,
+    /// The person's answer, until the next pass approves exactly what was
+    /// shown (`plan_pass`, `approve_what_was_shown`).
+    mass_approved: Option<plan_pass::ShownMassChange>,
     /// The dirty nodes past an operations budget were counted for the
     /// mass-change guard in this counting period (`plan_pass`). In memory:
     /// a start counts ahead once more, which counts nothing twice.
@@ -469,7 +523,8 @@ pub struct Engine<S: Store> {
     next_slow_retry_ns: Option<i64>,
     /// When free space is measured again for the items listed as waiting
     /// for space (`ProblemKind::NoSpace`); none while nothing waits. In
-    /// memory: a start plans every listed item again, which measures.
+    /// memory: a start sets it to the start, and the first look stops it
+    /// where nothing is so listed.
     next_space_check_ns: Option<i64>,
     /// The clock every timer above is read on (`timeline`).
     timeline: timeline::Timeline,
@@ -521,6 +576,7 @@ impl<S: Store> Engine<S> {
             in_use: BTreeMap::new(),
             hash_tries: BTreeMap::new(),
             changed_again: BTreeMap::new(),
+            held_up_outside: BTreeSet::new(),
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
             refused: BTreeMap::new(),
@@ -533,7 +589,8 @@ impl<S: Store> Engine<S> {
             listed_for: BTreeMap::new(),
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
-            refused_moves: BTreeSet::new(),
+            refused_moves: BTreeMap::new(),
+            refused_against_held_rights: BTreeMap::new(),
             orphan_temps_pending: false,
             stray_moving: BTreeSet::new(),
             orphan_retry_ns: None,
@@ -546,6 +603,7 @@ impl<S: Store> Engine<S> {
             swap_refusal: BTreeMap::new(),
             after_abort: BTreeMap::new(),
             awaiting_echo: BTreeMap::new(),
+            mass_shown: None,
             mass_approved: None,
             mass_counted_ahead: false,
             dirty_marks: 0,
@@ -722,14 +780,16 @@ impl<S: Store> Engine<S> {
         self.remote_wait(env, wait_s)
     }
 
-    /// Lets a paused mass change go on: the plan whose token is given
-    /// (from `PauseReason::MassChange`), or less of it. A count that
-    /// names more than was shown is asked about anew (`plan_pass`).
+    /// Lets a paused mass change go on: the question whose token is given
+    /// (from `PauseReason::MassChange`). It approves exactly the items
+    /// that question counted; anything planned beyond them is counted
+    /// afresh and asked about once it is over the line (`plan_pass`).
     pub fn approve_mass_change(&mut self, token: u64) {
         if let Some(PauseReason::MassChange(v)) = &self.pause
             && v.token == token
+            && self.mass_shown.as_ref().is_some_and(|s| s.token == token)
         {
-            self.mass_approved = Some(v.clone());
+            self.mass_approved = self.mass_shown.take();
             self.pause = None;
         }
     }
@@ -889,6 +949,7 @@ impl<S: Store> Engine<S> {
         self.in_use.clear();
         self.hash_tries.clear();
         self.changed_again.clear();
+        self.held_up_outside.clear();
         self.pause = None;
         self.stage = Stage::Root;
         Ok(())
@@ -1040,12 +1101,14 @@ impl<S: Store> Engine<S> {
         self.in_use.remove(&n);
         self.hash_tries.remove(&n);
         self.changed_again.remove(&n);
+        self.held_up_outside.remove(&n);
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);
         self.ignored_names.remove(&n);
         self.lock_ends.remove(&n);
         self.with_problem.remove(&n);
         self.refused_moves.remove(&n);
+        self.refused_against_held_rights.remove(&n);
         self.split_deletes.remove(&n);
         self.split_off.remove(&n);
         self.mismatches.remove(&n);
@@ -1370,6 +1433,14 @@ impl<S: Store> Engine<S> {
     /// 2026-12-04, second round, finding 8). The listing ends with the
     /// file's next step that is done.
     ///
+    /// Not counted: a change found after the engine's step for the
+    /// last one was not taken by the outside (`held_up_outside`; the
+    /// caller asks). The listing says "still being written", which must be
+    /// true of the file: a file saved a few times while Hearth could
+    /// not be reached was listed so, though each save was an ordinary
+    /// edit waiting for the network (the third review's note N3; the
+    /// lead's ruling of 2026-12-05).
+    ///
     /// The test kit writes only between two steps of the engine, so
     /// there the count is what lists such a file. On a real disk a
     /// write during the read of the file is the other way to the same
@@ -1664,4 +1735,46 @@ impl<S: Store> Engine<S> {
 /// Seconds to nanoseconds, saturating.
 fn secs(s: u64) -> i64 {
     i64::try_from(s.saturating_mul(1_000_000_000)).unwrap_or(i64::MAX)
+}
+
+/// One pending change of one node that Hearth refused for rights: the
+/// kind of step and where it was to put the node. The notes of such a
+/// refusal (`Engine::refused_against_held_rights`, `Engine::refused_moves`)
+/// speak for this change only, and end with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RefusedChange {
+    /// The kind of the refused step.
+    pub(super) kind: OpKind,
+    /// The folder it was to put the node in, for a step that places it.
+    pub(super) target_parent: Option<NodeId>,
+    /// The name it was to give the node, for a step that places it.
+    pub(super) target_name: Option<String>,
+}
+
+impl RefusedChange {
+    /// The change an operation carries out.
+    pub(super) fn of(op: &OpRow) -> RefusedChange {
+        RefusedChange {
+            kind: op.kind,
+            target_parent: op.target_parent,
+            target_name: op.target_name.clone(),
+        }
+    }
+
+    /// Whether a planned step is this same change.
+    pub(super) fn is(&self, op: &crate::plan::PlannedOp) -> bool {
+        self.kind == op.kind
+            && self.target_parent == op.target_parent
+            && self.target_name == op.target_name
+    }
+
+    /// Notes `op`'s change in `notes`; true when it is a first note for
+    /// that node and change (none was there, or one of another change,
+    /// which this one replaces).
+    pub(super) fn note_first(notes: &mut BTreeMap<NodeId, RefusedChange>, op: &OpRow) -> bool {
+        let change = RefusedChange::of(op);
+        let first = notes.get(&op.node) != Some(&change);
+        notes.insert(op.node, change);
+        first
+    }
 }

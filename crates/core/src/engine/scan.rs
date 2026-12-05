@@ -860,8 +860,10 @@ impl<S: Store> Engine<S> {
             if row != l {
                 if row.hash.is_none() && kind == Kind::File {
                     self.hash_queue.insert(n);
-                    // Changed again before anything of it was synced.
-                    if self.changed_again(n) {
+                    // Changed again before anything of it was synced:
+                    // counted, unless the engine's step for its last
+                    // change was made and the outside did not take it.
+                    if !self.held_up_outside.remove(&n) && self.changed_again(n) {
                         batch.push(self.still_changing(n, now)?);
                     }
                 }
