@@ -2440,6 +2440,19 @@ replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
 
+### The tenth review's finding 8: a 403 write its person took back (2026-12-05)
+
+A false red: a write refused 403 against the rights held, the mounts read
+confirming them, and the person then took the act back (renamed the file
+back, edited it back): nothing is left to send, and the refusal was
+still owed at the settled point. Now a refusal is not owed where the
+device holds at the place what Hearth holds there, and for a move,
+nothing at its target (`check::taken_back`); an engine's own undo stays
+judged at its step (`check_moves_undone_unread`), and a refusal with
+something still to send stays owed (`review9_finding_3_*`).
+`review10_rights_finding_2_a_write_its_person_took_back_is_owed_no_more`
+(failing on ba36fee: .work/logs3/f8-old.log).
+
 ### The tenth review's finding 6: a crossing at a share's edge (2026-12-05)
 
 A rename, move or copy across the edge of a mount whose rights a device
