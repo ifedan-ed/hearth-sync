@@ -63,14 +63,20 @@ The ninth review's notes, answered:
   helper), and open.
 
 Seeds of the simulator, replayed with origin/sim-final 86f2462 and this
-model (release): 21784, 21973 and 21813 green. 21844 is still reported:
-origin/sim-final's adapter records no `deny-end`. 21612 is an I8 at
-`n1` that waits for the lead's ruling (a listed renamed item's old row
-against a new folder's row at the same path).
+model (release): 21784, 21973 and 21813 green; 21844 (no `deny-end` in
+that adapter) and 21612 (the engine without 84e1758) reported. The lead
+then ruled both, and origin/sim-final 42ea2e5 (engine 84e1758, model
+81bcd11, the adapter's `deny-end`) passes every judge for 21612, 21655,
+21844, 21784, 21813 and 21973 (the lead's replay). Built and pinned
+after it: a row may take up what the device's own engine downloaded
+and wrote, even under a denial (`sim_21844_*`, failing first on 81bcd11
+with the simulator's I3); the folder's row wins once Hearth deleted the
+old entry (`sim_21612_*`, which the model already judged so).
 
 Where the model stands: ruled and not built, none. Open: the readings'
-edges (note 10); MQ12's "heard" (note 17); the adapter's `deny-end`
-(21844); 21612; the limits of 3.4 rule 3 outside a mount's folder on
+edges (note 10); MQ12's "heard" (note 17); the mutants
+`reading-crossing-allowed` and `reading-of-any-folder-kind-at-the-end`
+(note 13); the limits of 3.4 rule 3 outside a mount's folder on
 `nfs` (docs/model.md, "What the model does not cover"). The proof of
 record has not run on this head: it waits for the lead's confirmation
 of both heads and another review.
