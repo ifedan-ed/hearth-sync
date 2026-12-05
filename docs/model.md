@@ -2418,6 +2418,28 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### The tenth review's findings 1, 2 and 3 (2026-12-05)
+
+docs/reviews/2026-12-05-model-delta-3.md (review-model9). Finding 1
+(blocking) and 2: `readings::mount_folders` gave every earlier place of a
+mount on Hearth, where the disk has a folder, that mount's known names,
+whatever folder stood there: another mount's folder now at that place
+(Club's at `Team`, where Crew's mount was), or the person's own home
+folder made there after the device carried the move out, borrowed
+Crew's names; on `nfs` a share's file was deleted and the person's file
+sent into a share, or a home folder deleted and made anew. Now an
+earlier place lends the names only where the folder there is no other
+synced entry's (no synced row, or the mount's own root row): the
+simulator's race of a mount's folder made again at its old place before
+the engine's rename keeps its reading. Finding 3: the rule of an entry
+kept out of a folder the device cannot hold asked only of the synced
+rows held at the settled point, so a device that dropped its rows took
+the entry away unreported. Now it asks of every entry the device has
+held a row of since its base was last lost (a deleted database, or a
+replaced root its person accepted: seed 20711 stays green).
+`review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
+.work/logs3/rd10-old.log).
+
 ### One lasting step no longer ends the exact outcome (the tenth review's must-fix; 2026-12-05)
 
 docs/reviews/2026-12-05-model-delta-3.md (review-model9): one `admin

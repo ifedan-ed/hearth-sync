@@ -798,7 +798,43 @@ pub fn check_quota_retry_due(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation>
 #[must_use]
 pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
+    // Per device, every entry it has held a synced row of since its base
+    // was last lost: a device that drops its rows takes away nothing the
+    // ruling keeps (the tenth review's finding 3: the rule asked only of
+    // the rows held at the settled point).
+    let mut ever: BTreeMap<String, BTreeSet<EntryId>> = BTreeMap::new();
+    for (name, d) in &trace.start.devices {
+        ever.entry(name.clone())
+            .or_default()
+            .extend(d.synced.ids.values().copied());
+    }
+    // The devices whose root was replaced and whose person has not yet
+    // accepted it (R5: the base is lost at the acceptance).
+    let mut replaced: BTreeSet<String> = BTreeSet::new();
     for (i, step) in trace.steps.iter().enumerate() {
+        match &step.event {
+            Event::Fault {
+                device,
+                fault: FaultOp::DbDeleted,
+            } => {
+                ever.remove(device);
+            }
+            Event::Fault {
+                device,
+                fault: FaultOp::RootReplaced,
+            } => {
+                replaced.insert(device.clone());
+            }
+            Event::Confirm { device } if replaced.remove(device) => {
+                ever.remove(device);
+            }
+            _ => {}
+        }
+        for (name, d) in &step.after.devices {
+            ever.entry(name.clone())
+                .or_default()
+                .extend(d.synced.ids.values().copied());
+        }
         if !matches!(step.event, Event::Settled) {
             continue;
         }
@@ -818,12 +854,13 @@ pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
                 }
                 false
             };
-            // (By the synced rows the device holds now: after a lost base,
-            // a replaced root the person accepted (R5) or a lost database,
+            // (By the synced rows the device has held since its base was
+            // last lost: after a replaced root (R5) or a lost database
             // there is no synced place to keep; the simulator's seed
             // 20711.)
+            let synced = ever.get(name);
             for (path, id) in &server.ids {
-                if d.synced.path_of(*id).is_none() || !unheld(path) {
+                if !synced.is_some_and(|e| e.contains(id)) || !unheld(path) {
                     continue;
                 }
                 let held = d
