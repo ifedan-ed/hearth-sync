@@ -3088,6 +3088,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     let mut last_seen: BTreeMap<&str, Shared> = BTreeMap::new();
     let mut unreadable = Unreadable::default();
     let mut written = EngineWritten::default();
+    let unknown_hash = hash_unknown_by_step(trace);
     for (i, step) in trace.steps.iter().enumerate() {
         held.note(&step.after);
         note_last_seen(&mut last_seen, trace.before(i));
@@ -3109,6 +3110,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             last_seen.get(dev),
             &|p| unreadable.refuses(dev, p),
             &|p, h| written.wrote(dev, p, h),
+            &unknown_hash[i],
         ));
         let (hearth_before, hearth_after) = (&before.server.tree, &step.after.server.tree);
         // (What Hearth's writes kept of each entry changes with them
@@ -4045,6 +4047,7 @@ fn synced_without_both(
     last_seen: Option<&Shared>,
     unreadable: &dyn Fn(&str) -> bool,
     engine_wrote: &dyn Fn(&str, &str) -> bool,
+    unknown_hash: &BTreeSet<EntryId>,
 ) -> Vec<Violation> {
     let (Some(b), Some(a)) = (before.device(dev), after.device(dev)) else {
         return Vec::new();
@@ -4081,7 +4084,10 @@ fn synced_without_both(
         if was == Some(hash) {
             continue;
         }
-        let hearth_had = held.entries.get(&id).is_some_and(|s| s.contains(hash));
+        // (Or Hearth knows no hash for the entry: the device's verified
+        // etag and size stand in for it, R19.)
+        let hearth_had =
+            held.entries.get(&id).is_some_and(|s| s.contains(hash)) || unknown_hash.contains(&id);
         // The device's file the row stands for, judged by the item (the
         // lead's ruling MR27): at the row's path, or where the person's
         // own renames since took it, before or after the step. An engine
@@ -4323,6 +4329,118 @@ fn write_condition_problem(w: &Write, hearth: &PathTree) -> Option<(String, Stri
     }
 }
 
+/// The entries whose hash Hearth does not know, after each step of
+/// `trace` (sync.md 3.17, R19; sync-api 6.10, 18.2): a file a backend act
+/// made of a folder (`admin backend-retype`) is found by the scanner with
+/// `hash: null` until the hashing job reaches it, which the model's words
+/// do not have; a write through the API that sends its bytes gives the
+/// entry a hash again. While its hash is unknown a download of it is
+/// verified by size and etag only (the lead's ruling on the simulator's
+/// seed 22798, its E82 and the model's M9): the device's bytes, altered
+/// in flight or not, are the agreed content of that entry on that device.
+pub(crate) fn hash_unknown_by_step(trace: &Trace) -> Vec<BTreeSet<EntryId>> {
+    let mut now: BTreeSet<EntryId> = BTreeSet::new();
+    let mut out = Vec::with_capacity(trace.steps.len());
+    for (i, step) in trace.steps.iter().enumerate() {
+        let before = trace.before(i);
+        match &step.event {
+            Event::Admin(AdminOp::BackendRetype { path, .. }) => {
+                let tree = &step.after.server.tree;
+                if let Some(id) = tree.id_at(path)
+                    && tree.get(path).is_some_and(|k| !k.is_folder())
+                {
+                    now.insert(id);
+                }
+            }
+            Event::Engine { .. } => {
+                if let Some((_, w)) = carried_write(&step.event)
+                    && matches!(w.op, WriteOp::Replace | WriteOp::CreateFile)
+                    && let Some(id) = w.entry.or_else(|| step.after.server.tree.id_at(&w.path))
+                {
+                    now.remove(&id);
+                }
+            }
+            Event::Person {
+                side: Side::Web,
+                act: Act::Edit { path, .. } | Act::Create { path, .. },
+                applied: true,
+            } => {
+                if let Some(id) = before.server.tree.id_at(path) {
+                    now.remove(&id);
+                }
+            }
+            _ => {}
+        }
+        out.push(now.clone());
+    }
+    out
+}
+
+/// Whether `device`'s file `kind` at `path` (its synced tree's place) is
+/// the agreed content of an entry whose hash Hearth does not know
+/// (`unknown`): the synced row there is that entry's, with this content.
+fn agreed_while_hash_unknown(
+    d: &DeviceView,
+    path: &str,
+    kind: &Kind,
+    unknown: &BTreeSet<EntryId>,
+) -> bool {
+    d.synced.id_at(path).is_some_and(|id| unknown.contains(&id))
+        && d.synced
+            .get(path)
+            .is_some_and(|r| r.hash().is_some() && r.hash() == kind.hash())
+}
+
+/// For [`check_i8`] at settled point `i`: every name on Hearth in NFC.
+fn names_not_nfc(i: usize, server: &PathTree) -> Vec<Violation> {
+    server
+        .entries
+        .keys()
+        .filter(|path| nfc_path(path) != **path)
+        .map(|path| {
+            violation(
+                Guarantee::I8,
+                i,
+                None,
+                Some(path),
+                "names on Hearth in NFC".into(),
+                "a name not in NFC".into(),
+            )
+        })
+        .collect()
+}
+
+/// For [`check_i8`]: whether Hearth holds at `hearth` what the device's
+/// item `kind` holds: the same content, or, for an entry whose hash
+/// Hearth does not know, the device's verified bytes (the etag and size
+/// stand in for the hash, I8 and R19).
+fn held_as_hearth(
+    server: &PathTree,
+    hearth: &str,
+    d: &DeviceView,
+    kind: &Kind,
+    unknown: &BTreeSet<EntryId>,
+) -> bool {
+    server.get(hearth).is_some_and(|k| {
+        k.same_content(kind)
+            || (!k.is_folder() && agreed_while_hash_unknown(d, hearth, kind, unknown))
+    })
+}
+
+/// For I4 and I5: whether a device file at `path` is a download of an
+/// entry whose hash Hearth does not know, Hearth holding that entry at
+/// the same place (`hearth`): the bytes were verified by size and etag
+/// only (R19), placed before or with their row.
+fn downloaded_while_hash_unknown(
+    path: &str,
+    hearth: &PathTree,
+    unknown: &BTreeSet<EntryId>,
+) -> bool {
+    hearth
+        .id_at(&nfc_path(path))
+        .is_some_and(|id| unknown.contains(&id))
+}
+
 /// I4 and I5 (sync.md 2): "A file is never visible at its real name half
 /// written, on disk or on Hearth"; "a download becomes visible only after
 /// its SHA-256 equals the hash Hearth holds; an upload is committed by
@@ -4338,6 +4456,7 @@ fn write_condition_problem(w: &Write, hearth: &PathTree) -> Option<(String, Stri
 #[must_use]
 pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
     let mut known: BTreeSet<Hash> = all_contents(&trace.start);
+    let unknown_hash = hash_unknown_by_step(trace);
     let mut corrupted: BTreeSet<&str> = BTreeSet::new();
     let mut out = Vec::new();
     for (i, step) in trace.steps.iter().enumerate() {
@@ -4399,6 +4518,12 @@ pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
             for (path, kind) in &d.tree.entries {
                 if let Some(h) = kind.hash()
                     && !known.contains(h)
+                    && !agreed_while_hash_unknown(d, path, kind, &unknown_hash[i])
+                    && !downloaded_while_hash_unknown(
+                        path,
+                        &step.after.server.tree,
+                        &unknown_hash[i],
+                    )
                 {
                     let g = if corrupted.contains(name.as_str()) {
                         Guarantee::I5
@@ -5317,6 +5442,7 @@ fn row_of_a_kept_folder(
 #[must_use]
 pub fn check_i8(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
+    let unknown_hash = hash_unknown_by_step(trace);
     // The person's renames, for the items a `no_trash` listing is on
     // (E35; seed 7525: the person moved the item after its row).
     let mut history = History::default();
@@ -5326,18 +5452,7 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
             continue;
         }
         let server = &step.after.server.tree;
-        for path in server.entries.keys() {
-            if nfc_path(path) != *path {
-                out.push(violation(
-                    Guarantee::I8,
-                    i,
-                    None,
-                    Some(path),
-                    "names on Hearth in NFC".into(),
-                    "a name not in NFC".into(),
-                ));
-            }
-        }
+        out.extend(names_not_nfc(i, server));
         for (name, d) in &step.after.devices {
             let spec = trace.scenario.device(name);
             if d.root != RootState::Present || spec.is_none() {
@@ -5365,7 +5480,7 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                     continue;
                 }
                 let hearth = listings.to_hearth(path);
-                let same = server.get(&hearth).is_some_and(|k| k.same_content(kind));
+                let same = held_as_hearth(server, &hearth, d, kind, &unknown_hash[i]);
                 if listings.explains_device(path) {
                     if same {
                         listed_and_held.push(hearth);
@@ -5421,8 +5536,9 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                     "not held, not listed".into(),
                 ));
             }
+            let hearth: (&PathTree, _) = (server, &unknown_hash[i]);
             out.extend(synced_rows_unexplained(
-                i, name, d, server, &listings, &history, volume,
+                i, name, d, hearth, &listings, &history, volume,
             ));
         }
     }
@@ -5659,7 +5775,7 @@ fn synced_rows_unexplained(
     step: usize,
     device: &str,
     d: &DeviceView,
-    server: &PathTree,
+    (server, unknown_hash): (&PathTree, &BTreeSet<EntryId>),
     listings: &Listings<'_>,
     history: &History,
     volume: crate::name::Volume,
@@ -5667,8 +5783,12 @@ fn synced_rows_unexplained(
     let mut out = Vec::new();
     for (row, kind) in &d.synced.entries {
         let Some(h) = kind.hash() else { continue };
-        let hearth_path = d.synced.id_at(row).and_then(|id| server.path_of(id));
-        let on_hearth = hearth_path.is_some_and(|p| server.hash_at(p) == Some(h));
+        let id = d.synced.id_at(row);
+        let hearth_path = id.and_then(|id| server.path_of(id));
+        // (An entry whose hash Hearth does not know holds the device's
+        // verified bytes as far as anyone can tell, R19.)
+        let on_hearth = hearth_path.is_some_and(|p| server.hash_at(p) == Some(h))
+            || (hearth_path.is_some() && id.is_some_and(|id| unknown_hash.contains(&id)));
         // The device's item of the row: at its path, or standing for it
         // through a pair, at the row's path or (only through a pair: a
         // second row of an entry is no row of its item) where Hearth has

@@ -3187,6 +3187,8 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
     // judged (the tenth review: one `admin refuse` anywhere turned the
     // exact outcome off for the whole run).
     let mut set_aside = SetAside::default();
+    // The entries whose hash Hearth does not know (R19).
+    let unknown_hash = crate::check::hash_unknown_by_step(trace);
     let mut w = Window::from(&trace.start);
     // The rights each device holds, by its mounts answers.
     let mut history = crate::listing::History::default();
@@ -3281,7 +3283,7 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 if w.clean
                     && w.changed.len() <= 1
                     && set_aside.crossed_by(&w.crossings, &step.after)
-                    && let Some(found) = compare_exact(trace, &w, i)
+                    && let Some(found) = compare_exact(trace, &w, i, &unknown_hash[i])
                 {
                     compared += 1;
                     out.extend(found.into_iter().filter(|v| {
@@ -3435,7 +3437,12 @@ fn context(
 /// outcome of window `w`.
 /// `None` where the window's outcome turns out not to be fixed after all
 /// (see `by_names` below).
-fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Option<Vec<Violation>> {
+fn compare_exact(
+    trace: &Trace,
+    w: &Window,
+    i: usize,
+    unknown_hash: &BTreeSet<EntryId>,
+) -> Option<Vec<Violation>> {
     let after = &trace.steps[i].after;
     let mut out = Vec::new();
     let mut next_id = w.next_id;
@@ -3531,7 +3538,8 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Option<Vec<Violation>> 
         let Some(observed) = after.device(name) else {
             continue;
         };
-        let observed_tree = &observed.tree;
+        let agreed = with_unknown_hashes_agreed(&observed.tree, after, unknown_hash);
+        let observed_tree = &agreed;
         let observed = by_hearth_path(observed_tree);
         let candidates = device_candidates(s);
         if !candidates.iter().any(|c| by_hearth_path(c) == observed) {
@@ -3659,6 +3667,30 @@ fn device_candidates(s: &Settled) -> Vec<PathTree> {
         trees.truncate(16);
     }
     trees.iter().map(IdTree::to_paths).collect()
+}
+
+/// For [`compare_exact`]: a device's tree with each file of an entry
+/// whose hash Hearth does not know taken as Hearth's (the device verified
+/// its etag and size only, R19).
+fn with_unknown_hashes_agreed(
+    tree: &Shared,
+    after: &Snapshot,
+    unknown_hash: &BTreeSet<EntryId>,
+) -> Shared {
+    if unknown_hash.is_empty() {
+        return tree.clone();
+    }
+    let mut t = tree.as_ref().clone();
+    for (p, k) in &mut t.entries {
+        if let Kind::File { hash, .. } = k
+            && let Some(id) = after.server.tree.id_at(&nfc_path(p))
+            && unknown_hash.contains(&id)
+            && let Some(h) = after.server.tree.hash_at(&nfc_path(p))
+        {
+            hash.clone_from(h);
+        }
+    }
+    std::sync::Arc::new(t)
 }
 
 /// For [`compare_exact`] at settled point `i`: each entry of Hearth's
