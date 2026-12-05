@@ -299,7 +299,7 @@ pub fn check_mount_place_taken(trace: &Trace) -> Vec<Violation> {
                 history: &history,
             };
             for (_, mount) in taken_places(&facts) {
-                if from_the_mounts_own_folder(dev, &r.kind, mount, held, &before.server) {
+                if from_the_mounts_own_folder(dev, &r.kind, mount, held, &before.server, &history) {
                     continue;
                 }
                 if let Some(p) = sent.iter().find(|p| is_within(&nfc_path(p), mount)) {
@@ -659,9 +659,10 @@ pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
 ///   review's finding 2);
 /// - a move of an entry is the mount's own by where it is on the disk:
 ///   its synced row lies in the mount's folder (a move inside the share),
-///   or the device holds an item at the target's place in that folder
-///   (the person moved a file of home into the share's folder: "a move
-///   into the share, sent with its edit"). A file the person moved into
+///   or the device holds, at the target's place in that folder, the file
+///   its person moved there from that entry's synced place (the person
+///   moved a file of home into the share's folder: "a move into the
+///   share, sent with its edit"). A file the person moved into
 ///   their OWN folder at the place is theirs and is held with that
 ///   folder: sent as a move into the share Hearth has there, it is the
 ///   person's folder entering the share;
@@ -674,6 +675,7 @@ fn from_the_mounts_own_folder(
     mount: &str,
     held: &DeviceView,
     server: &ServerView,
+    history: &History,
 ) -> bool {
     let Some(end) = server
         .tree
@@ -735,8 +737,21 @@ fn from_the_mounts_own_folder(
                 || entry.is_some_and(|e| !row_in_the_mount(e) && in_the_mount_on_hearth(e))
         }
         RequestKind::Write(w) => match (w.entry, &w.op) {
+            // (The item at the target's place is that very entry's file,
+            // which its person moved there from the entry's synced place:
+            // the ninth review's finding 2, any item there passed a move
+            // of any entry.)
             (Some(entry), WriteOp::Move(to)) => {
-                row_in_the_mount(entry) || here(to).is_some_and(|q| held.tree.get(&q).is_some())
+                row_in_the_mount(entry)
+                    || here(to).is_some_and(|q| {
+                        held.tree.get(&q).is_some()
+                            && held.synced.path_of(entry).is_some_and(|row| {
+                                history
+                                    .earlier_places(device, &q)
+                                    .iter()
+                                    .any(|p| p != &nfc_path(&q) && *p == nfc_path(row))
+                            })
+                    })
             }
             (Some(entry), _) => row_in_the_mount(entry) || in_the_mount_on_hearth(entry),
             (None, _) => source(&w.path).is_some(),

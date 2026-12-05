@@ -2442,7 +2442,13 @@ other write of an entry: its row in the mount's folder, or Hearth has it
 in the mount. A create: of what the mount's folder holds at the place.
 `review8_a_file_moved_into_the_persons_folder_at_the_place_does_not_enter_the_share`,
 `review8_the_persons_own_file_is_not_sent_over_the_shares`, and the
-allowed twins `review8_companion_the_mounts_own_content_is_sent`.
+allowed twins `review8_companion_the_mounts_own_content_is_sent`. The
+ninth review's finding 2 (blocking): the move arm asked only that the
+device hold some item at the target's place, so a home file nobody
+moved could be moved into the share at the name of a file the person
+made there. The item there must be that entry's file, moved there by
+its person from the entry's synced place (`History::earlier_places`).
+`review9_finding_2_a_home_file_nobody_moved_is_not_moved_into_the_share`.
 
 A quota listing from a 507 (finding 2): "true from the moment the
 device received a 507 for that owner until its retry is due". The 507
