@@ -476,12 +476,23 @@ fn files_to_stay(
 }
 
 /// The mounts and sides with an operation in the journal that would
-/// remove or replace one of their files (on the device's side Download,
+/// remove or replace one of their files (on the device's side `Download`,
 /// `DeleteLocal`, `RemoveLocalFolder`; on Hearth's `Upload`, `DeleteRemote`,
-/// `DeleteRemoteFolder`): review-core13 F1/F2, the lead's ruling: a count
-/// with removals still waiting in the journal never runs out.
-fn journal_waiting(obs: &Observation) -> BTreeSet<(String, &'static str)> {
+/// `DeleteRemoteFolder`) that no approval of that mount and side covers:
+/// review-core13 F1/F2 and the lead's ruling N3 (2026-12-05, in its
+/// words): a count does not run out while counted, unapproved changes of
+/// it wait in the journal; an approval ends by its quiet day even if the
+/// removals it approved still wait (then the question is asked again).
+fn journal_waiting(w: &Witness, obs: &Observation) -> BTreeSet<(String, &'static str)> {
     use hearth_sync_core::tree::OpKind;
+    let approved = |k: &(String, &'static str), item: &str| {
+        w.mass
+            .get(k)
+            .is_some_and(|c| c.approved_items.contains(item))
+            || w.mass_answered
+                .get(k)
+                .is_some_and(|(_, items, _)| items.contains(item))
+    };
     obs.ops
         .iter()
         .filter_map(|op| {
@@ -490,7 +501,12 @@ fn journal_waiting(obs: &Observation) -> BTreeSet<(String, &'static str)> {
                 OpKind::Upload | OpKind::DeleteRemote | OpKind::DeleteRemoteFolder => "hearth",
                 _ => return None,
             };
-            obs.node(op.node).map(|n| (n.mount.0.clone(), side))
+            let n = obs.node(op.node)?;
+            let k = (n.mount.0.clone(), side);
+            match mass_key(n, side) {
+                Some(item) if approved(&k, &item) => None,
+                _ => Some(k),
+            }
         })
         .collect()
 }
@@ -1682,7 +1698,7 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
         .retain(|k, c| !quiet_since(c.last_ns, waited.get(k).copied(), now));
     w.mass_answered
         .retain(|k, (_, _, at)| !quiet_since(Some(*at), waited.get(k).copied(), now));
-    for k in journal_waiting(f.before_obs) {
+    for k in journal_waiting(w, f.before_obs) {
         w.mass_waited.insert(k, now);
     }
     let after: BTreeMap<u128, (&LocalPath, Hash)> = f
@@ -7206,6 +7222,35 @@ mod tests {
     /// day; the world took the ended count's 51 as done in this window,
     /// approved only 89 of the 140, and reported the rest). And R1 asks
     /// above a quarter: 100 of 400 is no crossing, 101 is.
+    /// The lead's ruling N3 (2026-12-05): only counted changes no
+    /// approval covers keep a count alive while they wait in the journal;
+    /// an approved removal waiting does not, so the approval ends by its
+    /// quiet day and the question is asked again.
+    #[test]
+    fn only_unapproved_removals_waiting_keep_a_count_alive() {
+        use hearth_sync_core::ids::OpId;
+        use hearth_sync_core::observe::OpView;
+        use hearth_sync_core::tree::OpKind;
+        let mut o = obs(&[("a", b"x"), ("b", b"y")]);
+        let delete = |id: u64, node: u64| OpView {
+            id: OpId(id),
+            kind: OpKind::DeleteLocal,
+            node: NodeId(node),
+            state: "planned".into(),
+            attempt: 0,
+            next_try: None,
+            condition: None,
+        };
+        let key = ("home".to_owned(), "device");
+        let mut w = Witness::default();
+        w.mass_answered
+            .insert(key.clone(), (1, BTreeSet::from(["node 1".to_owned()]), 0));
+        o.ops = vec![delete(1, 1)];
+        assert!(journal_waiting(&w, &o).is_empty(), "approved: no hold");
+        o.ops = vec![delete(1, 1), delete(2, 2)];
+        assert_eq!(journal_waiting(&w, &o), BTreeSet::from([key]));
+    }
+
     #[test]
     fn a_count_ended_by_a_quiet_day_is_no_part_of_a_pause() {
         let h = with_share(31);
