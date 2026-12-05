@@ -900,6 +900,9 @@ fn model_fault_op(f: &Fault) -> Option<ms::FaultOp> {
         Fault::Crash(n) => ms::FaultOp::Crash(n),
         Fault::DiskFull(n) => ms::FaultOp::DiskFull(n),
         Fault::Deny(p) => ms::FaultOp::Deny(p),
+        // The model's word since model-fix d4f7d64 (docs/model-needs.md):
+        // a denial ends, by the scenario or at a settle.
+        Fault::DenyEnd(p) => ms::FaultOp::DenyEnd(p),
         Fault::InUse(p) => ms::FaultOp::InUse(p),
         Fault::InUseEnd(p) => ms::FaultOp::InUseEnd(p),
         Fault::Skew(s) => ms::FaultOp::Skew(s),
@@ -2270,6 +2273,36 @@ mod tests {
         );
         let found = check_trace(&nfs, &CheckConfig::plan_defaults());
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    /// A settle lifts every denial of the disk, and the trace says so: one
+    /// `deny-end` for each path it lifts (docs/model-needs.md, model-fix
+    /// d4f7d64), as `in-use-end` for a file in use; a scenario's own
+    /// `deny-end` is the model's word too. Before, the model held a deny
+    /// for the rest of the run while the disk had lifted it (quick 21655
+    /// and 21844: a read after the settle, judged as one the disk refused).
+    #[test]
+    fn a_settle_that_lifts_a_denial_records_its_end() {
+        let trace = recorded(
+            "web create \"f.txt\" c1\nsettle\nfault \"Lap\" deny \"f.txt\"\nweb edit \"f.txt\" c2\nsettle\n",
+        );
+        let at =
+            |want: &dyn Fn(&mt::Event) -> bool| trace.steps.iter().position(|s| want(&s.event));
+        let is_deny = |e: &mt::Event| matches!(e, mt::Event::Fault { fault: ms::FaultOp::Deny(p), .. } if p == "f.txt");
+        let is_end = |e: &mt::Event| matches!(e, mt::Event::Fault { fault: ms::FaultOp::DenyEnd(p), .. } if p == "f.txt");
+        let deny = at(&is_deny).expect("the deny is recorded");
+        let end = at(&is_end).expect("the settle records the denial's end");
+        assert!(deny < end);
+        let text = "fault \"Lap\" deny-end \"f.txt\"";
+        let sc = Scenario::parse(&format!(
+            "{}\nseed 3\ndevice \"Lap\" ext4 +0\n---\n{text}\n",
+            crate::scenario::HEADER
+        ))
+        .expect("the word parses");
+        assert!(sc.to_text().contains(text), "and is written back");
+        let ModelView::Reads(_) = model_view(&sc) else {
+            panic!("the model reads a deny-end")
+        };
     }
 
     /// MR16: a `name_refused` listing's reason is judged on the NFC name, as
