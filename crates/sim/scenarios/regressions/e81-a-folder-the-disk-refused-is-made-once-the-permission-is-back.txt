@@ -1,0 +1,22 @@
+# E81 (quick seeds 22248 and 22598 on sim-final 8d4f553, the engine's):
+# a folder the disk would not let the engine make (here a mount's own
+# folder in a read-only place) is listed `denied`; the permission comes
+# back at a settle and the host tells the engine the folder above
+# changed. The listing stands at the next settled point and the folder
+# is never made: the read of the root wakes only denied items that are
+# its children (a mount's folder is none), and the slow look at denied
+# writes (`wake_denied_writes`, E39/E47) takes files only
+# (`denied_place` keeps `Kind::File`). 22598 is the same for a plain
+# folder a device made in a top folder.
+hearth-sync-scenario 2
+seed 22248
+device "Work" ntfs +0
+mount "Ext" trash=no versions=no perms=31 at-start=yes kind=external
+---
+settle
+"Work" allow-mount "Ext"
+fault "Work" read-only "Ext"
+run 300
+settle
+web create "g.txt" c3
+settle

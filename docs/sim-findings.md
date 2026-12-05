@@ -50,6 +50,19 @@ quick set's classes below are this tree's own.
   questions as not due.
 - E80 (quick 20607, the world): the engine pauses counting 61 files of a
   mount that has 5 (the world's check that a pause's own numbers hold).
+- E81 (quick 22248 and 22598 on 8d4f553, the engine's;
+  regressions/e81-a-folder-the-disk-refused-is-made-once-the-permission-is-back):
+  a folder whose making the disk refused stays listed `denied` after the
+  permission is back. The host names the folder above as changed; its
+  read wakes only denied children (a mount's own folder is none), and
+  the slow look at denied writes takes files only (`denied_place` keeps
+  `Kind::File`), so nothing makes the folder before the full rescan.
+- E82 (quick 22798 on 8d4f553): a download of an entry whose hash Hearth
+  does not know (R19; `admin backend-retype`), altered in flight, is
+  placed and recorded as synced. The lead's ruling, 2026-12-05: the plan
+  verifies a hash-null download by size and etag only (a written limit),
+  and repairs it when Hearth's hash for that etag arrives; the world is
+  to judge that rule (open: being changed).
 - M7 (regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name,
   the model alone): with `deny-end` in the trace (a settle lifted the
   deny) the model takes the listing of the folder kept for a listed item
