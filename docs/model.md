@@ -2418,6 +2418,58 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### The proof seeds of 2d15e0e (2026-12-05)
+
+The dry run of the proof at 2d15e0e (spans of 2,000 seeds of
+`naive_sync_satisfies_every_checker`, 0 to 39999) failed in every span:
+69 seeds. Replayed one by one on 3b3f891, 66 still failed (4455, 22266
+and 34383 were the conflict copy of a conflict copy, fixed by e8865b1).
+Nine causes; eight fixed, each with a test in tests/proof_seeds.rs that
+fails on 3b3f891:
+
+- C1 (checker): R27's unread files (`check_i3`) took every `in-use`
+  fault as a file the disk refuses to read, also where the disk had no
+  file there (a root away, a file made later) and after the watch of
+  3.10 ended (the person moved the file away, a replaced root was
+  confirmed). One watch of files in use now serves I2 and R27
+  (`InUseWatch`, the rules of `check_in_use` unchanged). 21 seeds.
+- C2 (stand-in): a download was skipped where the disk held the content
+  anywhere, also in a file the disk refuses to read (denied, in use); the
+  file was put in place from bytes no engine could read. Only a readable
+  file stands in for a download (`reads_locally`).
+- C3 (stand-in): the commit found denied and in-use files by the volume's
+  name while the round compares paths in NFC exactly, so a file the round
+  had sent from `d3/F4.TXT` kept the old row of the denied `d3/f4.txt`.
+  27 seeds (case, final sigma, sharp s).
+- C4 (stand-in): a share that left while the device was offline and that
+  a restore brought back before the device read the mounts was still
+  told as gone; the restore's return now goes the way of any return
+  (`tell_share_back`). 7 seeds.
+- C5 (stand-in): a row the round would take up for an unread file at a
+  path Hearth also refuses is held for the denial or the use, ahead of
+  the refusal: before, the refusal's hold found nothing to change, and
+  the file kept neither a row nor a listing. 5 seeds.
+- C6 (checker): `check_mount_place_taken` took the mount's own file, kept
+  under another name than Hearth's (R10) in the mount's own folder (case
+  (b)), whose edit went up to its entry, for the person's folder sending
+  into the mount.
+- C7 (stand-in): after a restore the stand-in gave the folder it knew as
+  a mount's a new id and merged without the mount's root row, so a mount
+  Hearth moved meanwhile was not followed (`with_known_mount_roots`;
+  `forget_identities` keeps that id). Its consequence for seed 38581: a
+  restore's own change of a mount's path is no move for
+  `check_mount_moves` to follow.
+- C8 (checker): after a lost database a file still unread and Hearth's
+  entry at its name are two items (the lead's ruling of 2026-12-05); the
+  person's delete of the file is no act on the entry, and Hearth's file
+  may stay and come down (`outcome::deleted_unread`).
+- C9 (open, the guard): 10411, 16037, 30253. A pause shown while an
+  approval runs names, by the stand-in's rule of seed 6630, the running
+  approval's counts whose items are still in the plan; the checker's MR2
+  rule finds such a count under the thresholds and reports it. Still
+  failing on the guard's branch at 87bb1ab; the guard's author has the
+  scenario.
+
 ### The tenth review's findings 1, 2 and 3 (2026-12-05)
 
 docs/reviews/2026-12-05-model-delta-3.md (review-model9). Finding 1
