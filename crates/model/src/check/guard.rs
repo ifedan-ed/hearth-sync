@@ -6,12 +6,17 @@
 //! review's note 16); the stand-in counts with the same functions.
 //!
 //! Invariants:
-//! - A count is kept per device, mount and side, and only an engine step
+//! - A count is kept per device, mount and side, the mount known by its
+//!   identity (a move of the mount by Hearth neither ends nor restarts
+//!   it: the lead's ruling on the eleventh review's finding 1), and only an engine step
 //!   of that device adds to it; a settled point, an operator's act, a web
 //!   act, a person's act and a fault end none (R1W). A quiet day of the
 //!   device's elapsed time ends one (R1 (b)).
 //! - A loss is a content that left a path ([`super::disk`]), counted
-//!   at the step it left, never netted against equal content elsewhere.
+//!   at the step it left, never netted against equal content elsewhere,
+//!   in the mount the file is in then: on the disk by the device's synced
+//!   rows, so that a mount Hearth moved holds its files where the device
+//!   still has them ([`MountPlaces`]; the lead's ruling on case e2).
 //!   A count holds files, each once as an item, by its identity and not
 //!   its path (the lead's MR1, [`Items`]): a file replaced, moved, or
 //!   replaced under a new entry id and later removed in one window is
@@ -94,6 +99,9 @@ pub struct Items {
     /// Each item's path when a loss first named it (for a pause that names
     /// its items, the lead's MR2).
     first_paths: BTreeMap<ItemNo, String>,
+    /// Each item's content when a loss first named it (R1's line asks
+    /// whether the synced tree still holds it there, [`Items::has_left`]).
+    first_hashes: BTreeMap<ItemNo, Hash>,
     /// The files followed that left, by side, the place they left and the
     /// content they had: one that comes back there with that content is
     /// the same file.
@@ -211,6 +219,9 @@ impl Items {
         self.first_paths
             .entry(no)
             .or_insert_with(|| loss.path.clone());
+        self.first_hashes
+            .entry(no)
+            .or_insert_with(|| loss.hash.clone());
         no
     }
 
@@ -218,6 +229,26 @@ impl Items {
     #[must_use]
     pub fn path_of(&self, no: ItemNo) -> Option<&str> {
         self.first_paths.get(&no).map(String::as_str)
+    }
+
+    /// Whether item `no`, known here, has left the synced tree `synced`:
+    /// no file is followed under its number on the disk or on Hearth any
+    /// more (removed, or gone where it can be followed no further), and
+    /// `synced` no longer holds, at the place where a loss first named it,
+    /// the content it had then (a removal carried out in this run, whose
+    /// row the tree still holds, is still a file of the tree). A new file
+    /// at its old name, with another content, is another item and does not
+    /// bring it back (the eleventh review's finding 5). A number this
+    /// record never gave (a plan's, not yet carried out) has not left.
+    #[must_use]
+    pub fn has_left(&self, no: ItemNo, synced: &PathTree) -> bool {
+        let (Some(path), Some(hash)) = (self.first_paths.get(&no), self.first_hashes.get(&no))
+        else {
+            return false;
+        };
+        !self.disk.values().any(|n| *n == no)
+            && !self.hearth.values().any(|n| *n == no)
+            && synced.hash_at(&nfc_path(path)) != Some(hash)
     }
 }
 
@@ -229,7 +260,11 @@ impl Items {
 pub struct Loss {
     /// `device` (the disk) or `hearth`.
     pub side: &'static str,
-    /// The mount the path is in, by Hearth's tree before the step.
+    /// The mount the file is in when the change is carried out (the
+    /// lead's ruling on case e2), by its identity (`MountView::id`: a
+    /// count follows its mount wherever Hearth moves it), by Hearth's
+    /// mounts before the step: on Hearth by the entry's path, on the disk
+    /// by the device's synced rows ([`MountPlaces`]).
     pub mount: String,
     /// The path that held the content before the step: as spelled on
     /// the disk for the device's side, the entry's path for Hearth's.
@@ -405,7 +440,8 @@ impl ApprovalWatch {
                     Event::Engine {
                         action: crate::trace::EngineAction::Request(crate::trace::Request {
                             kind: crate::trace::RequestKind::Changes
-                                | crate::trace::RequestKind::Tree,
+                                | crate::trace::RequestKind::Tree
+                                | crate::trace::RequestKind::MountRead { .. },
                             outcome: crate::trace::Outcome::Done,
                         }),
                         ..
@@ -1257,7 +1293,7 @@ fn plan_shown(at: &Snapshot, device: &str) -> BTreeMap<(&'static str, String), u
 struct PlanItem {
     /// The side it is taken from: `device` or `hearth`.
     side: &'static str,
-    /// Its mount.
+    /// Its mount (its identity), by its synced row ([`MountPlaces::of_row`]).
     mount: String,
     /// The entry its synced row stands for.
     id: EntryId,
@@ -1281,6 +1317,7 @@ fn plan_items(at: &Snapshot, device: &str) -> Vec<PlanItem> {
         return out;
     };
     let server = &at.server.tree;
+    let mounts = MountPlaces::of(at);
     for (row, kind) in &d.synced.entries {
         let (Some(h), Some(id)) = (kind.hash(), d.synced.id_at(row)) else {
             continue;
@@ -1299,7 +1336,7 @@ fn plan_items(at: &Snapshot, device: &str) -> Vec<PlanItem> {
         };
         out.push(PlanItem {
             side,
-            mount: at.server.mount_of(row).map_or_default(|(m, _)| m.clone()),
+            mount: mounts.of_row(&d.synced, row),
             id,
             row: row.clone(),
             hash: h.clone(),
@@ -1866,12 +1903,18 @@ fn unasked(
     )
 }
 
-/// The sides and mounts the pause `device` shows in `at` names, where the
-/// trace gives its crossings (the lead's MR2); `None` where it gives none.
+/// The sides and mounts (by identity) the pause `device` shows in `at`
+/// names, where the trace gives its crossings (the lead's MR2); `None`
+/// where it gives none.
 /// A side the trace names otherwise than `device` or `hearth` is the
 /// runner's slip and names nothing.
 fn given_crossings(at: &Snapshot, device: &str) -> Option<BTreeSet<(&'static str, String)>> {
     let crossings: &[Crossing] = at.device(device)?.pause_crossings.as_ref()?;
+    // (The trace names a crossing's mount by its place then; the counts
+    // know mounts by identity, `MountPlaces`. A place no mount has is kept
+    // as it is: it names a window where nothing was counted, which MR2
+    // reports.)
+    let mounts = MountPlaces::of(at);
     Some(
         crossings
             .iter()
@@ -1881,7 +1924,8 @@ fn given_crossings(at: &Snapshot, device: &str) -> Option<BTreeSet<(&'static str
                     "hearth" => "hearth",
                     _ => return None,
                 };
-                Some((side, c.mount.clone()))
+                let mount = mounts.at_place(&c.mount).unwrap_or_else(|| c.mount.clone());
+                Some((side, mount))
             })
             .collect(),
     )
@@ -1937,16 +1981,13 @@ impl Line<'_> {
         else {
             return 1;
         };
-        let mount_of = |p: &str| {
-            self.at
-                .server
-                .mount_of(p)
-                .map_or_default(|(m, _)| m.clone())
-        };
         line_total(
-            &d.synced,
-            &h.remote_view,
-            &mount_of,
+            &LineViews {
+                synced: &d.synced,
+                remote_view: &h.remote_view,
+                local_view: &h.local_view,
+            },
+            &MountPlaces::of(self.at),
             mount,
             self.pending.get(mount).copied().unwrap_or(0),
             counted,
@@ -1967,41 +2008,216 @@ impl Line<'_> {
 /// move (it has heard it), carried out or not"; and "items whose removal
 /// is already approved and pending are not counted".
 ///
-/// So: the files of `synced` in the mount, less those whose entry the
-/// device's view of Hearth (`remote_view`) has in another mount (a move
-/// out, heard), less `pending` approved removals, plus the items of
-/// `counted` (by their first path, [`Items::path_of`]) that `synced` no
-/// longer holds as a file; at least one. `mount_of` names a path's
-/// mount. The stand-in reads its own line by this function.
+/// So: the files of the synced tree in the mount by their rows
+/// ([`MountPlaces::of_row`]: a mount Hearth moved holds its files where
+/// the device still has them, the ruling on case e2), less those moved out
+/// of it: by Hearth, whose entry the device's view of Hearth has in
+/// another mount (a move out, heard), and by the person, whose row's
+/// place the disk's last look no longer holds while it holds that content
+/// at a new place in another mount ([`moved_out_on_the_disk`]: the lead's
+/// ruling on the eleventh review's finding 2, "ruling (a) holds on both
+/// sides"); less `pending` approved removals, plus the items of `counted`
+/// that have left, by item ([`Items::has_left`]: a new file at a departed
+/// item's name is another item); at least one. `mounts` are Hearth's
+/// when the plan was made. The stand-in reads its own line by this
+/// function.
 #[must_use]
 pub fn line_total(
-    synced: &PathTree,
-    remote_view: &PathTree,
-    mount_of: &dyn Fn(&str) -> String,
+    views: &LineViews<'_>,
+    mounts: &MountPlaces,
     mount: &str,
     pending: usize,
     counted: Option<&BTreeSet<ItemNo>>,
     items: &Items,
 ) -> usize {
+    let synced = views.synced;
+    let moved_out = moved_out_on_the_disk(views, mounts, mount);
     let to_stay = synced
         .entries
         .iter()
-        .filter(|(p, k)| !k.is_folder() && mount_of(p) == mount)
+        .filter(|(p, k)| !k.is_folder() && mounts.of_row(synced, p) == mount)
         .filter(|(p, _)| {
             synced
                 .id_at(p)
-                .and_then(|id| remote_view.path_of(id))
-                .is_none_or(|q| mount_of(q) == mount)
+                .and_then(|id| views.remote_view.path_of(id))
+                .is_none_or(|q| mounts.of_hearth(q) == mount)
         })
+        .filter(|(p, _)| !moved_out.contains(p.as_str()))
         .count();
     let departed = counted.map_or(0, |files| {
         files
             .iter()
-            .filter_map(|no| items.path_of(*no))
-            .filter(|p| synced.get(&nfc_path(p)).is_none_or(Kind::is_folder))
+            .filter(|no| items.has_left(**no, synced))
             .count()
     });
     (to_stay.saturating_sub(pending) + departed).max(1)
+}
+
+/// What R1's line reads of one device ([`line_total`]): its synced tree
+/// when the plan was made, its view of Hearth by then, and its last look
+/// at its disk.
+#[derive(Debug, Clone, Copy)]
+pub struct LineViews<'a> {
+    /// The synced tree the plan was made on.
+    pub synced: &'a PathTree,
+    /// The device's view of Hearth (its remote tree) by then.
+    pub remote_view: &'a PathTree,
+    /// The device's last look at its disk (its local tree).
+    pub local_view: &'a PathTree,
+}
+
+/// For [`line_total`]: the synced rows (their paths) of files of `mount`
+/// that the person moved out of it on the disk, as the device's last look
+/// shows it: the row's place holds no file there now, and a file of the
+/// row's content stands at a place of another mount that the synced tree
+/// does not hold with that content (a new place). Each such file stands
+/// for one row (a content moved out twice is two rows, once each). A disk
+/// knows no ids: the content is what ties the two places.
+fn moved_out_on_the_disk<'s>(
+    views: &LineViews<'s>,
+    mounts: &MountPlaces,
+    mount: &str,
+) -> BTreeSet<&'s str> {
+    let synced = views.synced;
+    let look: BTreeMap<String, &Kind> = views
+        .local_view
+        .entries
+        .iter()
+        .map(|(p, k)| (nfc_path(p), k))
+        .collect();
+    // Per content, how many files of it stand at new places outside the
+    // mount.
+    let mut elsewhere: BTreeMap<&Hash, usize> = BTreeMap::new();
+    for (p, k) in &look {
+        let Some(h) = k.hash() else { continue };
+        if synced.get(p).and_then(Kind::hash) != Some(h) && mounts.of_row(synced, p) != mount {
+            *elsewhere.entry(h).or_insert(0) += 1;
+        }
+    }
+    let mut out = BTreeSet::new();
+    for (p, k) in &synced.entries {
+        let Some(h) = k.hash() else { continue };
+        if look.contains_key(&nfc_path(p)) || mounts.of_row(synced, p) != mount {
+            continue;
+        }
+        if let Some(n) = elsewhere.get_mut(h).filter(|n| **n > 0) {
+            *n -= 1;
+            out.insert(p.as_str());
+        }
+    }
+    out
+}
+
+/// Which mount a path is in, by Hearth's mounts at one moment: the unit
+/// R1 counts in, named by the mount's identity (`MountView::id`), never
+/// by its place: "a count belongs to the mount's IDENTITY; a mount move
+/// does not end or restart it" (the lead's ruling on the eleventh
+/// review's finding 1). A path of Hearth's tree is in the mount whose
+/// place holds it ([`MountPlaces::of_hearth`]). A path of the device's
+/// disk or synced tree is in the mount its synced rows say
+/// ([`MountPlaces::of_row`]), by the lead's ruling on the engine's case e2
+/// (2026-12-05): "a counted change belongs to the mount the file is in
+/// when the change is carried out". Where Hearth has moved a mount and
+/// the device's folder is still at the old place, the files there are
+/// the mount's by their rows, not home's by their path.
+///
+/// Invariants: a mount is known by its place, its root entry and its
+/// identity, all read from the same moment of Hearth; home's place is
+/// `""`, it has no root, and its identity is home's `MountView::id`.
+#[derive(Debug, Clone, Default)]
+pub struct MountPlaces {
+    /// Each present mount's place (in NFC), home left out, to its
+    /// identity.
+    places: BTreeMap<String, String>,
+    /// Each present mount's root entry, to its identity.
+    roots: BTreeMap<EntryId, String>,
+    /// Home's identity.
+    home: String,
+}
+
+impl MountPlaces {
+    /// The mounts `mounts` (place, identity; home's place `""` among them)
+    /// of Hearth's tree `hearth`, each with its root entry as that tree
+    /// has it.
+    pub fn new<'p>(
+        hearth: &PathTree,
+        mounts: impl IntoIterator<Item = (&'p String, &'p String)>,
+    ) -> Self {
+        let mut out = MountPlaces::default();
+        for (place, id) in mounts {
+            if place.is_empty() {
+                out.home.clone_from(id);
+                continue;
+            }
+            let place = nfc_path(place);
+            if let Some(root) = hearth.id_at(&place) {
+                out.roots.insert(root, id.clone());
+            }
+            out.places.insert(place, id.clone());
+        }
+        out
+    }
+
+    /// The mounts of the snapshot `s`'s Hearth.
+    #[must_use]
+    pub fn of(s: &Snapshot) -> Self {
+        MountPlaces::new(
+            &s.server.tree,
+            s.server.mounts.iter().map(|(place, m)| (place, &m.id)),
+        )
+    }
+
+    /// The mount (its identity) holding `path` of Hearth's tree (NFC).
+    #[must_use]
+    pub fn of_hearth(&self, path: &str) -> String {
+        self.places
+            .iter()
+            .filter(|(m, _)| is_within(path, m))
+            .max_by_key(|(m, _)| m.len())
+            .map_or_else(|| self.home.clone(), |(_, id)| id.clone())
+    }
+
+    /// The mount (its identity) holding `path` of a device (as on its
+    /// disk, or a row of its synced tree), by its rows in `synced`: walked
+    /// up from the path itself, the first row that is a mount's root entry
+    /// names that mount, wherever Hearth has placed it now. A path with a
+    /// row at its top and no mount's root on the way is home's: the rows
+    /// hold it in the person's own files, whatever Hearth has placed at
+    /// its path (a mount moved onto a folder of the person's). A path
+    /// whose top has no row (a device with no history, a folder Hearth has
+    /// not seen) says nothing of itself: Hearth's mount at that path holds
+    /// it.
+    #[must_use]
+    pub fn of_row(&self, synced: &PathTree, path: &str) -> String {
+        let path = nfc_path(path);
+        let mut at = path.as_str();
+        loop {
+            let row = synced.id_at(at);
+            if let Some(mount) = row.and_then(|id| self.roots.get(&id)) {
+                return mount.clone();
+            }
+            let up = parent_path(at);
+            if up.is_empty() {
+                return if row.is_some() {
+                    self.home.clone()
+                } else {
+                    self.of_hearth(&path)
+                };
+            }
+            at = up;
+        }
+    }
+
+    /// The identity of the mount Hearth has at `place` (`""`: home), if
+    /// any: a pause's crossing names its mount by its place then (the
+    /// trace's `Crossing::mount`).
+    #[must_use]
+    pub fn at_place(&self, place: &str) -> Option<String> {
+        if place.is_empty() {
+            return Some(self.home.clone());
+        }
+        self.places.get(&nfc_path(place)).cloned()
+    }
 }
 
 /// The files an engine step of `device` deleted or overwrote, one
@@ -2009,10 +2225,14 @@ pub fn line_total(
 /// entry on Hearth ([`hearth_losses`]): a move and a conflict copy keep
 /// the old content, sixty files of one content deleted are sixty, and an
 /// equal content arriving at another path cancels nothing (the review of
-/// 2026-11-28, finding 9). Mounts by Hearth's tree before the step; a
-/// device's paths are read in NFC, as they stand for Hearth's. Shared
-/// with the stand-in, which counts its own steps by it, so that the two
-/// judges cannot part (the review's note 19).
+/// 2026-11-28, finding 9). Mounts by Hearth's mounts before the step: on
+/// Hearth by the entry's path, on the disk by the device's synced rows
+/// before the step ([`MountPlaces::of_row`]: the lead's ruling on case
+/// e2, a change counts in the mount the file is in when it is carried
+/// out, also where the device's folder has not yet followed Hearth's move
+/// of the mount). A device's paths are read in NFC, as they stand for
+/// Hearth's. Shared with the stand-in, which counts its own steps by it,
+/// so that the two judges cannot part (the review's note 19).
 #[must_use]
 pub fn files_changed_at(before: &Snapshot, after: &Snapshot, device: &str) -> Vec<Loss> {
     changed_files(before, after, device).0
@@ -2024,12 +2244,7 @@ pub fn files_changed_at(before: &Snapshot, after: &Snapshot, device: &str) -> Ve
 /// leaves the temporary place other than back to a real name (a
 /// conflict copy, or a delete's way back).
 fn changed_files(before: &Snapshot, after: &Snapshot, device: &str) -> (Vec<Loss>, Vec<Loss>) {
-    let mount = |p: &str| {
-        before
-            .server
-            .mount_of(&nfc_path(p))
-            .map_or_default(|(m, _)| m.clone())
-    };
+    let mounts = MountPlaces::of(before);
     let mut losses = Vec::new();
     let mut waiting = Vec::new();
     if let (Some(b), Some(a)) = (before.device(device), after.device(device)) {
@@ -2037,7 +2252,7 @@ fn changed_files(before: &Snapshot, after: &Snapshot, device: &str) -> (Vec<Loss
             let to_temporary = a.temporary.contains(&hash) && !b.temporary.contains(&hash);
             let loss = Loss {
                 side: "device",
-                mount: mount(&path),
+                mount: mounts.of_row(&b.synced, &path),
                 path,
                 hash,
             };
@@ -2051,7 +2266,7 @@ fn changed_files(before: &Snapshot, after: &Snapshot, device: &str) -> (Vec<Loss
     for (path, hash) in hearth_losses(&before.server.tree, &after.server.tree) {
         losses.push(Loss {
             side: "hearth",
-            mount: mount(&path),
+            mount: mounts.of_hearth(&nfc_path(&path)),
             path,
             hash,
         });
