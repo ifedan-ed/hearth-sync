@@ -1,0 +1,19 @@
+# The outside-storage twin of e85-a-replace-made-in-a-share-without-
+# versions-then-moved-home, by R55 as the owner amended it (2026-12-06):
+# on outside storage (`external`, `remote`) the device keeps the
+# computer's trash. A file synced as c2 on an external storage without
+# versions is edited on the web (c5); the device takes c5 and keeps c2 in
+# the computer's trash.
+hearth-sync-scenario 2
+seed 23185
+device "Desk" ntfs +46800
+mount "Ext" trash=no versions=no perms=31 at-start=yes kind=external
+---
+settle
+"Desk" allow-mount "Ext"
+web create "Ext/f3.txt" c2
+settle
+web edit "Ext/f3.txt" c5
+settle
+expect device "Desk" "Ext/f3.txt" file c5
+expect computer-trash "Desk" c2
