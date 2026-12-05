@@ -654,3 +654,141 @@ fn a_file_removed_restored_and_removed_again_counts_once() {
     assert_eq!(all_found(&t), "");
     assert_eq!(pauses(&t, "A").len(), 0, "{}", all_found(&t));
 }
+
+/// The unbroken stand-in plays the scenario `text` with no finding.
+fn passes_text(text: &str) {
+    let sc = Scenario::parse(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let t = run(&sc, Mutant::None);
+    assert_eq!(all_found(&t), "");
+}
+
+/// Seed 10411 (3.11, MR2), with 16037 and 30253 (C9 of the proof seeds
+/// on 2d15e0e; failing on 3b3f891 and on model-fix-guard 87bb1ab).
+/// A guard fault: Desk's pause at step 947, shown while the approval of
+/// its confirmation at 945 runs, names the disk's side of home beside
+/// Hearth's, by the stand-in's rule that a pause shown during an
+/// approval names the running approval's counts whose approved items are
+/// still in the plan (seed 6630); the checker's MR2 rule ("a pause may
+/// name only a (mount, side) whose own count by the model's numbers is
+/// over the thresholds at that moment") finds that count at 1 file of 53
+/// and reports it. The stand-in was wrong: its approved items had left
+/// the plan (the person's retype took the folder), so that window is no
+/// longer asked about.
+#[test]
+fn proof_seed_10411_a_pause_during_an_approval_names_only_counts_over_the_line() {
+    passes_text(
+        "hearth-sync-scenario 2\nseed 10411\ndevice \"Lap\" ntfs +19800\ndevice \"Desk\" ext4 +0\n---\n\
+         web create \"n1\" c2\n\
+         web mkdir \"d7\"\n\
+         web create \"d7/n3\" c8\n\
+         web create \"d7/n4\" c9\n\
+         web create \"d7/n5\" c10\n\
+         web create \"d7/n6\" c11\n\
+         web create \"d7/n7\" c12\n\
+         web create \"d7/n8\" c13\n\
+         web create \"d7/n9\" c14\n\
+         web create \"d7/n10\" c15\n\
+         web create \"d7/n11\" c16\n\
+         web create \"d7/n12\" c17\n\
+         web create \"d7/n13\" c18\n\
+         web create \"d7/n14\" c19\n\
+         web create \"d7/n15\" c20\n\
+         web create \"d7/n16\" c21\n\
+         web create \"d7/n17\" c22\n\
+         web create \"d7/n18\" c23\n\
+         web create \"d7/n19\" c24\n\
+         web create \"d7/n20\" c25\n\
+         web create \"d7/n21\" c26\n\
+         web create \"d7/n22\" c27\n\
+         web create \"d7/n23\" c28\n\
+         web create \"d7/n24\" c29\n\
+         web create \"d7/n25\" c30\n\
+         web create \"d7/n26\" c31\n\
+         web create \"d7/n27\" c32\n\
+         web create \"d7/n28\" c33\n\
+         web create \"d7/n29\" c34\n\
+         web create \"d7/n30\" c35\n\
+         web create \"d7/n31\" c36\n\
+         web create \"d7/n32\" c37\n\
+         web create \"d7/n33\" c38\n\
+         web create \"d7/n34\" c39\n\
+         web create \"d7/n35\" c40\n\
+         web create \"d7/n36\" c41\n\
+         web create \"d7/n37\" c42\n\
+         web create \"d7/n38\" c43\n\
+         web create \"d7/n39\" c44\n\
+         web create \"d7/n40\" c45\n\
+         web create \"d7/n41\" c46\n\
+         web create \"d7/n42\" c47\n\
+         web create \"d7/n43\" c48\n\
+         web create \"d7/n44\" c49\n\
+         web create \"d7/n45\" c50\n\
+         web create \"d7/n46\" c51\n\
+         web create \"d7/n47\" c52\n\
+         web create \"d7/n48\" c53\n\
+         web create \"d7/n49\" c54\n\
+         web create \"d7/n50\" c55\n\
+         web create \"d7/n51\" c56\n\
+         web create \"d7/n52\" c57\n\
+         web create \"d7/n53\" c58\n\
+         web create \"d7/n54\" c59\n\
+         web edit \"d7/n4\" c69\n\
+         web edit \"d7/n5\" c70\n\
+         web edit \"d7/n6\" c71\n\
+         web edit \"d7/n7\" c72\n\
+         web edit \"d7/n8\" c73\n\
+         web edit \"d7/n9\" c74\n\
+         web edit \"d7/n10\" c75\n\
+         web edit \"d7/n11\" c76\n\
+         web edit \"d7/n12\" c77\n\
+         web edit \"d7/n13\" c78\n\
+         web edit \"d7/n14\" c79\n\
+         web edit \"d7/n15\" c80\n\
+         web edit \"d7/n16\" c81\n\
+         web edit \"d7/n17\" c82\n\
+         web edit \"d7/n18\" c83\n\
+         web edit \"d7/n19\" c84\n\
+         web edit \"d7/n20\" c85\n\
+         web edit \"d7/n21\" c86\n\
+         web edit \"d7/n22\" c87\n\
+         web edit \"d7/n23\" c88\n\
+         web edit \"d7/n24\" c89\n\
+         web edit \"d7/n25\" c90\n\
+         web edit \"d7/n26\" c91\n\
+         web edit \"d7/n27\" c92\n\
+         web edit \"d7/n28\" c93\n\
+         web edit \"d7/n29\" c94\n\
+         web edit \"d7/n30\" c95\n\
+         web edit \"d7/n31\" c96\n\
+         web edit \"d7/n32\" c97\n\
+         web edit \"d7/n33\" c98\n\
+         web edit \"d7/n34\" c99\n\
+         web edit \"d7/n35\" c100\n\
+         web edit \"d7/n36\" c101\n\
+         web edit \"d7/n37\" c102\n\
+         web edit \"d7/n38\" c103\n\
+         web edit \"d7/n39\" c104\n\
+         web edit \"d7/n40\" c105\n\
+         web edit \"d7/n41\" c106\n\
+         web edit \"d7/n42\" c107\n\
+         web edit \"d7/n43\" c108\n\
+         web edit \"d7/n44\" c109\n\
+         web edit \"d7/n45\" c110\n\
+         web edit \"d7/n46\" c111\n\
+         web edit \"d7/n47\" c112\n\
+         web edit \"d7/n48\" c113\n\
+         web edit \"d7/n49\" c114\n\
+         web edit \"d7/n50\" c115\n\
+         web edit \"d7/n51\" c116\n\
+         web edit \"d7/n52\" c117\n\
+         web edit \"d7/n53\" c118\n\
+         web edit \"d7/n54\" c119\n\
+         \"Desk\" retype \"d7\" c126\n\
+         \"Lap\" edit \"n1\" c128\n\
+         confirm \"Lap\"\n\
+         confirm \"Desk\"\n\
+         confirm \"Desk\"\n\
+         confirm \"Lap\"\n\
+         settle\n",
+    );
+}

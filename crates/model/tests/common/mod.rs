@@ -5356,10 +5356,35 @@ impl World {
         if crossing.is_empty() {
             return MassCounts::new();
         }
+        // And only where this plan still holds approved items there, and
+        // that window, counted as the checker counts the new pause's
+        // (what came afresh in it since the confirmation, with the approved
+        // items this plan carries), is past the line: a pause names only a
+        // (mount, side) whose own count is over the thresholds (the lead's
+        // rule on named crossings, 2026-12-04). Proof seeds 10411, 16037,
+        // 30253: one approved replace (another device's edit of `n1`) was
+        // left in the disk's window, and the pause named it at 1 of 53.
         let still_asked = |key: &(bool, String)| {
-            [approved, &with]
-                .iter()
-                .any(|counts| counts.get(key).is_some_and(|files| !files.is_empty()))
+            approved.get(key).is_some_and(|files| !files.is_empty()) && {
+                let mut window = MassCounts::new();
+                for counts in [&with, approved] {
+                    if let Some(files) = counts.get(key) {
+                        window
+                            .entry(key.clone())
+                            .or_default()
+                            .extend(files.iter().copied());
+                    }
+                }
+                !self
+                    .past_thresholds(
+                        &dev.base,
+                        &dev.remote_view,
+                        &dev.mass.items,
+                        &window,
+                        &pending,
+                    )
+                    .is_empty()
+            }
         };
         let named: Vec<(bool, String)> = named.into_iter().filter(still_asked).collect();
         crossing
