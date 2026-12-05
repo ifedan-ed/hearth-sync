@@ -714,6 +714,8 @@ fn note_offline(offline: &mut BTreeSet<String>, event: &Event) {
 /// the ninth review's finding 6: the model checked that a listed item is
 /// retried at most once a period, never that it is retried at all). A
 /// listing true because Hearth refuses there now is not judged here.
+/// The same for a `denied` listing that rests on a denial that ended
+/// (`History::denial_ended_at`).
 #[must_use]
 pub fn check_quota_retry_due(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -728,6 +730,26 @@ pub fn check_quota_retry_due(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation>
                 }
                 let listings = Listings::of(d);
                 for (at, code) in &d.listed {
+                    // A `denied` listing true only by a denial that has
+                    // ended: the read is due within a period too
+                    // (`History::denial_ended_at`).
+                    if Reason::parse(code) == Reason::Denied
+                        && let ListedAt::Device(p) = at
+                        && let Some(ended) = history.denial_ended_at(name, &nfc_path(p))
+                        && step.after.time - ended > cfg.slow_period_us
+                    {
+                        out.push(violation(
+                            Guarantee::I10,
+                            i,
+                            Some(name),
+                            Some(p),
+                            "a denied listing whose denial ended is true until the device reads the path again, within a period of the slow timer (R46; the lead's ruling of 2026-12-05 on a deny lifted at a settle)".into(),
+                            format!(
+                                "{at:?} listed as {code:?}, the denial ended {} s before",
+                                (step.after.time - ended) / 1_000_000
+                            ),
+                        ));
+                    }
                     if Reason::parse(code) != Reason::Refused("quota") {
                         continue;
                     }

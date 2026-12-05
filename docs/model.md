@@ -2418,6 +2418,28 @@ one the device knows as the mount's, is still on the disk elsewhere
 with its companion in the test (the mount's own folder gone from the
 disk: reported).
 
+### A denial's listing after its end (2026-12-05; the simulator's named scene `sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name` and its seed 21900)
+
+The simulator's adapter now records `deny-end` where a settle lifts a
+denial. The lead: "A listing that was true while the deny stood must not
+be called untrue at the very settled point that lifts it, before the
+device has had a step to read the file again; and it must be called
+untrue if it still stands after the device has read. One rule for both
+scenes." In the named scene the engine ran on after the end (a changes
+read, its listings) without reading the denied path again, so "a step"
+cannot mean any engine step. Built: after a `deny-end`, the device's
+listing for the denial stays true until it reads the path again (an
+upload from it, or a change of its engine's on the disk there:
+`History::denials_ended`), and, as R46's slow timer retries such an item,
+at most a period of the slow timer after the end
+(`check_quota_retry_due`, by `History::denial_ended_at`).
+`a_listing_for_a_denial_stays_true_at_the_settled_point_that_lifts_it`
+(the old checker: the simulator's I10; also ten minutes later, nothing
+read); its companions
+`a_listing_for_a_denial_is_untrue_once_the_device_has_read_again_or_its_retry_is_due`.
+Replayed on origin/sim-final dc8e533 with this model: the named scene
+and quick seed 21900 pass.
+
 ### The folder's row wins once Hearth deleted the old entry (the simulator's seed 21612; 2026-12-05)
 
 The lead: "the folder's row wins. When Hearth has DELETED the entry
