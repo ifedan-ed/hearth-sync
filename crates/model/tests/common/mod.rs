@@ -329,10 +329,15 @@ struct Dev {
     /// Paths the device may not touch (a denied path).
     denied: BTreeSet<String>,
     /// Files the disk reports in use (3.10), by path in NFC, with how many
-    /// of this engine's operations on each the disk refused since, and the
+    /// of this engine's operations on each the disk refused since, the
     /// path its fault named (`in-use-end` names it so after the engine
-    /// moved a folder above it: the simulator's seed 21973).
-    in_use: BTreeMap<String, (usize, String)>,
+    /// moved a folder above it: the simulator's seed 21973), and the path
+    /// as the disk spells the file: a volume may hold two names one NFC
+    /// path stands for, and the use is of the one file (seed 59779: on
+    /// NTFS the person made the file in use, `\u{c5}ngström`, a folder,
+    /// and the use went on as if `\u{212b}ngström`, another file, were
+    /// it).
+    in_use: BTreeMap<String, (usize, String, String)>,
     /// The files that are the conflict copy of an edit the rights refuse,
     /// kept where they are behind a hold of a mount with no right to
     /// create beside the entry (the lead's ruling of 2026-12-04, point
@@ -749,14 +754,21 @@ impl World {
             ) && let hearth_sync_model::check::DiskChange::Moved { from, to } =
                 hearth_sync_model::check::disk_change(&b.tree, &a.tree)
             {
+                let (spelled_from, spelled_to) = (from.clone(), to.clone());
                 let (from, to) = (nfc(&from), nfc(&to));
                 d.in_use = std::mem::take(&mut d.in_use)
                     .into_iter()
-                    .map(|(p, watch)| {
+                    .map(|(p, (n, named, spelled))| {
+                        let spelled =
+                            if is_within(&spelled, &spelled_from) && spelled != spelled_from {
+                                format!("{spelled_to}{}", &spelled[spelled_from.len()..])
+                            } else {
+                                spelled
+                            };
                         if is_within(&p, &from) && p != from {
-                            (format!("{to}{}", &p[from.len()..]), watch)
+                            (format!("{to}{}", &p[from.len()..]), (n, named, spelled))
                         } else {
-                            (p, watch)
+                            (p, (n, named, spelled))
                         }
                     })
                     .collect();
@@ -2106,19 +2118,18 @@ impl World {
                 // Only a file the disk has can be in use; at a path with
                 // none the fault does nothing.
                 FaultOp::InUse(p) => {
-                    if d.tree
-                        .to_paths()
-                        .entries
-                        .iter()
-                        .any(|(q, k)| nfc(q) == nfc(p) && !k.is_folder())
-                    {
-                        d.in_use.insert(nfc(p), (0, nfc(p)));
+                    // (The file as the disk spells it, as the checker
+                    // reads it.)
+                    let spelled =
+                        hearth_sync_model::listing::file_in_use_spelled(&d.tree.to_paths(), p);
+                    if let Some(spelled) = spelled {
+                        d.in_use.insert(nfc(p), (0, nfc(p), spelled));
                     }
                 }
                 FaultOp::InUseEnd(p) => {
                     let end = nfc(p);
                     d.in_use
-                        .retain(|at, (_, named)| *at != end && *named != end);
+                        .retain(|at, (_, named, _)| *at != end && *named != end);
                 }
                 FaultOp::Skew(s) => d.skew += s,
                 FaultOp::Corrupt(_) => d.corrupt_next_download = true,
@@ -4104,7 +4115,7 @@ impl World {
     /// refusals, recorded before the listing shows. Later rounds keep the
     /// listing; the stand-in has no slow timer, so it tries no more.
     fn refused_in_use(&mut self, name: &str, dev: &Dev, listed: &BTreeMap<ListedAt, String>) {
-        for (path, (refusals, _)) in &dev.in_use {
+        for (path, (refusals, ..)) in &dev.in_use {
             let held = listed.iter().any(|(at, code)| {
                 code == "in_use" && matches!(at, ListedAt::Device(p) if nfc(p) == *path)
             });
@@ -4124,7 +4135,7 @@ impl World {
                 );
             }
             if let Some(d) = self.devs.get_mut(name)
-                && let Some((n, _)) = d.in_use.get_mut(path)
+                && let Some((n, ..)) = d.in_use.get_mut(path)
             {
                 *n = (*n).max(2);
             }
@@ -6892,16 +6903,15 @@ impl Dev {
 
     /// Ends the use of every file in use whose path the disk no longer
     /// holds a file at (3.10 speaks of the file the disk reports): the
-    /// person deleted it, moved it away or made it a folder. Once ended,
+    /// person deleted it, moved it away or made it a folder, judged at the
+    /// file as the disk spells it (another name of the same NFC path is
+    /// another file: seed 59779). Once ended,
     /// a file that comes to that path later is not in use. The checker
     /// keeps the same rule after every step (`check_in_use`).
     fn let_go_of_files_gone(&mut self) {
         let disk = self.tree.to_paths();
-        self.in_use.retain(|p, _| {
-            disk.entries
-                .iter()
-                .any(|(q, k)| nfc(q) == *p && !k.is_folder())
-        });
+        self.in_use
+            .retain(|_, (_, _, spelled)| disk.get(spelled).is_some_and(|k| !k.is_folder()));
     }
 
     /// R6's watch of a departed share's folder ends at its person's act

@@ -386,8 +386,12 @@ pub struct History {
     /// the path the fault named: the file keeps its watch where an
     /// engine's move of a folder above it takes it, and `in-use-end` names
     /// it by the path its fault named (the simulator's seed 21973: the
-    /// folder renamed `d2` to `D2`, the end naming `d2/f4.txt`).
-    in_use: std::collections::BTreeMap<(String, String), (usize, String)>,
+    /// folder renamed `d2` to `D2`, the end naming `d2/f4.txt`), and the
+    /// file's path as the disk spells it ([`file_in_use_spelled`]): the use
+    /// is of that one file, which a person's delete, move or change of kind
+    /// ends, whatever other name of the same NFC path the disk holds (seed
+    /// 59779).
+    in_use: std::collections::BTreeMap<(String, String), (usize, String, String)>,
     /// Whether an organisation's encryption policy is on now (`admin
     /// e2ee-required`; contract (p)). Its change is an item of the home
     /// feed on which every refused create is retried (contract (q)), so
@@ -721,14 +725,14 @@ impl History {
                 device,
                 fault: FaultOp::InUse(path),
             } => {
-                let path = nfc_path(path);
-                if before
+                if let Some(spelled) = before
                     .devices
                     .get(device)
-                    .is_some_and(|d| has_file(&d.tree, &path))
+                    .and_then(|d| file_in_use_spelled(&d.tree, path))
                 {
+                    let path = nfc_path(path);
                     self.in_use
-                        .insert((device.clone(), path.clone()), (0, path));
+                        .insert((device.clone(), path.clone()), (0, path, spelled));
                 }
             }
             Event::Fault {
@@ -736,8 +740,9 @@ impl History {
                 fault: FaultOp::InUseEnd(path),
             } => {
                 let end = nfc_path(path);
-                self.in_use
-                    .retain(|(d, at), (_, named)| !(d == device && (*at == end || *named == end)));
+                self.in_use.retain(|(d, at), (_, named, _)| {
+                    !(d == device && (*at == end || *named == end))
+                });
             }
             Event::Engine {
                 device,
@@ -749,7 +754,7 @@ impl History {
                 // lead's ruling on seed 3669's reading): each file in use
                 // at or below the path counts the failure.
                 let at = nfc_path(path);
-                for ((d, file), (n, _)) in &mut self.in_use {
+                for ((d, file), (n, ..)) in &mut self.in_use {
                     if d == device && is_within(file, &at) {
                         *n += 1;
                     }
@@ -775,23 +780,33 @@ impl History {
             && let crate::check::DiskChange::Moved { from, to } =
                 crate::check::disk_change(&b.tree, &a.tree)
         {
+            let (spelled_from, spelled_to) = (from.clone(), to.clone());
             let (from, to) = (nfc_path(&from), nfc_path(&to));
             self.in_use = std::mem::take(&mut self.in_use)
                 .into_iter()
-                .map(|((d, path), n)| {
-                    if d == device && is_within(&path, &from) && path != from {
-                        let moved = format!("{to}{}", &path[from.len()..]);
-                        ((d, moved), n)
+                .map(|((d, path), (n, named, spelled))| {
+                    if d != device {
+                        return ((d, path), (n, named, spelled));
+                    }
+                    let spelled = if is_within(&spelled, &spelled_from) && spelled != spelled_from {
+                        format!("{spelled_to}{}", &spelled[spelled_from.len()..])
                     } else {
-                        ((d, path), n)
+                        spelled
+                    };
+                    if is_within(&path, &from) && path != from {
+                        let moved = format!("{to}{}", &path[from.len()..]);
+                        ((d, moved), (n, named, spelled))
+                    } else {
+                        ((d, path), (n, named, spelled))
                     }
                 })
                 .collect();
         }
-        self.in_use.retain(|(device, path), _| {
+        self.in_use.retain(|(device, _), (_, _, spelled)| {
             engine == Some(device.as_str())
                 || after.devices.get(device).is_some_and(|d| {
-                    d.root != crate::trace::RootState::Present || has_file(&d.tree, path)
+                    d.root != crate::trace::RootState::Present
+                        || d.tree.get(spelled).is_some_and(|k| !k.is_folder())
                 })
         });
     }
@@ -1872,7 +1887,7 @@ impl History {
     fn listed_in_use(&self, device: &str, path: &str) -> bool {
         self.in_use
             .get(&(device.to_string(), path.to_string()))
-            .is_some_and(|(n, _)| *n >= 2)
+            .is_some_and(|(n, ..)| *n >= 2)
     }
 
     /// Whether a file at or below `folder` (NFC) on `device`'s disk is in
@@ -1880,7 +1895,7 @@ impl History {
     fn in_use_within(&self, device: &str, folder: &str) -> bool {
         self.in_use
             .iter()
-            .any(|((d, file), (n, _))| d == device && is_within(file, folder) && *n >= 2)
+            .any(|((d, file), (n, ..))| d == device && is_within(file, folder) && *n >= 2)
     }
 
     /// Whether `device`'s disk denies access at `path` (NFC), or did until
@@ -1920,6 +1935,25 @@ pub fn has_file(disk: &PathTree, path: &str) -> bool {
     disk.entries
         .iter()
         .any(|(p, k)| nfc_path(p) == path && !k.is_folder())
+}
+
+/// The path, as `disk` spells it, of the file a fault `in-use <path>`
+/// names: the fault's own spelling where the disk has a file so spelled,
+/// else the file its NFC path names; none where the disk has no file
+/// there (the fault does nothing). One NFC path may stand for two names a
+/// volume holds apart (NTFS: `\u{c5}` and `\u{212b}`), and the use is of
+/// one file (seed 59779).
+#[must_use]
+pub fn file_in_use_spelled(disk: &PathTree, path: &str) -> Option<String> {
+    let file = |q: &str| disk.get(q).is_some_and(|k| !k.is_folder());
+    if file(path) {
+        return Some(path.to_string());
+    }
+    let want = nfc_path(path);
+    disk.entries
+        .keys()
+        .find(|q| nfc_path(q) == want && file(q))
+        .cloned()
 }
 
 /// Moves every place of `device` at or below `from` to the same place

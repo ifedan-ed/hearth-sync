@@ -14782,6 +14782,62 @@ fn restore_a_waiting_mount_folder_stays_rowless_until_it_moves() {
     );
 }
 
+/// Seed 58489 of the generator at c71d250 (I10 reported wrongly; a checker
+/// fault, the same on fd6d9bf): Desk's person renamed `d11/n3` to a name
+/// Hearth refuses (a tab), kept on Desk and listed `name_refused:control`,
+/// paired with Hearth's `d11/n3`; Lap's person took the file out of sync
+/// (`Thumbs.db`), which deleted the entry. By 3.5's row D the file leaves
+/// Desk: the engine took it to its temporary name (3.7), a program wrote
+/// into it there, and the compare put it back, a new file still listed at
+/// its name. `touched_listed_items` held the item as untouched for the
+/// run, though its Hearth end was gone. Fixed: an item whose pair this run
+/// let go may be acted on.
+const SEED_58489: &str = r#"hearth-sync-scenario 2
+seed 58489
+device "Lap" ntfs +0
+device "Desk" ext4 +0
+---
+web mkdir "d1"
+web mkdir "d11"
+web create "d11/n3" c23
+fault "Desk" edit-after-rename 1 c130
+"Desk" rename "d11/n3" "d1/tab\u{9}name"
+"Lap" rename "d11/n3" "d11/Thumbs.db"
+settle
+"#;
+
+#[test]
+fn seed_58489_a_listed_item_whose_entry_hearth_deleted_may_be_removed() {
+    passes_text(SEED_58489);
+}
+
+/// Seed 59779 of the generator at c71d250 (I10 reported wrongly; a fault
+/// of the stand-in and of the checker's watches alike, the same on
+/// fd6d9bf): on NTFS Desk's person made `d1/\u{212b}ngström` and
+/// `d1/\u{c5}ngström`, two names of one NFC path; the second was in use,
+/// and the person made it a folder. A file is in use only while the disk
+/// holds that file (3.10); every watch of files in use was keyed by the
+/// NFC path and so went on with the other name's file, and the stand-in
+/// listed the folder `in_use`. Fixed: each watch follows the file as the
+/// disk spells it (`listing::file_in_use_spelled`).
+const SEED_59779: &str = r#"hearth-sync-scenario 2
+seed 59779
+device "Desk" ntfs -18000
+---
+web mkdir "d1"
+fault "Desk" offline
+"Desk" create "d1/\u{212b}ngstr\u{f6}m" c8
+"Desk" create "d1/\u{c5}ngstr\u{f6}m" c9
+fault "Desk" in-use "d1/\u{c5}ngstr\u{f6}m"
+"Desk" retype "d1/\u{c5}ngstr\u{f6}m" c12
+settle
+"#;
+
+#[test]
+fn seed_59779_a_file_in_use_is_the_one_the_disk_spells() {
+    passes_text(SEED_59779);
+}
+
 /// Seed 48541 of the generator at 1b0933a (I1 reported wrongly; a
 /// checker fault, the same on 2b3c164): offline, Desk's person deleted
 /// `Team/n2`; meanwhile Lap swapped the names of `n2` and `n3` in the

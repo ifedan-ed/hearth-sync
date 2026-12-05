@@ -2472,6 +2472,31 @@ lead's rulings on it, as given:
   now `review11_finding_5_new_files_heard_at_departed_names_are_not_in_the_line`
   (heard, not synced: a question is due).
 
+The lead on a restore while a mount's folder waits at its old place
+(met building the test of the mutant `known-any-place`, not from a span):
+"the files under the waiting, listed folder STAY ROWLESS while it waits
+... a resync without history (R22) rebuilds rows only where the device
+and Hearth meet at the same place ... Once the listing clears (the
+person's n1 goes, so the mount folder takes its place), the 3.5 creation
+row applies." I8 asks no row under a device folder listed
+`other_name:<p>` whose `p` is listed `mount_place_taken`
+(`waiting_mount_folders`); once the folder has moved the rows are asked
+again. `restore_a_waiting_mount_folder_stays_rowless_until_it_moves`
+(failing on 8f1bb92: .work/logs5/restore-wait-old.log).
+
+Span 58000-59999 on c71d250, two faults older than the range (the same on
+fd6d9bf): seed 59779, every watch of files in use (the stand-in's,
+`History`'s, `InUseWatch`) was keyed by the NFC path, and on NTFS two
+names of one NFC path (`\u{c5}`, `\u{212b}`) are two files: the file in
+use made a folder, the other kept the watch, and the stand-in listed the
+folder `in_use`. Each watch now follows the file as the disk spells it
+(`listing::file_in_use_spelled`). Seed 58489, `touched_listed_items` held
+a `name_refused` item through a run in which Hearth deleted its entry
+(its pair's `other_name` listing ended): row D removes it, and what a
+program's write put back at its name is a new item. Tests
+`seed_59779_*`, `seed_58489_*` (failing on 8f1bb92:
+.work/logs5/s58-tests-old.log).
+
 
 The proof seeds' cause C9 (seeds 10411, 16037, 30253; the sync lead,
 2026-12-05): a stand-in fault. A pause shown while an approval runs named
