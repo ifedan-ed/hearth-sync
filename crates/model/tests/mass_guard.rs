@@ -793,3 +793,131 @@ const SEED_10411: &str = "hearth-sync-scenario 2\nseed 10411\ndevice \"Lap\" ntf
          confirm \"Desk\"\n\
          confirm \"Lap\"\n\
          settle\n";
+
+/// Proof seed 30253 (shrunk), met on this branch: Lap's approved replaces
+/// of `d10` were carried out, and then Hearth's folder was removed by
+/// another device (Desk's person retyped it). Lap's fifty removals are a
+/// later, new change, under R1's line (50 is not above 50), not removals
+/// overtaking a replace: no finding. The overtaking rule had taken them as
+/// such and reported the first.
+#[test]
+fn proof_seed_30253_a_removal_after_the_replace_is_no_overtaking() {
+    passes_text(SEED_30253);
+}
+
+/// The scenario of seed 30253 (shrunk), as the proof run printed it.
+const SEED_30253: &str = r#"hearth-sync-scenario 2
+seed 30253
+device "Lap" ext4 +46800
+device "Desk" fat +46800
+---
+web mkdir "d10"
+web create "d10/n2" c12
+web create "d10/n3" c13
+web create "d10/n4" c14
+web create "d10/n5" c15
+web create "d10/n6" c16
+web create "d10/n7" c25
+web create "d10/n8" c26
+web create "d10/n9" c27
+web create "d10/n10" c28
+web create "d10/n11" c29
+web create "d10/n12" c30
+web create "d10/n13" c31
+web create "d10/n14" c32
+web create "d10/n15" c33
+web create "d10/n16" c34
+web create "d10/n17" c35
+web create "d10/n18" c36
+web create "d10/n19" c37
+web create "d10/n20" c38
+web create "d10/n21" c39
+web create "d10/n22" c40
+web create "d10/n23" c41
+web create "d10/n24" c42
+web create "d10/n25" c43
+web create "d10/n26" c44
+web create "d10/n27" c45
+web create "d10/n28" c46
+web create "d10/n29" c47
+web create "d10/n30" c48
+web create "d10/n31" c49
+web create "d10/n32" c50
+web create "d10/n33" c51
+web create "d10/n34" c52
+web create "d10/n35" c53
+web create "d10/n36" c54
+web create "d10/n37" c55
+web create "d10/n38" c56
+web create "d10/n39" c57
+web create "d10/n40" c58
+web create "d10/n41" c59
+web create "d10/n42" c60
+web create "d10/n43" c61
+web create "d10/n44" c62
+web create "d10/n45" c63
+web create "d10/n46" c64
+web create "d10/n47" c65
+web create "d10/n48" c66
+web create "d10/n49" c67
+web create "d10/n50" c68
+web create "d10/n51" c69
+web create "d10/n52" c70
+fault "Lap" offline
+web edit "d10/n2" c72
+web edit "d10/n3" c73
+web edit "d10/n4" c74
+web edit "d10/n5" c75
+web edit "d10/n6" c76
+web edit "d10/n7" c85
+web edit "d10/n8" c86
+web edit "d10/n9" c87
+web edit "d10/n10" c88
+web edit "d10/n11" c89
+web edit "d10/n12" c90
+web edit "d10/n13" c91
+web edit "d10/n14" c92
+web edit "d10/n15" c93
+web edit "d10/n16" c94
+web edit "d10/n17" c95
+web edit "d10/n18" c96
+web edit "d10/n19" c97
+web edit "d10/n20" c98
+web edit "d10/n21" c99
+web edit "d10/n22" c100
+web edit "d10/n23" c101
+web edit "d10/n24" c102
+web edit "d10/n25" c103
+web edit "d10/n26" c104
+web edit "d10/n27" c105
+web edit "d10/n28" c106
+web edit "d10/n29" c107
+web edit "d10/n30" c108
+web edit "d10/n31" c109
+web edit "d10/n32" c110
+web edit "d10/n33" c111
+web edit "d10/n34" c112
+web edit "d10/n35" c113
+web edit "d10/n36" c114
+web edit "d10/n37" c115
+web edit "d10/n38" c116
+web edit "d10/n39" c117
+web edit "d10/n40" c118
+web edit "d10/n41" c119
+web edit "d10/n42" c120
+web edit "d10/n43" c121
+web edit "d10/n44" c122
+web edit "d10/n45" c123
+web edit "d10/n46" c124
+web edit "d10/n47" c125
+web edit "d10/n48" c126
+web edit "d10/n49" c127
+web edit "d10/n50" c128
+web edit "d10/n51" c129
+web edit "d10/n52" c130
+fault "Lap" online
+"Desk" retype "d10" c132
+confirm "Lap"
+confirm "Desk"
+settle
+"#;

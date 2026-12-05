@@ -26,6 +26,7 @@ fcbab0d; `b*` on the branch).
 | the quiet day ends an answered approval (the lead, from the seventh engine review) | `quiet_day_ends_an_answered_approval` | - |
 | each file once: removed, put back, removed again | `a_file_removed_restored_and_removed_again_counts_once` | - |
 
+| proof seed 30253: a removal after the approved replace was carried out is no overtaking | `proof_seed_30253_a_removal_after_the_replace_is_no_overtaking` (failing on 87bb1ab) | - |
 | C9 of the proof seeds (10411, 16037, 30253): the stand-in named an approval's window under the line | `proof_seed_10411_a_pause_during_an_approval_names_only_counts_over_the_line` (failing on 87bb1ab) | - |
 
 The simulator's mass-guard scenes replay clean with this model on
