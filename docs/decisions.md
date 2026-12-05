@@ -2,6 +2,98 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: the fifth review (origin/review-core11, 23df50a): three must-fix items, the notes of a refused change, and the mutants told by nothing
+
+Each fix with the review's scene failing first (the review's scenes are
+kept as `tests/rc11_probes.rs`; at 57b151c `rc11_b3`, `rc11_c2` and
+`rc11_c4` fail: e7-rc11-before.log).
+
+F1 (R1, a regression of 32ec6d9). An answer to a question of a count
+whose quiet period had run out was not taken: the answered row went
+back with the ended count's stamp, and the count after it set the
+approvals aside and asked again after every answer until the slow
+timer read. The ended count now ends first, in the batch before the
+approvals, and the answered count starts as a new one
+(`approve_what_was_shown`).
+
+F2 and F3 (R18, R46, the lead's ruling of 2026-12-05), one rule: a note
+of a refused change belongs to one pending change of one node
+(`RefusedChange`: its kind and where it puts the node) and ends with it:
+the change done; planned clean or for another step (withdrawn by the
+person, overtaken); for a move the person made, the item no longer at
+the place they gave it; and any mounts answer that changes a mount's
+rights. It never speaks for a later change. The notes of this kind, the
+engine's memory keyed by node, each with its end:
+
+| note | what it says | ends |
+| --- | --- | --- |
+| `refused_against_held_rights` | a write or move refused 403 though the rights held allow it | the change done or gone from the plan (this entry), a rights change, a mount's past dropped (R22), the node forgotten |
+| `refused_moves` | a move the person made that Hearth refused for rights (R18 undoes it) | undone or done, the item off the place given (this entry), a rights change (this entry), a mount's past dropped, the node forgotten |
+| `refused` | a refusal's hold of one request (`same_request`) | already of that request only: a different request is not held by it; the operation done; a mount's past dropped |
+| `lock_ends` | Hearth's lock of the file, until when | a fact about the file, not about a change: a later change of a locked file waits for the same lock; the operation done; a mount's past dropped |
+| `mismatches` | transfers whose bytes did not hash, by Hearth's etag | already of one content (the etag); the transfer verified; a mount's past dropped |
+| `swap_refused` | a circle's member to step aside first | the circle done or dropped; a mount's past dropped |
+| `in_use`, `hash_tries`, `changed_again`, `held_up_outside` | counts of what the disk or the outside did to the file | each ends with its operation done or the file read changed; none decides a request to Hearth |
+
+Found beside them, by the scene written for the review's mutant X4: the
+items of a count removed before the question (their nodes forgotten)
+were left unapproved by the answer and stayed the count's own, so the
+next crossing's denominator counted them among the mount's files: 190
+of 740 files went with no question, judged against 800. They are
+approved with the rest (node numbers are never given again; the mark
+carries nothing and ends with the count). Scene
+`rv8_mass::after_an_answer_the_line_is_a_quarter_of_the_files_at_the_next_crossing`
+(fails before: e7-x4.log); it also kills X4 (as X4r). The review's X1
+(approve a shown item whose node is gone) is now the rule.
+
+The lead's ruling on seed 20619's replay (MQ12 binds a device by what
+it has heard): a step carried out before the news of the change reached
+the device goes under the approval; after it, the item counts afresh.
+Pinned by `rv8_mass::seed_20619_steps_before_the_news_go_under_the_approval_and_those_after_count_afresh`.
+
+The notes:
+
+- N3, mutants told by nothing, each with its reason (by reading, unless
+  a run is named): PR1 (the entry's id in the print): a node's Hearth
+  id changes only by a resync, which compares by content and keeps both
+  where they differ, so no counted replace or removal is planned on a
+  changed id with the rest equal. P6 (the look also once the step has
+  begun): a begun step is not turned back by design (part of it is on
+  the disk or on Hearth); no scene changes a place mid-transfer. P7 (an
+  item carried for another kind counts as changed at the look):
+  equivalent: an operation of another kind was planned after its plan
+  counted the item afresh, which replaced the mark with an unapproved
+  one, so the look finds no approval. X2 (`count: 0` for the answered
+  count): equivalent since F1: nothing is counted while a question
+  stands, the question showed every unapproved mark of its count, and
+  an ended count now ends first. X5 (the ended count's marks shown and
+  approved): an ended count's marks are of changes already carried out
+  or planned since; approved with their present print they carry only a
+  change identical to the present state, none. Y4 (the read of the
+  mounts after a move refusal the held rights explain): no end differs:
+  the held rights already decide the undo, and any change of them is
+  reported by the feed. Z1 and Z2 (two of the clash branch's
+  conditions): an item on the device has its R42 listing from
+  `remote_place` before this branch; an item without a base gets
+  Hearth's own place, which a second item where Hearth has it cannot
+  hold (two entries of one name). W1 and W2 (a download's look counting
+  its own bytes; the memory store ignoring `except`): equivalent:
+  `no_room_for` runs only at a download's `Planned` step, before its
+  transfer is `Transferring`, so its own bytes are never among those
+  counted. X4: killed (above). X8, X8b: the token changes nothing a test
+  sees, as the review says; it stays, as the question's name.
+- N5 (an approved change that goes away keeps its mark until its node
+  is forgotten or the count ends): decided as the review states: the
+  same change of the same file to the same content at the same place is
+  exactly what was shown and approved.
+- N7 (a delete carried out when it became allowed, an unbounded time
+  after the person made it): for the lead; not changed.
+- N8: the answering loop of `faults::approve_until_settled` is bounded.
+- N4: docs/performance.md, the cost by reading.
+- N1: the progress entry names the four mutants that did not apply
+  (RR5, MA1 to MA3) and what replaced them, and is written after its
+  runs.
+
 ## 2026-12-05: an approval carries each item only as the question showed it (MQ12; the simulator's seed 20619; the lead's ruling)
 
 A confirmation approves exactly the plan shown: each item only while
