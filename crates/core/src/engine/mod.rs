@@ -118,6 +118,17 @@ pub enum PauseReason {
     /// name; so nothing is synced until the folder can be read and what it
     /// holds is taken in. `resume()` after the cause is fixed.
     TempFolderUnreadable(String),
+    /// The sync root's volume answered the probe otherwise than when the
+    /// root was set up (docs/sync.md 3.8): the folder was moved to another
+    /// disk, or the disk was formatted otherwise. Each changed fact is
+    /// named with what it was and what it is (`volume::FactChange`; `volume::changed_message` words it for the
+    /// person). The
+    /// engine's rules for names were built for the stored facts, so
+    /// nothing is synced. The person moves the folder back (then
+    /// `resume()`), or sets the root up again on this volume
+    /// (`confirm_replaced_root`), which drops what the engine knew of the
+    /// old disk, every file's base among it, as for a replaced root (R5).
+    VolumeChanged(Vec<crate::volume::FactChange>),
 }
 
 /// What `Engine::wait_remote` came to: what the host does next.
@@ -813,6 +824,7 @@ impl<S: Store> Engine<S> {
                     | PauseReason::Forbidden(_)
                     | PauseReason::ApiVersion
                     | PauseReason::TempFolderUnreadable(_)
+                    | PauseReason::VolumeChanged(_)
             )
         ) {
             self.pause = None;
@@ -848,7 +860,10 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
-    /// "Go on" for a replaced root (3.11, R5): the folder found at the sync
+    /// "Go on" for a replaced root (3.11, R5), and for a root whose
+    /// volume answers otherwise than the one it was set up on
+    /// (`PauseReason::VolumeChanged`, 3.8: the facts of this start are
+    /// stored as the new root's): the folder found at the sync
     /// root becomes a new root with no history. A new marker is written,
     /// what the database held of the old root's disk is forgotten, and the
     /// folder is synced as after a lost database (I12): equal contents
@@ -863,7 +878,10 @@ impl<S: Store> Engine<S> {
     ///
     /// `Store` when the state database fails; its last committed state stands.
     pub fn confirm_replaced_root(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
-        if self.pause != Some(PauseReason::RootUnavailable) {
+        if !matches!(
+            self.pause,
+            Some(PauseReason::RootUnavailable | PauseReason::VolumeChanged(_))
+        ) {
             return Ok(());
         }
         let marker = format!(
@@ -923,6 +941,12 @@ impl<S: Store> Engine<S> {
         }
         b.push(Write::PutMeta(MetaKey::RootMarker, marker));
         b.push(Write::PutMeta(MetaKey::Volume, volume));
+        // The volume's facts of this start are the new root's (a folder
+        // moved to another disk, `PauseReason::VolumeChanged`).
+        b.push(Write::PutMeta(
+            MetaKey::VolumeFacts,
+            self.cfg.volume.facts().record(),
+        ));
         self.commit_now(b)?;
         self.runtime.clear();
         // What the scans noted in memory of the old root's disk goes with

@@ -29,6 +29,103 @@ E80 (seed 20607), the lead's rulings on R1's line pinned, the rewrite's
 mutants and two redundant pieces removed (this commit). Logs are in the
 engine author's worktree, `.work/`.
 
+## 2026-12-05: the set-up probe of the sync root's volume (branch core-fix-probe, from core-fix-names a39a7c8)
+
+Built against the contract at the `CONTRACT` pin (unchanged). Logs in
+this branch's worktree, `.work/`, each opening with its command line.
+
+- Done: docs/sync.md 3.8's probe. `volume::VolumeFacts` and the probe's
+  questions in core (over `ProbeDisk`); `hearth_sync_fs::probe` on the
+  real disk; `VolumeRules::from_facts` builds the engine's rules, and
+  refuses, naming the fact, a volume they cannot describe; `Config::volume`
+  is a `Volume` (facts and rules); the facts' record is stored with the
+  root (`MetaKey::VolumeFacts`, schema 17 with no table change) and
+  compared at every start: `PauseReason::VolumeChanged` on a change,
+  `confirm_replaced_root` the way out. The test kit's `FakeFs::facts`,
+  held to the probe's answers on every kit volume. docs/core-design.md,
+  "The volume probe"; docs/decisions.md.
+- Tests that fail without the change: the engine's scenes of the stored
+  facts (`tests::volume_probe`, 4 of 5 fail on the engine without the
+  check, p3-scene-before.log; all pass after, p3-scene-after.log); the
+  migration to schema 17 (p3-schema-before.log, then the store logs).
+  The rest is new code with its own tests.
+- One scene changed: `rv8_q3_a_save_into_the_file_between_the_two_
+  renames_of_a_case_only_rename` restarted a store set up on the macOS
+  kit volume with Linux's rules; the new check stops that as a changed
+  volume, so its restart is given the macOS volume.
+- Real disks: ext4 on the test machine answers exactly `expected::ext4`
+  (every fact printed: p4-fs-linux.log). Not run here: APFS, NTFS (D: and
+  the system drive), ext2 without birth times and the full volume, which
+  run on GitHub; their expected facts are written from the identity
+  measurements of 2026-12-05 where those asked the same question, and from
+  the systems' documentation otherwise (docs/core-design.md says which).
+  The macOS and Windows code of `hearth_sync_fs::probe` has not been
+  compiled here (no standard library for those targets on the test
+  machine): the GitHub run is its first build.
+- GitHub run 47487190015 on 18cc597: Linux green (ext4, ext2 without
+  birth times, the full volume), macOS green (APFS answered every
+  expected fact, the predictions among them: 255 UTF-16 units, trailing
+  dot, space and Windows characters kept, 1 ns, both renames; 172 calls,
+  13 ms). Windows compiled; its probe tests did not run (cargo stopped at
+  the known red scene of names). Logs: .work/ci-probe-*.log.
+- The lead's ruling applied here: `VolumeRules::WINDOWS.forms_distinct`
+  is true, the kit's Windows volume compares by code points; E40's
+  Windows scene moved to "holds both" (w1-core-first.log shows the two
+  tests that leaned on the old value failing; w1-core.log all pass).
+  CI's test steps run with `--no-fail-fast`.
+- GitHub run 47488572474 on b3b95dc: Linux and macOS green; Windows'
+  probe ran for the first time (NTFS on D: and C:, the same answers) and
+  differed from the expected facts in one fact: `:` is refused, not made
+  into a stream (.work/ci2-probe-windows.log). The expected NTFS facts
+  now say what was measured; a Windows-only scene prints the system's
+  answer to `w:w` for the record. Open for the Windows file layer: the
+  swap is not measured there and the volume starts (docs/core-design.md,
+  "The volume probe").
+- Next: the GitHub run of this head; the merge into core-fix (schema 17 follows its 16); a
+  host that calls the probe (no host is built yet).
+
+## 2026-12-05: seed 21773, a second spelling that waited for good (branch core-fix-names, from core-fix 84e1758)
+
+Built against the contract at the `CONTRACT` pin (unchanged). Logs in
+this branch's worktree, `.work/`, each opening with its command line.
+
+- Done: the test kit's disk has a volume that compares names by code
+  points with an upper-case table and no normalisation
+  (`testkit::fs::NameCompare::CodePoints`, as NTFS and FAT), so the
+  seed's combination (the disk keeps two spellings, the engine given
+  `VolumeRules::WINDOWS` takes them for one name) can be built. Scenes
+  in `tests/names_by_code_point.rs`: the seed (the holder renamed within
+  the folder, moved out to a name Windows refuses, deleted), the same
+  with a restart between, three spellings, NFC against NFD; all four
+  fail at 84e1758 (before-fix-final.log) and pass after
+  (after-fix-3.log). Root cause and fix in docs/decisions.md: a
+  `name_clash` listed by path was decided only by a read of its folder,
+  and the engine's own move or removal of the holder asked for none;
+  `op_done` now does, only where such a spelling waits for that name
+  (a fifth scene holds that cost: no folder read otherwise).
+- Mutants of the fix NM1 to NM7: all killed (.work/mut/OUT.txt, logs
+  mut-NM*.log; rounds 1 and 2 before the cost scene left NM5 to NM7
+  alive: OUT-round1.txt, OUT-round2.txt).
+- Counts: core package 792 passed at 84e1758 (base-core.log), 798 at
+  this head (p1c-core.log); fs crate (14 passed, 14 ignored: the volume
+  without birth times), clippy (workspace, all targets, warnings as
+  errors) and fmt pass: p1c-*.log.
+- The real-disk scene of names (crates/fs/tests/real_disk_identity.rs,
+  `two_spellings_of_a_name_are_what_the_engines_rules_say`): four pairs
+  of spellings, each made with create-new semantics, listed and opened,
+  held to the engine's rules for the system. ext4 on the test machine:
+  all four pairs two files, as LINUX says (p2-names-linux.log, p2-fs.log);
+  the same scene with WINDOWS' rules forced fails on ext4, so its
+  assertion bites (p2-probe-wrong-rules.log). Not run: macOS and Windows
+  (written from the systems' documentation; they run on CI through the
+  coordinator). Expected: APFS passes; NTFS keeps the first two pairs as
+  two files while VolumeRules::WINDOWS says one name, so the scene fails
+  there on D: and on the system drive. That is for the lead to rule on;
+  the engine's rules are unchanged here.
+- Counts at the head: core 798 passed (p2-core.log), fs crate 15
+  passed and 15 ignored (was 14 and 14; p2-fs.log), clippy and fmt pass
+  (p2-clippy.log, p2-fmt.log).
+
 ## 2026-12-05 (night): the engine author's round after 6947237 (survivors, the real-disk merge, the fourth review)
 
 Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin).

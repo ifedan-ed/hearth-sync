@@ -2,6 +2,112 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: NTFS keeps two Unicode forms of a name as two files: `VolumeRules::WINDOWS` says so (the lead's ruling on the real-disk measurements)
+
+Measured by `two_spellings_of_a_name_are_what_the_engines_rules_say`
+(crates/fs/tests/real_disk_identity.rs) on GitHub's runners (run
+47484141136; the ext4 column also on the test machine):
+
+| Pair | ext4 | APFS | NTFS (D: and C:) |
+| --- | --- | --- | --- |
+| Angstrom sign U+212B / composed U+00C5 | two files | one name | two files |
+| `été.txt` in NFC / in NFD | two files | one name | two files |
+| `report.txt` / `REPORT.txt` | two files | one name | one name |
+| `été.txt` / `ÉTÉ.txt` | two files | one name | one name |
+
+NTFS compares names by code points through its upper-case table and
+normalises nothing; the constant said two forms were one name there
+(E40, R7's estimate). The ruling: `WINDOWS.forms_distinct = true`. With
+it:
+
+- The test kit's volume with Windows' rules compares by code points
+  (`NameCompare::CodePoints`) by default, so the kit holds both forms as
+  NTFS does.
+- The plan's rows decide what follows: Hearth holds names in NFC and
+  compares them exactly, so two files whose names are one in NFC are
+  R4's case on every volume that holds both: the first synced, the
+  second listed `name_clash` until the first leaves the name. On such a
+  volume a file of Hearth's comes down beside the device's other
+  spelling where the folder takes no upload (E40's rule for ext4).
+- Changed expectations: E40's scene on Windows' rules moves from "holds
+  one spelling" (the device keeps its file, Hearth's listed
+  `name_clash`) to "holds both" (Hearth's comes down under its own
+  spelling beside the device's, which is listed `read_only_create`); the
+  kit's own test of the code-point volume checks the new default;
+  `volume::tests::each_file_systems_facts_build_its_rules` compares the
+  NTFS facts with the constant itself. The scenes of seed 21773
+  (`tests/names_by_code_point.rs`) hold unchanged: they ran on a
+  code-point disk already. No other scene leaned on the old value.
+
+## 2026-12-05: the engine's rules for names are built from what the volume answers (the set-up probe, docs/sync.md 3.8; the lead's rulings)
+
+Before: a host handed the engine one of three constants
+(`VolumeRules::LINUX`, `MACOS`, `WINDOWS`), and real disks overturned two
+of their assumptions (APFS moves a birth time back to a modification time
+set before it; NTFS keeps two Unicode forms of a name as two files). Now
+the host probes the root's volume at every start
+(`hearth_sync_fs::probe`), the engine is given the facts
+(`Config::volume`, a `volume::Volume`), its rules are built from them by
+one function (`VolumeRules::from_facts`), and the facts are stored with
+the root and compared at every start. docs/core-design.md, "The volume
+probe", has what is measured and how.
+
+- One explicit path: no fallback to a constant. A fact the rules need
+  that was not measured, or answers the rules cannot describe, refuse the
+  volume with the fact named (`volume::Unsupported`); the host starts no
+  engine and shows the words.
+- Changed facts stop the engine (`PauseReason::VolumeChanged`, each
+  change named). Nothing new is adopted silently: the person moves the
+  folder back, or sets the root up again (`confirm_replaced_root`, which
+  means a new disk: every base dropped, R5, and the message says so).
+  The lead's ruling (2) of the design note.
+- A store with no facts stored (a first start, an older schema, a lost
+  database) records the facts of its start. A move to another disk made
+  before the first probe is not seen by this check; the root's marker
+  and volume id guard that case as before. The lead's ruling (1).
+- The record carries the version of the question set (`QUESTIONS`). A
+  record of another set is compared on the facts both hold only: a
+  question added is never a stop. The lead's addition.
+- The constants stay as what tests compare built rules with and what the
+  kit's volumes are set up from; each system's expected facts build its
+  constant exactly (`WINDOWS` corrected by the entry above).
+- Name questions the probe does not ask: the Windows device names (`CON`
+  opens the console on Windows, so it is not made); `windows_names`
+  refuses them whenever any Windows name is not kept as given, which can
+  only list a name the volume could hold.
+- Number reuse is "seen" or "not seen in 4 tries" for a file and a
+  folder, never "never", and has no chance part in the record, so a
+  volume gives the same record at every start.
+
+A known product limit (the lead's ruling (3)): a volume whose rename
+that refuses a taken name, or whose atomic swap, is measured as not
+available does not start: the engine's guarantees for a download (I2,
+I4: the old file kept under the temporary name, nothing replaced
+unexamined) rest on both. Which common volumes that shuts out, by reading
+of the kernels' rename code and not measured, except where said:
+
+- Linux: an NFS mount (the NFS client takes no `renameat2` flags:
+  `EINVAL`); an SMB/CIFS mount and NTFS through the ntfs3 driver and
+  exFAT (each takes `RENAME_NOREPLACE` only, so no swap); FAT (vfat)
+  before Linux 6.0 (the swap was added in 6.0); ext2 under the old ext2
+  driver (no-replace only). ext2 mounted by the ext4 driver, as Ubuntu
+  does, has both (to be measured by the CI run on its image).
+- macOS: FAT, exFAT and SMB volumes, where `RENAME_SWAP` answers
+  `ENOTSUP`, by reading.
+- Windows: none by this rule, and that is not a proof: the swap is not
+  measured there (Windows has no atomic swap of two names; no layer has
+  chosen the call that stands for it), and `from_facts` lets a volume
+  whose swap is not measured start, because no rule reads the fact and
+  the call is the layer's. So on Windows today the guarantee of a
+  download that replaces a file (the replaced file kept under the
+  temporary name and examined, I2, R24) rests on a call that does not
+  exist yet. Open item for the Windows file layer, before any Windows
+  client runs: choose that call, prove it on NTFS, and let the probe
+  measure it.
+
+Whether the engine should later run on such volumes by another route is
+the owner's question, not built now.
+
 ## 2026-12-05: R1's line after the sixth review: E80 (seed 20607), the lead's rulings on the line pinned, and the rewrite's mutants
 
 - E80, the simulator's seed 20607 at 6f067cd: the device asked about
@@ -218,6 +324,49 @@ By operation, each ending with its operation: `runtime`,
   a share without a trash the file is then gone from both sides. Ruled
   by the lead as the table's row (the delete stands while the person's
   removal stands, and is sent when the rights allow it).
+
+## 2026-12-05: a second spelling waits only while its holder holds the name (the simulator's seed 21773)
+
+The scene: a device on FAT (the simulator's FAT and NTFS disks keep names
+by code point, with an upper-case table for case and no normalisation:
+docs/sync.md 3.8), given `VolumeRules::WINDOWS`, under which two Unicode
+forms of one name are one name. The person makes the Angstrom sign's
+`Ångström` (U+212B) and the composed one (U+00C5) in one folder. The disk
+keeps both; the engine syncs one and lists the other `name_clash` by its
+path (`scan_folder`: a second spelling gets no node). Hearth then renames
+the one that went up; the engine follows on the disk; the name is free
+in the folder, and the second spelling stayed listed for good and never
+went up (I7, I10).
+
+Root cause: a listing by path is decided only by a read of its folder,
+because the item has no node and so no row of its own that wakes the
+planner. The person's own move or removal of the holder is a change the
+watcher reports in that folder, and the folder is read. The engine's own
+(a `MoveLocal`, `DeleteLocal`, `RemoveLocalFolder` that follows Hearth)
+is not reported, and nothing asked for the read. Now `op_done` asks for
+it: when an operation's batch takes its node off its (folder, name key),
+and that folder holds a `name_clash` listed by path whose name has the
+same key, the folder is queued for a read
+(`Engine::name_freed_for_a_waiting_spelling`). The read decides the clash
+afresh: the next spelling takes the name and goes up, and with three
+spellings the third waits for that one. It costs one listing of one
+folder, only when such a listing is there.
+
+The previous scene of this seed (`unconverged::seed_21773_...`) used
+Linux's rules with Windows' names, and a full scan after the move, which
+hid the stale listing; the test kit could not build the seed's real
+combination, because its case-insensitive volume compared by the
+engine's key and so merged the two spellings. It now has a volume that
+compares by code points (`testkit::fs::NameCompare::CodePoints`), and
+`tests/names_by_code_point.rs` holds the seed and its neighbours, each
+with the holder renamed within the folder, moved out to a name Windows
+refuses (the seed's "time 10:30", listed `other_name` there), and
+deleted: two spellings; the same with a restart of the engine between
+the clash and the leaving; three spellings, which go up one by one; NFC
+against NFD of `été.txt`. All four fail at 84e1758 (before-fix-final.log
+in this branch's `.work`) and pass with the fix (after-fix-3.log); the
+core package, the fs crate, clippy and fmt at the head: p1b-*.log.
+Mutants of the fix: `.work/mut/OUT.txt`.
 
 ## 2026-12-05: the fifth review (origin/review-core11, 23df50a): three must-fix items, the notes of a refused change, and the mutants told by nothing
 

@@ -45,17 +45,33 @@ jobs:
           sudo mount -o loop "$RUNNER_TEMP/nobirth.img" "$RUNNER_TEMP/nobirth"
           sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/nobirth"
           echo "HEARTH_FS_NOBIRTH_DIR=$RUNNER_TEMP/nobirth" >> "$GITHUB_ENV"
+      # The volume probe's test of a full disk (crates/fs/tests/
+      # real_disk_probe.rs): a small ext2 image with no blocks kept for
+      # root, filled until the volume refuses another byte.
+      - name: A full volume
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          truncate -s 1M "$RUNNER_TEMP/full.img"
+          mkfs.ext2 -q -F -m 0 "$RUNNER_TEMP/full.img"
+          mkdir "$RUNNER_TEMP/full"
+          sudo mount -o loop "$RUNNER_TEMP/full.img" "$RUNNER_TEMP/full"
+          sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/full"
+          dd if=/dev/zero of="$RUNNER_TEMP/full/filler" bs=4k 2>/dev/null || true
+          echo "HEARTH_FS_FULL_DIR=$RUNNER_TEMP/full" >> "$GITHUB_ENV"
       - name: Tests
         env:
           PROPTEST_CASES: "2048"
         shell: bash
         # Core dumps off (none on Windows; ulimit is a no-op there).
+        # --no-fail-fast: every test binary runs even after one fails, so
+        # one red test (as the real-disk scene of names on Windows once
+        # was) never hides whether the others pass; the step still fails.
         run: |
           ulimit -c 0 || true
-          cargo test --workspace --locked
-      - name: The real-disk tests on a volume without birth times
+          cargo test --workspace --locked --no-fail-fast
+      - name: The real-disk tests on a volume without birth times and on a full one
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           ulimit -c 0 || true
-          cargo test -p hearth-sync-fs --test real_disk_identity --locked -- --ignored
+          cargo test -p hearth-sync-fs --tests --locked --no-fail-fast -- --ignored

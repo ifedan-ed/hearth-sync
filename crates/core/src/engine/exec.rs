@@ -546,6 +546,8 @@ impl<S: Store> Engine<S> {
         // tell their removal from the node's alone; the one call gives
         // both, and holds when a counted kind joins a circle.)
         let covered = self.nodes_in_flight(std::slice::from_ref(op))?;
+        // Taken before the batch is committed: the node's place as it was.
+        let freed = self.name_freed_for_a_waiting_spelling(op, &w)?;
         let mut b = vec![Write::DelOp(op.id)];
         b.extend(covered.into_iter().map(Write::DelApprovedMassCounted));
         let gone = w
@@ -579,7 +581,62 @@ impl<S: Store> Engine<S> {
         // is counted as on any file (the fourth review, N4).
         self.held_up_outside.remove(&op.node);
         self.commit(b)?;
+        if let Some(dir) = freed {
+            self.scan_queue.entry(dir).or_insert(false);
+        }
         Ok(())
+    }
+
+    /// The folder to read again because this operation's batch `w` takes
+    /// its node off a name that another spelling there waits for: a file
+    /// the scanner listed `name_clash` by its path, a second spelling of
+    /// one name (two code points the volume keeps apart, one name under the
+    /// engine's rules: NFC, and case folding where the volume ignores
+    /// case). Such a file has no node, so no row of its own wakes the
+    /// planner, and only a read of its folder decides it again (`scan`).
+    /// The person's own move or removal of the holder is a change of the
+    /// folder the watcher reports; the engine's own (Hearth renamed,
+    /// moved or deleted the holder, and the engine followed) is not, so it
+    /// asks for the read here. Without it the spelling stayed listed for
+    /// good with its name free (the simulator's seed 21773, I7, I10).
+    /// None when the node keeps its place, or nothing waits for it.
+    fn name_freed_for_a_waiting_spelling(
+        &self,
+        op: &OpRow,
+        w: &Batch,
+    ) -> EngineResult<Option<NodeId>> {
+        let Some(old) = self.store.node(op.node)?.and_then(|r| r.local) else {
+            return Ok(None);
+        };
+        // The node's local place after the batch: the last row it writes
+        // for the node, if any (a removal writes none).
+        let mut kept = true;
+        for x in w {
+            match x {
+                Write::PutLocal(l) if l.node == op.node => {
+                    kept = l.parent == old.parent && l.key == old.key;
+                }
+                Write::DelLocal(n) | Write::DelNode(n) if *n == op.node => kept = false,
+                _ => {}
+            }
+        }
+        if kept {
+            return Ok(None);
+        }
+        let Some(dir) = old.parent else {
+            return Ok(None);
+        };
+        let Some(dir_path) = self.path(dir)? else {
+            return Ok(None);
+        };
+        let waits = self.store.problems()?.into_iter().any(|p| {
+            p.kind == ProblemKind::NameClash
+                && matches!(&p.subject, Subject::Path(at)
+                    if at.parent().as_ref() == Some(&dir_path)
+                        && at.file_name().and_then(|n| crate::names::name_key(n, &self.cfg.volume))
+                            == Some(old.key.clone()))
+        });
+        Ok(waits.then_some(dir))
     }
 
     /// `run_op`'s step itself.

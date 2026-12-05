@@ -24,6 +24,7 @@ mod mass_guard_edges;
 mod mount_folder_remade;
 mod mount_folder_seen_missing;
 mod moved_hints;
+mod names_by_code_point;
 mod nb_folder_acts;
 mod o_mount_names;
 mod p_e2ee_required;
@@ -52,6 +53,7 @@ mod rv8_replay;
 mod rv9;
 mod unconverged;
 mod unread_adoption;
+mod volume_probe;
 
 use std::collections::{BTreeMap, BTreeSet};
 
