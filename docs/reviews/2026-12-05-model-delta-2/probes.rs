@@ -1502,3 +1502,216 @@ fn review9_show_n7b_a_mount_moved_below_a_folder() {
         Err(e) => eprintln!("== not a scenario: {e}"),
     }
 }
+
+// ---- d2e8cc7: E36's inversion as a reading ----
+
+/// `A/B` with `A/B/f`; offline, `hearth` happens on the web and Lap's
+/// person does `acts`.
+fn inversion_scene(volume: &str, hearth: &str, acts: &str) -> Scenario {
+    parse(&format!(
+        "hearth-sync-scenario 2\nseed 96\ndevice \"Lap\" {volume} +0\n---\n\
+         web mkdir \"A\"\nweb mkdir \"A/B\"\nweb create \"A/B/f\" c1\nsettle\n\
+         fault \"Lap\" offline\n{hearth}{acts}fault \"Lap\" online\nsettle\n"
+    ))
+}
+
+const INVERSION: &str = "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" rename \"A\" \"B/A\"\n";
+const AS_REMADE: &str =
+    "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B/A\"\n";
+
+#[test]
+fn review9_show_v0_inversion_standin() {
+    for (name, hearth, acts) in [
+        ("the inversion", "", INVERSION),
+        ("as remade", "", AS_REMADE),
+        ("the inversion, Hearth puts a file into A", "web create \"A/new\" c7\n", INVERSION),
+        ("as remade, Hearth puts a file into A", "web create \"A/new\" c7\n", AS_REMADE),
+    ] {
+        let t = run(&inversion_scene("nfs", hearth, acts), Mutant::None);
+        eprintln!("== {name}");
+        let from = t.steps.iter().rposition(|s| matches!(s.event, Event::Fault { .. })).unwrap();
+        for (i, s) in t.steps.iter().enumerate().skip(from) {
+            eprintln!("   {i}: {:?}", s.event);
+        }
+        state(end(&t));
+        show(name, &t);
+    }
+}
+
+/// Hearth put `A/new` into `A` while Lap was away; Lap's person moved
+/// `A/B` out and then `A` (the inversion; with `truly_deleted`, they
+/// deleted `A` and made `B/A`). The device reads the feed, then deletes
+/// `A` on Hearth with the file in it, and makes `B/A` new.
+fn a_folder_read_as_deleted_takes_hearths_new_file(volume: &str, truly_deleted: bool) -> Trace {
+    use hearth_sync_model::scenario::{Act, Side};
+    let hearth_new = "web create \"A/new\" c7\n";
+    let mut t = run(&inversion_scene(volume, hearth_new, AS_REMADE), Mutant::None);
+    let is_mkdir = |s: &Step| {
+        matches!(&s.event, Event::Engine { action: EngineAction::Request(Request {
+            kind: RequestKind::Write(Write { op: WriteOp::Mkdir, .. }), .. }), .. })
+    };
+    let at = t.steps.iter().position(is_mkdir).expect("the mkdir");
+    let mkdir = t.steps[at].clone();
+    let (a, new) = {
+        let s = &t.steps[at - 1].after.server.tree;
+        (s.id_at("A").expect("A"), s.id_at("A/new").expect("A/new"))
+    };
+    t.steps.truncate(at);
+    let without_a = |s: &mut Snapshot| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            for p in ["A", "A/new"] {
+                t.entries.remove(p);
+                t.ids.remove(p);
+            }
+        });
+        s.server.kept.entry(new).or_default().insert("c7".into());
+        let d = s.devices.get_mut("Lap").expect("Lap");
+        d.synced = edited(&d.synced, |t| {
+            t.entries.remove("A");
+            t.ids.remove("A");
+        });
+    };
+    engine(
+        &mut t,
+        "Lap",
+        EngineAction::Request(Request {
+            kind: RequestKind::Write(Write {
+                op: WriteOp::DeleteFolder,
+                path: "A".into(),
+                entry: Some(a),
+                condition: Some(Condition::UnchangedSince),
+                before: None,
+                epochs: Some(["e0_0".to_string()].into()),
+            }),
+            outcome: Outcome::Done,
+        }),
+        without_a,
+    );
+    let mut after = mkdir.after.clone();
+    without_a(&mut after);
+    t.steps.push(Step::new(mkdir.event.clone(), after));
+    settle(&mut t, "Lap", &[]);
+    if !truly_deleted {
+        // The person's acts as they were: `A` renamed, not deleted.
+        let delete = t
+            .steps
+            .iter()
+            .position(|s| matches!(&s.event, Event::Person { act: Act::Delete { .. }, .. }))
+            .expect("the delete");
+        t.steps.remove(delete);
+        let made = &mut t.steps[delete];
+        assert!(matches!(&made.event, Event::Person { act: Act::Mkdir { .. }, .. }));
+        made.event = Event::Person {
+            side: Side::Device("Lap".into()),
+            act: Act::Rename {
+                from: "A".into(),
+                to: "B/A".into(),
+            },
+            applied: true,
+        };
+    }
+    t
+}
+
+#[test]
+fn review9_show_v1_a_folder_read_as_deleted_takes_hearths_new_file() {
+    for (volume, truly) in [("ext4", true), ("nfs", true), ("ext4", false), ("nfs", false)] {
+        let t = a_folder_read_as_deleted_takes_hearths_new_file(volume, truly);
+        if volume == "nfs" && !truly {
+            events(&t);
+            state(end(&t));
+        }
+        show(
+            &format!("Hearth's new file deleted with the folder; {volume}; the person truly deleted the folder: {truly}"),
+            &t,
+        );
+    }
+}
+
+/// The run of finding 8 on `volume`: `A` holds the folder `B` (with
+/// `f`). Between two looks the person moves `B` out, renames `A` to `C`
+/// and moves `B` back into it: at the look the folder at `C` holds its
+/// known child. The device deletes `A` on Hearth and makes `C` anew.
+fn a_folder_moved_with_its_known_child_back_inside(volume: &str) -> Trace {
+    let scene = |acts: &str| inversion_scene(volume, "", acts);
+    let base = "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" delete \"A\"\n\"Lap\" mkdir \"C\"\n\"Lap\" rename \"B\" \"C/B\"\n";
+    let told = "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" rename \"A\" \"C\"\n\"Lap\" rename \"B\" \"C/B\"\n";
+    let (b, o) = (run(&scene(base), Mutant::None), run(&scene(told), Mutant::None));
+    let block = |t: &Trace| {
+        let at = |want: &FaultOp| {
+            t.steps
+                .iter()
+                .position(|s| matches!(&s.event, Event::Fault { fault, .. } if fault == want))
+                .expect("the fault")
+        };
+        (at(&FaultOp::Offline) + 1, at(&FaultOp::Online))
+    };
+    let ((bf, bt), (of, ot)) = (block(&b), block(&o));
+    let disk_end = b.steps[bt - 1].after.devices["Lap"].tree.clone();
+    assert_eq!(
+        content(&disk_end),
+        content(&o.steps[ot - 1].after.devices["Lap"].tree)
+    );
+    let mut steps = b.steps[..bf].to_vec();
+    for (j, s) in o.steps[of..ot].iter().enumerate() {
+        let mut after = b.steps[bf - 1].after.clone();
+        after.devices.get_mut("Lap").expect("Lap").tree = if of + j + 1 == ot {
+            disk_end.clone()
+        } else {
+            s.after.devices["Lap"].tree.clone()
+        };
+        steps.push(Step::new(s.event.clone(), after));
+    }
+    steps.extend(b.steps[bt..].iter().cloned());
+    Trace { steps, ..b }
+}
+
+#[test]
+fn review9_show_v2_a_folder_moved_with_its_known_child_back_inside() {
+    for volume in ["ext4", "nfs"] {
+        let t = a_folder_moved_with_its_known_child_back_inside(volume);
+        if volume == "nfs" {
+            let from = t.steps.iter().position(|s| matches!(s.event, Event::Fault { .. })).unwrap();
+            for (i, s) in t.steps.iter().enumerate().skip(from) {
+                eprintln!("   {i}: {:?}", s.event);
+            }
+            state(end(&t));
+        }
+        show(&format!("a folder moved, its known child back inside at the look; {volume}"), &t);
+    }
+}
+
+/// Finding 8 (d2e8cc7). sync.md 3.4 rule 3: "For folders, at least one
+/// known child must still be inside ... Where no birth time exists,
+/// only the known-child test applies." At the look the folder at `C`
+/// holds its known child `B`: it is the move of `A`, on every volume.
+#[test]
+#[ignore = "finding 8: fails on d2e8cc7"]
+fn review9_finding_8_a_folder_with_its_known_child_inside_at_the_look_is_no_inversion() {
+    let t = a_folder_moved_with_its_known_child_back_inside("nfs");
+    let v = found(&t);
+    assert!(
+        v.iter().any(|v| v.guarantee == Guarantee::I1
+            && v.path.as_deref() == Some("A")
+            && v.found == "a folder deleted that its person did not delete"),
+        "found: {v:?}"
+    );
+}
+
+/// What holds of the inversion's reading: a file Hearth put into the
+/// folder meanwhile, deleted with the folder, is reported (R27, I1).
+#[test]
+fn review9_holds_a_folder_read_as_deleted_does_not_take_hearths_new_file() {
+    for volume in ["ext4", "nfs"] {
+        for truly in [true, false] {
+            let t = a_folder_read_as_deleted_takes_hearths_new_file(volume, truly);
+            let v = found(&t);
+            assert!(
+                v.iter().any(|v| v.guarantee == Guarantee::I3
+                    && v.path.as_deref() == Some("A/new")
+                    && v.expected.starts_with("content c7, which this request removes from Hearth")),
+                "{volume} {truly}: {v:?}"
+            );
+        }
+    }
+}

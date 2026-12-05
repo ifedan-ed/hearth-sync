@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The reviewer's own mutants of the rules new in 0ba826b..2d15e0e.
+"""The reviewer's own mutants of the rules new in 0ba826b..d2e8cc7.
 
 Usage: mutants.py <scratch tree> <job> <name>...   (no names: list them)
 Each mutant is one exact replacement in a scratch copy of the crate; the
@@ -42,6 +42,14 @@ MUTANTS = {
     "sample-i8-device-item-unheld-off": (C, "if !same || !matched.insert(hearth.clone()) {\n                    out.push(violation(\n                        Guarantee::I8,", "if false && (!same || !matched.insert(hearth.clone())) {\n                    out.push(violation(\n                        Guarantee::I8,"),
     "sample-i4-nobody-saved-off": (C, "let g = if corrupted.contains(name.as_str()) {\n                        Guarantee::I5\n                    } else {\n                        Guarantee::I4\n                    };", "let g = if corrupted.contains(name.as_str()) {\n                        Guarantee::I5\n                    } else {\n                        continue;\n                    };"),
     "sample-i8-device-item-unheld-as-i7": (C, "Guarantee::I8,\n                        i,\n                        Some(name),\n                        Some(path),\n                        format!(\"Hearth to hold this {kind:?} at {hearth:?} (or the item listed)\"),", "Guarantee::I7,\n                        i,\n                        Some(name),\n                        Some(path),\n                        format!(\"Hearth to hold this {kind:?} at {hearth:?} (or the item listed)\"),"),
+    # On d2e8cc7 (the three commits after 2d15e0e).
+    "inversion-of-a-folder-not-empty": (R, "if !(was_folder && had_known && empty_now) {", "if { let _ = empty_now; !(was_folder && had_known) } {"),
+    "inversion-of-a-folder-with-no-known-child": (R, "if !(was_folder && had_known && empty_now) {", "if { let _ = had_known; !(was_folder && empty_now) } {"),
+    "folder-delete-takes-all": (C, "if inside && known && !taken {", "if false && inside && known && !taken {"),
+    "kept-out-of-unheld-folders-off": (C, "    out.extend(check_kept_out_of_unheld_folders(trace));\n", ""),
+    "copy-allowance-without-a-crash": (O, "                    && died.contains(d)\n", ""),
+    "any-kept-folder-excuses-a-row": (C, ".any(|place| listings.to_hearth(place) == hearth)", ".any(|place| { let _ = place; true })"),
+    "denied-path-not-carried-over": (O, "\n                        || denied_here.iter().any(|d| is_within(p, d))", ""),
 }
 
 def main():
