@@ -2,6 +2,49 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05 (late): the reading on core-fix 6947237, the held items, the mutation check on 32a8475 (sim-final, the simulator's author)
+
+Branch sim-final: core-fix 6947237 and model-fix 0ba826b merged
+(9ef0231, e063950). Logs in the simulator's worktree, .work/logs.
+
+Done:
+
+- The quick sets on e063950 (r1-e063950-quick-named.log): 0 to 199 none
+  failing (seed 129 passes); 20400 to 20799 one, seed 20619, by the
+  model's checker alone (M1 in docs/sim-findings.md: an approved
+  replace carried out after another device moved the folder above;
+  bisected to the engine's timing at 6be663d, the reading the model's).
+  20471, 20511 and 20645 pass. The lists made again (6d51329).
+- Held item 1 (596fb20): read_only by a 403 only until the mounts answer
+  that follows it, no timer; a first 403 no mounts answer followed, with
+  every right on the mount, is the finding. rights-*-back without the
+  two hours; rights-edit-6/7/8-back expect the edit up, nothing listed.
+  On the engine before 6947237 the three fail by the new I10
+  (r2-oldcore-a536c97-rights.log).
+- Held item 3 (596fb20): on nfs the two scenes still failing were
+  races/local-move-mount-remake[-then-scan]-nfs, by I3 then I10: the
+  engine reads the share's folder made again as emptied (limit 1). The
+  world leaves out exactly a folder the person made at a mount's place
+  under the held number on a volume without birth times; the two scenes
+  carry no expect line (converged or listed). The other three nfs scenes
+  pass with their ends (r13-move-mount-scenes.log).
+- Held item 2: the replacement scene is in .work/for-model-author.txt,
+  run in a scratch tree (r6-scratch-model-scene.log: Team alone passes,
+  Team and home reported, stripped passes). The test is in
+  crates/sim/src/model.rs, not crates/model; not changed here.
+- The lead's ruling on a move refused 403 against held rights:
+  races/rights-<rename|move>-refused-<k> (32a8475); the two scenes where
+  the 403 falls between the two changes of the rights fail on 6947237
+  and are listed R18b until the engine's change.
+- The mutation check on 32a8475: baseline 2,650 scenarios (2 failing,
+  the R18b pair), the unmutated engine not caught, 28 of 28 mutants
+  caught as meant, each in its required scene (two new:
+  no-mounts-read-after-403, birth-time-ignored).
+
+Not done: the final set on the final heads (the lead names them); the
+model test a_confirmed_pause_restarts_the_count_the_engine_names still
+fails until its second half is replaced.
+
 ## 2026-12-05 (night's end): eight more families, the mutation check on 90aed17; not the final set (sim-final, the simulator's author)
 
 Branch sim-final at bb5063b: core-fix 25b7cf4 and model-fix 5f8edf2
