@@ -2,6 +2,436 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: a write refused for rights the device holds has the mounts read again, once (the simulator's scenes races/rights-edit-6-back to -8-back; the lead's ruling; R46 as written)
+
+A share turns read-only on Hearth while a device's upload is under
+way; the upload's finish is refused 403 `no_permission`; the share
+turns writable again before the device has read the mounts. The
+device listed the file `read_only` (true by the refusal) and, 7,300 s
+later, had sent nothing more: the edit stayed unsent with the share
+writable. R46 leaves an item refused for rights to "a change that the
+feed or the disk reports", and never to the slow timer. The feed
+cannot report this change: the device learned of the lost right only
+by the 403, never by a mounts answer, so when the right is back the
+mounts tag is the one it holds and nothing is ever told.
+
+The rule, with R46 unchanged: a 403 `no_permission` on a write that
+the rights the device HOLDS allow contradicts the mounts it holds. The
+mounts are read again, one request for that refusal (not a poll), and
+the item is planned again on the answer
+(`Engine::refused_against_held_rights`, `held_rights_allow`,
+`fail_op`):
+
+- Hearth still gives no right: the answer says so, the plan lists the
+  item by the rights now held, and the feed reports their return (the
+  tag differs then).
+- Hearth gives the right (the same rights as held): the write goes
+  once more.
+- A second 403 for the same item while nothing changed the rights
+  since: a server that contradicts itself (its mounts say yes, its
+  write says no). Known and not retried: the item is listed
+  `read_only` and left to a change of the item or of the mounts. No
+  timer, no further request (three slow periods pass with none). A
+  later change of the item is tried once, with no read of the mounts.
+- A 403 the held rights already explain (a mounts answer took the
+  right away between the plan and the step): no mounts are read.
+- The note of a node ends with its next operation that is done, and
+  all notes end when a mounts answer changes a mount's rights. In
+  memory: after a start a listed item is planned again, which costs
+  one write and, if refused, one read of the mounts.
+
+The right a write needs: to replace content, update; to make a file
+or folder, create; to delete, delete; to move or rename, delete and
+create. A move the person made keeps its own answer to 403 (undone on
+the device, the mounts read: R18, `op_move_remote`).
+
+Every listing kind, and what has its item tried or decided again
+(besides a start, which plans every listed item again but those of
+R46's slow retry):
+
+| listing | where it comes from | what ends or retries it |
+| --- | --- | --- |
+| `locked`, `quota`, `scan_unavailable` | Hearth's refusal of a write (423, 507, 503) | the slow timer, one write per period counted from the refusal (R46); a lock once more at its `until`; a change of the item |
+| `read_only` by a refusal (403 `no_permission`) | Hearth's refusal of a write the held rights allowed | the mounts read it causes, once; then a change of the item or of the mounts' rights. Never a timer (R46) |
+| `read_only` by the rights held | the plan (no right to update, create or delete; an edit kept as a conflict copy; a delete brought back) | a mounts answer that changes the mount's rights or path; a change of the item |
+| `infected` | Hearth's refusal (422) | never sent again unchanged; a change of the file |
+| `name_refused` | Hearth's refusal of the name, or the plan (a name Hearth would refuse) | a rename of the item; never a timer |
+| `e2ee_required` | Hearth's refusal (403) | each `policy` item of the home mount's feed and a listing of home (contract (q)); a change of the item |
+| `refused` (a mount's root, cross-storage, crypt, a faulty request, an unknown 4xx) | Hearth's refusal | a change of the item |
+| `hash_mismatch` | the bytes failed their check again and again | the slow timer; a change of the item |
+| `in_use` | the disk (another program holds the item), twice in a row | the slow timer; any read of its folder |
+| `denied` | the disk's access rules | a refused read: the slow timer and a read of its folder; a refused write: the slow timer after a look at the place finds it open, and a read of its folder |
+| `no_space` | the disk, or the room measured before a download | the space timer (`space_check_s`): when the item fits its listing ends and it is planned again; a start measures at once |
+| `no_trash`, `other_volume` | the disk | a change of the item or of Hearth's side; for `no_trash` the person's Remove |
+| `still_changing` | the file changed under the engine's work on it | its next step that is done |
+| `name_clash`, `name_not_holdable` (also `other_name`) | the plan | decided afresh at every plan of the item; the holder's change or departure, a rename, the end of the holder's own listing |
+| `mount_root_missing`, `mount_place_taken`, `mount_gone`, `not_selected` | the plan, the mounts | a read that finds the folder back or moved away, a mounts answer, the person's choice |
+| `kept_for_ignored`, `holds_listed` | the plan (a folder Hearth deleted kept for what it holds) | the folder emptied, or a folder of its name arriving on Hearth |
+| `symlink`, `special`, `e2ee_unsupported` | a read of the folder (items sync never takes) | the next read of the folder that no longer finds them |
+| `recovered` | the engine's own (a file taken to `recovered/`) | listed once; the person |
+| `swap_interrupted` | a circle of names not carried through (R53) | Hearth's place free, by the feed |
+| `stuck` | the engine found no way forward (a fault) | any change of the item or of what it waits for |
+
+Of all of these only `read_only` by a refusal could be ended by a
+change of state that the feed fails to report, which is what this
+entry closes.
+
+Regressions, tests/rights_refused.rs (7 scenes; 5 fail before): the
+simulator's shape, in one request and in a session whose finish is
+refused (the edit is up within the same settle, nothing listed, one
+read of the mounts; and a later refusal of the same file is a first
+one again); a new file, a new folder and a delete; rights still gone
+at the mounts read (a neighbour); the second refusal (listed, one
+mounts read, two writes, nothing across three slow periods, then one
+try at the person's next save); a later refusal of the same item (no
+second mounts read); a refusal the held rights explain, for update,
+create and delete (no mounts read; a neighbour in its end); a change
+of the rights ending what was confirmed. Mutants RR1 to RR11: RR10
+survives (the rights a rename on Hearth needs: no scene refuses one
+for rights the device holds; said at the code).
+
+The test kit: a session's finish judged the session's epochs against
+the home storage's epoch alone, so a session into a share could never
+finish (412 `epoch`, for ever); it judges them as a request's own are
+judged. No scene had finished a session in a share before.
+
+## 2026-12-05: a deleted file that must come back, under a name of Hearth's the volume cannot hold, comes back under the name it had (the simulator's seed 21045); a folder moved into a folder the device cannot hold (the lead's question)
+
+Seed 21045, on a volume with Windows' names: the person deletes
+`Team (2)/f4.txt` while the web moves that file into the share `Team`,
+which gives no right to delete, as `time 10:30`. The rows: the delete
+cannot go, so the file is brought back (3.9); Hearth's name cannot be
+held, so only the name stays behind (R10): it stands in `Team`'s
+folder under the name it had, listed `other_name` with Hearth's name.
+The device instead held nothing of it and listed Hearth's name (as a
+name it cannot hold; or `read_only`, "no permission", where its delete
+had gone out and been refused before the feed told of the move), for
+good.
+
+Two causes. The planner's place on the device for Hearth's entry
+(`remote_place`) kept the device's own name for an entry whose name
+cannot be held only while the item stood on the device; an item the
+person had deleted here has no place, so Hearth's name was given, and
+the download that brings the file back was refused at its target as a
+name that cannot be held. It now takes the base's name there
+(`place_with_no_place_here`). And the executor's look before a
+download (`hearth_still_holds_it_there`) held the target to Hearth's
+name: with the first cause fixed alone the download was planned again
+at every step, for ever (run). The name may now be the base's where
+Hearth's is one the volume cannot hold; the folder and the kind are
+checked as before.
+
+Only that case is built. Where Hearth's name is one another item here
+holds (R42) and the item is deleted here, the entry is listed as the
+name clash it was (probed: `.work` scene, a share without rights; not
+ruled, not changed).
+
+Regression, tests/unconverged.rs:
+`seed_21045_a_deleted_file_hearth_moved_to_a_name_the_volume_cannot_hold_comes_back_under_its_old_name`,
+in both orders (everything seen at one look; the delete sent and
+refused first), then a stop, then Hearth's rename to a name that can
+be held, which the file takes. Fails before in both orders. Mutants
+SD1, SD2 killed; SD3 and SD4 (either half of the executor's test of
+the name alone) survive: the two together are killed, and no scene has
+Hearth rename the entry between the plan and the step.
+
+The lead's question: a FOLDER with files that Hearth moves into a
+folder this device cannot hold. The engine does what R10 and R42's
+fourth point give, and did before this change: the folder stays at
+its synced place with what is in it, listed `other_name` with
+Hearth's place; edits and new files sync both ways by identity; the
+move is followed when the folder above gets a name the device can
+hold. Pinned:
+`seed_20983_a_folder_moved_into_a_folder_the_device_cannot_hold_stays_and_syncs_what_it_holds`
+(passes before and after).
+
+## 2026-12-05: `still_changing` is true of the file: a save that follows a step the outside did not take is not counted (the third review's note N3; the lead's ruling)
+
+A file saved several times while Hearth could not be reached was
+listed `still_changing`, "still being written", from the fifth save
+until it synced: the count was of every read that found the file
+changed again before it was in sync, and each of those saves was only
+an edit waiting for the network. A listing must be true of the item.
+The lead ruled that only a change under the engine's own attempt
+counts.
+
+Built: when a step of the item was made and the outside did not take
+it (Hearth gave no answer or refused, the disk would not: `Retry` and
+`WaitForChange`, never a step turned back because the item was not as
+planned), the node is noted (`Engine::held_up_outside`), and the next
+read that finds the file changed takes the note away instead of
+counting. Everything else counts as before: a read overtaken by the
+next save, a change found before the last was planned or its
+operation ran, a step turned back by the look.
+
+The ruling's words were "count only a read that follows a turned-back
+step or a failed read". Built to that letter first, the scene of 400
+writes was no longer listed at one, two or three engine steps between
+writes (run): there no step of the file is ever reached, so none is
+turned back; the file changes before the engine has read, planned or
+begun. Those are the file changing under the engine's work all the
+same, so the rule is built from the other side (what is NOT the file
+changing: the outside not taking a step that was made), which gives
+the ruled ends in every scene.
+
+Regressions, tests/rv9.rs:
+`rv9_n3_a_file_saved_six_times_while_hearth_cannot_be_reached_is_not_listed`
+(fails before, listed at the fifth save) and
+`rv9_n3_a_file_that_changes_under_each_attempt_is_still_listed` (a
+save between the plan of each upload and its step: listed, nothing
+sent; also after the file was held up by Hearth once). The scene of
+400 writes (`rv8_fix_...`) passes unchanged. Mutants HU1, HU2, HU3
+killed.
+
+## 2026-12-05: the review's third round (origin/review-core9, docs/reviews/2026-12-05-core-fixes-3.md): a listing for space ends when the room is there; the branch no scene told is gone; limit 8
+
+Must fix 1. A download listed `no_space`, then the file replaced by a
+folder holding a file: the file stayed listed `no_space` with room on
+the disk and the folder `name_clash`, "held on Hearth by an item that
+cannot sync", for good. Root cause: the listing for space ended only
+when a download of the item was done. The space timer measured, found
+room and had the item planned again, but its plan was no longer the
+download (it waited for the folder at its name), so the listing stood;
+the folder, asking whether the holder of its name can sync, read that
+listing as a reason of the holder's own (which it is, while it is
+true), and was listed against it. After a stop it was worse: the timer
+is memory and nothing measured at all. It is older than the reviewed
+delta: the scene fails the same way on the tree before 6702f9e (run).
+Now the listing ends where its reason ends: `check_space` takes the
+listing of an item that fits away as it has it planned again (a
+download that meets a full disk after all is listed again by its own
+refusal), and a start makes the timer due at once. The folder, listed
+against the file, is woken by the listing's end, steps aside under a
+conflict copy's name (Hearth changed the file, so the name is
+Hearth's: E10) and goes up; Hearth's file comes down. Regressions,
+tests/rv9.rs: `rv9_a_download_listed_for_space_and_the_file_replaced_by_a_folder`
+(with and without a stop; fails before),
+`rv9_a_download_listed_for_space_stays_listed_while_the_disk_is_full`
+(the other side: both listed while the disk is full, the room measured
+once a period, both ended when room returns; fails before at its end)
+and `..._and_a_save_into_the_file` (a neighbour). Mutants SP1, SP2
+killed.
+
+Must fix 2. The branch 5652339 added to `plan` (an item with a base
+whose entry Hearth deleted, below a hold, stays in the mount it left)
+is told by no scene: the reviewer is right, and the belief written with
+that commit (mutant HB1 killed) was wrong. HB1 run at this head against
+the whole core library suite: survives. The other half of that commit
+(the own-mount check removed from `place_onto_hearth`) gives the ruled
+end alone, whichever mount the node is counted in, and the scene's
+`held_later` halves already ran a node passed to the mount around it.
+No scene was found that needs the branch, so it is removed, with the
+texts that described it (the code's, docs/core-design.md). The ruling
+(the edit goes up in the share it left, under the share's rights, or is
+listed `read_only`) stands and its scene passes unchanged.
+
+Limit 8 (docs/core-design.md, "A folder's identity"; stated at
+`downloaded_pictures` and `download_unswap`): a save of the same size
+that puts the old modification time back, inside one run between a
+download's landing and its record, or into the old file of a download
+that is undone, is recorded with the hash the engine held. Nothing
+closes it; it is never lost (R24's comparison by content before any
+replace or removal), only unsent until the file changes again.
+
+The notes, each acted on or answered:
+
+- N1 (Hearth's content, in place on the device, replaced by the
+  person's file before the record: their file goes up as an edit of
+  it): no change. It is the rule of any save over a synced file; on a
+  mount without versions Hearth's content is gone from Hearth, as
+  after any such save.
+- N2, N4, N5, N7, N8, N9: nothing asked.
+- N3 (a file saved several times while Hearth cannot be reached):
+  built as a probe and true: from the fifth save the file is listed
+  `still_changing`, "still being written", until it syncs; nothing is
+  lost and the listing ends with the upload. Whether saves made while
+  nothing of the file could be sent should count is not decided by the
+  plan: sent to the lead, not changed.
+- N6 (`downloaded_pictures` pictures a folder at the target as a
+  file): answered at the code, not changed. The picture has no hash
+  and the scanner's read finds the retype; the replay scenes prove it
+  at every cut, and asking the kind first would add a second way
+  through each of those paths for the same end.
+- TR1 (the removal's look at the name, `delete_done_writes`): the
+  reviewer did not find it under that name; it is in the mutant list
+  (the reviewer's R1) and in the table of docs/progress.md now.
+- The reviewer's D1n (the run's test without the journal's number)
+  survives for the reason of limit 8's window; DP2, DP3, DP5, DP8, CS4
+  as before.
+
+## 2026-12-05: news told under the old path of a folder the engine moved is read where the folder is now (the lead's ruling)
+
+Found while building the entry on folders known by their number alone,
+on every volume: the person saves, adds or removes something inside a
+folder just before the engine's own rename of that folder (following
+Hearth's move, or stepping it aside), and the watcher tells the folder
+after its quiet period by the path it had then. That path was gone:
+the news fell on the nearest folder the tree knew above it, whose read
+found the moved folder exactly as the engine had recorded it, and
+nothing looked inside. The change waited, unsent and unlisted, for the
+next full scan (six hours by default). The host's rule ("compute the
+path when the hint is told") put this on the host, and a watcher that
+names paths as of the event cannot always keep it. The lead ruled that
+the engine does not lean on the host here.
+
+The engine now remembers the old path of every folder it renames on
+the disk itself, with the folder's node (`engine/moved.rs`). A hint is
+read at the path it names, as always, and also where that path leads
+through those old places: the longest old place it begins with is
+replaced by where that folder is now (asked of the tree then, so a
+later move needs no bookkeeping), and the place found is followed the
+same way (a folder above moved first, then the folder itself) until
+there is no further old place or one comes round. The place named is
+read too because the person may have made something new there (the
+old name taken again: both are read). What moved with the folder needs
+no entry of its own: its path begins with the folder's.
+
+The end, not a guessed time: an old place is forgotten when a full
+scan that began after the rename has read every folder; that scan
+looked into the folder at its new place. In memory only: a start
+begins with a full scan (`start_recover`), which is the same end for
+every move made before it. A file's old name needs nothing: news of it
+falls on its folder, whose read finds the file by its metadata.
+
+The host's rule in docs/core-design.md stays as the cheaper path for
+hosts that can keep it, and now says that the engine covers its own
+moves.
+
+Regressions, tests/moved_hints.rs (9 scenes, 6 fail with the redirect
+switched off): the lead's scene with and without birth times (a file
+added and a file edited, told late under the old path); the same two
+levels down with a removal; the old name taken again by the person; a
+chain (renamed, renamed again, the folder above moved); the folder
+above moved first; a folder renamed and renamed back (read once); a
+folder stepped aside; a restart in between (a neighbour: the start's
+full scan finds it); and the end (two folders listed for a hint before
+a full scan, one after). Mutants MH1 to MH8; MH5 survives (forgetting
+also the moves made while the finished full scan was under way: no
+scene has the engine rename a folder while a full scan runs, since a
+read of the disk goes before an operation's step).
+
+## 2026-12-05: the store's crash test writes the mount of its nodes (the check of 0242c07 stands)
+
+`crates/store/tests/crash.rs`, `a_killed_writer_leaves_whole_batches_only`,
+failed on all three systems of the heavy run since 0242c07:
+`check_consistency` there gained "a node is of a mount the store has",
+and the test's writer made nodes of `home` without ever writing that
+mount. The store package was not run after that commit (only the core
+library was). Which is wrong was decided by reading and by a run: the
+check is right. An engine sets its root, and so makes its first node,
+only from a mounts answer, in the batch that writes the mount
+(`remote_sync.rs`: `PutNode(root_node)` and `PutMount` together), and
+`tests/recovery.rs` runs the check on the store after a stop at every
+step from the first, which passes. The fixture was wrong: its first
+batch now writes the mount with the first node, as an engine does. The
+other store tests and the conformance suite that call the check write
+their mounts already (they pass unchanged).
+
+Runs at this change (the test machine): the store package whole at
+STORE_SEEDS=2000: 21 contract tests and the crash test pass (with the
+old fixture: the crash test fails with the 21 lines of the heavy run);
+the properties at PROPTEST_CASES=20000 in release: 33 pass. From now
+the store package is run after every commit that touches
+`check_consistency` or the store.
+
+## 2026-12-05: a folder the engine renames by its number alone is read afterwards (the simulator's scenes races/local-move-folder-remake-nfs and local-move-mount-remake-nfs)
+
+On a volume that keeps no birth times and hands a freed number out
+again, a folder the person deletes and makes again between the plan and
+the engine's rename of it has the known folder's number and nothing
+else to tell it by. The look before the step grants it by the one rule
+(`folder_known_here`: a folder of home by its number; a mount's folder
+unless it holds only new items), which is as ruled. The fault was after
+it: the rename ran and nothing read the folder. Three things together
+hid the person's act for good: the pictures of what the old folder held
+stayed; the watcher's late news named the old path, which no longer
+exists, and fell on the folder above; and the record of the move wrote
+the folder's present picture, so the read of the folder above found
+nothing changed. End: the device held `D/sub2` empty (or with the
+person's new file), Hearth `D/sub2/f.txt`; the delete never sent, the
+new file never seen, nothing listed (I7, I8, I10). For a share moved on
+Hearth: an empty `Crew` on the device and both files on Hearth, never
+brought down. By reading, it is older than the look (6702f9e): before it
+the number alone decided on every volume, and nothing read the folder either.
+
+Now a folder whose identity the disk did not prove (no birth time on
+the stored picture or on the disk's reading) is read with everything
+below it right after the engine's rename of it
+(`Engine::read_a_folder_known_by_its_number_alone`, called where a
+move is recorded, which every path of a move ends in, a stop's
+included, and after a step aside). What is missing is then the
+person's deletes (behind R1's question where the count crosses it),
+what is new is new. Which folder it is taken for is unchanged: for a
+mount's folder made again empty that is limit 1, with a name the mount
+had limit 2, with only new items the look refuses as before. The cost:
+one listing per folder below the one moved, on such volumes only; no
+file is read, and nothing at all where both readings have a birth
+time.
+
+Every act on a folder by identity was read through:
+
+| act | on a folder known by its number alone |
+| --- | --- |
+| move (also the two-step rename, and both ways a stop can leave it) | read afterwards (this change) |
+| step aside (R51) | read afterwards (this change) |
+| removal | none needed: only an empty folder can be removed, and the disk's refusal of one that holds something has it read (as before) |
+| a folder made, a merge, an adoption of a mount's folder | no act on an existing folder by identity |
+
+Regressions, tests/nb_folder_acts.rs (10 scenes; every count of steps
+before the person's act; the only news afterwards is the watcher's,
+late, by the old path; 7 fail before, the 2 neighbours pass both ways,
+and the tenth was added for mutant NB6):
+a home folder made again empty, with a file and a folder below made
+again under its number as well, and with pictures from before birth
+times were stored; the folder above read before the rename; a share's
+folder made again empty (limit 1, and behind R1 with 62 files), with a
+name the share had (limit 2), with only new items (the ruling of
+2026-12-02, a neighbour); a folder's step aside; a folder's removal (a
+neighbour); that a volume with birth times reads nothing after a
+move; and that a file's move reads no folder. Mutants NB1 to NB6, all
+killed.
+
+The test kit: a number a test hands out itself (`mkdir_reusing_id`,
+`write_reusing_id`) is no longer left among the free ones.
+
+Found beside it: news told under the old path of a folder the engine
+moved, on every volume. Ruled and built: the entry above.
+
+## 2026-12-05: a birth time that moves earlier is the same item (`same_birth`; the lead's ruling on the real-disk measurements)
+
+Measured on real volumes: APFS moves an item's birth time back to its
+modification time when that is set to before it (`touch -t`,
+`rsync -t`, archive tools), under the same number. The engine read
+"same number, other birth time" as another item in five places: a
+share whose folder was touched so stopped, listed
+`mount_root_missing`, and a file touched and renamed went up as a new
+file. One function now holds the rule (`scan::same_birth`): under the
+same number a found birth time equal to or earlier than the known one
+is the same item; only a later one means "made again". The places:
+`folder_known_here` (and through it the executor's look before a
+move, a step aside and a folder's removal), `same_file` (rule 3's
+moved file, a moved folder's child, a known child), `same_folder`,
+`held_elsewhere`, and the executor's look after its own rename. The
+picture takes the earlier value by the scanner's ordinary write; a
+file's hash goes only as it always does, when its size or times
+changed. No knowledge of volume kinds is added to the core.
+
+The hole is limit 7 of "A folder's identity" (docs/core-design.md): a
+remake under a reused number after the clock was set back past the old
+item's birth.
+
+Regressions, tests/rv8_birth.rs (the fake disk gets
+`touch_before_birth`): a share's folder touched back, twice, goes on
+syncing and its picture carries the earlier time; the same just before
+the engine's move of the share; a file and a folder touched back and
+renamed are renames (Hearth's entries keep their ids); a file touched
+back under the temporary name of a two-step rename cut by a refusal,
+with and without a stop. All four fail before. A later birth time is
+still "made again": the scenes of seeds 20943 and 20837 and E36's are
+unchanged and kill the mutant of the direction (BT6, 16 tests). BT1,
+BT2, BT4, BT5 killed; BT3 (`held_elsewhere`) survives, with its reason
+at the code.
+
 ## 2026-12-05: an approval is taken by the count after it unless that count names more (R1; the simulator's seed 21253)
 
 The person's answer to a mass change was taken only when the pass

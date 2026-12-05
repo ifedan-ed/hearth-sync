@@ -42,6 +42,7 @@
 mod choose;
 mod durable;
 mod exec;
+mod moved;
 mod noting;
 mod overlay;
 mod plan_pass;
@@ -326,6 +327,11 @@ pub struct Engine<S: Store> {
     full_scan_running: Option<u64>,
     /// The number of the last full scan that read every folder.
     full_scans_done: u64,
+    /// The old places of the folders the engine renamed itself, until a
+    /// full scan has read over them (`moved`): a hint told under an old
+    /// place is read where the folder is now. In memory: a start begins
+    /// with a full scan.
+    old_places: Vec<moved::MovedFolder>,
     hash_queue: BTreeSet<NodeId>,
     /// Folders the disk refused to list (not for a missing root), with
     /// whether the read was to go through everything below: listed, and
@@ -348,6 +354,12 @@ pub struct Engine<S: Store> {
     /// that finds the file clean, which follows every step of its that
     /// is done (`Engine::changed_again`).
     changed_again: BTreeMap<NodeId, u32>,
+    /// The nodes whose last step the outside did not take (Hearth gave
+    /// no answer or refused, the disk would not): what holds their
+    /// change up is that, not the file. The next read that finds such a
+    /// file changed does not count it as changing under the engine
+    /// (`changed_again`), and takes it out. In memory, as the count is.
+    held_up_outside: BTreeSet<NodeId>,
     absent_roots: BTreeSet<NodeId>,
     /// Transfers whose bytes did not hash to what they should, per node:
     /// what was being moved and how often in a row (`exec::Mismatch`).
@@ -398,6 +410,30 @@ pub struct Engine<S: Store> {
     /// or against a holder (`Planner::cannot_sync`).
     clash_not_decided: BTreeSet<NodeId>,
     refused_moves: BTreeSet<NodeId>,
+    /// The nodes whose write Hearth refused 403 `no_permission` though
+    /// the rights the device held allowed it, since their last
+    /// operation that was done and the last mounts answer that changed
+    /// a mount's rights.
+    ///
+    /// Such a refusal contradicts the mounts the device holds: rights
+    /// were taken away and the device has not heard. R46 leaves an item
+    /// refused for rights to "a change that the feed reports", and the
+    /// feed cannot report this one when the rights come back before
+    /// the device has read the mounts: the mounts tag is then the one
+    /// it holds, and nothing is ever told (the simulator's scenes
+    /// races/rights-edit-6-back to -8-back: the edit stayed listed
+    /// `read_only` and unsent for good with the share writable). So the
+    /// first such refusal of a node has the mounts read again, one
+    /// request, and the node planned again on that answer: if Hearth
+    /// still gives no right the plan lists it by the rights held, and
+    /// the feed reports their return; if it gives the right, the write
+    /// goes once more. A second refusal while the node is in this set
+    /// is against rights just confirmed, a server that contradicts
+    /// itself: listed `read_only`, and left to a change of the item or
+    /// of the mounts, with no timer and no further request. In memory:
+    /// a start plans a listed item again, which costs one write and
+    /// one mounts read.
+    refused_against_held_rights: BTreeSet<NodeId>,
     orphan_temps_pending: bool,
     /// Items found under one of the engine's moving names that no node or
     /// operation names (`names::is_moving_name`): a person's item a crash
@@ -463,7 +499,8 @@ pub struct Engine<S: Store> {
     next_slow_retry_ns: Option<i64>,
     /// When free space is measured again for the items listed as waiting
     /// for space (`ProblemKind::NoSpace`); none while nothing waits. In
-    /// memory: a start plans every listed item again, which measures.
+    /// memory: a start sets it to the start, and the first look stops it
+    /// where nothing is so listed.
     next_space_check_ns: Option<i64>,
     /// The clock every timer above is read on (`timeline`).
     timeline: timeline::Timeline,
@@ -508,12 +545,14 @@ impl<S: Store> Engine<S> {
             full_scans_begun: 0,
             full_scan_running: None,
             full_scans_done: 0,
+            old_places: Vec::new(),
             hash_queue: BTreeSet::new(),
             unread: BTreeMap::new(),
             refused_reads: BTreeSet::new(),
             in_use: BTreeMap::new(),
             hash_tries: BTreeMap::new(),
             changed_again: BTreeMap::new(),
+            held_up_outside: BTreeSet::new(),
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
             refused: BTreeMap::new(),
@@ -527,6 +566,7 @@ impl<S: Store> Engine<S> {
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeSet::new(),
+            refused_against_held_rights: BTreeSet::new(),
             orphan_temps_pending: false,
             stray_moving: BTreeSet::new(),
             orphan_retry_ns: None,
@@ -882,6 +922,7 @@ impl<S: Store> Engine<S> {
         self.in_use.clear();
         self.hash_tries.clear();
         self.changed_again.clear();
+        self.held_up_outside.clear();
         self.pause = None;
         self.stage = Stage::Root;
         Ok(())
@@ -1033,12 +1074,14 @@ impl<S: Store> Engine<S> {
         self.in_use.remove(&n);
         self.hash_tries.remove(&n);
         self.changed_again.remove(&n);
+        self.held_up_outside.remove(&n);
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);
         self.ignored_names.remove(&n);
         self.lock_ends.remove(&n);
         self.with_problem.remove(&n);
         self.refused_moves.remove(&n);
+        self.refused_against_held_rights.remove(&n);
         self.split_deletes.remove(&n);
         self.split_off.remove(&n);
         self.mismatches.remove(&n);
@@ -1362,6 +1405,14 @@ impl<S: Store> Engine<S> {
     /// nothing was listed, for as long as the program wrote (review of
     /// 2026-12-04, second round, finding 8). The listing ends with the
     /// file's next step that is done.
+    ///
+    /// Not counted: a change found after the engine's step for the
+    /// last one was not taken by the outside (`held_up_outside`; the
+    /// caller asks). The listing says "still being written", which must be
+    /// true of the file: a file saved a few times while Hearth could
+    /// not be reached was listed so, though each save was an ordinary
+    /// edit waiting for the network (the third review's note N3; the
+    /// lead's ruling of 2026-12-05).
     ///
     /// The test kit writes only between two steps of the engine, so
     /// there the count is what lists such a file. On a real disk a

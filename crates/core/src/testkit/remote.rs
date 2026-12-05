@@ -1367,8 +1367,12 @@ impl FakeRemote {
             .cloned()
             .ok_or_else(|| api(404, "upload_gone", Details::default()))?;
         // The start's epochs are the session's, judged again with the
-        // finish's (10.5): both must name the present epoch.
-        if !sess.epochs.is_empty() && !sess.epochs.contains(&s.epoch) {
+        // finish's (10.5): every one of them must be the present epoch
+        // of a storage, as `judge_epochs` judges a request's own. (Held
+        // to the home storage's epoch alone, a session into a share
+        // could never finish: its epochs name the share's storage.)
+        let present: BTreeSet<String> = s.mounts.iter().map(|m| s.epoch_of(&m.storage)).collect();
+        if !sess.epochs.as_slice().iter().all(|e| present.contains(e)) {
             s.write_epochs
                 .push(("upload_finish 412".to_owned(), sess.epochs.clone()));
             return Err(api(412, "epoch", Details::default()));

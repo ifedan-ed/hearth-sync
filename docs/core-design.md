@@ -149,8 +149,11 @@ were kept: either reading without one). One rule, no guess:
   child is never a move.
 - At its own place, a folder that is not a synced mount's folder is the
   known one by its number. Rule 2 would keep its node by the name
-  anyway, so no answer could change what is synced, and no read is spent
-  on it.
+  anyway, so no answer could change which node it is, and no read is
+  spent on it. What it holds is read when the watcher names it, as for
+  any folder (with a birth time a folder made again is read through at
+  once); where the engine's own rename would take that news away, the
+  engine reads it (below).
 - At its own place, a synced mount's folder is the known one unless it
   holds something and nothing in it is known: neither by number and
   content (a known child, below) nor by the name, of any kind, of a known
@@ -219,6 +222,61 @@ between two looks:
    A rule that refused it would refuse the first file anyone puts into
    an empty share.
 
+7. On a volume with birth times: an item whose birth time under its
+   number is the known one or EARLIER is the same item (`same_birth`);
+   only a later one means "made again". APFS moves a birth time back to
+   the modification time when that is set to before it (`touch -t`,
+   `rsync -t`, archive tools), and no file system gives a new item an
+   earlier birth time than the one it replaces while its clock runs
+   forward. The hole: an item removed and made again under its reused
+   number after the clock was set back past the OLD item's birth time
+   reads as the old item. That needs a volume that hands numbers out
+   again, a remake, and a clock step backwards larger than the old
+   item's whole age (months, for a share's folder synced months ago; a
+   time-service step of seconds reaches only an item made seconds
+   before). What it then costs is what limits 1, 2 and 5 say of a
+   volume without birth times. A file is judged by its other witnesses
+   as well (size, times, then content), so this matters for folders.
+   (Limit 6, an item made again within one tick of an ext4 volume's
+   clock, is written with the real-disk measurements.)
+
+   Measured by the real-disk tests of crates/fs on three systems: no
+   act moves a birth time later on a living item on any of them. APFS
+   moves a birth time back when the modification time is set to before
+   it (set to 2001, then to 1999; setting it to 2010 afterwards leaves
+   1999), for files and for folders, under the same number; a change
+   of mode, an extended attribute, a write, children added, a later
+   modification time and a rename all leave it. APFS and the Windows
+   volume handed out no number twice in 4,021 items made. On Windows a
+   name made again gets the OLD creation time under a NEW number in
+   about 4 of 10 tries (the system's tunnelling of a name's times), so
+   the number stays the first test, as it is. ext4 hands a freed
+   number out again at once, and its birth time is stable.
+
+8. Of files, on every volume, and the one window no test can reach
+   (the test kit acts between the engine's calls of the disk, never
+   inside a step's own sequence of them): a save into a file that
+   keeps its size and puts the old modification time back,
+   - into a downloaded file between its landing at its name and the
+     record of it, in the same run (`downloaded_pictures`: "the
+     engine's own" is the journal's number with the size and
+     modification time read just before the file was put in place), or
+   - into the old file of a download that is undone, while it is off
+     its name or before the record (`download_unswap`: number, size
+     and modification time),
+   is recorded with the hash the engine held. The change time cannot
+   tell either, because the engine's own renames move it inside the
+   same window. Nothing closes it: the only witness left is the
+   content, and reading every downloaded file once more after its
+   landing would double the disk work of every download for a save
+   that must fall into a few calls and forge its time. The cost is
+   bounded: the save is not sent until the file changes again; it is
+   never lost, since before anything replaces or removes a file its
+   content is compared under a temporary name and a content that is
+   not the recorded one is kept (R24, I2). After a stop the window
+   does not exist: the content is read (`downloaded_pictures`, rule 1
+   of the decision of 2026-12-05).
+
 Limits 2, 4 and 5 are those where content of the person's reaches a
 share they did not put it in; limit 2 also replaces and deletes there.
 In 1 and 2 the deletions are what the person's own removals mean anyway. The
@@ -245,6 +303,26 @@ By the number alone, a file saved just before the engine's rename was
 recorded as synced with its old hash, and a share's folder made again
 was moved as the share's (review of 2026-12-04, second round;
 tests/rv8_looks.rs).
+
+Where the look could not prove the folder (no birth time on one of
+the two readings, so the number alone, or the one rule for a mount's
+folder), the engine reads the folder with everything below it right
+after its own rename of it (a move, a step aside; the same after a
+stop, since every way through a move ends in the one record):
+`Engine::read_a_folder_known_by_its_number_alone`. The rename takes
+away what would have shown a folder made again: the watcher's news of
+the person's act names the old path, which is gone, and the picture
+written at the new name is the folder's present one. Without the read
+the pictures of what the old folder held stood as if on the disk and
+the two sides stayed apart with nothing listed. With it, what is
+missing reads as the person's deletes and what is new as new; for a
+mount's folder that is limit 1 (made again empty) or limit 2 (with a
+name the mount had), and a folder made again with only new items never
+passes the look. A folder's removal needs no such read: the disk
+refuses to remove a folder that holds something, and that refusal has
+the folder read. The cost is one listing per folder below the one
+moved, on such volumes only; no file is read. On a volume with birth
+times nothing is read (`tests/nb_folder_acts.rs`).
 
 Tests: `tests/mount_folder_remade.rs` (the simulator's seeds 20943 and
 20837), on the test kit's volume that reuses numbers
@@ -537,10 +615,11 @@ A hold keeps names and moves, never unsent content.
   base of its own (seed 21407).
 
 - An item with a base whose entry Hearth deleted, standing below a
-  folder held out of sync, stays an item of the mount it left and goes
-  up new in its last synced folder there, under that mount's rights; a
-  hold never keeps unsent content (finding 5 of the second review of
-  2026-12-04).
+  folder held out of sync, goes up new in its last synced folder,
+  under the rights of that folder's mount, whichever mount its node is
+  counted in meanwhile (it passes to the mount around it, as outside a
+  hold); a hold never keeps unsent content (finding 5 of the second
+  review of 2026-12-04; third review, must fix 2).
 
 - A conflict copy the engine makes below a held folder for a file whose
   entry is in another mount this device syncs is an item of that mount
@@ -761,8 +840,14 @@ the last request of each node that Hearth refused for the state it
 assumed (not sent again before the entry is read, E23), when free space is measured next for what waits for space,
 the items found under a moving name that nothing names (taken to
 `recovered/`), how many steps of each node in a row the disk refused as
-in use (listed at the second: a restart costs one more try).
-None outlives its node: the batch that removes a node from the
+in use (listed at the second: a restart costs one more try), the
+files whose last step the outside did not take (not counted as still
+changing at their next save), the nodes whose write Hearth refused for
+rights the device held (the mounts are read again once for each), the
+old places of the folders the engine renamed itself (until a full scan has
+read over them; `engine/moved.rs`; the one that may outlive its node,
+since it is only asked where the folder is and never written for).
+Of the others none outlives its node: the batch that removes a node from the
 store is followed, once committed, by `Engine::forget_node`, which
 drops it from every one of them. Otherwise a later batch would write for
 a node the store no longer has, and the store refuses that (the
@@ -1043,6 +1128,14 @@ facts: the engine looks for itself.
   move within `Config::missing_confirm_s` of each other, and compute the
   path when the hint is told, not when the change was seen. A folder
   that is not told is not read before the next full scan.
+- The engine's own renames of folders are the exception to "compute
+  the path when told": a hint under the path a folder had before the
+  engine moved it (following Hearth, or stepping it aside) is read
+  where the folder is now, and at the place named as well
+  (`engine/moved.rs`). The engine keeps those old places in memory
+  until a full scan that began after the rename has read every folder;
+  a start begins with a full scan. A rename the person or another
+  program made is still the host's to follow.
 - The host should drop watcher events whose path begins with
   `.hearthsync`: that is the engine's own folder, and its temp files
   would otherwise have the root read again for nothing.

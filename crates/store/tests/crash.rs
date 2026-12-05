@@ -16,10 +16,10 @@
 use std::process::Command;
 use std::time::Duration;
 
-use hearth_sync_core::ids::{FileId, Kind, MountId, NodeId};
+use hearth_sync_core::ids::{FileId, Kind, MountId, NodeId, Perms, RemoteId};
 use hearth_sync_core::names::{LocalName, NameKey};
 use hearth_sync_core::store::{MetaKey, Store, Write, check_consistency};
-use hearth_sync_core::tree::LocalRow;
+use hearth_sync_core::tree::{LocalRow, MountKind, MountRow};
 use hearth_sync_store::SqliteStore;
 
 const ENV: &str = "HEARTH_SYNC_CRASH_DB";
@@ -28,11 +28,42 @@ const ENV: &str = "HEARTH_SYNC_CRASH_DB";
 /// batches between two calls to the outside.
 const MODE: &str = "HEARTH_SYNC_CRASH_MODE";
 
+/// The mount every node of the test is of. A node is of a mount the
+/// store has (`check_consistency`), and an engine writes a mount in the
+/// batch that writes its first node; so does this test.
+fn home() -> MountRow {
+    MountRow {
+        id: MountId("home".into()),
+        kind: MountKind::Home,
+        storage: "home:1".into(),
+        epoch: "e1".into(),
+        root_remote: RemoteId("r1".into()),
+        root_node: NodeId(1),
+        local_path: vec![],
+        perms: Perms(31),
+        owner: "owner".into(),
+        owner_name: "Owner".into(),
+        trash: true,
+        versions: true,
+        prompt_ask: false,
+        selected: true,
+        cursor: None,
+        listing: None,
+        caught_up: false,
+        caught_up_round: 0,
+    }
+}
+
 /// One batch: a node with its local row, and the progress counter, which
-/// names the last whole batch.
+/// names the last whole batch. The first batch also writes the mount.
 fn batch(i: u64) -> Vec<Write> {
     let n = NodeId(i);
-    vec![
+    let mut b = if i == 1 {
+        vec![Write::PutMount(home())]
+    } else {
+        Vec::new()
+    };
+    b.extend([
         Write::PutNode(n, MountId("home".into())),
         Write::PutLocal(LocalRow {
             node: n,
@@ -53,7 +84,8 @@ fn batch(i: u64) -> Vec<Write> {
         }),
         Write::MarkDirty(n),
         Write::PutMeta(MetaKey::NextNode, i.to_string()),
-    ]
+    ]);
+    b
 }
 
 /// The child: writes batches until it is killed. Run only by the parent.

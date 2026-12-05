@@ -687,3 +687,188 @@ fn seed_20983_the_waiting_file_follows_when_its_folder_is_merged_with_one_here()
     assert_empty(&listed(&e));
     assert_converged(&w, &e);
 }
+
+// ----- seed 21045 -----
+
+/// A device on a volume with Windows' names that synced the shares
+/// `Team` (no right to delete or update, no trash) and `Team (2)` (every
+/// right), with `Team (2)/f4.txt`.
+fn seed_21045_scene(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::WINDOWS);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.mount_mut("team:1").perms = 5;
+    w.remote.mount_mut("team:1").trash = false;
+    w.remote
+        .add_mount("team:2", "share", "team:2", "Team (2)", "bob");
+    w.remote.client_mkdir(&["d2"]);
+    w.remote.client_write(&["d1", "f3.txt"], b"c1");
+    w.remote.client_write(&["Team (2)", "f4.txt"], b"c2");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// The end the rows give: the file is back on the device in `Team`'s
+/// folder under the name it had, listed `other_name` with Hearth's
+/// name; Hearth's entry is untouched; nothing else is listed.
+fn assert_seed_21045_end(w: &World, e: &Engine<MemStore>, tag: &str) {
+    assert_eq!(
+        w.fs.read_file(&["Team", "f4.txt"]).as_deref(),
+        Some(&b"c2"[..]),
+        "{tag}: the file is back under the name it had\n{}",
+        shown(w, e)
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "time 10:30"]).as_deref(),
+        Some(&b"c2"[..]),
+        "{tag}: Hearth's entry stands"
+    );
+    let obs = e.observe().expect("ok");
+    assert!(
+        obs.problems.len() == 1
+            && obs.problems[0].path == "Team/f4.txt"
+            && obs.problems[0].kind == ProblemKind::NameNotHoldable
+            && obs.problems[0].reason.starts_with("other_name:")
+            && obs.problems[0].reason.contains("time 10:30"),
+        "{tag}: {:?}",
+        obs.problems
+    );
+    assert_eq!(w.fs.user_files().len(), 2, "{tag}\n{}", shown(w, e));
+    assert_empty(&guarantees::i8_converged(&obs));
+}
+
+/// Seed 21045. The person deletes `Team (2)/f4.txt` while the web moves
+/// that file into the share `Team`, which gives no right to delete,
+/// under a name this volume cannot hold (`time 10:30`); the person
+/// makes a folder `p6`, and `Team (2)` is moved to it on Hearth. The
+/// delete cannot go, so the file is brought back (3.9, the read-only
+/// delete); Hearth's name cannot be held, so it comes back under the
+/// name it had, in `Team`'s folder, listed `other_name` (R10, R42).
+/// Before, the device held nothing of it and listed Hearth's name as
+/// one it cannot hold (or, where its delete had gone out first and been
+/// refused, `read_only`), for good. Both orders: everything seen at one
+/// look, and the delete sent and refused before the feed tells of the
+/// move.
+#[test]
+fn seed_21045_a_deleted_file_hearth_moved_to_a_name_the_volume_cannot_hold_comes_back_under_its_old_name()
+ {
+    for delete_sent_first in [false, true] {
+        let tag = format!("delete sent first {delete_sent_first}");
+        let (mut w, mut e) = seed_21045_scene(21_045);
+        w.fs.remove(&["Team (2)", "f4.txt"]);
+        w.remote
+            .client_move(&["Team (2)", "f4.txt"], &["Team", "time 10:30"]);
+        let from = w.remote.log.len();
+        if delete_sent_first {
+            // The device has not heard of the move: its delete goes to
+            // the entry and is refused for the rights of `Team`.
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team (2)"])));
+            for _ in 0..BOUND {
+                if w.remote.log[from..].iter().any(|r| r == "delete_file") {
+                    break;
+                }
+                let _ = step_or_wake(&mut w, &mut e);
+            }
+            assert!(
+                w.remote.log[from..].iter().any(|r| r == "delete_file"),
+                "{tag}: the delete went out"
+            );
+        }
+        w.fs.mkdir_all(&["p6"]);
+        w.remote.mount_mut("team:2").path = "p6".into();
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_seed_21045_end(&w, &e, &tag);
+        assert_quiet(&mut w, &mut e, &tag);
+        // After a stop the same.
+        let mut e = Engine::new(e.into_store(), World::config(VolumeRules::WINDOWS))
+            .expect("valid settings");
+        settle(&mut w, &mut e);
+        assert_seed_21045_end(&w, &e, &tag);
+        // Hearth gives it a name the volume can hold: the file takes it.
+        w.remote
+            .client_move(&["Team", "time 10:30"], &["Team", "time.txt"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_converged(&w, &e);
+        assert!(w.fs.exists(&["Team", "time.txt"]), "{tag}");
+    }
+}
+
+/// The lead's question of 2026-12-05, pinned as the engine answers it
+/// (it passed before): a FOLDER with files that Hearth moves into a
+/// folder this device cannot hold stays at its synced place with what
+/// is in it, listed `other_name` with Hearth's place; its contents sync
+/// by identity both ways, new files on either side included; and the
+/// move is followed when the folder above gets a name the device can
+/// hold (R10, R42's fourth point; seed 20983's rule for a folder).
+#[test]
+fn seed_20983_a_folder_moved_into_a_folder_the_device_cannot_hold_stays_and_syncs_what_it_holds() {
+    let (mut w, mut e) = synced(
+        20_990,
+        VolumeRules::WINDOWS,
+        &[(&["dir", "a.txt"], b"a"), (&["dir", "sub", "b.txt"], b"b")],
+    );
+    w.remote.client_mkdir(&["what?"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.remote.client_move(&["dir"], &["what?", "dir"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let waits = |e: &Engine<MemStore>| {
+        let l = e.observe().expect("ok").problems;
+        l.len() == 2
+            && l.iter().any(|p| {
+                p.path == "dir"
+                    && p.kind == ProblemKind::NameNotHoldable
+                    && p.reason.starts_with("other_name:")
+                    && p.reason.contains("what?/dir")
+            })
+            && l.iter()
+                .any(|p| p.path == "what?" && p.kind == ProblemKind::NameNotHoldable)
+    };
+    assert!(waits(&e), "{}", shown(&w, &e));
+    assert_eq!(
+        w.fs.read_file(&["dir", "sub", "b.txt"]).as_deref(),
+        Some(&b"b"[..])
+    );
+    assert_quiet(&mut w, &mut e, "waiting");
+    // Both ways, edits and new files.
+    w.fs.write(&["dir", "a.txt"], b"a edited here");
+    w.fs.write(&["dir", "new.txt"], b"new here");
+    w.remote
+        .client_write(&["what?", "dir", "sub", "b.txt"], b"b from the web");
+    w.remote
+        .client_write(&["what?", "dir", "web.txt"], b"web new");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["dir"])));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(waits(&e), "{}", shown(&w, &e));
+    let want: BTreeMap<String, Vec<u8>> = [
+        ("a.txt", &b"a edited here"[..]),
+        ("new.txt", b"new here"),
+        ("sub/b.txt", b"b from the web"),
+        ("web.txt", b"web new"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_vec()))
+    .collect();
+    let under = |m: BTreeMap<String, Vec<u8>>, prefix: &str| -> BTreeMap<String, Vec<u8>> {
+        m.into_iter()
+            .filter_map(|(k, v)| k.strip_prefix(prefix).map(|k| (k.to_owned(), v)))
+            .collect()
+    };
+    assert_eq!(under(w.fs.user_files(), "dir/"), want);
+    assert_eq!(under(w.remote.files(), "what?/dir/"), want);
+    assert_empty(&conflict_copies(&w));
+    // The folder above gets a name the device can hold: followed.
+    w.remote.client_move(&["what?"], &["what"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+    assert_eq!(under(w.fs.user_files(), "what/dir/"), want);
+}
