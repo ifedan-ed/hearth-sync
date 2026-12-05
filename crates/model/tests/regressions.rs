@@ -22330,8 +22330,16 @@ fn sim_20995_a_file_hearth_renamed_out_of_sync_keeps_its_content() {
 /// against its row and keeps the person's content as a conflict copy
 /// beside `c3`. Built from the stand-in's run of the scene in which the
 /// person edits before the download (the same conflict): a step that
-/// puts `c3` on the disk, the row unchanged, goes in before the edit.
+/// puts `c3` on the disk, the row unchanged, and the engine's death go
+/// in before the edit.
 fn an_edit_over_a_download_the_record_did_not_hold() -> Trace {
+    an_edit_over_a_download_unrecorded(true)
+}
+
+/// As [`an_edit_over_a_download_the_record_did_not_hold`], with the
+/// engine's death (`died`) or without it (an answer lost, say: the record
+/// behind with no crash).
+fn an_edit_over_a_download_unrecorded(died: bool) -> Trace {
     let text = "hearth-sync-scenario 2\nseed 24\ndevice \"Lap\" ext4 +0\n---\n\
                 web mkdir \"D\"\nweb create \"D/f.txt\" c1\nsettle\nfault \"Lap\" offline\n\
                 web edit \"D/f.txt\" c3\n\"Lap\" edit \"D/f.txt\" c9\nfault \"Lap\" online\nsettle\n";
@@ -22354,8 +22362,28 @@ fn an_edit_over_a_download_the_record_did_not_hold() -> Trace {
     lap.tree = edited(&lap.tree, |tree| {
         tree.entries.insert("D/f.txt".into(), hearths);
     });
+    let mut death = placed.clone();
+    death.event = Event::Engine {
+        device: "Lap".into(),
+        action: EngineAction::Died,
+    };
     t.steps.insert(edit, placed);
+    if died {
+        t.steps.insert(edit + 1, death);
+    }
     t
+}
+
+/// The eighth review's note 4: the allowance is "after a crash"; without
+/// one the person's replaced `c3` staying as a copy is reported.
+#[test]
+fn review8_note_4_the_copy_after_a_download_unrecorded_needs_a_crash() {
+    let t = an_edit_over_a_download_unrecorded(false);
+    assert!(
+        reported(&t, Guarantee::I7, "content c3 gone"),
+        "{}",
+        all_found(&t)
+    );
 }
 
 /// The lead: "where its own record did not yet hold that the file had
@@ -24024,4 +24052,289 @@ fn ruling_403_move_undone_although_the_read_confirms_the_rights_is_reported() {
     // (The rule's other inputs: refused once against rights then taken
     // away, the undo is R18's.)
     assert_eq!(check_moves_undone_unread(&rights_403_move(true)), vec![]);
+}
+
+/// The eighth review's note 5: the kept folder's row was excused at any
+/// path while the device listed some folder `kept_for_ignored`. The row
+/// excused is that folder's own (at its place, or one its person moved
+/// it from). Seed 21407's scene with a file `x` synced beside it, whose
+/// synced row is shown as the gone folder's: a stale row the kept folder
+/// `trailing.` (once `d2`) does not answer for.
+#[test]
+fn review8_note_5_a_kept_folder_excuses_its_own_row_only() {
+    let text = SEED_21407.replace(
+        "web create \"d2/f7.txt\" c4\n",
+        "web create \"d2/f7.txt\" c4\nweb create \"x\" c50\n",
+    );
+    let sc = Scenario::parse(&text).expect("the scenario");
+    let folder = run(&sc, Mutant::None)
+        .steps
+        .iter()
+        .find(|s| matches!(s.event, Event::Settled))
+        .and_then(|s| s.after.devices["Lap"].synced.id_at("d2"))
+        .expect("the folder's entry");
+    let t = last_settled_changed(&sc, |s| {
+        let lap = s.devices.get_mut("Lap").expect("the device");
+        assert!(lap.tree.hash_at("x").is_some_and(|h| h == "c50"));
+        assert!(lap.listed.values().any(|why| why == "kept_for_ignored"));
+        lap.synced = edited(&lap.synced, |t| {
+            t.entries.insert("x".into(), Kind::Folder);
+            t.ids.insert("x".into(), folder);
+        });
+    });
+    assert!(
+        check_trace(&t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8
+                && v.path.as_deref() == Some("x")
+                && v.expected.starts_with("the synced tree to record")),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The eighth review's note 6: the ruling of 2026-12-05 on a FOLDER
+/// Hearth moves into a folder the device cannot hold ("stays at its
+/// synced place with what is in it, listed `other_name`, its contents
+/// syncing by identity") had a decision-table test only. The checker's
+/// side: the folder `g` moved by the web into `what?` (FAT cannot hold
+/// the name) stays on Phone-1 with `k.txt`; a device that takes them away
+/// instead is reported.
+const FOLDER_INTO_AN_UNHELD_FOLDER: &str = r#"hearth-sync-scenario 2
+seed 20984
+device "Phone-1" fat -18000
+---
+web mkdir "g"
+web create "g/k.txt" c5
+settle
+web mkdir "what?"
+web rename "g" "what?/g"
+settle
+"#;
+
+#[test]
+fn review8_note_6_a_folder_moved_into_a_folder_the_device_cannot_hold_stays() {
+    let sc = Scenario::parse(FOLDER_INTO_AN_UNHELD_FOLDER).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    let (_, phone) = trees_at_settled(&t, 1, "Phone-1");
+    assert_eq!(phone.hash_at("g/k.txt").map(String::as_str), Some("c5"));
+    // The device that takes the folder and its file away, its listing
+    // with them.
+    let away = settled_changed(&sc, 1, |s| {
+        let phone = s.devices.get_mut("Phone-1").expect("the device");
+        phone.tree = edited(&phone.tree, |tree| {
+            tree.entries.remove("g/k.txt");
+            tree.entries.remove("g");
+        });
+        phone.listed.retain(|at, _| at.path() != "g");
+    });
+    assert!(
+        check_trace(&away, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8
+                && v.path.as_deref() == Some("what?/g/k.txt")
+                && v.expected.starts_with("an item this device synced that Hearth moved into a folder it cannot hold stays")),
+        "{}",
+        all_found(&away)
+    );
+    // And so it is with no listing left but the folder's (the model's
+    // reading before the ruling, which nothing reported).
+    let old_reading = settled_changed(&sc, 1, |s| {
+        let phone = s.devices.get_mut("Phone-1").expect("the device");
+        phone.tree = edited(&phone.tree, |tree| {
+            tree.entries.remove("g/k.txt");
+            tree.entries.remove("g");
+        });
+        phone.listed.retain(|at, _| at.path() == "what?");
+    });
+    assert!(
+        check_trace(&old_reading, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8 && v.path.as_deref() == Some("what?/g")),
+        "{}",
+        all_found(&old_reading)
+    );
+}
+
+/// The unread file's ruling on a denied path (the lead, 2026-12-05: "the
+/// disk refuses the read"): Lap's database is lost while its disk denies
+/// the folder `d`; the web edits `d/f`; later Lap's person moves the file
+/// out of the denied place, where it is read: its content, unknown to the
+/// engine, goes up, and Hearth's file stays.
+const UNREAD_DENIED: &str = "hearth-sync-scenario 2\nseed 91\ndevice \"Lap\" ext4 +0\n---\n\
+    web mkdir \"d\"\nweb create \"d/f\" c1\nsettle\nfault \"Lap\" deny \"d\"\nfault \"Lap\" db-deleted\n\
+    web edit \"d/f\" c2\nsettle\n\"Lap\" rename \"d/f\" \"g\"\nsettle\n";
+
+#[test]
+fn ruling_unread_a_file_under_a_denied_path_keeps_its_content_until_read() {
+    let t = run(
+        &Scenario::parse(UNREAD_DENIED).expect("the scenario"),
+        Mutant::None,
+    );
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    let end = &t.steps.last().expect("a step").after.server.tree;
+    assert_eq!(end.hash_at("g").map(String::as_str), Some("c1"));
+    assert_eq!(end.hash_at("d/f").map(String::as_str), Some("c2"));
+}
+
+/// E36's inversion on a volume without birth times (the lead, 2026-12-05,
+/// sync.md 3.4 rule 3: "Where no birth time exists, only the known-child
+/// test applies. A child that moved out is never evidence"). Folders
+/// `A/B` with `A/B/f` (and with `extra`, more in `A`); offline Lap's
+/// person makes `B/A` of `A/B`.
+fn inversion_scene(volume: &str, extra: &str, acts: &str) -> Scenario {
+    let text = format!(
+        "hearth-sync-scenario 2\nseed 96\ndevice \"Lap\" {volume} +0\n---\n\
+         web mkdir \"A\"\nweb mkdir \"A/B\"\nweb create \"A/B/f\" c1\n{extra}settle\n\
+         fault \"Lap\" offline\n{acts}fault \"Lap\" online\nsettle\n"
+    );
+    Scenario::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"))
+}
+
+/// The run of `base`'s acts told with `told`'s (see
+/// [`told_with_other_acts`]), on [`inversion_scene`].
+fn inversion_told(volume: &str, extra: &str, base: &str, told: &str) -> Trace {
+    let run_of = |acts: &str| run(&inversion_scene(volume, extra, acts), Mutant::None);
+    let (b, o) = (run_of(base), run_of(told));
+    let block = |t: &Trace| {
+        let at = |want: &hearth_sync_model::scenario::FaultOp| {
+            t.steps
+                .iter()
+                .position(|s| matches!(&s.event, Event::Fault { fault, .. } if fault == want))
+                .expect("the fault")
+        };
+        let from = at(&hearth_sync_model::scenario::FaultOp::Offline) + 1;
+        let to = at(&hearth_sync_model::scenario::FaultOp::Online);
+        assert!(
+            t.steps[from..to]
+                .iter()
+                .all(|s| matches!(s.event, Event::Person { .. }))
+        );
+        (from, to)
+    };
+    let ((bf, bt), (of, ot)) = (block(&b), block(&o));
+    let end = b.steps[bt - 1].after.devices["Lap"].tree.clone();
+    let names = |t: &Shared| t.entries.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(
+        names(&end),
+        names(&o.steps[ot - 1].after.devices["Lap"].tree)
+    );
+    let mut steps = b.steps[..bf].to_vec();
+    for (j, s) in o.steps[of..ot].iter().enumerate() {
+        let mut after = b.steps[bf - 1].after.clone();
+        after.devices.get_mut("Lap").expect("Lap").tree = if of + j + 1 == ot {
+            end.clone()
+        } else {
+            s.after.devices["Lap"].tree.clone()
+        };
+        steps.push(hearth_sync_model::trace::Step::new(s.event.clone(), after));
+    }
+    steps.extend(b.steps[bt..].iter().cloned());
+    Trace { steps, ..b }
+}
+
+const INVERSION: &str = "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" rename \"A\" \"B/A\"\n";
+const INVERSION_AS_REMADE: &str =
+    "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B/A\"\n";
+
+/// Read on NFS as `A` deleted and made anew at `B/A`: accepted; on ext4
+/// the birth time proves the move, and it is reported.
+#[test]
+fn nfs_an_inversion_may_read_as_the_folder_deleted_and_made_anew() {
+    let is_the_finding = |t: &Trace| {
+        check_trace(t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| {
+                v.guarantee == Guarantee::I1
+                    && v.path.as_deref() == Some("A")
+                    && v.found == "a folder deleted that its person did not delete"
+            })
+    };
+    let ext4 = inversion_told("ext4", "", INVERSION_AS_REMADE, INVERSION);
+    assert!(is_the_finding(&ext4), "{}", all_found(&ext4));
+    let nfs = inversion_told("nfs", "", INVERSION_AS_REMADE, INVERSION);
+    assert_eq!(
+        check_trace(&nfs, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&nfs)
+    );
+}
+
+/// Its companions on NFS: `A` still holding a known file when it moved
+/// (no inversion: the known child is evidence), deleted and made anew,
+/// is reported; so is an inversion read with `A` deleted on Hearth while
+/// `B` was still in it there, `B` and its file made anew (a child lost:
+/// its entry gone with the delete).
+#[test]
+fn nfs_companion_a_folder_with_a_known_child_or_a_child_lost_is_reported() {
+    let holding = inversion_told(
+        "nfs",
+        "web create \"A/g\" c2\n",
+        "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B/A\"\n\"Lap\" create \"B/A/g\" c2\n",
+        INVERSION,
+    );
+    let found = check_trace(&holding, &CheckConfig::plan_defaults());
+    assert!(
+        found.iter().any(|v| v.guarantee == Guarantee::I1
+            && v.path.as_deref() == Some("A")
+            && v.found == "a folder deleted that its person did not delete"),
+        "{}",
+        all_found(&holding)
+    );
+    let lost = inversion_told(
+        "nfs",
+        "",
+        "\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B\"\n\"Lap\" create \"B/f\" c1\n\"Lap\" mkdir \"B/A\"\n",
+        INVERSION,
+    );
+    let deleted_with = |t: &Trace| {
+        check_trace(t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| {
+                v.guarantee == Guarantee::I1
+                    && v.path.as_deref() == Some("A/B")
+                    && v.expected.starts_with(
+                        "a folder deleted on Hearth takes with it only what its person removed",
+                    )
+            })
+    };
+    // (No reading passes it, so the exact reading's finding is what is
+    // reported: `A`, which the person moved, deleted.)
+    assert!(
+        check_trace(&lost, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I1
+                && v.path.as_deref() == Some("A")
+                && v.found == "a folder deleted that its person did not delete"),
+        "{}",
+        all_found(&lost)
+    );
+    assert!(
+        hearth_sync_model::readings::readings(&lost)
+            .iter()
+            .all(&deleted_with),
+        "the inversion's reading of it loses A/B"
+    );
+    // (The same on ext4 with the person's own delete of `A` after the
+    // move: a fault of the checker's own beside the readings, which
+    // passed it.)
+    let lost_ext4 = inversion_told(
+        "ext4",
+        "",
+        "\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B\"\n\"Lap\" create \"B/f\" c1\n\"Lap\" mkdir \"B/A\"\n",
+        INVERSION_AS_REMADE,
+    );
+    assert!(deleted_with(&lost_ext4), "{}", all_found(&lost_ext4));
 }

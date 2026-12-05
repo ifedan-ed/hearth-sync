@@ -1973,13 +1973,13 @@ impl<'a> Listings<'a> {
         }
     }
 
-    /// Whether the device lists a folder kept for the ignored files in
-    /// it (3.14).
-    #[must_use]
-    pub fn keeps_a_folder_for_ignored(&self) -> bool {
+    /// The device's folders it lists kept for the ignored files in them
+    /// (3.14), each as the disk spells its path.
+    pub fn kept_for_ignored(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.device
             .iter()
-            .any(|(_, r)| *r == Reason::KeptForIgnored)
+            .filter(|(_, r)| *r == Reason::KeptForIgnored)
+            .map(|(path, _)| *path)
     }
 
     /// The lead's ruling of 2026-12-04 on seed 21045, case (b): whether

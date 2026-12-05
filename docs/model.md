@@ -2428,6 +2428,24 @@ more of the same kind were found and pinned the same way:
 `plan_ruling_companion_a_kept_creates_*`, the companion inside
 `sim_21031_*`, `sim_20983_companion_*`.
 
+The review's notes. Note 4: the allowance for a conflict copy after a
+download the record did not hold (`outcome::held_unrecorded`) is "after
+a crash", and now asks for one: the device's engine died since the last
+settled point (`review8_note_4_*`; the scene of
+`race_a_conflict_copy_*` now carries the death it described). Note 5:
+the row a kept folder keeps at its last agreed place is excused only as
+that folder's own: at the place the listed folder stands for or one its
+person moved it from (`check::row_of_a_kept_folder`,
+`review8_note_5_*`). Note 6: the checker's side of the ruling on a
+folder Hearth moves into a folder the device cannot hold: an item the
+device synced that Hearth has inside a folder it lists `device_refused`
+is held on the device, through its pair (`check_kept_out_of_unheld_folders`;
+`review8_note_6_*`: the folder taken away with its file, under its own
+listings or under the folder's alone, the model's reading before the
+ruling, which nothing reported). Note 7 (the pause rule read, not
+attacked) names no fault, and none was found; nothing changed. Note 8:
+docs/progress.md is newest first again.
+
 The simulator's seed 43 (and 21101): a conflict copy of a conflict copy
 passed the model's I9, which checked a copy's name for its form and its
 device only; a trace with the engine's one copy named as a copy of a
@@ -2498,7 +2516,11 @@ The stand-in takes up no row for a file it cannot read, holds it, and
 lists Hearth's entry `name_clash`.
 `ruling_unread_a_file_and_hearths_entry_at_its_name_are_two_listed_items`
 (different and equal content) and its companion (the entry listed
-`in_use` as the file's own; a row recorded for the unread file).
+`in_use` as the file's own; a row recorded for the unread file). The
+lost disk's carry-over covers a file under a denied path as well as one
+in use (`ruling_unread_a_file_under_a_denied_path_keeps_its_content_until_read`:
+the file read once its person moved it out goes up, and Hearth's edit
+stays; before, its content read as one a person had replaced).
 
 A volume without birth times, `nfs` (`Volume::Nfs`: ext4's names, no
 birth times, a freed number handed out again; not drawn by the
@@ -2518,6 +2540,27 @@ passes, and reports the exact reading's findings otherwise.
 `nfs_a_mounts_folder_made_again_may_be_read_as_the_known_one`,
 `nfs_a_mounts_folder_with_only_new_names_may_be_read_as_made_again`
 (each wrong on ext4, by a named finding).
+
+E36's inversion on such a volume (the lead, 2026-12-05). The plan,
+sync.md 3.4 rule 3: "For folders, at least one known child must still be
+inside, or, where the system gives a folder's birth time ..., the same
+file id with an unchanged birth time: then it is the same folder
+wherever its children went, so turning A/B into B/A moves A on Hearth
+... Where no birth time exists, only the known-child test applies. A
+child that moved out is never evidence". So on `nfs` a person's move of
+a folder that had known children, all gone from it before it moved
+(within one look), may read as that folder deleted and a new one made
+at the target: the third reading (`readings::inversions`), only where
+the folder was empty when it moved. It loses nothing only if every
+former child keeps its entry where its own move put it; a folder
+deleted on Hearth now takes with it only what its person removed
+(`check_folder_deletes`: an entry the device synced inside it that its
+person moved out first is a finding, on every volume; before, an engine
+that deleted `A` with `B` in it and made `B` anew passed, also on
+ext4). `nfs_an_inversion_may_read_as_the_folder_deleted_and_made_anew`
+(on ext4 still reported); its companions: `A` still holding a known file
+when it moved, deleted and made anew; the inversion with `B` lost in
+`A`'s delete (`nfs_companion_a_folder_with_a_known_child_or_a_child_lost_is_reported`).
 
 ### Readings of the model's own, from the sharded proof on a3cfe0b (2026-12-04)
 
@@ -3103,11 +3146,11 @@ there. What the model does not cover is said here, so that nobody takes
 the gap for strength.
 
 A volume without birth times (2026-12-05): the readings cover a
-mount's folder only. The rules of 3.4 rule 3 that rest on birth times
-elsewhere (`check_folder_deletes`: a deleted folder's entry moved to a
-folder made later; a folder the person moved whose entry was deleted,
-E36's inversion) judge an `nfs` device as any other; the plan's limits
-for those on such a volume are not read yet.
+mount's folder made again and E36's inversion. The other rule of 3.4
+rule 3 that rests on birth times (`check_folder_deletes`: a deleted
+folder's entry moved to a folder made later) judges an `nfs` device as
+any other: the known-child test gives no move to a new folder with no
+known child, so no engine should send one there.
 
 From the fifth review (2026-12-04), note 5: two excuses decide that a
 file is the synced file itself by its content alone (`a_move_unseen`,

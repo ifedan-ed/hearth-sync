@@ -246,6 +246,7 @@ fn check_exact(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_held_edits(trace));
     out.extend(check_rights(trace));
     out.extend(check_moves_undone_unread(trace));
+    out.extend(check_kept_out_of_unheld_folders(trace));
     out.extend(check_e2ee_refusals(trace));
     out.extend(check_mount_moves(trace));
     out.extend(check_mount_roots(trace));
@@ -569,6 +570,73 @@ pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
             }
         }
         history.note(&step.event, before, &step.after);
+    }
+    out
+}
+
+/// The lead's plan ruling of 2026-12-05 (seed 20983, and the folder's
+/// case: "a FOLDER Hearth moves into a folder the device cannot hold
+/// stays at its synced place with what is in it, listed `other_name`, its
+/// contents syncing by identity"). Checked at every settled point: an
+/// entry this device has synced, which Hearth now has inside a folder the
+/// device lists `device_refused` (it cannot hold that name), is held on
+/// the device: some item of its disk stands for Hearth's path (through
+/// its `other_name` pair). A device that took it away, under the folder's
+/// listing alone (the model's reading before the ruling), is reported
+/// (I8; the eighth review's note 6: only the file's case had a checker
+/// companion, and the folder taken away with its file found nothing).
+#[must_use]
+pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    // Per device, every entry it has had a synced row of.
+    let mut ever: BTreeMap<&str, BTreeSet<EntryId>> = BTreeMap::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        for (name, d) in &step.after.devices {
+            ever.entry(name.as_str())
+                .or_default()
+                .extend(d.synced.ids.values().copied());
+        }
+        if !matches!(step.event, Event::Settled) {
+            continue;
+        }
+        let server = &step.after.server.tree;
+        for (name, d) in &step.after.devices {
+            if d.root != RootState::Present {
+                continue;
+            }
+            let listings = Listings::of(d);
+            let unheld = |p: &str| {
+                let mut up = parent_path(p);
+                while !up.is_empty() {
+                    if matches!(listings.hearth_reason(up), Some(Reason::DeviceRefused(_))) {
+                        return true;
+                    }
+                    up = parent_path(up);
+                }
+                false
+            };
+            let known = ever.get(name.as_str());
+            for (path, id) in &server.ids {
+                if !known.is_some_and(|k| k.contains(id)) || !unheld(path) {
+                    continue;
+                }
+                let held = d
+                    .tree
+                    .entries
+                    .keys()
+                    .any(|q| listings.to_hearth(&nfc_path(q)) == *path);
+                if !held {
+                    out.push(violation(
+                        Guarantee::I8,
+                        i,
+                        Some(name),
+                        Some(path),
+                        "an item this device synced that Hearth moved into a folder it cannot hold stays at its synced place, listed other_name with Hearth's place (the lead's plan ruling, 2026-12-05)".into(),
+                        "not on the device".into(),
+                    ));
+                }
+            }
+        }
     }
     out
 }
@@ -3000,6 +3068,33 @@ pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
                     .into(),
                 "a folder deleted that its person did not delete".into(),
             ));
+        } else if by_act {
+            // And what the folder held on Hearth goes with it only where
+            // its person removed that too: an entry this device synced
+            // that its person moved out first (R8's direction on one
+            // side: the move is sent, then the delete) is not deleted
+            // with the folder and made anew, losing its id, versions and
+            // shares (the lead, 2026-12-05, on the inversion read as a
+            // delete: "provided nothing that was in it is deleted or lost
+            // by that").
+            let folder = nfc_path(&w.path);
+            let synced = before.device(dev).map(|d| &d.synced);
+            for (p, id) in &before.server.tree.ids {
+                let inside = *p != folder && is_within(p, &folder);
+                let known = synced.is_some_and(|s| s.path_of(*id).is_some());
+                let taken = removed.get(dev).is_some_and(|ids| ids.contains(id))
+                    || moved_into_departed(before.device(dev), &places.of(dev, *id));
+                if inside && known && !taken {
+                    out.push(violation(
+                        Guarantee::I1,
+                        i,
+                        Some(dev),
+                        Some(p),
+                        "a folder deleted on Hearth takes with it only what its person removed (an item moved out of it keeps its entry)".into(),
+                        format!("deleted with {:?}", w.path),
+                    ));
+                }
+            }
         }
     }
     out
@@ -4705,13 +4800,19 @@ fn synced_as_held(
 /// keeps its synced row at the last agreed place; that row is history,
 /// not a claim that the path holds a folder now." Whether the synced row
 /// at `hearth` is such a one: a folder's, of an entry Hearth no longer
-/// has, while the device lists a folder `kept_for_ignored`. A trace's
-/// synced tree holds one row a path, so the row of the item the device
-/// holds there (Hearth's file, downloaded to the name) cannot show
-/// beside it, and I8 does not ask for it.
+/// has, and the row of the very folder `device` lists `kept_for_ignored`:
+/// at the place that folder stands for, or at one its person moved it
+/// from (`History::earlier_places`; seed 21407: the kept folder was
+/// renamed, its row stays where it was agreed). A folder kept elsewhere
+/// excuses no other row (the eighth review's note 5). A trace's synced
+/// tree holds one row a path, so the row of the item the device holds
+/// there (Hearth's file, downloaded to the name) cannot show beside it,
+/// and I8 does not ask for it.
 fn row_of_a_kept_folder(
+    device: &str,
     d: &crate::trace::DeviceView,
     listings: &Listings<'_>,
+    history: &History,
     server: &PathTree,
     hearth: &str,
 ) -> bool {
@@ -4719,7 +4820,12 @@ fn row_of_a_kept_folder(
         && d.synced
             .id_at(hearth)
             .is_some_and(|id| server.path_of(id).is_none())
-        && listings.keeps_a_folder_for_ignored()
+        && listings.kept_for_ignored().any(|kept| {
+            history
+                .earlier_places(device, kept)
+                .iter()
+                .any(|place| listings.to_hearth(place) == hearth)
+        })
 }
 
 /// I8 (sync.md 2): "After convergence, for every synced path, local
@@ -4816,7 +4922,7 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                     continue;
                 }
                 let recorded = synced_as_held(d, &listings, path, &hearth, kind)
-                    || row_of_a_kept_folder(d, &listings, server, &hearth);
+                    || row_of_a_kept_folder(name, d, &listings, &history, server, &hearth);
                 if !recorded {
                     out.push(violation(
                         Guarantee::I8,
