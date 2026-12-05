@@ -1481,8 +1481,12 @@ fn list_one(
                     | ProblemKind::Denied
                     | ProblemKind::InUse
             );
+            // For a name the device cannot hold, the part of Hearth's
+            // path it cannot hold (`unholdable_part`).
             let (reason_name, top) = if on_device {
                 (name_of(&l), at_root(&l))
+            } else if p.kind == ProblemKind::NameNotHoldable {
+                (unholdable_part(&r, disk.kind()), at_root(&r))
             } else {
                 (name_of(&r), at_root(&r))
             };
@@ -1508,7 +1512,15 @@ fn list_one(
                 p.kind == ProblemKind::NameNotHoldable || (l.is_none() && node.is_some());
             let path =
                 if hearth_side { r.or(l) } else { l.or(r) }.unwrap_or_else(|| p.path.clone());
-            let code = listing_code(p, &name_of(&path), at_root(&path), node, disk.kind());
+            // The name the device cannot hold: the item's own, or, for an
+            // item Hearth moved into a folder the volume cannot hold (the
+            // lead's ruling on quick 20983), that folder's.
+            let name = if p.kind == ProblemKind::NameNotHoldable {
+                unholdable_part(&path, disk.kind())
+            } else {
+                name_of(&path)
+            };
+            let code = listing_code(p, &name, at_root(&path), node, disk.kind());
             let at = if hearth_side && p.kind != ProblemKind::NameRefused {
                 mt::ListedAt::Hearth(path)
             } else {
@@ -1627,6 +1639,23 @@ fn listing_code(
     }
 }
 
+/// The part of a Hearth path the volume cannot hold, for the reason of a
+/// `device_refused` listing: the item's own name where the volume cannot
+/// hold it (or holds it, as an engine name is), else the first folder
+/// above it that the volume cannot hold. The adapter gave the item's own
+/// name always, and a holdable one fell through to `device_too_long`
+/// (quick 20983 on model-fix 76e2486: `what?/f8.txt` was reported to the
+/// model as too long).
+fn unholdable_part(path: &str, volume: VolumeKind) -> String {
+    let own = path.rsplit('/').next().unwrap_or("").to_owned();
+    if volume.holds(own.as_bytes())
+        && let Some(above) = path.split('/').find(|part| !volume.holds(part.as_bytes()))
+    {
+        return above.to_owned();
+    }
+    own
+}
+
 /// Which of the device refusals of docs/model-needs.md a name meets.
 fn device_reason(name: &str, volume: VolumeKind) -> &'static str {
     if name
@@ -1648,6 +1677,7 @@ fn device_reason(name: &str, volume: VolumeKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+
     //! The adapter's own promises to the model (docs/model-needs.md): a
     //! request judged against the device as its step found it, a death as
     //! a step of its device, and Hearth's entry ids in every tree that
@@ -1685,6 +1715,20 @@ mod tests {
             synced: mt::Shared::new(t),
             ..mt::DeviceView::default()
         }
+    }
+
+    /// The reason of a `device_refused` listing is that of the part the
+    /// volume cannot hold: the item's own name, or the folder above it
+    /// (quick 20983: `what?/f8.txt` on fat is `windows_character`, not
+    /// `device_too_long`).
+    #[test]
+    fn a_device_refusal_names_the_part_the_volume_cannot_hold() {
+        let fat = VolumeKind::Fat;
+        let reason = |path: &str| super::device_reason(&super::unholdable_part(path, fat), fat);
+        assert_eq!(reason("what?/f8.txt"), "windows_character");
+        assert_eq!(reason("d/a<b"), "windows_character");
+        assert_eq!(reason("what?/a<b"), "windows_character");
+        assert_eq!(super::unholdable_part("what?/a<b", fat), "a<b");
     }
 
     /// `Step::held` is the device as the step found it, and only where
