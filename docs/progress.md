@@ -15,7 +15,10 @@ row at a refused path; C7 a known mount's folder after a restore, with
 its consequence for `check_mount_moves`, seed 38581). Each with a test in
 tests/proof_seeds.rs (12), all failing on 3b3f891, passing here; merged
 with model-fix 40c1e7e, every suite green (regressions 679), clippy and
-fmt clean. Open: C9, a pause shown during an approval naming a count
+fmt clean. Then C10, new since 2d15e0e (spans on 48b8f13: 1696, 2530,
+3410): the merge's name-clash loop undid stage 8's keeping of a folder
+Hearth moved into one the device cannot hold; its test fails on model-fix
+0032a5e and passes here, every suite green. Open: C9, a pause shown during an approval naming a count
 under the line (10411, 16037, 30253), the guard's (model-fix-guard).
 Built against the contract pin in `CONTRACT`. Logs and the seed table in
 the worktree's .work (seeds-table.md, REPORT-final.md).
