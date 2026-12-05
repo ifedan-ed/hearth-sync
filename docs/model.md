@@ -2671,6 +2671,17 @@ replaced root its person accepted: seed 20711 stays green).
 `review10_readings_finding_1_*`, `_2_*`, `_3_*` (failing on 4a4eca6:
 .work/logs3/rd10-old.log).
 
+### A file read where it is now (the property run's seed 42310; 2026-12-05)
+
+R27's "the disk refuses to read it" asked of every place the file had
+in the window: Lap's `d2/n3`, denied by its path, moved with its folder
+to `d10/d2/n3`, which the disk does not deny, and the resync after a lost
+base read it there and took up its row. Now the refusal is asked where
+the item is now (the last place its renames took it).
+`sim_prop_42310_a_file_moved_out_of_a_denied_path_is_read_at_its_place`
+(failing on 4f5710f: .work/logs3/p42310-old.log); the unread file's
+rulings (`ruling_unread_*`) still pass.
+
 ### An equal file with no row is adopted, not sent again (the simulator's seed 22768; 2026-12-05)
 
 The lead (E84 for the engine): "the engine must adopt, not send again":
