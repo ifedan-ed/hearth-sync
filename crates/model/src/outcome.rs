@@ -61,7 +61,10 @@ use crate::listing::Listings;
 use crate::name::name_key;
 use crate::reconcile::{DeviceContext, MountRule, Settled, perms, reconcile};
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
-use crate::trace::{Event, ListedAt, RootState, Shared, Snapshot, Trace};
+use crate::trace::{
+    EngineAction, Event, ListedAt, Outcome, Request, RequestKind, RootState, Shared, Snapshot,
+    Trace, WriteOp,
+};
 use crate::tree::{Hash, IdTree, Kind, NodeId, PathTree, is_within, nfc_path};
 
 /// The folders device `d` keeps local and lists so, in NFC, with whether
@@ -2054,6 +2057,14 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     .or_default()
                     .push(nfc_path(path));
             }
+            Event::Fault {
+                device,
+                fault: FaultOp::DenyEnd(path),
+            } => {
+                if let Some(paths) = denied.get_mut(device) {
+                    paths.retain(|p| *p != nfc_path(path));
+                }
+            }
             // A file in use (3.10) holds back what is to be done with it
             // while the disk reports it so, as a denied path does.
             Event::Fault {
@@ -2802,6 +2813,29 @@ struct Window {
     /// races/rename-before-finish-answer-lost: an engine that undoes a
     /// person's rename is found here).
     online_acted: bool,
+    /// The mounts (by identity) whose rights some device acted on in the
+    /// window holding others than Hearth's (`History::rights_held_otherwise`
+    /// at one of its engine steps): a change of a share's rights reaches
+    /// a device by its next mounts answer, and the planning round after
+    /// that answer is in the same window, before its settled point. Their
+    /// items are left to the general statement in this window; the rest
+    /// is exact (the ninth review's finding 4 (a): any `share-perms`
+    /// step, of any share, to any rights, ended every exact window for
+    /// the rest of the run).
+    rights_unread: BTreeSet<String>,
+    /// The places (Hearth's paths, NFC) of each write Hearth refused 403
+    /// `no_permission` in the window, a move's source and target: what
+    /// such a write leaves is judged by the 403 rules
+    /// (`check::check_moves_undone_unread`), the item at the place and
+    /// what is below it, and the rest of its mount by the exact outcome. (A 403 set the whole mount aside
+    /// before, and an undo of another rename there passed:
+    /// `ruling_403_companion_a_window_with_a_403_still_reports_an_undo_or_a_loss`.)
+    refused_places: BTreeSet<String>,
+    /// Every rename, move and copy of the window, on either side: (from,
+    /// to). One across the edge of a mount in `rights_unread` makes the
+    /// whole window inexact, its outcome on both sides resting on the
+    /// rights.
+    crossings: Vec<(String, String)>,
 }
 
 impl Window {
@@ -2893,6 +2927,9 @@ impl Window {
             web_acted: false,
             removed_alone: BTreeSet::new(),
             online_acted: false,
+            rights_unread: BTreeSet::new(),
+            refused_places: BTreeSet::new(),
+            crossings: Vec::new(),
         }
     }
 
@@ -2907,6 +2944,7 @@ impl Window {
             self.online_acted = true;
         }
         self.changed.insert(d.to_string());
+        self.note_crossing(act);
         let (Some(spec), Some(seen)) = (trace.scenario.device(d), after.device(d)) else {
             self.clean = false;
             return;
@@ -2922,6 +2960,83 @@ impl Window {
         }
     }
 
+    /// Takes note of what an engine step of `device` (`action`, Hearth as
+    /// `server` before it) shows of the rights: into `rights_unread` the
+    /// mounts whose rights it holds otherwise than Hearth (`history`), and
+    /// into `refused_places` the places of a write Hearth refused 403
+    /// `no_permission`, which shows rights other than the window's merge
+    /// reads at its end (taken, perhaps given back since): those places
+    /// are judged by the 403 rules (`check::check_moves_undone_unread`),
+    /// not by the merge.
+    fn note_rights(
+        &mut self,
+        history: &crate::listing::History,
+        device: &str,
+        action: &EngineAction,
+        server: &crate::trace::ServerView,
+    ) {
+        self.rights_unread
+            .extend(history.rights_held_otherwise(device, server));
+        if let EngineAction::Request(Request {
+            kind,
+            outcome: Outcome::Refused(403, code),
+        }) = action
+            && code == "no_permission"
+        {
+            let places = match kind {
+                RequestKind::Upload { path, .. } => vec![path],
+                RequestKind::Write(write) => match &write.op {
+                    WriteOp::Move(to) => vec![&write.path, to],
+                    _ => vec![&write.path],
+                },
+                _ => Vec::new(),
+            };
+            self.refused_places
+                .extend(places.into_iter().map(|p| nfc_path(p)));
+        }
+    }
+
+    /// Keeps a rename, move or copy among the window's `crossings`.
+    fn note_crossing(&mut self, act: &Act) {
+        if let Act::Rename { from, to } | Act::Copy { from, to } = act {
+            self.crossings.push((nfc_path(from), nfc_path(to)));
+        }
+    }
+
+    /// Whether the window's outcome is exact at its settled point `after`
+    /// once the items of the mounts in `rights_unread`, and those at the
+    /// `refused_places`, are left out: no rename, move or copy crossed the
+    /// edge of one of them.
+    fn exact_beside_rights_unread(&self, after: &Snapshot) -> bool {
+        let unread = |p: &str| {
+            after
+                .server
+                .mount_of(p)
+                .is_some_and(|(_, m)| self.rights_unread.contains(&m.id))
+        };
+        let refused = |p: &str| self.refused_places.iter().any(|r| is_within(p, r));
+        self.crossings
+            .iter()
+            .all(|(from, to)| unread(from) == unread(to) && refused(from) == refused(to))
+    }
+
+    /// Whether the violation `v` of the exact statement is of an item of
+    /// a mount in `rights_unread` (as Hearth's mounts stand at `after`),
+    /// or at one of the `refused_places`: the item there, or what is
+    /// below it. (A conflict copy an edit the rights refuse becomes, R9,
+    /// comes only where the rights read differ from those held, and the
+    /// whole mount is then in `rights_unread`.)
+    fn of_rights_unread(&self, v: &Violation, after: &Snapshot) -> bool {
+        v.path.as_deref().is_some_and(|p| {
+            let p = nfc_path(p);
+            after
+                .server
+                .mount_of(&p)
+                .is_some_and(|(_, m)| self.rights_unread.contains(&m.id))
+                || self.refused_places.iter().any(|r| is_within(&p, r))
+        })
+    }
+
     /// A change on Hearth's side in the window: a web person's act, or a
     /// backend act the scanner reports the same way (R37).
     fn hearth_act(&mut self, act: &Act, after: &Snapshot) {
@@ -2929,6 +3044,7 @@ impl Window {
             self.clean = false;
         }
         self.web_acted = true;
+        self.note_crossing(act);
         let mtime = written_mtime(act, &after.server.tree, None);
         let was = self.remote.clone();
         let ok = apply_act(
@@ -2965,7 +3081,13 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
     // 400, 402, 886).
     let mut blocked_ever = false;
     let mut w = Window::from(&trace.start);
+    // The rights each device holds, by its mounts answers.
+    let mut history = crate::listing::History::default();
     for (i, step) in trace.steps.iter().enumerate() {
+        if let Event::Engine { device, action } = &step.event {
+            w.note_rights(&history, device, action, &trace.before(i).server);
+        }
+        history.note(&step.event, trace.before(i), &step.after);
         match &step.event {
             Event::Person { side, act, applied } => {
                 if !*applied {
@@ -3000,7 +3122,11 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 // the rest of the run, and the merge knows nothing of
                 // either; nor of a file in use (3.10), which ends no
                 // sooner than the run is no longer exact.
-                FaultOp::Deny(_) | FaultOp::NoTrash | FaultOp::InUse(_) | FaultOp::InUseEnd(_) => {
+                FaultOp::Deny(_)
+                | FaultOp::DenyEnd(_)
+                | FaultOp::NoTrash
+                | FaultOp::InUse(_)
+                | FaultOp::InUseEnd(_) => {
                     blocked_ever = true;
                     w.clean = false;
                 }
@@ -3017,14 +3143,13 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
             },
             Event::Admin(a) => {
                 // (So is the encryption policy: what it refuses is kept
-                // back for the rest of the run, contract (p); and a change
-                // of a share's rights, which a device learns only from a
-                // mounts answer, R46 and the lead's 403 ruling.)
+                // back for the rest of the run, contract (p). A change of a
+                // share's rights, which a device learns only from a mounts
+                // answer (R46 and the lead's 403 ruling), is judged item
+                // by item: `Window::rights_unread`.)
                 if matches!(
                     a,
-                    AdminOp::Refuse { .. }
-                        | AdminOp::E2eeRequired { on: true }
-                        | AdminOp::SharePerms { .. }
+                    AdminOp::Refuse { .. } | AdminOp::E2eeRequired { on: true }
                 ) {
                     blocked_ever = true;
                 }
@@ -3035,7 +3160,10 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                     }
                 } else if !matches!(
                     a,
-                    AdminOp::Restart | AdminOp::CursorExpire | AdminOp::EmptyTrash
+                    AdminOp::Restart
+                        | AdminOp::CursorExpire
+                        | AdminOp::EmptyTrash
+                        | AdminOp::SharePerms { .. }
                 ) {
                     w.clean = false;
                 }
@@ -3044,10 +3172,15 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 if w.clean
                     && !blocked_ever
                     && w.changed.len() <= 1
+                    && w.exact_beside_rights_unread(&step.after)
                     && let Some(found) = compare_exact(trace, &w, i)
                 {
                     compared += 1;
-                    out.extend(found);
+                    out.extend(
+                        found
+                            .into_iter()
+                            .filter(|v| !w.of_rights_unread(v, &step.after)),
+                    );
                 }
                 w = Window::from(&step.after);
             }
