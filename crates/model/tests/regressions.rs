@@ -26548,3 +26548,46 @@ fn sim_prop_42310_a_file_moved_out_of_a_denied_path_is_read_at_its_place() {
         all_found(&t)
     );
 }
+
+/// Seeds 66895 and 67303 of the span 66000 on fe7d7da (I8, and I7 for a
+/// loop; a fault of the merge, the same on fa74156). On ext4 Lap holds
+/// `K\u{212a}` (Kelvin sign: `KK` in NFC) synced, and its person renames
+/// Hearth's `kk` to plain `KK`: a second spelling of a name another of
+/// its items has, which Hearth keeps under `kk` (R4, seed 2208). Only the
+/// name waits: the content syncs through the pair both ways (the lead's
+/// ruling on seed 3861). The merge kept both sides' contents as they
+/// were, so the web's edit never came down (66895), and with an edit on
+/// each side the same conflict was made every round (67303). Now the
+/// rows decide the content, and the synced row records it at Hearth's
+/// place.
+const SEED_66895: &str = r#"hearth-sync-scenario 2
+seed 66895
+device "Lap" ext4 +46800
+---
+web mkdir "d2"
+web mkdir "d3"
+"Lap" rename "d3" "d2/d3"
+"Lap" create "d2/d3/K\u{212a}" c6
+web create "d2/d3/kk" c7
+"Lap" rename "d2/d3/kk" "d2/d3/KK"
+web edit "d2/d3/kk" c19
+settle
+"#;
+
+const SEED_67303: &str = r#"hearth-sync-scenario 2
+seed 67303
+device "Lap" ext4 +19800
+---
+"Lap" create "K\u{212a}" c3
+web create "kk" c4
+"Lap" rename "kk" "KK"
+web edit "kk" c12
+"Lap" edit "KK" c14
+settle
+"#;
+
+#[test]
+fn seeds_66895_67303_a_second_spelling_syncs_its_content_through_the_pair() {
+    passes_text(SEED_66895);
+    passes_text(SEED_67303);
+}
