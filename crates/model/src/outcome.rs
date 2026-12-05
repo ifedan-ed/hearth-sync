@@ -923,6 +923,17 @@ struct LostDisk {
 }
 
 impl LostDisk {
+    /// Keeps of the disk only the files at the paths (NFC) `keep` names;
+    /// whether any is left.
+    fn keep_only(&mut self, keep: impl Fn(&str) -> bool) -> bool {
+        let mut disk = self.disk.as_ref().clone();
+        disk.entries.retain(|p, _| keep(&nfc_path(p)));
+        disk.ids.retain(|p, _| keep(&nfc_path(p)));
+        let left = !disk.entries.is_empty();
+        self.disk = std::sync::Arc::new(disk);
+        left
+    }
+
     /// Counts what differs now; only files the disk still holds as they
     /// were at the loss (one the person edited since is the edit's, and
     /// its old content is the person's to replace: seed 17). And a file
@@ -1374,8 +1385,23 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         .iter()
         .map(|(name, d)| (name.clone(), d.tree.clone()))
         .collect();
+    // The devices whose engine died since the last settled point: the
+    // lead's allowance on `crash-replace-file-*` is "after a crash" (the
+    // eighth review's note 4: without one it let a needless copy stay
+    // where a lost answer alone left the record behind).
+    let mut died: BTreeSet<String> = BTreeSet::new();
     for (i, step) in trace.steps.iter().enumerate() {
         note_mount_folders(&mut mount_folders, trace.before(i));
+        match &step.event {
+            Event::Settled => died.clear(),
+            Event::Engine {
+                device,
+                action: crate::trace::EngineAction::Died,
+            } => {
+                died.insert(device.clone());
+            }
+            _ => {}
+        }
         if let Event::Engine {
             device,
             action:
@@ -1625,6 +1651,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // needless conflict copy after a crash is acceptable; a
                 // lost edit never is."
                 if let Side::Device(d) = &side
+                    && died.contains(d)
                     && before
                         .device(d)
                         .is_some_and(|dv| held_unrecorded(dv, &before.server.tree, &file))
@@ -2428,15 +2455,37 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         }
         // What a lost database's disk holds that differs from Hearth as it
         // is now (Hearth may have moved on since the loss).
-        if matches!(step.event, Event::Settled) {
-            lost_disks.clear();
-        }
         // Only until the device's engine acts again: its resync reads
         // Hearth as it is then, and from there on it has history again
         // (seed 6017: Hearth's later delete of a file the resync had
-        // matched is an ordinary delete).
+        // matched is an ordinary delete). Save for a file the disk
+        // refuses to read (in use, or under a denied path): the resync
+        // cannot read it, it has no history
+        // until its read (the lead's ruling of 2026-12-05 on an unread
+        // file: then "different [is] a conflict copy sent"), and what
+        // Hearth does at its name meanwhile is compared with it as at the
+        // loss, past settled points too.
+        let acted = crate::check::engine_device(&step.event);
+        if matches!(step.event, Event::Settled) || acted.is_some() {
+            lost_disks.retain(|dev, lost| {
+                if acted.is_some_and(|a| a != dev) {
+                    return true;
+                }
+                let in_use_here = in_use.get(dev).map_or(&[][..], Vec::as_slice);
+                let denied_here = denied.get(dev).map_or(&[][..], Vec::as_slice);
+                let unread = |p: &str| {
+                    in_use_here.iter().any(|u| u == p)
+                        || denied_here.iter().any(|d| is_within(p, d))
+                };
+                let row_less = |p: &str| {
+                    step.after
+                        .device(dev)
+                        .is_some_and(|d| d.synced.get(p).is_none())
+                };
+                lost.keep_only(|p| unread(p) && row_less(p))
+            });
+        }
         if let Some(dev) = crate::check::engine_device(&step.event) {
-            lost_disks.remove(dev);
             // The engine's own move of a folder above an unsent change
             // takes the change along on the disk (seed 25353: Hearth renamed
             // the folder, the device followed, and the edited file came to
@@ -2968,10 +3017,14 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
             },
             Event::Admin(a) => {
                 // (So is the encryption policy: what it refuses is kept
-                // back for the rest of the run, contract (p).)
+                // back for the rest of the run, contract (p); and a change
+                // of a share's rights, which a device learns only from a
+                // mounts answer, R46 and the lead's 403 ruling.)
                 if matches!(
                     a,
-                    AdminOp::Refuse { .. } | AdminOp::E2eeRequired { on: true }
+                    AdminOp::Refuse { .. }
+                        | AdminOp::E2eeRequired { on: true }
+                        | AdminOp::SharePerms { .. }
                 ) {
                     blocked_ever = true;
                 }

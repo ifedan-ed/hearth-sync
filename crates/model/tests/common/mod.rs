@@ -352,9 +352,10 @@ struct Dev {
     /// The shares that left since this device's last mounts answer: it
     /// does not know yet (the lead on seed 20837).
     untold_leaves: Vec<UntoldLeave>,
-    /// The present mounts (name and place) as this device last read
-    /// them; `None` until its first round, which starts from the run's.
-    mounts_read: Option<Vec<(String, String)>>,
+    /// The present mounts (name, place and rights) as this device last
+    /// read them; `None` until its first round, which starts from the
+    /// run's.
+    mounts_read: Option<Vec<(String, String, u8)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -767,6 +768,19 @@ impl World {
             .map(|n| format!("{folder}{stem} ({n}){ext}"))
             .find(|p| free(p))
             .unwrap_or_else(|| wanted.to_string())
+    }
+
+    /// `admin share-perms`: the share named `mount` gives `perms` from
+    /// now on. Its tag changes, so each device reads the mounts at its
+    /// next round (`mounts_read` holds the rights it read).
+    fn set_share_perms(&mut self, mount: &str, perms: u8) {
+        if let Some(m) = self
+            .mounts
+            .iter_mut()
+            .find(|m| m.name == mount && m.present)
+        {
+            m.perms = perms;
+        }
     }
 
     /// `admin mount-move`: the mount named `mount` moves to `to` on
@@ -1390,6 +1404,7 @@ impl World {
                 self.devs.values_mut().for_each(|d| d.e2ee_retry = true);
             }
             AdminOp::MountMove { mount, to } => self.move_mount(mount, to),
+            AdminOp::SharePerms { mount, perms } => self.set_share_perms(mount, *perms),
             // A change of the policy is an item of the home feed (contract
             // (q)); one that leaves it as it was makes none.
             AdminOp::E2eeRequired { on } => {
@@ -2228,13 +2243,13 @@ impl World {
             .get_mut(name)
             .map_or_default(|d| std::mem::take(&mut d.untold_leaves));
         // (So is any other change of the mounts since the device last
-        // read them: an arrival, a return, a move. The mounts answer
-        // alone tells which, the lead on seed 20645.)
-        let now: Vec<(String, String)> = self
+        // read them: an arrival, a return, a move, a change of rights. The
+        // mounts answer alone tells which, the lead on seed 20645.)
+        let now: Vec<(String, String, u8)> = self
             .mounts
             .iter()
             .filter(|m| m.present)
-            .map(|m| (m.name.clone(), m.path.clone()))
+            .map(|m| (m.name.clone(), m.path.clone(), m.perms))
             .collect();
         let read_before = self.devs.get(name).and_then(|d| d.mounts_read.clone());
         if !untold.is_empty() || read_before.as_ref().is_some_and(|read| *read != now) {
@@ -3003,6 +3018,32 @@ impl World {
                 }
             }
         }
+        // A file the disk refuses to read (in use, a denied path) was not
+        // observed by this round: its row keeps what it held, and after a
+        // lost database it has none (the lead's ruling of 2026-12-05 on
+        // an unread file: "when the read succeeds, equal content is one
+        // item"; R27: a row records what the engine observed).
+        let ns = Namespace::Device(d.ctx.volume);
+        let unread: Vec<NodeId> = d
+            .in_use
+            .keys()
+            .chain(d.denied.iter())
+            .filter_map(|p| lookup(&d.tree, ns, p))
+            .flat_map(|top| d.tree.subtree(top))
+            .filter(|id| d.tree.get(*id).is_some_and(|n| !n.kind.is_folder()))
+            .collect();
+        for id in unread {
+            match (
+                d.base.get(id).map(|n| n.kind.clone()),
+                base.nodes.get_mut(&id),
+            ) {
+                (Some(was), Some(row)) => row.kind = was,
+                (None, Some(_)) => {
+                    base.nodes.remove(&id);
+                }
+                _ => {}
+            }
+        }
         let changed = d.base != base || d.listed != listed;
         d.base = base;
         d.listed = listed;
@@ -3532,8 +3573,15 @@ impl World {
             // simpler stand-in than a real engine, which could still
             // follow Hearth's own changes; the simulator plays it for
             // real).
-            let changes =
-                s.server.get(id) != self.server.get(id) || s.device.get(id) != dev.tree.get(id);
+            // (So is a row the merge would take up for a file the disk
+            // refuses to read: nothing read it, so nothing is known of it
+            // but its listing, the lead's ruling of 2026-12-05 on an
+            // unread file.)
+            let unread_row = matches!(reason.as_str(), "in_use" | "denied")
+                && s.base.get(id) != dev.base.get(id);
+            let changes = s.server.get(id) != self.server.get(id)
+                || s.device.get(id) != dev.tree.get(id)
+                || unread_row;
             if !changes {
                 continue;
             }
@@ -3679,7 +3727,16 @@ impl World {
                 && reason != "no_longer_shared"
                 && (reason != "mount_place_taken" || nfc(h) == *root)
             {
-                listed.insert(ListedAt::Hearth(h.clone()), reason.clone());
+                // (Hearth's entry at the name of a file in use that has no
+                // synced row (a lost database) is another item than the
+                // file, which nothing read: `name_clash` beside the file's
+                // own listing, the lead's ruling of 2026-12-05.)
+                let hearths = if reason == "in_use" && !dev.base.has(*id) {
+                    "name_clash".to_string()
+                } else {
+                    reason.clone()
+                };
+                listed.insert(ListedAt::Hearth(h.clone()), hearths);
             }
             if let (Some(d), Some(h)) = (&device, &hearth) {
                 // (Hearth's old place of an item waiting in a folder

@@ -124,6 +124,7 @@ pub fn shrink(
                             | AdminOp::ShareLeave { .. }
                             | AdminOp::MountMove { .. }
                             | AdminOp::ShareTopRename { .. }
+                            | AdminOp::SharePerms { .. }
                     )
                 )
             });

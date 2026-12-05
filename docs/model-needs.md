@@ -350,9 +350,18 @@ show a folder's birth time wherever its volume has one, which is every
 volume the model knows (statx `btime` on Linux; the creation time on
 macOS, Windows and FAT): a rename keeps it, a new folder gets a new one,
 also when its file id is a reused one. A simulated disk that reuses file
-ids should do so, to exercise the rule. A volume with no birth time
-(where only the known-child test applies) is not in the model's
-`Volume` list; a runner must not play one until it is.
+ids should do so, to exercise the rule. A volume with no birth time is
+`nfs` (`Volume::Nfs`, 2026-12-05: ext4's names, no birth times, a freed
+number handed out again); for a device on it the checker also accepts
+the readings of a mount's folder that the plan's limits leave open
+(`crate::readings`), and a runner shows the disk as on any other.
+
+`admin share-perms "<mount>" <bits>` (2026-12-05) changes the rights a
+share gives: the snapshot's `server.mounts` shows the new `perms` from
+that step, and the step is `Event::Admin(AdminOp::SharePerms)`. What
+the device holds is what its mounts answers said: a runner records every
+`Mounts` request with its outcome, and every refusal with its status
+and code (403 `no_permission` among them), as it does already.
 
 ## Filling it from the engine (docs/observation.md)
 
