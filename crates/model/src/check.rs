@@ -36,7 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::listing::{Facts, History, Listings, Reason};
+use crate::listing::{Facts, History, Listings, Reason, RightsRefusal};
 use crate::name::{hearth_refuses_local, nfc};
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
 use crate::trace::{
@@ -531,8 +531,11 @@ pub fn check_rights(trace: &Trace) -> Vec<Violation> {
 /// that answer"; rights confirmed gone, R18 as written (undone, or listed
 /// `read_only_move`); rights there, sent again. The finding: the device
 /// undoes such a move with no mounts request after the 403 (I10, as the
-/// listing's twin in `untrue_listings`). An undo is an engine step that
-/// moves the item from the move's target back to its source on the disk.
+/// listing's twin in `untrue_listings`), or after a mounts answer that
+/// gives the rights the move needs with no second 403 since (the move is
+/// sent again then; a second 403 against rights just confirmed is undone
+/// by R18). An undo is an engine step that moves the item from the
+/// move's target back to its source on the disk.
 #[must_use]
 pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -544,18 +547,24 @@ pub fn check_moves_undone_unread(trace: &Trace) -> Vec<Violation> {
             && let DiskChange::Moved { from, to } = disk_change(&b.tree, &a.tree)
         {
             let listings = Listings::of(b);
-            let unread = |p: &str| {
-                history
-                    .refused_against_held_rights_unread(device, &listings.to_hearth(&nfc_path(p)))
+            let state = |p: &str| history.rights_refusal(device, &listings.to_hearth(&nfc_path(p)));
+            let found = match (state(&from), state(&to)) {
+                (Some(RightsRefusal::Unread), Some(RightsRefusal::Unread)) => {
+                    Some("no mounts answer since the refusal")
+                }
+                (Some(RightsRefusal::Confirmed), Some(RightsRefusal::Confirmed)) => Some(
+                    "the mounts answer since the refusal gives the rights the move needs, and no second refusal came",
+                ),
+                _ => None,
             };
-            if unread(&from) && unread(&to) {
+            if let Some(why) = found {
                 out.push(violation(
                     Guarantee::I10,
                     i,
                     Some(device),
                     Some(&from),
-                    "after a 403 no_permission against the rights the device holds, the mounts read again before a refused move is undone (the lead's ruling of 2026-12-05 on R18 and R46)".into(),
-                    format!("moved back from {from:?} to {to:?} with no mounts answer since the refusal"),
+                    "a move refused 403 no_permission against the rights the device holds is undone only after the mounts read again take the rights away, or a second 403 against rights just confirmed (the lead's ruling of 2026-12-05 on R18 and R46)".into(),
+                    format!("moved back from {from:?} to {to:?}: {why}"),
                 ));
             }
         }

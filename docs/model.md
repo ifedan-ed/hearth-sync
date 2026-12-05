@@ -2469,6 +2469,15 @@ listing, with no mounts request after such a refusal
 records a refused move at its source and its target).
 `ruling_403_move_a_refused_rename_is_undone_after_a_mounts_read`,
 `ruling_403_move_undone_with_no_mounts_read_after_the_refusal_is_reported`.
+And the false green the ruling exists to close (the lead, the same day):
+undone although the mounts read after the 403 gives the rights the move
+needs, with no second 403 since, is a finding too; after a second 403
+against rights just confirmed the undo is R18's. Each refusal against
+held rights is `Unread`, then `Confirmed` or ended by the answer after
+it, then `Again` (`listing::RightsRefusal`).
+`ruling_403_move_undone_although_the_read_confirms_the_rights_is_reported`
+(with the second 403 it passes; a scratch copy that reads the second
+403 as a first one fails it).
 
 An unread file (the lead, 2026-12-05): "while a file is unread (the disk
 refuses the read), Hearth's different entry at its name is a listed

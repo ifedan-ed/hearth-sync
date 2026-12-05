@@ -23885,6 +23885,14 @@ const RIGHTS_403_MOVE: &str = "hearth-sync-scenario 2\nseed 404\ndevice \"Lap\" 
 /// put in before its mounts read (against the rights it held, all of
 /// them); with `read` false that read taken out.
 fn rights_403_move(read: bool) -> Trace {
+    rights_403_move_with(read, false, false)
+}
+
+/// As [`rights_403_move`], and with `back` the share's rights given back
+/// before Lap's mounts read (its answer gives the rights the move needs,
+/// the simulator's `races/rights-*-back`), with `again` a second 403 for
+/// the move after that read.
+fn rights_403_move_with(read: bool, back: bool, again: bool) -> Trace {
     use hearth_sync_model::trace::{Outcome, Request, RequestKind, Write, WriteOp};
     let mut t = run(
         &Scenario::parse(RIGHTS_403_MOVE).expect("the scenario"),
@@ -23921,6 +23929,21 @@ fn rights_403_move(read: bool) -> Trace {
         ),
     );
     at += 1;
+    if back {
+        for step in &mut t.steps[at..] {
+            if let Some(m) = step.after.server.mounts.get_mut("Team") {
+                m.perms = 31;
+            }
+        }
+    }
+    if again {
+        let refused_again = t.steps[at - 1].event.clone();
+        let after = t.steps[at].after.clone();
+        t.steps.insert(
+            at + 1,
+            hearth_sync_model::trace::Step::new(refused_again, after),
+        );
+    }
     if !read {
         t.steps.remove(at);
     }
@@ -23972,9 +23995,33 @@ fn ruling_403_move_undone_with_no_mounts_read_after_the_refusal_is_reported() {
             .any(|v| v.guarantee == Guarantee::I10
                 && v.path.as_deref() == Some("Team/g")
                 && v.expected.starts_with(
-                    "after a 403 no_permission against the rights the device holds, the mounts read again before a refused move is undone"
-                )),
+                    "a move refused 403 no_permission against the rights the device holds is undone only after"
+                )
+                && v.found.ends_with("no mounts answer since the refusal")),
         "{}",
         all_found(&wrong)
     );
+}
+
+/// The same ruling's other half: the mounts read after the 403 gives the
+/// rights the move needs (the owner gave them back): "Rights allow the
+/// move: the device sends it again". Undone all the same, that is the
+/// finding; undone after a second 403 against the rights just confirmed
+/// is R18's ("undone by R18. No timer").
+#[test]
+fn ruling_403_move_undone_although_the_read_confirms_the_rights_is_reported() {
+    use hearth_sync_model::check::check_moves_undone_unread;
+    let confirmed = rights_403_move_with(true, true, false);
+    let found = check_moves_undone_unread(&confirmed);
+    assert!(
+        found.iter().any(|v| v.guarantee == Guarantee::I10
+            && v.path.as_deref() == Some("Team/g")
+            && v.found.ends_with("the mounts answer since the refusal gives the rights the move needs, and no second refusal came")),
+        "{found:?}"
+    );
+    let twice = rights_403_move_with(true, true, true);
+    assert_eq!(check_moves_undone_unread(&twice), vec![]);
+    // (The rule's other inputs: refused once against rights then taken
+    // away, the undo is R18's.)
+    assert_eq!(check_moves_undone_unread(&rights_403_move(true)), vec![]);
 }

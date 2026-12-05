@@ -391,13 +391,15 @@ pub struct History {
     /// on a 403 against them reads a refusal against these, never against
     /// Hearth's rights of the moment.
     held_rights: std::collections::BTreeMap<(String, String), u8>,
-    /// (Device, Hearth path in NFC) of each write Hearth refused 403
+    /// Per (device, Hearth path in NFC), each write Hearth refused 403
     /// `no_permission` although the rights the device held for its mount
-    /// allowed it, until the device next receives a mounts answer (or a
-    /// write there is carried out): the lead's ruling of 2026-12-05, "the
-    /// device reads the mounts again at once, one read a refusal, and
-    /// plans on that answer". For a move, its source and its target.
-    rights_unread: BTreeSet<(String, String)>,
+    /// allowed it, with where it stands ([`RightsRefusal`]), until the
+    /// mounts answer after it takes the rights away, or a write there is
+    /// carried out: the lead's rulings of 2026-12-05, "the device reads
+    /// the mounts again at once, one read a refusal, and plans on that
+    /// answer" (writes; and moves, R18 with R46). For a move, its source
+    /// and its target.
+    rights_refusals: std::collections::BTreeMap<(String, String), (RequestKind, RightsRefusal)>,
     /// The entries that left Hearth's current files by a delete on a
     /// mount with a trash and without versions (reported `trashed`; the
     /// lead's E61).
@@ -423,6 +425,21 @@ pub struct History {
     /// The entries a device made on Hearth by a create of its own:
     /// (device, entry, the step's number).
     uploads: Vec<(String, EntryId, usize)>,
+}
+
+/// Where a write refused 403 `no_permission` against the rights the
+/// device held stands (the lead's rulings of 2026-12-05 on R46 and R18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightsRefusal {
+    /// The device has received no mounts answer since the refusal.
+    Unread,
+    /// The mounts answer after it gives the rights the write needs: the
+    /// write is sent again; neither a listing for rights nor a move's undo
+    /// is due.
+    Confirmed,
+    /// Refused again after the answer confirmed the rights: "a second
+    /// 403 against rights just confirmed": listed, or a move undone (R18).
+    Again,
 }
 
 /// One rename or move a person carried out on a device, with the synced
@@ -750,7 +767,23 @@ impl History {
             self.held_rights
                 .insert((device.clone(), m.id.clone()), m.perms);
         }
-        self.rights_unread.retain(|(d, _)| d != device);
+        // Each refusal of this device against the rights it held is read:
+        // confirmed where the answer gives the rights it needs, ended
+        // where it takes them away (R18 and the listing by rights hold).
+        let refusals: Vec<((String, String), RequestKind)> = self
+            .rights_refusals
+            .iter()
+            .filter(|((d, _), (_, state))| d == device && *state == RightsRefusal::Unread)
+            .map(|(k, (kind, _))| (k.clone(), kind.clone()))
+            .collect();
+        for (key, kind) in refusals {
+            if self.held_rights_allow(device, &kind, &after.server) {
+                self.rights_refusals
+                    .insert(key, (kind, RightsRefusal::Confirmed));
+            } else {
+                self.rights_refusals.remove(&key);
+            }
+        }
         let now: BTreeSet<String> = after.server.mounts.values().map(|m| m.id.clone()).collect();
         let gone: Vec<String> = self
             .told_mounts
@@ -1411,12 +1444,20 @@ impl History {
                     && self.held_rights_allow(device, &r.kind, &before.server) =>
             {
                 for place in &places {
-                    self.rights_unread.insert((device.clone(), place.clone()));
+                    let key = (device.clone(), place.clone());
+                    let state = match self.rights_refusals.get(&key) {
+                        Some((_, RightsRefusal::Confirmed | RightsRefusal::Again)) => {
+                            RightsRefusal::Again
+                        }
+                        _ => RightsRefusal::Unread,
+                    };
+                    self.rights_refusals.insert(key, (r.kind.clone(), state));
                 }
             }
             crate::trace::Outcome::Done | crate::trace::Outcome::AnswerLost => {
                 for place in &places {
-                    self.rights_unread.remove(&(device.clone(), place.clone()));
+                    self.rights_refusals
+                        .remove(&(device.clone(), place.clone()));
                 }
             }
             _ => {}
@@ -1503,11 +1544,19 @@ impl History {
 
     /// Whether Hearth refused `device`'s write at Hearth's path `path`
     /// (NFC) 403 `no_permission` against the rights the device held, and
-    /// the device has received no mounts answer since (`rights_unread`).
+    /// the device has received no mounts answer since.
     #[must_use]
     pub fn refused_against_held_rights_unread(&self, device: &str, path: &str) -> bool {
-        self.rights_unread
-            .contains(&(device.to_string(), path.to_string()))
+        self.rights_refusal(device, path) == Some(RightsRefusal::Unread)
+    }
+
+    /// Where `device`'s write at Hearth's path `path` (NFC), refused 403
+    /// `no_permission` against the rights it held, stands, if there is one.
+    #[must_use]
+    pub fn rights_refusal(&self, device: &str, path: &str) -> Option<RightsRefusal> {
+        self.rights_refusals
+            .get(&(device.to_string(), path.to_string()))
+            .map(|(_, state)| *state)
     }
 
     /// Whether Hearth refuses writes at `path` (NFC) with `code`.

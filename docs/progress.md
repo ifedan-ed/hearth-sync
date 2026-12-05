@@ -19,6 +19,7 @@ repository.
 | seed 43: no copy of a copy (I9) | 0ba826b's check.rs: 0 findings on the wrong run | `sim_43_*` (2) |
 | 403 against held rights, writes | 0ba826b's checker | `ruling_403_*` (2) |
 | the same for a move (R18/R46) | 0ba826b's checker | `ruling_403_move_*` (2) |
+| a move undone although the read after the 403 confirms the rights | 3f54258's checker; the second 403's allowance by a revert | `ruling_403_move_undone_although_the_read_confirms_the_rights_is_reported` |
 | an unread file: no row, `name_clash` beside it, the copy after the read | 0ba826b's checker; 0ba826b's stand-in | `ruling_unread_*` (2) |
 | `nfs` and its readings | 0ba826b does not know the volume; with the readings switched off the two reading tests fail | `nfs_*` (3) |
 
@@ -27,7 +28,7 @@ New words: `admin share-perms "<mount>" <bits>`, the volume `nfs`
 
 Debug, the test machine, at this commit's tree: fmt and clippy clean;
 lib 110, decision_table 92, mutants 57, properties 2 (default seeds),
-regressions 633, replay 1, rulings 34 passed. Not run on this head yet
+regressions 634, replay 1, rulings 34 passed. Not run on this head yet
 when this entry was written: the release suites and the proof of
 record.
 
