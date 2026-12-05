@@ -19,7 +19,7 @@ the commit; the exact command is each log's first line). The probes are
 ignored tests in crates/model/tests/review11_guard.rs,
 review11_hash.rs and review11_names.rs; each fails at 9dd6134 for its
 finding's own reason, and each has a `review11_holds_*` twin or control
-that passes (not ignored). All of them: `.work/logs/probes-4.log`.
+that passes (not ignored). All of them: `.work/logs/probes-6.log`.
 
 ## Summary
 
@@ -33,7 +33,8 @@ that passes (not ignored). All of them: `.work/logs/probes-4.log`.
 | 6 | Should fix | wrong table | NTFS keys: letters outside the basic plane are joined; NTFS's table is per UTF-16 unit |
 | 7 | Should fix | false red | the device's own download (seed 21844's ruling) is refused for any content the engine once swapped aside |
 | 8 | Must fix | false red, older than the range | the new span 54000 is red: seed 54821, a team folder the person deleted, brought back at the share's return, is not taken for the leftover at its second leave |
-| 9 to 14 | Notes | | the authors' weak points as found; one function for stand-in and checker; mutants |
+| 9 | Must fix | false red | the new span 56000 is red: seed 57715, a file moved out (R8) of a folder an offline device deleted, by a spelling the FAT volume holds as its own, is taken as deleted (I7) |
+| 10 to 15 | Notes | | the authors' weak points as found; one function for stand-in and checker; mutants |
 
 No blocking finding.
 
@@ -256,11 +257,38 @@ new. A false red, but the proof's gate is red until it is fixed: end the
 record when the device's synced tree holds the mount's root again.
 
 Probe `review11_finding_8_seed_54821_a_team_folder_deleted_then_left_twice`.
-Logs: span54000-9dd6134.log, probe-54821.log, probes-5.log.
+Logs: span54000-9dd6134.log, probe-54821.log, probes-6.log.
+
+### 9. Must fix, false red: seed 57715 of the new span
+
+The span 56000-57999 (release, `MODEL_REQUIRE_CELLS=1`, all 40 cells
+reached) fails on seed 57715, shrunk by the run to:
+
+    devices Lap (fat), Desk (ntfs), Phone-1 (ext4)
+    the web makes d11/n2/.../n8; Phone-1 renames d11 to d12
+    the web makes d12/n2/.../n8/Report.pdf c10; Desk goes offline
+    Lap renames d12/n2/.../n8/report.pdf (its volume's spelling of
+    Report.pdf) to report.pdf
+    Desk's person deletes d12/n2/n3, which on Desk still holds the file
+    settle
+
+By R8 the file moved out of the folder the other side deleted survives
+where Lap put it. The stand-in's run ends with `report.pdf` (c10) at the
+root on Hearth and on all three disks, and `d12/n2/n3` gone. The
+checker reports I7: "expected content c10 gone: a person replaced or
+deleted it after seeing it; found it is on Hearth again". It takes
+Desk's delete of the folder for a delete of the file. Which part of the
+I7 "gone" rule misses R8 here (the rename by another spelling on FAT,
+the depth, or the offline device) was not narrowed: the probe prints
+the end state. As with finding 8, the proof's gate stays red until it is
+fixed.
+
+Probe `review11_finding_9_seed_57715_a_file_moved_out_while_an_offline_device_deleted_its_folder`.
+Logs: span56000-9dd6134.log, probe-57715.log, probes-6.log.
 
 ## Notes
 
-9. The authors' own list of the guard's weak points, as found:
+10. The authors' own list of the guard's weak points, as found:
    - "the other side's removals stay in the line within a run": not
      met. 300 of 400 removed by the person (asked, confirmed) and 60
      by the web in the same run: the disk's 60 are reported when the
@@ -280,7 +308,7 @@ Logs: span54000-9dd6134.log, probe-54821.log, probes-5.log.
      found; a removal that overtakes an approved removal is the same
      change, and a replace that overtakes an approved removal is not
      the content shown, which `approved_loss` refuses.
-10. The stand-in and the checker share the guard's arithmetic
+11. The stand-in and the checker share the guard's arithmetic
    (`line_total`, `files_changed_at`, `MountPlaces`; docs/model.md says
    so: "so that the two judges cannot part"). Findings 1, 2 and 5 are
    each invisible to every stand-in-built test for that reason: the
@@ -290,20 +318,46 @@ Logs: span54000-9dd6134.log, probe-54821.log, probes-5.log.
    from the rulings' words independently. A small table of hand-counted
    lines (scene, side, mount, to stay, departed, pending, line) checked
    against `line_total` would be the independent judge here.
-11. The exact outcome by entry identity (`entries_misplaced`,
+12. The exact outcome by entry identity (`entries_misplaced`,
     crates/model/src/outcome.rs) runs only when the path comparison is
     clean and skips an entry Hearth no longer has (the authors' note).
     So an engine that sends a person's rename as a delete and a new
     upload (a new entry at the right path, same content) is not caught
     there. Read only, not run; whether another checker catches it (the
     write conditions, I3) was not tried.
-12. Mutants: see "What ran". [filled below]
-13. The regressions that are hand-edited copies of the test device's
+13. Mutants (each a copy of 9dd6134 with one exact replacement,
+    `.work/mut/mutants.py`; the release suites but properties and replay:
+    lib, decision_table, mass_guard, mutants, proof_seeds, regressions,
+    review9, review10_*, rulings; one log each, `.work/logs/mut-<name>.log`).
+    No test notices:
+    - `heard-kept-never` (`ApprovalWatch::heard_kept` always false: an
+      approval never ends by the device hearing its change went away;
+      the authors' own note, confirmed);
+    - `adopt-any-entry` (the adopt check without "under the same entry
+      still") and `adopt-hearth-now-unchecked` (without "Hearth holds it
+      now"): only `sim_22768` tests the check, and it meets neither;
+    - `hash-never-known-again` (an entry's hash stays unknown after a
+      write through the API gives it one): R19's "held to Hearth's bytes
+      once known" has no test;
+    - `apfs-no-nfc-after-fold` (APFS keys without the second NFC): no
+      pair in the tests needs it;
+    - the tenth review's `known-any-place` (its note 15) is still noticed
+      by nothing.
+    Noticed: `line-departed-zero`, `line-pending-zero`,
+    `line-moves-out-ignored`, `of-row-by-path`,
+    `quiet-approval-never-ends`, `denied-retry-off`, `taken-back-off`,
+    `written-aside-ignored`, `written-db-kept`; and of the tenth review's
+    note 15, `no-strip-in-copy-of` (now by the unit test
+    `a_copy_of_a_copy_is_a_copy_of_the_original`) and
+    `i9-person-names-every-rename` (still only by
+    `review9_finding_5_*`, a review probe made a test).
+    `left-here-removals-ignored` no longer applies (its code changed).
+14. The regressions that are hand-edited copies of the test device's
     runs (the authors' note): the probes here are built the same way
     (trace surgery on the stand-in's runs), and every one has a control
     that is the stand-in's run unedited or edited one way less, which
     passes.
-14. `taken_back` (the tenth review's finding 8) compares a folder by
+15. `taken_back` (the tenth review's finding 8) compares a folder by
     kind only (`a.hash() == b.hash()` is `None == None`): a refused
     folder move "taken back" by a different folder at the old place
     passes. Read only, not run.
@@ -326,14 +380,48 @@ debug and the release suites (debug-9dd6134.log, release-9dd6134.log).
 | 7, one `admin refuse` ends the exact outcome for the run | closed (`review10_refuse_finding_*` and the new `review10_refuse_every_lasting_step_*`); the exact outcome keeps a refused, denied or in-use place aside by its place |
 | 8, a 403 write the person took back still owed (false red) | closed (`review10_rights_finding_2_*`; `taken_back`); see note 14 |
 | 9, the device's own write wider than the ruling | closed for both runs (`review10_rights_finding_6_*`); the fix is too wide the other way (finding 7 here) |
-| notes 12, 15 | 12 closed by the lead's ruling (`review10_mounts_note_12_*`); 15's mutants re-run here (note 12) |
+| notes 12, 15 | 12 closed by the lead's ruling (`review10_mounts_note_12_*`); 15's mutants re-run here (note 13) |
 | note 13 | unchanged: the unfinished probes (`review10_rights_finding_5_*` twice, `_finding_7_*`, two `show_*`, one `holds_*`) still fail and stay ignored (probes-2.log) |
 | note 14 (docs) | the words it quoted ("that had known children") are gone from docs/model.md (grep) |
 
 ## What ran
 
-[filled below]
+All at 9dd6134 unless said; heavy work on syncrun (bench_FIRST=1), the
+x86 machine refusing for disk or full.
+
+- Debug suites (`cargo test -p hearth-sync-model --locked
+  --no-fail-fast`): lib 113, decision_table 92, mass_guard 21, mutants
+  60, proof_seeds 16, properties 2, regressions 689, replay 1,
+  review10_mounts 13, review10_readings 13, review10_refuse 5,
+  review10_rights 17 (8 ignored), review9 39, rulings 34: 1,115 passing
+  (debug-9dd6134.log; mass_guard alone 30 minutes in debug).
+- Release suites (the same with `--release`): the same counts, all
+  passing (release-9dd6134.log).
+- Clippy (`--all-targets -D warnings`) and `cargo fmt --all --check`:
+  clean at 9dd6134 (clippy-fmt-9dd6134.log) and on this branch with
+  the probes (branch-clippy-2.log, branch-fmt-2.log).
+- Property spans (release, `MODEL_SEEDS=2000 MODEL_REPORT_EVERY=1
+  MODEL_REQUIRE_CELLS=1`, `naive_sync_satisfies_every_checker`), seeds
+  not run before (the proof of record ran 0 to 53999):
+  - 54000-55999: red, seed 54821 (finding 8); 40 of 40 cells
+    (span54000-9dd6134.log);
+  - 56000-57999: red, seed 57715 (finding 9); 40 of 40 cells
+    (span56000-9dd6134.log).
+- The probes: probes-1 to probes-6 (probes-6.log is the final one: the
+  9 finding probes fail, the 8 `holds` tests pass); probe-54821.log,
+  probe-57715.log print the two seeds' runs step by step.
+- 17 mutants (note 13).
 
 ## What was not checked
 
-[filled below]
+- Which part of the I7 "gone" rule misses R8 in seed 57715 (finding 9),
+  and whether the fix of finding 8 should also end `roots_missing`.
+- Findings 1 and 2 on the stand-in's side: the stand-in shares the
+  checker's arithmetic, so a fix of the line moves both (note 11).
+- The rest of the 3.5 adopt check's edge (a lost record mid-upload,
+  answers lost), R19 with a hash becoming known for the same etag (the
+  model has no event for the hashing job), APFS and NTFS pairs beyond
+  the measured ones and finding 6.
+- Note 12's identity check and note 15's folder comparison: read only.
+- The debug suites with this branch's new `holds` tests (they ran in
+  release, probes-6.log).
