@@ -249,7 +249,6 @@ fn share_at_keeps(t: &Trace, share: &str, hash: &str) -> bool {
 }
 
 #[test]
-#[ignore = "case (b) fixed (review10_mounts_finding_1_case_b_*); the share at its own place is older than the range and open: the exact outcome does not tell the entries apart"]
 fn review10_mounts_finding_1_a_home_file_moved_through_the_shares_folder_stays_out_of_the_share() {
     // A device that reads the person's acts (d2/n2 into Team/n2, on out to
     // d2/z, a new file Team/n2) as "d2/n2 moved into the share and

@@ -65,7 +65,7 @@ use crate::trace::{
     EngineAction, Event, ListedAt, Outcome, Request, RequestKind, RootState, Shared, Snapshot,
     Trace, WriteOp,
 };
-use crate::tree::{Hash, IdTree, Kind, NodeId, PathTree, is_within, nfc_path};
+use crate::tree::{EntryId, Hash, IdTree, Kind, NodeId, PathTree, is_within, nfc_path};
 
 /// The folders device `d` keeps local and lists so, in NFC, with whether
 /// the hold keeps content too: refused `e2ee_required` (contract (p): the
@@ -2873,6 +2873,13 @@ struct Window {
     remote: IdTree,
     /// Each device's tree, followed act by act.
     local: BTreeMap<String, IdTree>,
+    /// Each node of Hearth's tree at the window's start, to its entry on
+    /// Hearth: the exact outcome tells entries apart by it, not by their
+    /// paths alone (the tenth review's finding 4: a home file moved
+    /// through a share's folder and out again, read as the home entry
+    /// moved into the share and a new file made at home, left the same
+    /// paths and contents).
+    entries: BTreeMap<NodeId, (EntryId, String)>,
     next_id: NodeId,
     /// Devices whose person acted in this window.
     changed: BTreeSet<String>,
@@ -2995,8 +3002,19 @@ impl Window {
             }
             local.insert(name.clone(), tree);
         }
+        let entries = hearth_ids
+            .iter()
+            .filter_map(|(path, node)| {
+                snapshot
+                    .server
+                    .tree
+                    .id_at(path)
+                    .map(|e| (*node, (e, path.clone())))
+            })
+            .collect();
         Window {
             clean,
+            entries,
             remote: hearth,
             base: synced_only,
             local,
@@ -3489,12 +3507,16 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Option<Vec<Violation>> 
         }
     }
     let expected_server = server.to_paths();
-    out.extend(tree_diff(
+    let by_path = tree_diff(
         i,
         None,
         &without_ignored(&expected_server),
         &without_ignored(&after.server.tree),
-    ));
+    );
+    if by_path.is_empty() {
+        out.extend(entries_misplaced(w, &server, after, i));
+    }
+    out.extend(by_path);
     for (name, s) in &devices {
         // A device that was online while the web changed things saw the
         // steps in between; where its volume refuses or clashes a name,
@@ -3637,6 +3659,43 @@ fn device_candidates(s: &Settled) -> Vec<PathTree> {
         trees.truncate(16);
     }
     trees.iter().map(IdTree::to_paths).collect()
+}
+
+/// For [`compare_exact`] at settled point `i`: each entry of Hearth's
+/// tree at the window's start that the outcome (`server`) keeps is at the
+/// outcome's place (within its mount: a move between mounts may give a
+/// new entry, plan 4.3), whatever stands at the paths.
+fn entries_misplaced(w: &Window, server: &IdTree, after: &Snapshot, i: usize) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (node, (entry, was)) in &w.entries {
+        let Some(want) = server.path(*node).map(|p| p.join("/")) else {
+            continue;
+        };
+        let mount = |p: &str| after.server.mount_of(p).map(|(m, _)| m.clone());
+        if mount(was) != mount(&want) || crate::check::ignored_path(&after.server.tree, &want) {
+            continue;
+        }
+        // (An entry Hearth no longer has is no other entry's place: a
+        // device's edit of an entry deleted on Hearth goes up as a new
+        // file at its last synced path, R52 row B, which the merge
+        // keeps as the same node.)
+        let Some(at) = after.server.tree.path_of(*entry).map(|p| nfc_path(p)) else {
+            continue;
+        };
+        if at != nfc_path(&want) {
+            out.push(Violation {
+                guarantee: Guarantee::I7,
+                step: Some(i),
+                device: None,
+                path: Some(want.clone()),
+                expected: format!(
+                    "the model's settled outcome: Hearth's entry {entry} at this path"
+                ),
+                found: format!("the entry at {at:?}"),
+            });
+        }
+    }
+    out
 }
 
 /// The differences between an expected and an observed tree, as
