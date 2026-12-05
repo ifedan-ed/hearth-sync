@@ -685,11 +685,7 @@ impl History {
                 {
                     let place = nfc_path(p);
                     let left = self.left_at.get(&place).map_or(0, |(step, _)| *step);
-                    let removed_since = self
-                        .person_removals
-                        .iter()
-                        .any(|(dv, q, step)| dv == name && is_within(&place, q) && *step > left);
-                    if !removed_since {
+                    if !self.removed_since(name, &place, left) {
                         self.departed_folders.insert((name.clone(), place));
                     }
                 }
@@ -1154,6 +1150,25 @@ impl History {
         });
     }
 
+    /// Whether `device`'s person removed the folder at `place` (NFC), or
+    /// one above it, after step `left`, and the folder there now is not
+    /// that one moved back: a folder its person renamed away and back is
+    /// the same folder (the lead, 2026-12-05, on the tenth review's note
+    /// 12: where the volume tells a folder's identity it is not removed;
+    /// a rename keeps the identity on every volume).
+    fn removed_since(&self, device: &str, place: &str, left: usize) -> bool {
+        let removed = self
+            .person_removals
+            .iter()
+            .any(|(d, p, step)| d == device && is_within(place, p) && *step > left);
+        removed
+            && !self
+                .earlier_places(device, place)
+                .iter()
+                .skip(1)
+                .any(|p| p == place)
+    }
+
     /// The places the device item now at `path` had on `device`'s disk:
     /// `path` itself (in NFC) first, then each earlier place, walking the
     /// person's renames and the engine's moves back from the latest. Every place returned is one
@@ -1414,11 +1429,7 @@ impl History {
             // The folder at the place is the one left behind only while
             // its person has not removed that one since the mount left (a
             // removal before the device was told is `removed_untold`'s).
-            let removed_since = self
-                .person_removals
-                .iter()
-                .any(|(d, p, step)| d == device && is_within(&at, p) && *step > left.0);
-            return (!removed_since).then_some(left);
+            return (!self.removed_since(device, &at, left.0)).then_some(left);
         }
         let mut latest = 0usize;
         for r in self.renames.iter().rev() {
