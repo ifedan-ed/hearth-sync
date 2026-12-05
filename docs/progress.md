@@ -35,9 +35,20 @@ this branch's worktree, `.work/`, each opening with its command line.
   The macOS and Windows code of `hearth_sync_fs::probe` has not been
   compiled here (no standard library for those targets on the test
   machine): the GitHub run is its first build.
-- Next: the GitHub run; the merge into core-fix (schema 17 follows its
-  16; the constant `VolumeRules::WINDOWS` is the main author's to
-  correct); a host that calls the probe (no host is built yet).
+- GitHub run 47487190015 on 18cc597: Linux green (ext4, ext2 without
+  birth times, the full volume), macOS green (APFS answered every
+  expected fact, the predictions among them: 255 UTF-16 units, trailing
+  dot, space and Windows characters kept, 1 ns, both renames; 172 calls,
+  13 ms). Windows compiled; its probe tests did not run (cargo stopped at
+  the known red scene of names). Logs: .work/ci-probe-*.log.
+- The lead's ruling applied here: `VolumeRules::WINDOWS.forms_distinct`
+  is true, the kit's Windows volume compares by code points; E40's
+  Windows scene moved to "holds both" (w1-core-first.log shows the two
+  tests that leaned on the old value failing; w1-core.log all pass).
+  CI's test steps run with `--no-fail-fast`.
+- Next: the GitHub run of this head (Windows' probe and its
+  corrections); the merge into core-fix (schema 17 follows its 16); a
+  host that calls the probe (no host is built yet).
 
 ## 2026-12-05: seed 21773, a second spelling that waited for good (branch core-fix-names, from core-fix 84e1758)
 

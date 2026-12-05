@@ -7,10 +7,7 @@ use super::{
 use crate::names::VolumeRules;
 
 /// Each file system's expected facts build the rules the engine has for
-/// it. NTFS keeps two Unicode forms of a name as two files (measured on
-/// both Windows drives, 2026-12-05), so its facts build `forms_distinct`
-/// where the constant still says otherwise: the lead's ruling corrects
-/// the constant, and this test then compares with the constant itself.
+/// it.
 #[test]
 fn each_file_systems_facts_build_its_rules() {
     assert_eq!(
@@ -27,10 +24,7 @@ fn each_file_systems_facts_build_its_rules() {
     );
     assert_eq!(
         VolumeRules::from_facts(&expected::ntfs()),
-        Ok(VolumeRules {
-            forms_distinct: true,
-            ..VolumeRules::WINDOWS
-        })
+        Ok(VolumeRules::WINDOWS)
     );
 }
 

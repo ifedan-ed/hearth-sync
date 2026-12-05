@@ -134,10 +134,11 @@ pub enum NameCompare {
     /// By code points, each character put through an upper-case table one
     /// to one, with no normalisation, as NTFS and FAT compare (docs/sync.md
     /// 3.8: "different code points are different names"). The Angstrom
-    /// sign and a composed `A` with its ring stand side by side here, while
-    /// an engine given `VolumeRules::WINDOWS` takes them for one name: the
-    /// combination the simulator's FAT and NTFS disks make (seed 21773),
-    /// which `Key` cannot build.
+    /// sign and a composed `A` with its ring stand side by side here, as
+    /// they do on NTFS (measured on two drives, 2026-12-05). What `new`
+    /// makes for a volume with Windows' rules; set `Key` on one to build a
+    /// volume that holds one form (none of the measured systems with
+    /// Windows' rules does).
     CodePoints,
 }
 
@@ -156,7 +157,8 @@ pub struct FakeFs {
     tick: i64,
     rules: VolumeRules,
     /// How a case-insensitive volume compares two names (`NameCompare`):
-    /// `new` makes the engine's own key. Set it before the first file is
+    /// `new` makes `CodePoints` for a volume with Windows' rules (NTFS)
+    /// and the engine's own key for any other. Set it before the first file is
     /// made. A case-sensitive volume compares bytes whatever this says.
     pub names: NameCompare,
     /// The volume id it reports.
@@ -264,7 +266,11 @@ impl FakeFs {
             next: 2,
             tick: 1_000_000_000,
             rules,
-            names: NameCompare::Key,
+            names: if rules.windows_names {
+                NameCompare::CodePoints
+            } else {
+                NameCompare::Key
+            },
             volume: 7,
             capacity: 1 << 40,
             fail_next: None,
@@ -1606,8 +1612,9 @@ mod tests {
     fn a_code_point_volume_keeps_two_forms_and_merges_case() {
         for by_code_point in [false, true] {
             let mut fs = FakeFs::new(VolumeRules::WINDOWS);
-            if by_code_point {
-                fs.names = NameCompare::CodePoints;
+            assert_eq!(fs.names, NameCompare::CodePoints, "Windows' default");
+            if !by_code_point {
+                fs.names = NameCompare::Key;
             }
             fs.write(&["\u{212b}ngstr\u{f6}m"], b"sign");
             fs.write(&["\u{c5}ngstr\u{f6}m"], b"composed");

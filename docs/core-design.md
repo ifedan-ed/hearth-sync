@@ -358,19 +358,22 @@ composed `Å`, NFC against NFD of `été.txt`, ASCII case, and the case of
 a non-ASCII letter (`été`/`ÉTÉ`). It prints whether the second was
 refused as existing or made, the names the folder holds as stored (code
 points), and which file each spelling opens. Then it holds the disk to
-the engine's `VolumeRules` for that system (LINUX, MACOS, WINDOWS; no
-probe picks them yet): where `forms_distinct` is false two forms are one
-name, where `case_insensitive` holds two cases are one, and the second
-create must be refused or reach the first file; otherwise both files
-stand under their own spellings. A disk that answers otherwise fails
-the test, and the rules are changed only by a ruling. On ext4 (the test
-machine, 2026-12-05) all four pairs are two files, as LINUX says. What
-the documentation of the others leads one to expect, not yet run: APFS
-takes all four pairs as one name, as MACOS says; NTFS compares by code
-points through its upper-case table without normalising, so it keeps
-both forms (the first two pairs) while WINDOWS says one name
-(`forms_distinct` false, E40 and R7): that scene is expected to fail on
-Windows until the lead rules.
+the engine's `VolumeRules` for that system (LINUX, MACOS, WINDOWS, the
+constants the probe's facts are compared with, "The volume probe"):
+where `forms_distinct` is false two forms are one name, where
+`case_insensitive` holds two cases are one, and the second create must
+be refused or reach the first file; otherwise both files stand under
+their own spellings. A disk that answers otherwise fails the test, and
+the rules are changed only by a ruling. Measured on 2026-12-05: ext4
+keeps all four pairs as two files, as LINUX says; APFS takes all four as
+one name, as MACOS says; NTFS (D: and the system drive) keeps both forms
+(the first two pairs) as two files and takes both case pairs, accented
+too, as one name. WINDOWS said one name for the forms (E40, R7's
+estimate); the lead's ruling corrected it to `forms_distinct = true`.
+Hearth holds names in NFC and compares them exactly, so two files whose
+names are one in NFC are R4's case on every volume that holds both: the
+first synced, the second listed `name_clash` until the first leaves the
+name.
 
 What the real disks answered (the runs of 2026-12-05 on CI's three
 systems and on the test machine). Each line is asserted by a scene, so
@@ -393,6 +396,8 @@ seen; what is asserted of them is "never" on APFS and NTFS, and on ext4
 | A number seen twice in 4,021 items made in turn | about 3,900 | 4,017 | 0 | 0 |
 | At the name after a save by replacement | new number, new file's birth time | new number | new number, new file's birth time | new number, new file's birth time (not tunnelled) |
 | Change time | moves with a rename and a hidden edit | the same | the same | not read (0) |
+| Two Unicode forms of a name (U+212B / U+00C5; NFC / NFD) | two files | two files | one name | two files |
+| Two cases of a name (ASCII; `é` / `É`) | two files | two files | one name | one name |
 
 Not covered by any test (no such volume or program on the runners): a
 program that sets an item's creation time itself (Windows
@@ -1423,7 +1428,12 @@ real-disk test `crates/fs/tests/real_disk_probe.rs` holds each system's
 disk to them. Measured so far: ext4 on the test machine. The rest of the
 table is from the identity measurements of 2026-12-05 where they asked
 the same question (case, forms, births, numbers) and from the systems'
-documentation otherwise, until the GitHub run of the probe test.
+documentation otherwise. Measured by the probe itself: ext4 and ext2
+(GitHub run 47487190015 and the test machine) and APFS (the same run:
+every row of the APFS column, the name limit of 255 UTF-16 units, kept
+trailing dot, space and Windows characters, a 1 ns grain and both
+renames among them). NTFS's probe has not run yet: that run stopped at
+an earlier failing test binary.
 
 How the rules are built: `VolumeRules::from_facts`, the one function.
 `case_insensitive` from the ASCII pair (the accented pair must agree);
@@ -1444,9 +1454,9 @@ not measured (Windows: no layer has chosen its call) is no refusal.
 
 The constants `VolumeRules::LINUX`, `MACOS`, `WINDOWS` stay as what the
 tests compare built rules with, and as what the test kit's volumes are
-set up from; no host hands one to an engine. `WINDOWS` still says two
-forms are one name; the facts NTFS answers build `forms_distinct = true`
-(the lead's ruling corrects the constant).
+set up from; no host hands one to an engine. Each system's expected
+facts build its constant exactly (`WINDOWS` says two forms are two
+names since the lead's ruling of 2026-12-05).
 
 What is stored, and the check at every start (`engine::startup`,
 `volume_at_start`, before the root guard's marker and volume id):
@@ -1470,7 +1480,9 @@ What is stored, and the check at every start (`engine::startup`,
   other way out is `confirm_replaced_root`: the root is set up again as a
   new disk (every base dropped, R5) and this start's facts are stored.
 
-Cost: 138 calls to the disk on ext4, all in the scratch folder, under a
+Cost: 138 calls to the disk on ext4 (144 in the GitHub run, where a
+reuse try missed once; 172 on APFS, whose reuse question takes all its
+tries), all in the scratch folder, under a
 millisecond on the test machine (the real-disk test prints both); once
 per start, never during a run. A probe killed midway leaves its scratch
 folder, which the next probe removes by its exact name before it begins;
@@ -1558,17 +1570,13 @@ folders without write permission (`FakeFs::read_only`) refuse a change of
 their entries and answer `may_write_in` false; a real disk reads that
 from the folder's mode and ACL.
 
-The fake's case-insensitive volume compares names by the engine's own
-key (NFC, then simple case folding) unless a test sets `FakeFs::names`
-to `NameCompare::CodePoints`: then it compares as NTFS and FAT do, by
-code points through an upper-case table with no normalisation, so two
-Unicode forms of one name are two files on it. That is for the one
-combination the default cannot build: a disk that keeps two spellings
-an engine given `VolumeRules::WINDOWS` takes for one name (the
-simulator's FAT and NTFS disks, seed 21773; `tests/names_by_code_point.rs`).
-Whether a real NTFS volume answers so, and whether the engine's rules
-should then say so, is for the real-disk tests (under "A folder's
-identity") and a ruling, not the fake's to decide.
+The fake's volume with Windows' rules compares names as NTFS does, by
+code points through an upper-case table with no normalisation
+(`NameCompare::CodePoints`), so two Unicode forms of one name are two
+files on it, as measured on NTFS (the lead's ruling of 2026-12-05). Its
+other case-insensitive volume (macOS' rules) compares by the engine's
+own key (NFC, then simple case folding), as APFS does. A test may set
+`FakeFs::names` to build the other combination.
 
 ### `Remote`: Hearth's sync API
 

@@ -1,5 +1,42 @@
 # Decisions
 
+## 2026-12-05: NTFS keeps two Unicode forms of a name as two files: `VolumeRules::WINDOWS` says so (the lead's ruling on the real-disk measurements)
+
+Measured by `two_spellings_of_a_name_are_what_the_engines_rules_say`
+(crates/fs/tests/real_disk_identity.rs) on GitHub's runners (run
+47484141136; the ext4 column also on the test machine):
+
+| Pair | ext4 | APFS | NTFS (D: and C:) |
+| --- | --- | --- | --- |
+| Angstrom sign U+212B / composed U+00C5 | two files | one name | two files |
+| `été.txt` in NFC / in NFD | two files | one name | two files |
+| `report.txt` / `REPORT.txt` | two files | one name | one name |
+| `été.txt` / `ÉTÉ.txt` | two files | one name | one name |
+
+NTFS compares names by code points through its upper-case table and
+normalises nothing; the constant said two forms were one name there
+(E40, R7's estimate). The ruling: `WINDOWS.forms_distinct = true`. With
+it:
+
+- The test kit's volume with Windows' rules compares by code points
+  (`NameCompare::CodePoints`) by default, so the kit holds both forms as
+  NTFS does.
+- The plan's rows decide what follows: Hearth holds names in NFC and
+  compares them exactly, so two files whose names are one in NFC are
+  R4's case on every volume that holds both: the first synced, the
+  second listed `name_clash` until the first leaves the name. On such a
+  volume a file of Hearth's comes down beside the device's other
+  spelling where the folder takes no upload (E40's rule for ext4).
+- Changed expectations: E40's scene on Windows' rules moves from "holds
+  one spelling" (the device keeps its file, Hearth's listed
+  `name_clash`) to "holds both" (Hearth's comes down under its own
+  spelling beside the device's, which is listed `read_only_create`); the
+  kit's own test of the code-point volume checks the new default;
+  `volume::tests::each_file_systems_facts_build_its_rules` compares the
+  NTFS facts with the constant itself. The scenes of seed 21773
+  (`tests/names_by_code_point.rs`) hold unchanged: they ran on a
+  code-point disk already. No other scene leaned on the old value.
+
 ## 2026-12-05: the engine's rules for names are built from what the volume answers (the set-up probe, docs/sync.md 3.8; the lead's rulings)
 
 Before: a host handed the engine one of three constants
@@ -30,10 +67,8 @@ probe", has what is measured and how.
   record of another set is compared on the facts both hold only: a
   question added is never a stop. The lead's addition.
 - The constants stay as what tests compare built rules with and what the
-  kit's volumes are set up from. The NTFS facts build
-  `forms_distinct = true`; the constant `WINDOWS` still says false until
-  the main author applies the ruling that corrects it. Nothing here
-  changes it.
+  kit's volumes are set up from; each system's expected facts build its
+  constant exactly (`WINDOWS` corrected by the entry above).
 - Name questions the probe does not ask: the Windows device names (`CON`
   opens the console on Windows, so it is not made); `windows_names`
   refuses them whenever any Windows name is not kept as given, which can

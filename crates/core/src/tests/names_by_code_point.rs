@@ -1,8 +1,12 @@
 //! Seed 21773 of the simulator and its neighbours: a volume that keeps
 //! names by code point (NTFS and FAT: an upper-case table, no
-//! normalisation; the kit's `fs::NameCompare::CodePoints`) under an engine
-//! given `VolumeRules::WINDOWS`, which takes two Unicode forms of one name
-//! for one name. The person makes two (or three) such spellings in one
+//! normalisation; the kit's `fs::NameCompare::CodePoints`, what the kit's
+//! Windows volume is) under an engine given `VolumeRules::WINDOWS`. When
+//! the seed was found, WINDOWS took two Unicode forms of one name for one
+//! name; since the lead's ruling of 2026-12-05 it says two, as NTFS
+//! measured, and the scenes hold under either: Hearth holds names in NFC,
+//! so two spellings that are one in NFC are R4's case on any volume that
+//! holds both. The person makes two (or three) such spellings in one
 //! folder; the disk keeps them all, the engine syncs one and lists the
 //! others `name_clash`. A clash is decided afresh at each plan: once the
 //! holder leaves the name (Hearth renames it within the folder or out of
@@ -76,7 +80,7 @@ fn shown(w: &World, e: &Engine<MemStore>) -> String {
 /// folder's change reported. Settled: one went up, the rest are listed.
 fn scene(seed: u64, spellings: &[(&str, &[u8])]) -> (World, Engine<MemStore>) {
     let (mut w, mut e) = setup(seed, VolumeRules::WINDOWS);
-    w.fs.names = NameCompare::CodePoints;
+    assert_eq!(w.fs.names, NameCompare::CodePoints, "the kit's NTFS");
     w.remote.client_mkdir(&["d1"]);
     settle(&mut w, &mut e);
     for (name, bytes) in spellings {
