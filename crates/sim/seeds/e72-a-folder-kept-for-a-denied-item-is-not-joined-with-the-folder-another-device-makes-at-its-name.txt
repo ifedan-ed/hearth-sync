@@ -1,8 +1,8 @@
 # found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20530, shrunk 29 -> 15 ops with the simulator's R44 fix, then cut by hand to 8), as E72: Lap's person edits n1.md/n2.txt and the disk then denies Lap the folder n1.md (Lap lists n1.md/n2.txt denied); Desk makes n1.md a file (Hearth deletes the folder); Work, offline, had made n1.md/n4.md and on coming back moves Desk's file aside as a conflict copy and makes the folder n1.md again on Hearth with n4.md in it. Lap keeps its folder listed holds_listed ("Hearth deleted this folder") beside Hearth's folder at the same name, which it lists name_clash and never takes in: n4.md never reaches Lap, where R44 as the lead ruled it (decisions 2026-11-30) makes the kept folder Hearth's folder at that name (both judges).
 # fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
-# outcome: pass
-# detail: listed HoldsListed, which is not so: not a folder on the device alone holding a listed item
-# status: fixed
+# reopened: on sim-final 09d2c50 (core-fix 284ffdc, model-fix cd3c5bd) the model alone finds I3 at n1.md/n2.txt, with the world and the engine clean (M7, with the model's author; .work/logs/m4-09d2c50-archive.log).
+# outcome: I3 no remote write without a seen condition[Model] @"n1.md/n2.txt"
+# status: open
 hearth-sync-scenario 2
 seed 20530
 device "Lap" ext4 +46800
