@@ -2246,6 +2246,30 @@ impl<'r> World<'r> {
     /// R1 count (MQ12: an approved item changed since its confirmation
     /// counts afresh): the web's reaches every device, a device's its own.
     fn note_item_changed(&mut self, side: &Side, act: &Act) {
+        // The person's edit of a synced file whose replace by Hearth's
+        // content is already waiting on Hearth: the device may have
+        // counted that replace for R1 before it sees the edit
+        // (`Witness::edited_over_waiting`).
+        if let (Side::Device(name), Act::Edit { path, .. } | Act::Retype { path, .. }) = (side, act)
+        {
+            let h = self.hearth.borrow();
+            let d = self.device_index(name);
+            let dev = &mut self.devices[d];
+            let waiting = dev.obs.as_ref().and_then(|obs| {
+                let n = obs
+                    .nodes
+                    .iter()
+                    .find(|n| n.local_path.as_ref().is_some_and(|l| l.display() == *path))?;
+                let base = n.synced.as_ref().and_then(|s| s.hash)?;
+                let entry = n.remote.as_ref()?.id.0.parse::<u64>().ok()?;
+                let at = h.path_of(entry)?;
+                let there = h.person_tree().get(&at).copied().flatten()?.0;
+                (there != base).then(|| (n.mount.0.clone(), format!("node {}", n.node.0)))
+            });
+            if let Some((mount, item)) = waiting {
+                dev.witness.edited_over_waiting(&mount, item);
+            }
+        }
         let paths: Vec<&String> = match act {
             Act::Edit { path, .. } | Act::Retype { path, .. } | Act::Delete { path } => vec![path],
             Act::Rename { from, to } => vec![from, to],
