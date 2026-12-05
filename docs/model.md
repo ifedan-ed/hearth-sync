@@ -2448,7 +2448,19 @@ device hold some item at the target's place, so a home file nobody
 moved could be moved into the share at the name of a file the person
 made there. The item there must be that entry's file, moved there by
 its person from the entry's synced place (`History::earlier_places`).
-`review9_finding_2_a_home_file_nobody_moved_is_not_moved_into_the_share`.
+`review9_finding_2_a_home_file_nobody_moved_is_not_moved_into_the_share`. And a
+false red of the same rule (the simulator's
+`outside-check/b-a-share-kept-at-its-old-place-*`): where the engine's
+synced rows follow Hearth's move of the mount at once while its folder
+stays at the old place, the mount's folder is the one the device knows
+as the mount's root (`History::known_folders_of`), not the root's row
+(`kept_share_takes_what_is_put_into_it_when_the_rows_follow_hearth`).
+
+A deny ends (2026-12-05): `fault <device> deny-end <path>` (`FaultOp::DenyEnd`);
+the simulator lifts every denial at a settle, and the model held a deny
+for the rest of the run, judging reads that then succeeded as refused
+(its seeds 21655, 21844). `a_deny_ends_and_the_read_pairs_equal_content`,
+with its companion (no end: a row for the unread file still reported).
 
 A quota listing from a 507 (finding 2): "true from the moment the
 device received a 507 for that owner until its retry is due". The 507
@@ -3063,6 +3075,10 @@ store, which is what that version meant. After `---`:
 An act whose target is missing when it runs is skipped and recorded so;
 shrinking and timing may remove what an act needed.
 
+
+Words of 2026-12-05: the volume `nfs` in a `device` line (no birth
+times, ext4's names); `admin share-perms "<mount>" <bits>` (a share's
+rights change); `fault "<device>" deny-end "<path>"` (a denial ends).
 ## The generator
 
 `generate(seed, config)` makes one to three devices on random volumes

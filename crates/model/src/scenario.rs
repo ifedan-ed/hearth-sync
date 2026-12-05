@@ -293,8 +293,13 @@ pub enum FaultOp {
     Crash(u32),
     /// The disk is full at the n-th write.
     DiskFull(u32),
-    /// Permission denied on this path (locally).
+    /// Permission denied on this path (locally), until `DenyEnd` of the
+    /// same path.
     Deny(String),
+    /// The denial of this path ends: the disk lets the engine read and
+    /// write there again (the simulator lifts every denial at the start
+    /// of a settle and records this event for each).
+    DenyEnd(String),
     /// From now on the disk reports the file at this path in use by
     /// another program (sync.md 3.10, "File in use"; 7.3: "a file locked
     /// by another program"), until `InUseEnd` of the same path.
@@ -591,6 +596,7 @@ pub fn op_text(op: &Op) -> String {
                 FaultOp::Crash(n) => format!("fault {d} crash {n}"),
                 FaultOp::DiskFull(n) => format!("fault {d} disk-full {n}"),
                 FaultOp::Deny(p) => format!("fault {d} deny {}", quote(p)),
+                FaultOp::DenyEnd(p) => format!("fault {d} deny-end {}", quote(p)),
                 FaultOp::InUse(p) => format!("fault {d} in-use {}", quote(p)),
                 FaultOp::InUseEnd(p) => format!("fault {d} in-use-end {}", quote(p)),
                 FaultOp::Skew(s) => format!("fault {d} skew {s:+}"),
@@ -750,6 +756,7 @@ fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
                 ["crash", n] => FaultOp::Crash(num(n)?),
                 ["disk-full", n] => FaultOp::DiskFull(num(n)?),
                 ["deny", p] => FaultOp::Deny((*p).to_string()),
+                ["deny-end", p] => FaultOp::DenyEnd((*p).to_string()),
                 ["in-use", p] => FaultOp::InUse((*p).to_string()),
                 ["in-use-end", p] => FaultOp::InUseEnd((*p).to_string()),
                 ["skew", s] => FaultOp::Skew(s.parse().map_err(|_| format!("bad skew {s:?}"))?),

@@ -1988,9 +1988,8 @@ impl World {
                 FaultOp::LoseAnswer(_) => d.lose_next_answer = true,
                 FaultOp::Crash(_) => d.crash_next_round = true,
                 FaultOp::DiskFull(_) => d.disk_full_next = true,
-                FaultOp::Deny(p) => {
-                    d.denied.insert(nfc(p));
-                }
+                FaultOp::Deny(p) => _ = d.denied.insert(nfc(p)),
+                FaultOp::DenyEnd(p) => _ = d.denied.remove(&nfc(p)),
                 // Only a file the disk has can be in use; at a path with
                 // none the fault does nothing.
                 FaultOp::InUse(p) => {

@@ -2054,6 +2054,14 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     .or_default()
                     .push(nfc_path(path));
             }
+            Event::Fault {
+                device,
+                fault: FaultOp::DenyEnd(path),
+            } => {
+                if let Some(paths) = denied.get_mut(device) {
+                    paths.retain(|p| *p != nfc_path(path));
+                }
+            }
             // A file in use (3.10) holds back what is to be done with it
             // while the disk reports it so, as a denied path does.
             Event::Fault {
@@ -3000,7 +3008,11 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 // the rest of the run, and the merge knows nothing of
                 // either; nor of a file in use (3.10), which ends no
                 // sooner than the run is no longer exact.
-                FaultOp::Deny(_) | FaultOp::NoTrash | FaultOp::InUse(_) | FaultOp::InUseEnd(_) => {
+                FaultOp::Deny(_)
+                | FaultOp::DenyEnd(_)
+                | FaultOp::NoTrash
+                | FaultOp::InUse(_)
+                | FaultOp::InUseEnd(_) => {
                     blocked_ever = true;
                     w.clean = false;
                 }

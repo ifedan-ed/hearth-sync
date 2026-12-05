@@ -24890,3 +24890,128 @@ fn review9_finding_2_a_home_file_nobody_moved_is_not_moved_into_the_share() {
         all_found(&t)
     );
 }
+
+/// A deny ends (2026-12-05: the simulator lifts every denial at the
+/// start of a settle, and the model had no word for it, so it judged
+/// reads that then succeeded as refused: its seeds 21655 and 21844).
+/// Lap's database is lost while `d` is denied; the denial ends; Lap reads
+/// `d/f`, whose content equals Hearth's, and the two are one item again.
+#[test]
+fn a_deny_ends_and_the_read_pairs_equal_content() {
+    let text = "hearth-sync-scenario 2\nseed 92\ndevice \"Lap\" ext4 +0\n---\n\
+        web mkdir \"d\"\nweb create \"d/f\" c1\nsettle\nfault \"Lap\" deny \"d\"\n\
+        fault \"Lap\" db-deleted\nsettle\nfault \"Lap\" deny-end \"d\"\nsettle\n";
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    // While denied: no row; after the end: the row.
+    let lap = |n: usize| {
+        t.steps
+            .iter()
+            .filter(|s| matches!(s.event, Event::Settled))
+            .nth(n)
+            .map(|s| s.after.devices["Lap"].synced.hash_at("d/f").cloned())
+            .expect("that settled point")
+    };
+    assert_eq!(lap(1), None);
+    assert_eq!(lap(2).as_deref(), Some("c1"));
+    // Its companion: without the end, a row recorded for the unread file
+    // is still reported.
+    let mut still = t.clone();
+    still.steps.retain(|s| {
+        !matches!(
+            &s.event,
+            Event::Fault {
+                fault: hearth_sync_model::scenario::FaultOp::DenyEnd(_),
+                ..
+            }
+        )
+    });
+    assert!(
+        check_trace(&still, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I3
+                && v.path.as_deref() == Some("d/f")
+                && v.found.ends_with("(the disk refuses to read it)")),
+        "{}",
+        all_found(&still)
+    );
+}
+
+/// The simulator's `outside-check/b-a-share-kept-at-its-old-place-*` (a
+/// false red of case (b)'s rule): Hearth moves the share `Team` to `Crew`
+/// while the person's own `Crew` holds a file, so the share's folder is
+/// kept at `Team`; the person puts a new file into `Team` and moves the
+/// home file `d2/move.txt` into it: both go into the share. The engine's
+/// synced rows follow Hearth's move at once (the root's row at `Crew`)
+/// while its folder stays at `Team`; the rule took the mount's folder
+/// from the root's row alone, found none, and reported both writes (I3).
+/// It now takes the folder the device knows as the mount's root.
+fn kept_share_scene() -> Scenario {
+    Scenario::parse(
+        "hearth-sync-scenario 2\nseed 0\ndevice \"Lap\" ext4 +0\n\
+         mount \"Team\" trash=yes versions=yes perms=31 at-start=yes kind=share\n---\n\
+         web create \"Team/a.txt\" c1\nweb mkdir \"d2\"\nweb create \"d2/keep.txt\" c2\n\
+         web create \"d2/move.txt\" c3\nsettle\nfault \"Lap\" offline\n\"Lap\" mkdir \"Crew\"\n\
+         \"Lap\" create \"Crew/mine.txt\" c4\nadmin mount-move \"Team\" \"Crew\"\nfault \"Lap\" online\nsettle\n\
+         \"Lap\" create \"Team/new.txt\" c5\n\"Lap\" rename \"d2/move.txt\" \"Team/move.txt\"\nsettle\n",
+    )
+    .expect("the scenario")
+}
+
+/// The stand-in's run of [`kept_share_scene`] with Lap's synced rows of
+/// the share at Hearth's place (`Crew`) from the mount's move on, as an
+/// engine whose rows follow Hearth shows them.
+fn kept_share_rows_follow() -> Trace {
+    let mut t = run(&kept_share_scene(), Mutant::None);
+    let moved = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(
+                &s.event,
+                Event::Admin(hearth_sync_model::scenario::AdminOp::MountMove { .. })
+            )
+        })
+        .expect("the mount's move");
+    for s in &mut t.steps[moved..] {
+        let lap = s.after.devices.get_mut("Lap").expect("Lap");
+        lap.synced = edited(&lap.synced, |tree| {
+            let rows: Vec<String> = tree
+                .entries
+                .keys()
+                .filter(|p| *p == "Team" || p.starts_with("Team/"))
+                .cloned()
+                .collect();
+            for from in rows {
+                let to = format!("Crew{}", &from["Team".len()..]);
+                if let Some(k) = tree.entries.remove(&from) {
+                    tree.entries.insert(to.clone(), k);
+                }
+                if let Some(id) = tree.ids.remove(&from) {
+                    tree.ids.insert(to, id);
+                }
+            }
+        });
+    }
+    t
+}
+
+#[test]
+fn kept_share_takes_what_is_put_into_it_when_the_rows_follow_hearth() {
+    let t = kept_share_rows_follow();
+    let end = &t.steps.last().expect("a step").after.server.tree;
+    assert_eq!(end.hash_at("Crew/new.txt").map(String::as_str), Some("c5"));
+    assert_eq!(end.hash_at("Crew/move.txt").map(String::as_str), Some("c3"));
+    assert!(
+        !check_trace(&t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.expected.starts_with(INTO_THE_MOUNT)),
+        "{}",
+        all_found(&t)
+    );
+}
