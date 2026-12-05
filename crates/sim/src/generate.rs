@@ -544,8 +544,18 @@ fn rights_scenarios() -> Vec<(String, Scenario)> {
 /// gone, and then R18 decides).
 fn rights_move_scenarios() -> Vec<(String, Scenario)> {
     let acts = [
-        ("rename", "\"Lap\" rename \"Team/f.txt\" \"Team/g.txt\"\n", "Team/g.txt", 1),
-        ("move", "\"Lap\" rename \"Team/f.txt\" \"Team/d/f.txt\"\n", "Team/d/f.txt", 2),
+        (
+            "rename",
+            "\"Lap\" rename \"Team/f.txt\" \"Team/g.txt\"\n",
+            "Team/g.txt",
+            1,
+        ),
+        (
+            "move",
+            "\"Lap\" rename \"Team/f.txt\" \"Team/d/f.txt\"\n",
+            "Team/d/f.txt",
+            2,
+        ),
     ];
     let mut out = Vec::new();
     for (word, act, to, refused_between) in acts {
