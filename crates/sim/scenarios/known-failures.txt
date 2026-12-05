@@ -1,0 +1,6 @@
+# Named scenes that fail for a written-up reason (docs/sim-findings.md).
+# R18b: the lead's ruling of 2026-12-05 on a move refused 403 against held
+# rights (sent again once the mounts read shows the rights back); the
+# engine's change is being built.
+races/rights-move-refused-2 R18b expect[Run]
+races/rights-rename-refused-1 R18b expect[Run]
