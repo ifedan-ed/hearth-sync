@@ -676,8 +676,11 @@ fn passes_text(text: &str) {
 /// longer asked about.
 #[test]
 fn proof_seed_10411_a_pause_during_an_approval_names_only_counts_over_the_line() {
-    passes_text(
-        "hearth-sync-scenario 2\nseed 10411\ndevice \"Lap\" ntfs +19800\ndevice \"Desk\" ext4 +0\n---\n\
+    passes_text(SEED_10411);
+}
+
+/// The scenario of seed 10411 (shrunk), as the proof run kept it.
+const SEED_10411: &str = "hearth-sync-scenario 2\nseed 10411\ndevice \"Lap\" ntfs +19800\ndevice \"Desk\" ext4 +0\n---\n\
          web create \"n1\" c2\n\
          web mkdir \"d7\"\n\
          web create \"d7/n3\" c8\n\
@@ -789,6 +792,4 @@ fn proof_seed_10411_a_pause_during_an_approval_names_only_counts_over_the_line()
          confirm \"Desk\"\n\
          confirm \"Desk\"\n\
          confirm \"Lap\"\n\
-         settle\n",
-    );
-}
+         settle\n";

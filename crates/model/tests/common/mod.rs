@@ -5365,26 +5365,8 @@ impl World {
         // 30253: one approved replace (another device's edit of `n1`) was
         // left in the disk's window, and the pause named it at 1 of 53.
         let still_asked = |key: &(bool, String)| {
-            approved.get(key).is_some_and(|files| !files.is_empty()) && {
-                let mut window = MassCounts::new();
-                for counts in [&with, approved] {
-                    if let Some(files) = counts.get(key) {
-                        window
-                            .entry(key.clone())
-                            .or_default()
-                            .extend(files.iter().copied());
-                    }
-                }
-                !self
-                    .past_thresholds(
-                        &dev.base,
-                        &dev.remote_view,
-                        &dev.mass.items,
-                        &window,
-                        &pending,
-                    )
-                    .is_empty()
-            }
+            approved.get(key).is_some_and(|files| !files.is_empty())
+                && self.window_past_line(dev, key, &[&with, approved], &pending)
         };
         let named: Vec<(bool, String)> = named.into_iter().filter(still_asked).collect();
         crossing
@@ -5395,6 +5377,34 @@ impl World {
                 (key, items)
             })
             .collect()
+    }
+
+    /// Whether the window `key` of `dev`, the files of `counts` together,
+    /// is past both thresholds of the line (`past_thresholds`, with the
+    /// approved removals `pending`).
+    fn window_past_line(
+        &self,
+        dev: &Dev,
+        key: &(bool, String),
+        counts: &[&MassCounts],
+        pending: &BTreeMap<String, usize>,
+    ) -> bool {
+        let mut window = MassCounts::new();
+        for files in counts.iter().filter_map(|c| c.get(key)) {
+            window
+                .entry(key.clone())
+                .or_default()
+                .extend(files.iter().copied());
+        }
+        !self
+            .past_thresholds(
+                &dev.base,
+                &dev.remote_view,
+                &dev.mass.items,
+                &window,
+                pending,
+            )
+            .is_empty()
     }
 
     /// Whether a quiet day has passed on the device by Hearth's clock
