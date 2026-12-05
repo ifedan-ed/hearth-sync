@@ -79,6 +79,18 @@ three `rights-edit-*-back` pass too.
   file once (`MassCount::could`, `Witness::edited_over_waiting`). The
   shrunk scene's `pause[World]` is gone (h11-shrunk-could.log; before:
   h9-shrunk-newcount.log).
+- M2 (named `races/local-move-mount-remake[-then-scan]-nfs`, the model
+  judging nfs since the adapter's f286d2f; model-fix cdbecaf): the
+  share's folder made again empty under its number before the engine
+  moves it for Hearth's move of the share; the engine reads it as the
+  share's folder emptied and deletes Crew/plan.txt and Crew/theirs.txt
+  on Hearth (limit 1 of "A folder's identity"). The lead's rule for the
+  final set accepts either reading (converged or listed), and the world
+  allows it (596fb20); the model reports I3 (written into a mount from a
+  folder at its place), I10 (not listed `mount_place_taken`) and I1:
+  its readings of the limits (`crate::readings`) do not cover this race.
+  The model's, for its author (.work/logs/p6-named-model-nfs-rights.log).
+  Every other nfs twin and every `rights-*` scene passes the model.
 - R18b (named `races/rights-rename-refused-1`,
   `races/rights-move-refused-2`): the lead's ruling of 2026-12-05 on a
   person's move or rename refused 403 `no_permission` against the rights

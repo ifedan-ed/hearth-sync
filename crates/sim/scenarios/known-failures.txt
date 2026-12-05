@@ -1,6 +1,13 @@
 # Named scenes that fail for a written-up reason (docs/sim-findings.md).
 # R18b: the lead's ruling of 2026-12-05 on a move refused 403 against held
 # rights (sent again once the mounts read shows the rights back); the
-# engine's change is being built.
-races/rights-move-refused-2 R18b expect[Run]
-races/rights-rename-refused-1 R18b expect[Run]
+# engine's change is in core-fix 92e1ce7, not merged here yet. The model
+# finds it too.
+races/rights-move-refused-2 R18b expect[Run]+I10 unsyncable items listed and untouched[Model]
+races/rights-rename-refused-1 R18b expect[Run]+I10 unsyncable items listed and untouched[Model]
+# M2: the model's readings of the written limits on nfs do not cover a
+# share's folder made again before the engine's move of it for Hearth's
+# move of the share (limit 1), which the lead's rule for the final set
+# accepts and the world allows.
+races/local-move-mount-remake-nfs M2 I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"Crew/theirs.txt"
+races/local-move-mount-remake-then-scan-nfs M2 I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"Crew/theirs.txt"
