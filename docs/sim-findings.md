@@ -50,6 +50,21 @@ quick set's classes below are this tree's own.
   questions as not due.
 - E80 (quick 20607, the world): the engine pauses counting 61 files of a
   mount that has 5 (the world's check that a pause's own numbers hold).
+- E86 (was M7, the lead's ruling 2026-12-06: the engine's): after a deny
+  ends at a settle the engine does not look at the denied place again
+  within a slow period. The world passed it (the settle that lifted the
+  denial still excused the listing) and now finds it
+  (regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name,
+  .work/logs/n5-m7.log).
+- E87 (quick 22819 on 926aba4, engine core-fix 4c757c7; the engine's,
+  world and model agree; the seed passed on 284ffdc): an edit and a move
+  refused for a lock (423), then the web deletes the locked file: the
+  device still lists its file locked and its edit never reaches Hearth
+  (regressions/e87-a-locked-file-deleted-on-the-web-is-no-lock-for-the-device,
+  .work/logs/n8-s22819.log).
+- E85 is now judged as the owner ruled on 2026-12-06 ("Hearth is source
+  of truth"): Hearth's c5 taken, no copy of the synced c2 in the
+  computer's trash; the twin with a local edit keeps it as a conflict copy.
 - E85 (quick 23185 on 9204253, engine core-fix 284ffdc; the engine's,
   world and model agree): a file synced in a share without versions is
   edited on the web and then moved into home; the device follows the

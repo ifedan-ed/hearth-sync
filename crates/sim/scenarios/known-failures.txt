@@ -13,3 +13,6 @@ regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name E86 I1
 # engine at 4c757c7 still keeps the synced c2 Hearth replaced in the
 # computer's trash; the engine's author is reverting that rule.
 regressions/e85-a-replace-made-in-a-share-without-versions-then-moved-home E85 expect[Run]
+# E87: a file whose edit and move Hearth refused for a lock stays listed
+# locked after the web deleted the locked file; the engine's (4c757c7).
+regressions/e87-a-locked-file-deleted-on-the-web-is-no-lock-for-the-device E87 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"d1/f8.txt"
