@@ -24,14 +24,28 @@
 //!   it lets through is of an item the pause showed, due then, and
 //!   unchanged since by anyone but the device's own engine
 //!   ([`approved_loss`]); each approved item lets one loss go.
+//! - An approval covers the change it was asked about and nothing after
+//!   it (the lead's rulings of 2026-12-05): an item's approval ends when
+//!   its change is carried out, when the device has heard that its plan
+//!   no longer holds that change, or when it has heard of the item's
+//!   place or content changed again (a backend act by the entry's version,
+//!   also where the content stays); a removal that overtakes an approved
+//!   replace, or a replace with a content the pause did not show, is not
+//!   covered.
+//! - The line of a count is 50 files and a quarter of the mount's files
+//!   that are to stay now, with the count's own items that have already
+//!   left ([`line_total`]): the device's synced tree at the start of the
+//!   engine's present run, without the files its view of Hearth has moved
+//!   out of the mount, and without the items whose removal an approval
+//!   has let go and that are still pending then ([`pending_removals`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::disk::{DiskChange, disk_change, disk_losses, hearth_losses};
 use super::{CheckConfig, Guarantee, Violation, violation};
-use crate::scenario::Side;
-use crate::trace::{Crossing, Event, Snapshot, Trace};
-use crate::tree::{EntryId, Hash, PathTree, is_within, nfc_path, parent_path};
+use crate::scenario::{AdminOp, Side};
+use crate::trace::{Crossing, Event, Shared, Snapshot, Trace};
+use crate::tree::{EntryId, Hash, Kind, PathTree, is_within, nfc_path, parent_path};
 
 /// The files deleted or overwritten, by side (`device`, `hearth`) and
 /// mount: the unit R1 counts in. Each file once, as the item it is
@@ -291,6 +305,13 @@ pub struct ApprovalWatch {
     /// person's whose one change is a move, read from the disk: a volume
     /// may resolve the act's spelling to another name).
     renames: Vec<(String, String)>,
+    /// The device's views of Hearth (its remote tree) after each of its
+    /// engine's steps since the confirmation, each with that step, one per
+    /// change of the view: what it had heard when (the lead's ruling of
+    /// 2026-12-05 on an approval's end: "when the device's plan no longer
+    /// holds that change of that item (e.g. the other side restored the
+    /// file)").
+    views: Vec<(usize, Shared)>,
 }
 
 impl ApprovalWatch {
@@ -308,6 +329,7 @@ impl ApprovalWatch {
             disk_paths: BTreeSet::new(),
             moves: Vec::new(),
             renames: Vec::new(),
+            views: Vec::new(),
         }
     }
 
@@ -346,6 +368,14 @@ impl ApprovalWatch {
             if own_engine {
                 self.moves
                     .extend(disk_move_at(before, &step.after, &self.device));
+                if let Some(d) = step.after.device(&self.device)
+                    && self
+                        .views
+                        .last()
+                        .is_none_or(|(_, v)| !std::sync::Arc::ptr_eq(v, &d.remote_view))
+                {
+                    self.views.push((i, std::sync::Arc::clone(&d.remote_view)));
+                }
                 // A changes or tree answer brings the device the news of
                 // what others wrote: from here on it binds the approval.
                 if matches!(
@@ -363,10 +393,39 @@ impl ApprovalWatch {
                     self.entries.extend(entries);
                     self.hearth_paths.extend(paths);
                 }
-            } else if !std::sync::Arc::ptr_eq(&before.server.tree, &step.after.server.tree) {
-                for (path, ids) in tree_changes(&before.server.tree, &step.after.server.tree) {
+                // An answer about one entry tells the device of that
+                // entry: a refusal of its own write for the entry's state
+                // (404, 409, 412: the engine takes in the entry the
+                // refusal carries) and its own download of it (the
+                // content it brings). From there another's change of that
+                // entry binds the approval (the ninth review's note 17).
+                if let Event::Engine {
+                    action: crate::trace::EngineAction::Request(request),
+                    ..
+                } = &step.event
+                {
+                    self.heard_through(request);
+                }
+            } else {
+                if !std::sync::Arc::ptr_eq(&before.server.tree, &step.after.server.tree) {
+                    for (path, ids) in tree_changes(&before.server.tree, &step.after.server.tree) {
+                        self.unheard.1.insert(path);
+                        self.unheard.0.extend(ids);
+                    }
+                }
+                // A backend act is a new version of the entry it names,
+                // also where it leaves the same content: Hearth reports no
+                // hash for it, and the device judges by the version (the
+                // lead's ruling of 2026-12-05 on a backend act).
+                if let Event::Admin(
+                    AdminOp::BackendEdit { path, .. }
+                    | AdminOp::BackendRetype { path, .. }
+                    | AdminOp::BackendDelete { path },
+                ) = &step.event
+                {
+                    let path = nfc_path(path);
+                    self.unheard.0.extend(before.server.tree.id_at(&path));
                     self.unheard.1.insert(path);
-                    self.unheard.0.extend(ids);
                 }
             }
             if persons && let (Some(b), Some(a)) = disk {
@@ -375,6 +434,57 @@ impl ApprovalWatch {
                 }
             }
         }
+    }
+}
+
+impl ApprovalWatch {
+    /// Takes in what one request of the device's own told it of one
+    /// entry: a write refused 404, 409 or 412, or a download done, makes
+    /// another's unheard change of that entry (by its id or its path)
+    /// heard.
+    fn heard_through(&mut self, request: &crate::trace::Request) {
+        use crate::trace::{Outcome, RequestKind};
+        let (entry, path) = match (&request.kind, &request.outcome) {
+            (RequestKind::Write(w), Outcome::Refused(404 | 409 | 412, _)) => (w.entry, &w.path),
+            (RequestKind::Download { entry, path, .. }, Outcome::Done) => (*entry, path),
+            _ => return,
+        };
+        let path = nfc_path(path);
+        if let Some(id) = entry.filter(|id| self.unheard.0.remove(id)) {
+            self.entries.insert(id);
+        }
+        if self.unheard.1.remove(&path) {
+            self.hearth_paths.insert(path);
+        }
+    }
+
+    /// Whether the device, by a view of Hearth it had before step `upto`,
+    /// had heard that its plan no longer holds the change of the disk's
+    /// file of synced row `id` (at `row` when the pause was shown) whose
+    /// content is `hash`: Hearth again holds that content at the entry or
+    /// at the row's place (a restore, an edit back), so nothing is to be
+    /// removed or replaced there (a place under a name outside sync keeps
+    /// nothing). The item's approval ended then, and a
+    /// later change of it is a new one (the lead's ruling of 2026-12-05 on
+    /// an approval's end; the review of the engine's fixes, F2).
+    #[must_use]
+    pub fn heard_kept(&self, id: EntryId, row: Option<&str>, hash: &Hash, upto: usize) -> bool {
+        self.views
+            .iter()
+            .take_while(|(i, _)| *i < upto)
+            .any(|(_, v)| {
+                // (An entry under a name outside sync has left it, R21 part 2:
+                // its content there keeps nothing on the device; seed 11710.)
+                let kept_at = |p: &str| v.hash_at(p) == Some(hash) && !super::ignored_path(v, p);
+                v.path_of(id).is_some_and(|p| kept_at(p)) || row.is_some_and(kept_at)
+            })
+    }
+
+    /// Whether a write of another at entry `id` has reached the device
+    /// (MQ12, as heard).
+    #[must_use]
+    pub fn heard_written(&self, id: EntryId) -> bool {
+        self.entries.contains(&id)
     }
 }
 
@@ -450,6 +560,18 @@ fn tree_changes(before: &PathTree, after: &PathTree) -> Vec<(String, Vec<EntryId
 /// the engine's own moves since the confirmation (the watch's, and for a
 /// plan not yet made, those it makes before the loss).
 ///
+/// An approval covers the change it was asked about, and only that (the
+/// lead's rulings of 2026-12-05): `outcome` is what the loss's place holds
+/// after it (on the disk the loss's path, on Hearth the entry), and a
+/// loss of an item the pause showed to be replaced is approved only where
+/// that place then holds the content the pause showed. A removal that
+/// overtakes an approved replace is not covered ("overtaking"), nor is a
+/// replace with a later content (the review of the engine's fixes, F3:
+/// sixty files replaced again behind Hearth's back, then carried out with
+/// the second content). And the approval of a disk's item ends where the
+/// device heard that its plan no longer holds the change
+/// ([`ApprovalWatch::heard_kept`]: the web put the files back; F2).
+///
 /// Anything else is outside the approved set, or an approved item that
 /// changed since, and counts afresh. A write that touches neither side
 /// of an item (another device's upload of a new file, say) leaves it
@@ -461,6 +583,7 @@ pub fn approved_loss(
     watch: &ApprovalWatch,
     moves: &[(String, String)],
     loss: &Loss,
+    outcome: Option<&Hash>,
 ) -> bool {
     let untouched_up = |paths: &BTreeSet<String>, path: &str| {
         let mut p = path;
@@ -493,7 +616,17 @@ pub fn approved_loss(
                 let at_then = shown.hearth.path_of(id);
                 let hearth_then = at_then.and_then(|p| shown.hearth.hash_at(p));
                 let left_sync = at_then.is_some_and(|p| super::ignored_path(shown.hearth, p));
-                (hearth_then != Some(&loss.hash) || left_sync) && !watch.entries.contains(&id)
+                // The change shown: a replace by the content Hearth held
+                // then, or a removal (gone, or gone out of sync).
+                let as_shown = match hearth_then.filter(|_| !left_sync) {
+                    Some(replace) => outcome == Some(replace),
+                    None => true,
+                };
+                let row = shown.synced.path_of(id).map(String::as_str);
+                (hearth_then != Some(&loss.hash) || left_sync)
+                    && as_shown
+                    && !watch.entries.contains(&id)
+                    && !watch.heard_kept(id, row, &loss.hash, usize::MAX)
             }
             None => {
                 shown.hearth.hash_at(&nfc_path(&then)) != Some(&loss.hash)
@@ -516,10 +649,18 @@ pub fn approved_loss(
             Some(row) => shown.disk.hash_at(row) != shown.synced.hash_at(row),
             None => shown.disk.hash_at(&nfc_path(&loss.path)) != Some(&loss.hash),
         };
-        due && match now.synced.path_of(id).or_else(|| shown.synced.path_of(id)) {
-            Some(row) => untouched_up(&watch.disk_paths, row),
-            None => untouched_up(&watch.disk_paths, &nfc_path(&loss.path)),
-        }
+        // The change shown: an upload of the disk's content then, or a
+        // removal; an upload overtaken by a removal is not covered.
+        let shown_upload = shown
+            .synced
+            .path_of(id)
+            .and_then(|row| shown.disk.hash_at(row));
+        let as_shown = shown_upload.is_none_or(|upload| outcome == Some(upload));
+        due && as_shown
+            && match now.synced.path_of(id).or_else(|| shown.synced.path_of(id)) {
+                Some(row) => untouched_up(&watch.disk_paths, row),
+                None => untouched_up(&watch.disk_paths, &nfc_path(&loss.path)),
+            }
     }
 }
 
@@ -728,9 +869,7 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     approval.count(trace, i, start, device, &losses);
                     continue;
                 }
-                add_losses(&mut g.counted, &losses);
-                let changed = losses.iter().map(|(l, _)| l.key()).collect();
-                g.judge(trace, i, start, device, &changed, cfg, &mut out);
+                g.count_unapproved(trace, i, start, device, &losses, cfg, &mut out);
             }
             // A confirmation answers a pause the device shows, and only
             // that: pressed where nothing waits, it lets nothing through
@@ -754,8 +893,7 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     g.outside_event();
                     continue;
                 }
-                g.end_approval(trace, device, cfg, &mut out);
-                g.begin_approval(trace, device, i);
+                g.take_confirmation(trace, device, i, cfg, &mut out);
                 g.run_start = None;
             }
             // A settled point ends the approved plan (the engines are at
@@ -863,6 +1001,14 @@ struct Approval {
     plan_shown: BTreeMap<(&'static str, String), usize>,
     /// The approved items already let through: each lets one loss go.
     taken: BTreeSet<Loss>,
+    /// The items of the plan the pause showed, each with its change
+    /// ([`plan_items`], read at the confirmation).
+    items: Vec<PlanItem>,
+    /// Per mount, the removals the approval before this one had let go
+    /// and that were still pending when this one was confirmed: not files
+    /// that were to stay when its pause was judged (the lead's ruling of
+    /// 2026-12-05 on R1's denominator).
+    pending_before: BTreeMap<String, usize>,
     /// What changed since other than by the engine, and the moves that
     /// place an item where the pause showed it.
     watch: ApprovalWatch,
@@ -883,6 +1029,10 @@ struct ApprovedStep {
     /// What it deleted or overwrote outside it, or of an approved item
     /// that changed since: counted afresh.
     afresh: Counted,
+    /// The sides and mounts where it removed an item the pause showed to
+    /// be replaced (a removal that overtakes an approved replace: the
+    /// lead's ruling of 2026-12-05).
+    overtaking: BTreeSet<(&'static str, String)>,
 }
 
 impl Approval {
@@ -905,17 +1055,29 @@ impl Approval {
             run_start,
             approved: Counted::new(),
             afresh: Counted::new(),
+            overtaking: BTreeSet::new(),
         };
         for counted in losses {
             let loss = &counted.0;
+            let outcome = outcome_of(trace.before(i), &trace.steps[i].after, device, loss);
             let approved = !self.taken.contains(loss)
                 && shown.zip(now).is_some_and(|(shown, now)| {
-                    approved_loss(shown, now, &self.watch, self.watch.moves(), loss)
+                    approved_loss(
+                        shown,
+                        now,
+                        &self.watch,
+                        self.watch.moves(),
+                        loss,
+                        outcome.as_ref(),
+                    )
                 });
             if approved {
                 self.taken.insert(loss.clone());
                 add_losses(&mut step.approved, [counted]);
             } else {
+                if outcome.is_none() && self.overtakes(loss) {
+                    step.overtaking.insert(loss.key());
+                }
                 add_losses(&mut step.afresh, [counted]);
             }
         }
@@ -931,10 +1093,18 @@ impl Approval {
         &self,
         trace: &Trace,
         device: &str,
+        items: &Items,
         cfg: &CheckConfig,
     ) -> BTreeSet<(&'static str, String)> {
         let asked = self.total();
         let at = trace.before(self.at);
+        let line = Line {
+            at,
+            heard: at,
+            device,
+            pending: &self.pending_before,
+            items,
+        };
         // And by the plan the pause showed, where less of it was carried
         // out (the lead's ruling on the simulator's seed 21253: "R1's
         // count is made from what the device KNOWS when it plans ... the
@@ -945,15 +1115,72 @@ impl Approval {
         // when shown, and its confirmation restarts the count.
         let by_plan = self.plan_shown.iter().filter_map(|(key, n)| {
             let n = n + self.counted_before.get(key).map_or(0, BTreeSet::len);
-            let total = synced_files_of(at, device, &key.1);
-            (n > cfg.mass_files && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0)
-                .then(|| key.clone())
+            let total = line.total(&key.1, self.counted_before.get(key));
+            over_line(n, total, cfg).then(|| key.clone())
         });
-        past_thresholds(at, device, &asked, cfg)
+        past_thresholds(&line, &asked, cfg)
             .into_iter()
             .map(|(side, mount, _, _)| (side, mount))
             .chain(by_plan)
             .collect()
+    }
+
+    /// Whether `loss` takes away an item the pause showed to be replaced
+    /// (by its synced row on the disk, its entry on Hearth).
+    fn overtakes(&self, loss: &Loss) -> bool {
+        self.items.iter().any(|item| {
+            !item.removal && item.side == loss.side && item.mount == loss.mount && {
+                if loss.side == "hearth" {
+                    item.row == nfc_path(&loss.path)
+                } else {
+                    item.row == nfc_path(&path_before_moves(&loss.path, self.watch.moves()))
+                }
+            }
+        })
+    }
+
+    /// Per mount, the items whose removal this approval let go and that
+    /// are still pending in snapshot `at`, the state before step `upto`:
+    /// their synced row still there, nobody's write at the entry heard,
+    /// and the device not heard that its plan no longer holds the removal
+    /// (the lead's ruling of 2026-12-05 on R1's denominator: "items whose
+    /// removal is already approved and pending are not counted").
+    fn pending_removals(
+        &self,
+        at: &Snapshot,
+        device: &str,
+        upto: usize,
+    ) -> BTreeMap<String, usize> {
+        pending_of(&self.items, at, device, &self.watch, upto)
+    }
+
+    /// Per side and mount, the items the pause showed to be replaced that
+    /// the device knows, in snapshot `at`, to be removed instead and has
+    /// not yet removed: on the disk, an entry gone from its view of Hearth
+    /// whose row is still synced; on Hearth, a file gone from the disk
+    /// whose entry Hearth still has (the lead's ruling on overtaking: a
+    /// plan that removes them past the line asks before the first).
+    fn overtaking_known(
+        &self,
+        at: &Snapshot,
+        device: &str,
+    ) -> BTreeMap<(&'static str, String), usize> {
+        let mut out = BTreeMap::new();
+        let Some(d) = at.device(device) else {
+            return out;
+        };
+        for item in self.items.iter().filter(|item| !item.removal) {
+            let synced = d.synced.path_of(item.id).is_some();
+            let known = if item.side == "device" {
+                d.remote_view.path_of(item.id).is_none()
+            } else {
+                at.server.tree.path_of(item.id).is_some() && d.tree.hash_at(&item.row).is_none()
+            };
+            if synced && known {
+                *out.entry((item.side, item.mount.clone())).or_insert(0) += 1;
+            }
+        }
+        out
     }
 
     /// The model's own count of what the pause asked about: the count
@@ -974,6 +1201,37 @@ impl Approval {
 /// holds as synced whose entry Hearth still has with the synced content.
 fn plan_shown(at: &Snapshot, device: &str) -> BTreeMap<(&'static str, String), usize> {
     let mut out = BTreeMap::new();
+    for item in plan_items(at, device) {
+        *out.entry((item.side, item.mount)).or_insert(0) += 1;
+    }
+    out
+}
+
+/// One file of the plan a pause showed ([`plan_items`]).
+#[derive(Debug, Clone)]
+struct PlanItem {
+    /// The side it is taken from: `device` or `hearth`.
+    side: &'static str,
+    /// Its mount.
+    mount: String,
+    /// The entry its synced row stands for.
+    id: EntryId,
+    /// The synced row's path (NFC).
+    row: String,
+    /// The synced content (what the disk's side loses on the device's
+    /// side).
+    hash: Hash,
+    /// A removal; else a replace by the other side's content.
+    removal: bool,
+}
+
+/// The files the plan of a pause shown in `at` was to delete or
+/// overwrite, by what the device knows then ([`plan_shown`]'s reading),
+/// each with whether it is a removal or a replace: on the disk, Hearth no
+/// longer has the entry, or has it with another content; on Hearth, the
+/// disk no longer has the file, or has another content.
+fn plan_items(at: &Snapshot, device: &str) -> Vec<PlanItem> {
+    let mut out = Vec::new();
     let Some(d) = at.device(device) else {
         return out;
     };
@@ -989,15 +1247,84 @@ fn plan_shown(at: &Snapshot, device: &str) -> BTreeMap<(&'static str, String), u
             .find(|(p, _)| nfc_path(p) == *row)
             .and_then(|(_, k)| k.hash());
         let hearth = server.path_of(id).and_then(|p| server.hash_at(p));
-        let side = match (seen == Some(h), hearth == Some(h)) {
-            (true, false) => "device",
-            (false, true) => "hearth",
+        let (side, removal) = match (seen == Some(h), hearth == Some(h)) {
+            (true, false) => ("device", hearth.is_none()),
+            (false, true) => ("hearth", seen.is_none()),
             _ => continue,
         };
-        let mount = at.server.mount_of(row).map_or_default(|(m, _)| m.clone());
-        *out.entry((side, mount)).or_insert(0) += 1;
+        out.push(PlanItem {
+            side,
+            mount: at.server.mount_of(row).map_or_default(|(m, _)| m.clone()),
+            id,
+            row: row.clone(),
+            hash: h.clone(),
+            removal,
+        });
     }
     out
+}
+
+/// Per mount, the removals of the plan a confirmation approved, the pause
+/// showing `shown` (the snapshot before the confirmation), that are still
+/// pending in snapshot `at`, as the device's watch has them before step
+/// `upto` (R1's denominator, the lead's ruling of 2026-12-05). The
+/// stand-in subtracts them as the checker does.
+#[must_use]
+pub fn pending_removals(
+    shown: &Snapshot,
+    at: &Snapshot,
+    device: &str,
+    watch: &ApprovalWatch,
+    upto: usize,
+) -> BTreeMap<String, usize> {
+    pending_of(&plan_items(shown, device), at, device, watch, upto)
+}
+
+/// [`pending_removals`] of the plan's `items`: each removal whose synced
+/// row `at` still holds, at whose entry no write of another was heard,
+/// and of which the device did not hear that its plan no longer holds it.
+fn pending_of(
+    items: &[PlanItem],
+    at: &Snapshot,
+    device: &str,
+    watch: &ApprovalWatch,
+    upto: usize,
+) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    let Some(d) = at.device(device) else {
+        return out;
+    };
+    for item in items.iter().filter(|item| item.removal) {
+        let still = d.synced.path_of(item.id).is_some()
+            && !watch.heard_written(item.id)
+            && !(item.side == "device"
+                && watch.heard_kept(item.id, Some(&item.row), &item.hash, upto));
+        if still {
+            *out.entry(item.mount.clone()).or_insert(0) += 1;
+        }
+    }
+    out
+}
+
+/// What the place of `loss`, made at a step of `device` from `before` to
+/// `after`, holds after it: on the disk the content at its path, on
+/// Hearth the content of the entry that held it (followed to where it is
+/// after the step). [`approved_loss`] reads it; the stand-in reads its
+/// own steps by it.
+#[must_use]
+pub fn outcome_of(before: &Snapshot, after: &Snapshot, device: &str, loss: &Loss) -> Option<Hash> {
+    if loss.side == "hearth" {
+        let id = before.server.tree.id_at(&loss.path);
+        let place = id
+            .and_then(|id| after.server.tree.path_of(id))
+            .unwrap_or(&loss.path);
+        after.server.tree.hash_at(place).cloned()
+    } else {
+        after
+            .device(device)
+            .and_then(|d| d.tree.hash_at(&loss.path))
+            .cloned()
+    }
 }
 
 impl Guard {
@@ -1045,20 +1372,56 @@ impl Guard {
         run_start: usize,
         device: &str,
         changed: &BTreeSet<(&'static str, String)>,
+        pending: &BTreeMap<String, usize>,
         cfg: &CheckConfig,
         out: &mut Vec<Violation>,
     ) {
         let mut first = None;
-        for (side, mount, n, total) in
-            past_thresholds(trace.before(run_start), device, &self.counted, cfg)
-                .into_iter()
-                .filter(|(side, mount, _, _)| changed.contains(&(*side, mount.clone())))
+        let line = Line {
+            at: trace.before(run_start),
+            heard: trace.before(i),
+            device,
+            pending,
+            items: &self.items,
+        };
+        for (side, mount, n, total) in past_thresholds(&line, &self.counted, cfg)
+            .into_iter()
+            .filter(|(side, mount, _, _)| changed.contains(&(*side, mount.clone())))
         {
             if self.flagged.insert((side, mount.clone())) && first.is_none() {
                 first = Some(unasked(i, device, &mount, side, n, total, cfg));
             }
         }
         out.extend(first);
+    }
+
+    /// Counts the losses of engine step `i` of `device` while no approval
+    /// runs, and judges the step ([`Guard::judge`]: no approved removals
+    /// are pending then).
+    // As `judge`: each argument is a distinct input of the judgement.
+    #[allow(clippy::too_many_arguments)]
+    fn count_unapproved(
+        &mut self,
+        trace: &Trace,
+        i: usize,
+        run_start: usize,
+        device: &str,
+        losses: &[(Loss, ItemNo)],
+        cfg: &CheckConfig,
+        out: &mut Vec<Violation>,
+    ) {
+        add_losses(&mut self.counted, losses);
+        let changed = losses.iter().map(|(l, _)| l.key()).collect();
+        self.judge(
+            trace,
+            i,
+            run_start,
+            device,
+            &changed,
+            &BTreeMap::new(),
+            cfg,
+            out,
+        );
     }
 
     /// Before the losses at elapsed time `now` are counted: each mount and
@@ -1125,8 +1488,35 @@ impl Guard {
         }
     }
 
+    /// The confirmation of a mass-change pause at step `i`: the approval
+    /// running ends (and is judged), and the new one begins. The removals
+    /// the running approval let go and that are still pending are no files
+    /// to stay for the pause now confirmed (the lead's ruling of 2026-12-05
+    /// on R1's denominator).
+    fn take_confirmation(
+        &mut self,
+        trace: &Trace,
+        device: &str,
+        i: usize,
+        cfg: &CheckConfig,
+        out: &mut Vec<Violation>,
+    ) {
+        let pending = self
+            .approval
+            .as_ref()
+            .map_or_default(|a| a.pending_removals(trace.before(i), device, i));
+        self.end_approval(trace, device, cfg, out);
+        self.begin_approval(trace, device, i, pending);
+    }
+
     /// Begins the approval of the pause confirmed at step `i`.
-    fn begin_approval(&mut self, trace: &Trace, device: &str, i: usize) {
+    fn begin_approval(
+        &mut self,
+        trace: &Trace,
+        device: &str,
+        i: usize,
+        pending_before: BTreeMap<String, usize>,
+    ) {
         let owed = self.paused_at.take().is_some();
         self.approval = Some(Approval {
             given: given_crossings(trace.before(i), device),
@@ -1146,6 +1536,8 @@ impl Guard {
                 plan
             },
             taken: BTreeSet::new(),
+            items: plan_items(trace.before(i), device),
+            pending_before,
             watch: ApprovalWatch::new(device, i),
             steps: Vec::new(),
         });
@@ -1165,11 +1557,22 @@ impl Guard {
         let Some(approval) = self.approval.take() else {
             return;
         };
-        self.counted = approval.counted_before;
+        self.counted = approval.counted_before.clone();
         for step in &approval.steps {
             add_counts(&mut self.counted, &step.afresh);
             let changed = step.afresh.keys().cloned().collect();
-            self.judge(trace, step.at, step.run_start, device, &changed, cfg, out);
+            let pending =
+                approval.pending_removals(trace.before(step.run_start), device, step.run_start);
+            self.judge(
+                trace,
+                step.at,
+                step.run_start,
+                device,
+                &changed,
+                &pending,
+                cfg,
+                out,
+            );
         }
         for step in &approval.steps {
             add_counts(&mut self.counted, &step.approved);
@@ -1199,7 +1602,7 @@ impl Guard {
         // across a quiet day names more than it may); which counts the
         // confirmation restarts is what the pause named, where the trace
         // says (MR2), else as read from the counts.
-        let counted_crossings = approval.named(trace, device, cfg);
+        let counted_crossings = approval.named(trace, device, &self.items, cfg);
         let due = !counted_crossings.is_empty();
         // The lead's rule on named crossings (2026-12-04): "a pause may
         // name only a (mount, side) whose own count by the model's
@@ -1246,8 +1649,15 @@ impl Guard {
                     format!("the pause named {side} of this mount, where nothing was counted")
                 } else {
                     format!(
-                        "the pause named {side} of this mount, where {n} files of {} synced were counted: under the thresholds",
-                        synced_files_of(trace.before(approval.at), device, mount)
+                        "the pause named {side} of this mount, where {n} files of {} to stay were counted: under the thresholds",
+                        Line {
+                            at: trace.before(approval.at),
+                            heard: trace.before(approval.at),
+                            device,
+                            pending: &approval.pending_before,
+                            items: &self.items,
+                        }
+                        .total(mount, total.get(&(*side, mount.clone())))
                     )
                 };
                 out.push(violation(
@@ -1260,12 +1670,14 @@ impl Guard {
                 ));
             }
         }
-        self.counted = approval.counted_before;
+        self.counted = approval.counted_before.clone();
         for key in &named {
             self.counted.remove(key);
             self.flagged.remove(key);
         }
         for step in &approval.steps {
+            let pending =
+                approval.pending_removals(trace.before(step.run_start), device, step.run_start);
             for (key, files) in &step.approved {
                 if !named.contains(key) {
                     self.counted
@@ -1281,7 +1693,73 @@ impl Guard {
                 .chain(step.afresh.keys())
                 .cloned()
                 .collect();
-            self.judge(trace, step.at, step.run_start, device, &changed, cfg, out);
+            self.judge(
+                trace,
+                step.at,
+                step.run_start,
+                device,
+                &changed,
+                &pending,
+                cfg,
+                out,
+            );
+            self.judge_overtaking(trace, &approval, step, &pending, device, cfg, out);
+        }
+    }
+
+    /// The lead's ruling of 2026-12-05 on overtaking: "a removal that
+    /// overtakes an approved replace of the same item is not covered by
+    /// the replace's approval: any such removal before a question, past
+    /// the line, is a finding." After `step` of `approval` is counted: where
+    /// it removed such items in a side and mount, and the count there with
+    /// the overtaking removals the device then knew of and had not yet made
+    /// is past the line, the question was due before this removal (3.11:
+    /// "the pause is judged before the first removal of the plan, not after
+    /// some have run"; the review of the engine's fixes, F5: the question
+    /// came at the fifty-first of sixty, with twenty-one to thirty-nine
+    /// already gone). One finding per window, as for the count itself.
+    // As `judge`: each argument is a distinct input of the judgement.
+    #[allow(clippy::too_many_arguments)]
+    fn judge_overtaking(
+        &mut self,
+        trace: &Trace,
+        approval: &Approval,
+        step: &ApprovedStep,
+        pending: &BTreeMap<String, usize>,
+        device: &str,
+        cfg: &CheckConfig,
+        out: &mut Vec<Violation>,
+    ) {
+        if step.overtaking.is_empty() {
+            return;
+        }
+        let known = approval.overtaking_known(&trace.steps[step.at].after, device);
+        for key in &step.overtaking {
+            let n = self.counted.get(key).map_or(0, BTreeSet::len)
+                + known.get(key).copied().unwrap_or(0);
+            let total = Line {
+                at: trace.before(step.run_start),
+                heard: trace.before(step.at),
+                device,
+                pending,
+                items: &self.items,
+            }
+            .total(&key.1, self.counted.get(key));
+            if over_line(n, total, cfg) && self.flagged.insert(key.clone()) {
+                out.push(violation(
+                    Guarantee::MassChange,
+                    step.at,
+                    Some(device),
+                    Some(&key.1),
+                    format!(
+                        "a pause before the first removal of a plan that overtakes approved replaces past the line ({} files and a quarter of the {total} to stay on {}; 3.11)",
+                        cfg.mass_files, key.0
+                    ),
+                    format!(
+                        "removed with no question while {n} such removals were counted or known"
+                    ),
+                ));
+            }
         }
     }
 }
@@ -1303,27 +1781,11 @@ fn unasked(
         Some(device),
         Some(mount),
         format!(
-            "a pause before deleting or overwriting more than {} files and a quarter of the mount ({total} synced files) on {side}",
+            "a pause before deleting or overwriting more than {} files and a quarter of the mount ({total} files to stay) on {side}",
             cfg.mass_files
         ),
         format!("{n} files deleted or overwritten since the last confirmation, without one"),
     )
-}
-
-/// The files of `mount` in `device`'s synced tree in `at`, at least one:
-/// the denominator of R1's quarter.
-fn synced_files_of(at: &Snapshot, device: &str, mount: &str) -> usize {
-    at.device(device)
-        .map_or(0, |d| {
-            d.synced
-                .entries
-                .iter()
-                .filter(|(p, k)| {
-                    !k.is_folder() && at.server.mount_of(p).map(|(m, _)| m.as_str()) == Some(mount)
-                })
-                .count()
-        })
-        .max(1)
 }
 
 /// The sides and mounts the pause `device` shows in `at` names, where the
@@ -1347,12 +1809,10 @@ fn given_crossings(at: &Snapshot, device: &str) -> Option<BTreeSet<(&'static str
     )
 }
 
-/// The (side, mount, files changed, synced files of the mount) of the
-/// counts that pass both of the guard's thresholds (3.11, R1), against
-/// the device's synced tree in `at`.
+/// The (side, mount, files changed, files of the line) of the counts that
+/// pass both of the guard's thresholds (3.11, R1), against `line`.
 fn past_thresholds(
-    at: &Snapshot,
-    device: &str,
+    line: &Line<'_>,
     counted: &Counted,
     cfg: &CheckConfig,
 ) -> Vec<(&'static str, String, usize, usize)> {
@@ -1360,11 +1820,110 @@ fn past_thresholds(
         .iter()
         .filter_map(|((side, mount), files)| {
             let n = files.len();
-            let total = synced_files_of(at, device, mount);
-            (n > cfg.mass_files && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0)
-                .then(|| (*side, mount.clone(), n, total))
+            let total = line.total(mount, Some(files));
+            over_line(n, total, cfg).then(|| (*side, mount.clone(), n, total))
         })
         .collect()
+}
+
+/// Whether `n` files changed of `total` that were to stay is past both of
+/// the guard's thresholds (3.11, R1): more than the files' line and more
+/// than the fraction.
+fn over_line(n: usize, total: usize, cfg: &CheckConfig) -> bool {
+    n > cfg.mass_files && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0
+}
+
+/// What R1's denominator is read from for one judgement (the lead's
+/// rulings of 2026-12-05): the device's synced tree when the plan was
+/// made (`at`), its view of Hearth by then (`heard`), the removals an
+/// approval let go that were pending then, and which file each counted
+/// item is.
+struct Line<'a> {
+    /// The snapshot whose synced tree the plan was made on.
+    at: &'a Snapshot,
+    /// The snapshot whose view of Hearth says what the device had heard.
+    heard: &'a Snapshot,
+    /// The device.
+    device: &'a str,
+    /// Per mount, the approved removals still pending.
+    pending: &'a BTreeMap<String, usize>,
+    /// Which file each counted item is.
+    items: &'a Items,
+}
+
+impl Line<'_> {
+    /// The line's files for `mount` with the count `counted` there
+    /// ([`line_total`]).
+    fn total(&self, mount: &str, counted: Option<&BTreeSet<ItemNo>>) -> usize {
+        let (Some(d), Some(h)) = (self.at.device(self.device), self.heard.device(self.device))
+        else {
+            return 1;
+        };
+        let mount_of = |p: &str| {
+            self.at
+                .server
+                .mount_of(p)
+                .map_or_default(|(m, _)| m.clone())
+        };
+        line_total(
+            &d.synced,
+            &h.remote_view,
+            &mount_of,
+            mount,
+            self.pending.get(mount).copied().unwrap_or(0),
+            counted,
+            self.items,
+        )
+    }
+}
+
+/// R1's denominator (the lead's rulings of 2026-12-05): the files of
+/// `mount` that are to stay now, with the count's own items that have
+/// already left. "The line's denominator is the files of that mount and
+/// side that are to stay NOW plus this count's own items that have
+/// already left: a count is measured against the mount as it was apart
+/// from the count's own removals"; "everything that left the mount for
+/// OTHER reasons ... is out of the denominator at once"; "files that the
+/// same plan moves OUT of the mount are not files that are to stay: they
+/// are out of the denominator from the moment the device knows of the
+/// move (it has heard it), carried out or not"; and "items whose removal
+/// is already approved and pending are not counted".
+///
+/// So: the files of `synced` in the mount, less those whose entry the
+/// device's view of Hearth (`remote_view`) has in another mount (a move
+/// out, heard), less `pending` approved removals, plus the items of
+/// `counted` (by their first path, [`Items::path_of`]) that `synced` no
+/// longer holds as a file; at least one. `mount_of` names a path's
+/// mount. The stand-in reads its own line by this function.
+#[must_use]
+pub fn line_total(
+    synced: &PathTree,
+    remote_view: &PathTree,
+    mount_of: &dyn Fn(&str) -> String,
+    mount: &str,
+    pending: usize,
+    counted: Option<&BTreeSet<ItemNo>>,
+    items: &Items,
+) -> usize {
+    let to_stay = synced
+        .entries
+        .iter()
+        .filter(|(p, k)| !k.is_folder() && mount_of(p) == mount)
+        .filter(|(p, _)| {
+            synced
+                .id_at(p)
+                .and_then(|id| remote_view.path_of(id))
+                .is_none_or(|q| mount_of(q) == mount)
+        })
+        .count();
+    let departed = counted.map_or(0, |files| {
+        files
+            .iter()
+            .filter_map(|no| items.path_of(*no))
+            .filter(|p| synced.get(&nfc_path(p)).is_none_or(Kind::is_folder))
+            .count()
+    });
+    (to_stay.saturating_sub(pending) + departed).max(1)
 }
 
 /// The files an engine step of `device` deleted or overwrote, one

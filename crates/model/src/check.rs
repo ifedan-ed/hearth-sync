@@ -53,7 +53,7 @@ mod tests;
 pub use disk::{DiskChange, disk_change, disk_losses, hearth_losses};
 pub use guard::{
     ApprovalWatch, ItemNo, Items, Loss, QUIET_DAY_US, Sides, approved_loss, check_mass_change,
-    disk_move_at, files_changed_at, path_before_moves,
+    disk_move_at, files_changed_at, line_total, outcome_of, path_before_moves, pending_removals,
 };
 
 /// Which guarantee a violation breaks.

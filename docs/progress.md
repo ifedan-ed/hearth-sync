@@ -2,6 +2,32 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-05: the mass-change guard's wrong runs and the lead's rulings on R1's line, an approval's end, a backend act and overtaking (sync-model, branch model-fix-guard, for model-fix; not merged)
+
+On fcbab0d. docs/model.md, "The mass-change guard's rulings of
+2026-12-05". Touched: `check/guard.rs` (the guard), `check.rs` (its
+exports), `check/tests.rs` (`approved_loss`'s new argument, one unit
+test), the stand-in (tests/common: the same line and outcome, three
+mutants), tests/mass_guard.rs (new), tests/mutants.rs. Each regression
+was run on fcbab0d's sources first and failed there with the checker
+silent (logs in the worktree's .work/logs: `o1-*`, `o2-*`, `o3-*` on
+fcbab0d; `b*` on the branch).
+
+| Rule | Failing on fcbab0d | Twin |
+| --- | --- | --- |
+| R1's line: pending approved removals out | `denominator_a_burst_while_approved_removals_wait`, `mg5_the_line_counts_what_is_to_stay` | `mg5_twin_under_the_line_of_what_is_to_stay` |
+| R1's line (b): the count's own departed items in | `line_the_counts_own_departed_items_stay_in_the_line` (99 of 400 reported there) | the same, 102 asks |
+| R1's line (a): moves out heard in one read out | `line_moves_out_heard_in_one_read_are_out_of_the_line` | the same, the run that asks |
+| an approval's end: a replace with a later content | `mg3_an_approval_covers_the_content_it_showed` (the unheard form) | `mg3_twin_the_approved_content_goes_unasked` |
+| a backend act by the entry's version | `backend_act_a_new_version_of_the_same_content_counts_afresh` | the run that asks |
+| overtaking | `mg4_removals_that_overtake_approved_replaces_ask_first` (unheard; the late question), `overtaking_uploads_removed_by_the_person_ask_first` (the late question) | the runs that ask; `mg4b_*` (cell E: none due) |
+| heard through its own answers (the ninth review's note 17) | `heard_a_refusal_of_its_own_write_is_news_of_the_entry` | the run that asks |
+
+Pinned, already reported on fcbab0d: `mg1_*`, `mg1b_*`,
+`approval_end_a_change_that_went_away_covers_nothing_later`. Mutants:
+`LineCountsApprovedRemovals`, `ApprovalIgnoresLaterNews`,
+`CountsOvertakingAsApproved`.
+
 ## 2026-12-05: the ninth review's findings 3, 4 and 6 (sync-model, branch model-fix-b, for model-fix; not merged)
 
 On 3523fd6. docs/model.md, "The ninth review's findings 3, 4 and 6".
