@@ -2552,10 +2552,15 @@ person took the item at that place away between the rename and the
 later move (moved it out, deleted it, changed its kind:
 `person_removals`); an engine's own move makes no new item.
 `review10_mounts_finding_1_case_b_*`, `review10_mounts_finding_3_*`
-(failing on 3474753: .work/logs3/f45-old.log). Open, older than the
-range: the same misreading in a share at its own place (no case (b))
-passes, because the exact outcome does not tell entries apart; the
-review's probe keeps that half, ignored with that reason.
+(failing on 3474753: .work/logs3/f45-old.log). The same misreading in a
+share at its own place (no case (b)) passed too, older than the range:
+the exact outcome compared paths and contents only, and both readings
+leave the same ones. Now it tells entries apart: each entry of Hearth's
+tree at the window's start that the outcome keeps within its mount is at
+the outcome's place (`Window::entries`; an entry Hearth no longer has is
+skipped, R52 row B's new file being the merge's same node).
+`review10_mounts_finding_1_a_home_file_moved_through_the_shares_folder_stays_out_of_the_share`
+(both halves; failing on 8b84bda: .work/logs3/f4b-old.log).
 
 ### One lasting step no longer ends the exact outcome (the tenth review's must-fix; 2026-12-05)
 
