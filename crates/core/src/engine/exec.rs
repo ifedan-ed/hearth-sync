@@ -4106,8 +4106,7 @@ impl<S: Store> Engine<S> {
                 // as before, and not for the repeat (no further request).
                 let change = super::RefusedChange::of(op);
                 if self.held_rights_allow(op)? {
-                    if super::RefusedChange::note_first(&mut self.refused_against_held_rights, op)
-                    {
+                    if super::RefusedChange::note_first(&mut self.refused_against_held_rights, op) {
                         self.mounts_stale = true;
                     } else {
                         self.refused_moves.insert(op.node, change);

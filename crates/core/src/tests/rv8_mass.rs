@@ -308,9 +308,7 @@ fn seed_20619_steps_before_the_news_go_under_the_approval_and_those_after_count_
             .filter(|n| {
                 [&["d11", n.as_str()][..], &["d9", "d11", n.as_str()][..]]
                     .iter()
-                    .any(|p| {
-                        w.fs.read_file(p).as_deref() == Some(format!("{n} edited").as_bytes())
-                    })
+                    .any(|p| w.fs.read_file(p).as_deref() == Some(format!("{n} edited").as_bytes()))
             })
             .count()
     };
