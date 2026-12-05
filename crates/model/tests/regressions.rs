@@ -17970,29 +17970,6 @@ settle
 settle
 "#;
 
-/// The device `name` lists its file at `path` `read_only_edit` at the
-/// first settled point of `t` at which its disk holds the content `h`
-/// there, and Hearth holds `h` nowhere.
-fn listed_read_only_edit(t: &Trace, name: &str, path: &str, h: &str) -> bool {
-    t.steps
-        .iter()
-        .filter(|s| matches!(s.event, Event::Settled))
-        .find(|s| {
-            s.after
-                .devices
-                .get(name)
-                .is_some_and(|d| d.tree.hash_at(path).is_some_and(|x| x == h))
-        })
-        .is_some_and(|s| {
-            !s.after.server.tree.holds(h)
-                && s.after.devices.get(name).is_some_and(|d| {
-                    d.listed
-                        .get(&ListedAt::Device(path.to_string()))
-                        .is_some_and(|why| why == "read_only_edit")
-                })
-        })
-}
-
 /// The device `name` holds, at the last settled point of `t`, a conflict
 /// copy beside `path` with the content `h`, listed `read_only_create`,
 /// and nothing at `gone`; Hearth holds `h` nowhere.
@@ -18020,13 +17997,74 @@ fn copy_listed_read_only_create(t: &Trace, name: &str, path: &str, h: &str, gone
         })
 }
 
+/// The device `name` holds, at the first settled point of `t` at which
+/// its folder `folder` holds Hearth's `hearths` at `path`, beside it the
+/// conflict copy of `path` with `h`; with `listed`, that copy listed
+/// `read_only_edit`; and Hearth holds `h` (`on_hearth`) or not.
+fn held_beside_its_copy(
+    t: &Trace,
+    name: &str,
+    path: &str,
+    hearths: &str,
+    h: &str,
+    listed: bool,
+    on_hearth: bool,
+) -> bool {
+    t.steps
+        .iter()
+        .filter(|s| matches!(s.event, Event::Settled))
+        .find(|s| {
+            s.after
+                .devices
+                .get(name)
+                .is_some_and(|d| d.tree.hash_at(path).is_some_and(|x| x == hearths))
+        })
+        .is_some_and(|s| {
+            let d = &s.after.devices[name];
+            let copy = d.tree.entries.iter().find(|(p, k)| {
+                p.starts_with(&format!("{path} (conflict {name}, "))
+                    && k.hash().is_some_and(|x| x == h)
+            });
+            s.after.server.tree.holds(h) == on_hearth
+                && copy.is_some_and(|(p, _)| {
+                    d.listed
+                        .get(&ListedAt::Device(p.clone()))
+                        .is_some_and(|why| why == "read_only_edit")
+                        == listed
+                })
+        })
+}
+
+/// Point 3 in the person's folder at a mount's place, by the lead's
+/// ruling on the conflict copy (2026-12-04): "Hearth's version is
+/// restored at the file's device place. On the device both files stay
+/// where the hold has them (inside the held folder) ... Where CREATE is
+/// refused too, the copy stays on the device, listed." (Before, the
+/// edited file stayed at `Club/f`, listed itself, and Hearth's version
+/// never came back.)
 #[test]
 fn ruling_holds_point_3_the_file_is_listed_itself_inside_the_persons_folder() {
     let sc = Scenario::parse(RULING_HOLDS_RIGHTS_OWN_FOLDER).expect("the scenario");
     let t = run(&sc, Mutant::None);
-    assert!(listed_read_only_edit(&t, "Desk", "Club/f", "c9"));
+    assert!(held_beside_its_copy(
+        &t, "Desk", "Club/f", "c1", "c9", true, false
+    ));
     passes_text(RULING_HOLDS_RIGHTS_OWN_FOLDER);
     held_edit_reported(RULING_HOLDS_RIGHTS_OWN_FOLDER);
+    // Where the share gives CREATE: the copy goes up beside the entry,
+    // and on the device both stay in the held folder, nothing listed.
+    let may_create = RULING_HOLDS_RIGHTS_OWN_FOLDER.replace(
+        "perms=1 at-start=yes kind=share",
+        "perms=5 at-start=yes kind=share",
+    );
+    let t = run(
+        &Scenario::parse(&may_create).expect("the scenario"),
+        Mutant::None,
+    );
+    assert!(held_beside_its_copy(
+        &t, "Desk", "Club/f", "c1", "c9", false, true
+    ));
+    passes_text(&may_create);
 }
 
 /// Point 3 for the two rows that need CREATE, in a share that gives READ
@@ -24186,4 +24224,207 @@ fn ruling_unread_a_file_under_a_denied_path_keeps_its_content_until_read() {
     let end = &t.steps.last().expect("a step").after.server.tree;
     assert_eq!(end.hash_at("g").map(String::as_str), Some("c1"));
     assert_eq!(end.hash_at("d/f").map(String::as_str), Some("c2"));
+}
+
+/// E36's inversion on a volume without birth times (the lead, 2026-12-05,
+/// sync.md 3.4 rule 3: "Where no birth time exists, only the known-child
+/// test applies. A child that moved out is never evidence"). Folders
+/// `A/B` with `A/B/f` (and with `extra`, more in `A`); offline Lap's
+/// person makes `B/A` of `A/B`.
+fn inversion_scene(volume: &str, extra: &str, acts: &str) -> Scenario {
+    let text = format!(
+        "hearth-sync-scenario 2\nseed 96\ndevice \"Lap\" {volume} +0\n---\n\
+         web mkdir \"A\"\nweb mkdir \"A/B\"\nweb create \"A/B/f\" c1\n{extra}settle\n\
+         fault \"Lap\" offline\n{acts}fault \"Lap\" online\nsettle\n"
+    );
+    Scenario::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"))
+}
+
+/// The run of `base`'s acts told with `told`'s (see
+/// [`told_with_other_acts`]), on [`inversion_scene`].
+fn inversion_told(volume: &str, extra: &str, base: &str, told: &str) -> Trace {
+    let run_of = |acts: &str| run(&inversion_scene(volume, extra, acts), Mutant::None);
+    let (b, o) = (run_of(base), run_of(told));
+    let block = |t: &Trace| {
+        let at = |want: &hearth_sync_model::scenario::FaultOp| {
+            t.steps
+                .iter()
+                .position(|s| matches!(&s.event, Event::Fault { fault, .. } if fault == want))
+                .expect("the fault")
+        };
+        let from = at(&hearth_sync_model::scenario::FaultOp::Offline) + 1;
+        let to = at(&hearth_sync_model::scenario::FaultOp::Online);
+        assert!(
+            t.steps[from..to]
+                .iter()
+                .all(|s| matches!(s.event, Event::Person { .. }))
+        );
+        (from, to)
+    };
+    let ((bf, bt), (of, ot)) = (block(&b), block(&o));
+    let end = b.steps[bt - 1].after.devices["Lap"].tree.clone();
+    let names = |t: &Shared| t.entries.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(
+        names(&end),
+        names(&o.steps[ot - 1].after.devices["Lap"].tree)
+    );
+    let mut steps = b.steps[..bf].to_vec();
+    for (j, s) in o.steps[of..ot].iter().enumerate() {
+        let mut after = b.steps[bf - 1].after.clone();
+        after.devices.get_mut("Lap").expect("Lap").tree = if of + j + 1 == ot {
+            end.clone()
+        } else {
+            s.after.devices["Lap"].tree.clone()
+        };
+        steps.push(hearth_sync_model::trace::Step::new(s.event.clone(), after));
+    }
+    steps.extend(b.steps[bt..].iter().cloned());
+    Trace { steps, ..b }
+}
+
+const INVERSION: &str = "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" rename \"A\" \"B/A\"\n";
+const INVERSION_AS_REMADE: &str =
+    "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B/A\"\n";
+
+/// Read on NFS as `A` deleted and made anew at `B/A`: accepted; on ext4
+/// the birth time proves the move, and it is reported.
+#[test]
+fn nfs_an_inversion_may_read_as_the_folder_deleted_and_made_anew() {
+    let is_the_finding = |t: &Trace| {
+        check_trace(t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| {
+                v.guarantee == Guarantee::I1
+                    && v.path.as_deref() == Some("A")
+                    && v.found == "a folder deleted that its person did not delete"
+            })
+    };
+    let ext4 = inversion_told("ext4", "", INVERSION_AS_REMADE, INVERSION);
+    assert!(is_the_finding(&ext4), "{}", all_found(&ext4));
+    let nfs = inversion_told("nfs", "", INVERSION_AS_REMADE, INVERSION);
+    assert_eq!(
+        check_trace(&nfs, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&nfs)
+    );
+}
+
+/// Its companions on NFS: `A` still holding a known file when it moved
+/// (no inversion: the known child is evidence), deleted and made anew,
+/// is reported; so is an inversion read with `A` deleted on Hearth while
+/// `B` was still in it there, `B` and its file made anew (a child lost:
+/// its entry gone with the delete).
+#[test]
+fn nfs_companion_a_folder_with_a_known_child_or_a_child_lost_is_reported() {
+    let holding = inversion_told(
+        "nfs",
+        "web create \"A/g\" c2\n",
+        "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B/A\"\n\"Lap\" create \"B/A/g\" c2\n",
+        INVERSION,
+    );
+    let found = check_trace(&holding, &CheckConfig::plan_defaults());
+    assert!(
+        found.iter().any(|v| v.guarantee == Guarantee::I1
+            && v.path.as_deref() == Some("A")
+            && v.found == "a folder deleted that its person did not delete"),
+        "{}",
+        all_found(&holding)
+    );
+    let lost = inversion_told(
+        "nfs",
+        "",
+        "\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B\"\n\"Lap\" create \"B/f\" c1\n\"Lap\" mkdir \"B/A\"\n",
+        INVERSION,
+    );
+    let deleted_with = |t: &Trace| {
+        check_trace(t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| {
+                v.guarantee == Guarantee::I1
+                    && v.path.as_deref() == Some("A/B")
+                    && v.expected.starts_with(
+                        "a folder deleted on Hearth takes with it only what its person removed",
+                    )
+            })
+    };
+    // (No reading passes it, so the exact reading's finding is what is
+    // reported: `A`, which the person moved, deleted.)
+    assert!(
+        check_trace(&lost, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I1
+                && v.path.as_deref() == Some("A")
+                && v.found == "a folder deleted that its person did not delete"),
+        "{}",
+        all_found(&lost)
+    );
+    assert!(
+        hearth_sync_model::readings::readings(&lost)
+            .iter()
+            .all(&deleted_with),
+        "the inversion's reading of it loses A/B"
+    );
+    // (The same on ext4 with the person's own delete of `A` after the
+    // move: a fault of the checker's own beside the readings, which
+    // passed it.)
+    let lost_ext4 = inversion_told(
+        "ext4",
+        "",
+        "\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B\"\n\"Lap\" create \"B/f\" c1\n\"Lap\" mkdir \"B/A\"\n",
+        INVERSION_AS_REMADE,
+    );
+    assert!(deleted_with(&lost_ext4), "{}", all_found(&lost_ext4));
+}
+
+/// The lead's ruling on a file moved into the person's folder at a
+/// mount's place and edited there, whose entry the web deletes and makes
+/// anew at the same path: "row B, then Hearth's keeps the name, the
+/// device's becomes exactly one conflict copy uploaded beside it; on the
+/// device the file takes the copy's name once inside the held folder and
+/// its move waits with the folder."
+const HELD_DELETE_AND_RECREATE: &str = "hearth-sync-scenario 2\nseed 98\ndevice \"Desk\" ext4 +0\n\
+    mount \"n5\" trash=yes versions=yes perms=31 at-start=no kind=share\n---\n\
+    web mkdir \"d2\"\nweb create \"d2/n2\" c4\nsettle\nfault \"Desk\" offline\n\"Desk\" mkdir \"n5\"\n\
+    \"Desk\" create \"n5/own\" c14\n\"Desk\" rename \"d2/n2\" \"n5/n2\"\n\"Desk\" edit \"n5/n2\" c9\n\
+    admin share-arrive \"n5\"\nweb delete \"d2/n2\"\nweb create \"d2/n2\" c7\nfault \"Desk\" online\nsettle\n";
+
+#[test]
+fn ruling_held_delete_and_recreate_the_file_takes_its_copys_name_in_the_held_folder() {
+    let t = run(
+        &Scenario::parse(HELD_DELETE_AND_RECREATE).expect("the scenario"),
+        Mutant::None,
+    );
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    let end = &t.steps.last().expect("a step").after;
+    let copies = |tree: &Shared, folder: &str| -> Vec<(String, Option<String>)> {
+        tree.entries
+            .iter()
+            .filter(|(p, _)| p.starts_with(&format!("{folder}/n2 (conflict Desk, ")))
+            .map(|(p, k)| (p.clone(), k.hash().cloned()))
+            .collect()
+    };
+    // Hearth: its new file keeps the name, one copy beside it.
+    assert_eq!(
+        end.server.tree.hash_at("d2/n2").map(String::as_str),
+        Some("c7")
+    );
+    let on_hearth = copies(&end.server.tree, "d2");
+    assert_eq!(on_hearth.len(), 1, "{on_hearth:?}");
+    assert_eq!(on_hearth[0].1.as_deref(), Some("c9"));
+    // The device: the file under the copy's name, inside the held folder.
+    let d = &end.devices["Desk"];
+    assert_eq!(d.tree.get("n5/n2"), None, "{:?}", d.tree.entries);
+    let on_device = copies(&d.tree, "n5");
+    assert_eq!(on_device.len(), 1, "{:?}", d.tree.entries);
+    assert_eq!(on_device[0].1.as_deref(), Some("c9"));
+    assert_eq!(
+        on_device[0].0.strip_prefix("n5/"),
+        on_hearth[0].0.strip_prefix("d2/")
+    );
 }

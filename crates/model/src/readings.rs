@@ -18,7 +18,16 @@
 //!   made again is taken up when the share returns; an empty mount's
 //!   folder made again with files has them sent);
 //! - a folder whose known files all went and that holds only new names,
-//!   never deleted, read as made again (limit 3: the mount stops, listed).
+//!   never deleted, read as made again (limit 3: the mount stops, listed);
+//! - a folder the person moved after all its known children had left it
+//!   (E36's inversion, `A/B` made `B/A`), read as deleted and made anew
+//!   at the target: sync.md 3.4 rule 3, "For folders, at least one known
+//!   child must still be inside, or, where the system gives a folder's
+//!   birth time ..., the same file id with an unchanged birth time ...
+//!   Where no birth time exists, only the known-child test applies. A
+//!   child that moved out is never evidence". Only where the folder was
+//!   empty when it moved, so that nothing in it goes with the delete;
+//!   every former child stays with its own move (the lead, 2026-12-05).
 //!
 //! Each reading is the same run with the person's acts on that folder,
 //! between two looks of the device's engine, replaced by acts that leave
@@ -29,7 +38,8 @@
 //!
 //! Invariants: a reading changes only the person's acts of one device
 //! on one folder inside one window between two engine steps of that
-//! device, and the device's disk in the steps of that window; every
+//! device (for an inversion: the one rename, told as a delete and a new
+//! folder), and the device's disk in the steps of that window; every
 //! snapshot outside the window, and the disk at the window's end, is the
 //! exact trace's. A window in which an act moves or copies something
 //! across the folder's edge, or changes the folder's kind, has no
@@ -54,6 +64,7 @@ pub fn readings(trace: &Trace) -> Vec<Trace> {
             for folder in mount_folders(trace.before(first), &spec.name) {
                 out.extend(reading(trace, &spec.name, spec.volume, &folder, first, end));
             }
+            out.extend(inversions(trace, &spec.name, first, end));
         }
     }
     out
@@ -101,6 +112,64 @@ fn mount_folders(at: &Snapshot, device: &str) -> Vec<String> {
     }));
     out.sort();
     out.dedup();
+    out
+}
+
+/// The readings of E36's inversion in the window `first..end` of
+/// `device`: each applied rename of a folder that had known children (the
+/// synced rows inside it as the window began) and was empty on the disk
+/// when the person moved it, told as that folder deleted and a new one
+/// made at the target.
+fn inversions(trace: &Trace, device: &str, first: usize, end: usize) -> Vec<Trace> {
+    let Some(start) = trace.before(first).device(device) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for i in first..end {
+        let Event::Person {
+            side: Side::Device(d),
+            act: Act::Rename { from, to },
+            applied: true,
+        } = &trace.steps[i].event
+        else {
+            continue;
+        };
+        if d != device {
+            continue;
+        }
+        let Some(before) = trace.before(i).device(device) else {
+            continue;
+        };
+        let from_nfc = nfc_path(from);
+        let was_folder = before.tree.get(from).is_some_and(Kind::is_folder);
+        let had_known = !inside(&start.synced, &from_nfc).is_empty();
+        let empty_now = inside(&before.tree, &from_nfc).is_empty();
+        if !(was_folder && had_known && empty_now) {
+            continue;
+        }
+        let mut steps: Vec<Step> = trace.steps[..i].to_vec();
+        let event = |act: Act| Event::Person {
+            side: Side::Device(device.to_string()),
+            act,
+            applied: true,
+        };
+        let mut gone = trace.before(i).clone();
+        if let Some(dv) = gone.devices.get_mut(device) {
+            let mut t = dv.tree.as_ref().clone();
+            t.entries.remove(from.as_str());
+            dv.tree = std::sync::Arc::new(t);
+        }
+        steps.push(Step::new(event(Act::Delete { path: from.clone() }), gone));
+        steps.push(Step::new(
+            event(Act::Mkdir { path: to.clone() }),
+            trace.steps[i].after.clone(),
+        ));
+        steps.extend(trace.steps[i + 1..].iter().cloned());
+        out.push(Trace {
+            steps,
+            ..trace.clone()
+        });
+    }
     out
 }
 

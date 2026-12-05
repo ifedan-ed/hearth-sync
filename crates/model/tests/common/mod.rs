@@ -2569,7 +2569,24 @@ impl World {
         }
         for id in &shut_out {
             if let Some(n) = dev.tree.get(*id) {
-                s.device.nodes.insert(*id, n.clone());
+                let mut n = n.clone();
+                // (A held file whose edit went up as the conflict copy
+                // beside Hearth's file at its name keeps the copy's name
+                // the round gave it, inside the held folder: the lead's
+                // ruling on a file moved into the person's folder at a
+                // mount's place whose entry the web deleted and made
+                // anew, `send_held_edits`.)
+                if let Some(now) = s.device.get(*id)
+                    && now.parent == n.parent
+                    && hearth_sync_model::name::is_conflict_copy_of(
+                        &now.name,
+                        &n.name,
+                        &dev.ctx.device,
+                    )
+                {
+                    n.name.clone_from(&now.name);
+                }
+                s.device.nodes.insert(*id, n);
             }
         }
         // (After the shut-out items are back in the outcome: seed 1685.)
@@ -3845,6 +3862,10 @@ impl World {
                 || dev.tree.has(*id)
                 || !n.name.contains(" (conflict ")
                 || s.listed.contains_key(id)
+                // (The copy of a held edit the rights refuse is whole: the
+                // person's own file under the copy's name,
+                // `restore_beside_the_copy`.)
+                || sent.copies.contains(id)
         });
         // A download that this round no longer makes leaves no synced row
         // behind: the synced tree records only what the disk will hold,
@@ -3880,18 +3901,16 @@ impl World {
                         .any(|(place, r)| r == "mount_place_taken" && is_within(&p, place))
                 })
         });
-        let new_copies = became
-            .iter()
-            .filter(|(_, new)| sent.copies.contains(new))
-            .map(|(old, _)| *old);
         for id in sent
             .refused
             .iter()
             .chain(refused_copies.iter())
+            .chain(sent.copies.iter())
             .copied()
-            .chain(new_copies)
         {
-            if let Some(p) = dev.tree.path(id) {
+            // (A copy under the name the round gives it, beside Hearth's
+            // version: `restore_beside_the_copy`.)
+            if let Some(p) = s.device.path(id).or_else(|| dev.tree.path(id)) {
                 listed.insert(ListedAt::Device(p.join("/")), "read_only_edit".into());
             }
         }
@@ -4261,7 +4280,19 @@ impl World {
                             name: free_name(s, entry.parent, &entry.name),
                             kind: here.kind.clone(),
                         };
+                        // (On the device the copy is named for the file it is
+                        // made of, where the hold has it.)
+                        let on_device_name = copy_name(s, here.parent, &here.name, stamp);
                         take_entry(s, *id, next, copy);
+                        Self::restore_beside_the_copy(
+                            s,
+                            *id,
+                            next,
+                            here,
+                            &entry,
+                            synced,
+                            &on_device_name,
+                        );
                         became.insert(*id, next);
                         next += 1;
                     } else {
@@ -4276,6 +4307,16 @@ impl World {
                             s.device.nodes.insert(next, on_disk);
                         }
                         s.base.nodes.remove(id);
+                        let on_device_name = copy_name(s, here.parent, &here.name, stamp);
+                        Self::restore_beside_the_copy(
+                            s,
+                            *id,
+                            next,
+                            here,
+                            &entry,
+                            synced,
+                            &on_device_name,
+                        );
                         out.copies.insert(next);
                         became.insert(*id, next);
                         next += 1;
@@ -4476,18 +4517,72 @@ impl World {
                         name: free_name(s, parent, &leaf),
                         kind: here.kind.clone(),
                     };
-                    if by_rows && !self.server.has(*id) {
+                    // (Where Hearth's file keeps the name, the device's
+                    // file goes up as the conflict copy beside it, and on
+                    // the device it "takes the copy's name once inside the
+                    // held folder and its move waits with the folder": the
+                    // lead's ruling on a file moved into the person's
+                    // folder at a mount's place whose entry the web
+                    // deleted and made anew.)
+                    let copy_named = (node.name != leaf).then(|| node.name.clone());
+                    let on_device = if by_rows && !self.server.has(*id) {
                         s.base.nodes.insert(*id, node.clone());
                         s.server.nodes.insert(*id, node);
+                        *id
                     } else {
                         take_entry(s, *id, next, node);
                         became.insert(*id, next);
                         next += 1;
+                        next - 1
+                    };
+                    if let (Some(name), Some(file)) =
+                        (copy_named, s.device.nodes.get_mut(&on_device))
+                    {
+                        file.name = name;
                     }
                 }
             }
         }
         out
+    }
+
+    /// The lead's ruling on point 3's conflict copy (2026-12-04): "On
+    /// Hearth the copy goes up beside the entry at the entry's Hearth
+    /// place, where CREATE allows; Hearth's version is restored at the
+    /// file's device place. On the device both files stay where the hold
+    /// has them (inside the held folder), and both moves wait with the
+    /// folder ... Where CREATE is refused too, the copy stays on the
+    /// device, listed." In the outcome `s`: the held file (now `copy`)
+    /// takes `copys_name` in its folder, and Hearth's entry `id` comes
+    /// down at the file's place `here` with its content, its synced row
+    /// where it was (the move waits).
+    fn restore_beside_the_copy(
+        s: &mut Settled,
+        id: NodeId,
+        copy: NodeId,
+        here: &Node,
+        entry: &Node,
+        synced: &Node,
+        copys_name: &str,
+    ) {
+        if let Some(file) = s.device.nodes.get_mut(&copy) {
+            file.name = copys_name.to_string();
+        }
+        s.device.nodes.insert(
+            id,
+            Node {
+                parent: here.parent,
+                name: here.name.clone(),
+                kind: entry.kind.clone(),
+            },
+        );
+        s.base.nodes.insert(
+            id,
+            Node {
+                kind: entry.kind.clone(),
+                ..synced.clone()
+            },
+        );
     }
 
     /// Probe B's waiting end (a mount's own folder kept where the device
