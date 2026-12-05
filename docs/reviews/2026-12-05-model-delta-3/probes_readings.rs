@@ -436,7 +436,6 @@ fn lap_writes_at(t: &Trace, path: &str) -> bool {
 /// The device deletes Club's `k` on Hearth for everyone and sends the
 /// person's `a` into Club: 0 findings on nfs, six on ext4.
 #[test]
-#[ignore = "fails on 0edef9f: the review's finding"]
 fn review10_readings_finding_1_another_mounts_old_place_lends_no_known_names() {
     let ext4 = two_mounts_run("ext4");
     assert!(!found(&ext4).is_empty(), "the control on ext4");
@@ -474,7 +473,6 @@ fn home_folder_remade_run(volume: &str) -> Trace {
 /// own place, a folder that is not a synced mount's folder is the known
 /// one by its number."
 #[test]
-#[ignore = "fails on 0edef9f: the review's finding"]
 fn review10_readings_finding_2_a_home_folder_at_a_mounts_old_place_is_not_made_again() {
     let ext4 = home_folder_remade_run("ext4");
     assert!(!found(&ext4).is_empty(), "the control on ext4");
@@ -555,7 +553,6 @@ fn review10_readings_show_r_kept_rows_dropped() {
 /// the rows takes away what the ruling says stays. 0 findings at
 /// 0edef9f; at 3523fd6 (rows ever held) the same run is reported.
 #[test]
-#[ignore = "fails on 0edef9f: the review's finding"]
 fn review10_readings_finding_3_an_item_kept_out_of_an_unheld_folder_stays_with_its_row_dropped() {
     let t = kept_rows_dropped();
     assert!(!found(&t).is_empty(), "the folder and file taken off the disk with their rows: 0 findings");
