@@ -382,3 +382,48 @@ fn a_full_volume_fails_the_probe_and_leaves_nothing() {
     ));
     assert!(!scratch_left(&dir));
 }
+
+/// Why the probe finds `:` refused on NTFS (run 47488572474): the open the
+/// probe makes for `w:w` (the standard library's create-new open,
+/// `CreateFileW` with `CREATE_NEW`) is what a Windows layer built on the
+/// same library meets, so the fact is of that call. This prints what the
+/// system answers to it, in an empty folder and beside a file named `w`
+/// (where `w:w` would name a stream of it), and what the folder holds
+/// after; it asserts only what the probe relies on: in an empty folder
+/// the name is refused and nothing is made.
+#[cfg(windows)]
+#[test]
+fn a_colon_in_a_name_on_windows() {
+    use std::fs::{self, OpenOptions};
+
+    for beside_a_file in [false, true] {
+        let folder = folder_in(&build_dir());
+        if beside_a_file {
+            fs::write(folder.path().join("w"), b"base").expect("made");
+        }
+        let made = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(folder.path().join("w:w"));
+        let held: Vec<String> = fs::read_dir(folder.path())
+            .expect("listed")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        say(&format!(
+            "a colon in a name [{}], {}: create-new of w:w answered {:?} (os error {:?}); \
+             the folder holds {held:?}",
+            volume_type(folder.path()),
+            if beside_a_file {
+                "beside a file named w"
+            } else {
+                "in an empty folder"
+            },
+            made.as_ref().map(|_| "made"),
+            made.as_ref().err().and_then(std::io::Error::raw_os_error),
+        ));
+        if !beside_a_file {
+            assert!(made.is_err(), "w:w was made in an empty folder");
+            assert_eq!(held, Vec::<String>::new());
+        }
+    }
+}

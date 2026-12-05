@@ -1414,7 +1414,7 @@ or sends it):
 | `forms_one_name`, `angstrom_one_name` | composed `é` then decomposed; U+212B then U+00C5 | two | one | two |
 | `listed_composed`, `listed_decomposed` | the form a listing hands back (HFS+ decomposes) | as given | as given | as given |
 | `trailing_dot`, `trailing_space` | `dot.`, `space ` made and listed | kept | kept | dropped |
-| `windows_characters` | `w<c>w` for each of `< > : " \ \| ? *` and U+0001 | kept | kept | refused; `:` makes a stream of `w` |
+| `windows_characters` | `w<c>w` for each of `< > : " \ \| ? *` and U+0001 | kept | kept | refused, `:` too (through the standard library's create-new open) |
 | `name_lengths` | 255 and 256 ASCII; 128 and 255 times `é` | 255 bytes | 255 units | 255 units |
 | `births` | a file and a folder renamed and written into, then a modification time set an hour after and a day before the birth time | kept, never moves | kept, pulled back to an earlier time set | kept, never moves |
 | `numbers` | stable through a rename; a freed number back at once, `REUSE_TRIES` (4) tries each for a file and a folder | stable, seen | stable, not seen in 4 | stable, not seen in 4 |
@@ -1432,8 +1432,9 @@ documentation otherwise. Measured by the probe itself: ext4 and ext2
 (GitHub run 47487190015 and the test machine) and APFS (the same run:
 every row of the APFS column, the name limit of 255 UTF-16 units, kept
 trailing dot, space and Windows characters, a 1 ns grain and both
-renames among them). NTFS's probe has not run yet: that run stopped at
-an earlier failing test binary.
+renames among them), and NTFS on D: and the system drive (run
+47488572474, the same answers on both; the one prediction it overturned:
+`:` is refused, not made into a stream).
 
 How the rules are built: `VolumeRules::from_facts`, the one function.
 `case_insensitive` from the ASCII pair (the accented pair must agree);
@@ -1449,8 +1450,20 @@ pairs disagreeing, another length limit, a name fact not measured, a
 birth time moved by a rename, a write or a later modification time (or
 moved anywhere but to an earlier one set), a number changed by a rename,
 and a no-replace rename or a swap measured as not available (the
-engine's download guarantees rest on both; docs/decisions.md). A swap
-not measured (Windows: no layer has chosen its call) is no refusal.
+engine's download guarantees rest on both; docs/decisions.md).
+
+A swap not measured is no refusal, and that is Windows today: Windows
+has no atomic swap of two names, and no file layer of this engine has
+chosen the call that is to stand for it, so the probe does not ask and
+`from_facts` lets an NTFS volume start (no rule reads the fact; the call
+is the layer's). That start is not a measured guarantee: the engine's
+replace of a file by a download (`Fs::exchange`: the old file ends under
+the temporary name and is examined there, I2, R24) rests on a call that
+does not exist yet on Windows. An open item for the Windows file layer:
+it chooses that call, proves on NTFS that it keeps the replaced file
+whole under the temporary name with nothing visible half done, and the
+probe then measures it (a `true` the rule accepts, a `false` that stops
+the volume), before any Windows client runs.
 
 The constants `VolumeRules::LINUX`, `MACOS`, `WINDOWS` stay as what the
 tests compare built rules with, and as what the test kit's volumes are
@@ -1481,8 +1494,8 @@ What is stored, and the check at every start (`engine::startup`,
   new disk (every base dropped, R5) and this start's facts are stored.
 
 Cost: 138 calls to the disk on ext4 (144 in the GitHub run, where a
-reuse try missed once; 172 on APFS, whose reuse question takes all its
-tries), all in the scratch folder, under a
+reuse try missed once; 172 on APFS and 158 on NTFS, whose reuse question
+takes all its tries), all in the scratch folder, under a
 millisecond on the test machine (the real-disk test prints both); once
 per start, never during a run. A probe killed midway leaves its scratch
 folder, which the next probe removes by its exact name before it begins;

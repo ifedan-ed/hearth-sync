@@ -92,8 +92,16 @@ of the kernels' rename code and not measured, except where said:
   does, has both (to be measured by the CI run on its image).
 - macOS: FAT, exFAT and SMB volumes, where `RENAME_SWAP` answers
   `ENOTSUP`, by reading.
-- Windows: none by this rule; the swap is not measured there until a
-  Windows layer chooses its call.
+- Windows: none by this rule, and that is not a proof: the swap is not
+  measured there (Windows has no atomic swap of two names; no layer has
+  chosen the call that stands for it), and `from_facts` lets a volume
+  whose swap is not measured start, because no rule reads the fact and
+  the call is the layer's. So on Windows today the guarantee of a
+  download that replaces a file (the replaced file kept under the
+  temporary name and examined, I2, R24) rests on a call that does not
+  exist yet. Open item for the Windows file layer, before any Windows
+  client runs: choose that call, prove it on NTFS, and let the probe
+  measure it.
 
 Whether the engine should later run on such volumes by another route is
 the owner's question, not built now.

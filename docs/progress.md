@@ -46,8 +46,15 @@ this branch's worktree, `.work/`, each opening with its command line.
   Windows scene moved to "holds both" (w1-core-first.log shows the two
   tests that leaned on the old value failing; w1-core.log all pass).
   CI's test steps run with `--no-fail-fast`.
-- Next: the GitHub run of this head (Windows' probe and its
-  corrections); the merge into core-fix (schema 17 follows its 16); a
+- GitHub run 47488572474 on b3b95dc: Linux and macOS green; Windows'
+  probe ran for the first time (NTFS on D: and C:, the same answers) and
+  differed from the expected facts in one fact: `:` is refused, not made
+  into a stream (.work/ci2-probe-windows.log). The expected NTFS facts
+  now say what was measured; a Windows-only scene prints the system's
+  answer to `w:w` for the record. Open for the Windows file layer: the
+  swap is not measured there and the volume starts (docs/core-design.md,
+  "The volume probe").
+- Next: the GitHub run of this head; the merge into core-fix (schema 17 follows its 16); a
   host that calls the probe (no host is built yet).
 
 ## 2026-12-05: seed 21773, a second spelling that waited for good (branch core-fix-names, from core-fix 84e1758)
