@@ -478,9 +478,12 @@ pub struct Engine<S: Store> {
     /// changed since, with the feed round at which each began to wait
     /// for the feed to say what Hearth holds (`settle_own_upload`).
     awaiting_echo: BTreeMap<OpId, u64>,
-    /// The mass change the person approved, until the next count takes
-    /// the answer or asks anew (`plan_pass`).
-    mass_approved: Option<MassChangeView>,
+    /// The mass-change question standing, with the items it showed,
+    /// until the person answers it (`approve_mass_change`).
+    mass_shown: Option<plan_pass::ShownMassChange>,
+    /// The person's answer, until the next pass approves exactly what was
+    /// shown (`plan_pass`, `approve_what_was_shown`).
+    mass_approved: Option<plan_pass::ShownMassChange>,
     /// The dirty nodes past an operations budget were counted for the
     /// mass-change guard in this counting period (`plan_pass`). In memory:
     /// a start counts ahead once more, which counts nothing twice.
@@ -580,6 +583,7 @@ impl<S: Store> Engine<S> {
             swap_refusal: BTreeMap::new(),
             after_abort: BTreeMap::new(),
             awaiting_echo: BTreeMap::new(),
+            mass_shown: None,
             mass_approved: None,
             mass_counted_ahead: false,
             dirty_marks: 0,
@@ -756,14 +760,16 @@ impl<S: Store> Engine<S> {
         self.remote_wait(env, wait_s)
     }
 
-    /// Lets a paused mass change go on: the plan whose token is given
-    /// (from `PauseReason::MassChange`), or less of it. A count that
-    /// names more than was shown is asked about anew (`plan_pass`).
+    /// Lets a paused mass change go on: the question whose token is given
+    /// (from `PauseReason::MassChange`). It approves exactly the items
+    /// that question counted; anything planned beyond them is counted
+    /// afresh and asked about once it is over the line (`plan_pass`).
     pub fn approve_mass_change(&mut self, token: u64) {
         if let Some(PauseReason::MassChange(v)) = &self.pause
             && v.token == token
+            && self.mass_shown.as_ref().is_some_and(|s| s.token == token)
         {
-            self.mass_approved = Some(v.clone());
+            self.mass_approved = self.mass_shown.take();
             self.pause = None;
         }
     }

@@ -125,23 +125,28 @@ fn an_approval_after_the_plan_shrank(deleted: usize) {
     );
 }
 
-/// A count that names more than was shown is another plan: it is asked
-/// about, and the answer to the smaller one is not taken for it.
+/// A plan that grew before the answer was used: the answer approves the
+/// items shown and nothing more; what was planned beyond them is
+/// counted afresh from the answer and runs on (the fourth review, must
+/// fix 2: the lead's rule). Nineteen more, under the line, go; their
+/// count stays, so thirty-two more after them (new changes of files
+/// approved before, which count afresh: E59) make fifty-one since the
+/// answer, and that is asked about, naming fifty-one.
 #[test]
-fn an_approval_is_not_taken_for_a_count_that_names_more_than_was_shown() {
+fn an_approval_covers_the_items_shown_and_what_was_planned_beyond_them_counts_on() {
     let names: Vec<String> = (0..80).map(|i| format!("m{i}.txt")).collect();
     let (mut w, mut e) = setup(48_962, VolumeRules::LINUX);
     for n in &names {
         w.remote.client_write(&["d12", n.as_str()], n.as_bytes());
     }
     settle(&mut w, &mut e);
-    let edit = |w: &mut World, range: std::ops::Range<usize>| {
+    let edit = |w: &mut World, range: std::ops::Range<usize>, how: &str| {
         for n in &names[range] {
             w.remote
-                .client_write(&["d12", n.as_str()], format!("{n} edited").as_bytes());
+                .client_write(&["d12", n.as_str()], format!("{n} {how}").as_bytes());
         }
     };
-    edit(&mut w, 0..51);
+    edit(&mut w, 0..51, "edited");
     e.notify(Event::RemoteHint);
     let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
     let Settled::Paused(PauseReason::MassChange(v)) = r else {
@@ -149,17 +154,20 @@ fn an_approval_is_not_taken_for_a_count_that_names_more_than_was_shown() {
     };
     assert_eq!(v.items[0].count, 51, "{v:?}");
     // More arrives before the answer is used.
-    edit(&mut w, 51..70);
+    edit(&mut w, 51..70, "edited");
     e.notify(Event::RemoteHint);
     e.approve_mass_change(v.token);
     let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    let Settled::Paused(PauseReason::MassChange(again)) = r else {
-        panic!("the larger plan went with the answer to the smaller: {r:?}");
-    };
-    assert_eq!(again.items[0].count, 70, "{again:?}");
+    assert!(matches!(r, Settled::Idle { .. }), "{r:?}");
     assert_eq!(
-        w.fs.read_file(&["d12", "m0.txt"]).as_deref(),
-        Some(&b"m0.txt"[..]),
-        "nothing was replaced before the question"
+        w.fs.read_file(&["d12", "m69.txt"]).as_deref(),
+        Some(&b"m69.txt edited"[..])
     );
+    edit(&mut w, 0..32, "edited again");
+    e.notify(Event::RemoteHint);
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    let Settled::Paused(PauseReason::MassChange(again)) = r else {
+        panic!("R1: fifty-one since the answer and no question: {r:?}");
+    };
+    assert_eq!(again.items[0].count, 51, "{again:?}");
 }
