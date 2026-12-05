@@ -47,6 +47,7 @@ mod rv8_replay;
 mod rv9;
 mod unconverged;
 mod unread_adoption;
+mod volume_probe;
 
 use std::collections::{BTreeMap, BTreeSet};
 
