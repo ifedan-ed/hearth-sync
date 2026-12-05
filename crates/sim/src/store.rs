@@ -404,6 +404,14 @@ impl Store for SimStore {
     ) -> StoreResult<Option<hearth_sync_core::tree::MassItem>> {
         self.inner.mass_counted(mount, side, node)
     }
+    fn mass_counted_at(
+        &self,
+        mount: &MountId,
+        side: Side,
+        place: &str,
+    ) -> StoreResult<Option<NodeId>> {
+        self.inner.mass_counted_at(mount, side, place)
+    }
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
         self.inner.mass_counted_nodes(mount, side)
     }

@@ -10,7 +10,7 @@
 //! | --- | --- | --- | --- | --- |
 //! | ext4 | sensitive | different bytes are different names | as given | `/`, NUL, over 255 bytes |
 //! | APFS | insensitive, preserving | one name (compares normalised) | as given | not UTF-8, over 255 UTF-16 units |
-//! | HFS+ | insensitive, preserving | one name | decomposed (NFD) | as APFS |
+//! | HFS+ | insensitive, preserving | one name | decomposed (NFD) | not UTF-8, over 255 UTF-16 units once decomposed |
 //! | NTFS | insensitive (upper-case table), preserving | different code points are different names | as given | Windows' characters, trailing dot or space, device names, over 255 UTF-16 units |
 //! | FAT, exFAT | as NTFS | as NTFS | as given | as NTFS |
 //! | NFS (of ext4) | as ext4 | as ext4 | as given | as ext4; no birth times |
@@ -185,7 +185,12 @@ impl VolumeKind {
         let Ok(s) = std::str::from_utf8(name) else {
             return false;
         };
-        if s.encode_utf16().count() > 255 {
+        // HFS+ keeps the decomposed form, and its limit is of what it keeps.
+        let units = match self {
+            VolumeKind::HfsPlus => s.nfd().map(char::len_utf16).sum::<usize>(),
+            _ => s.encode_utf16().count(),
+        };
+        if units > 255 {
             return false;
         }
         match self {
@@ -248,6 +253,19 @@ fn windows_holds(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// HFS+ keeps a name decomposed, in at most 255 UTF-16 units (Apple's
+    /// TN1150, `HFSUniStr255`): the limit is of the stored form, so 128
+    /// composed `é` (256 units once decomposed) do not fit, while APFS,
+    /// which keeps a name as given, holds them.
+    #[test]
+    fn hfs_plus_counts_its_limit_in_the_decomposed_form() {
+        let composed = "\u{e9}".repeat(128);
+        assert!(VolumeKind::Apfs.holds(composed.as_bytes()));
+        assert!(!VolumeKind::HfsPlus.holds(composed.as_bytes()));
+        assert!(VolumeKind::HfsPlus.holds("\u{e9}".repeat(127).as_bytes()));
+        assert!(!VolumeKind::HfsPlus.holds("e\u{301}".repeat(128).as_bytes()));
+    }
 
     #[test]
     fn names_as_each_volume_treats_them() {

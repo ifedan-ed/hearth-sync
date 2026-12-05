@@ -201,6 +201,7 @@ impl Touch {
             | Write::PutMassCount(_)
             | Write::DelMassCount(..)
             | Write::PutMassCounted(..)
+            | Write::DelMassCounted(..)
             // The mass-change approval of the items counted (E59): lost,
             // the engine asks the person again, which loses nothing.
             | Write::ApproveMassItem(..)
