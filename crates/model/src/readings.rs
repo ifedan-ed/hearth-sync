@@ -206,7 +206,8 @@ fn inversions(trace: &Trace, device: &str, first: usize, end: usize) -> Vec<Trac
         // folder moved, however empty it was at the rename (the ninth
         // review's finding 8: `B` moved out, `A` renamed `C`, `B` moved
         // back into `C`).
-        if !(was_folder && empty_now) || known_child_inside_at_the_look(trace, device, first, end, i)
+        if !(was_folder && empty_now)
+            || known_child_inside_at_the_look(trace, device, first, end, i)
         {
             continue;
         }
@@ -263,12 +264,12 @@ fn known_child_inside_at_the_look(
         .map(|p| (nfc_path(p), Some(nfc_path(p))))
         .collect();
     let mut folder: Option<String> = None;
-    for j in first..end {
+    for (j, step) in trace.steps.iter().enumerate().take(end).skip(first) {
         let Event::Person {
             side: Side::Device(d),
             act,
             applied: true,
-        } = &trace.steps[j].event
+        } = &step.event
         else {
             continue;
         };

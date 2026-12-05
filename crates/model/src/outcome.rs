@@ -2826,9 +2826,8 @@ struct Window {
     /// The places (Hearth's paths, NFC) of each write Hearth refused 403
     /// `no_permission` in the window, a move's source and target: what
     /// such a write leaves is judged by the 403 rules
-    /// (`check::check_moves_undone_unread`), the item at the place, what
-    /// is below it and its conflict copies beside it, and the rest of its
-    /// mount by the exact outcome. (A 403 set the whole mount aside
+    /// (`check::check_moves_undone_unread`), the item at the place and
+    /// what is below it, and the rest of its mount by the exact outcome. (A 403 set the whole mount aside
     /// before, and an undo of another rename there passed:
     /// `ruling_403_companion_a_window_with_a_403_still_reports_an_undo_or_a_loss`.)
     refused_places: BTreeSet<String>,
@@ -3023,26 +3022,18 @@ impl Window {
 
     /// Whether the violation `v` of the exact statement is of an item of
     /// a mount in `rights_unread` (as Hearth's mounts stand at `after`),
-    /// or at one of the `refused_places`: the item there, what is below
-    /// it, or a conflict copy of it beside it (an edit the rights refuse
-    /// becomes one, R9).
+    /// or at one of the `refused_places`: the item there, or what is
+    /// below it. (A conflict copy an edit the rights refuse becomes, R9,
+    /// comes only where the rights read differ from those held, and the
+    /// whole mount is then in `rights_unread`.)
     fn of_rights_unread(&self, v: &Violation, after: &Snapshot) -> bool {
         v.path.as_deref().is_some_and(|p| {
             let p = nfc_path(p);
-            let copy_of = |r: &str| {
-                crate::name::parse_conflict_name(crate::tree::base_name(&p)).is_some()
-                    && crate::tree::parent_path(&p) == crate::tree::parent_path(r)
-                    && crate::name::without_conflict_markers(crate::tree::base_name(&p))
-                        == crate::tree::base_name(r)
-            };
             after
                 .server
                 .mount_of(&p)
                 .is_some_and(|(_, m)| self.rights_unread.contains(&m.id))
-                || self
-                    .refused_places
-                    .iter()
-                    .any(|r| is_within(&p, r) || copy_of(r))
+                || self.refused_places.iter().any(|r| is_within(&p, r))
         })
     }
 

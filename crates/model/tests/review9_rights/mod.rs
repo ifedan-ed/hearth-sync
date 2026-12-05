@@ -684,8 +684,9 @@ fn ruling_403_companion_a_window_with_a_403_still_reports_what_was_left_unsent()
         let t = a_403_window_and(more, |_| {});
         let v = found(&t);
         assert!(
-            v.iter().any(|v| matches!(v.guarantee, Guarantee::I7 | Guarantee::I8)
-                && matches!(v.path.as_deref(), Some("Team/l" | "Team/k" | "Team/new"))),
+            v.iter()
+                .any(|v| matches!(v.guarantee, Guarantee::I7 | Guarantee::I8)
+                    && matches!(v.path.as_deref(), Some("Team/l" | "Team/k" | "Team/new"))),
             "{more}: found {v:?}"
         );
     }

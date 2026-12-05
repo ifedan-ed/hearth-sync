@@ -1700,7 +1700,8 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
                 fault: FaultOp::InUseEnd(path),
             } => {
                 let end = nfc_path(path);
-                in_use.retain(|(d, at), (_, named)| !(d == device && (*at == end || *named == end)));
+                in_use
+                    .retain(|(d, at), (_, named)| !(d == device && (*at == end || *named == end)));
             }
             Event::Engine { device, .. } => {
                 let (Some(b), Some(a)) =

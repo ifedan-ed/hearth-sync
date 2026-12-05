@@ -590,6 +590,7 @@ impl History {
         self.note_known_folders(event, before, after);
         self.note_departed_folders(after);
         self.note_in_use_places(event, before, after);
+        self.note_in_use_faults(event, before);
         match event {
             Event::Admin(AdminOp::Refuse { path, code }) => {
                 self.refused.insert((nfc_path(path), code.clone()));
@@ -606,45 +607,6 @@ impl History {
                 fault: FaultOp::NoTrash,
             } => {
                 self.no_trash.insert(device.clone());
-            }
-            // Only a file the disk has can be in use (a path with none:
-            // the fault does nothing).
-            Event::Fault {
-                device,
-                fault: FaultOp::InUse(path),
-            } => {
-                let path = nfc_path(path);
-                if before
-                    .devices
-                    .get(device)
-                    .is_some_and(|d| has_file(&d.tree, &path))
-                {
-                    self.in_use.insert((device.clone(), path.clone()), (0, path));
-                }
-            }
-            Event::Fault {
-                device,
-                fault: FaultOp::InUseEnd(path),
-            } => {
-                let end = nfc_path(path);
-                self.in_use
-                    .retain(|(d, at), (_, named)| !(d == device && (*at == end || *named == end)));
-            }
-            Event::Engine {
-                device,
-                action: crate::trace::EngineAction::DiskRefused { path, reason },
-            } if reason == "in_use" => {
-                // The disk refuses an operation on a file in use, or on a
-                // folder that holds one (NTFS refuses to move a folder
-                // while a file in it is open without delete sharing: the
-                // lead's ruling on seed 3669's reading): each file in use
-                // at or below the path counts the failure.
-                let at = nfc_path(path);
-                for ((d, file), (n, _)) in &mut self.in_use {
-                    if d == device && is_within(file, &at) {
-                        *n += 1;
-                    }
-                }
             }
             Event::Person {
                 side: Side::Device(device),
@@ -734,6 +696,54 @@ impl History {
     fn holds_departed_folder(&self, device: &str, place: &str) -> bool {
         self.departed_folders
             .contains(&(device.to_string(), place.to_string()))
+    }
+
+    /// The files in use' part of [`History::note`] for the faults and the
+    /// disk's refusals: a watch begins, ends, or counts a refusal.
+    fn note_in_use_faults(&mut self, event: &Event, before: &Snapshot) {
+        match event {
+            // Only a file the disk has can be in use (a path with none:
+            // the fault does nothing).
+            Event::Fault {
+                device,
+                fault: FaultOp::InUse(path),
+            } => {
+                let path = nfc_path(path);
+                if before
+                    .devices
+                    .get(device)
+                    .is_some_and(|d| has_file(&d.tree, &path))
+                {
+                    self.in_use
+                        .insert((device.clone(), path.clone()), (0, path));
+                }
+            }
+            Event::Fault {
+                device,
+                fault: FaultOp::InUseEnd(path),
+            } => {
+                let end = nfc_path(path);
+                self.in_use
+                    .retain(|(d, at), (_, named)| !(d == device && (*at == end || *named == end)));
+            }
+            Event::Engine {
+                device,
+                action: crate::trace::EngineAction::DiskRefused { path, reason },
+            } if reason == "in_use" => {
+                // The disk refuses an operation on a file in use, or on a
+                // folder that holds one (NTFS refuses to move a folder
+                // while a file in it is open without delete sharing: the
+                // lead's ruling on seed 3669's reading): each file in use
+                // at or below the path counts the failure.
+                let at = nfc_path(path);
+                for ((d, file), (n, _)) in &mut self.in_use {
+                    if d == device && is_within(file, &at) {
+                        *n += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The files in use' part of [`History::note`]: where each still is.
