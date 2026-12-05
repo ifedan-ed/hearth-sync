@@ -1385,8 +1385,8 @@ fn code_points(name: &str) -> String {
 ///
 /// Rule: the engine's `VolumeRules` for this system (`RULES`), which say
 /// what the volume takes as one name: two forms of a name are one where
-/// `forms_distinct` is false (APFS, and NTFS as the engine treats it: E40,
-/// R7's estimate), two where it is true (ext4); two cases are one where
+/// `forms_distinct` is false (APFS), two where it is true (ext4, and NTFS
+/// as measured on 2026-12-05, the lead's ruling); two cases are one where
 /// `case_insensitive` holds. Where the rules say one name, the second
 /// create must be refused as existing (or reach the first file); where
 /// they say two, both files must stand side by side, each under its own
