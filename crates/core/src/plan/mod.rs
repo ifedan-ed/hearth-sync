@@ -1143,6 +1143,18 @@ impl<'a> Planner<'a> {
                             break;
                         }
                     }
+                    // A folder Hearth holds in a mount this device syncs is
+                    // planned as any item though a departed share's folder
+                    // is above one of its pictures (`plan`): so is what is
+                    // in it. Passed down, `Departed` shut out what the
+                    // person put in such a folder on the device, never sent
+                    // (the rc20 family, case 128151).
+                    if out == view::Exclusion::Departed
+                        && rec.remote.is_some()
+                        && self.mounts.get(&rec.mount).is_some_and(|m| m.selected)
+                    {
+                        out = view::Exclusion::None;
+                    }
                     out
                 }
             }
