@@ -396,25 +396,46 @@ name.
 
 A second scene of the same kind
 (`letters_systems_compare_otherwise_are_one_name_or_two_as_ruled`, the
-two share `TwoSpellings`) makes nine pairs of letters that systems may
+two share `TwoSpellings`) makes pairs of letters that systems may
 compare otherwise than Unicode's simple case folding: the Kelvin sign
 (`K\u{212A}` against `kk`), the long s, `Straße` against `STRASSE`, the
 capital sharp s against `ss` and against `ß`, the dotless `ı` against
-`I` and `i`, the dotted `İ` against `i` and `I`. It holds each system to
-what GitHub run 47503601807 measured (ext4 two names for all; APFS one
-for the first five, two for the four i pairs; NTFS two for all nine, on
-both drives), and the engine's key to the same, but for the Kelvin
-sign, which NFC makes `K` before any comparison (names one in NFC are
-one name for sync everywhere).
+`I` and `i`, the dotted `İ` against `i` and `I` (the nine measured by
+GitHub run 47503601807: ext4 two names for all; APFS one for the first
+five, two for the four i pairs; NTFS two for all nine, on both drives),
+and the ninth review's: `ẛ`/`Ṡ`, `ᾳ`/`ᾼ` and `ῳ`/`ῼ`, `j`/`J` before a combining
+caron, the composed `ǰ` against `J` and the caron, the final sigma
+against `σ` and `Σ`, `σ`/`Σ`, `ﬀ`/`ff`, Deseret's `𐐨`/`𐐀`, and the
+combining ypogegrammeni against the capital iota (expected from APFS's
+full folding and Windows 7's table; the Windows runner's volume has a
+later table, so its run is the measurement). Each pair carries what
+the volume does and what the engine's key says per system; the key may
+take as one what the volume keeps apart (the Kelvin sign, `ǰ` beside
+`J` and the caron, the final sigma: the second listed), never the other
+way round, which the scene also asserts against what the volume did.
 
-The engine's key (`names::key_of_str`) is the NFC name, then, by the
-volume's `CaseRule` (the lead's ruling of 2026-12-05, each system's key
-following its measurement):
+The engine's key (`names::key_of_str`), by the volume's `CaseRule` (the
+lead's ruling of 2026-12-05, each system's key following its
+measurement; names one in NFC are one name for sync on every volume):
 
-- `Sensitive` (ext4): nothing more.
-- `Upcase` (NTFS, FAT): each character to its simple upper case where
-  that is one character of the Basic Multilingual Plane, except into
-  ASCII from outside it (`ı` and `ſ` stay themselves, measured).
+- `Sensitive` (ext4): the NFC name.
+- `Upcase` (NTFS, FAT): the decomposed name (NFD), each character to
+  its simple upper case (UnicodeData.txt's field 12, `names::simple_upper`:
+  one character to one, so `ᾳ` to `ᾼ`, not the full mapping's `ΑΙ`) where
+  that and the character are each one unit of the Basic Multilingual
+  Plane, except into ASCII from outside it (`ı` and `ſ` stay themselves,
+  measured, and `ẛ`, which decomposes to `ſ` and its dot) and but for
+  combining marks (the ypogegrammeni stays), then
+  composed again (NFC). NTFS upper-cases the units of the name as the
+  disk holds it and normalises nothing; taking the upper case of the
+  decomposed name makes every two names the table takes as one (as held)
+  one key, and names one in NFC one key as well (the ninth review's F1
+  and F2). Held to Windows 7's table for every unit of the plane
+  (`names::tests::the_ntfs_key_never_keeps_apart_what_windows_7s_table_takes_as_one`,
+  crates/core/data/ntfs-upcase-windows-7.txt); where the key takes as
+  one what the table keeps apart (the final sigma, the micro sign, the
+  titlecase digraphs, `ǰ` beside `J` and the caron), the second name is
+  listed.
 - `Folded` (APFS): the decomposed name, each character by Unicode's full
   folding (CaseFolding.txt statuses C and F: `ß` and `ẞ` to `ss`, `ſ` to
   `s`, `İ` to `i` and its dot), composed again.
@@ -426,10 +447,29 @@ The probe tells the rule by two questions besides `a`/`A` and `é`/`É`:
 answer is refused. The stored keys carry the rule they were built by
 (`MetaKey::NameKeys`, `VolumeRules::key_rule`): a start under another
 rule, or a store from before the rule was stored, builds every local
-row's key again in one batch before the scan
-(`Engine::name_keys_for_these_rules`). No schema change: the keys are a
-column the engine writes, and the store cannot build them, not knowing
-the volume.
+row's key again before the scan (`Engine::name_keys_for_these_rules`).
+No schema change: the keys are a column the engine writes, and the store
+cannot build them, not knowing the volume. The rebuild:
+
+- goes folder by folder and commits every 10,000 writes
+  (`KEY_REBUILD_CHUNK`), so its memory is bounded; the stored rule is
+  taken away in the first chunk and stored after the last, and every
+  chunk leaves each folder's keys unique, so a crash anywhere leaves a
+  store the next start finishes, whatever its rules (I11, I12);
+- where rows of one folder meet one new key (a raise of the Unicode
+  version, rows that outlived their files), keeps one by the scanner's
+  order (an operation in the journal, synced, NFC on disk, first by
+  bytes) and lets the others go of their local picture and base, and
+  everything below them: the scan lists the second spelling, Hearth's
+  item comes down as a new one and is listed too; nothing is deleted on
+  either side (the ninth review's F5: the one batch failed on the
+  store's unique key at every start);
+- where a row's new key is another row's old one, parks every changed
+  row of the folder under a key no name can have (NUL and the node's
+  number) before giving each its new key.
+
+The rule names the Unicode version of the keys (`key_rule`), so a raise
+of the compiler's Unicode tables alone rebuilds them.
 
 What the real disks answered (the runs of 2026-12-05 on CI's three
 systems and on the test machine). Each line is asserted by a scene, so

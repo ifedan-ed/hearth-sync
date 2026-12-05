@@ -42,8 +42,95 @@ Choices with lasting effect, and why. Newest first.
   delete, each cut zero to five steps after the answer); the file and
   folder ones fail at 38307d4 (f17-e84-before.log), the move and delete
   ones pass there too.
-- F7 n16 (a failed read in the guard): not done; the kit's store has no
-  read fault. Open.
+- F7 n16 (a failed read in the guard): done after this entry (2a113d3):
+  the kit's store fails the reads of the guard's marks on demand, and
+  tests/rc15_guard_reads.rs holds the error path.
+
+## 2026-12-05: the NTFS key is the simple upper case, unit by unit, of the decomposed name; the rebuild of the keys in chunks (the ninth review, F1, F2, F5, F6, F7)
+
+The ninth review of the core fixes (origin/review-core15 41c08f1,
+docs/reviews/2026-12-05-core-fixes-9.md) found the NTFS key
+(`CaseRule::Upcase`) keeping apart names NTFS takes as one, so the
+engine placed both for ever (I7, I10):
+
+- F1: the key took `char::to_uppercase`, Unicode's full mapping. For
+  the 27 small Greek letters with ypogegrammeni (U+1F80..1F87,
+  1F90..1F97, 1FA0..1FA7, 1FB3, 1FC3, 1FF3) that is two letters (`ᾳ` to
+  `ΑΙ`); Windows' table maps each to its one-letter capital (`ᾼ`).
+- F2: the key upper-cased the NFC name; NTFS upper-cases the units as
+  the disk holds them and normalises nothing, so `j` + U+030C and `J` +
+  U+030C are one name there, while NFC composed the first to `ǰ`, which
+  has no one-letter capital.
+
+Decision: the NTFS key is the decomposed name, each character to its
+simple upper case (UnicodeData.txt field 12: one character to one),
+composed again. Why this form: NTFS joins names that are equal after
+the table, unit by unit, as held; the engine must also join names equal
+in NFC (R4: they are one on Hearth). The key has to join both relations
+at once, and a key that depends only on the decomposed name does: names
+one in NFC have one decomposed form, and every unit of the plane has one
+key with its own upper case (`every_unit_and_its_upper_case_have_one_ntfs_key`;
+its first run found `ẛ`, the long s with a dot above, upper-cased to `Ṡ`
+as a unit while its decomposition keeps the long s: the unit is now
+kept too, as Windows 7's table keeps it, and the pair is in the
+real-disk scene).
+Where composition hides a letter that has no composed capital (`ǰ`), the
+key joins more, never less. So the precomposed `ǰ` beside `J` and the caron, two
+names on NTFS, are one to the engine (the second listed, never synced
+over the first): the safe side, accepted in the brief. Combining marks
+keep themselves (the one with an upper case, U+0345, is mapped by
+Windows 7's table to itself, and upper-cased it would have joined `ᾳ`
+with `ΑΙ`), and so does anything beyond the Basic Multilingual Plane
+(two units, which no table entry maps: Deseret's `𐐨`/`𐐀` two names).
+
+How it is held: the standard library gives the full mapping only; the
+simple one differs from it exactly for the 27 letters above
+(`names::simple_upper`), checked against field 12 of every scalar value
+(`simple_upper_is_field_12_of_the_named_unicode_version`, the lines of
+UnicodeData.txt 18.0.0 with that field kept as published in
+crates/core/data). The key is held to Windows 7's table for every unit
+of the plane (`the_ntfs_key_never_keeps_apart_what_windows_7s_table_takes_as_one`;
+27 kept apart at 89f5935, none now), the table kept as data
+(crates/core/data/ntfs-upcase-windows-7.txt, 973 entries, the table as
+ntfs-3g rebuilds it, listed by the review); the kit's NTFS compares by
+it, no longer by its own copy of the key's mapping, which hid F1. Where
+the key joins what Windows 7's table keeps apart (the final sigma, the
+micro sign, the titlecase digraphs: the review's N2), the second name
+is listed. Windows 8 and later write a later table, which nothing here
+rebuilds: the real-disk letters scene asks the Windows runner's volume
+(`ᾳ`/`ᾼ`, `ῳ`/`ῼ`, `j`/`J` with the caron, `ǰ`/`J` with the caron, the
+sigmas, `ﬀ`/`ff`, Deseret, U+0345/U+0399, `ẛ`/`Ṡ`), each pair with what the
+volume and the key are expected to say per system; a disk that answers
+otherwise fails the scene and comes back for a ruling. The key's rule
+name changes ("nfd simple-upcase nfc"), so every NTFS store rebuilds
+its keys at the next start.
+
+The rebuild of the stored keys (`Engine::name_keys_for_these_rules`):
+
+- F5: where two rows of a folder meet one new key, the store's unique
+  key failed the one batch at every start, for good. Now one row is kept
+  by the scanner's own order (an operation in the journal, synced, NFC,
+  bytes) and the others let go of their local picture and base, and of
+  everything below them, deepest first: the scan lists the second
+  spelling and Hearth's item comes down as new and is listed too, so
+  nothing is deleted on either side. Letting go of the local picture
+  alone would have read as the person's delete and removed Hearth's file
+  (to its trash) while the device still holds it. Where rows exchange
+  keys, they are parked first under a key no name can have.
+- F6: one batch of every changed row (over 300 MB at a million files)
+  is now chunks of 10,000 writes, folder by folder, each leaving the
+  store consistent; the stored rule goes in the first chunk and comes
+  back after the last, so a crash anywhere leaves a store the next
+  start (whatever its rules) finishes. Measured in docs/performance.md.
+- F7 n7: `key_rule` names the Unicode version (now through
+  `key_rule_of_unicode`), tested to differ between two versions, and a
+  store keyed at 17.0.0 is rebuilt.
+
+Logs (helper's `.work`): old-1.log (89f5935 with the new tests: six
+fail), new-1.log (all pass), mut-n2-n7.log (the two surviving mutants
+of the review, killed), new-core2.log, new-fs3.log, new-clippy3.log,
+new-fmt3.log, bench-old.log, bench-new.log, bench-new2.log,
+bench-new3.log (the rebuild at a million rows).
 
 ## 2026-12-05: E82: folders moved into each other across both sides, one level deeper, break their circle (the convergence property at 20,000 cases)
 

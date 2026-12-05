@@ -49,7 +49,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hearth_sync_core::fs::{EntryKind, Meta};
 use hearth_sync_core::ids::FileId;
-use hearth_sync_core::names::{VolumeRules, key_of_str, to_nfc};
+use hearth_sync_core::names::{VolumeRules, key_of_str};
 use hearth_sync_fs::identity;
 
 mod common;
@@ -1533,22 +1533,60 @@ fn two_spellings_of_a_name_are_what_the_engines_rules_say(v: &Volume) {
     );
 }
 
+/// An answer for each system: (Linux, macOS, Windows), true for one name.
+type PerSystem = [bool; 3];
+
 /// Letters whose case the systems compare otherwise than Unicode's
-/// simple case folding: the Kelvin sign, the long s, the sharp s and its
-/// capital, the Turkish dotless and dotted i. Each pair as measured
-/// (GitHub run 47503601807, 2026-12-05; the lead's ruling that each
-/// system's key follows the measurement): ext4 two names for every pair;
-/// APFS one for the first five (Unicode's full folding) and two for the
-/// dotless and dotted i; NTFS two for all nine, on both drives (its
-/// upper-case table maps nothing outside ASCII into it and no letter to
-/// several). Order: (Linux, macOS, Windows), true for one name.
-const LETTERS: [(&str, &str, &str, [bool; 3]); 9] = [
-    ("the Kelvin sign", "K\u{212a}", "kk", [false, true, false]),
-    ("the long s", "\u{17f}.txt", "s.txt", [false, true, false]),
+/// simple case folding, each pair with what the volume does and what the
+/// engine's key says, per system. Order of each: (Linux, macOS, Windows),
+/// true for one name.
+///
+/// The volume: the first nine as measured (GitHub run 47503601807,
+/// 2026-12-05; the lead's ruling that each system's key follows the
+/// measurement): ext4 two names for every pair; APFS one for the first
+/// five (Unicode's full folding) and two for the dotless and dotted i;
+/// NTFS two for all nine, on both drives. The rest are the ninth review's
+/// (F1, F2, F7), expected from Unicode's full folding on APFS and from
+/// Windows 7's upper-case table on NTFS (crates/core/data/
+/// ntfs-upcase-windows-7.txt; the Windows runner's volume was formatted by
+/// Windows Server, whose table is a later one, so its answer is the
+/// measurement): the long s with a dot above two with `Ṡ` (the table
+/// maps neither); the Greek letters with ypogegrammeni one with their
+/// capitals (the table's one-letter mapping); `j` and `J` before one
+/// combining caron one (the units upper-cased as held); the composed `ǰ`
+/// and `J` with the caron two (no one-letter capital, nothing
+/// normalised); the final sigma two with the sigmas (Windows 7 maps it to
+/// itself); the ligature `ﬀ` two with `ff`; Deseret's two-unit letters
+/// two; the combining ypogegrammeni two with the capital iota.
+///
+/// The engine's key: the volume's answer, but where the engine takes as
+/// one two names the volume keeps apart, on purpose and on the safe side
+/// (the second is listed, never synced over the first): the Kelvin sign
+/// (canonically `K`, names one in NFC are one), `ǰ` beside `J` with the
+/// caron (one with `j` and the caron in NFC, which is one with `J` and
+/// the caron on NTFS), and the final sigma (Unicode's simple upper case
+/// is `Σ`). Never two where the volume says one: the engine would place
+/// both names for ever.
+const LETTERS: [(&str, &str, &str, PerSystem, PerSystem); 20] = [
+    (
+        "the Kelvin sign",
+        "K\u{212a}",
+        "kk",
+        [false, true, false],
+        [false, true, true],
+    ),
+    (
+        "the long s",
+        "\u{17f}.txt",
+        "s.txt",
+        [false, true, false],
+        [false, true, false],
+    ),
     (
         "the sharp s and SS",
         "Stra\u{df}e",
         "STRASSE",
+        [false, true, false],
         [false, true, false],
     ),
     (
@@ -1556,11 +1594,13 @@ const LETTERS: [(&str, &str, &str, [bool; 3]); 9] = [
         "\u{1e9e}.txt",
         "ss.txt",
         [false, true, false],
+        [false, true, false],
     ),
     (
         "the capital and the small sharp s",
         "\u{1e9e}.txt",
         "\u{df}.txt",
+        [false, true, false],
         [false, true, false],
     ),
     (
@@ -1568,11 +1608,13 @@ const LETTERS: [(&str, &str, &str, [bool; 3]); 9] = [
         "\u{131}.txt",
         "I.txt",
         [false, false, false],
+        [false, false, false],
     ),
     (
         "the dotless i and i",
         "\u{131}.txt",
         "i.txt",
+        [false, false, false],
         [false, false, false],
     ),
     (
@@ -1580,24 +1622,98 @@ const LETTERS: [(&str, &str, &str, [bool; 3]); 9] = [
         "\u{130}.txt",
         "i.txt",
         [false, false, false],
+        [false, false, false],
     ),
     (
         "the dotted capital I and I",
         "\u{130}.txt",
         "I.txt",
         [false, false, false],
+        [false, false, false],
+    ),
+    (
+        "the long s with a dot above and S with a dot above",
+        "\u{1e9b}.txt",
+        "\u{1e60}.txt",
+        [false, true, false],
+        [false, true, false],
+    ),
+    (
+        "the alpha with ypogegrammeni and its capital",
+        "\u{1fb3}.txt",
+        "\u{1fbc}.txt",
+        [false, true, true],
+        [false, true, true],
+    ),
+    (
+        "the omega with ypogegrammeni and its capital",
+        "\u{1ff3}.txt",
+        "\u{1ffc}.txt",
+        [false, true, true],
+        [false, true, true],
+    ),
+    (
+        "j and J before a combining caron",
+        "j\u{30c}.txt",
+        "J\u{30c}.txt",
+        [false, true, true],
+        [false, true, true],
+    ),
+    (
+        "the composed j with caron and J before a combining caron",
+        "\u{1f0}.txt",
+        "J\u{30c}.txt",
+        [false, true, false],
+        [false, true, true],
+    ),
+    (
+        "the final sigma and the sigma",
+        "\u{3c2}.txt",
+        "\u{3c3}.txt",
+        [false, true, false],
+        [false, true, true],
+    ),
+    (
+        "the final sigma and the capital sigma",
+        "\u{3c2}.txt",
+        "\u{3a3}.txt",
+        [false, true, false],
+        [false, true, true],
+    ),
+    (
+        "the sigma and the capital sigma",
+        "\u{3c3}.txt",
+        "\u{3a3}.txt",
+        [false, true, true],
+        [false, true, true],
+    ),
+    (
+        "the ligature ff and ff",
+        "\u{fb00}.txt",
+        "ff.txt",
+        [false, true, false],
+        [false, true, false],
+    ),
+    (
+        "a Deseret letter and its capital",
+        "\u{10428}.txt",
+        "\u{10400}.txt",
+        [false, true, false],
+        [false, true, false],
+    ),
+    (
+        "the combining ypogegrammeni and the capital iota",
+        "x\u{345}.txt",
+        "x\u{399}.txt",
+        [false, true, false],
+        [false, true, false],
     ),
 ];
 
 /// The letters above, made as two spellings each (`TwoSpellings`), held
-/// to the measurement for this system, and the engine's own answer (its
-/// name key for this system, `key_of_str` with `RULES`) held to it too:
-/// the regression of the keys on every system. One pair is exempt from
-/// the second where the volume says two: the Kelvin sign is canonically
-/// the letter K, so `K\u{212a}` and `KK` are one name in NFC, which is
-/// how Hearth holds names, and the engine takes names one in NFC as one
-/// name everywhere (`names::name_key`; as the Angstrom sign on NTFS); the
-/// second is listed as a clash, never synced over the first.
+/// to what the volume does on this system, and the engine's own answer
+/// (its name key for this system, `key_of_str` with `RULES`) held to what
+/// the table says of it: the regression of the keys on every system.
 fn letters_systems_compare_otherwise_are_one_name_or_two_as_ruled(v: &Volume) {
     let column = if cfg!(target_os = "macos") {
         1
@@ -1607,45 +1723,40 @@ fn letters_systems_compare_otherwise_are_one_name_or_two_as_ruled(v: &Volume) {
         0
     };
     let mut wrong = Vec::new();
-    for (i, (what, first, second, ruled)) in LETTERS.into_iter().enumerate() {
+    for (i, (what, first, second, volume, engine)) in LETTERS.into_iter().enumerate() {
         let seen = TwoSpellings::make(v, &format!("letters {i}"), first, second);
         let one_for_the_engine = key_of_str(first, &RULES) == key_of_str(second, &RULES);
+        let word = |one: bool| if one { "one name" } else { "two names" };
         say(&format!(
-            "{}: letters, {what}: first [{}], second [{}]: {}; ruled: {}; the engine's key: {}",
+            "{}: letters, {what}: first [{}], second [{}]: {}; expected: {}; the engine's key: {} \
+             (expected {})",
             v.label,
             code_points(first),
             code_points(second),
             seen.shown(),
-            if ruled[column] {
-                "one name"
-            } else {
-                "two names"
-            },
-            if one_for_the_engine {
-                "one name"
-            } else {
-                "two names"
-            },
+            word(volume[column]),
+            word(one_for_the_engine),
+            word(engine[column]),
         ));
-        wrong.extend(seen.against(what, ruled[column], "the measurement"));
-        // A spelling NFC changes (the Kelvin sign): one name for sync
-        // where the volume keeps two is the engine's rule, not a fault.
-        let nfc_changes = to_nfc(first) != first || to_nfc(second) != second;
-        if one_for_the_engine != ruled[column] && !(one_for_the_engine && nfc_changes) {
+        wrong.extend(seen.against(what, volume[column], "the expectation"));
+        if one_for_the_engine != engine[column] {
             wrong.push(format!(
-                "{what}: the engine's key says {}, the volume {}",
-                if one_for_the_engine {
-                    "one name"
-                } else {
-                    "two names"
-                },
-                if ruled[column] { "one" } else { "two" },
+                "{what}: the engine's key says {}, expected {}",
+                word(one_for_the_engine),
+                word(engine[column]),
+            ));
+        }
+        // Whatever was expected: the key never keeps apart what the
+        // volume holds as one.
+        if seen.as_one && !one_for_the_engine {
+            wrong.push(format!(
+                "{what}: the volume holds one name, the engine's key two (it would loop)"
             ));
         }
     }
     assert!(
         wrong.is_empty(),
-        "{}: the volume or the engine's key answers otherwise than measured: {wrong:#?}",
+        "{}: the volume or the engine's key answers otherwise than expected: {wrong:#?}",
         v.label
     );
 }
