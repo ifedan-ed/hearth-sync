@@ -36,6 +36,10 @@ point.
 | 35 | | 11.7 ms |
 | 40 | weeks (by the growth) | 14.2 ms |
 
+A second run on the merged head, the machine busier (f2-scenes-rel.log):
+2.5, 8.7, 7.1, 13.8, 18.7, 20.7 and 24.1 ms for k = 10 to 40 by 5; the
+same shape, at most a few milliseconds per level.
+
 Against 7.9's "planner, 1,000,000 nodes, 100 changed: 50 ms": a whole
 run to rest of a 41-folder chain flattened against Hearth's move now
 takes well under one budget; before, one pass at 24 levels took 500
