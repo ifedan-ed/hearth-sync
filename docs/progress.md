@@ -2,6 +2,12 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-06: the rc20 family's last I10 cases (branch core-fix-circles)
+
+- An item only on the device below a departed share's folder takes its
+  folder's mount first, so the share's return plans it again (nine cases,
+  `known_share_back_cases`). rc20 at 150,000: 0 failures (was 9, all I10).
+
 ## 2026-12-05: the fourteenth review's F2, F3 and F6 (branch core-fix-circles, from core-fix 284ffdc)
 
 - At a start, every node waiting behind a listing is planned again (F2).
