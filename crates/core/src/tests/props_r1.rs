@@ -112,6 +112,11 @@ struct Window {
 struct Judge {
     windows: BTreeMap<(bool, Side), Window>,
     rested: BTreeMap<bool, BTreeSet<String>>,
+    /// The paths of each mount when the engine began its present run:
+    /// what it plans in that run is planned against at least these (R1's
+    /// "when the plan is made"); what it carries out in the run, on either
+    /// side, does not shrink the line of the plan already made.
+    run_start: BTreeMap<bool, BTreeSet<String>>,
     /// The contents the web moved from one mount into the other since
     /// the engine's last rest: until the engine has followed the move,
     /// the path the judge sees does not say which mount takes one of them
@@ -129,8 +134,10 @@ fn contents(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<Vec<u8>, String> {
     files.iter().map(|(p, c)| (c.clone(), p.clone())).collect()
 }
 
-/// The paths of a mount on the device or on Hearth, conflict copies left
-/// out.
+/// The paths of a mount on the device or on Hearth, conflict copies
+/// included: a conflict copy uploaded is a file of the synced tree (R1's
+/// line counts it; a shrunk case of the property, where five copies of
+/// files edited on both sides raised the engine's line from 48 to 53).
 fn paths_of(
     dev: &BTreeMap<String, Vec<u8>>,
     hearth: &BTreeMap<String, Vec<u8>>,
@@ -139,7 +146,7 @@ fn paths_of(
     let prefix = if team { "Team/" } else { "d/" };
     dev.keys()
         .chain(hearth.keys())
-        .filter(|p| p.starts_with(prefix) && !p.contains(" (conflict "))
+        .filter(|p| p.starts_with(prefix))
         .cloned()
         .collect()
 }
@@ -179,8 +186,11 @@ impl Judge {
         team: bool,
     ) -> BTreeSet<String> {
         let mut paths = paths_of(dev, hearth, team);
-        if let Some(r) = self.rested.get(&team) {
-            paths.extend(r.iter().cloned());
+        for kept in [self.rested.get(&team), self.run_start.get(&team)]
+            .into_iter()
+            .flatten()
+        {
+            paths.extend(kept.iter().cloned());
         }
         paths
     }
@@ -236,12 +246,14 @@ impl Judge {
     /// What the last answer there approved and is not yet carried out is
     /// carried into the new window (an approval runs until its changes
     /// are carried out, also across a later answer).
-    fn answered(&mut self, v: &MassChangeView) {
+    fn answered(&mut self, v: &MassChangeView, now: i64) {
         for i in &v.items {
             let team = i.mount == MountId("team:1".into());
             let win = self.windows.entry((team, i.side)).or_default();
             let carried = win.allow.saturating_sub(win.used.len());
             win.used.clear();
+            // The answered count's quiet day starts at the answer.
+            win.last_ns = now;
             win.allow = usize::try_from(i.count)
                 .unwrap_or(usize::MAX)
                 .saturating_add(carried);
@@ -267,6 +279,10 @@ fn drive(
     e: &mut Engine<MemStore>,
     limit: usize,
 ) -> Result<Option<MassChangeView>, TestCaseError> {
+    let (dev, hearth) = (w.fs.user_files(), w.remote.files());
+    for team in [false, true] {
+        judge.run_start.insert(team, paths_of(&dev, &hearth, team));
+    }
     let mut idle_wakes = 0;
     for _ in 0..limit {
         match judge.step(w, e)? {
@@ -490,7 +506,7 @@ fn r1_case(
             Act::Answer => {
                 if let Some(v) = asked.take() {
                     e.approve_mass_change(v.token);
-                    judge.answered(&v);
+                    judge.answered(&v, w.clock.now_ns());
                 }
             }
             Act::Restart => {
@@ -512,7 +528,11 @@ fn r1_case(
                     asked = drive(&mut judge, &mut w, &mut e, BOUND)?;
                 }
                 w.clock.advance(d * 24 * HOUR + HOUR);
-                judge.quiet_days(w.clock.now_ns());
+                // A count whose question stands keeps no reading and does
+                // not run out (point 6): nor does its window.
+                if asked.is_none() {
+                    judge.quiet_days(w.clock.now_ns());
+                }
                 if asked.is_none() {
                     asked = drive(&mut judge, &mut w, &mut e, BOUND)?;
                 }
@@ -530,7 +550,7 @@ fn r1_case(
             questions += 1;
             prop_assert!(questions <= 12, "asked without end: {v:?}");
             e.approve_mass_change(v.token);
-            judge.answered(&v);
+            judge.answered(&v, w.clock.now_ns());
             asked = drive(&mut judge, &mut w, &mut e, BOUND)?;
         }
     }
@@ -609,6 +629,99 @@ fn regression_r1_an_answer_then_hearth_not_reached_keeps_the_durability_boundary
         Act::Unreached(1, 1),
     ];
     if let Err(e) = r1_case(2_171_437_048_930_165_735, 1000, &acts, false) {
+        panic!("{e}");
+    }
+}
+
+/// The seventh review: the property's two shrunk failures at 6f067cd
+/// (head-props.log at 20,000 cases; mutlogs/M0b.log at 2,000), replayed.
+#[test]
+fn rc13_shrunk_the_share_a_removal_carried_out_late() {
+    let acts = [
+        Act::Settle,
+        Act::LocalRemove(true, 1),
+        Act::Unreached(2, 15),
+        Act::Steps(6),
+        Act::LocalRemove(true, 6),
+    ];
+    if let Err(e) = r1_case(0, 1000, &acts, false) {
+        panic!("{e}");
+    }
+}
+
+#[test]
+fn rc13_shrunk_home_removals_moves_and_a_day() {
+    let acts = [
+        Act::WebRemove(false, 9),
+        Act::WebRemove(false, 12),
+        Act::Steps(12),
+        Act::WebMove(true, 12),
+        Act::Answer,
+        Act::WebReplace(true, 2),
+        Act::WebReplace(true, 5),
+        Act::Days(1),
+    ];
+    if let Err(e) = r1_case(3_138_863_229_247_983_184, 8, &acts, true) {
+        panic!("{e}");
+    }
+}
+
+/// A shrunk case of the property, found while the count learnt to know a
+/// file by its place (the seventh review's F3): files of home removed on
+/// the web and put back from its trash came back as new nodes and synced
+/// files, and were still counted in the line as the count's items that
+/// left, so a line too high let 15 of 59 go with no question. A file put
+/// back at its place is not also an item that left.
+#[test]
+fn regression_r1_files_put_back_are_not_also_counted_as_left() {
+    let acts = [
+        Act::WebMove(false, 11),
+        Act::WebRemove(false, 15),
+        Act::Unreached(1, 1),
+        Act::WebRestore(1),
+        Act::WebRestore(5),
+        Act::Settle,
+        Act::WebRemove(false, 4),
+    ];
+    if let Err(e) = r1_case(7_195_911_704_623_183_254, 1000, &acts, false) {
+        panic!("{e}");
+    }
+}
+
+/// A shrunk case of the property at 20,000 cases, the judge's: a day
+/// passed while a question stood, and the judge ended its window, though
+/// a count whose question stands does not run out (point 6), and the
+/// first answer's approvals were still being carried out.
+#[test]
+fn regression_r1_a_question_standing_through_a_day_keeps_its_window() {
+    let acts = [
+        Act::WebRemove(false, 16),
+        Act::WebRemove(false, 13),
+        Act::Unreached(1, 1),
+        Act::Answer,
+        Act::WebRemove(false, 7),
+        Act::Days(1),
+    ];
+    if let Err(e) = r1_case(159_975_249_170_455_824, 3, &acts, true) {
+        panic!("{e}");
+    }
+}
+
+/// A shrunk case of the property at 20,000 cases, the judge's: files
+/// edited on both sides became conflict copies uploaded into home, files
+/// of its synced tree, which the judge's line left out.
+#[test]
+fn regression_r1_conflict_copies_are_files_of_the_line() {
+    let acts = [
+        Act::WebReplace(false, 10),
+        Act::WebReplace(true, 12),
+        Act::WebReplace(true, 12),
+        Act::LocalRemove(false, 1),
+        Act::Steps(12),
+        Act::Answer,
+        Act::LocalEdit(false, 17),
+    ];
+    if let Err(e) = r1_case(2_100_542_373_429_119_224, 1000, &acts, false) {
         panic!("{e}");
     }
 }

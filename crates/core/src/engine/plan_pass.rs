@@ -74,6 +74,21 @@ fn counts_for_mass(kind: OpKind) -> bool {
     )
 }
 
+/// The side an operation of this kind removes or overwrites on, for the
+/// mass-change guard (R1); `None` for a kind it never counts.
+pub(super) fn mass_side(kind: OpKind) -> Option<Side> {
+    match kind {
+        OpKind::DeleteLocal | OpKind::Download => Some(Side::Local),
+        OpKind::DeleteRemote | OpKind::Upload | OpKind::DeleteRemoteFolder => Some(Side::Remote),
+        _ => None,
+    }
+}
+
+/// The files a count holds under a node that is gone, put back since as a
+/// new node (point 1): by the node counted then, the node now, the kind of
+/// change and the place.
+type MovedOn = BTreeMap<NodeId, (NodeId, OpKind, String)>;
+
 /// How many example paths a mass-change count keeps for the person.
 const MASS_EXAMPLES: usize = 10;
 
@@ -103,13 +118,10 @@ struct MassCounted {
     /// When the guard asks: the items each count it asks about holds.
     shown: ShownItems,
     rows: Vec<MassCountRow>,
-    /// The items counted for the first time by this pass, to be recorded
-    /// with the counts (`Write::PutMassCounted`).
-    items: Vec<(MountId, Side, NodeId, OpKind)>,
-    /// The counts whose quiet period has run out (R1): they end before
-    /// this pass's are written (`Write::DelMassCount`), and what this pass
-    /// counts there starts from zero.
-    ended: Vec<(MountId, Side)>,
+    /// The items counted by this pass, to be recorded with the counts
+    /// (`Write::PutMassCounted`, and `Write::DelMassCounted` where a file
+    /// the count holds is under a new node).
+    items: Vec<Write>,
     /// When the guard asks: the counts it asks about as they were stored,
     /// with no quiet reading. A count whose question stands never runs
     /// out, also across a restart, until the next counted change reads it
@@ -270,13 +282,13 @@ impl<S: Store> Engine<S> {
         let mut ends: Vec<Write> = Vec::new();
         // The counts whose quiet period has run out: their marks no longer
         // hold anything (`counted_already`).
-        let ran_out: BTreeSet<(MountId, Side)> = self
-            .store
-            .mass_counts()?
-            .into_iter()
-            .filter(|r| self.quiet_ran_out(r, env.clock))
-            .map(|r| (r.mount, r.side))
-            .collect();
+        // A count whose quiet day ran out ends before anything is planned
+        // (`end_count`), so nothing of this pass is judged against it.
+        for r in self.store.mass_counts()? {
+            if self.quiet_ran_out(&r, env.clock)? {
+                self.end_count(env, &r.mount, r.side)?;
+            }
+        }
         self.end_moves_refused_for_a_place_left()?;
         let refused_moves: BTreeSet<NodeId> = self.refused_moves.keys().copied().collect();
         {
@@ -327,7 +339,7 @@ impl<S: Store> Engine<S> {
                     // or overtaken), and so is its note.
                     if let Some(change) = self.refused_against_held_rights.get(&n) {
                         let same = match &decision {
-                            Decision::Op(op) => change.is(op),
+                            Decision::Op(op) => change.is(n, op),
                             Decision::Clean => false,
                             _ => true,
                         };
@@ -461,7 +473,7 @@ impl<S: Store> Engine<S> {
             // passes that journal them. Read from the store, not kept as a
             // flag: a flag set for one burst hid the next one that came
             // while operations were in the journal (the sixth review, F5).
-            if cut && self.holds_a_change_no_count_holds(&planned, &mounts, &ran_out)? {
+            if cut && self.holds_a_change_no_count_holds(&planned, &mounts)? {
                 let busy: BTreeSet<NodeId> = planned
                     .iter()
                     .flat_map(|(n, op)| std::iter::once(*n).chain(op.swap.iter().map(|m| m.node)))
@@ -556,21 +568,9 @@ impl<S: Store> Engine<S> {
             return Ok(true);
         }
         // The counts and their items go in the batch that journals what
-        // they count, after the ends of the counts whose quiet period ran
-        // out.
-        writes.extend(
-            counted
-                .ended
-                .into_iter()
-                .map(|(m, side)| Write::DelMassCount(m, side)),
-        );
+        // they count.
         writes.extend(counted.rows.into_iter().map(Write::PutMassCount));
-        writes.extend(
-            counted
-                .items
-                .into_iter()
-                .map(|(m, side, n, kind)| Write::PutMassCounted(m, side, n, kind)),
-        );
+        writes.extend(counted.items);
         let progressed = !writes.is_empty() || !planned.is_empty();
         for (n, op) in planned {
             let id = self.alloc_op();
@@ -723,21 +723,19 @@ impl<S: Store> Engine<S> {
             .into_iter()
             .map(|r| ((r.mount.clone(), r.side), r))
             .collect();
-        let mut ended = Vec::new();
-        let mut counts = BTreeMap::new();
-        for (key, row) in &stored {
-            if self.quiet_ran_out(row, clock) {
-                ended.push(key.clone());
-            } else {
-                counts.insert(key.clone(), row.clone());
-            }
-        }
-        let ran_out: BTreeSet<(MountId, Side)> = ended.iter().cloned().collect();
+        // A count whose quiet day ran out ended at the start of the pass
+        // (`end_count`): every count here is running.
+        let mut counts = stored.clone();
         // The counts this pass adds to: each is judged at this pass.
         let mut touched: BTreeSet<(MountId, Side)> = BTreeSet::new();
         // The items this pass counts for the first time, by mount and side,
-        // with the kind of operation each is counted for.
-        let mut new_items: BTreeMap<(MountId, Side), BTreeMap<NodeId, OpKind>> = BTreeMap::new();
+        // with the kind of operation each is counted for and its place.
+        let mut new_items: BTreeMap<(MountId, Side), BTreeMap<NodeId, (OpKind, String)>> =
+            BTreeMap::new();
+        // Files the count holds already under another node (put back as a
+        // new node since it was counted, point 1: each file once): by the
+        // node counted then, the node now, its kind and its place.
+        let mut rekeyed: BTreeMap<(MountId, Side), MovedOn> = BTreeMap::new();
         for (n, op) in planned {
             let Some((mount, side, items)) = self.counted_change(*n, op)? else {
                 continue;
@@ -753,13 +751,26 @@ impl<S: Store> Engine<S> {
             let fresh = new_items.entry(key.clone()).or_default();
             for item in items {
                 if fresh.contains_key(&item)
-                    || self.counted_already(&mount, side, item, op.kind, mounts, &ran_out)?
+                    || self.counted_already(&mount, side, item, op.kind, mounts)?
                 {
                     continue;
                 }
-                fresh.insert(item, op.kind);
+                let place = self.mass_place(item, side, mounts)?;
+                if let Some(old) = self.counted_at_place(&mount, side, item, &place)? {
+                    rekeyed
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(old, (item, op.kind, place));
+                    continue;
+                }
+                fresh.insert(item, (op.kind, place));
                 row.count = row.count.saturating_add(1);
-                row.quiet = Some(QuietStamp::fresh(clock));
+                // A new count's reading starts with its first item; after
+                // that the quiet day runs from the last change carried out
+                // (`Engine::carried_out_for_a_count`), not from the plan.
+                if row.quiet.is_none() {
+                    row.quiet = Some(QuietStamp::fresh(clock));
+                }
                 if row.examples.len() < MASS_EXAMPLES {
                     let p = view::local_path(&self.store, item)?
                         .map(|p| p.display())
@@ -784,6 +795,7 @@ impl<S: Store> Engine<S> {
                 let fresh: BTreeSet<NodeId> = new_items
                     .get(&key)
                     .map_or_else(BTreeSet::new, |f| f.keys().copied().collect());
+                let moved_on = rekeyed.get(&key).cloned().unwrap_or_default();
                 if !synced_files.contains_key(&row.mount) {
                     let files = self.synced_files_of(&row.mount)?;
                     synced_files.insert(row.mount.clone(), files);
@@ -791,24 +803,25 @@ impl<S: Store> Engine<S> {
                 let files = synced_files
                     .get(&row.mount)
                     .map_or_else(BTreeSet::new, Clone::clone);
-                let line = self.mass_line(&row.mount, row.side, &files, &fresh, &ran_out)?;
+                let line =
+                    self.mass_line(&row.mount, row.side, &files, &fresh, &moved_on, mounts)?;
                 if row.count.saturating_mul(1000)
                     > self.cfg.mass_change_per_mille.saturating_mul(line)
                 {
                     // What this count holds: the items counted since the
-                    // last answer (none of a count that ran out), and
-                    // this pass's.
+                    // last answer, and this pass's.
                     let mut holds: BTreeMap<NodeId, (Option<OpKind>, u64)> = BTreeMap::new();
-                    if !ran_out.contains(&key) {
-                        for n in self.store.mass_counted_nodes(&row.mount, row.side)? {
-                            if let Some(i) = self.store.mass_counted(&row.mount, row.side, n)?
-                                && !i.approved
-                            {
-                                holds.insert(n, (i.kind, self.mass_print(n, mounts)?));
-                            }
+                    for n in self.store.mass_counted_nodes(&row.mount, row.side)? {
+                        if let Some((now, kind, _)) = moved_on.get(&n) {
+                            // The file under the node it is now.
+                            holds.insert(*now, (Some(*kind), self.mass_print(*now, mounts)?));
+                        } else if let Some(i) = self.store.mass_counted(&row.mount, row.side, n)?
+                            && !i.approved
+                        {
+                            holds.insert(n, (i.kind, self.mass_print(n, mounts)?));
                         }
                     }
-                    for (n, kind) in new_items.get(&key).into_iter().flatten() {
+                    for (n, (kind, _)) in new_items.get(&key).into_iter().flatten() {
                         holds.insert(*n, (Some(*kind), self.mass_print(*n, mounts)?));
                     }
                     shown.insert(key.clone(), holds);
@@ -823,27 +836,30 @@ impl<S: Store> Engine<S> {
             }
             rows.push(row);
         }
-        let counted: Vec<(MountId, Side, NodeId, OpKind)> = new_items
-            .into_iter()
-            .flat_map(|((m, side), set)| {
-                set.into_iter()
-                    .map(move |(n, kind)| (m.clone(), side, n, kind))
-            })
-            .collect();
+        let mut counted: Vec<Write> = Vec::new();
+        for ((m, side), set) in new_items {
+            for (n, (kind, place)) in set {
+                counted.push(Write::PutMassCounted(m.clone(), side, n, kind, place));
+            }
+        }
+        for ((m, side), set) in rekeyed {
+            for (old, (now, kind, place)) in set {
+                counted.push(Write::DelMassCounted(m.clone(), side, old));
+                counted.push(Write::PutMassCounted(m.clone(), side, now, kind, place));
+            }
+        }
         if items.is_empty() {
             return Ok(MassCounted {
                 view: None,
                 shown,
                 rows,
                 items: counted,
-                ended,
                 asked: Vec::new(),
             });
         }
         let asked = items
             .iter()
             .filter_map(|i| stored.get(&(i.mount.clone(), i.side)))
-            .filter(|r| !ran_out.contains(&(r.mount.clone(), r.side)))
             .map(|r| MassCountRow {
                 quiet: None,
                 ..r.clone()
@@ -879,7 +895,6 @@ impl<S: Store> Engine<S> {
             shown,
             rows,
             items: counted,
-            ended,
             asked,
         })
     }
@@ -913,12 +928,59 @@ impl<S: Store> Engine<S> {
         Ok(Some((rec.mount, side, items)))
     }
 
+    /// An item's place for the count of `side` (`MassItem::place`): its
+    /// whole path within the mount as that side names it, in NFC, as
+    /// Hearth compares names (R4): on the device's side the device's path,
+    /// on Hearth's side Hearth's, the other one where the item has none
+    /// there any more. Keyed by the folder's node instead, a file put back
+    /// inside a folder that was itself put back (a new node) was another
+    /// file. Empty for an item with neither path.
+    fn mass_place(
+        &self,
+        n: NodeId,
+        side: Side,
+        mounts: &BTreeMap<MountId, crate::tree::MountRow>,
+    ) -> EngineResult<String> {
+        let local = view::local_path(&self.store, n)?.map(|p| p.display());
+        let remote = view::remote_path(&self.store, mounts, n)?.map(|v| v.join("/"));
+        let path = match side {
+            Side::Local => local.or(remote),
+            Side::Remote => remote.or(local),
+        };
+        Ok(path.map_or_default(|p| crate::names::to_nfc(&p)))
+    }
+
+    /// The node under which the count of `mount` and `side` holds the file
+    /// at `place`, when that node is gone and is not `item`: the same file
+    /// counted before, put back as a new node since (the seventh review, F3: a
+    /// share of five files removed and put back eleven times asked about
+    /// "55 of 55").
+    fn counted_at_place(
+        &self,
+        mount: &MountId,
+        side: Side,
+        item: NodeId,
+        place: &str,
+    ) -> EngineResult<Option<NodeId>> {
+        if place.is_empty() {
+            return Ok(None);
+        }
+        // Only a node that is gone: one still in the tree under another name
+        // is another file, which a new file at its old place is not.
+        let Some(old) = self.store.mass_counted_at(mount, side, place)? else {
+            return Ok(None);
+        };
+        if old == item || self.store.node(old)?.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(old))
+    }
+
     /// Whether an item planned for a change of kind `kind` is in the count
     /// of its mount and side already: counted since the last answer (once,
     /// for any change: R1 counts files), or carried by the last answer for
     /// the very change approved, as it was shown (the same kind, the same
-    /// print: MQ12; any other change of it is new). Nothing is counted
-    /// already in a count whose quiet period has run out (`ran_out`).
+    /// print: MQ12; any other change of it is new).
     fn counted_already(
         &self,
         mount: &MountId,
@@ -926,11 +988,7 @@ impl<S: Store> Engine<S> {
         item: NodeId,
         kind: OpKind,
         mounts: &BTreeMap<MountId, crate::tree::MountRow>,
-        ran_out: &BTreeSet<(MountId, Side)>,
     ) -> EngineResult<bool> {
-        if ran_out.contains(&(mount.clone(), side)) {
-            return Ok(false);
-        }
         Ok(match self.store.mass_counted(mount, side, item)? {
             None => false,
             Some(m) if !m.approved => true,
@@ -949,14 +1007,22 @@ impl<S: Store> Engine<S> {
         &self,
         planned: &[(NodeId, PlannedOp)],
         mounts: &BTreeMap<MountId, crate::tree::MountRow>,
-        ran_out: &BTreeSet<(MountId, Side)>,
     ) -> EngineResult<bool> {
         for (n, op) in planned {
             let Some((mount, side, items)) = self.counted_change(*n, op)? else {
                 continue;
             };
             for item in items {
-                if !self.counted_already(&mount, side, item, op.kind, mounts, ran_out)? {
+                if !self.counted_already(&mount, side, item, op.kind, mounts)?
+                    && self
+                        .counted_at_place(
+                            &mount,
+                            side,
+                            item,
+                            &self.mass_place(item, side, mounts)?,
+                        )?
+                        .is_none()
+                {
                     return Ok(true);
                 }
             }
@@ -1062,7 +1128,10 @@ impl<S: Store> Engine<S> {
         let kept = self.store.mass_counts()?;
         for ((mount, side), items) in answer.items {
             let row = kept.iter().find(|r| r.mount == mount && r.side == side);
-            let ran_out = row.is_some_and(|r| self.quiet_ran_out(r, clock));
+            let ran_out = match row {
+                Some(r) => self.quiet_ran_out(r, clock)?,
+                None => false,
+            };
             if ran_out {
                 b.push(Write::DelMassCount(mount.clone(), side));
             }
@@ -1094,13 +1163,20 @@ impl<S: Store> Engine<S> {
                 .into_iter()
                 .filter(|n| !items.contains_key(n))
                 .count();
-            if let Some(row) = row {
-                b.push(Write::PutMassCount(MassCountRow {
-                    count: u64::try_from(unshown).unwrap_or(u64::MAX),
-                    examples: Vec::new(),
-                    ..row.clone()
-                }));
-            }
+            // The answered count starts its reading now (point 6): what
+            // the answer carries ends with it a quiet day after the last
+            // change carried out. Written back with no reading, as the
+            // question stored it, an answered count never ran out, and its
+            // approvals carried sixty removals made three days later (the
+            // seventh review, F2). A count first met at the question has no
+            // row; it gets one, for the same end.
+            b.push(Write::PutMassCount(MassCountRow {
+                mount: mount.clone(),
+                side,
+                count: u64::try_from(unshown).unwrap_or(u64::MAX),
+                examples: Vec::new(),
+                quiet: Some(QuietStamp::fresh(clock)),
+            }));
         }
         self.commit(b)
     }
@@ -1116,16 +1192,10 @@ impl<S: Store> Engine<S> {
     /// an engine before schema 15) is counted afresh at its next plan,
     /// not here.
     pub(super) fn approvals_no_longer_as_shown(&self, op: &OpRow) -> EngineResult<Vec<NodeId>> {
-        let side = match op.kind {
-            OpKind::DeleteLocal | OpKind::Download => Side::Local,
-            OpKind::DeleteRemote | OpKind::Upload | OpKind::DeleteRemoteFolder => Side::Remote,
-            _ => return Ok(Vec::new()),
+        let Some(side) = mass_side(op.kind) else {
+            return Ok(Vec::new());
         };
-        let begun = match op.kind {
-            OpKind::Download => op.state >= OpState::Swapping,
-            _ => op.state != OpState::Planned,
-        };
-        if begun {
+        if super::exec::begun_for_mass(op) {
             return Ok(Vec::new());
         }
         let Some(rec) = self.store.node(op.node)? else {
@@ -1261,29 +1331,158 @@ impl<S: Store> Engine<S> {
         Ok(print)
     }
 
-    /// Whether a count's quiet period has run out (R1): at least
-    /// `mass_change_quiet_s` of the machine's elapsed time with no counted
-    /// change. A count without a reading (one the guard asks about, or
-    /// one from an older schema) never runs out.
-    pub(super) fn quiet_ran_out(&self, row: &MassCountRow, clock: &dyn Clock) -> bool {
+    /// Whether a count has ended by its quiet day (R1, point 6): at least
+    /// `mass_change_quiet_s` of the machine's elapsed time since its last
+    /// counted change carried out, and none of its items in the journal
+    /// (the lead's ruling of 2026-12-05 on the seventh review's F1: a count
+    /// whose removals wait in the journal, Hearth not reached, never runs
+    /// out). Measured from the plan, a count ran out a day after it was
+    /// made while its removals waited, and the next fifty went within the
+    /// hour with no question. A count without a reading (one the guard
+    /// asks about, or one from an older schema) never runs out.
+    pub(super) fn quiet_ran_out(
+        &self,
+        row: &MassCountRow,
+        clock: &dyn Clock,
+    ) -> EngineResult<bool> {
         let limit_ns = self.cfg.mass_change_quiet_s.saturating_mul(1_000_000_000);
-        row.quiet
+        let quiet = row
+            .quiet
             .as_ref()
-            .is_some_and(|q| q.read_again(clock).quiet_ns >= limit_ns)
+            .is_some_and(|q| q.read_again(clock).quiet_ns >= limit_ns);
+        if !quiet {
+            return Ok(false);
+        }
+        Ok(!self.count_waits_in_journal(&row.mount, row.side)?)
+    }
+
+    /// The reading a count takes when `op`, which carries one of its items
+    /// (counted or approved), is carried out: its quiet day runs from the
+    /// last counted change carried out (the lead's ruling of 2026-12-05 on
+    /// the seventh review's F1). Nothing for an operation of no count, or
+    /// of a count with a question standing (it keeps no reading).
+    pub(super) fn carried_out_for_a_count(
+        &self,
+        op: &OpRow,
+        clock: &dyn Clock,
+    ) -> EngineResult<Vec<Write>> {
+        let Some(side) = mass_side(op.kind) else {
+            return Ok(Vec::new());
+        };
+        let Some(rec) = self.store.node(op.node)? else {
+            return Ok(Vec::new());
+        };
+        let Some(row) = self
+            .store
+            .mass_counts()?
+            .into_iter()
+            .find(|r| r.mount == rec.mount && r.side == side)
+        else {
+            return Ok(Vec::new());
+        };
+        if row.quiet.is_none() || !self.op_carries_an_item(op, &rec.mount, side)? {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Write::PutMassCount(MassCountRow {
+            quiet: Some(QuietStamp::fresh(clock)),
+            ..row
+        })])
+    }
+
+    /// Whether an operation in the journal carries an item counted in the
+    /// count of `mount` and `side` (not one an approval carries: what an
+    /// answer approved ends with the count's quiet day, `end_count`).
+    fn count_waits_in_journal(&self, mount: &MountId, side: Side) -> EngineResult<bool> {
+        for op in self.store.ops()? {
+            if mass_side(op.kind) != Some(side) {
+                continue;
+            }
+            if self.op_items(&op)?.into_iter().any(|item| {
+                self.store
+                    .mass_counted(mount, side, item)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|m| !m.approved)
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The items an operation of a counted kind carries: its node, or for
+    /// a folder's delete on Hearth the files below it.
+    fn op_items(&self, op: &OpRow) -> EngineResult<Vec<NodeId>> {
+        if op.kind == OpKind::DeleteRemoteFolder {
+            self.remote_files_below(op.node)
+        } else {
+            Ok(vec![op.node])
+        }
+    }
+
+    /// A count ends by its quiet day (point 6), with all its marks. What
+    /// its approvals carried and is not begun goes back to the plan first,
+    /// to be counted afresh: ended with the count, an approval no longer
+    /// stands, and an operation it let into the journal is not let through
+    /// by nothing (the seventh review, F2: sixty approved removals waiting
+    /// for Hearth went three days later with no question).
+    fn end_count(&mut self, env: &mut Env<'_>, mount: &MountId, side: Side) -> EngineResult<()> {
+        let mut back = Vec::new();
+        for op in self.store.ops()? {
+            if mass_side(op.kind) != Some(side) || super::exec::begun_for_mass(&op) {
+                continue;
+            }
+            let mut carried = false;
+            for item in self.op_items(&op)? {
+                carried |= self
+                    .store
+                    .mass_counted(mount, side, item)?
+                    .is_some_and(|m| m.approved);
+            }
+            if carried {
+                back.push(op);
+            }
+        }
+        self.commit(vec![Write::DelMassCount(mount.clone(), side)])?;
+        for op in back {
+            self.turn_back(env, op)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `op` carries an item of the count of `mount` and `side`.
+    pub(super) fn op_carries_an_item(
+        &self,
+        op: &OpRow,
+        mount: &MountId,
+        side: Side,
+    ) -> EngineResult<bool> {
+        let items = if op.kind == OpKind::DeleteRemoteFolder {
+            self.remote_files_below(op.node)?
+        } else {
+            vec![op.node]
+        };
+        for item in items {
+            if self.store.mass_counted(mount, side, item)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The slow timer's reading of the quiet periods (R1): each count is
     /// read again and stored, so that a reboot, after which elapsed time
     /// starts again, loses at most one period of the timer's quiet time
     /// (never adds any); a count whose quiet period ran out ends.
-    pub(super) fn read_quiet_periods(&mut self, clock: &dyn Clock) -> EngineResult<()> {
+    pub(super) fn read_quiet_periods(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+        let clock = env.clock;
         let mut b = Vec::new();
         for row in self.store.mass_counts()? {
             let Some(q) = &row.quiet else {
                 continue;
             };
-            if self.quiet_ran_out(&row, clock) {
-                b.push(Write::DelMassCount(row.mount.clone(), row.side));
+            if self.quiet_ran_out(&row, clock)? {
+                self.end_count(env, &row.mount, row.side)?;
             } else {
                 b.push(Write::PutMassCount(MassCountRow {
                     quiet: Some(q.read_again(clock)),
@@ -1331,17 +1530,18 @@ impl<S: Store> Engine<S> {
         side: Side,
         files: &BTreeSet<NodeId>,
         fresh: &BTreeSet<NodeId>,
-        ran_out: &BTreeSet<(MountId, Side)>,
+        moved_on: &MovedOn,
+        mounts: &BTreeMap<MountId, crate::tree::MountRow>,
     ) -> EngineResult<u64> {
         // This count's items: those counted before, and this pass's.
-        let mut counted: BTreeSet<NodeId> = if ran_out.contains(&(mount.clone(), side)) {
-            BTreeSet::new()
-        } else {
-            self.store
-                .mass_counted_nodes(mount, side)?
-                .into_iter()
-                .collect()
-        };
+        // A file under a new node is counted under that node, not as the
+        // forgotten one that left (point 1: each file once).
+        let mut counted: BTreeSet<NodeId> = self
+            .store
+            .mass_counted_nodes(mount, side)?
+            .into_iter()
+            .map(|n| moved_on.get(&n).map_or(n, |(now, _, _)| *now))
+            .collect();
         counted.extend(fresh.iter().copied());
         // Files an approval carries for a removal not yet carried out, and
         // which this count does not hold afresh: an item counted again in
@@ -1352,9 +1552,6 @@ impl<S: Store> Engine<S> {
         // named 60 files against a line of 1 (the simulator's seed 20607).
         let mut going = BTreeSet::new();
         for s in [Side::Local, Side::Remote] {
-            if ran_out.contains(&(mount.clone(), s)) {
-                continue;
-            }
             for x in self.store.mass_approved_nodes(mount, s)? {
                 if counted.contains(&x) || !files.contains(&x) {
                     continue;
@@ -1372,7 +1569,53 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
-        let left = counted.iter().filter(|x| !files.contains(x)).count();
+        // The count's items that left: not a synced file of the mount, and
+        // not a file put back at its place either (a new node, synced: it
+        // stays, and is counted once, as the file it is; point 1).
+        let mut gone: Vec<NodeId> = counted
+            .iter()
+            .copied()
+            .filter(|x| !files.contains(x))
+            .collect();
+        if gone
+            .iter()
+            .any(|x| self.store.node(*x).ok().flatten().is_none())
+        {
+            let mut back = BTreeSet::new();
+            for x in &gone {
+                if self.store.node(*x)?.is_none()
+                    && let Some(place) = self
+                        .store
+                        .mass_counted(mount, side, *x)?
+                        .and_then(|m| m.place)
+                {
+                    back.insert(place);
+                }
+            }
+            if !back.is_empty() {
+                let mut held = BTreeSet::new();
+                for f in files {
+                    let place = self.mass_place(*f, side, mounts)?;
+                    if back.contains(&place) {
+                        held.insert(place);
+                    }
+                }
+                let mut kept = Vec::new();
+                for x in gone {
+                    let put_back = self.store.node(x)?.is_none()
+                        && self
+                            .store
+                            .mass_counted(mount, side, x)?
+                            .and_then(|m| m.place)
+                            .is_some_and(|p| held.contains(&p));
+                    if !put_back {
+                        kept.push(x);
+                    }
+                }
+                gone = kept;
+            }
+        }
+        let left = gone.len();
         let stay = files.len().saturating_sub(going.len());
         Ok(u64::try_from(stay.saturating_add(left)).unwrap_or(u64::MAX))
     }
