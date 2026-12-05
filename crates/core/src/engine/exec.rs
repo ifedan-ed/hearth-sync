@@ -2072,6 +2072,7 @@ impl<S: Store> Engine<S> {
             exec: l.exec,
             trashed: None,
             removed_alone: false,
+            outside_versions: false,
         }
     }
 
@@ -3037,15 +3038,17 @@ impl<S: Store> Engine<S> {
         identical: bool,
     ) -> EngineResult<Outcome> {
         let temp = layout::temp_for(op.id);
-        let (Some(l), Some(target), Some(mount)) =
-            (rec.local.clone(), self.path(op.node)?, self.mount_of(rec)?)
-        else {
+        let (Some(l), Some(target), true) = (
+            rec.local.clone(),
+            self.path(op.node)?,
+            self.mount_of(rec)?.is_some(),
+        ) else {
             return fail(Fail::replan());
         };
         // The swap is durable already: it was flushed before it was
         // recorded `Swapped`, and nothing reaches this step before that.
         let (approved, approval) = self.removal_approval(op.node, taken)?;
-        if mount.versions || identical || approved {
+        if self.versions_keep_the_base(rec)? || identical || approved {
             if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
                 return fail(Fail::fs(&e));
             }
@@ -3706,6 +3709,7 @@ impl<S: Store> Engine<S> {
                 exec: r.exec,
                 trashed: None,
                 removed_alone: false,
+                outside_versions: false,
             };
             return Ok(Some(vec![
                 Write::DelRemote(c),
@@ -4073,6 +4077,7 @@ impl<S: Store> Engine<S> {
             exec: entry.exec,
             trashed: None,
             removed_alone: false,
+            outside_versions: false,
         }));
         Ok(Outcome::Done(b))
     }
@@ -4671,7 +4676,7 @@ impl<S: Store> Engine<S> {
             return fail(Fail::fs(&e));
         }
         let (approved, approval) = self.removal_approval(op.node, content)?;
-        let versions = self.mount_of(rec)?.is_some_and(|m| m.versions);
+        let versions = self.versions_keep_the_base(rec)?;
         let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec, versions) {
             true
         } else if !self.a_current_file_may_keep_it(rec, versions) {
@@ -4698,6 +4703,22 @@ impl<S: Store> Engine<S> {
         b.extend(approval);
         self.commit(b)?;
         self.delete_to_trash(env, op, rec, l, path)
+    }
+
+    /// Whether Hearth keeps, as a version, the content the device's copy
+    /// held when a replace or a removal takes it (3.7, R52): the mount the
+    /// node is in now keeps versions (`keeps_versions`), and the node has
+    /// not left a mount that keeps none since the base was recorded
+    /// (`SyncedRow::outside_versions`). E85 (the simulator's seed 23185):
+    /// a file synced in a share without versions, edited on the web there
+    /// and moved into home, was downloaded over its old content as though
+    /// home's versions held it; the replace was made in the share, which
+    /// kept none, and the old content was nowhere (I1). Either mount may
+    /// be where Hearth replaced or removed it; only both keeping versions
+    /// shows that a version holds it.
+    fn versions_keep_the_base(&self, rec: &NodeRecord) -> EngineResult<bool> {
+        let outside = rec.synced.as_ref().is_some_and(|s| s.outside_versions);
+        Ok(!outside && self.keeps_versions(&rec.mount)?)
     }
 
     /// Whether Hearth keeps the content a removal from the disk takes, by

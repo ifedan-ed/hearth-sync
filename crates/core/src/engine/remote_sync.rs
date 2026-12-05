@@ -487,6 +487,9 @@ impl<S: Store> Engine<S> {
                 self.drop_held_of_mount(env, m, &mut batch)?;
                 for n in self.store.mount_nodes(&m.id)? {
                     batch.push(Write::PutNode(n, home.id.clone()));
+                    if !m.versions {
+                        batch.push(Write::MarkOutsideVersions(n));
+                    }
                 }
                 batch.push(Write::DelMount(m.id.clone()));
                 continue;
@@ -650,6 +653,8 @@ impl<S: Store> Engine<S> {
         if let Some(home) = rehome {
             for n in self.store.mount_nodes(&m.id)? {
                 batch.push(Write::PutNode(n, home.clone()));
+                // A mount that left keeps nothing for this device (E85).
+                batch.push(Write::MarkOutsideVersions(n));
             }
         }
         // Listed at its folder, and only once that folder has been read

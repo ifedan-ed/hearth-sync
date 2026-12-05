@@ -2,6 +2,42 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-05: whether Hearth keeps the old content judges every mount the entry was in since the base (E85)
+
+The simulator's seed 23185: a file synced as c2 in a share that keeps no
+versions was edited on the web (c5) and moved into home, which keeps
+versions. The device followed the move, then downloaded c5 over c2 and
+removed c2 as though home's versions held it; the replace was made in
+the share, so c2 was nowhere (I1). The take-away step judged the mount
+the node is in at that moment only.
+
+The lead's rule: if either the source or the target mount keeps no
+versions, the old content goes to the computer's trash before the
+replace. Kept durably: a base carries `outside_versions` (schema 20),
+set by `Write::MarkOutsideVersions` (applied to the base as it stands, so
+a base written or removed earlier in the batch is the one marked or none
+is) whenever a node with a base leaves a mount that keeps no versions or
+has left: the feed's rule 4 and a restore into another mount (both
+through `Overlay::set_mount`), the home mount under another id when the
+old one kept none, and a departed mount's folder becoming the person's
+own (the three places that rehome its nodes). A base recorded afresh
+(both sides agreeing again) starts unmarked; one carried along keeps it.
+The replace and the removal both read `versions_keep_the_base`: the
+node's mount keeps versions and the base is not marked.
+
+Not taken: reordering the cell "move locally then download" so the
+content went first. It fixed the file moved by itself and missed a
+file whose folder the web moved (the file's own place never changes,
+its folder's mount does), and a share leaving between.
+
+Scenes (tests/e85_versions_across_mounts.rs), run on b5f5a1b first
+(.work/zc-e85-before.log: 3 failing, the file moved home, its folder
+moved home, the share leaving between) and after (.work/zc-e85-after.log:
+6 passing). The removal siblings (trashed in home after either move)
+and the move from home into a share without versions passed on the old
+code and stay as guards. Store: the v19 to v20 migration test and a
+conformance check of the mark.
+
 ## 2026-12-05: an item Hearth holds in a synced mount is never taken for unselected through a departed share's folder (the rc20 family's I10 class)
 
 The rc20 family at 150,000 on 124c744 had 749 cases unconverged and

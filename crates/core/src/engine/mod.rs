@@ -62,6 +62,7 @@ use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
 use crate::remote::Hello;
 use crate::store::{Batch, MetaKey, Store, StoreError, Write};
+use crate::tree::MountRow;
 use crate::tree::{
     ConflictRow, LocalRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, Subject,
 };
@@ -577,6 +578,15 @@ pub struct Engine<S: Store> {
     retry_ops_now: bool,
 }
 
+/// Whether a mount keeps versions of what Hearth replaces or removes in
+/// it, for this device: it is held, keeps versions, and has not left
+/// (3.7, R52, E85). An unknown mount keeps none.
+fn keeps_versions(mounts: &[MountRow], mount: &MountId) -> bool {
+    mounts
+        .iter()
+        .any(|m| &m.id == mount && m.versions && !m.has_left())
+}
+
 impl<S: Store> Engine<S> {
     /// An engine for one sync root over its store. Nothing is read or
     /// written until the first `step`.
@@ -862,6 +872,11 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// `keeps_versions` by the mounts held now.
+    fn keeps_versions(&self, mount: &MountId) -> EngineResult<bool> {
+        Ok(keeps_versions(&self.store.mounts()?, mount))
+    }
+
     /// "Keep in my files" for a mount that left (R6): its folder becomes an
     /// ordinary folder of the person's own files and uploads from then on.
     ///
@@ -879,6 +894,8 @@ impl<S: Store> Engine<S> {
         let mut b = Vec::new();
         for n in self.store.mount_nodes(&gone.id)? {
             b.push(Write::PutNode(n, home.id.clone()));
+            // A mount that left keeps nothing for this device (E85).
+            b.push(Write::MarkOutsideVersions(n));
             b.push(Write::MarkDirty(n));
         }
         b.push(Write::Reselect(gone.root_node));

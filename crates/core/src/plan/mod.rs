@@ -5012,6 +5012,7 @@ impl<'a> Planner<'a> {
             exec: lp.exec,
             trashed: None,
             removed_alone: false,
+            outside_versions: false,
         }));
         w.push(Write::MarkDirty(r));
         Ok(())
@@ -5260,6 +5261,7 @@ impl<'a> Planner<'a> {
                 exec: l.exec,
                 trashed: None,
                 removed_alone: false,
+                outside_versions: false,
             }),
             Write::MarkDirty(rec.node),
         ])

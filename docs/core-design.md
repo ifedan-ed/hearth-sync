@@ -1251,7 +1251,14 @@ synced content is then removed where Hearth keeps it (a replace on a
 mount with versions or by an identical content; a removal whose entry
 left by a `trashed` marker on a mount with versions, R37 and E61, or whose entry's current file holds the
 same content, or, asked of the hash check, any current file of the mount, E34) and otherwise moved to the computer's trash, as the
-journalled state `Trashing`. A refusal of the trash undoes the step
+journalled state `Trashing`. "A mount with versions" is the node's
+mount now, held, not left, and keeping versions, for a base that has
+not left a mount without them since it was recorded: a node that passes
+out of a mount that keeps none (rule 4 of the feed, a restore into
+another mount, a departed mount's folder becoming the person's own) has
+its base marked `outside_versions` (schema 20, `Write::MarkOutsideVersions`),
+because the replace or removal may have been made while the entry was
+there (E85). A base recorded afresh starts unmarked. A refusal of the trash undoes the step
 (`Restoring`: a removal's file renamed back, written down first; a
 replace swapped back and the downloaded file dropped), and the item is
 listed `no_trash` until it or Hearth's side changes, or the person
