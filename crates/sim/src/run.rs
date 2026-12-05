@@ -3412,6 +3412,19 @@ impl<'r> World<'r> {
                 dev.disk.deny(keys);
                 dev.denied_paths.push(p.clone());
             }
+            // The permission given back: a change the disk reports, as at
+            // a settle (`lift_device_conditions`). The witness keeps the
+            // path blocked until the settled point, which only excuses more.
+            Fault::DenyEnd(p) => {
+                let keys = path_keys(&dev.disk, p);
+                dev.disk.faults.denied.remove(&keys);
+                dev.denied_paths.retain(|x| x != p);
+                if let Some(e) = dev.engine.as_mut() {
+                    e.notify(Event::FolderChanged(
+                        lp(p).parent().unwrap_or_else(LocalPath::root),
+                    ));
+                }
+            }
             Fault::ReadOnly(p) => {
                 let keys = path_keys(&dev.disk, p);
                 // The engine's refusal of a write there is the disk's
@@ -3620,11 +3633,7 @@ impl<'r> World<'r> {
 
     /// The world's judgement of the pause device `d` is in: its findings,
     /// and the crossings a confirmation restarts (`judge::pause_is_due`).
-    fn pause_judged(
-        &self,
-        d: usize,
-        p: &PauseReason,
-    ) -> (Vec<judge::Found>, Vec<judge::Approved>) {
+    fn pause_judged(&self, d: usize, p: &PauseReason) -> (Vec<judge::Found>, Vec<judge::Approved>) {
         let dev = &self.devices[d];
         judge::pause_is_due(
             &dev.witness,
@@ -3702,9 +3711,17 @@ impl<'r> World<'r> {
     /// readers' words say (docs/model.md).
     fn lift_device_conditions(&mut self) {
         let mut closed = Vec::new();
+        let mut undenied = Vec::new();
         for dev in &mut self.devices {
             dev.disk.faults.vanish_at.clear();
             dev.disk.faults.edit_after_rename = None;
+            // Each denial lifted is the model's `deny-end` (a `read-only`
+            // path is no denial: the model has no word for it).
+            for p in &dev.denied_paths {
+                if dev.disk.faults.denied.contains(&path_keys(&dev.disk, p)) {
+                    undenied.push((dev.spec.name.clone(), p.clone()));
+                }
+            }
             dev.disk.faults.denied.clear();
             dev.disk.faults.read_only.clear();
             dev.disk.faults.in_use.clear();
@@ -3745,6 +3762,12 @@ impl<'r> World<'r> {
             self.record(SimEvent::Fault {
                 device,
                 fault: Fault::InUseEnd(path),
+            });
+        }
+        for (device, path) in undenied {
+            self.record(SimEvent::Fault {
+                device,
+                fault: Fault::DenyEnd(path),
             });
         }
     }
