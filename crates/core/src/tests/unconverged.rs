@@ -1079,3 +1079,136 @@ fn seed_20983_a_folder_moved_into_a_folder_the_device_cannot_hold_stays_and_sync
     assert_converged(&w, &e);
     assert_eq!(under(w.fs.user_files(), "what/dir/"), want);
 }
+
+/// A volume with Windows' rules for names that keeps two forms of one
+/// name side by side (the simulator's FAT).
+const WINDOWS_NAMES_BOTH_FORMS: VolumeRules = VolumeRules {
+    windows_names: true,
+    ..VolumeRules::LINUX
+};
+
+/// The simulator's seed 21773: two files whose names are one name in NFC
+/// (the Ångström sign and a composed Å) on a volume that keeps both. One
+/// goes up; the other, a second spelling of that name, is listed
+/// `name_clash` by its path. Hearth then moves the first away (renamed
+/// within the folder, or moved out of it), and the engine follows: the
+/// name is free in the folder, and the second spelling goes up, nothing
+/// listed. Before, it stayed listed for good: nothing read the folder
+/// again after the engine's own move of the holder.
+#[test]
+fn seed_21773_a_second_spelling_goes_up_when_the_holder_of_its_name_leaves() {
+    for (rules, to) in [
+        (VolumeRules::LINUX, &["d1", "other.txt"][..]),
+        (VolumeRules::LINUX, &["time 10:30"][..]),
+        // Windows' names on a volume that keeps both forms, as the
+        // simulator's FAT does.
+        (WINDOWS_NAMES_BOTH_FORMS, &["d1", "other.txt"][..]),
+        (WINDOWS_NAMES_BOTH_FORMS, &["time 10:30"][..]),
+    ] {
+        let (mut w, mut e) = setup(21_773, rules);
+        w.remote.client_mkdir(&["d1"]);
+        settle(&mut w, &mut e);
+        w.fs.write(&["d1", "\u{212b}ngstr\u{f6}m"], b"c6");
+        w.fs.write(&["d1", "\u{c5}ngstr\u{f6}m"], b"c7");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["d1"])));
+        settle(&mut w, &mut e);
+        let l = listed(&e);
+        assert!(
+            l.iter().any(|(k, _, _)| *k == ProblemKind::NameClash),
+            "one is a second spelling: {l:?}\n{}",
+            shown(&w, &e)
+        );
+        let up = w
+            .remote
+            .files()
+            .into_iter()
+            .find(|(p, _)| p.starts_with("d1/"))
+            .map(|(p, _)| p)
+            .expect("one went up");
+        let name = up.trim_start_matches("d1/").to_owned();
+        w.remote.client_move(&["d1", name.as_str()], to);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        // Nothing is listed as a clash any more, and both contents are on
+        // Hearth. (Moved out under a name the volume cannot hold, the
+        // first is listed `other_name` where it now stands: R10.)
+        let l = listed(&e);
+        assert!(
+            l.iter().all(|(k, _, _)| *k != ProblemKind::NameClash),
+            "to {to:?}: {l:?}\n{}",
+            shown(&w, &e)
+        );
+        let on_hearth: Vec<Vec<u8>> = w.remote.files().into_values().collect();
+        assert!(
+            on_hearth.contains(&b"c6".to_vec()) && on_hearth.contains(&b"c7".to_vec()),
+            "to {to:?}: both went up\n{}",
+            shown(&w, &e)
+        );
+        assert_empty(&guarantees::i8_converged(&e.observe().expect("ok")));
+    }
+}
+
+/// The simulator's seed 21612: the person's edit of `n1` is going up in a
+/// session when another device makes `n1` a folder on Hearth (the file's
+/// entry deleted, a folder made at its name); the person then renames the
+/// file to a blank name (a no-break space), which Hearth refuses. By the
+/// rows the edited file is a new item under a name Hearth refuses
+/// (listed, kept), the deleted entry's base goes, and Hearth's folder
+/// comes down at the name the file left.
+#[test]
+fn seed_21612_an_edit_renamed_to_a_blank_name_while_hearth_made_its_name_a_folder() {
+    let mut cfg = World::config(VolumeRules::MACOS);
+    cfg.small_file_max = 8;
+    cfg.chunk_size = 4;
+    let mut w = World::new(21_612, VolumeRules::MACOS);
+    let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
+    w.remote.client_write(&["n1"], b"c1 the first content");
+    settle(&mut w, &mut e);
+    w.fs.write(&["n1"], b"c2 the device's edit, long enough");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let from = w.remote.log.len();
+    for _ in 0..BOUND {
+        if w.remote.log[from..].iter().any(|r| r == "upload_chunk") {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert!(
+        w.remote.log[from..].iter().any(|r| r == "upload_chunk"),
+        "a session is open"
+    );
+    w.remote.client_delete(&["n1"]);
+    w.remote.client_write(&["n1", "inner.txt"], b"c3");
+    w.fs.rename(&["n1"], &["\u{a0}"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    let stale: Vec<_> = obs
+        .nodes
+        .iter()
+        .filter(|n| n.synced.is_some() && n.remote.is_none())
+        .collect();
+    // No base of the entry Hearth deleted is left: not on a node of its
+    // own, nor on the node of the edited file (now a new item).
+    assert!(stale.is_empty(), "{stale:#?}");
+    assert_eq!(
+        w.fs.read_file(&["n1", "inner.txt"]).as_deref(),
+        Some(&b"c3"[..]),
+        "Hearth's folder came down\n{}",
+        shown(&w, &e)
+    );
+    assert_eq!(
+        w.fs.read_file(&["\u{a0}"]).as_deref(),
+        Some(&b"c2 the device's edit, long enough"[..]),
+        "the edit is kept"
+    );
+    assert!(
+        listed(&e).iter().any(|(_, p, _)| p == "\u{a0}"),
+        "{:?}",
+        listed(&e)
+    );
+    assert_empty(&guarantees::i8_converged(&obs));
+}

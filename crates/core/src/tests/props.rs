@@ -1316,3 +1316,22 @@ fn regression_a_case_twin_moved_out_of_a_folder_deleted_and_made_again() {
     )
     .expect("what cannot sync is listed");
 }
+
+/// Regression, found by the end-head run of 20,000 cases at 4166c7e
+/// (2026-12-05), on a case-insensitive volume: the device writes a file
+/// while Hearth writes another and moves files about. A sync loop (I7).
+#[test]
+fn regression_seed_4871314954049569935_a_write_and_two_moves_on_hearth() {
+    let r = random_case(
+        VolumeRules::WINDOWS,
+        4_871_314_954_049_569_935,
+        &[Change::Write(0, 2, 0)],
+        &[
+            Change::Write(2, 0, 0),
+            Change::Move(2, 0, 0, 2),
+            Change::Move(1, 0, 2, 2),
+        ],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}

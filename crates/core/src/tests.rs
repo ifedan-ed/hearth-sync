@@ -45,6 +45,7 @@ mod rv8_mass;
 mod rv8_replay;
 mod rv9;
 mod unconverged;
+mod unread_adoption;
 
 use std::collections::{BTreeMap, BTreeSet};
 
