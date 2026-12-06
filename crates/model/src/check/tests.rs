@@ -523,7 +523,11 @@ fn review14_a_read_before_the_restore_observes_nothing_after_it() {
             (commit(), synced.clone()),
         ],
     );
-    one(&t, Guarantee::I3, "only when the device's file and Hearth's entry both had it");
+    one(
+        &t,
+        Guarantee::I3,
+        "only when the device's file and Hearth's entry both had it",
+    );
 }
 
 /// R4 (review 14's finding 3, the control for 73114's rule): a synced
