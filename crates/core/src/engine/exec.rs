@@ -1738,7 +1738,12 @@ impl<S: Store> Engine<S> {
     /// that no planned step reaches, and the mounts answer that follows
     /// makes that same id the share's root. The rule stays because it is
     /// 5.2 stated plainly, not a repair after the fact.
-    fn take_in_entry(&mut self, env: &mut Env<'_>, n: NodeId, e: &Entry) -> EngineResult<()> {
+    pub(super) fn take_in_entry(
+        &mut self,
+        env: &mut Env<'_>,
+        n: NodeId,
+        e: &Entry,
+    ) -> EngineResult<()> {
         if e.parent.is_none() && !self.store.mounts()?.iter().any(|m| m.root_remote == e.id) {
             return Ok(());
         }
@@ -3537,6 +3542,20 @@ impl<S: Store> Engine<S> {
             if !creation_as_planned(&op, &rec) {
                 return fail(Fail::replan());
             }
+        }
+        // Moved or renamed since the plan, before the creation was asked
+        // for (no finish sent): it is planned again from the file's place
+        // now (a read found it moved: `creations_moved`), a session
+        // already started aborted first (R26, by `fail_op`). Read from
+        // its new place and made at the old one, a file the person moved
+        // into a folder held out of sync during its upload was put on
+        // Hearth where the device no longer had it (the simulator's seed
+        // 23466).
+        if op.kind == OpKind::UploadNew
+            && matches!(op.state, OpState::Planned | OpState::Transferring)
+            && self.creations_moved.remove(&op.node)
+        {
+            return fail(Fail::replan());
         }
         // 3.5's creation row, heard before the creation is sent (the
         // simulator's seed 23187, after a restore). Only for the file as

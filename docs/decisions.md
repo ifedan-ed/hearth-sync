@@ -2,6 +2,58 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: the simulator's fresh range, second half (seeds 23803, 23577, 23466, 23686, 24037)
+
+Five engine faults on 539b9ac, each with a scene in
+`tests/fresh2_scenes.rs` that fails on 539b9ac and passes now.
+
+- 23803 (I10): a download the disk denied was listed `denied`, and its
+  listing stood until the write was done. A listed item is one that
+  cannot sync to every other decision (`Planner::cannot_sync`), so the
+  file whose new name it held (another device swapped the two names)
+  was listed `name_clash` against it, and it waited for that file: the
+  write never came, and `denied` stood after the denial ended. The slow
+  look that finds the place open (`wake_denied_writes`) now ends the
+  listing with the wake; a write refused again lists it again.
+- 23577 (I10): a pass that the root guard or the mass-change question
+  stops writes nothing, but the listings it ended had already left the
+  engine's memory of who is listed (`with_problem`); no later pass took
+  their rows away (a name clash whose holder moved stayed listed after
+  Hearth's file came down). The pass now writes its listings only once
+  it is sure to be written (`write_listings`).
+- 23466 (I8): a new file the person moved into their folder at a
+  share's place (held out of sync, `mount_place_taken`) during its
+  upload was read from there and made on Hearth at the place it left.
+  A read that finds such a creation's file moved before its finish
+  (`creations_moved`) has it planned again from where the file is, the
+  session aborted first (R26); in a held folder it then waits with the
+  folder.
+- 23686 (I10, I8): a server put back from an image the guard never
+  finds gave a folder's id out again; the device read the folder renamed
+  onto the name of a file whose delete marker it never received, and the
+  folder waited for good, listed `Stuck`. Before a node is listed
+  `Stuck`, a picture with two entries at one name in one folder (which
+  no honest server has at a point where every feed was read to its end)
+  is read back by id: a 404 goes to rule 8 and, unexplained, rule 9
+  resyncs the mount; an answer that confirms both at the one name cannot
+  be true and resyncs it as `invalid` (6.6, 6.8).
+- 24037 (I10): a mount's folder the person removed stayed listed
+  `mount_root_missing` across a restore of Hearth in the running engine,
+  but a start restored the hold only while the folder had a base, which
+  the restore had dropped. The hold is the device's knowledge of its own
+  disk (the ruling of 2026-12-02, point 1, names what ends it): a start
+  restores it from the listing whatever the base, and a replaced root
+  confirmed takes the listing away in its own batch (E56).
+
+Three seeds of the range are the simulator's judges, not the engine,
+and wait for the lead's ruling: 24200 (the settle moved the clock two
+slow periods on for another device's timers while this one was taken
+as quiet, and its slow retry then fell in the quiet steps, on time by
+R46), 24236 (a person's move judged undone by an ext4 inode number the
+removed file's successor was given again) and 23649 (a person's folder
+at the place of an `ask` mount never allowed is a place not synced,
+`not_selected` by E54; the judge asks for `mount_place_taken`).
+
 ## 2026-12-06: the R1 property's Ubuntu case (7 against a line of 6) and seed 23371 (a rename out of a denied path)
 
 The R1 property on GitHub's Ubuntu runner at dc9d29f (seed 0, shrunk:

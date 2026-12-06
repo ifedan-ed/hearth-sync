@@ -171,7 +171,9 @@ were kept: either reading without one). One rule, no guess:
   one), and only the folder's own read shows what is gone from it.
 - A mount's folder seen missing (read gone, so listed
   `mount_root_missing`; the scans' note of it, `absent_roots`, comes back
-  from that listing at a start while the folder has a base) is found
+  from that listing at a start, with or without the folder's base: a
+  restore of Hearth drops the base and not the note (seed 24037), and a
+  replaced root confirmed takes the listing away with the note) is found
   again at its place as the known folder only by a known child by number
   and content: put back whole, it is the mount's again, planned again
   and read through. A folder made at its place after it was seen
@@ -1873,7 +1875,7 @@ Errors by class, which is what the engine acts on:
 | `FsError` | From | The engine |
 | --- | --- | --- |
 | `NotFound`, `Exists`, `NotEmpty`, `NotAFolder` | the plain cases | plans the item again |
-| `PermissionDenied` | access refused, a read-only volume | lists the item; a download, a folder to make (a mount's own folder included, at its mount's path) or a removal refused so is planned again when a read of the folder it acts in succeeds, or on the slow timer once a look at the disk alone (the folder listed, the place looked at, `may_write_in` true) finds it open, never with a request before that; the listing stays until the write is done (E39, E47, E81, R46) |
+| `PermissionDenied` | access refused, a read-only volume | lists the item; a download, a folder to make (a mount's own folder included, at its mount's path) or a removal refused so is planned again when a read of the folder it acts in succeeds, or on the slow timer once a look at the disk alone (the folder listed, the place looked at, `may_write_in` true) finds it open, never with a request before that; that look ends the listing (an item listed is one that cannot sync to the other decisions, so a name it held from an item that waited on it kept the write from coming: seed 23803), a read of the folder keeps it until the write is done (E39, E47, E81, R46) |
 | `NameNotHoldable` | the volume refuses the name (too long, a character it cannot hold) | lists the item |
 | `InUse` | a sharing violation (another program holds the item open) | tries again with backoff once; at the second refusal in a row lists the item `in_use` and tries it again on the slow timer and on any read of its folder (3.10); a refused swap or rename moved nothing, so a download waits before its swap with its bytes and is never written into the file |
 | `Io(text)` | anything else, with the system's words | tries again with backoff |
