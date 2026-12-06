@@ -2,6 +2,41 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: the R1 property's Ubuntu case (7 against a line of 6) and seed 23371 (a rename out of a denied path)
+
+The R1 property on GitHub's Ubuntu runner at dc9d29f (seed 0, shrunk:
+two removals, a restore, six removals, six more, the answer at the end):
+a question named 7 files against a line of 6. An engine fault present at
+c11e9a4, 682a1c4 and dc9d29f (.work/hF-*-scene-debug.log). A file put
+back as a new node is shown in the question under its node now
+(`counted_at_place`, rekeyed), but the asking pass writes nothing, so
+after the answer its old node's mark (the node gone, unapproved) stayed
+in the count beside the approved new node, and the next question counted
+the file twice. `approve_what_was_shown` now drops the old mark of a
+shown item rekeyed at its place, and leaves it out of the count that
+stays. Scene `props_r1::regression_r1_a_question_never_names_more_than_its_line`
+(fails at the three commits, passes after: .work/hG-scene.log), and the
+twin `mass_guard_edges::the_answer_keeps_the_mark_of_a_counted_file_moved_away_from_a_place_shown`
+(a mark at the same place whose node is still here stays). Mutants:
+`R1U-keep-stale` (no drop, the count still left out) survives the
+scene: the stale mark only adds the one file to the next line (asks
+later by one file); `R1U-drop-any` survives: a shown item at that place
+is approved again in the same batch (ApproveMassItem inserts), an earlier
+approval there would be asked again, the safe side.
+
+Seed 23371 (the simulator, dc9d29f; the lead's ruling: an engine fault,
+I7): a synced file refused to the engine (`denied`), renamed by the
+person out of the denied path, was uploaded as a new file with its old
+content while Hearth's edit came down at the old name. The move's
+identity match asked whether the old place still held the file
+(`find_moved`, scan.rs) and took a refused look at it for "still there".
+Now a refused look asks the old place's folder instead (`folder_lists`):
+the old place is empty only when the listing succeeds without the file;
+a refused listing still counts as there. Scene `tests::e88_denied_rename`
+(the rename; the rename with an edit: a conflict copy), failing first
+(.work/hH-before.log), passing after (.work/hH-after.log); the
+simulator's scene replays clean (.work/hH-sim.log). Mutant `E88-no-list`.
+
 ## 2026-12-06: an unhashed download's base is the bytes received, confirmed by the read (the simulator's seed 23078)
 
 Seed 23078 (fails on every engine from 284ffdc to 682a1c4 under the
@@ -20,8 +55,11 @@ Now the engine keeps a running hash of the bytes received and written
 nothing is placed and the download goes through `hash_mismatch`
 (backoff, listed after repeats) and starts again. The running hash is
 memory: an unhashed download cut by a restart starts again from byte 0,
-the lead's ruling (a) (an exception to 3.6's resume for such files only;
-bandwidth, never content). Downloads Hearth gives a hash of are as
+which `start_recover` already did (review note 26) and the lead's ruling
+(a) confirms; it is no new exception (the eighteenth review's S1). The
+step's own reset serves a hash that goes in the middle of a run. The
+mismatch is keyed by the bytes received, so a disk that alters every
+read differently is still listed (S2). Downloads Hearth gives a hash of are as
 before. The test kit gains `FakeFs::bitrot_next_read_under`. Scenes
 `tests::r19_altered_read` (two), failing first on the head
 (.work/hC-scene-before.log), passing after (.work/hC-scene-after.log);

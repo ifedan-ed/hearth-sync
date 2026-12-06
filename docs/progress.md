@@ -2,12 +2,23 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-06: the R1 property's Ubuntu case, seed 23371, review 18's S1-S4 (branch core-fix)
+
+- An answer drops the old mark of a file the question showed under its
+  new node (R1: never more than the line between two answers).
+- A rename out of a denied path is matched by identity through the
+  folder's listing (seed 23371, E88).
+- Review 18: the restart guard's comment, the mismatch keyed by the
+  bytes received (scenes `rc24r_scenes`, `FakeFs::bitrot_mask`), the
+  refused-delete comment, the accounting file.
+- Next: the full closing set at this head.
+
 ## 2026-12-06: seed 23078 and the review-17 scenes (branch core-fix)
 
 - An unhashed (R19) download's base is the bytes received, confirmed by
   the read of the temp file; an altered read is a mismatch, never the
-  base. Such a download cut by a restart starts again from byte 0 (the
-  lead's ruling (a): bandwidth, never content).
+  base. Such a download cut by a restart starts again from byte 0, as
+  `start_recover` already did (review note 26; the lead's ruling (a)).
 - The seventeenth review's F3 and F4 scenes and the guard survivors'
   scenes; the mutant accounting at 682a1c4 in
   .work/mutant-accounting-682a1c4.txt.
