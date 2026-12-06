@@ -57,6 +57,26 @@ rc19 B1, now failing its unlink once instead of the trash call). R52's
 outside, `no_trash` and stop tests run on a mount of kind `external`
 (`Ext`), as R56 has them.
 
+## 2026-12-06: the round's wake lines, each with a scene or gone (the fifteenth review's F4)
+
+- The start's wake of the listings' waiters (`waiters_of_listings`)
+  stays, with scene P7 (`tests::rc20_probes`): after a start, a wait
+  behind a lock (which a start does not plan again) is woken by the
+  change of its way itself, with no stall needed (a test-only count,
+  `Engine::stall_replans`). Without the wake, O1 and O2 after a start
+  each need a stall's replan.
+- The watches of a walk's starts (`wait_on_the_way`) and of the folders
+  on the way down to a listed target (`wait_on_the_way_into`) are taken
+  out. Since the stall's replan (the fourteenth review's F4) every wait
+  they would wake is decided again at the next stall, and their mutants
+  changed no end in the core suite, P1, P7 or the rc20 family at
+  150,000. What they watched is found one stall later; the way walked is
+  still watched.
+- The copy rule's mutant f5-copy-departed-waits (a copy in a departed
+  mount waited for), killed before only by the rc20 family, now has a
+  core test: `known_copy_in_a_departed_mount`, its 13 cases of the
+  search at 150,000, all `Stuck` under the mutant and passing at head.
+
 ## 2026-12-06: F5's split only for the person's own move (the fifteenth review's F1)
 
 - The F5 split (a move by the person into a share's folder, the share
