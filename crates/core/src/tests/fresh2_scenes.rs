@@ -67,12 +67,12 @@ fn seed_23803_a_denial_ended_under_a_swap_of_names_ends_its_listing() {
 /// the device's file "Σοφίας" and Hearth's "σοφίασ" are one name here and
 /// two on Hearth: Hearth's is listed `name_clash` with the device's. Then
 /// another device moves the device's entry into a folder, freeing the
-/// name, and deletes a folder of 51 files, so the pass that ends the
+/// name, and deletes a folder of 101 files, so the pass that ends the
 /// clash stops for the mass-change question. Once it is answered, Hearth's
 /// file comes down at its name and nothing stays listed.
 #[test]
 fn seed_23577_a_clash_ended_in_a_pass_the_mass_change_question_stopped_is_unlisted() {
-    let names: Vec<String> = (0..51).map(|i| format!("m{i}.txt")).collect();
+    let names: Vec<String> = (0..101).map(|i| format!("m{i}.txt")).collect();
     let mut files: Vec<(Vec<&str>, &[u8])> = names
         .iter()
         .map(|n| (vec!["d12", n.as_str()], b"m".as_slice()))

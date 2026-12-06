@@ -6,8 +6,7 @@
 //! at e0fca72.
 
 use super::*;
-use crate::engine::{Event, StepOutcome};
-use crate::store::Store;
+use crate::engine::Event;
 use crate::tree::ProblemKind;
 
 fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
@@ -185,109 +184,4 @@ fn rc19_m3_the_merged_folder_with_the_database_lost() {
         .collect();
     let held: Vec<&[u8]> = held.iter().map(Vec::as_slice).collect();
     assert_nothing_lost(&w, &held);
-}
-
-/// B1 (F7, f2-begun-dropped declared unreachable): a share without a
-/// trash on Hearth; another device removes five of its files, so the
-/// device takes each off the disk (a share is Hearth's own storage: no
-/// copy in the computer's trash since R55). The first removal of a
-/// renamed file fails once: that removal waits, begun on the disk, for
-/// its retry, while the engine goes on. The share leaves now. The
-/// removal stays (`drop_held_of_mount` keeps a begun operation) and is
-/// carried out; its mark must stay in the share's count (carried out
-/// stays counted, the seventh review's M3).
-#[test]
-fn rc19_b1_a_departure_meets_a_removal_begun_on_the_disk() {
-    use crate::ids::MountId;
-    use crate::tree::{OpKind, OpState, Side};
-    let mut w = World::new(19_031, VolumeRules::LINUX);
-    let store = new_store(&mut w);
-    let mut cfg = World::config(VolumeRules::LINUX);
-    cfg.mass_change_count = 6;
-    w.remote
-        .add_mount("team:1", "share", "team:1", "Team", "ada");
-    for i in 0..8 {
-        w.remote.client_write(
-            &["Team", &format!("t{i:03}.txt")],
-            format!("t {i}").as_bytes(),
-        );
-    }
-    let mut e = Engine::new(store, cfg).expect("valid settings");
-    settle(&mut w, &mut e);
-    w.remote.mount_mut("team:1").trash = false;
-    w.remote.mount_mut("team:1").versions = false;
-    w.fs.fail_call = Some(("remove_temp", crate::fs::FsError::Io("busy".into())));
-    for i in 0..5 {
-        w.remote.client_delete(&["Team", &format!("t{i:03}.txt")]);
-    }
-    e.notify(Event::RemoteHint);
-    let team = MountId("team:1".into());
-    let mut begun = None;
-    for _ in 0..2_000 {
-        let ops = e.store().ops().expect("ok");
-        if w.fs.fail_call.is_none()
-            && let Some(o) = ops
-                .iter()
-                .find(|o| o.kind == OpKind::DeleteLocal && o.state != OpState::Planned)
-        {
-            begun = Some((o.id, o.node, o.state));
-            break;
-        }
-        if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
-            e.wait_remote(&mut w.env(), 0).expect("ok");
-        }
-    }
-    println!("RC19 B1 begun {begun:?}");
-    let (_, item, _) = begun.expect("a removal waits begun on the disk");
-    println!(
-        "RC19 B1 before: marks {:?} journal {:?}",
-        e.store().mass_counted_nodes(&team, Side::Local),
-        e.store()
-            .ops()
-            .expect("ok")
-            .iter()
-            .map(|o| (o.node, o.kind, o.state))
-            .collect::<Vec<_>>()
-    );
-    w.remote.mount_mut("team:1").listed = false;
-    e.notify(Event::RemoteHint);
-    for _ in 0..50 {
-        if e.store().mounts().expect("ok").iter().all(|m| m.id != team)
-            || !e.store().ops().expect("ok").iter().any(|o| o.node == item)
-        {
-            break;
-        }
-        if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
-            e.wait_remote(&mut w.env(), 0).expect("ok");
-        }
-    }
-    let marks = e
-        .store()
-        .mass_counted_nodes(&team, Side::Local)
-        .expect("ok");
-    let still = e
-        .store()
-        .ops()
-        .expect("ok")
-        .iter()
-        .map(|o| (o.node, o.kind, o.state))
-        .collect::<Vec<_>>();
-    println!(
-        "RC19 B1 after the departure: mounts {:?} marks {marks:?} journal {still:?} counts {:?}",
-        e.store()
-            .mounts()
-            .expect("ok")
-            .iter()
-            .map(|m| m.id.clone())
-            .collect::<Vec<_>>(),
-        e.store().mass_counts()
-    );
-    assert!(
-        !still.iter().any(|(n, _, _)| *n == item) && !w.fs.exists(&["Team", "t000.txt"]),
-        "the removal begun on the disk is carried out"
-    );
-    assert!(
-        marks.contains(&item),
-        "a removal begun on the disk, carried out after the departure, lost its mark"
-    );
 }

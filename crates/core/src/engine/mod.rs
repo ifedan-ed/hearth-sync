@@ -577,23 +577,27 @@ pub struct Engine<S: Store> {
     /// changed since, with the feed round at which each began to wait
     /// for the feed to say what Hearth holds (`settle_own_upload`).
     awaiting_echo: BTreeMap<OpId, u64>,
-    /// The mass-change question standing, with the items it showed,
-    /// until the person answers it (`approve_mass_change`).
-    mass_shown: Option<plan_pass::ShownMassChange>,
-    /// The person's answer, until the next pass approves exactly what was
-    /// shown (`plan_pass`, `approve_what_was_shown`).
-    mass_approved: Option<plan_pass::ShownMassChange>,
-    /// The operations turned back because news overtook their approved
-    /// change (`turn_back_overtaken_approvals`) that are still leaving the
-    /// journal (a download's temp file being cleared): no pass plans
-    /// while one is there, so what overtook them is counted in one pass
-    /// (the mass-change guard, point 5). In memory: a start drops or
-    /// finishes them anyway.
-    turned_back: BTreeSet<OpId>,
-    /// A pass journaled operations since the last sweep for overtaken
-    /// approvals at a counted change's first step (`run_op`, the guard's
-    /// point 5). In memory: a start sweeps anyway (`start_recover`).
-    sweep_before_counted: bool,
+    /// The mass-removal question standing, with the removals it showed,
+    /// until the person answers it (`approve_mass_change`,
+    /// `keep_mass_change`) or its mount's past is void.
+    mass_shown: Option<plan_pass::MassQuestion>,
+    /// The removals the person let go on, each node with the kind of its
+    /// operation: the next passes journal them without asking again. Each
+    /// ends with its removal done, with a plan that decides otherwise,
+    /// when the engine rests, and with its node or its mount's past. In
+    /// memory: after a start the question is asked again.
+    mass_agreed: BTreeMap<NodeId, OpKind>,
+    /// The files the planning passes journalled for removal since the
+    /// engine last rested or the person last answered a mass-removal
+    /// question, those an answer let go on left out: the run's part of
+    /// the count the next pass judges (`plan_pass`, `mass_removal`). In
+    /// memory: a start counts from nothing.
+    run_removals: u64,
+    /// The person answered a mass-removal question: every mount's feed is
+    /// read to its end before the next plan (`run`), so that news since
+    /// the question, a restore above all, is known before anything is
+    /// removed (the simulator's seed 23863).
+    mass_answered: bool,
     // Timers.
     next_rescan_ns: Option<i64>,
     next_problem_retry_ns: Option<i64>,
@@ -694,9 +698,9 @@ impl<S: Store> Engine<S> {
             after_abort: BTreeMap::new(),
             awaiting_echo: BTreeMap::new(),
             mass_shown: None,
-            mass_approved: None,
-            turned_back: BTreeSet::new(),
-            sweep_before_counted: false,
+            mass_agreed: BTreeMap::new(),
+            mass_answered: false,
+            run_removals: 0,
             next_rescan_ns: None,
             next_problem_retry_ns: None,
             next_slow_retry_ns: None,
@@ -800,18 +804,11 @@ impl<S: Store> Engine<S> {
             startup::Window::Waiting => return Ok(false),
             startup::Window::Clear => {}
         }
-        // The person's answer to a mass-change question is taken first,
-        // before anything is read or planned: it approves exactly the
-        // items its question showed, and the next pass's decisions end the
-        // approval of any item whose change has gone (`approvals_ended_by`).
-        // Taken after a planning, an item restored by news read after the
-        // answer was decided clean before it was approved, and its
-        // approval was never ended (the sixth review, F2). Nothing is
-        // planned on it before Hearth is read again
-        // (`approve_mass_change`); a restore found then voids it with the
-        // mount's guard (`resync_after_restore`, seed 23863).
-        if let Some(answer) = self.mass_approved.take() {
-            self.take_mass_answer(answer, env)?;
+        // The person's answer to a mass-removal question: Hearth is read
+        // again before anything is planned on it (`read_before_the_answer`).
+        if self.mass_answered {
+            self.mass_answered = false;
+            self.read_before_the_answer()?;
             return Ok(true);
         }
         self.fire_timers(now, env)?;
@@ -840,7 +837,6 @@ impl<S: Store> Engine<S> {
             return Ok(true);
         }
         if self.ready_to_plan()? && self.plan_pass(env)? {
-            self.sweep_before_counted = true;
             return Ok(true);
         }
         if self.pause.is_some() {
@@ -866,45 +862,61 @@ impl<S: Store> Engine<S> {
         self.remote_wait(env, wait_s)
     }
 
-    /// Lets a paused mass change go on: the question whose token is given
-    /// (from `PauseReason::MassChange`). It approves exactly the items
-    /// that question counted; anything planned beyond them is counted
-    /// afresh and asked about once it is over the line (`plan_pass`).
+    /// "Go on" for a paused mass removal: the question whose token is
+    /// given (from `PauseReason::MassChange`). It lets exactly the removals
+    /// that question showed go on; anything else the plan removes later is
+    /// counted afresh and asked about once it is over the line
+    /// (`plan_pass`).
     ///
     /// The answer may come long after the question, and a paused engine
     /// reads nothing of Hearth meanwhile. So nothing is planned on it
-    /// before the feed of every mount the question counted is read again
-    /// to its end (`take_mass_answer`): a restore found there (410
-    /// `epoch`) voids the answer with the mount's guard
-    /// (`resync_after_restore`, R22 part 2). Without the read, an answer
-    /// given after a restore removed on the old picture what Hearth held
-    /// again (the simulator's seed 23863).
+    /// before every mount's feed is read again to its end
+    /// (`read_before_the_answer`): a restore found there (410 `epoch`)
+    /// voids the answer (`void_mass_question`, R22 part 2).
     pub fn approve_mass_change(&mut self, token: u64) {
-        if let Some(PauseReason::MassChange(v)) = &self.pause
-            && v.token == token
-            && self.mass_shown.as_ref().is_some_and(|s| s.token == token)
-        {
-            self.mass_approved = self.mass_shown.take();
-            self.pause = None;
+        if let Some(question) = self.answered_question(token) {
+            self.mass_agreed = question.removals;
         }
     }
 
-    /// Takes the person's answer (`approve_mass_change`) at the step after
-    /// it: what it approves is written, so that its count's quiet day
-    /// starts now and a restart keeps it; and every mount it names reads
-    /// its feed to the end before the next plan (`ready_to_plan` waits for
-    /// `caught_up`), so that news since the question, a restore above all,
-    /// is known before anything approved is carried out (seed 23863).
-    fn take_mass_answer(
-        &mut self,
-        answer: plan_pass::ShownMassChange,
-        env: &mut Env<'_>,
-    ) -> EngineResult<()> {
-        let named: BTreeSet<MountId> = answer.items.keys().map(|(m, _)| m.clone()).collect();
-        self.approve_what_was_shown(answer, env.clock)?;
+    /// "Keep the files" for a paused mass removal (as Nextcloud's "restore
+    /// files"): nothing the question showed is removed on either side; the
+    /// base of each is dropped, so what one side lost is made there again
+    /// from the other (`keep_what_would_be_removed`).
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
+    pub fn keep_mass_change(&mut self, token: u64) -> EngineResult<()> {
+        if let Some(question) = self.answered_question(token) {
+            self.keep_what_would_be_removed(&question)?;
+            self.make_durable()?;
+        }
+        Ok(())
+    }
+
+    /// Takes the standing mass-removal question when `token` is its own:
+    /// the pause ends, and Hearth is read before the next plan.
+    fn answered_question(&mut self, token: u64) -> Option<plan_pass::MassQuestion> {
+        let asked = matches!(&self.pause, Some(PauseReason::MassChange(v)) if v.token == token)
+            && self.mass_shown.as_ref().is_some_and(|s| s.token == token);
+        if !asked {
+            return None;
+        }
+        self.pause = None;
+        self.mass_answered = true;
+        self.run_removals = 0;
+        self.mass_shown.take()
+    }
+
+    /// At the step after the person's answer to a mass-removal question:
+    /// every followed mount reads its feed to the end before the next
+    /// plan (`ready_to_plan` waits for `caught_up`), so that news since
+    /// the question is known before anything is removed (seed 23863).
+    fn read_before_the_answer(&mut self) -> EngineResult<()> {
         let mut b = Vec::new();
         for mut m in self.store.mounts()? {
-            if named.contains(&m.id) && m.cursor.is_some() {
+            if m.cursor.is_some() {
                 m.caught_up = false;
                 self.wake.insert(m.id.clone());
                 b.push(Write::PutMount(m));
@@ -913,33 +925,16 @@ impl<S: Store> Engine<S> {
         self.commit(b)
     }
 
-    /// The mass-change guard's hold on a mount ends whole: its counts and
-    /// what an approval carries (in `batch`), and a question or an answer
-    /// naming it. For a mount resynced because its server past is not the
-    /// device's (`resync_after_restore`): its bases are dropped, so
-    /// nothing counted or approved of it still stands
-    /// (R22 part 2, the lead's ruling on seed 23863); the next plan counts
-    /// afresh from the resync and asks again if it must. A question or an
-    /// answer that named other mounts too ends for them as well: they are
-    /// counted again at the next pass, and asked about again if still over
-    /// the line.
-    fn void_mass_guard_of(&mut self, mount: &MountId, batch: &mut Vec<Write>) {
-        for side in [crate::tree::Side::Local, crate::tree::Side::Remote] {
-            batch.push(Write::DelMassCount(mount.clone(), side));
-        }
-        let names = |s: &Option<plan_pass::ShownMassChange>| {
-            s.as_ref()
-                .is_some_and(|s| s.items.keys().any(|(m, _)| m == mount))
-        };
-        if names(&self.mass_shown) {
-            self.mass_shown = None;
-        }
-        if names(&self.mass_approved) {
-            self.mass_approved = None;
-        }
-        if let Some(PauseReason::MassChange(v)) = &self.pause
-            && v.items.iter().any(|i| &i.mount == mount)
-        {
+    /// A mass-removal question, and an answer to one, end with a mount's
+    /// past (`resync_after_restore`: its bases are dropped, so nothing
+    /// shown or agreed of it still stands; R22 part 2, the lead's ruling
+    /// on seed 23863). The count is of the root, so the whole question
+    /// ends: the next plan counts afresh and asks again if it must.
+    fn void_mass_question(&mut self) {
+        self.mass_shown = None;
+        self.mass_agreed.clear();
+        self.run_removals = 0;
+        if matches!(self.pause, Some(PauseReason::MassChange(_))) {
             self.pause = None;
         }
     }
@@ -1132,7 +1127,7 @@ impl<S: Store> Engine<S> {
 
     /// Stops syncing a folder (3.13): what is on disk and synced leaves
     /// the device, by the person's choice and the base, with no hash check
-    /// first (R56); nothing is deleted on Hearth.
+    /// first; nothing is deleted on Hearth.
     ///
     /// # Errors
     ///
@@ -1143,43 +1138,6 @@ impl<S: Store> Engine<S> {
             b.push(Write::MarkDirty(n));
         }
         self.commit_now(b)
-    }
-
-    /// The person's "Remove" on an item listed `no_trash` (3.7, R52): the
-    /// computer has no trash for it, so sync left it where it was. Its
-    /// removal, or the replace that waited for it, now goes on and unlinks
-    /// what it takes away. Only for an item so listed; the engine never
-    /// chooses this itself. Between steps.
-    ///
-    /// The decision is stored with the hash of the content listed (the
-    /// file at its name, which the trash refused), so it outlives a
-    /// restart, and applies to that content alone: a file that changed
-    /// since is asked about again.
-    ///
-    /// # Errors
-    ///
-    /// `Store` when the state database fails; its last committed state stands.
-    pub fn remove_without_trash(&mut self, node: NodeId) -> EngineResult<()> {
-        let listed = self
-            .store
-            .problems()?
-            .into_iter()
-            .any(|p| p.subject == Subject::Node(node) && p.kind == ProblemKind::NoTrash);
-        let content = self
-            .store
-            .node(node)?
-            .and_then(|r| r.local)
-            .and_then(|l| l.hash);
-        let (true, Some(content)) = (listed, content) else {
-            return Ok(());
-        };
-        // The listing stays until the removal is done (E35): until then the
-        // old file is still at its name and, for a replace, Hearth's new
-        // content still waits, and a judge at any moment must find why.
-        self.commit_now(vec![
-            Write::PutRemovalApproval(node, content),
-            Write::MarkDirty(node),
-        ])
     }
 
     /// Syncs a folder again.
@@ -1340,6 +1298,7 @@ impl<S: Store> Engine<S> {
         self.mismatches.remove(&n);
         self.refused.remove(&n);
         self.swap_refused.remove(&n);
+        self.mass_agreed.remove(&n);
     }
 
     /// A lock is on an entry: a `locked` listing ends in the batch that
@@ -1926,9 +1885,6 @@ impl<S: Store> Engine<S> {
         let item_due = self.next_slow_retry_ns.is_some_and(|t| t <= now);
         if tick {
             self.next_problem_retry_ns = Some(now + secs(self.cfg.problem_retry_s));
-            // The mass-change counts' quiet periods are read and stored
-            // (R1), so a reboot loses at most one period of quiet time.
-            self.read_quiet_periods(env)?;
             // The slow timer tries again what waits for a lock or a full
             // quota, and nothing else (R25): also an upload for owners
             // whose quota was full (14.2: "until the quota or the usage

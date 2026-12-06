@@ -660,35 +660,3 @@ fn e74_a_file_edited_again_while_its_upload_joins_ends_with_the_newest_edit() {
 }
 
 // ----- The lead's ruling on R1: a confirmation with no pause standing -----
-
-/// A confirmation given when no mass-change pause stands is a no-op: it
-/// ends no count window (only the person's answer to a standing pause, or
-/// R1's quiet day, does). The web removes 30 of 65 files (under the
-/// threshold, no question), a confirmation comes with nothing asked, then
-/// 21 more go: 51 of 65 within one window, so the device asks before the
-/// first of them.
-#[test]
-fn r1_a_confirmation_with_no_pause_standing_ends_no_count() {
-    use super::e54_e61::{many_in_d, run_to_question};
-    let (mut w, mut e, names) = many_in_d(7501, 65);
-    for nm in &names[..30] {
-        w.remote.client_delete(&["d", nm.as_str()]);
-    }
-    assert!(
-        run_to_question(&mut w, &mut e).is_none(),
-        "30 of 65 ask nothing"
-    );
-    for token in [0, 1, u64::MAX] {
-        e.approve_mass_change(token);
-    }
-    for nm in &names[30..51] {
-        w.remote.client_delete(&["d", nm.as_str()]);
-    }
-    let v = run_to_question(&mut w, &mut e).expect("R1: 51 of 65 ask");
-    assert!(v.items.iter().any(|i| i.count == 51), "{v:?}");
-    assert_eq!(
-        w.fs.user_files().len(),
-        35,
-        "none of the 21 removed before the question"
-    );
-}
