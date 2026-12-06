@@ -24,6 +24,7 @@ mod e86_denial_ended;
 mod e87_lock_gone;
 mod faults;
 mod guards;
+mod heard_creations_and_known_temps;
 mod held_folders;
 mod in_use;
 mod key_rebuild;

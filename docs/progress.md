@@ -83,6 +83,24 @@ Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).
 - rc20 at 150,000: 0 failures; core 1032 passed; properties at 20,000
   (seed 23103) pass; clippy and fmt clean.
 
+## 2026-12-06: seeds 23187 and 23157 (branch core-fix-restore2, from core-fix c11e9a4)
+
+Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).
+
+- 23187 (the E84 class, after a restore): a creation planned for a file
+  with no row is no longer sent once the feed has brought Hearth's file
+  of the same name and content; the upload's step adopts it as one node
+  with no transfer (3.5's creation row).
+- 23157: a new file's download whose rename the disk refused for a name
+  in use goes back to `Verified` with its bytes, as a refused exchange
+  does; the in-use count is taken before R24 (c)'s guard. A known
+  download's temp is resumed or removed, never moved into `recovered/`.
+- The kit's disk refuses a rename onto a name held in use, as the
+  simulator's does. Scenes: `tests::heard_creations_and_known_temps`
+  (fail on c11e9a4, pass here); both seed files pass in the simulator.
+- Not checked (no scene run): whether a folder's creation
+  (`MkdirRemote`) heard on Hearth before it is sent has the same gap.
+
 ## 2026-12-06: R55 and R56, Hearth is the source of truth (branch core-fix)
 
 Built against the contract at Hearth abeeb383 (contract (u), the

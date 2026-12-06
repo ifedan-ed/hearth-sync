@@ -1219,10 +1219,17 @@ A file another program holds open (3.10's "file in use", Hearth
 c609e721). The disk refuses a step of it `InUse`: the first refusal is
 retried with the backoff, the second in a row lists the item `in_use`
 (`exec::IN_USE_BEFORE_LISTING`, counted in memory per node, ended by any
-other outcome of a step of it). The swap of a download and a removal's
-rename to its temporary name are atomic, so a refusal there moved
-nothing: the operation goes back before that step in the same step
-(`Verified`, `Planned`), and nothing waits under a temporary name. A
+other outcome of a step of it; counted before R24 (c)'s guard, so the
+listing never gives up an operation with something under its temporary
+name). The swap of a download (the exchange of a replace, the rename of
+a new file onto a name held open) and a removal's rename to its
+temporary name are atomic, so a refusal there moved nothing: the
+operation goes back before that step in the same step (`Verified`,
+`Planned`), and nothing waits under a temporary name. A new file's
+download left at `Swapping` was given up by the listing with its bytes
+under its temporary name, which the next start moved into `recovered/`
+(the simulator's seed 23157): `recovered/` is only for the temps of
+operations nobody knows after a lost database (R17, R24 (e)). A
 listed download stays in the journal with its verified bytes, its next
 try the swap alone at the slow timer's period, or at once when a read of
 its folder (a hint) finds the item; it never sends a request again (the
