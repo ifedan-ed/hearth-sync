@@ -22,6 +22,7 @@ mod e84_lost_answers;
 mod e85_versions_across_mounts;
 mod faults;
 mod guards;
+mod heard_creations_and_known_temps;
 mod held_folders;
 mod in_use;
 mod key_rebuild;

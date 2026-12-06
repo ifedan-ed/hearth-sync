@@ -243,6 +243,21 @@ impl Fail {
     }
 }
 
+/// Whether a creation's file on the device is as its operation planned
+/// it: hashed, with the content planned, at the folder and the name (in
+/// NFC, as Hearth compares names) it is to be made at.
+fn creation_as_planned(op: &OpRow, rec: &NodeRecord) -> bool {
+    rec.local.as_ref().is_some_and(|l| {
+        l.hash.is_some()
+            && l.hash == op.expect_hash
+            && l.parent == op.target_parent
+            && op
+                .target_name
+                .as_deref()
+                .is_some_and(|t| l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(t)))
+    })
+}
+
 /// Whether a server copy (9.6) was refused for its source, so that the
 /// file is uploaded instead: the source gone (404) or no longer holding
 /// the bytes (409 `hash_unknown`, 412 on its condition), a folder, on
@@ -994,6 +1009,11 @@ impl<S: Store> Engine<S> {
         for n in &f.rescan {
             self.scan_queue.entry(*n).or_insert(false);
         }
+        // The count of refusals for a file in use first: the one that
+        // lists the item turns the failure into a wait, and R24 (c) below
+        // must see that wait, or an operation with something under its
+        // temporary name left the journal by the listing (seed 23157).
+        self.count_in_use(&op, &mut f);
         // R24 (c): from its swap until it is done an operation does not
         // leave the journal while anything is under its temporary name
         // (also in R52's `Trashing` and `Restoring`: review 2026-11-29,
@@ -1026,7 +1046,6 @@ impl<S: Store> Engine<S> {
             )?;
             return self.commit(vec![Write::PutOp(op), w]);
         }
-        self.count_in_use(&op, &mut f);
         // A write refused for rights that the rights the device holds
         // allow: what it holds of the mounts is not what Hearth has
         // now. The mounts are read again, once, and the item is planned
@@ -2671,6 +2690,20 @@ impl<S: Store> Engine<S> {
             match self.outside(env)?.fs.rename_noreplace(&temp, &target) {
                 Ok(()) => self.download_new_done(env, &op, rec, &target),
                 Err(FsError::Exists) => fail(Fail::replan().rescan(op.target_parent)),
+                Err(FsError::InUse) => {
+                    // Another program holds the name: nothing moved, so
+                    // the download is back before its swap with its bytes
+                    // kept under its temporary name, as for an exchange
+                    // refused below. Left at `Swapping`, the listing that
+                    // follows the second refusal gave the operation up and
+                    // left its temp unnamed by the journal, and the next
+                    // start moved it into `recovered/` (the simulator's
+                    // seed 23157; R17 and R24 (e) are for the temps of
+                    // unknown operations only).
+                    op.state = OpState::Verified;
+                    self.commit(vec![Write::PutOp(op)])?;
+                    fail(Fail::fs(&FsError::InUse))
+                }
                 Err(e) => fail(Fail::fs(&e)),
             }
         } else {
@@ -3289,17 +3322,24 @@ impl<S: Store> Engine<S> {
             // plan: planned again from what and where it is now, as a
             // folder is (sent at the name it left, a renamed file was
             // created a third time: the eleventh review, N5).
-            let as_planned = rec.local.as_ref().is_some_and(|l| {
-                l.hash.is_some()
-                    && l.hash == op.expect_hash
-                    && l.parent == op.target_parent
-                    && op.target_name.as_deref().is_some_and(|t| {
-                        l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(t))
-                    })
-            });
-            if !as_planned {
+            if !creation_as_planned(&op, &rec) {
                 return fail(Fail::replan());
             }
+        }
+        // 3.5's creation row, heard before the creation is sent (the
+        // simulator's seed 23187, after a restore): since the plan, the
+        // feed brought Hearth's file of the same name and content, which
+        // no node of the device holds. The two are one node, with no
+        // transfer; sent, the creation was refused 409 `exists` and its
+        // bytes went for nothing (I11). Only the file as it was planned,
+        // at its planned place: one changed or moved since is planned
+        // again below, and the plan pairs it (`Planner::pair`).
+        if op.kind == OpKind::UploadNew
+            && op.state == OpState::Planned
+            && creation_as_planned(&op, &rec)
+            && let Some(writes) = self.own_creation_found(&op, &rec, rec.local.as_ref(), Kind::File)?
+        {
+            return Ok(Outcome::Done(writes));
         }
         let as_planned = rec
             .local
