@@ -197,16 +197,6 @@ impl<S: Store> Engine<S> {
     // `planner` and `planned_at` are the pass's own words.
     #[allow(clippy::similar_names)]
     pub(super) fn plan_pass(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        // The person's answer comes first, before anything is planned: it
-        // approves exactly the items its question showed that the plan
-        // still holds, and this pass's decisions then end the approval of
-        // any item whose change has gone (`approvals_ended_by`). Taken
-        // after the planning, an item restored by news read after the
-        // answer was decided clean before it was approved, and its
-        // approval was never ended (the sixth review, F2).
-        if let Some(answer) = self.mass_approved.take() {
-            self.approve_what_was_shown(answer, env.clock)?;
-        }
         // Journaled operations whose approved change news overtook went
         // back to the plan together (`turn_back_overtaken_approvals`);
         // nothing is planned while one of them is still leaving the
@@ -1146,7 +1136,7 @@ impl<S: Store> Engine<S> {
     /// followed found it ended again, set the approvals aside, and asked
     /// the same question after every answer until the slow timer's next
     /// reading (the fifth review, F1).
-    fn approve_what_was_shown(
+    pub(super) fn approve_what_was_shown(
         &mut self,
         answer: ShownMassChange,
         clock: &dyn Clock,

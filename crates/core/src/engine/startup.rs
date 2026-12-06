@@ -689,7 +689,7 @@ impl<S: Store> Engine<S> {
         // counted the ones already turned back alone, under the line, and
         // carried them out before the rest were turned back and the
         // question came (the tenth review's F1, its approvals' half).
-        self.turn_back_overtaken_approvals(env)?;
+        let _ = self.turn_back_overtaken_approvals(env)?;
         // Files in the temp folder that no operation names are taken in
         // once the mounts are known (`adopt_orphan_temps`).
         self.orphan_temps_pending = true;

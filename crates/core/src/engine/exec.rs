@@ -766,8 +766,28 @@ impl<S: Store> Engine<S> {
         // lead's ruling on the R1 property's case e2) is overtaken the same
         // way: it leaves the old count and is counted afresh where it is.
         if !self.overtaken_marks(&op)?.is_empty() {
-            self.turn_back_overtaken_approvals(env)?;
+            let _ = self.turn_back_overtaken_approvals(env)?;
             return Ok(());
+        }
+        // The same sweep before the first counted change a pass journaled
+        // takes its first step, once per pass and only while an approval
+        // carries anything: what overtook the approved operations still in
+        // the journal is counted with it. Left to the approved operations'
+        // own steps, a pass cut at the operations budget journaled the
+        // removals of the few files with no operation, under the line, and
+        // the first went before the turned-back rest made the count ask
+        // (`tests::rc12_probes::rc12_c3_...`, at 539b9ac with eight or
+        // nine steps between the answer and the removals).
+        if self.sweep_before_counted
+            && op.state == OpState::Planned
+            && super::plan_pass::mass_side(op.kind).is_some()
+        {
+            self.sweep_before_counted = false;
+            if self.an_approval_carries_anything()?
+                && self.turn_back_overtaken_approvals(env)?
+            {
+                return Ok(());
+            }
         }
         let outcome = self.run_op_kind(env, &op)?;
         self.after_outcome(env, &op, outcome)
@@ -794,7 +814,16 @@ impl<S: Store> Engine<S> {
     /// first one. One still leaving the journal afterwards (a download's
     /// temp file being cleared) holds the passes back until it has left
     /// (`turned_back_still_leaving`).
-    pub(super) fn turn_back_overtaken_approvals(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+    ///
+    /// True when it turned any back.
+    pub(super) fn turn_back_overtaken_approvals(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
+        // The sweep acts for other operations than the step's own (a
+        // download it turns back clears its own temp file): the step's
+        // footprint covers none of their calls, so the step ends here
+        // and each goes by the plain rule (seeds 23805 and 23589 met the
+        // same in a resync; the step returns once the sweep is done).
+        self.end_step();
+        let mut any = false;
         for op in self.store.ops()? {
             if self.turned_back.contains(&op.id) {
                 continue;
@@ -810,8 +839,20 @@ impl<S: Store> Engine<S> {
             // going back first left the old mark standing in the count the
             // item had left, a false number (the eleventh review, N4).
             self.turn_back(env, op, ends)?;
+            any = true;
         }
-        Ok(())
+        Ok(any)
+    }
+
+    /// Whether an approval carries any item, in any count
+    /// (`Write::ApproveMassItem`): only then can news have overtaken one.
+    fn an_approval_carries_anything(&self) -> EngineResult<bool> {
+        for row in self.store.mass_counts()? {
+            if !self.store.mass_approved_nodes(&row.mount, row.side)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Turns an operation that has not begun back to the plan, for the

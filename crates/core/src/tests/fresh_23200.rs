@@ -23,6 +23,22 @@
 //!   engine keeps the base (R55: a put-back of the folder takes Hearth's
 //!   deletion by it); I8's coverage did not look up the base (the lead's
 //!   ruling of 2026-12-06).
+//! - Seed 23547: the person renames the engine's own folder `.hearthsync`
+//!   into the tree. Its marker gone, the root is "unavailable" (3.11):
+//!   sync pauses and nothing is deleted anywhere (I6); at the person's
+//!   "go on" (R5) the engine writes its folder again, and the moved folder
+//!   is the person's, synced as ordinary files. (The simulator's and the
+//!   model's I4 took the moved marker for content never whole: their
+//!   fault, by the lead's ruling of 2026-12-06.)
+//! - Seed 23863: the web deletes a folder of 51 files, the device asks
+//!   (3.11), Hearth is restored from its backup with the folder in it,
+//!   and the person answers "go on". The engine, paused, had not read
+//!   Hearth since the question, carried the answer out on its old
+//!   picture and removed the 51 files from the device. A restore makes
+//!   the mount resync as after a lost database, and any approval, count
+//!   or question of the guard for it is void then (R22 part 2, the lead's
+//!   ruling of 2026-12-06); Hearth is read again before an answer is
+//!   carried out.
 //!
 //! Every world here has the witness of the store's durability on its disk
 //! and Hearth (`setup`, `new_store`): the witness fails a run whose call
@@ -267,4 +283,101 @@ fn fresh_23415_twin_a_base_alone_outside_any_listed_folder_fails_i8() {
         v.iter().any(|x| x.detail.starts_with(&format!("{node} not converged"))),
         "{v:#?}"
     );
+}
+
+/// Seed 23547: `.hearthsync` renamed to `d8/d10`. The engine pauses with
+/// the root unavailable and sends no write, also when told of changes
+/// again; at the person's "go on" its folder is written again, the moved
+/// folder's files go up as the person's (its marker among them), nothing
+/// is lost, and the engine comes to rest with no request but the wait.
+#[test]
+fn fresh_23547_the_engines_folder_moved_into_the_tree_pauses_then_is_the_persons() {
+    let (mut w, mut e) = synced(
+        23_547,
+        VolumeRules::MACOS,
+        &[(&["d1", "f7.txt"], b"c5"), (&["d8", "x"], b"x")],
+    );
+    w.fs.rename(&[".hearthsync"], &["d8", "d10"]);
+    let moved_marker = w.fs.read_file(&["d8", "d10", "root"]).expect("the marker moved");
+    let from = w.remote.log.len();
+    for _ in 0..2 {
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["d8"])));
+        let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+        assert_eq!(r, Settled::Paused(PauseReason::RootUnavailable));
+    }
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r.starts_with("delete")
+            || r.starts_with("upload")
+            || r == "create_file"
+            || r == "make_folder"
+            || r == "move"),
+        "nothing is sent while the root is unavailable: {:?}",
+        &w.remote.log[from..]
+    );
+    assert_eq!(w.fs.read_file(&["d1", "f7.txt"]).as_deref(), Some(&b"c5"[..]));
+    e.confirm_replaced_root(&mut w.env()).expect("no store failure");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&[".hearthsync", "root"]), "the engine's folder is written again");
+    assert_eq!(
+        w.remote.read_path(&["d8", "d10", "root"]).as_deref(),
+        Some(&moved_marker[..]),
+        "the moved folder is the person's: its file goes up"
+    );
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"c5", b"x", &moved_marker]);
+    let at_rest = w.remote.log.len();
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(
+        w.remote.log[at_rest..].iter().all(|r| r == "wait"),
+        "no loop: {:?}",
+        &w.remote.log[at_rest..]
+    );
+}
+
+/// Seed 23863: sixty files of `big` removed on the web; the device asks;
+/// Hearth is restored with them (their entries back, new epochs); the
+/// person answers "go on". Nothing is removed from the device: Hearth is
+/// read again before the answer is carried out, the restore resyncs the
+/// mount, and the answer has nothing left to approve. Before, the sixty
+/// were removed from the device on the old picture, Hearth holding them.
+#[test]
+fn fresh_23863_an_answer_given_after_a_restore_removes_nothing() {
+    let (mut w, mut e) = setup(23_863, VolumeRules::LINUX);
+    for i in 0..60 {
+        w.remote
+            .client_write(&["big", &format!("b{i:02}.txt")], format!("b{i}").as_bytes());
+    }
+    for i in 0..20 {
+        w.remote
+            .client_write(&["d", &format!("o{i:02}.txt")], format!("o{i}").as_bytes());
+    }
+    settle(&mut w, &mut e);
+    let big = w.remote.id_at(&["big"]).expect("on Hearth");
+    w.remote.client_delete(&["big"]);
+    e.notify(Event::RemoteHint);
+    let v = super::e54_e61::run_to_question(&mut w, &mut e).expect("60 of 80 files: R1 asks");
+    w.remote.client_restore(&big);
+    w.remote.new_epoch("restored");
+    let from = w.remote.log.len();
+    e.approve_mass_change(v.token);
+    // Never fewer than the eighty on the device, at any step: brought back
+    // afterwards, the files were still removed in between (as before).
+    let mut idle = 0;
+    for _ in 0..BOUND {
+        if step_or_wake(&mut w, &mut e) == StepOutcome::Worked {
+            idle = 0;
+        } else {
+            idle += 1;
+            if idle > 3 {
+                break;
+            }
+            e.wait_remote(&mut w.env(), 0).expect("no store failure");
+        }
+        assert_eq!(w.fs.user_files().len(), 80, "nothing removed from the device");
+    }
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.files().len(), 80, "{:?}", &w.remote.log[from..]);
+    assert_converged(&w, &e);
 }
