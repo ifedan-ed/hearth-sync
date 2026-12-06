@@ -381,6 +381,14 @@ fn fail(f: Fail) -> EngineResult<Outcome> {
     Ok(Outcome::Fail(Box::new(f)))
 }
 
+/// How many times the step that completes R24's window (a download's
+/// swap and the check of what it replaced, a removal's check) is tried
+/// when its place is not as expected before the file under the temporary
+/// name is put back at a free name and the window closes (`fail_op`; the
+/// lead's ruling of 2026-12-06 on seed 23768: the window holds every
+/// other piece of work, so it must end).
+pub(super) const WINDOW_TRIES: u32 = 3;
+
 /// How many transfers of the same content in a row may fail their hash
 /// check before the item is listed `HashMismatch`. One altered transfer
 /// is a fault on the way (a proxy, a flaky network card, the disk under
@@ -783,9 +791,7 @@ impl<S: Store> Engine<S> {
             && super::plan_pass::mass_side(op.kind).is_some()
         {
             self.sweep_before_counted = false;
-            if self.an_approval_carries_anything()?
-                && self.turn_back_overtaken_approvals(env)?
-            {
+            if self.an_approval_carries_anything()? && self.turn_back_overtaken_approvals(env)? {
                 return Ok(());
             }
         }
@@ -816,7 +822,10 @@ impl<S: Store> Engine<S> {
     /// (`turned_back_still_leaving`).
     ///
     /// True when it turned any back.
-    pub(super) fn turn_back_overtaken_approvals(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
+    pub(super) fn turn_back_overtaken_approvals(
+        &mut self,
+        env: &mut Env<'_>,
+    ) -> EngineResult<bool> {
         // The sweep acts for other operations than the step's own (a
         // download it turns back clears its own temp file): the step's
         // footprint covers none of their calls, so the step ends here
@@ -848,7 +857,11 @@ impl<S: Store> Engine<S> {
     /// (`Write::ApproveMassItem`): only then can news have overtaken one.
     fn an_approval_carries_anything(&self) -> EngineResult<bool> {
         for row in self.store.mass_counts()? {
-            if !self.store.mass_approved_nodes(&row.mount, row.side)?.is_empty() {
+            if !self
+                .store
+                .mass_approved_nodes(&row.mount, row.side)?
+                .is_empty()
+            {
                 return Ok(true);
             }
         }
@@ -1070,10 +1083,33 @@ impl<S: Store> Engine<S> {
                 _ => "its place is not as expected".into(),
             };
             op.attempt = op.attempt.saturating_add(1);
+            // R24 (b) holds everything else while the window stands, so it
+            // must end (the lead's ruling of 2026-12-06 on seed 23768):
+            // after `WINDOW_TRIES` tries the file taken aside goes back at
+            // a free name (its own, or beside it as a conflict copy;
+            // `delete_put_back`, I1/I2), the window closes and the node is
+            // planned again from what is there. Only a put-back the disk
+            // refuses keeps the window, tried again with a backoff that
+            // grows to the slow period: nothing else can go on on that
+            // disk anyway.
+            let mut cap_ms = self.cfg.backoff_cap_ms;
+            if op.attempt >= WINDOW_TRIES {
+                if let Some(rec) = self.rec(op.node)?
+                    && let Some(l) = rec.local.clone()
+                    && let Some(target) = self.path(op.node)?
+                {
+                    let out = self.delete_put_back(env, &op, &l, &target, None)?;
+                    if !matches!(out, Outcome::Fail(_)) {
+                        self.runtime.remove(&op.id);
+                        return self.after_outcome(env, &op, out);
+                    }
+                }
+                cap_ms = self.cfg.problem_retry_s.saturating_mul(1000);
+            }
             let ms = backoff_ms(
                 op.attempt,
                 self.cfg.backoff_base_ms,
-                self.cfg.backoff_cap_ms,
+                cap_ms,
                 env.random.next_u64(),
                 None,
             );
@@ -2811,10 +2847,12 @@ impl<S: Store> Engine<S> {
                     .stat(&temp)
                     .ok()
                     .flatten()
-                    .is_some_and(|m| m.file_id == l.file_id && m.size == l.size && m.mtime_ns == l.mtime_ns);
-                let synced = l.hash.filter(|h| {
-                    same && rec.synced.as_ref().is_some_and(|s| s.hash == Some(*h))
-                });
+                    .is_some_and(|m| {
+                        m.file_id == l.file_id && m.size == l.size && m.mtime_ns == l.mtime_ns
+                    });
+                let synced = l
+                    .hash
+                    .filter(|h| same && rec.synced.as_ref().is_some_and(|s| s.hash == Some(*h)));
                 self.delete_put_back(env, &op, &l, &target, synced)
             } else {
                 fail(Fail::replan().rescan(rec.local.as_ref().and_then(|l| l.parent)))
@@ -4348,16 +4386,8 @@ impl<S: Store> Engine<S> {
             if let Some(settled) = self.settle_creation_before_sending(op, &rec, Kind::Folder)? {
                 return Ok(settled);
             }
-            // Nothing made, and the folder moved or went since the plan:
-            // planned again from where it is now, never made at the place
-            // it left.
-            let at_target = rec.local.as_ref().is_some_and(|l| {
-                l.parent == op.target_parent
-                    && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name))
-            });
-            if !at_target {
-                return fail(Fail::replan());
-            }
+            // Nothing made: the folder moved or went since the plan is
+            // planned again from where it is now (below).
         }
         let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
@@ -4368,20 +4398,25 @@ impl<S: Store> Engine<S> {
         // holds. The two are one folder, made by nobody; sent, the making
         // was refused 409 `exists` and the folder planned again. Only for
         // the folder at its planned place: one moved since is planned
-        // again (below, at its next try, or by the plan). A move the
-        // pictures show is planned again before this step runs (the plan
-        // pass comes first), so no scene reaches the term with the folder
-        // elsewhere (the review's mutant `folder-adopt-anywhere`
-        // survives); adopted there, the person's move would carry the
-        // folder Hearth holds at the planned name with it.
+        // again first (below); adopted elsewhere, the person's move would
+        // carry the folder Hearth holds at the planned name with it.
         let at_target = l.parent == op.target_parent
             && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name));
+        // A folder the device has seen moved or renamed since the plan is
+        // never made at the place it left, at the first try either: it is
+        // planned again where it is, and its new name judged there (the
+        // simulator's seed 23595: renamed to `.htaccess`, a name Hearth
+        // refuses, the making of `d11` went out, was refused
+        // `e2ee_required`, and the folder was listed for that instead of
+        // for its name, the lead's ruling: the name's refusal wins).
+        if !at_target {
+            return fail(Fail::replan());
+        }
         // At a later try the same adoption is made above, after the feed
         // was read since the try (`settle_creation_before_sending`); here
         // it would only come before that read (the review's mutant
         // `folder-adopt-any-attempt` changes no end).
         if op.attempt == 0
-            && at_target
             && let Some(mut writes) = self.own_creation_found(op, &rec, Some(&l), Kind::Folder)?
         {
             // What is in Hearth's folder is planned against the device's.

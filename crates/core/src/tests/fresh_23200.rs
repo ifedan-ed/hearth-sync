@@ -44,7 +44,18 @@
 //!   At the start the swap was a place not as expected, and the file the
 //!   exchange took out stayed under its temporary name, tried again every
 //!   few minutes for ever (I7). It goes back at its free name now, and
-//!   the node is planned again from what is there.
+//!   the node is planned again from what is there. And whatever keeps a
+//!   window's place not as expected, the window ends after
+//!   `WINDOW_TRIES` tries (the lead's ruling on R24 (b)).
+//! - Seed 24062: Hearth's `n2.hearthtmp/n3.hearthtmp` was listed
+//!   `engine_name` beside its folder `n2.hearthtmp`, already listed so.
+//!   What is below an engine-named folder is covered by that folder's one
+//!   listing (R14, R21; the lead's ruling).
+//! - Seed 23595: a folder the person made was renamed to `.htaccess`
+//!   before its making went out; the making of the old name was sent,
+//!   refused `e2ee_required`, and the folder listed for that. A folder
+//!   moved or renamed since the plan is planned again at the first try
+//!   too: the name's refusal wins, and nothing is sent (the lead's ruling).
 //!
 //! Every world here has the witness of the store's durability on its disk
 //! and Hearth (`setup`, `new_store`): the witness fails a run whose call
@@ -53,11 +64,11 @@
 use super::*;
 use crate::engine::{Event, PauseReason, StepOutcome};
 use crate::env::Clock;
-use crate::names::LocalPath;
 use crate::ids::{MountId, NodeId};
+use crate::names::LocalPath;
 use crate::store::{Store, Write};
-use crate::testkit::{FakeRemote, Settled, Watched, run_to_idle};
 use crate::testkit::Fault;
+use crate::testkit::{FakeRemote, Settled, Watched, run_to_idle};
 use crate::tree::{OpKind, OpState, ProblemKind};
 
 /// Seeds 23805 (an upload with a session) and 23589 (a small file's
@@ -73,7 +84,10 @@ use crate::tree::{OpKind, OpState, ProblemKind};
 /// scene must be met at least once for each.
 #[test]
 fn fresh_23805_a_resync_from_a_transfer_step_clears_another_downloads_temp_after_its_rows() {
-    for (edit, first) in [(&b"c19"[..], "replace_content"), (&[b'y'; 40][..], "upload_start")] {
+    for (edit, first) in [
+        (&b"c19"[..], "replace_content"),
+        (&[b'y'; 40][..], "upload_start"),
+    ] {
         let mut met = 0;
         for k in 0..12 {
             let mut cfg = World::config(VolumeRules::LINUX);
@@ -85,9 +99,11 @@ fn fresh_23805_a_resync_from_a_transfer_step_clears_another_downloads_temp_after
             w.remote.client_write(&["d1", "f7.txt"], b"c5");
             let mut e = Engine::new(store, cfg).expect("valid settings");
             settle(&mut w, &mut e);
-            w.remote
-                .faults
-                .push_back(Fault::RefuseRequest(first.into(), 503, "unavailable".into()));
+            w.remote.faults.push_back(Fault::RefuseRequest(
+                first.into(),
+                503,
+                "unavailable".into(),
+            ));
             w.remote.client_write(&["d1", "f7.txt"], &[b'x'; 64]);
             w.fs.write(&["f3.txt"], edit);
             e.notify(Event::FolderChanged(LocalPath::root()));
@@ -192,7 +208,8 @@ fn fresh_24188_twin_a_node_of_a_mount_not_held_is_named_while_mounts_are_there()
         .expect("applied");
     let c = check_consistency(&store).expect("readable");
     assert!(
-        c.iter().any(|x| x.contains("its mount gone is not in the store")),
+        c.iter()
+            .any(|x| x.contains("its mount gone is not in the store")),
         "{c:#?}"
     );
 }
@@ -244,7 +261,11 @@ fn fresh_23415_a_file_hearth_deletes_in_a_removed_shares_folder_is_covered_by_it
         e.notify(Event::RemoteHint);
         settle(&mut w, &mut e);
         let obs = e.observe().expect("observable");
-        let listed: Vec<_> = obs.problems.iter().map(|p| (p.kind, p.path.clone())).collect();
+        let listed: Vec<_> = obs
+            .problems
+            .iter()
+            .map(|p| (p.kind, p.path.clone()))
+            .collect();
         assert_eq!(
             listed,
             vec![
@@ -261,7 +282,10 @@ fn fresh_23415_a_file_hearth_deletes_in_a_removed_shares_folder_is_covered_by_it
         );
         let v = guarantees::i8_converged(&obs);
         assert!(v.is_empty(), "order {order}: I8: {v:#?}");
-        assert!(w.remote.read_path(&["Team", "p2"]).is_some(), "order {order}");
+        assert!(
+            w.remote.read_path(&["Team", "p2"]).is_some(),
+            "order {order}"
+        );
         assert_nothing_lost(&w, &[b"p2"]);
     }
 }
@@ -270,23 +294,36 @@ fn fresh_23415_a_file_hearth_deletes_in_a_removed_shares_folder_is_covered_by_it
 /// is not converged, and I8 says so, a listing elsewhere notwithstanding.
 #[test]
 fn fresh_23415_twin_a_base_alone_outside_any_listed_folder_fails_i8() {
-    let (mut w, mut e) = synced(23_418, VolumeRules::LINUX, &[(&["d", "f.txt"], b"f"), (&["e", "g.txt"], b"g")]);
+    let (mut w, mut e) = synced(
+        23_418,
+        VolumeRules::LINUX,
+        &[(&["d", "f.txt"], b"f"), (&["e", "g.txt"], b"g")],
+    );
     w.fs.denied.push(LocalPath::from_strs(&["e"]));
     e.notify(Event::FolderChanged(LocalPath::from_strs(&["e"])));
     settle(&mut w, &mut e);
     let mut obs = e.observe().expect("observable");
-    assert!(!obs.problems.is_empty(), "a listing elsewhere: {:?}", obs.problems);
+    assert!(
+        !obs.problems.is_empty(),
+        "a listing elsewhere: {:?}",
+        obs.problems
+    );
     let f = obs
         .nodes
         .iter_mut()
-        .find(|n| n.local.as_ref().is_some_and(|l| l.name.as_str() == Some("f.txt")))
+        .find(|n| {
+            n.local
+                .as_ref()
+                .is_some_and(|l| l.name.as_str() == Some("f.txt"))
+        })
         .expect("f.txt");
     f.local = None;
     f.remote = None;
     let node = f.node;
     let v = guarantees::i8_converged(&obs);
     assert!(
-        v.iter().any(|x| x.detail.starts_with(&format!("{node} not converged"))),
+        v.iter()
+            .any(|x| x.detail.starts_with(&format!("{node} not converged"))),
         "{v:#?}"
     );
 }
@@ -304,7 +341,9 @@ fn fresh_23547_the_engines_folder_moved_into_the_tree_pauses_then_is_the_persons
         &[(&["d1", "f7.txt"], b"c5"), (&["d8", "x"], b"x")],
     );
     w.fs.rename(&[".hearthsync"], &["d8", "d10"]);
-    let moved_marker = w.fs.read_file(&["d8", "d10", "root"]).expect("the marker moved");
+    let moved_marker =
+        w.fs.read_file(&["d8", "d10", "root"])
+            .expect("the marker moved");
     let from = w.remote.log.len();
     for _ in 0..2 {
         e.notify(Event::FolderChanged(LocalPath::root()));
@@ -321,10 +360,17 @@ fn fresh_23547_the_engines_folder_moved_into_the_tree_pauses_then_is_the_persons
         "nothing is sent while the root is unavailable: {:?}",
         &w.remote.log[from..]
     );
-    assert_eq!(w.fs.read_file(&["d1", "f7.txt"]).as_deref(), Some(&b"c5"[..]));
-    e.confirm_replaced_root(&mut w.env()).expect("no store failure");
+    assert_eq!(
+        w.fs.read_file(&["d1", "f7.txt"]).as_deref(),
+        Some(&b"c5"[..])
+    );
+    e.confirm_replaced_root(&mut w.env())
+        .expect("no store failure");
     settle(&mut w, &mut e);
-    assert!(w.fs.exists(&[".hearthsync", "root"]), "the engine's folder is written again");
+    assert!(
+        w.fs.exists(&[".hearthsync", "root"]),
+        "the engine's folder is written again"
+    );
     assert_eq!(
         w.remote.read_path(&["d8", "d10", "root"]).as_deref(),
         Some(&moved_marker[..]),
@@ -352,8 +398,10 @@ fn fresh_23547_the_engines_folder_moved_into_the_tree_pauses_then_is_the_persons
 fn fresh_23863_an_answer_given_after_a_restore_removes_nothing() {
     let (mut w, mut e) = setup(23_863, VolumeRules::LINUX);
     for i in 0..60 {
-        w.remote
-            .client_write(&["big", &format!("b{i:02}.txt")], format!("b{i}").as_bytes());
+        w.remote.client_write(
+            &["big", &format!("b{i:02}.txt")],
+            format!("b{i}").as_bytes(),
+        );
     }
     for i in 0..20 {
         w.remote
@@ -381,7 +429,11 @@ fn fresh_23863_an_answer_given_after_a_restore_removes_nothing() {
             }
             e.wait_remote(&mut w.env(), 0).expect("no store failure");
         }
-        assert_eq!(w.fs.user_files().len(), 80, "nothing removed from the device");
+        assert_eq!(
+            w.fs.user_files().len(),
+            80,
+            "nothing removed from the device"
+        );
     }
     settle(&mut w, &mut e);
     assert_eq!(w.remote.files().len(), 80, "{:?}", &w.remote.log[from..]);
@@ -459,4 +511,129 @@ fn fresh_23768_a_swap_whose_download_the_person_removed_after_a_crash_ends() {
         assert_nothing_lost(&w, &[b"c1", b"c9 from the web"]);
     }
     assert!(met > 0, "the scene was never met");
+}
+
+/// The lead's ruling on R24 (b), with seed 23768: a download's check of
+/// the file it replaced is refused at every try (the disk refuses the
+/// removal of the temporary file, a wait for a change). After
+/// `WINDOW_TRIES` tries the replaced file goes back beside the download
+/// as a conflict copy, the window closes, both contents are kept, and
+/// other work runs again: Hearth's next edit of another file comes down.
+/// Before, the window was tried again every few minutes for ever and
+/// nothing else ran.
+#[test]
+fn fresh_23768_a_window_whose_check_is_refused_for_good_ends_after_its_tries() {
+    let (mut w, mut e) = synced(
+        23_769,
+        VolumeRules::LINUX,
+        &[(&["n1.md"], b"c1"), (&["other.txt"], b"o1")],
+    );
+    w.remote.client_write(&["n1.md"], b"c9 from the web");
+    e.notify(Event::RemoteHint);
+    for _ in 0..BOUND {
+        let verified = e
+            .store()
+            .ops()
+            .expect("readable")
+            .iter()
+            .any(|o| o.kind == OpKind::Download && o.state == OpState::Verified);
+        if verified {
+            break;
+        }
+        if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("no store failure");
+        }
+    }
+    // From the swap on, every removal of the temporary file is refused.
+    let mut steps = 0;
+    let mut held = 0;
+    while !e.store().ops().expect("readable").is_empty() {
+        steps += 1;
+        assert!(steps < 200, "the window never ends");
+        w.fs.fail_call = Some(("remove_temp", crate::fs::FsError::PermissionDenied));
+        let _ = step_or_wake(&mut w, &mut e);
+        if e.store()
+            .ops()
+            .expect("readable")
+            .iter()
+            .any(|o| o.state == OpState::Swapped && o.attempt > 0)
+        {
+            held += 1;
+        }
+    }
+    w.fs.fail_call = None;
+    assert!(held > 0, "the window was held by a refused check");
+    let copies = conflict_copies(&w);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(copies.values().all(|v| v == b"c1"), "{copies:?}");
+    assert_eq!(
+        w.fs.read_file(&["n1.md"]).as_deref(),
+        Some(&b"c9 from the web"[..])
+    );
+    w.remote.client_write(&["other.txt"], b"o2");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["other.txt"]).as_deref(), Some(&b"o2"[..]));
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"c1", b"c9 from the web", b"o2"]);
+}
+
+/// Seed 24062: Hearth holds `n2.hearthtmp`, with `n3.hearthtmp` and a file
+/// in it. Only the folder is listed; nothing of it comes down.
+#[test]
+fn fresh_24062_what_is_below_an_engine_named_folder_is_covered_by_its_listing() {
+    let (mut w, mut e) = setup(24_062, VolumeRules::MACOS);
+    w.remote.client_mkdir(&["n2.hearthtmp"]);
+    w.remote.client_mkdir(&["n2.hearthtmp", "n3.hearthtmp"]);
+    w.remote.client_write(&["n2.hearthtmp", "f.txt"], b"f");
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("observable");
+    let listed: Vec<_> = obs.problems.iter().map(|p| p.path.clone()).collect();
+    assert_eq!(listed, vec!["n2.hearthtmp".to_owned()], "{:?}", obs.problems);
+    assert!(!w.fs.exists(&["n2.hearthtmp"]));
+    let v = guarantees::i10_problems_listed(&obs);
+    assert!(v.is_empty(), "I10: {v:#?}");
+}
+
+/// Seed 23595: under the encryption policy the person makes `d11`, and
+/// renames it to `.htaccess` once its making is journaled. The making is
+/// never sent; the folder is listed for its name.
+#[test]
+fn fresh_23595_a_folder_renamed_to_a_refused_name_before_its_making_is_listed_for_the_name() {
+    let (mut w, mut e) = setup(23_595, VolumeRules::LINUX);
+    w.remote.e2ee_required = true;
+    settle(&mut w, &mut e);
+    w.fs.mkdir_all(&["d11"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    for _ in 0..BOUND {
+        if e
+            .store()
+            .ops()
+            .expect("readable")
+            .iter()
+            .any(|o| o.kind == OpKind::MkdirRemote)
+        {
+            break;
+        }
+        if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("no store failure");
+        }
+    }
+    let from = w.remote.log.len();
+    w.fs.rename(&["d11"], &[".htaccess"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r == "make_folder"),
+        "{:?}",
+        &w.remote.log[from..]
+    );
+    let listed: Vec<_> = e
+        .observe()
+        .expect("observable")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect();
+    assert_eq!(listed, vec![(ProblemKind::NameRefused, ".htaccess".to_owned())]);
 }

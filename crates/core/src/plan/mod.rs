@@ -443,6 +443,10 @@ enum Filtered {
     Ignored,
     /// One of the engine's own names (R14), which no list switches off.
     EngineName,
+    /// Below a folder whose name is one of the engine's own: that
+    /// folder's one listing covers it (R14, R21; the lead's ruling on the
+    /// simulator's seed 24062).
+    InsideEngineName,
 }
 
 impl<'a> Planner<'a> {
@@ -947,7 +951,7 @@ impl<'a> Planner<'a> {
                 return self.split_remote(&rec);
             }
             return Ok(match why {
-                Filtered::Ignored => Decision::Clean,
+                Filtered::Ignored | Filtered::InsideEngineName => Decision::Clean,
                 // Somebody's file on Hearth that will not arrive here:
                 // said, not hidden (R14, R21 part 1).
                 Filtered::EngineName => Decision::Problem(
@@ -1208,10 +1212,21 @@ impl<'a> Planner<'a> {
         let Some(pn) = self.store.node_by_remote(p)? else {
             return Ok(None);
         };
+        let parts = self.folder_remote_path(pn)?;
+        // A folder above with one of the engine's names is listed once,
+        // as itself; what is below it is not listed again (seed 24062:
+        // `n2.hearthtmp/n3.hearthtmp` was listed beside `n2.hearthtmp`).
+        if parts.as_ref().is_some_and(|p| {
+            p.iter()
+                .enumerate()
+                .any(|(i, part)| self.engine_names.matches(part, i == 0))
+        }) {
+            return Ok(Some(Filtered::InsideEngineName));
+        }
         if self.engine_names.matches(&r.name, pn == self.root) {
             return Ok(Some(Filtered::EngineName));
         }
-        let Some(mut parts) = self.folder_remote_path(pn)? else {
+        let Some(mut parts) = parts else {
             return Ok(None);
         };
         parts.push(r.name.clone());

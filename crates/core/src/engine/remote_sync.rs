@@ -923,7 +923,6 @@ impl<S: Store> Engine<S> {
         self.resync_untrusted(env, m, batch)
     }
 
-
     /// Starts the resync of one mount as after a lost state database
     /// (sync-api.md 6.8 for `epoch`, `ahead` and `invalid`; R22 part 2):
     /// what was held of the mount from Hearth is dropped now, before the
