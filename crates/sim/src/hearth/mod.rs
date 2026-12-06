@@ -616,9 +616,9 @@ pub struct Hearth {
     /// Contents removed for good (no trash, no versions kept) since the
     /// link or the runner last took them.
     gone_for_good: Vec<Hash>,
-    /// Contents a backend act replaced behind Hearth's back on a mount
-    /// with versions, since the runner last took them: never a version
-    /// (R52's accepted risk, docs/model-needs.md `outside_change`).
+    /// Contents a backend act replaced behind Hearth's back, since the
+    /// runner last took them: never a version (R52's accepted risk,
+    /// docs/model-needs.md `outside_change`).
     outside_changed: Vec<Hash>,
     /// The content each etag named (etags are never reused).
     etag_hashes: BTreeMap<String, Hash>,

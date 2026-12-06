@@ -900,12 +900,12 @@ impl<S: Store> Engine<S> {
     /// `resync_untrusted` for a mount whose server past is not the one the
     /// device holds (a restore's new epoch, `ahead` or `invalid`, a write
     /// refused 412 `epoch`, an answer that cannot be true, the home mount
-    /// under another storage): the mass-change guard of the mount is void
-    /// with its bases (`Engine::void_mass_guard_of`; R22 part 2, the
-    /// lead's ruling on seed 23863), and the next plan counts afresh from
-    /// the listing. Not for a share that comes back (R6): its counts
-    /// follow the rules of a departure (docs/core-design.md, the guard's
-    /// point 6).
+    /// under another storage): a mass-removal question standing, and an
+    /// answer to one, are void with the mount's bases
+    /// (`Engine::void_mass_question`; R22 part 2, the lead's ruling on
+    /// seed 23863), and the next plan counts afresh from the listing. Not
+    /// for a share that comes back (R6): what was agreed of its nodes ends
+    /// with them (`memory`).
     pub(super) fn resync_after_restore(
         &mut self,
         env: &mut Env<'_>,

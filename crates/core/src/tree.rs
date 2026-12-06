@@ -504,11 +504,11 @@ pub enum OpState {
     /// late or repeated finish can land after the node is planned again
     /// (sync-api.md 10.5 and 10.6, R26).
     Aborting,
-    /// The file under the temporary name was examined and is the synced
-    /// content, and Hearth keeps nothing of it: it is being moved into the
-    /// computer's trash (`Fs::move_to_system_trash`; 3.7, R52). After a
-    /// crash, the file still at the temporary name is moved again; one no
-    /// longer there went to the trash.
+    /// Once: the examined, synced content on its way into the computer's
+    /// trash. No operation enters it since the engine stopped using that
+    /// trash (docs/decisions.md, 2026-12-06); kept only because its code
+    /// is a stored number. One found in a journal of an older engine goes
+    /// back to the plan (`run_op_kind`'s steps answer it `Replan`).
     Trashing,
     /// The computer's trash refused the examined file: the step is being
     /// undone, so nothing is removed (3.7, R52). A removal renames the file
@@ -812,12 +812,11 @@ pub enum ProblemKind {
     /// or goes, and when the engine measures enough free space for it
     /// (`Config::space_check_s`).
     NoSpace,
-    /// The computer has no trash for this place, and Hearth keeps nothing
-    /// of what would leave (3.7, R52): the item stays where it is, and for
-    /// a replace the new content is not put in place. Ends when the item
-    /// or Hearth's side changes, or when the person chooses Remove
-    /// (`Engine::remove_without_trash`); the engine never removes it by
-    /// itself.
+    /// The computer has no trash for this place. Never listed since the
+    /// engine stopped using the computer's trash (docs/decisions.md,
+    /// 2026-12-06: outside storage is synced like any folder); kept only
+    /// because its code is a stored number, until the store's rows of
+    /// the old rules are removed with a new schema version.
     NoTrash,
     /// The item is on another volume than the engine's temporary folder
     /// (a volume mounted inside the sync root): taking it away or putting

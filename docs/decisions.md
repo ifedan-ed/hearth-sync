@@ -2,6 +2,45 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: the owner report's engine known issues after the simplification
+
+The eight engine items of the owner's report of 2026-12-06, each as it
+stands on engine-simplify. Where a choice was needed, the pattern
+followed is named.
+
+- 1 (a file renamed out of a refused folder goes up as a new file). Not
+  changed. Nextcloud's client and Dropbox both treat a file they could
+  not read as unknown and what appears elsewhere as new; the engine does
+  the same today. To do better it has to keep the picture of what a
+  refused folder held and match by file id on the way out, which is the
+  scanner's work and is not in this branch.
+- 2 and 3 (a disk that never lets a temporary file be removed: a removal
+  cycles, and a replaced file equal to the download can still become a
+  copy). Not changed: both are the end of R24 (b) after its tries, on a
+  disk that refuses the engine its own temporary names. MEGA's client
+  stops and reports such a disk as a stall for the person; that would be
+  the pattern to follow, as a listing of the folder instead of a copy.
+- 4 (a new file moved just before a stop during an upload session). Not
+  changed.
+- 5 (seeds 23466, 23499, 23567). Run again on this branch: 23499 and
+  23567 pass; 23466 fails as before (a folder stays on Hearth that the
+  device no longer has). Of the simulator's item 12, 23449 passes and
+  23547 fails.
+- 6 (the scan's fallback takes a file pushed out of its name, in a folder
+  read first, for new). Not changed. Related and done: an item found back
+  at the name it left is that item (the entry above).
+- 7, the review notes. Gone with their mechanisms: the stale in-memory
+  listing after a denied write ends (no listing is kept in memory any
+  more, `is_listed` reads the store) and the put-back that restarted the
+  quiet day (no quiet day). Standing: a server that holds two entries at
+  one name is asked about at every rest that finds a node stuck on it;
+  the store's consistency check with no mount rows; a restore whose
+  image lacks a folder (R22, as ruled).
+- 8 (the probe had no facts for btrfs). Done: `volume::expected::btrfs`
+  from the record measured on the build machine's disk (as ext4, but a
+  freed number was not seen handed out again), and the real-disk probe
+  test expects it there.
+
 ## 2026-12-06: a look the types require; two ways to make a base; a stat before a delete on Hearth; an item back at its name is that item
 
 The design review's third change (its class H, the only true data-loss

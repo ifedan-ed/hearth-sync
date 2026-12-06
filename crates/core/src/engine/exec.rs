@@ -4947,7 +4947,8 @@ impl<S: Store> Engine<S> {
     /// Not asked when the store already pictures another item at that
     /// name (the person's new item there has a node of its own, and this
     /// one's delete stands), nor when the folder it was in is not on the
-    /// disk (nothing can stand in it).
+    /// disk (nothing can stand in it). And only an item a read would
+    /// picture there as the same kind counts (below).
     fn back_at_its_name(
         &mut self,
         env: &mut Env<'_>,
@@ -4967,11 +4968,28 @@ impl<S: Store> Engine<S> {
             return Ok(Ok(None));
         }
         let at = dir.join(&LocalName::from_str_nfc(&base.name));
-        Ok(self
-            .outside(env)?
-            .fs
-            .stat(&at)
-            .map(|found| found.map(|_| folder)))
+        let found = match self.outside(env)?.fs.stat(&at) {
+            Ok(found) => found,
+            Err(e) => return Ok(Err(e)),
+        };
+        // Only what a read of the folder would picture as this kind of
+        // item counts: a file or a folder of the base's kind, under a name
+        // the ignore rules do not leave out. Anything else there (a
+        // symbolic link, a special file, an ignored item, an item of the
+        // other kind) never gets a picture at this name by a read, so
+        // waiting for one would turn the delete back for ever (the
+        // review of this branch, blocking); the delete stands, as it did
+        // before this look.
+        let same_kind = found.as_ref().is_some_and(|m| {
+            matches!(
+                (base.kind, &m.kind),
+                (Kind::File, crate::fs::EntryKind::File)
+                    | (Kind::Folder, crate::fs::EntryKind::Folder)
+            )
+        });
+        let ignored = view::path_strs(&at)
+            .is_some_and(|parts| self.ignore.is_ignored(&parts, base.kind == Kind::Folder));
+        Ok(Ok((same_kind && !ignored).then_some(folder)))
     }
 
     fn op_delete_remote(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {

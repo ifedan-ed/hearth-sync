@@ -1,11 +1,10 @@
-# R56 (2026-12-06): the computer's trash, no_trash and the person's
-# Remove are outside storage's only, so this runs on a mount of kind
-# external.
-# R52, outside-delete and outside-replace: on a mount without a trash and
-# versions (an outside storage), the web deletes one synced file and
-# replaces another. Settled, each old content is in the device's computer
-# trash with its own original place, the new content at the name, and
-# nothing kept in the engine's folder.
+# R52, outside-delete and outside-replace: on an outside storage without
+# a trash and versions, the web deletes one synced file and replaces
+# another. Settled, the device has followed Hearth: the old contents are
+# gone from it with no copy in the computer's trash (the engine's
+# docs/decisions.md, 2026-12-06: outside storage is synced like any
+# folder; before, both went to the computer's trash), the new content is
+# at the name, and nothing is kept in the engine's folder.
 hearth-sync-scenario 2
 seed 0
 device "Lap" ext4 +0
@@ -21,8 +20,8 @@ web edit "Ext/b.txt" c3
 settle
 expect device "Lap" "Ext/a.txt" absent
 expect device "Lap" "Ext/b.txt" file c3
-expect computer-trash "Lap" c1
-expect computer-trash "Lap" c2
+expect not-computer-trash "Lap" c1
+expect not-computer-trash "Lap" c2
 expect not-computer-trash "Lap" c3
 expect engine-folder-clean "Lap"
 expect lists-nothing "Lap"

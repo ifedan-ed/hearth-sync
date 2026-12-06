@@ -155,6 +155,13 @@ pub struct CheckConfig {
     /// The most engine steps allowed between the last change and the
     /// runner's `Settled` (I7: "in bounded steps").
     pub settle_bound: usize,
+    /// Whether the mass-change guard of sync.md 3.11 (R1) is judged. The
+    /// model's rule is R1 as the plan wrote it. The engine no longer
+    /// follows it (its docs/decisions.md, 2026-12-06: mass removals are
+    /// asked about once, as Nextcloud's client asks; the rule is of one
+    /// run of the engine, which a trace does not show), so the simulator
+    /// says no; the model's own traces say yes.
+    pub mass_guard: bool,
     /// Mass change: more than this many files... (sync.md 3.11: 50).
     pub mass_files: usize,
     /// ...and more than this fraction of the mount, as numerator and
@@ -173,6 +180,7 @@ impl CheckConfig {
     pub fn plan_defaults() -> Self {
         CheckConfig {
             settle_bound: 10_000,
+            mass_guard: true,
             mass_files: 50,
             mass_fraction: (1, 4),
             slow_period_us: 3_600_000_000,
@@ -240,7 +248,9 @@ fn check_exact(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_equal_adopted(trace));
     out.extend(check_reads_named(trace));
     out.extend(check_i12(trace));
-    out.extend(check_mass_change(trace, cfg));
+    if cfg.mass_guard {
+        out.extend(check_mass_change(trace, cfg));
+    }
     out.extend(check_one_disk_change_per_step(trace));
     out.extend(check_in_use(trace));
     out.extend(check_edit_under_temporary(trace));

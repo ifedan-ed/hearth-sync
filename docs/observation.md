@@ -39,7 +39,7 @@ socket. A host (the CLI, the desktop service, the simulator) owns it and:
      `Unreachable { retry_at_ns }` (sent and failed) or `Paused`;
    - `Paused(PauseReason)`: a guard stopped the root; nothing is changed
      anywhere until the host calls the matching method (`resume`,
-     `approve_mass_change`, `confirm_new_instance`,
+     `approve_mass_change` or `keep_mass_change`, `confirm_new_instance`,
      `confirm_replaced_root`).
 
 docs/core-design.md, "What a host must do", has the host's loop and the
@@ -174,11 +174,10 @@ Which listing means what, since the rulings of 2026-11-25:
   database), or in an older engine's holding area, moved to
   `.hearthsync/recovered/` and never removed by the engine (R17, R24 (e),
   R52). Listed by its path there.
-- kind `NoTrash`: Hearth keeps nothing of what a removal or a replace
-  would take away, and the computer has no trash for it: the file stays
-  at its name (for a replace the new content waits). Ends with a change,
-  or with the person's Remove, `Engine::remove_without_trash(node)` (3.7,
-  R52).
+- kind `NoTrash`: never listed any more. The engine does not use the
+  computer's trash (docs/decisions.md, 2026-12-06: outside storage is
+  synced like any folder), and `Engine::remove_without_trash` is gone;
+  the kind stays in the store's vocabulary until its rows are removed.
 - kind `OtherVolume`: the item is on another volume than the engine's
   temporary folder (a volume mounted inside the root), and is left where
   it is (3.7).
@@ -221,9 +220,14 @@ lost database a start records and lists what is there again.
 
 ### MassChangeView
 
-When a plan would delete or overwrite more than the thresholds allow, the
-engine pauses with this: per mount and side, the count and the first
-paths. `Engine::approve_mass_change(token)` lets exactly that plan go on.
+When a run of the engine would remove more than
+`Config::mass_change_count` files (100), the engine pauses with this
+before the first of them: the files already removed in this run
+(`removed_before`) and, per mount and side, the count and the first
+paths of those the plan would remove now.
+`Engine::approve_mass_change(token)` lets exactly those removals go on;
+`Engine::keep_mass_change(token)` keeps the files: nothing is removed,
+and each is made again on the side that lost it.
 
 ## 3. Facts the engine records for checkers
 
@@ -236,8 +240,9 @@ paths. `Engine::approve_mass_change(token)` lets exactly that plan go on.
   back to the bare name when the node is gone.
 - `.hearthsync/recovered/` (`recovered`) is the one place of the
   engine's own that keeps a content (I1, R52); what sync removes or
-  replaces is in Hearth's versions or trash, or in the computer's trash
-  (`guarantees::WorldHashes::computer_trash`).
+  replaces is in Hearth's versions or trash where the mount keeps them
+  (the computer's trash is never used; `guarantees::WorldHashes::
+  computer_trash` is always empty).
 - `Observation::ops` shows intent written before effect (I11): an op
   appears before its first side effect and disappears in the transaction
   that changes the trees.

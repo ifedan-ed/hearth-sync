@@ -59,7 +59,7 @@ use hearth_sync_core::ids::{Hash, MountId, NodeId, OpId};
 use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath};
 use hearth_sync_core::observe::{LocalView, Observation, Phase};
 use hearth_sync_core::store::{Store, StoreError};
-use hearth_sync_core::tree::{OpKind, OpState, ProblemKind};
+use hearth_sync_core::tree::{OpKind, OpState};
 use hearth_sync_core::{Clock, Config, Engine, Env, MemStore};
 
 use crate::clock::{SimClock, WorldTime};
@@ -67,10 +67,7 @@ use crate::disk::{Death, DiskMoment, RootState, SimDisk};
 pub use crate::finding::{Finding, Judge, Outcome};
 use crate::hearth::{Hearth, Refusal, Service};
 use crate::judge::{self, Found, Witness};
-use crate::link::{
-    Link, Logged, NetFault, Outcome as Answer, RESTORE_FOUND, RESTORE_UNDER_WRITE, Standing,
-    WriteFacts,
-};
+use crate::link::{Link, Logged, NetFault, RESTORE_FOUND, RESTORE_UNDER_WRITE, Standing};
 use crate::record::{DeviceView, Recorder, SimEvent, WorldView};
 use crate::rng::SimRng;
 use crate::scenario::{
@@ -633,11 +630,6 @@ pub struct World<'r> {
     /// Hearth's state; synced content Hearth replaced or removed is no
     /// loss for any other device (`judge::StepFacts::hearth_took`).
     hearth_took: BTreeMap<Hash, BTreeSet<String>>,
-    /// Of those, the contents that left an outside storage (a mount of
-    /// kind `external` or `remote`): there the device keeps the computer's
-    /// trash (R55 as amended by the owner, 2026-12-06), so they are still
-    /// judged by I1.
-    outside_took: BTreeSet<Hash>,
     /// The steps and requests of the settle in progress, counted by
     /// device and by what they were (a request's name and outcome, or how
     /// a step ended): what a run that does not settle is busy with.
@@ -829,7 +821,6 @@ impl<'r> World<'r> {
             unverified: BTreeSet::new(),
             outside_changed: BTreeSet::new(),
             hearth_took: BTreeMap::new(),
-            outside_took: BTreeSet::new(),
             settle_tally: BTreeMap::new(),
             races_armed: 0,
             person_names: BTreeSet::new(),
@@ -906,8 +897,7 @@ impl<'r> World<'r> {
     }
 
     /// What a change made on Hearth (the web, the operator) took out of
-    /// Hearth's files, versions and trash since `before` (`hearth_took`,
-    /// `outside_took`).
+    /// Hearth's files, versions and trash since `before` (`hearth_took`).
     fn hearth_changed_from(&mut self, before: &(BTreeSet<Hash>, BTreeSet<Hash>)) {
         let (now, _) = self.hearth_files();
         for h in before.0.difference(&now) {
@@ -915,9 +905,6 @@ impl<'r> World<'r> {
                 .entry(*h)
                 .or_default()
                 .insert("hearth".to_owned());
-            if before.1.contains(h) {
-                self.outside_took.insert(*h);
-            }
         }
     }
 
@@ -1074,21 +1061,19 @@ impl<'r> World<'r> {
             Ok(StepOutcome::Paused(p)) => {
                 if dev.paused.is_none() {
                     newly_paused = Some(p.clone());
-                    // A confirmation not yet acted on approved nothing
-                    // where the engine asks again.
-                    dev.witness.mass_asked(p);
                 }
                 dev.paused = Some(p.clone());
                 // A mass change says what it counted, for whoever reads
                 // the log (the world judges the numbers, `pause_is_due`).
                 match p {
                     PauseReason::MassChange(v) if newly_paused.is_some() => format!(
-                        "paused: mass_change {}",
+                        "paused: mass_change after {} removed: {}",
+                        v.removed_before,
                         v.items
                             .iter()
                             .map(|i| format!(
-                                "{:?} {:?} {} of {} {:?}",
-                                i.mount, i.side, i.count, i.total, i.examples
+                                "{:?} {:?} {} {:?}",
+                                i.mount, i.side, i.count, i.examples
                             ))
                             .collect::<Vec<_>>()
                             .join("; ")
@@ -1148,14 +1133,11 @@ impl<'r> World<'r> {
         // R19-local (the lead's ruling on quick 23208): what a bitrot
         // fault altered the read of, told to every device's witness, as
         // the conflict copy it may cause is on every device.
-        for (h, outside) in dev.link.take_restore_took() {
+        for (h, _outside) in dev.link.take_restore_took() {
             self.hearth_took
                 .entry(h)
                 .or_default()
                 .insert("hearth".to_owned());
-            if outside {
-                self.outside_took.insert(h);
-            }
         }
         let dev = &mut self.devices[d];
         let rotten = dev.disk.take_bitrot_read();
@@ -2026,9 +2008,6 @@ impl<'r> World<'r> {
             unverified: &self.unverified,
             let_go: &self.outside_changed,
             hearth_took: &self.hearth_took,
-            outside_took: &self.outside_took,
-            mass_change_count: dev.cfg.mass_change_count,
-            mass_change_per_mille: dev.cfg.mass_change_per_mille,
             ignore: &dev.cfg.ignore,
             requests: &seen.requests,
             person_moves: &person_moves,
@@ -2054,44 +2033,12 @@ impl<'r> World<'r> {
             )
         });
         drop(hearth_now);
-        // What this device's writes changed on Hearth is another side's
-        // change to every other device: an item one of them approved in a
-        // mass-change pause and whose place or content this write changed
-        // counts afresh there from the moment that device hears of it
-        // (the lead's rulings on quick 20619 under MQ12, 2026-12-05;
-        // `Witness::others_changed`). A move names both places; a create
-        // changes no item that was approved.
-        let changed: Vec<String> = seen
-            .requests
-            .iter()
-            .filter(|l| matches!(l.outcome, Answer::Done | Answer::AnswerLost))
-            .flat_map(|l| {
-                let to = match &l.write {
-                    Some(WriteFacts::Move(to)) => Some(to.clone()),
-                    Some(
-                        WriteFacts::Replace | WriteFacts::DeleteFile | WriteFacts::DeleteFolder,
-                    ) => None,
-                    _ => return Vec::new(),
-                };
-                l.path.iter().cloned().chain(to).collect()
-            })
-            .collect();
-        for (i, other) in self.devices.iter_mut().enumerate() {
-            if i != d {
-                for p in &changed {
-                    other.witness.others_changed(p);
-                }
-            }
-        }
         for l in &seen.requests {
             for r in &l.removed {
                 self.hearth_took
                     .entry(r.hash)
                     .or_default()
                     .insert(name.clone());
-                if self.hearth.borrow().on_outside_storage(&r.path) {
-                    self.outside_took.insert(r.hash);
-                }
             }
         }
         self.find_all(Judge::World, Some(&name), all);
@@ -2239,8 +2186,6 @@ impl<'r> World<'r> {
         dev.waited = false;
         dev.lost_database = true;
         dev.witness.restarted(true);
-        // A new engine on an empty database starts R1's window afresh.
-        dev.witness.mass_first_start();
         // What the new engine records (nothing) is what its first step is
         // judged against.
         self.observe(d);
@@ -2251,7 +2196,7 @@ impl<'r> World<'r> {
     /// already gave is applied.
     fn paused(&mut self, d: usize, p: &PauseReason) {
         let name = self.devices[d].spec.name.clone();
-        let (due, _) = self.pause_judged(d, p);
+        let due = self.pause_judged(d, p);
         self.find_all(Judge::World, Some(&name), due);
         for _ in 0..2 {
             if self.stop() || self.devices[d].paused.is_none() {
@@ -2335,19 +2280,6 @@ impl<'r> World<'r> {
                     for dev in &mut self.devices {
                         dev.witness.others_acted(None);
                     }
-                    // A change of a file's content or place behind Hearth's
-                    // back is another side's change, heard at each device's
-                    // next read of the feed (the lead on the mass-change
-                    // guard, 2026-12-05; `Witness::others_changed`).
-                    if let Admin::BackendEdit(path, _)
-                    | Admin::BackendDelete(path)
-                    | Admin::BackendRetype(path, _)
-                    | Admin::BackendChange(path, _) = a
-                    {
-                        for dev in &mut self.devices {
-                            dev.witness.others_changed(path);
-                        }
-                    }
                 }
                 self.note_hearth_contents();
                 self.record(SimEvent::Admin {
@@ -2403,35 +2335,10 @@ impl<'r> World<'r> {
         }
     }
 
-    /// A person's change of an item's content or place, for the world's
-    /// R1 count (MQ12: an approved item changed since its confirmation
-    /// counts afresh): the web's reaches every device when it hears of it,
-    /// a device's own at once (and the others through its writes).
+    /// A person's change of an item's content or place: every other
+    /// device's world is told that another side acted on those paths
+    /// (`Witness::others_acted`).
     fn note_item_changed(&mut self, side: &Side, act: &Act) {
-        // The person's edit of a synced file whose replace by Hearth's
-        // content is already waiting on Hearth: the device may have
-        // counted that replace for R1 before it sees the edit
-        // (`Witness::edited_over_waiting`).
-        if let (Side::Device(name), Act::Edit { path, .. } | Act::Retype { path, .. }) = (side, act)
-        {
-            let h = self.hearth.borrow();
-            let d = self.device_index(name);
-            let dev = &mut self.devices[d];
-            let waiting = dev.obs.as_ref().and_then(|obs| {
-                let n = obs
-                    .nodes
-                    .iter()
-                    .find(|n| n.local_path.as_ref().is_some_and(|l| l.display() == *path))?;
-                let base = n.synced.as_ref().and_then(|s| s.hash)?;
-                let entry = n.remote.as_ref()?.id.0.parse::<u64>().ok()?;
-                let at = h.path_of(entry)?;
-                let there = h.person_tree().get(&at).copied().flatten()?.0;
-                (there != base).then(|| (n.mount.0.clone(), format!("node {}", n.node.0)))
-            });
-            if let Some((mount, item)) = waiting {
-                dev.witness.edited_over_waiting(&mount, item);
-            }
-        }
         let paths: Vec<&String> = match act {
             Act::Edit { path, .. } | Act::Retype { path, .. } | Act::Delete { path } => vec![path],
             Act::Rename { from, to } => vec![from, to],
@@ -2444,84 +2351,19 @@ impl<'r> World<'r> {
                     dev.witness.others_acted(Some(p));
                 }
             }
-            // Another device's act reaches this one through its writes on
-            // Hearth (`judge_step`); the web's is on Hearth now and is
-            // heard at this device's next read of Hearth; the person's own
-            // act counts at once.
-            match side {
-                Side::Device(n) if *n != dev.spec.name => {}
-                Side::Web => {
-                    for p in &paths {
-                        dev.witness.others_changed(p);
-                    }
-                }
-                Side::Device(_) => {
-                    for p in &paths {
-                        dev.witness.item_changed(p);
-                    }
-                }
-            }
         }
     }
 
-    /// The person's "Remove" on a `no_trash` listing (3.7, R52): pressed on
-    /// the item the device lists `NoTrash` at `path` (as on disk, or as
-    /// Hearth's path for the new content of a replace that waits), it
-    /// tells the engine (`Engine::remove_without_trash`), and the world's
-    /// I1 lets the item's content go until the next settled point.
-    /// Whether there was such a listing to press.
+    /// The person's "Remove" on a `no_trash` listing. The engine no longer
+    /// uses the computer's trash (docs/decisions.md, 2026-12-06: outside
+    /// storage is synced like any folder), so nothing is ever listed
+    /// `no_trash` and there is nothing to press: the act is never carried
+    /// out, and a scenario that requires it fails by `act_carried_out`.
     fn remove(&mut self, device: &str, path: &str) -> bool {
-        let d = self.device_index(device);
-        let dev = &mut self.devices[d];
-        let listed = dev.obs.as_ref().and_then(|o| {
-            o.problems
-                .iter()
-                .filter(|p| p.kind == ProblemKind::NoTrash)
-                .find(|p| {
-                    p.path == path
-                        || p.node.and_then(|n| o.node(n)).is_some_and(|n| {
-                            n.local_path.as_ref().map(LocalPath::display).as_deref() == Some(path)
-                        })
-                })
-                .and_then(|p| p.node)
-        });
-        let Some(node) = listed else {
-            self.log(format!(
-                "  remove {device:?} {path:?}: nothing listed no_trash there"
-            ));
-            return false;
-        };
-        // The content the person lets go: what the item holds on the
-        // disk now (the engine may meanwhile have it under its temporary
-        // name: the content is the same).
-        let content = dev.obs.as_ref().and_then(|o| o.node(node)).and_then(|n| {
-            n.local_path
-                .as_ref()
-                .and_then(|p| dev.disk.content(p))
-                .map(|b| Hash::of(&b))
-                .or_else(|| n.local.as_ref().and_then(|l| l.hash))
-        });
-        if let Some(h) = content {
-            dev.witness.person_chose_remove(h);
-        }
-        let result = dev.engine.as_mut().map(|e| e.remove_without_trash(node));
-        match result {
-            Some(Ok(())) => {
-                dev.quiet = false;
-                self.log(format!("  remove {device:?} {path:?}: pressed"));
-                true
-            }
-            Some(Err(e)) => {
-                let name = self.devices[d].spec.name.clone();
-                self.find(
-                    Judge::Run,
-                    Some(&name),
-                    found("run", format!("remove_without_trash failed: {e}")),
-                );
-                false
-            }
-            None => false,
-        }
+        self.log(format!(
+            "  remove {device:?} {path:?}: nothing listed no_trash there"
+        ));
+        false
     }
 
     /// N25: in a run that requires its acts, an act that could not be
@@ -3792,18 +3634,19 @@ impl<'r> World<'r> {
         allowed
     }
 
-    /// The world's judgement of the pause device `d` is in: its findings,
-    /// and the crossings a confirmation restarts (`judge::pause_is_due`).
-    fn pause_judged(&self, d: usize, p: &PauseReason) -> (Vec<judge::Found>, Vec<judge::Approved>) {
-        let dev = &self.devices[d];
-        judge::pause_is_due(
-            &dev.witness,
-            p,
-            &dev.cfg,
-            dev.obs.as_ref(),
-            &dev.disk,
-            &self.hearth.borrow(),
-        )
+    /// The world's judgement of the pause device `d` is in: its findings
+    /// (`judge::pause_is_due`).
+    fn pause_judged(&self, d: usize, p: &PauseReason) -> Vec<judge::Found> {
+        judge::pause_is_due(p, &self.devices[d].cfg)
+    }
+
+    /// What a scan of Hearth's found replaced behind its back is the
+    /// accepted risk of R52 on an outside storage as on any mount
+    /// (`Hearth::take_outside_changed`): never a version, and the device
+    /// keeps no copy.
+    fn note_replaced_behind_hearth(&mut self) {
+        let replaced = self.hearth.borrow_mut().take_outside_changed();
+        self.outside_changed.extend(replaced);
     }
 
     /// The person says "go on" to the pause device `d` is in.
@@ -3813,19 +3656,12 @@ impl<'r> World<'r> {
             let word = pause_word(p);
             self.devices[d].answered_kinds.insert(word);
         }
-        let agreed = match self.devices[d].paused.clone() {
-            Some(p) => self.pause_judged(d, &p).1,
-            None => Vec::new(),
-        };
         let dev = &mut self.devices[d];
         let Some(e) = dev.engine.as_mut() else { return };
         let mut failed = None;
         match dev.paused.take() {
             Some(PauseReason::MassChange(v)) => {
                 e.approve_mass_change(v.token);
-                // Only the crossings the world's own count agrees with
-                // start again (`judge::pause_is_due`).
-                dev.witness.mass_confirmed(&agreed);
             }
             Some(PauseReason::InstanceChanged { .. }) => {
                 failed = e.confirm_new_instance().err();
@@ -3958,6 +3794,8 @@ impl<'r> World<'r> {
     /// Standing conditions are lifted, everything settles; then
     /// convergence and quiet are judged. Numbered faults stay armed: one
     /// that has not happened yet happens while settling, or is reported.
+    // One settle, its steps in the order they must run.
+    #[allow(clippy::too_many_lines)]
     fn settle(&mut self) {
         self.report.settles += 1;
         let found = {
@@ -3976,6 +3814,7 @@ impl<'r> World<'r> {
             // point is one after Hearth has looked.
             h.scan_outside()
         };
+        self.note_replaced_behind_hearth();
         if found > 0 {
             self.log(format!(
                 "  Hearth's scan of its outside storages found {found} changes"
