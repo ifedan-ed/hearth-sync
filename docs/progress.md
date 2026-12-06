@@ -35,6 +35,18 @@ Logs in .work/logs, each with its command as the first line.
   (`name_clash` and `read_only_edit`, Hearth's file never back) is reported
   on `nfs` as on `ntfs` (scratch-23103-2.log): no reading gives it; for the
   lead if that outcome was what the ruling meant.
+- Spans on edbe88b (.work/spans): 0 red on 1553, 72000 red on 72537 and
+  73114 (the other model author's) and 72554. 1553 was red the same on
+  baaa04f (model-fix .work/spans-baaa04f/span-0.log): a checker fault of
+  finding 1 as built there, `Removal::unreceived_taken` read the synced
+  row only at the file's present path, so a file whose folder (1553) or
+  own name (72554) its person changed offline read as one Hearth never
+  received when Hearth's delete took it. The row its person's moves took
+  it from now counts. The rule is model-fix-m12's 109037c (the same
+  reading, made there first); of this branch's 3865388 only the probe
+  `seed_72554_*` is kept (1553's is `span0_seed_1553` in
+  tests/review13_spans.rs). `seed_72554_*` fails on baaa04f
+  (seed72554-baaa04f.log) and passes here (seed72554-head-x86.log).
 
 ## 2026-12-06: Hearth is source of truth; span 68000's seeds; the simulator's model-only list (sync-model, branch model-fix, not merged)
 
