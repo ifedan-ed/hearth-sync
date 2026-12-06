@@ -1011,6 +1011,12 @@ struct LostDisk {
     unread_only: bool,
     /// Of [`deleted_unread`], what is already let stay, by content.
     deleted: BTreeMap<Hash, usize>,
+    /// Whether what the disk holds that differs from Hearth is counted
+    /// live here ([`Self::update`]): at a lost database; not at a
+    /// restore, whose own recount ([`live_after_restore`]) already took
+    /// in every disk. Either way the disk's unread files keep their
+    /// allowances ([`deleted_unread`], [`moved_after_loss`]).
+    counts_differing: bool,
 }
 
 impl LostDisk {
@@ -1023,6 +1029,20 @@ impl LostDisk {
             moved: BTreeMap::new(),
             unread_only: false,
             deleted: BTreeMap::new(),
+            counts_differing: true,
+        }
+    }
+
+    /// The disk `disk` of a device of `volume` as Hearth was restored:
+    /// the device resyncs every mount "as after a lost database" (3.17,
+    /// R22 part 2), so a file it cannot read then has no history either
+    /// (review 13's seed 72537: the person's delete of a denied file,
+    /// whose base the restore took, is no act on Hearth's entry, which
+    /// stays and comes down). What differs is not counted again here.
+    fn at_restore(disk: Shared, volume: Option<crate::name::Volume>) -> Self {
+        LostDisk {
+            counts_differing: false,
+            ..LostDisk::new(disk, volume)
         }
     }
 
@@ -1078,6 +1098,9 @@ impl LostDisk {
                     *c = n;
                 }
             }
+        }
+        if !self.counts_differing {
+            return;
         }
         let mut still = self.disk.as_ref().clone();
         if let Some(now) = now {
@@ -1429,7 +1452,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // person confirms the new root (MQ7).
     // What each replacement took out of the live counts, to give back.
     let mut replaced: BTreeMap<String, BTreeMap<Hash, usize>> = BTreeMap::new();
-    // The disks as their databases were lost, until the settled point.
+    // The disks as their databases were lost or Hearth was restored
+    // (R22 part 2), until the settled point; past it only their unread
+    // files ([`LostDisk::keep_only`]).
     let mut lost_disks: BTreeMap<String, LostDisk> = BTreeMap::new();
     // What each departed share held that was live, for its return, by
     // the mount's identity; and the folders mounts left, by place.
@@ -2478,6 +2503,18 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     *c = (*c).max(*n);
                 }
                 excuse_all(&mut may, copies);
+                // Each device resyncs as after a lost database (R22
+                // part 2): its unread files keep that allowance
+                // ([`LostDisk::at_restore`]). A device whose database is
+                // already lost keeps that disk, which counts more.
+                for (name, d) in &step.after.devices {
+                    if let Some(disk) = disk_at_restore(name, d, &last_disk) {
+                        let volume = trace.scenario.device(name).map(|spec| spec.volume);
+                        lost_disks
+                            .entry(name.clone())
+                            .or_insert_with(|| LostDisk::at_restore(disk.clone(), volume));
+                    }
+                }
             }
             Event::Fault {
                 device,
