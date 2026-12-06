@@ -1,0 +1,12 @@
+# The lead's ruling on quick 23547 (2026-12-06; the simulator's own): the person renames the engine's folder .hearthsync to d8/d10, which puts the engine's marker, written whole in the engine's place, at d8/d10/root. What a person's act brings to a real name is theirs, saved and whole; the world's saved contents never held the marker, and I4 called it never whole. Twin: tests/judges.rs bytes_the_engine_made_visible_never_whole_are_still_i4.
+hearth-sync-scenario 2
+seed 23547
+device "Lap" fat +19800
+---
+web mkdir "d1"
+web create "d1/f7.txt" c5
+settle
+web mkdir "d8"
+settle
+"Lap" rename ".hearthsync" "d8/d10"
+settle
