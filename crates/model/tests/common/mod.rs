@@ -487,6 +487,30 @@ pub(crate) fn run(sc: &Scenario, mutant: Mutant) -> Trace {
     run_with_cells(sc, mutant).0
 }
 
+/// The cells of outside storage (R56) a span must reach besides those of
+/// the decision table: for each outside kind, a synced content removed
+/// from a mount with and without a trash, and one replaced on a mount
+/// with and without versions (the thirteenth review's finding 6: no
+/// generated run reached R56).
+pub(crate) fn outside_cells() -> Vec<String> {
+    let mut out = Vec::new();
+    for kind in ["external", "remote"] {
+        for keeps in [false, true] {
+            out.push(outside_cell(kind, "removal", "trash", keeps));
+            out.push(outside_cell(kind, "replace", "versions", keeps));
+        }
+    }
+    out
+}
+
+/// One of [`outside_cells`]: `outside:<kind> <removal|replace> <flag>=<yes|no>`.
+fn outside_cell(kind: &str, what: &str, flag: &str, on: bool) -> String {
+    format!(
+        "outside:{kind} {what} {flag}={}",
+        if on { "yes" } else { "no" }
+    )
+}
+
 /// Plays `sc` as [`run`] does, and also returns the cells of the
 /// decision table the merge reached (the review's finding 35).
 pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<String>) {
@@ -6246,6 +6270,74 @@ impl World {
         }))
     }
 
+    /// The mount the device's synced row of item `node` is in, by
+    /// identity: the present mount whose root entry is the row's folder
+    /// or one above it in the device's synced tree, wherever Hearth moved
+    /// it since (the thirteenth review's finding 2: after `admin
+    /// mount-move` the row's old path was in home); else by the row's
+    /// path.
+    fn row_mount(&self, dev: &Dev, node: NodeId) -> Option<&Mount> {
+        let id = dev.entry_of(node);
+        let start = if dev.base.has(node) { node } else { id };
+        let mut at = dev.base.get(start).map(|n| n.parent);
+        while let Some(folder) = at {
+            let found = self.mounts.iter().find(|m| {
+                m.present && lookup(&self.server, Namespace::Hearth, &m.path) == Some(folder)
+            });
+            if found.is_some() {
+                return found;
+            }
+            if folder == ROOT {
+                break;
+            }
+            at = dev.base.get(folder).map(|n| n.parent);
+        }
+        let row = dev.base.path(node).or_else(|| dev.base.path(id))?;
+        self.mount_at(&nfc(&row.join("/")))
+    }
+
+    /// The outside storage (`external`, `remote`) the device's item
+    /// `node` is on, by the mount of its synced row ([`Self::row_mount`])
+    /// or the one Hearth has its entry in now (R56).
+    fn outside_mount(&self, dev: &Dev, node: NodeId) -> Option<&Mount> {
+        let now = self.server.path(dev.entry_of(node)).map(|p| p.join("/"));
+        [
+            self.row_mount(dev, node),
+            now.and_then(|p| self.mount_at(&nfc(&p))),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|m| is_external_kind(&m.kind))
+    }
+
+    /// Records the cells of outside storage (`outside_cells`) that a
+    /// round's removals or replaces of synced contents reach: by the
+    /// mount's kind, and its `trash` for a removal or its `versions` for
+    /// a replace, which decide whether the computer's trash takes the
+    /// old content (R56). A content that is not the item's synced one is
+    /// I2's, not R56's, and reaches none.
+    fn note_outside(&mut self, dev: &Dev, gone: &[(NodeId, Hash)], replace: bool) {
+        let mut reached = Vec::new();
+        for (node, h) in gone {
+            let synced = dev
+                .base
+                .get(*node)
+                .or_else(|| dev.base.get(dev.entry_of(*node)))
+                .and_then(|row| row.kind.hash());
+            if synced != Some(h) {
+                continue;
+            }
+            if let Some(m) = self.outside_mount(dev, *node) {
+                reached.push(if replace {
+                    outside_cell(&m.kind, "replace", "versions", m.versions)
+                } else {
+                    outside_cell(&m.kind, "removal", "trash", m.trash)
+                });
+            }
+        }
+        self.cells.extend(reached);
+    }
+
     /// Whether Hearth keeps nothing of content `h` that the device's item
     /// `node` would lose (sync.md 3.7, 3.17 R52), so that the copy goes to
     /// the computer's trash instead of being unlinked. Never so of the
@@ -6262,32 +6354,7 @@ impl World {
     /// exception, even when Hearth holds equal content elsewhere").
     fn hearth_keeps_nothing(&self, dev: &Dev, node: NodeId, h: &Hash, replace: bool) -> bool {
         let id = dev.entry_of(node);
-        let row = dev
-            .base
-            .path(node)
-            .or_else(|| dev.base.path(id))
-            .map(|p| p.join("/"));
-        // The mount of the row by identity: the present mount whose root
-        // entry is the row's folder or one above it in the device's synced
-        // tree, wherever Hearth moved it since (the thirteenth review's
-        // finding 2: after `admin mount-move` the row's old path was in
-        // home); else by the row's path.
-        let by_identity = {
-            let start = if dev.base.has(node) { node } else { id };
-            let mut at = dev.base.get(start).map(|n| n.parent);
-            let mut found = None;
-            while let Some(folder) = at {
-                found = self.mounts.iter().find(|m| {
-                    m.present && lookup(&self.server, Namespace::Hearth, &m.path) == Some(folder)
-                });
-                if found.is_some() || folder == ROOT {
-                    break;
-                }
-                at = dev.base.get(folder).map(|n| n.parent);
-            }
-            found
-        };
-        let mount = by_identity.or_else(|| row.and_then(|r| self.mount_at(&nfc(&r))));
+        let mount = self.row_mount(dev, node);
         // The owner's ruling of 2026-12-06, "Hearth is source of truth":
         // the synced content of the item's entry (its row holds exactly
         // `h`) leaves only because Hearth's side replaced, moved away or
@@ -6302,11 +6369,7 @@ impl World {
             .get(node)
             .or_else(|| dev.base.get(id))
             .and_then(|row| row.kind.hash());
-        let now = self.server.path(id).map(|p| p.join("/"));
-        let outside = [mount, now.and_then(|p| self.mount_at(&nfc(&p)))]
-            .into_iter()
-            .flatten()
-            .any(|m| is_external_kind(&m.kind));
+        let outside = self.outside_mount(dev, node).is_some();
         if synced == Some(h) && !outside && self.mutant != Mutant::HoldsWhatHearthChanged {
             return false;
         }
@@ -6781,6 +6844,7 @@ impl World {
                     .filter_map(|(id, n)| n.kind.hash().map(|h| (*id, h.clone())))
                     .collect();
                 let trashed = trash_of(self, &prev, &removed, false);
+                self.note_outside(dev, &removed, false);
                 let mutant = self.mutant;
                 let on_hearth = &self.ever_on_hearth;
                 if let Some(d) = self.devs.get_mut(name) {
@@ -6964,6 +7028,7 @@ impl World {
                 })
                 .collect();
             let trashed = trash_of(self, &at_swap, &replaced, true);
+            self.note_outside(dev, &replaced, true);
             let mutant = self.mutant;
             if let Some(d) = self.devs.get_mut(name) {
                 d.tree = stage;
