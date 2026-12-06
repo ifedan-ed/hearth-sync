@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::name::{
     DeviceRefusal, HEARTH_NAME_BYTES_MAX, HearthRefusal, Stamp, Volume, conflict_name,
-    device_refuses, hearth_refuses_local, is_engine_name, name_key, nfc, volume_key,
+    device_refuses, hearth_refuses_local, is_engine_name, nfc, one_name_key, volume_key,
 };
 use crate::tree::{IdTree, Kind, Node, NodeId, ROOT};
 
@@ -444,13 +444,14 @@ fn settled_base(out: &Settled, old_base: &IdTree) -> IdTree {
     let mut base = IdTree::new();
     for (id, s) in &out.server.nodes {
         // An item whose new Hearth name this device cannot hold, or
-        // cannot take because another item here holds it (R10): synced
-        // under the name it keeps here, with the content both
-        // sides agree on, so that next time neither the kept name nor an
-        // agreed content reads as a change.
+        // cannot take because another item here holds it (R10), or a
+        // second spelling Hearth has under another name (R4, the lead's
+        // ruling on seed 3861; seed 66895): synced under the name it keeps
+        // here, with the content both sides agree on, so that next time
+        // neither the kept name nor an agreed content reads as a change.
         if matches!(
             out.listed.get(id),
-            Some(Listing::DeviceRefused(_) | Listing::NameClash)
+            Some(Listing::DeviceRefused(_) | Listing::NameClash | Listing::SecondSpelling)
         ) && let Some(d) = out.device.get(*id)
         {
             // Under the name it keeps here, unless that place on Hearth
@@ -886,9 +887,11 @@ pub fn reconcile(
             if source_holds || target_perms & perms::CREATE == 0 {
                 let back = remote.get(*id).or(base.get(*id));
                 if let Some(back) = back {
-                    let key = name_key(ctx.volume, &back.name);
+                    let key = one_name_key(ctx.volume, &back.name);
                     let taken = local.nodes.iter().any(|(o, n)| {
-                        *o != *id && n.parent == back.parent && name_key(ctx.volume, &n.name) == key
+                        *o != *id
+                            && n.parent == back.parent
+                            && one_name_key(ctx.volume, &n.name) == key
                     });
                     d.server.parent = back.parent;
                     d.server.name.clone_from(&back.name);
@@ -1177,11 +1180,21 @@ pub fn reconcile(
         if !d.alive {
             continue;
         }
-        let may_create = folder_perms(remote, d.server.parent, ctx) & perms::CREATE != 0;
+        // The copy is named after the device's name for the file, the one
+        // its person knows, beside it (the lead's ruling on the
+        // simulator's seed 22847): where the device cannot hold Hearth's
+        // name for it, the file keeps its own name and place (stage 8,
+        // R10), and the copy takes that name; elsewhere the two are one.
+        let (parent, original) = if device_refuses(ctx.volume, &d.server.name).is_some() {
+            (l.parent, l.name.clone())
+        } else {
+            (d.server.parent, d.server.name.clone())
+        };
+        let may_create = folder_perms(remote, parent, ctx) & perms::CREATE != 0;
         let copy_id = next_id;
         next_id += 1;
         let node = Node {
-            parent: d.server.parent,
+            parent,
             name: String::new(),
             kind: l.kind.clone(),
         };
@@ -1209,7 +1222,7 @@ pub fn reconcile(
         out.copies.push(CopyMade {
             id: copy_id,
             hash: l.kind.hash().cloned().unwrap_or_default(),
-            original_name: d.server.name.clone(),
+            original_name: original,
             from: id,
             reason,
         });
@@ -1269,7 +1282,7 @@ pub fn reconcile(
         .map(|n| {
             (
                 merged_into(&merged, n.parent),
-                name_key(ctx.volume, &n.name),
+                one_name_key(ctx.volume, &n.name),
             )
         })
         .collect();
@@ -1579,14 +1592,14 @@ fn adopt_equal_new_files(
         let Some(h) = decided.get(&holder) else {
             continue;
         };
-        let key = name_key(ctx.volume, &h.server.name);
+        let key = one_name_key(ctx.volume, &h.server.name);
         let mut pairs: Vec<(bool, NodeId)> = decided
             .iter()
             .filter(|(c, d)| {
                 **c != holder
                     && d.alive
                     && d.server.parent == h.server.parent
-                    && name_key(ctx.volume, &d.server.name) == key
+                    && one_name_key(ctx.volume, &d.server.name) == key
                     && !merged.values().any(|kept| kept == *c)
             })
             .filter(|(c, _)| adopted_spelling(decided, holder, **c, base, local, remote).is_some())
@@ -1898,12 +1911,12 @@ fn free_conflict_name(
         .filter(|d| d.alive)
         .flat_map(|d| [&d.server, &d.device])
         .filter(|n| n.parent == parent && !n.name.is_empty())
-        .map(|n| name_key(ctx.volume, &n.name))
+        .map(|n| one_name_key(ctx.volume, &n.name))
         .collect();
     let mut n = 1;
     loop {
         let candidate = conflict_name(original, &ctx.device, stamp, n, HEARTH_NAME_BYTES_MAX);
-        if !taken.contains(&name_key(ctx.volume, &candidate)) {
+        if !taken.contains(&one_name_key(ctx.volume, &candidate)) {
             return candidate;
         }
         n += 1;
@@ -2045,16 +2058,25 @@ fn resolve_server_clashes(
                 // A new item stays on the device only, with what is in it.
                 // One that Hearth has under another name (the person
                 // renamed a synced item into the second spelling, seed
-                // 2208) stays as it is on both sides: the rename cannot
-                // go up, and nothing of it is deleted there.
+                // 2208) stays where it is on both sides: the rename cannot
+                // go up, and nothing of it is deleted there. Only the name
+                // waits: its content syncs through the pair both ways, as
+                // the rows decided it (the lead's ruling on seed 3861;
+                // seeds 66895 and 67303 of the spans on fe7d7da: the web's
+                // edit of Hearth's end never came down, and with an edit
+                // on each side the round made the same conflict for ever).
                 if let (Some(d), Some(l)) = (decided.get_mut(f), local.get(*f)) {
                     match remote.get(*f) {
                         Some(r) => {
-                            d.server = r.clone();
+                            d.server = Node {
+                                parent: r.parent,
+                                name: r.name.clone(),
+                                kind: d.server.kind.clone(),
+                            };
                             d.device = Node {
                                 parent: l.parent,
                                 name: nfc(&l.name),
-                                kind: l.kind.clone(),
+                                kind: d.device.kind.clone(),
                             };
                         }
                         None => d.device_only = true,
@@ -2308,7 +2330,7 @@ fn keep_own_name(
 ) {
     let Some(here) = local.get(id) else { return };
     let name = nfc(&here.name);
-    let key = name_key(ctx.volume, &name);
+    let key = one_name_key(ctx.volume, &name);
     let target = decided.get(&id).map_or(here.parent, |d| d.server.parent);
     let target_on_device = target == ROOT
         || decided
@@ -2320,7 +2342,7 @@ fn keep_own_name(
                 && o.alive
                 && !o.server_only
                 && o.device.parent == target
-                && name_key(ctx.volume, &o.device.name) == key
+                && one_name_key(ctx.volume, &o.device.name) == key
         });
     let parent = if target != here.parent && target_on_device && free {
         target
@@ -2405,7 +2427,7 @@ fn resolve_device_names(
         for (id, d) in decided.iter() {
             if d.alive && !d.server_only {
                 groups
-                    .entry((d.device.parent, name_key(ctx.volume, &d.device.name)))
+                    .entry((d.device.parent, one_name_key(ctx.volume, &d.device.name)))
                     .or_default()
                     .push(*id);
             }
@@ -2435,7 +2457,8 @@ fn resolve_device_names(
                 // for both.)
                 on_disk_as(*id, local, merged).into_iter().any(|here| {
                     merged_into(merged, here.parent) == d.device.parent
-                        && name_key(ctx.volume, &here.name) == name_key(ctx.volume, &d.device.name)
+                        && one_name_key(ctx.volume, &here.name)
+                            == one_name_key(ctx.volume, &d.device.name)
                         && (nfc(&here.name) == nfc(&d.device.name)
                             || volume_key(ctx.volume, &here.name)
                                 == volume_key(ctx.volume, &d.device.name))

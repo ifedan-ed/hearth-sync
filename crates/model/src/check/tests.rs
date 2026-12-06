@@ -144,6 +144,15 @@ impl World {
     }
 }
 
+/// A read of home's feed to its last page, as every producer names it
+/// (`RequestKind::MountRead`; an unnamed read is the runner's fault).
+fn home_read() -> RequestKind {
+    RequestKind::MountRead {
+        mount: "home".into(),
+        last_page: true,
+    }
+}
+
 /// A trace from a start and, per step, the event and the world after.
 fn trace(start: &World, steps: Vec<(Event, World)>) -> Trace {
     Trace {
@@ -290,12 +299,17 @@ fn synced_f() -> World {
 }
 
 /// R37 and R52: a file removed behind Hearth's back is reported
-/// `deleted` and is in no trash, on a mount that keeps one too; the
-/// device's copy goes to the computer's trash, and one unlinked "because
-/// the mount has a trash" is reported under I1 (R52's
-/// behind-the-back-remove).
-fn removed_behind_the_back(trashed: bool) -> Trace {
-    let start = synced_f();
+/// `deleted` and is in no trash. On home, primary storage, the owner's
+/// ruling of 2026-12-06 ("Hearth is source of truth") lets the device's
+/// synced copy leave with nothing kept; `edited`: the device's file holds
+/// `c3`, an edit Hearth never received, which the computer's trash must
+/// keep if it leaves at all.
+fn removed_behind_the_back(trashed: bool, edited: bool) -> Trace {
+    let mut start = synced_f();
+    if edited {
+        start.disk = vec![("f", "c3")];
+    }
+    let content = if edited { "c3" } else { "c1" };
     let gone = World {
         hearth: Vec::new(),
         ..start.clone()
@@ -304,7 +318,7 @@ fn removed_behind_the_back(trashed: bool) -> Trace {
         disk: Vec::new(),
         synced: Vec::new(),
         trash: if trashed {
-            vec![("f", "c1")]
+            vec![("f", content)]
         } else {
             Vec::new()
         },
@@ -323,19 +337,20 @@ fn removed_behind_the_back(trashed: bool) -> Trace {
 }
 
 #[test]
-fn r52_a_deleted_marker_sends_the_copy_to_the_computers_trash() {
-    let unlinked = found(&removed_behind_the_back(false), Guarantee::I1);
+fn source_of_truth_a_backend_delete_lets_the_synced_copy_go() {
+    clean(&removed_behind_the_back(false, false), Guarantee::I1);
+    clean(&removed_behind_the_back(true, false), Guarantee::I1);
+    let unlinked = found(&removed_behind_the_back(false, true), Guarantee::I1);
     assert_eq!(unlinked.len(), 2, "{unlinked:#?}");
     assert!(unlinked[0].expected.contains("R52"));
-    clean(&removed_behind_the_back(true), Guarantee::I1);
+    clean(&removed_behind_the_back(true, true), Guarantee::I1);
 }
 
-/// R52, "what Hearth's own writes put into the versions or the trash of
-/// that same entry (whatever its retention did afterwards)", and
-/// trash-outlived: the device away until Hearth's trash was emptied of a
-/// file deleted on the web removes its copy, and passes. "A coincidence
-/// elsewhere does not count": the same bytes kept for another entry are
-/// no place for this one.
+/// R52, trash-outlived: the device away until Hearth's trash was emptied
+/// of a file deleted on the web removes its copy, and passes; on home,
+/// primary storage, by the owner's ruling of 2026-12-06 ("Hearth is
+/// source of truth") whatever Hearth kept of it and for whichever entry:
+/// the web's delete is Hearth's state.
 fn deleted_on_the_web(kept_for: EntryId) -> Trace {
     let start = World {
         hearth: vec![("f", "c1", 1), ("g", "c9", 2)],
@@ -364,26 +379,29 @@ fn deleted_on_the_web(kept_for: EntryId) -> Trace {
 }
 
 #[test]
-fn r52_what_hearth_kept_of_that_entry_lets_the_copy_go_whatever_retention_did() {
+fn source_of_truth_a_web_delete_lets_the_copy_go_whatever_hearth_kept() {
     clean(&deleted_on_the_web(1), Guarantee::I1);
-    let elsewhere = found(&deleted_on_the_web(2), Guarantee::I1);
-    assert!(
-        elsewhere.iter().any(|v| v.expected.contains("that entry")),
-        "{elsewhere:#?}"
-    );
+    clean(&deleted_on_the_web(2), Guarantee::I1);
 }
 
 /// R52's accepted risk (behind-the-back-edit): on a mount with versions,
 /// the content a backend act replaced, taken away by the download of the
 /// content that act wrote, is reported apart, counted, and is no
-/// violation; the same act on a mount without versions requires the
-/// computer's trash.
+/// violation; the same act on outside storage without versions requires
+/// the computer's trash (R55 as amended 2026-12-06), and on a share of
+/// the primary storage it does not ("Hearth is source of truth").
 fn edited_behind_the_back(versions: bool, trashed: bool) -> Trace {
+    edited_behind_the_back_on("external", versions, trashed)
+}
+
+/// [`edited_behind_the_back`] on a Team mount of contract kind `kind`.
+fn edited_behind_the_back_on(kind: &'static str, versions: bool, trashed: bool) -> Trace {
     let start = World {
         hearth: vec![("Team", "", 10), ("Team/f", "c1", 1)],
         disk: vec![("Team", ""), ("Team/f", "c1")],
         synced: vec![("Team", "", 10), ("Team/f", "c1", 1)],
         team: Some((true, versions)),
+        team_kind: Some(kind),
         ..World::default()
     };
     let edited = World {
@@ -425,17 +443,37 @@ fn r52_a_backend_edit_on_a_mount_with_versions_is_the_accepted_risk() {
     let trashed = edited_behind_the_back(false, true);
     clean(&trashed, Guarantee::I1);
     assert_eq!(outside_changes(&trashed), Vec::new());
+    for kind in ["share", "team", "library"] {
+        let followed = edited_behind_the_back_on(kind, false, false);
+        clean(&followed, Guarantee::I1);
+        assert_eq!(outside_changes(&followed), Vec::new());
+    }
+    assert_ne!(
+        found(
+            &edited_behind_the_back_on("remote", false, false),
+            Guarantee::I1
+        )
+        .len(),
+        0
+    );
 }
 
-/// R52, no-trash: where the computer has no trash, the file stays where
-/// it was, listed `no_trash` (true only on such a device), and the
-/// person's "Remove" lets it go.
+/// R52, no-trash, on outside storage (R55 as amended 2026-12-06): where
+/// the computer has no trash, the file stays where it was, listed
+/// `no_trash` (true only on such a device), and the person's "Remove"
+/// lets it go.
 fn left_for_want_of_a_trash(no_trash: bool, removed: bool) -> Trace {
+    left_for_want_of_a_trash_on("external", no_trash, removed)
+}
+
+/// [`left_for_want_of_a_trash`] on a Team mount of contract kind `kind`.
+fn left_for_want_of_a_trash_on(kind: &'static str, no_trash: bool, removed: bool) -> Trace {
     let start = World {
         hearth: vec![("Team", "", 10), ("Team/f", "c1", 1)],
         disk: vec![("Team", ""), ("Team/f", "c1")],
         synced: vec![("Team", "", 10), ("Team/f", "c1", 1)],
         team: Some((false, false)),
+        team_kind: Some(kind),
         ..World::default()
     };
     let deleted = World {
@@ -492,16 +530,31 @@ fn r52_no_trash_keeps_the_file_listed_until_the_person_removes_it() {
     );
 }
 
-/// R52 and 3.7: a computer without a trash (`fault no-trash`) keeps
-/// nothing there, so a removal a runner shows entering its trash is a
-/// removal for good (I1); the same removal on a computer with a trash is
-/// kept there.
+/// The owner's ruling of 2026-12-06 ("Hearth is source of truth"): on a
+/// share of the primary storage the same hold is true of nothing, with a
+/// trash on the computer or without; the device was to follow Hearth.
+#[test]
+fn source_of_truth_a_no_trash_hold_on_primary_storage_is_reported() {
+    for no_trash in [true, false] {
+        one(
+            &left_for_want_of_a_trash_on("share", no_trash, false),
+            Guarantee::I10,
+            "true of this item",
+        );
+    }
+}
+
+/// R52 and 3.7, on outside storage (R55 as amended 2026-12-06): a
+/// computer without a trash (`fault no-trash`) keeps nothing there, so a
+/// removal a runner shows entering its trash is a removal for good (I1);
+/// the same removal on a computer with a trash is kept there.
 fn trashed_on(no_trash: bool) -> Trace {
     let start = World {
         hearth: vec![("Team", "", 10), ("Team/f", "c1", 1)],
         disk: vec![("Team", ""), ("Team/f", "c1")],
         synced: vec![("Team", "", 10), ("Team/f", "c1", 1)],
         team: Some((false, false)),
+        team_kind: Some("external"),
         ..World::default()
     };
     let deleted = World {
@@ -531,8 +584,9 @@ fn r52_a_computer_without_a_trash_keeps_nothing_there() {
 }
 
 /// The lead's ruling E35, the plan's no-trash case: "A replace there:
-/// the old content stays, the new one waits". On a device without a
-/// trash, the web replaces a synced file of a mount without versions;
+/// the old content stays, the new one waits", on outside storage (R55 as
+/// amended 2026-12-06). On a device without a trash, the web replaces a
+/// synced file of a mount without versions;
 /// the device keeps `c1`, and Hearth holds `c2` for the same entry.
 /// `listed`: the device item the `no_trash` listing is on, if any;
 /// `same_entry`: whether Hearth's file is still the synced entry (else
@@ -543,6 +597,7 @@ fn replace_waiting(listed: Option<&'static str>, same_entry: bool) -> Trace {
         disk: vec![("Team", ""), ("Team/f", "c1"), ("Team/g", "c5")],
         synced: vec![("Team", "", 10), ("Team/f", "c1", 1), ("Team/g", "c5", 2)],
         team: Some((false, false)),
+        team_kind: Some("external"),
         ..World::default()
     };
     let replaced = World {
@@ -708,7 +763,7 @@ fn crash_in_the_window(first: Option<RequestKind>) -> Trace {
 #[test]
 fn r24_after_a_crash_in_the_window_the_copy_comes_before_any_request() {
     clean(&crash_in_the_window(None), Guarantee::I2);
-    for kind in [RequestKind::Changes, RequestKind::Wait, upload("g", "c2")] {
+    for kind in [home_read(), RequestKind::Wait, upload("g", "c2")] {
         let asked = found(&crash_in_the_window(Some(kind.clone())), Guarantee::I2);
         assert_eq!(asked.len(), 1, "{kind:?}: {asked:?}");
     }
@@ -1094,7 +1149,7 @@ fn r25_only_the_slow_retry_of_a_waiting_item_is_sent_once_settled() {
             2,
         ),
         at(RequestKind::Mounts, 3),
-        at(RequestKind::Tree, 4),
+        at(home_read(), 4),
         at(RequestKind::Other("hello".into()), 5),
     ];
     let n = others.len();
@@ -1153,7 +1208,7 @@ fn r46_what_follows_a_refused_retry() {
     );
     one(&then_more, Guarantee::I7, "refused again");
     let stale = (upload("g", "c2"), Outcome::Refused(412, "etag".into()), 10);
-    let reads = settled_then("refused:quota", vec![stale, at(RequestKind::Changes, 11)]);
+    let reads = settled_then("refused:quota", vec![stale, at(home_read(), 11)]);
     clean(&reads, Guarantee::I7);
 }
 
@@ -1813,7 +1868,7 @@ fn hello_after_a_network_change(died: bool) -> Trace {
         (fault(FaultOp::NetworkChange), f.clone()),
         (sends(RequestKind::Other("hello".into())), f.clone()),
         (sends(RequestKind::Mounts), f.clone()),
-        (sends(RequestKind::Changes), f.clone()),
+        (sends(home_read()), f.clone()),
         (sends(RequestKind::Wait), f.clone()),
         (Event::Settled, f.clone()),
     ]);
@@ -3026,7 +3081,7 @@ fn mq12_an_approval_holds_each_item_as_its_pause_showed_it() {
     // the regression `ruling_mq12_*` has the change not yet heard.)
     let heard = |mut then: Vec<(Event, World)>| {
         let world = then.last().map(|(_, w)| w.clone()).expect("a step");
-        then.push((sends(RequestKind::Changes), world));
+        then.push((sends(home_read()), world));
         then
     };
     let g_gone = vec![(
@@ -3172,9 +3227,11 @@ fn mq12_a_path_is_followed_back_through_the_engines_moves() {
     assert_eq!(path_before_moves("bb/f", &moves), "bb/f");
 }
 
-/// The simulator's MR-EAR: Hearth lost `f`'s content behind its back
-/// (a backend act; R52's accepted risk), and right after the engine moves
-/// `f` to its temporary name a program writes `c4` into it. The program's
+/// The simulator's MR-EAR: Hearth lost `f` behind its back (a backend
+/// act) while the person's edit `c1` waits unsent (synced `c0`: Hearth
+/// never received `c1`, so the owner's ruling of 2026-12-06 does not let
+/// it go), and right after the engine moves `f` to its temporary name a
+/// program writes `c4` into it. The program's
 /// write, not the engine, overwrote `c1`: the step where the fault's
 /// content enters the temporary place is the one step it can be. The
 /// companions: the same removal with no program's write set, or with one
@@ -3184,7 +3241,7 @@ fn mr_ear_a_programs_write_over_a_content_hearth_lost_is_not_the_engines() {
     let start = World {
         hearth: vec![("g", "c9", 2)],
         disk: vec![("f", "c1"), ("g", "c9")],
-        synced: vec![("f", "c1", 1), ("g", "c9", 2)],
+        synced: vec![("f", "c0", 1), ("g", "c9", 2)],
         ..World::default()
     };
     let set = (
@@ -3269,7 +3326,7 @@ fn seed_11710_an_entry_moved_out_of_sync_is_due_and_an_ordinary_rename_is_not() 
 #[test]
 fn mq3_a_feed_read_after_the_owner_renames_a_shared_top() {
     let w = synced_f();
-    let changes = sends(RequestKind::Changes);
+    let changes = sends(home_read());
     let with_act = trace(
         &w,
         vec![

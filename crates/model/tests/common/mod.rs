@@ -16,11 +16,16 @@
 //!
 //! Its node ids are Hearth's entry ids: a node the device and Hearth both
 //! hold has one id on both, so the trace's ids (sync.md 3.17, R50) are
-//! the nodes' own. It keeps no copy of what it takes off a disk (R52): a
-//! file leaves when Hearth has its content (a current file, or what
-//! Hearth's write kept of that entry), goes to the computer's trash where
-//! Hearth keeps nothing, and stays, listed `no_trash`, where the computer
-//! has no trash, until the person presses "Remove".
+//! the nodes' own. It keeps no copy of what it takes off a disk (R52).
+//! By the owner's ruling of 2026-12-06 ("Hearth is source of truth") what
+//! a round takes off a disk is the synced content of an entry Hearth's
+//! side replaced, moved away or removed, and it leaves with nothing kept,
+//! whatever the mount keeps; what Hearth never received is never taken
+//! away (I2: a conflict copy keeps it). Outside storage (`external`,
+//! `remote`) keeps the rule before the ruling (R55 as amended the same
+//! day): the computer's trash where Hearth keeps nothing, and a `no_trash`
+//! hold where the computer has none, until the person presses "Remove".
+//! Elsewhere that rule is only the mutant `HoldsWhatHearthChanged`'s.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,15 +34,15 @@ use hearth_sync_model::apply::{Namespace, apply_act, lookup};
 use hearth_sync_model::check::{
     ApprovalWatch, CheckConfig, DiskChange, ItemNo, Items, LineViews, Loss, MountPlaces,
     QUIET_DAY_US, Sides, approved_loss, disk_change, disk_losses, files_changed_at, hearth_losses,
-    line_total, outcome_of, pending_removals,
+    line_total, outcome_of, pending_removals, person_moves,
 };
 use hearth_sync_model::name::{
-    Stamp, conflict_name, hearth_refuses_local, name_key, nfc, swap_name, volume_key,
+    Stamp, conflict_name, hearth_refuses_local, nfc, one_name_key, swap_name, volume_key,
 };
 use hearth_sync_model::reconcile::{
     CopyReason, DeviceContext, Listing, MountRule, Settled, perms, reconcile,
 };
-use hearth_sync_model::scenario::{Act, AdminOp, FaultOp, Op, Scenario, Side};
+use hearth_sync_model::scenario::{Act, AdminOp, FaultOp, Op, Scenario, Side, is_external_kind};
 use hearth_sync_model::trace::{
     Condition, DeviceView, EngineAction, Event, ListedAt, MountView, Outcome, Request, RequestKind,
     RootState, ServerView, Shared, Snapshot, Step, Trace, Write, WriteOp, share,
@@ -51,10 +56,12 @@ use hearth_sync_model::tree::{
 pub(crate) enum Mutant {
     /// No defect.
     None,
-    /// I1 (R52): unlinks what it takes off the disk also where Hearth
-    /// keeps nothing of it, instead of putting it in the computer's
-    /// trash (or listing it `no_trash`).
-    UnlinksWhereHearthKeepsNothing,
+    /// I7 and I10 (the owner's ruling of 2026-12-06, "Hearth is source
+    /// of truth"): holds the synced content of an entry that Hearth's
+    /// side replaced or removed, as the rule before the ruling had it,
+    /// where Hearth keeps nothing of it: into the computer's trash, or,
+    /// where the computer has none, kept at its name, listed `no_trash`.
+    HoldsWhatHearthChanged,
     /// I10 (R52: "A mutant that keeps a copy in `.hearthsync/` is
     /// reported"): keeps what it takes off the disk in
     /// `.hearthsync/recovered/`, unlisted.
@@ -797,6 +804,35 @@ impl World {
         self.engine(device, EngineAction::Request(Request { kind, outcome }));
     }
 
+    /// The device reads the feeds (sync-api 6.3: one per mount, `mount`
+    /// required), each named in the trace (`RequestKind::MountRead`, the
+    /// lead's ruling on the twelfth review's finding 1): home's first, then
+    /// each present mount's, each to its last page (the stand-in reads a
+    /// feed whole). `done`: the reads are answered; else the first, home's,
+    /// fails, and the round reads nothing more.
+    fn read_feeds(&mut self, device: &str, done: bool) {
+        let mut mounts = vec![HOME_ID.to_string()];
+        if done {
+            mounts.extend(
+                self.mounts
+                    .iter()
+                    .filter(|m| m.present)
+                    .map(|m| m.name.clone()),
+            );
+        }
+        for mount in mounts {
+            let outcome = if done { Outcome::Done } else { Outcome::Failed };
+            self.request(
+                device,
+                RequestKind::MountRead {
+                    mount,
+                    last_page: done,
+                },
+                outcome,
+            );
+        }
+    }
+
     /// Where an arriving mount goes (contract (o), sync-api 4: "placed
     /// under the first free numbered name ('Team (2)')"): `wanted` where
     /// no entry of Hearth's holds that name, else `<stem> (n)<ext>` for the
@@ -1178,23 +1214,24 @@ impl World {
     }
 
     /// A share is back at `place`: each device learns of it as it was
-    /// told of the leave. One never told that the share was away, which
-    /// finds it where it was, has nothing to learn: to it the mount was
-    /// there all along. One that finds it at another place is told both
-    /// now.
+    /// told of the leave. One never told that the share was away has
+    /// nothing to learn: by every mounts answer it received the mount was
+    /// there all along, and where it is back at another place (its old one
+    /// taken meanwhile), its next mounts answer shows the same mount, with
+    /// the same root entry, at a new path, which it hears as the mount's
+    /// move (contract (o)). Only a mounts answer tells a device that a
+    /// mount left (the lead on seeds 20645 and 20837: "Judge by what the
+    /// device was told"); seed 69578: told both at the return, the device
+    /// dropped the rows of its share's folder and the person's delete made
+    /// there offline never reached Hearth.
     fn tell_share_back(&mut self, mount: &str, place: &str) {
         for name in self.devs.keys().cloned().collect::<Vec<_>>() {
             let untold = self.devs.get_mut(&name).and_then(|d| {
                 let at = d.untold_leaves.iter().position(|l| l.mount == mount)?;
                 Some(d.untold_leaves.remove(at))
             });
-            match untold {
-                Some(left) if left.path == place => {}
-                Some(left) => {
-                    self.share_left_on(&name, mount, left.root, &left.path);
-                    self.share_back_on(&name, mount, place);
-                }
-                None => self.share_back_on(&name, mount, place),
+            if untold.is_none() {
+                self.share_back_on(&name, mount, place);
             }
         }
     }
@@ -1449,7 +1486,7 @@ impl World {
         self.past_thresholds(
             &approval.base,
             &PathTree::default(),
-            &PathTree::default(),
+            (&PathTree::default(), &[]),
             &Items::new(),
             &total,
             &BTreeMap::new(),
@@ -2225,7 +2262,7 @@ impl World {
             return;
         }
         if self.mutant == Mutant::ReadsFeedOnNetworkChange {
-            self.request(device, RequestKind::Changes, Outcome::Done);
+            self.read_feeds(device, true);
         }
         self.request(device, RequestKind::Wait, Outcome::Done);
     }
@@ -2271,7 +2308,7 @@ impl World {
         self.record(Event::Settled);
         for name in &names {
             if self.mutant == Mutant::ReadsFeedWhenSettled {
-                self.request(name, RequestKind::Changes, Outcome::Done);
+                self.read_feeds(name, true);
             }
             if self.mutant == Mutant::SyncLoop {
                 let file = self
@@ -2476,7 +2513,7 @@ impl World {
                 d.remote_view = server_paths.clone();
                 d.news = false;
             }
-            self.request(name, RequestKind::Changes, Outcome::Done);
+            self.read_feeds(name, true);
         }
         self.refuse_top_folders(name);
         let Some(dev) = self.devs.get(name).cloned() else {
@@ -2669,7 +2706,11 @@ impl World {
                         .path(*held)
                         .is_some_and(|p| is_within(&nfc(h), &nfc(&p.join("/"))))
                 }));
-                if covered {
+                // (Never an entry of Hearth's under one of the engine's
+                // own names: R21 part 1 lists every such entry, held folder
+                // or not; seed 62121, `d1/x.hearthtmp` in a folder moved
+                // into one the encryption policy refuses.)
+                if covered && code != "engine_name" {
                     continue;
                 }
                 if other_there {
@@ -2838,7 +2879,7 @@ impl World {
                         .insert(ListedAt::Device(path), "no_longer_shared".into());
                 }
             }
-            self.request(name, RequestKind::Changes, Outcome::Failed);
+            self.read_feeds(name, false);
             return true;
         }
         if dev.disk_full_next {
@@ -3668,6 +3709,29 @@ impl World {
                 .flatten()
                 .map(|p| nfc(&p.join("/")))
                 .collect();
+            // A synced item the disk still holds, which Hearth moved to a
+            // place the disk denies, cannot follow there: R42, point 4,
+            // "otherwise it stays where it is", as for a folder the device
+            // cannot hold by its name (the lead's plan ruling on seed
+            // 20983). It is held by the denial at Hearth's place, where
+            // the round meant to put it (seed 64928 of the spans on
+            // fa74156: the web moved a folder of sixty files into a folder
+            // at the path of a file the disk denies, and the merge took
+            // them off the disk, a mass removal the guard paused for).
+            // Only an item Hearth moved there since it was synced: one whose
+            // synced row is in the denied place already is the disk's own
+            // case (seed 3861: the person moved it out by a swap of names).
+            let moved_in = self
+                .server
+                .path(id)
+                .zip(dev.base.path(id))
+                .filter(|_| dev.tree.has(id))
+                .map(|(hearth, row)| (nfc(&hearth.join("/")), nfc(&row.join("/"))));
+            let moved_into = |b: &str| {
+                moved_in
+                    .as_ref()
+                    .is_some_and(|(hearth, row)| is_within(hearth, b) && !is_within(row, b))
+            };
             // A row the merge would take up for a file the disk refuses
             // to read is decided by that refusal, ahead of a path Hearth
             // refuses there: nothing was sent, so Hearth's refusal decided
@@ -3723,6 +3787,7 @@ impl World {
                     }
                 }
                 let candidates = match r.as_str() {
+                    "denied" if moved_into(b) => return true,
                     "denied" => &local_paths,
                     "in_use" => &here,
                     "no_longer_shared" if dev.base.has(id) => &here,
@@ -3883,7 +3948,37 @@ impl World {
             .map(|(id, _, _)| *id)
             .collect();
         let kept_folders = self.keep_folders_of_kept_back(dev, s, listed, &blocked_nodes, &covered);
+        // What Hearth moved into a place the disk denies while the disk
+        // keeps it where it was (`denied_paths`): the topmost such item is
+        // listed, `other_name` here and the denial at Hearth's place; what
+        // went along inside it is covered by its folder's pair, as R10
+        // has a folder's contents go on under the old name (a listing of
+        // its own would point through that pair back at the kept folder,
+        // which the disk does not deny).
+        let moved_into_denied: BTreeSet<NodeId> = blocked_why
+            .iter()
+            .filter(|(id, root, reason)| {
+                reason == "denied"
+                    && dev
+                        .tree
+                        .path(*id)
+                        .is_some_and(|p| !is_within(&nfc(&p.join("/")), root))
+                    && self
+                        .server
+                        .path(*id)
+                        .is_some_and(|p| is_within(&nfc(&p.join("/")), root))
+            })
+            .map(|(id, _, _)| *id)
+            .collect();
         for (id, root, reason) in &blocked_why {
+            if moved_into_denied.contains(id)
+                && dev
+                    .tree
+                    .get(*id)
+                    .is_some_and(|n| moved_into_denied.contains(&n.parent))
+            {
+                continue;
+            }
             // Listed on the side whose path the block covers; when the
             // other side has the item under another path, a pointer there
             // (docs/model-needs.md, "One item under two paths").
@@ -4852,7 +4947,7 @@ impl World {
                 // that one, and nothing is kept beside it (seed 1240: the
                 // device kept its own folder next to Hearth's of the same
                 // name, and listed it as held for the item in it).
-                let key = name_key(dev.ctx.volume, &folder.name);
+                let key = one_name_key(dev.ctx.volume, &folder.name);
                 let twin = s
                     .device
                     .nodes
@@ -4861,7 +4956,7 @@ impl World {
                         **other != at
                             && n.kind.is_folder()
                             && n.parent == folder.parent
-                            && name_key(dev.ctx.volume, &n.name) == key
+                            && one_name_key(dev.ctx.volume, &n.name) == key
                     })
                     .map(|(other, _)| *other);
                 if let (false, Some(twin)) = (s.device.has(at), twin) {
@@ -5017,12 +5112,12 @@ impl World {
             let held: Vec<(NodeId, NodeId, String)> = holders
                 .iter()
                 .filter_map(|id| s.device.get(*id).map(|n| (*id, n)))
-                .map(|(id, n)| (id, n.parent, name_key(volume, &n.name)))
+                .map(|(id, n)| (id, n.parent, one_name_key(volume, &n.name)))
                 .collect();
             let clash = s.device.nodes.iter().find_map(|(id, n)| {
                 (!holders.contains(id)
                     && held.iter().any(|(_, parent, key)| {
-                        *parent == n.parent && *key == name_key(volume, &n.name)
+                        *parent == n.parent && *key == one_name_key(volume, &n.name)
                     }))
                 .then_some(*id)
             });
@@ -5279,6 +5374,7 @@ impl World {
             hearth: &hearth,
             disk: &disk,
             synced: &synced,
+            listed: &dev.listed,
         };
         let mut taken = approval.map_or_else(BTreeSet::new, |a| a.taken.clone());
         // What each loss's place holds when the plan is done, as the
@@ -5335,7 +5431,7 @@ impl World {
         &self,
         base: &IdTree,
         heard: &PathTree,
-        look: &PathTree,
+        look: (&PathTree, &[(String, String)]),
         items: &Items,
         counted: &MassCounts,
         pending: &BTreeMap<String, usize>,
@@ -5350,7 +5446,8 @@ impl World {
                     &LineViews {
                         synced: &synced,
                         remote_view: heard,
-                        local_view: look,
+                        local_view: look.0,
+                        moves: look.1,
                     },
                     &mounts,
                     m,
@@ -5364,10 +5461,14 @@ impl World {
             .collect()
     }
 
+    /// The person's moves on the device's disk since the last settled
+    /// point (`check::person_moves`), for the line as the checker reads it.
+    fn moves_now(&self, dev: &Dev) -> Vec<(String, String)> {
+        person_moves(&self.trace, &dev.ctx.device, self.trace.steps.len())
+    }
+
     /// The device's record of which file is which (`check::Items`),
-    /// followed through every step recorded so far: the line reads which
-    /// of a count's items have left (`Items::has_left`), and a removal of
-    /// the round before is followed out only by the steps after it.
+    /// followed through every step recorded so far.
     fn items_now(&self, dev: &Dev) -> Items {
         let mut items = dev.mass.items.clone();
         items.catch_up(&self.trace, &dev.ctx.device, self.trace.steps.len());
@@ -5417,7 +5518,7 @@ impl World {
                 .past_thresholds(
                     &dev.base,
                     &dev.remote_view,
-                    &dev.local_view,
+                    (&dev.local_view, &self.moves_now(dev)),
                     &self.items_now(dev),
                     &total,
                     &BTreeMap::new(),
@@ -5468,7 +5569,7 @@ impl World {
             .past_thresholds(
                 &dev.base,
                 &dev.remote_view,
-                &dev.local_view,
+                (&dev.local_view, &self.moves_now(dev)),
                 &self.items_now(dev),
                 &with,
                 &pending,
@@ -5537,7 +5638,7 @@ impl World {
             .past_thresholds(
                 &dev.base,
                 &dev.remote_view,
-                &dev.local_view,
+                (&dev.local_view, &self.moves_now(dev)),
                 &self.items_now(dev),
                 &window,
                 pending,
@@ -6143,7 +6244,10 @@ impl World {
 
     /// Whether Hearth keeps nothing of content `h` that the device's item
     /// `node` would lose (sync.md 3.7, 3.17 R52), so that the copy goes to
-    /// the computer's trash instead of being unlinked: not in the entry it
+    /// the computer's trash instead of being unlinked. Never so of the
+    /// synced content of the item's entry (the owner's ruling of
+    /// 2026-12-06), which is all a round takes away; the rest is the rule
+    /// before the ruling, which the mutant `HoldsWhatHearthChanged` keeps: not in the entry it
     /// stands for, still on Hearth; not what Hearth's write kept of that
     /// entry; not, for a replace, a content a backend edit replaced on a
     /// mount with versions (the accepted risk: unlinked). Equal content in
@@ -6154,6 +6258,34 @@ impl World {
     /// exception, even when Hearth holds equal content elsewhere").
     fn hearth_keeps_nothing(&self, dev: &Dev, node: NodeId, h: &Hash, replace: bool) -> bool {
         let id = dev.entry_of(node);
+        let row = dev
+            .base
+            .path(node)
+            .or_else(|| dev.base.path(id))
+            .map(|p| p.join("/"));
+        let mount = row.and_then(|r| self.mount_at(&nfc(&r)));
+        // The owner's ruling of 2026-12-06, "Hearth is source of truth":
+        // the synced content of the item's entry (its row holds exactly
+        // `h`) leaves only because Hearth's side replaced, moved away or
+        // removed that entry, and then the device takes Hearth's state
+        // with nothing kept, whatever the mount keeps; except on outside
+        // storage (`external`, `remote`: R55 as amended the same day),
+        // by the mount of its row or the one Hearth has it in now, which
+        // keeps the computer's trash. What follows is for those, and for
+        // a content Hearth never received.
+        let synced = dev
+            .base
+            .get(node)
+            .or_else(|| dev.base.get(id))
+            .and_then(|row| row.kind.hash());
+        let now = self.server.path(id).map(|p| p.join("/"));
+        let outside = [mount, now.and_then(|p| self.mount_at(&nfc(&p)))]
+            .into_iter()
+            .flatten()
+            .any(|m| is_external_kind(&m.kind));
+        if synced == Some(h) && !outside && self.mutant != Mutant::HoldsWhatHearthChanged {
+            return false;
+        }
         let same_entry = self.server.get(id).and_then(|n| n.kind.hash()) == Some(h);
         if same_entry || self.kept.get(&id).is_some_and(|k| k.contains(h)) {
             return false;
@@ -6161,12 +6293,6 @@ impl World {
         // E61: gone `trashed` (Hearth's writes kept something of it, which
         // a `deleted` removal never has) from a mount with a trash and no
         // versions, by the mount the device's row is in.
-        let row = dev
-            .base
-            .path(node)
-            .or_else(|| dev.base.path(id))
-            .map(|p| p.join("/"));
-        let mount = row.and_then(|r| self.mount_at(&nfc(&r)));
         let trashed_without_versions = !self.server.has(id)
             && self.kept.get(&id).is_some_and(|k| !k.is_empty())
             && mount.is_some_and(|m| m.trash && !m.versions);
@@ -6213,7 +6339,10 @@ impl World {
         let mut held_folders = Vec::new();
         let mut kept_items: Vec<(NodeId, String)> = Vec::new();
         let mut planned: Vec<Vec<String>> = Vec::new();
-        if !dev.no_trash || self.mutant == Mutant::UnlinksWhereHearthKeepsNothing {
+        // (Since the owner's rulings of 2026-12-06 only outside storage,
+        // or the mutant `HoldsWhatHearthChanged`, holds anything here:
+        // [`Self::hearth_keeps_nothing`].)
+        if !dev.no_trash {
             return kept;
         }
         // (What stays on the disk throughout, as `pull_to_device` reads it:
@@ -6583,7 +6712,6 @@ impl World {
                 .filter(|(id, h)| {
                     has_trash
                         && !stays.contains(h)
-                        && this.mutant != Mutant::UnlinksWhereHearthKeepsNothing
                         && this.hearth_keeps_nothing(dev, *id, h, replace)
                 })
                 .filter_map(|(id, h)| at.path(*id).map(|p| (p.join("/"), h.clone())))

@@ -49,7 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::disk::{DiskChange, disk_change, disk_losses, hearth_losses};
 use super::{CheckConfig, Guarantee, Violation, violation};
 use crate::scenario::{AdminOp, Side};
-use crate::trace::{Crossing, Event, Shared, Snapshot, Trace};
+use crate::trace::{Crossing, Event, ListedAt, Shared, Snapshot, Trace};
 use crate::tree::{EntryId, Hash, Kind, PathTree, is_within, nfc_path, parent_path};
 
 /// The files deleted or overwritten, by side (`device`, `hearth`) and
@@ -301,7 +301,7 @@ fn add_counts(counted: &mut Counted, more: &Counted) {
 
 /// What an approval reads of one moment (the lead's ruling MQ12):
 /// Hearth's tree with its entry ids, a device's disk and its synced
-/// tree.
+/// tree, and the device's listings (which say what has left sync for it).
 #[derive(Debug, Clone, Copy)]
 pub struct Sides<'a> {
     /// Hearth's tree, with its entry ids (R50).
@@ -310,18 +310,48 @@ pub struct Sides<'a> {
     pub disk: &'a PathTree,
     /// The device's synced tree, by Hearth path, with ids.
     pub synced: &'a PathTree,
+    /// The device's listings.
+    pub listed: &'a BTreeMap<ListedAt, String>,
 }
 
 impl<'a> Sides<'a> {
-    /// The three trees of `device` in `s`, where the device is in it.
+    /// The trees and listings of `device` in `s`, where the device is in
+    /// it.
     #[must_use]
     pub fn of(s: &'a Snapshot, device: &str) -> Option<Self> {
         s.device(device).map(|d| Sides {
             hearth: &s.server.tree,
             disk: &d.tree,
             synced: &d.synced,
+            listed: &d.listed,
         })
     }
+
+    /// Whether Hearth's `path` has left sync for this device
+    /// ([`left_sync`]).
+    #[must_use]
+    pub fn left_sync(&self, path: &str) -> bool {
+        left_sync(self.hearth, self.listed, path)
+    }
+}
+
+/// Whether Hearth's `path` (in `hearth`) has left sync for a device whose
+/// listings are `listed`: a name on it is outside sync (R21 part 2; seed
+/// 11710), or it lies in a mount whose folder the device's person removed,
+/// listed `mount_root_missing` as its root. Such a mount is not synced on
+/// that device, and what Hearth moves into it leaves the device by the
+/// ordinary rows (the lead's ruling of 2026-12-03 on seeds 9157, 9276 and
+/// 14315): a removal of the plan, as for an entry Hearth no longer has
+/// (seed 65625 of the spans on fa74156: sixty files another device moved
+/// into such a mount were paused for, and after the confirmation counted
+/// afresh, pause after pause).
+#[must_use]
+fn left_sync(hearth: &PathTree, listed: &BTreeMap<ListedAt, String>, path: &str) -> bool {
+    super::ignored_path(hearth, path)
+        || listed.iter().any(|(at, code)| {
+            matches!(at, ListedAt::Hearth(root)
+                if code == "mount_root_missing" && is_within(path, &nfc_path(root)))
+        })
 }
 
 /// What an approval follows from step to step (the lead's ruling MQ12):
@@ -521,19 +551,29 @@ impl ApprovalWatch {
     /// file of synced row `id` (at `row` when the pause was shown) whose
     /// content is `hash`: Hearth again holds that content at the entry or
     /// at the row's place (a restore, an edit back), so nothing is to be
-    /// removed or replaced there (a place under a name outside sync keeps
-    /// nothing). The item's approval ended then, and a
+    /// removed or replaced there (a place that has left sync for the
+    /// device, by its listings `listed`, keeps nothing: [`left_sync`]). The
+    /// item's approval ended then, and a
     /// later change of it is a new one (the lead's ruling of 2026-12-05 on
     /// an approval's end; the review of the engine's fixes, F2).
     #[must_use]
-    pub fn heard_kept(&self, id: EntryId, row: Option<&str>, hash: &Hash, upto: usize) -> bool {
+    pub fn heard_kept(
+        &self,
+        id: EntryId,
+        row: Option<&str>,
+        hash: &Hash,
+        listed: &BTreeMap<ListedAt, String>,
+        upto: usize,
+    ) -> bool {
         self.views
             .iter()
             .take_while(|(i, _)| *i < upto)
             .any(|(_, v)| {
-                // (An entry under a name outside sync has left it, R21 part 2:
-                // its content there keeps nothing on the device; seed 11710.)
-                let kept_at = |p: &str| v.hash_at(p) == Some(hash) && !super::ignored_path(v, p);
+                // (An entry that has left sync, under a name outside it (R21
+                // part 2; seed 11710) or in a mount whose folder the person
+                // removed (seed 65625): its content there keeps nothing on
+                // the device.)
+                let kept_at = |p: &str| v.hash_at(p) == Some(hash) && !left_sync(v, listed, p);
                 v.path_of(id).is_some_and(|p| kept_at(p)) || row.is_some_and(kept_at)
             })
     }
@@ -673,7 +713,7 @@ pub fn approved_loss(
                 // never counted as the one shown).
                 let at_then = shown.hearth.path_of(id);
                 let hearth_then = at_then.and_then(|p| shown.hearth.hash_at(p));
-                let left_sync = at_then.is_some_and(|p| super::ignored_path(shown.hearth, p));
+                let left_sync = at_then.is_some_and(|p| shown.left_sync(p));
                 // The change shown: a replace by the content Hearth held
                 // then, or a removal (gone, or gone out of sync).
                 let as_shown = match hearth_then.filter(|_| !left_sync) {
@@ -684,7 +724,7 @@ pub fn approved_loss(
                 (hearth_then != Some(&loss.hash) || left_sync)
                     && as_shown
                     && !watch.entries.contains(&id)
-                    && !watch.heard_kept(id, row, &loss.hash, usize::MAX)
+                    && !watch.heard_kept(id, row, &loss.hash, shown.listed, usize::MAX)
             }
             None => {
                 shown.hearth.hash_at(&nfc_path(&then)) != Some(&loss.hash)
@@ -1166,6 +1206,7 @@ impl Approval {
         let line = Line {
             at,
             heard: at,
+            moves: person_moves(trace, device, self.at),
             device,
             pending: &self.pending_before,
             items,
@@ -1328,7 +1369,12 @@ fn plan_items(at: &Snapshot, device: &str) -> Vec<PlanItem> {
             .iter()
             .find(|(p, _)| nfc_path(p) == *row)
             .and_then(|(_, k)| k.hash());
-        let hearth = server.path_of(id).and_then(|p| server.hash_at(p));
+        // (An entry that has left sync for the device is one its plan
+        // removes from the disk, as one Hearth no longer has.)
+        let hearth = server
+            .path_of(id)
+            .filter(|p| !left_sync(server, &d.listed, p))
+            .and_then(|p| server.hash_at(p));
         let (side, removal) = match (seen == Some(h), hearth == Some(h)) {
             (true, false) => ("device", hearth.is_none()),
             (false, true) => ("hearth", seen.is_none()),
@@ -1380,7 +1426,7 @@ fn pending_of(
         let still = d.synced.path_of(item.id).is_some()
             && !watch.heard_written(item.id)
             && !(item.side == "device"
-                && watch.heard_kept(item.id, Some(&item.row), &item.hash, upto));
+                && watch.heard_kept(item.id, Some(&item.row), &item.hash, &d.listed, upto));
         if still {
             *out.entry(item.mount.clone()).or_insert(0) += 1;
         }
@@ -1462,6 +1508,7 @@ impl Guard {
         let line = Line {
             at: trace.before(run_start),
             heard: trace.before(i),
+            moves: person_moves(trace, device, i),
             device,
             pending,
             items: &self.items,
@@ -1768,6 +1815,7 @@ impl Guard {
                         Line {
                             at: trace.before(approval.at),
                             heard: trace.before(approval.at),
+                            moves: person_moves(trace, device, approval.at),
                             device,
                             pending: &approval.pending_before,
                             items: &self.items,
@@ -1855,6 +1903,7 @@ impl Guard {
             let total = Line {
                 at: trace.before(step.run_start),
                 heard: trace.before(step.at),
+                moves: person_moves(trace, device, step.at),
                 device,
                 pending,
                 items: &self.items,
@@ -1971,6 +2020,9 @@ struct Line<'a> {
     pending: &'a BTreeMap<String, usize>,
     /// Which file each counted item is.
     items: &'a Items,
+    /// The person's moves on the disk since the last settled point, up to
+    /// the judgement ([`person_moves`]).
+    moves: Vec<(String, String)>,
 }
 
 impl Line<'_> {
@@ -1986,6 +2038,7 @@ impl Line<'_> {
                 synced: &d.synced,
                 remote_view: &h.remote_view,
                 local_view: &h.local_view,
+                moves: &self.moves,
             },
             &MountPlaces::of(self.at),
             mount,
@@ -2064,15 +2117,44 @@ pub struct LineViews<'a> {
     pub remote_view: &'a PathTree,
     /// The device's last look at its disk (its local tree).
     pub local_view: &'a PathTree,
+    /// The person's moves on the disk since the last settled point, in
+    /// order ([`person_moves`]): the disk's own identity of a file, which
+    /// ties its places where the content alone cannot (the twelfth
+    /// review's finding 3: moved out of the mount and edited).
+    pub moves: &'a [(String, String)],
+}
+
+/// The person's moves on `device`'s disk (from, to, as the disk spells
+/// them) from the last settled point before step `upto` to it, in order:
+/// each step of that device's person whose one visible change is a move
+/// ([`disk_move_at`]). The stand-in reads its line by the same moves.
+#[must_use]
+pub fn person_moves(trace: &Trace, device: &str, upto: usize) -> Vec<(String, String)> {
+    let upto = upto.min(trace.steps.len());
+    let from = trace.steps[..upto]
+        .iter()
+        .rposition(|s| matches!(s.event, Event::Settled))
+        .map_or(0, |at| at + 1);
+    (from..upto)
+        .filter(|j| {
+            matches!(&trace.steps[*j].event,
+                Event::Person { side: Side::Device(d), applied: true, .. } if d == device)
+        })
+        .filter_map(|j| disk_move_at(trace.before(j), &trace.steps[j].after, device))
+        .collect()
 }
 
 /// For [`line_total`]: the synced rows (their paths) of files of `mount`
 /// that the person moved out of it on the disk, as the device's last look
-/// shows it: the row's place holds no file there now, and a file of the
-/// row's content stands at a place of another mount that the synced tree
-/// does not hold with that content (a new place). Each such file stands
-/// for one row (a content moved out twice is two rows, once each). A disk
-/// knows no ids: the content is what ties the two places.
+/// shows it. Where the person's moves (`views.moves`) take the row's place
+/// to a place of another mount that the look holds as a file, the file is
+/// that one, whatever its content now (the disk's identity of the file:
+/// moved and edited, the twelfth review's finding 3). Else, where the
+/// look no longer holds the row's place and holds the row's content at a
+/// new place of another mount (one the synced tree does not hold with
+/// that content), the content ties the two (each such file stands for one
+/// row; the limit: a file both moved by a way the trace does not show and
+/// edited is not found).
 fn moved_out_on_the_disk<'s>(
     views: &LineViews<'s>,
     mounts: &MountPlaces,
@@ -2085,8 +2167,25 @@ fn moved_out_on_the_disk<'s>(
         .iter()
         .map(|(p, k)| (nfc_path(p), k))
         .collect();
-    // Per content, how many files of it stand at new places outside the
-    // mount.
+    let is_file = |p: &str| look.get(p).is_some_and(|k| !k.is_folder());
+    let mut out = BTreeSet::new();
+    // By the person's moves.
+    for (p, k) in &synced.entries {
+        if k.is_folder() || mounts.of_row(synced, p) != mount {
+            continue;
+        }
+        let mut at = p.clone();
+        for (from, to) in views.moves {
+            let (from, to) = (nfc_path(from), nfc_path(to));
+            if is_within(&at, &from) {
+                at = format!("{to}{}", &at[from.len()..]);
+            }
+        }
+        if at != *p && is_file(&at) && mounts.of_row(synced, &at) != mount {
+            out.insert(p.as_str());
+        }
+    }
+    // By content, for what the moves do not show.
     let mut elsewhere: BTreeMap<&Hash, usize> = BTreeMap::new();
     for (p, k) in &look {
         let Some(h) = k.hash() else { continue };
@@ -2094,10 +2193,12 @@ fn moved_out_on_the_disk<'s>(
             *elsewhere.entry(h).or_insert(0) += 1;
         }
     }
-    let mut out = BTreeSet::new();
     for (p, k) in &synced.entries {
         let Some(h) = k.hash() else { continue };
-        if look.contains_key(&nfc_path(p)) || mounts.of_row(synced, p) != mount {
+        if out.contains(p.as_str())
+            || look.contains_key(&nfc_path(p))
+            || mounts.of_row(synced, p) != mount
+        {
             continue;
         }
         if let Some(n) = elsewhere.get_mut(h).filter(|n| **n > 0) {

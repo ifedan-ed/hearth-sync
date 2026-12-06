@@ -761,6 +761,46 @@ fn folder_places(
     out
 }
 
+/// For R8: the files Hearth holds (entry, content) in the folder a device's
+/// person moves from `from`, found by the device's synced row of the
+/// folder (its entry), wherever Hearth has the folder now: the engine's
+/// move of the folder takes them along on Hearth, also those that reached
+/// it there after the device last read (seed 65078). None for the web's
+/// own moves (their files are Hearth's tree already) or a folder with no
+/// row.
+fn moved_folder_on_hearth(
+    side: &Side,
+    from: &str,
+    before: &Snapshot,
+    volume: Option<crate::name::Volume>,
+) -> Vec<(crate::tree::EntryId, Hash)> {
+    let Side::Device(d) = side else {
+        return Vec::new();
+    };
+    let Some(dv) = before.device(d) else {
+        return Vec::new();
+    };
+    let want = side_key(volume, from);
+    let Some(row) = dv
+        .synced
+        .entries
+        .keys()
+        .find(|p| side_key(volume, p) == want)
+    else {
+        return Vec::new();
+    };
+    let server = &before.server.tree;
+    let Some(folder) = dv.synced.id_at(row).and_then(|id| server.path_of(id)) else {
+        return Vec::new();
+    };
+    server
+        .entries
+        .iter()
+        .filter(|(p, _)| is_within(p, folder) && *p != folder)
+        .filter_map(|(p, k)| Some((server.id_at(p)?, k.hash()?.clone())))
+        .collect()
+}
+
 /// For R8: the folders above `path` on `side` before the act, each as its
 /// path and its entry (`item_places`, through the person's moves), so
 /// that a folder is known whatever either side has renamed it to since
@@ -1893,6 +1933,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // eleventh review's finding 9, seed 57715, Lap's FAT
                 // `report.pdf` for Hearth's `Report.pdf`; the move out of
                 // the folder another device deleted went unrecorded.)
+                // (And what Hearth holds in the moved folder's entry: the
+                // engine's move of the folder takes it along, also what
+                // reached it on Hearth after this device last read; seed
+                // 65078 of the generator at cd3c5bd: the web moved `n2`
+                // into `d9/d11`, Lap, offline, moved `d9/d11` out of `d9`,
+                // and Desk deleted `d9`.)
+                let on_hearth = moved_folder_on_hearth(&side, from, before, volume);
                 let from = side_key(volume, from);
                 for (stored, k) in tree.map(|t| t.entries.iter()).into_iter().flatten() {
                     if let Some(h) = k.hash()
@@ -1903,6 +1950,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             side.clone(),
                             h.clone(),
                             item,
+                            from_up.clone(),
+                            to_up.clone(),
+                        ));
+                    }
+                }
+                for (id, h) in on_hearth {
+                    if !moved
+                        .iter()
+                        .any(|m| m.0 == side && m.2.contains(&Place::Entry(id)))
+                    {
+                        moved.push((
+                            side.clone(),
+                            h,
+                            BTreeSet::from([Place::Entry(id)]),
                             from_up.clone(),
                             to_up.clone(),
                         ));
@@ -2029,10 +2090,22 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         out.retain(|(went, _)| !is_within(went, &from_n));
                     }
                     // (Such a move unseen was no delete for sync either: what
-                    // the rename in retired is live again.)
+                    // the rename in retired is live again, if the file
+                    // brings it back. One edited out there holds the
+                    // person's new content: that edit replaced the old one,
+                    // which stays retired; seed 69736: a copy renamed to
+                    // `Thumbs.db`, edited there and renamed to `n4`, all
+                    // offline, which the engine sends as the entry's edit
+                    // and move.)
+                    let brought_back = |h: &Hash| {
+                        dv.tree
+                            .entries
+                            .iter()
+                            .any(|(q, k)| is_within(&nfc_path(q), &to_n) && k.hash() == Some(h))
+                    };
                     if let Some(out) = taken_out.get_mut(d) {
                         out.retain(|(went, h, place)| {
-                            if !(is_within(went, &from_n) && a_move_unseen(h)) {
+                            if !(is_within(went, &from_n) && a_move_unseen(h) && brought_back(h)) {
                                 return true;
                             }
                             retired.remove(&(h.clone(), place.clone()));
@@ -3572,8 +3645,8 @@ fn compare_exact(
     let by_path = tree_diff(
         i,
         None,
-        &without_ignored(&expected_server),
-        &without_ignored(&after.server.tree),
+        &compared(&expected_server),
+        &compared(&after.server.tree),
     );
     if by_path.is_empty() {
         out.extend(entries_misplaced(w, &server, after, i));
@@ -3601,8 +3674,8 @@ fn compare_exact(
             out.extend(tree_diff(
                 i,
                 Some(name),
-                &without_ignored(&candidates[0]),
-                &without_ignored(observed_tree),
+                &compared(&candidates[0]),
+                &compared(observed_tree),
             ));
         }
     }
@@ -3680,13 +3753,48 @@ fn without_ignored(tree: &PathTree) -> PathTree {
     }
 }
 
+/// A tree as the exact outcome compares it: without its ignored names
+/// ([`without_ignored`]), and with the stamp of every folder's conflict
+/// copy name left out. A folder carries no time a trace records, so the
+/// model cannot know the stamp an engine gives the copy of a folder (the
+/// simulator's seed 22960: Desk's folder made at a file's name, which it
+/// may not delete, stepped aside as `n3 (conflict Desk, <its time>).md`,
+/// and the merge, with no time, stamped it 1970-01-01). A file's copy is
+/// stamped with the losing version's time, which the trace has, and is
+/// compared whole.
+fn compared(tree: &PathTree) -> PathTree {
+    let plain = without_ignored(tree);
+    let unstamped = |path: &str| -> String {
+        let parts: Vec<&str> = path.split('/').collect();
+        (0..parts.len())
+            .map(|i| {
+                let here = parts[..=i].join("/");
+                let folder = plain.entries.get(&here).is_some_and(Kind::is_folder);
+                match crate::name::parse_conflict_name(parts[i]) {
+                    Some(c) if folder => parts[i].replacen(&c.stamp, "(stamp)", 1),
+                    _ => parts[i].to_string(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    PathTree {
+        entries: plain
+            .entries
+            .iter()
+            .map(|(p, k)| (unstamped(p), k.clone()))
+            .collect(),
+        ids: BTreeMap::new(),
+    }
+}
+
 /// A tree as Hearth names it, without merging anything: each entry's
 /// content filed under its path in NFC, a list per path, ignored names
 /// left out. Two local spellings of one name stay two entries (3.17, R4),
 /// and a decomposed name on HFS+ meets its NFC original.
 fn by_hearth_path(tree: &PathTree) -> BTreeMap<String, Vec<Option<Hash>>> {
     let mut out: BTreeMap<String, Vec<Option<Hash>>> = BTreeMap::new();
-    for (p, k) in &without_ignored(tree).entries {
+    for (p, k) in &compared(tree).entries {
         out.entry(nfc_path(p)).or_default().push(k.hash().cloned());
     }
     for v in out.values_mut() {
