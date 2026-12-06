@@ -62,6 +62,7 @@ mod rc19_probes;
 mod rc20_aborting;
 mod rc20_probes;
 mod recovery;
+mod rereads_and_case_renames;
 mod rights_refused;
 mod rulings;
 mod rulings_r20_r41;

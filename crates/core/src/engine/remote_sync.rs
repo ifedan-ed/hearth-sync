@@ -857,7 +857,9 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::DelFolderList(f.mount, f.folder));
             }
         }
-        self.unexplained.retain(|u| u.mount != m.id);
+        // A 404 naming an entry of the mount needs no explanation any
+        // more: the mount is listed from the start, or it left.
+        self.unexplained.retain(|u| !u.names_mount(&m.id));
         Ok(())
     }
 
@@ -1685,21 +1687,23 @@ impl<S: Store> Engine<S> {
 
     /// Records a 404 for an entry the engine holds (rule 8): the feed is
     /// read to `more: false` before anything is planned again, and must
-    /// explain it. `named` is every node the refused request named.
+    /// explain it. `named` is every node the refused request named; their
+    /// mounts are each read, and the one 404 waits for all of them.
     pub(super) fn note_not_found(&mut self, named: &[NodeId]) -> EngineResult<()> {
-        let mut by_mount: std::collections::BTreeMap<MountId, Vec<(RemoteId, u64)>> =
-            std::collections::BTreeMap::new();
+        let mut held = Vec::new();
+        let mut unread = std::collections::BTreeSet::new();
         for n in named {
             if let Some(r) = self.store.node(*n)?.and_then(|rec| rec.remote) {
-                by_mount.entry(r.mount).or_default().push((r.id, r.seq));
+                self.wake.insert(r.mount.clone());
+                unread.insert(r.mount.clone());
+                held.push((r.mount, r.id, r.seq));
             }
         }
-        for (mount, held) in by_mount {
-            self.wake.insert(mount.clone());
+        if !held.is_empty() {
             self.unexplained.push(super::Unexplained {
-                mount,
                 round: self.ids.round,
                 held,
+                unread,
             });
         }
         Ok(())
@@ -1707,8 +1711,8 @@ impl<S: Store> Engine<S> {
 
     /// Whether a 404 still waits for the feed's explanation: nothing is
     /// planned meanwhile, so the refused request is not sent again (rule
-    /// 9). A 404 whose mount is no longer followed, or is being listed
-    /// from the start, needs no explanation any more.
+    /// 9). A 404 naming an entry of a mount that is no longer followed,
+    /// or is being listed from the start, needs no explanation any more.
     pub(super) fn awaiting_explanation(&mut self) -> EngineResult<bool> {
         if self.unexplained.is_empty() {
             return Ok(false);
@@ -1720,44 +1724,56 @@ impl<S: Store> Engine<S> {
             .filter(|m| m.selected && m.cursor.is_some() && m.listing.is_none())
             .map(|m| m.id)
             .collect();
-        self.unexplained.retain(|u| followed.contains(&u.mount));
+        self.unexplained
+            .retain(|u| u.held.iter().all(|(m, _, _)| followed.contains(m)));
         Ok(!self.unexplained.is_empty())
     }
 
     /// The feed of a mount was read to `more: false` in a round begun
-    /// after a 404: either it explained the 404 (the entry, or the folder
-    /// the request named, left, moved or changed), or the 404 cannot be
-    /// true and the mount is resynced without its base (rules 8 and 9,
-    /// R22 parts 3 and 4). While the mounts list is to be read again the
-    /// judgement waits: a mount that left explains it too.
+    /// after a 404: either the feed explained the 404 (an entry the
+    /// request named, or the folder it named, left, moved or changed, in
+    /// this mount or another it named), or, once every mount it named has
+    /// been read so, the 404 cannot be true and those mounts are resynced
+    /// without their base (rules 8 and 9, R22 parts 3 and 4). While the
+    /// mounts list is to be read again the judgement waits: a mount that
+    /// left explains it too.
     fn settle_unexplained(
         &mut self,
         env: &mut Env<'_>,
         mount: &MountId,
         round: u64,
     ) -> EngineResult<()> {
-        if self.mounts_stale || !self.unexplained.iter().any(|u| &u.mount == mount) {
+        if self.mounts_stale || !self.unexplained.iter().any(|u| u.unread.contains(mount)) {
             return Ok(());
         }
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unexplained)
-            .into_iter()
-            .partition(|u| &u.mount == mount && round > u.round);
-        self.unexplained = rest;
-        let mut unexplained = false;
-        for u in mine {
+        let mut waiting = Vec::new();
+        let mut resync = std::collections::BTreeSet::new();
+        for mut u in std::mem::take(&mut self.unexplained) {
+            if !(round > u.round && u.unread.remove(mount)) {
+                waiting.push(u);
+                continue;
+            }
             let mut explained = false;
-            for (id, seq) in &u.held {
+            for (m, id, seq) in &u.held {
                 let now = match self.store.node_by_remote(id)? {
                     Some(n) => self.store.node(n)?.and_then(|rec| rec.remote),
                     None => None,
                 };
                 explained |=
-                    now.is_none_or(|r| r.seq != *seq || r.departed.is_some() || r.mount != u.mount);
+                    now.is_none_or(|r| r.seq != *seq || r.departed.is_some() || r.mount != *m);
             }
-            unexplained |= !explained;
+            if explained {
+                continue;
+            }
+            if u.unread.is_empty() {
+                resync.extend(u.held.into_iter().map(|(m, _, _)| m));
+            } else {
+                waiting.push(u);
+            }
         }
-        if unexplained {
-            self.resync_without_history(env, &[mount.clone()].into())?;
+        self.unexplained = waiting;
+        if !resync.is_empty() {
+            self.resync_without_history(env, &resync)?;
         }
         Ok(())
     }

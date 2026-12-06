@@ -266,12 +266,27 @@ struct MountHold {
 
 /// A 404 for an entry the engine holds, waiting for the feed to explain
 /// it (sync-api.md 6.6 rules 8 and 9, R22). `held` is every held entry the
-/// refused request named, with the number held then.
+/// refused request named, with its mount and the number held then; a
+/// request may name entries of two mounts (a move from home into a
+/// share), and the one answer is explained when the feed shows any of
+/// them changed. `unread` is the mounts among them whose feed has not yet
+/// been read to its end in a round begun after the 404: the 404 is judged
+/// unexplained only when none is left (the simulator's seed 22899, where
+/// the share's feed, judged alone, could not explain a 404 the home
+/// mount's feed had explained, and the share was resynced without its
+/// base).
 #[derive(Clone, Debug)]
 struct Unexplained {
-    mount: MountId,
     round: u64,
-    held: Vec<(RemoteId, u64)>,
+    held: Vec<(MountId, RemoteId, u64)>,
+    unread: BTreeSet<MountId>,
+}
+
+impl Unexplained {
+    /// Whether the 404 names an entry of this mount.
+    fn names_mount(&self, mount: &MountId) -> bool {
+        self.held.iter().any(|(m, _, _)| m == mount)
+    }
 }
 
 /// The state of a transfer kept only in memory (an upload's is rebuilt
