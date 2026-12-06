@@ -381,6 +381,28 @@ fn fail(f: Fail) -> EngineResult<Outcome> {
     Ok(Outcome::Fail(Box::new(f)))
 }
 
+/// What `clear_window_temp` left under an operation's temporary name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowTemp {
+    /// Nothing: the operation may leave the journal.
+    Clear,
+    /// A download's own bytes (its `new_file_id`, before the exchange)
+    /// whose removal the disk refused: Hearth's content, nobody else's.
+    OwnBytes,
+    /// The file the operation took aside (the replaced or the deleted
+    /// file), or something the disk would not let be told apart: it is
+    /// kept, and only `WINDOW_TRIES` tries put it back.
+    Held,
+}
+
+/// How many times the step that completes R24's window (a download's
+/// swap and the check of what it replaced, a removal's check) is tried
+/// when its place is not as expected before the file under the temporary
+/// name is put back at a free name and the window closes (`fail_op`; the
+/// lead's ruling of 2026-12-06 on seed 23768: the window holds every
+/// other piece of work, so it must end).
+pub(super) const WINDOW_TRIES: u32 = 3;
+
 /// How many transfers of the same content in a row may fail their hash
 /// check before the item is listed `HashMismatch`. One altered transfer
 /// is a fault on the way (a proxy, a flaky network card, the disk under
@@ -766,8 +788,26 @@ impl<S: Store> Engine<S> {
         // lead's ruling on the R1 property's case e2) is overtaken the same
         // way: it leaves the old count and is counted afresh where it is.
         if !self.overtaken_marks(&op)?.is_empty() {
-            self.turn_back_overtaken_approvals(env)?;
+            let _ = self.turn_back_overtaken_approvals(env)?;
             return Ok(());
+        }
+        // The same sweep before the first counted change a pass journaled
+        // takes its first step, once per pass and only while an approval
+        // carries anything: what overtook the approved operations still in
+        // the journal is counted with it. Left to the approved operations'
+        // own steps, a pass cut at the operations budget journaled the
+        // removals of the few files with no operation, under the line, and
+        // the first went before the turned-back rest made the count ask
+        // (`tests::rc12_probes::rc12_c3_...`, at 539b9ac with eight or
+        // nine steps between the answer and the removals).
+        if self.sweep_before_counted
+            && op.state == OpState::Planned
+            && super::plan_pass::mass_side(op.kind).is_some()
+        {
+            self.sweep_before_counted = false;
+            if self.an_approval_carries_anything()? && self.turn_back_overtaken_approvals(env)? {
+                return Ok(());
+            }
         }
         let outcome = self.run_op_kind(env, &op)?;
         self.after_outcome(env, &op, outcome)
@@ -794,7 +834,19 @@ impl<S: Store> Engine<S> {
     /// first one. One still leaving the journal afterwards (a download's
     /// temp file being cleared) holds the passes back until it has left
     /// (`turned_back_still_leaving`).
-    pub(super) fn turn_back_overtaken_approvals(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+    ///
+    /// True when it turned any back.
+    pub(super) fn turn_back_overtaken_approvals(
+        &mut self,
+        env: &mut Env<'_>,
+    ) -> EngineResult<bool> {
+        // The sweep acts for other operations than the step's own (a
+        // download it turns back clears its own temp file): the step's
+        // footprint covers none of their calls, so the step ends here
+        // and each goes by the plain rule (seeds 23805 and 23589 met the
+        // same in a resync; the step returns once the sweep is done).
+        self.end_step();
+        let mut any = false;
         for op in self.store.ops()? {
             if self.turned_back.contains(&op.id) {
                 continue;
@@ -810,8 +862,24 @@ impl<S: Store> Engine<S> {
             // going back first left the old mark standing in the count the
             // item had left, a false number (the eleventh review, N4).
             self.turn_back(env, op, ends)?;
+            any = true;
         }
-        Ok(())
+        Ok(any)
+    }
+
+    /// Whether an approval carries any item, in any count
+    /// (`Write::ApproveMassItem`): only then can news have overtaken one.
+    fn an_approval_carries_anything(&self) -> EngineResult<bool> {
+        for row in self.store.mass_counts()? {
+            if !self
+                .store
+                .mass_approved_nodes(&row.mount, row.side)?
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Turns an operation that has not begun back to the plan, for the
@@ -1020,19 +1088,76 @@ impl<S: Store> Engine<S> {
         // finding 7). If
         // that name cannot be cleared now, the operation stays and is
         // tried again, listed so the person sees what sync waits for.
-        if super::startup::may_hold_under_temp(&op)
+        let window = if super::startup::may_hold_under_temp(&op)
             && matches!(f.failure, Failure::WaitForChange(..) | Failure::Replan)
-            && !self.clear_window_temp(env, &op)?
         {
+            self.clear_window_temp(env, &op)?
+        } else {
+            WindowTemp::Clear
+        };
+        if window != WindowTemp::Clear {
             let why = match &f.failure {
                 Failure::WaitForChange(_, why) => why.clone(),
                 _ => "its place is not as expected".into(),
             };
             op.attempt = op.attempt.saturating_add(1);
+            // R24 (b) holds everything else while the window stands, so it
+            // must end (the lead's ruling of 2026-12-06 on seed 23768):
+            // after `WINDOW_TRIES` tries the file taken aside goes back at
+            // a free name (its own, or beside it as a conflict copy;
+            // `delete_put_back`, I1/I2; for a download whose exchange
+            // stands, beside it as a recorded copy with its own pictures,
+            // `download_examine`), the window closes and the node is
+            // planned again from what is there. Only a put-back the disk
+            // refuses keeps the window, tried again with a backoff that
+            // grows to the slow period: nothing else can go on on that
+            // disk anyway.
+            //
+            // Not so for a download's own bytes under the temporary name
+            // (before its exchange): nothing was taken aside, and putting
+            // them "back" made a conflict copy of Hearth's current content
+            // on every cycle (I9; review 20, M1). The download is given up
+            // instead, as E29 gives up one before its swap: `Aborting`,
+            // its temp file named in the journal and cleared by a later
+            // pass (`step_clear_temp`), after which the node is planned
+            // again. `Aborting` is outside the window, so other work runs.
+            let mut cap_ms = self.cfg.backoff_cap_ms;
+            if op.attempt >= WINDOW_TRIES && window == WindowTemp::OwnBytes {
+                self.runtime.remove(&op.id);
+                // Planned again once the temp file is gone, not listed:
+                // nothing of the person's is in question.
+                self.after_abort.remove(&op.id);
+                let op = self.clearing_temp(env, op, now);
+                return self.commit(vec![Write::PutOp(op)]);
+            }
+            if op.attempt >= WINDOW_TRIES {
+                if let Some(rec) = self.rec(op.node)?
+                    && let Some(l) = rec.local.clone()
+                    && let Some(target) = self.path(op.node)?
+                {
+                    // A download whose exchange stands (its own file at
+                    // the target) keeps the replaced file beside it with
+                    // its own pictures (`download_examine`'s
+                    // `keep_beside`); anything else goes back by name.
+                    let out = if op.kind == OpKind::Download
+                        && op.state == OpState::Swapped
+                        && self.download_at_target(env, &op, &target)?
+                    {
+                        self.download_examine(env, op.clone(), &rec, true)?
+                    } else {
+                        self.delete_put_back(env, &op, &l, &target, None)?
+                    };
+                    if !matches!(out, Outcome::Fail(_)) {
+                        self.runtime.remove(&op.id);
+                        return self.after_outcome(env, &op, out);
+                    }
+                }
+                cap_ms = self.cfg.problem_retry_s.saturating_mul(1000);
+            }
             let ms = backoff_ms(
                 op.attempt,
                 self.cfg.backoff_base_ms,
-                self.cfg.backoff_cap_ms,
+                cap_ms,
                 env.random.next_u64(),
                 None,
             );
@@ -1623,7 +1748,7 @@ impl<S: Store> Engine<S> {
     /// R24 (c): an operation between its swap and its check (a download,
     /// or a removal from the disk) leaves the journal only once nothing is
     /// under its temporary name. This clears that name for an operation
-    /// that cannot go on, and says whether it is clear. What is there is
+    /// that cannot go on, and says what is left there. What is there is
     /// told apart by its identity: the file a download wrote holds bytes
     /// Hearth has, and is removed; anything else is the replaced or the
     /// deleted file, not yet examined, which is never unlinked nor moved
@@ -1631,18 +1756,41 @@ impl<S: Store> Engine<S> {
     /// it under its journalled temporary name, and tries the check again.
     /// Only a double fault, a crash in the window and a lost database,
     /// takes it to `.hearthsync/recovered/` (R24 (e), `adopt_orphan_temps`).
-    fn clear_window_temp(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<bool> {
+    fn clear_window_temp(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<WindowTemp> {
         let temp = layout::temp_for(op.id);
         let meta = match self.outside(env)?.fs.stat(&temp) {
-            Ok(None) => return Ok(true),
+            Ok(None) => return Ok(WindowTemp::Clear),
             Ok(Some(m)) => m,
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(WindowTemp::Held),
         };
         let downloaded = self.store.transfer(op.id)?.and_then(|t| t.new_file_id);
         if op.kind == OpKind::Download && downloaded == Some(meta.file_id) {
-            return Ok(remove_temp_durably(self.outside(env)?, &temp).is_ok());
+            return Ok(if remove_temp_durably(self.outside(env)?, &temp).is_ok() {
+                WindowTemp::Clear
+            } else {
+                WindowTemp::OwnBytes
+            });
         }
-        Ok(false)
+        Ok(WindowTemp::Held)
+    }
+
+    /// Whether the file at `target` is the one this download wrote (its
+    /// `new_file_id`): its exchange was made and stands.
+    fn download_at_target(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        target: &LocalPath,
+    ) -> EngineResult<bool> {
+        let written = self.store.transfer(op.id)?.and_then(|t| t.new_file_id);
+        let at = self
+            .outside(env)?
+            .fs
+            .stat(target)
+            .ok()
+            .flatten()
+            .map(|m| m.file_id);
+        Ok(written.is_some() && at == written)
     }
 
     /// A present entry from a refusal goes into the remote picture by the
@@ -1661,7 +1809,12 @@ impl<S: Store> Engine<S> {
     /// that no planned step reaches, and the mounts answer that follows
     /// makes that same id the share's root. The rule stays because it is
     /// 5.2 stated plainly, not a repair after the fact.
-    fn take_in_entry(&mut self, env: &mut Env<'_>, n: NodeId, e: &Entry) -> EngineResult<()> {
+    pub(super) fn take_in_entry(
+        &mut self,
+        env: &mut Env<'_>,
+        n: NodeId,
+        e: &Entry,
+    ) -> EngineResult<()> {
         if e.parent.is_none() && !self.store.mounts()?.iter().any(|m| m.root_remote == e.id) {
             return Ok(());
         }
@@ -2695,7 +2848,7 @@ impl<S: Store> Engine<S> {
         rec: &NodeRecord,
     ) -> EngineResult<Outcome> {
         if op.state == OpState::Swapped {
-            return self.download_examine(env, op, rec);
+            return self.download_examine(env, op, rec, false);
         }
         let n = op.node;
         let temp = layout::temp_for(op.id);
@@ -2749,6 +2902,34 @@ impl<S: Store> Engine<S> {
                 // stayed listed until the person moved their file away.
                 op.state = OpState::Swapped;
                 Ok(Outcome::Continue(vec![Write::PutOp(op)]))
+            } else if at_temp.is_some()
+                && at_target.is_none()
+                && op.target_name.is_none()
+                && let Some(l) = rec.local.clone()
+            {
+                // The exchange was made (the file it took out is under the
+                // temporary name) and the person removed the downloaded
+                // file from the target since. Nothing is at the place to
+                // examine against, so the swap is not kept: the file taken
+                // out goes back at its free name, as a removal's does
+                // (`delete_put_back`; I2), and the node is planned again
+                // from the pictures as they are then (3.5). Left as a
+                // place not as expected, the operation held the file under
+                // its temporary name and was tried again every few minutes
+                // for ever (the simulator's seed 23768, I7).
+                let same = self
+                    .outside(env)?
+                    .fs
+                    .stat(&temp)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|m| {
+                        m.file_id == l.file_id && m.size == l.size && m.mtime_ns == l.mtime_ns
+                    });
+                let synced = l
+                    .hash
+                    .filter(|h| same && rec.synced.as_ref().is_some_and(|s| s.hash == Some(*h)));
+                self.delete_put_back(env, &op, &l, &target, synced)
             } else {
                 fail(Fail::replan().rescan(rec.local.as_ref().and_then(|l| l.parent)))
             }
@@ -2831,7 +3012,7 @@ impl<S: Store> Engine<S> {
                     // other operation comes between the swap and step 5.
                     op.state = OpState::Swapped;
                     self.commit(vec![Write::PutOp(op.clone())])?;
-                    self.download_examine(env, op, rec)
+                    self.download_examine(env, op, rec, false)
                 }
                 Err(FsError::InUse) => {
                     // Another program holds the file open, and the disk
@@ -2990,6 +3171,16 @@ impl<S: Store> Engine<S> {
     /// Steps 5 and 6 of 3.7: what was replaced is examined. The synced
     /// content is taken away (`download_take_away`); anything else is a
     /// version nobody has, kept beside the target as a conflict copy (I2).
+    ///
+    /// `keep_beside` is R24 (b)'s end after `WINDOW_TRIES` (`fail_op`):
+    /// the take-away was refused at every try, so the replaced file is
+    /// kept beside as a conflict copy whatever its content, with its own
+    /// node and local picture, and the download is recorded done. Put
+    /// back by name alone, the copy kept the file identity the node's
+    /// local picture still named, so the scan read it as the person's
+    /// rename of the file: the rename went to Hearth, Hearth's current
+    /// content came down into the copy, and the next window made a
+    /// second copy (I9; review 20, M1, `.work/scn-rc26-v4.log`).
     // The check of what a swap replaced, 3.7's steps 5 and 6 in order: R24
     // lets nothing come between them, and so does the text.
     #[allow(clippy::too_many_lines)]
@@ -2998,6 +3189,7 @@ impl<S: Store> Engine<S> {
         env: &mut Env<'_>,
         op: OpRow,
         rec: &NodeRecord,
+        keep_beside: bool,
     ) -> EngineResult<Outcome> {
         let temp = layout::temp_for(op.id);
         let Some(mut t) = self.store.transfer(op.id)? else {
@@ -3061,7 +3253,7 @@ impl<S: Store> Engine<S> {
                 let is_synced = synced_old
                     || (old_hash.is_some()
                         && rec.synced.as_ref().is_some_and(|s| s.hash == old_hash));
-                if is_synced || old_hash == new_hash {
+                if !keep_beside && (is_synced || old_hash == new_hash) {
                     return self.download_take_away(env, op, rec, old_hash, old_hash == new_hash);
                 }
                 let Some(parent) = l.parent else {
@@ -3432,6 +3624,20 @@ impl<S: Store> Engine<S> {
             if !creation_as_planned(&op, &rec) {
                 return fail(Fail::replan());
             }
+        }
+        // Moved or renamed since the plan, before the creation was asked
+        // for (no finish sent): it is planned again from the file's place
+        // now (a read found it moved: `creations_moved`), a session
+        // already started aborted first (R26, by `fail_op`). Read from
+        // its new place and made at the old one, a file the person moved
+        // into a folder held out of sync during its upload was put on
+        // Hearth where the device no longer had it (the simulator's seed
+        // 23466).
+        if op.kind == OpKind::UploadNew
+            && matches!(op.state, OpState::Planned | OpState::Transferring)
+            && self.creations_moved.remove(&op.node)
+        {
+            return fail(Fail::replan());
         }
         // 3.5's creation row, heard before the creation is sent (the
         // simulator's seed 23187, after a restore). Only for the file as
@@ -4309,6 +4515,17 @@ impl<S: Store> Engine<S> {
         // folder Hearth holds at the planned name with it.
         let at_target = l.parent == op.target_parent
             && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name));
+        // A folder the device has seen renamed since the plan to a name
+        // Hearth refuses is never made under the old one: it is planned
+        // again, and listed for its name (the simulator's seed 23595:
+        // renamed to `.htaccess`, the making of `d11` went out, was refused
+        // `e2ee_required`, and the folder was listed for that; the lead's
+        // ruling: the name's refusal wins). Only for a refused name: a
+        // folder made under a name other than its own on the device (a
+        // held name's stand-in) is made as planned.
+        if crate::names::remote_refusal(&l.name, self.name_limit()).is_some() {
+            return fail(Fail::replan());
+        }
         // At a later try the same adoption is made above, after the feed
         // was read since the try (`settle_creation_before_sending`); here
         // it would only come before that read (the review's mutant

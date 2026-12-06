@@ -813,6 +813,22 @@ impl<S: Store> Engine<S> {
                 claimed[i] = Some(c);
                 seen.insert(c);
                 self.leave_missing(c, &mut batch)?;
+                // A file whose creation is in the journal and not yet
+                // asked to be made (its finish not sent): it is created
+                // where it is now, not where it was planned (the
+                // simulator's seed 23466: moved into the person's folder
+                // at a share's place during its upload, it was read from
+                // there and made on Hearth at the place it left, where the
+                // device no longer had it).
+                if self.store.ops_of_node(c)?.iter().any(|o| {
+                    o.kind == crate::tree::OpKind::UploadNew
+                        && matches!(
+                            o.state,
+                            crate::tree::OpState::Planned | crate::tree::OpState::Transferring
+                        )
+                }) {
+                    self.creations_moved.insert(c);
+                }
             }
         }
         // Rule 2 is path continuity for what an editor saves by a new file,
@@ -1737,10 +1753,21 @@ impl<S: Store> Engine<S> {
     /// download of a file Hearth has, or the removal of one Hearth no
     /// longer has. The folder of its place is listed, the place looked at,
     /// and the folder's permission read (`Fs::may_write_in`). Only when all
-    /// three allow it is the item woken (planned again); its listing stays
-    /// until the write is done. So a place still closed costs no request at
-    /// a settled point (R46), and one opened again with no watcher event is
-    /// tried within one slow period, not at the full rescan hours later.
+    /// three allow it is the item woken (planned again), and its listing
+    /// ends with the denial it reported: the item is decided afresh, and
+    /// listed again if the write is refused again. So a place still closed
+    /// costs no request at a settled point (R46), and one opened again with
+    /// no watcher event is tried within one slow period, not at the full
+    /// rescan hours later.
+    ///
+    /// The listing goes here, not when the write is done, because a listed
+    /// item is one that cannot sync to every other decision
+    /// (`Planner::cannot_sync`): an item whose new name it holds is listed
+    /// `name_clash` against it, and an item that waits for that one keeps
+    /// it from moving, so the write never came and the `denied` listing
+    /// stood for good after the denial ended (the simulator's seed 23803:
+    /// two files whose names another device swapped, the edited one denied
+    /// here).
     ///
     /// Files the system refused the engine reading (`refused_reads`) and
     /// folders it refused listing (`unread`) are not looked at here: they
@@ -1770,6 +1797,7 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             if place_open(self.outside(env)?, &place) {
+                batch.push(Write::DelProblem(Subject::Node(n)));
                 batch.push(Write::MarkDirty(n));
             }
         }

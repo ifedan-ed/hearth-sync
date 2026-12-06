@@ -295,6 +295,19 @@ part 2), its copy here leaves (its content is a current file on Hearth
 under the ignored name; or, edited, it goes up as a new file under the
 old name), and the entry on Hearth is outside sync (listed
 `engine_name` if the name is the engine's).
+| Code | True when |
+| --- | --- |
+| `name_refused:<reason>` | Hearth refuses the name, `<reason>` as sync-api 13. |
+| `device_refused:windows_character`, `windows_trailing`, `windows_reserved`, `device_too_long` | The device's volume cannot hold the name (sync.md 3.8). |
+| `name_clash` | Another item in the folder has the same name on this device (case or normalisation). |
+| `engine_name` | A remote `.hearthsync` or `*.hearthtmp` at the sync root. |
+| `read_only_edit`, `read_only_create`, `read_only_move` | The mount lacks the right (sync.md 3.5, Permissions). |
+| `refused:<code>` | Hearth refused writes there (`locked`, `quota`, `virus`, `forbidden`). |
+| `denied` | The device's file system denied access. |
+| `no_longer_shared` | Kept local after a share left (sync.md 4.2). |
+| `other_name` | One item held under two names because one side cannot take the other's name (Hearth renamed it to a name this device cannot hold, or the person renamed it to a name Hearth refuses): the refused name is listed with its reason, the other with this code. True while exactly one side holds the path. |
+| `inside_listed` | Inside a listed folder on the device or on Hearth, or, for a node with neither picture, by its base (the folder's listing covers it; a runner need not list it separately; seed 23415). |
+| `transient:<kind>` | A problem that passes on its own (a hash mismatch being retried); accepted at any step, excuses nothing at `Settled`. |
 
 ## Scenario ops the runner must honour
 

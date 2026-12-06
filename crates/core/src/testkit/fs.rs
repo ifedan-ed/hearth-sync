@@ -184,6 +184,10 @@ pub struct FakeFs {
     pub fail_at: Option<(usize, FsError)>,
     /// The next call of this name fails with this error, once.
     pub fail_call: Option<(&'static str, FsError)>,
+    /// Every call of these names fails with its error, for as long as it
+    /// is listed: a disk refusing two kinds of call at once, which one
+    /// `fail_call` re-armed between steps cannot give within one step.
+    pub refuse_calls: Vec<(&'static str, FsError)>,
     /// The next call to the computer's trash takes effect and then answers
     /// this error, once: the process stopped inside the call, after the
     /// system had finished it (review 2026-11-29 finding 15).
@@ -294,6 +298,7 @@ impl FakeFs {
             calls: Vec::new(),
             fail_at: None,
             fail_call: None,
+            refuse_calls: Vec::new(),
             trash_answer_lost: None,
             denied: Vec::new(),
             read_only: Vec::new(),
@@ -711,6 +716,9 @@ impl FakeFs {
             && let Some((_, e)) = self.fail_call.take()
         {
             return Err(e);
+        }
+        if let Some((_, e)) = self.refuse_calls.iter().find(|(n, _)| *n == name) {
+            return Err(e.clone());
         }
         match self.fail_next.take() {
             Some(e) => Err(e),

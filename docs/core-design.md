@@ -171,7 +171,9 @@ were kept: either reading without one). One rule, no guess:
   one), and only the folder's own read shows what is gone from it.
 - A mount's folder seen missing (read gone, so listed
   `mount_root_missing`; the scans' note of it, `absent_roots`, comes back
-  from that listing at a start while the folder has a base) is found
+  from that listing at a start, with or without the folder's base: a
+  restore of Hearth drops the base and not the note (seed 24037), and a
+  replaced root confirmed takes the listing away with the note) is found
   again at its place as the known folder only by a known child by number
   and content: put back whole, it is the mount's again, planned again
   and read through. A folder made at its place after it was seen
@@ -1038,7 +1040,12 @@ A hold keeps names and moves, never unsent content.
      such operations together, at the step of the first one found (the
      plan pass that follows the news plans nothing of a node in the
      journal; `turn_back_overtaken_approvals`; looked for only at an
-     operation's own step, never per pass: the seventh review's F4; an
+     operation's own step, never per pass: the seventh review's F4; and
+     once after a pass that journaled anything, at the first step of a
+     counted change not begun, while an approval carries anything: a
+     pass cut at the budget journaled the few removals with no operation,
+     under the line, and the first went before the rest were turned
+     back, `rc12_c3`; an
      approval's mark is looked for in every mount, as the item may have
      left the one it was approved in, `overtaken_marks`; and so is an
      operation whose counted item left the mount it was counted in,
@@ -1092,6 +1099,18 @@ A hold keeps names and moves, never unsent content.
      time the machine ran counts; a count the guard asks about keeps no
      reading and does not run out while the question stands (R1, Maintainer
      2026-11-28: "fewer questions").
+  7. A resync of a mount whose server past is not the device's (a
+     restore's epoch, `ahead`, `invalid`, a write refused 412 `epoch`,
+     R22 part 2; not a share that comes back, point 6) voids the guard
+     of that mount whole (`Engine::resync_after_restore`): its
+     counts, what approvals carry, a question or an answer naming it
+     (`Engine::void_mass_guard_of`). An answer is taken at the step after
+     it (`Engine::take_mass_answer`), and nothing is planned on it
+     before the feed of each mount the question named is read to its
+     end, since a paused engine reads nothing (a restore answers 410
+     `epoch` there): an answer
+     given after a restore removed what Hearth held again (the
+     simulator's seed 23863, the lead's ruling of 2026-12-06).
   Seen from outside (the property `r1_never_more_than_the_line_between_two_answers`):
   between two answers taken for a mount and side, no more than the line
   is removed or overwritten there without a question, and no question
@@ -1374,7 +1393,12 @@ recovery reads, durable. In practice:
    rule and its outside check are one rule (review 2026-11-29 delta, F2;
    docs/decisions.md). Its own rows from an earlier step are on it, so they are
    durable before its first call; anything it commits during the step is
-   on it too, so a later call of the same step flushes first.
+   on it too, so a later call of the same step flushes first. A call
+   the step makes for another item than its own goes by rule 1 alone
+   (`Engine::outside_for_another`): the resync that a 412 `epoch` of the
+   step's write starts removes the temporary file of each other download
+   of the mount, whose last range's rows may be pending (the simulator's
+   seeds 23805 and 23589).
    An id counter written with a batch (`MetaKey::NextNode` and its kin,
    `WriteAbout::Counter`) counts as nothing: no call reads it, and it is
    in the batch whose rows use its ids, so a cut that loses it loses
@@ -1851,7 +1875,7 @@ Errors by class, which is what the engine acts on:
 | `FsError` | From | The engine |
 | --- | --- | --- |
 | `NotFound`, `Exists`, `NotEmpty`, `NotAFolder` | the plain cases | plans the item again |
-| `PermissionDenied` | access refused, a read-only volume | lists the item; a download, a folder to make (a mount's own folder included, at its mount's path) or a removal refused so is planned again when a read of the folder it acts in succeeds, or on the slow timer once a look at the disk alone (the folder listed, the place looked at, `may_write_in` true) finds it open, never with a request before that; the listing stays until the write is done (E39, E47, E81, R46) |
+| `PermissionDenied` | access refused, a read-only volume | lists the item; a download, a folder to make (a mount's own folder included, at its mount's path) or a removal refused so is planned again when a read of the folder it acts in succeeds, or on the slow timer once a look at the disk alone (the folder listed, the place looked at, `may_write_in` true) finds it open, never with a request before that; that look ends the listing (an item listed is one that cannot sync to the other decisions, so a name it held from an item that waited on it kept the write from coming: seed 23803), a read of the folder keeps it until the write is done (E39, E47, E81, R46) |
 | `NameNotHoldable` | the volume refuses the name (too long, a character it cannot hold) | lists the item |
 | `InUse` | a sharing violation (another program holds the item open) | tries again with backoff once; at the second refusal in a row lists the item `in_use` and tries it again on the slow timer and on any read of its folder (3.10); a refused swap or rename moved nothing, so a download waits before its swap with its bytes and is never written into the file |
 | `Io(text)` | anything else, with the system's words | tries again with backoff |
