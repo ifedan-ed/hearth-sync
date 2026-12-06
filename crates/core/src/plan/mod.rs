@@ -849,13 +849,22 @@ impl<'a> Planner<'a> {
         // review's search, seed 220727: `a/p/q` moved into `Team/s/v`,
         // which the person had moved into `Club`, then `Club` left; `q`
         // waited for `v` to be made on Hearth, and was listed `Stuck`).
-        if let (Some(l), Some(_)) = (&rec.local, &rec.synced)
+        // Only the person's move: the base was in the node's own mount. A
+        // node whose entry Hearth moved out of the share (feed rule 4: its
+        // mount is home's, its base still in the share's folder) and that
+        // the person renamed there follows Hearth, planned as any item
+        // (98ddfe5's rule for `Departed`); taken for a move into the
+        // departed share, its entry in home was deleted, the only live
+        // copy left in a folder no longer synced (the fifteenth review's
+        // F1, `tests::rc21_leaving`). As for a move across mounts below.
+        if let (Some(l), Some(s)) = (&rec.local, &rec.synced)
             && let Some(p) = l.parent
             && let Some(prec) = self.store.node(p)?
             && ((prec.mount != rec.mount
                 && self.mounts.get(&prec.mount).is_some_and(MountRow::has_left))
                 || self.left_with_a_departed_folder(&rec)?)
             && self.local_place(&rec) != view::base_place(&rec)
+            && self.base_mount(s)?.is_none_or(|bm| bm == rec.mount)
         {
             return self.split_local(&rec);
         }

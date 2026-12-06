@@ -57,6 +57,18 @@ rc19 B1, now failing its unlink once instead of the trash call). R52's
 outside, `no_trash` and stop tests run on a mount of kind `external`
 (`Ext`), as R56 has them.
 
+## 2026-12-06: F5's split only for the person's own move (the fifteenth review's F1)
+
+- The F5 split (a move by the person into a share's folder, the share
+  gone before the move ran) now also asks where the base was: only a
+  node whose base is in its own mount is the person's move. A node whose
+  entry Hearth moved out of the share (its mount home's by feed rule 4,
+  its base still in the share's folder), renamed by the person inside
+  the share, follows Hearth, planned as any item, as for a move across
+  mounts (`base_mount`). Taken for the person's move, the device deleted
+  home's entry and left the only live copy in a folder no longer synced
+  (k = 0 to 6 at 4c757c7). Scene `tests::rc21_leaving`.
+
 ## 2026-12-06: an item only on the device below a departed share's folder is counted in its folder's mount (the rc20 family's last I10 cases)
 
 - What the person moved into a share's folder before the share left is
