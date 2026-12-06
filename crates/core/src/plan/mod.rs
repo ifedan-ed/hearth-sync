@@ -634,12 +634,11 @@ impl<'a> Planner<'a> {
     /// Hearth's file, waiting for it, never came back.
     ///
     /// The listing and the mount's rights are both asked (the review's
-    /// mutants `refused-delete-no-problem` and `refused-delete-no-perm`):
-    /// widened past the ruled case (a delete the mount forbids, listed so),
-    /// a new item would step aside as a conflict copy for a holder whose
-    /// delete is not known to be undone; narrowed so, the new item keeps
-    /// its `name_clash` listing and both stay where they are (I10), the
-    /// safe side.
+    /// mutants `refused-delete-no-problem` and `refused-delete-no-perm`,
+    /// which widen the test): widened past the ruled case (a delete the
+    /// mount forbids, listed so), a new item would step aside as a
+    /// conflict copy for a holder whose delete is not known to be undone.
+    /// That harm is argued, not shown: no scene builds it.
     fn refused_delete_comes_back(&self, holder: &NodeRecord) -> bool {
         holder.local.is_none()
             && holder.synced.as_ref().is_some_and(|s| s.kind == Kind::File)

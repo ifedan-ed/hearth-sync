@@ -1456,3 +1456,22 @@ fn regression_r1_a_counted_change_moves_to_the_mount_it_is_carried_out_in() {
         panic!("{e}");
     }
 }
+
+/// The property's shrunk case on GitHub at dc9d29f (Ubuntu): a question
+/// named 7 files of the share against a line of 6.
+#[test]
+fn regression_r1_a_question_never_names_more_than_its_line() {
+    let acts = [
+        Act::WebRemove(true, 2),
+        Act::Settle,
+        Act::WebRestore(2),
+        Act::Steps(1),
+        Act::Steps(9),
+        Act::WebRemove(true, 6),
+        Act::Unreached(1, 1),
+        Act::WebRemove(true, 6),
+    ];
+    if let Err(e) = r1_case(0, 1000, &acts, true) {
+        panic!("{e}");
+    }
+}

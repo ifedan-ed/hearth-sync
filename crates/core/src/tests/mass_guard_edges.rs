@@ -296,6 +296,83 @@ fn a_new_file_at_the_place_of_a_counted_file_moved_away_is_counted() {
     );
 }
 
+/// The twin of the R1 property's case on the Ubuntu runner at dc9d29f
+/// (`props_r1::regression_r1_a_question_never_names_more_than_its_line`):
+/// the answer drops the mark of a node that is gone and whose file the
+/// question showed under its node now, and no other. Here the counted
+/// file moved away keeps its node, so its mark at the old place stays
+/// through the answer, beside the new file at that name, which the answer
+/// approves under its own node.
+#[test]
+fn the_answer_keeps_the_mark_of_a_counted_file_moved_away_from_a_place_shown() {
+    let (mut w, mut e, names) = super::e54_e61::many_in_d(62_141, 200);
+    for nm in &names[..50] {
+        w.remote
+            .client_write(&["d", nm.as_str()], format!("web {nm}").as_bytes());
+    }
+    e.notify(Event::RemoteHint);
+    assert!(
+        run_to_question(&mut w, &mut e).is_none(),
+        "50 is not above 50"
+    );
+    let first = names[0].as_str();
+    w.remote
+        .client_move(&["d", first], &["d", "moved away.txt"]);
+    w.remote
+        .client_write(&["d", first], b"a new file at the old name");
+    e.notify(Event::RemoteHint);
+    assert!(
+        run_to_question(&mut w, &mut e).is_none(),
+        "a move and a new file"
+    );
+    w.remote
+        .client_write(&["d", first], b"the new file replaced");
+    e.notify(Event::RemoteHint);
+    let v = run_to_question(&mut w, &mut e).expect("51 of 201: R1 asks");
+    let moved = e
+        .observe()
+        .expect("ok")
+        .nodes
+        .iter()
+        .find(|n| {
+            n.local
+                .as_ref()
+                .is_some_and(|l| l.name.as_str() == Some("moved away.txt"))
+        })
+        .map(|n| n.node);
+    let home = crate::ids::MountId("home".into());
+    let marked = |e: &Engine<MemStore>, n| {
+        e.store()
+            .mass_counted(&home, crate::tree::Side::Local, n)
+            .expect("ok")
+            .is_some()
+    };
+    let moved = moved.expect("the file moved away is on the device");
+    assert!(
+        marked(&e, moved),
+        "the file moved away is counted (its replace)"
+    );
+    e.approve_mass_change(v.token);
+    // Until the answer is taken (its approvals written).
+    for _ in 0..BOUND {
+        if !e
+            .store()
+            .mass_approved_nodes(&home, crate::tree::Side::Local)
+            .expect("ok")
+            .is_empty()
+        {
+            break;
+        }
+        let _ = e.step(&mut w.env()).expect("ok");
+    }
+    assert!(
+        marked(&e, moved),
+        "the mark of a file moved away, its node still here, stays through the answer"
+    );
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+}
+
 /// The eighth review's F5, mutant T1: a download turned back part way
 /// whose temp file cannot be removed yet stays in the journal, clearing
 /// it, and until it has left no pass plans. As
