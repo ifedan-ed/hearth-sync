@@ -2523,12 +2523,16 @@ impl<S: Store> Engine<S> {
                     return Ok(Outcome::Continue(vec![Write::PutOp(op)]));
                 };
                 // A file Hearth has no hash of (R19) is checked at the end
-                // against the bytes received, as they were written: the
-                // ranges written in an earlier run of the engine are not
-                // known, so its download starts again from the first byte.
-                // A narrow exception to 3.6's resume at the first missing
-                // range, for such files only, by the lead's ruling (a) of
-                // 2026-12-06: it costs bandwidth, never content.
+                // against the bytes received, as they were written
+                // (`OpRuntime::received`). When the ranges written do not
+                // match the bytes it holds, the download starts again from
+                // its first byte, once: Hearth's hash went in the middle of
+                // a run, and the ranges written while it was known were not
+                // hashed into `received` (the eighteenth review's S1,
+                // `tests::rc24r_scenes`). A restart reaches no such state:
+                // `start_recover` already sets an unhashed download back to
+                // byte 0 (review note 26), which the lead's ruling (a) of
+                // 2026-12-06 confirms.
                 let received = self
                     .runtime
                     .get(&op.id)
