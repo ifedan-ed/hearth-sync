@@ -530,6 +530,56 @@ fn review14_a_read_before_the_restore_observes_nothing_after_it() {
     );
 }
 
+/// Review 14's last mutant (`seen-person-kept`): what the engine could
+/// read stops counting once the person acts on the path. `f` (`c5`, as on
+/// Hearth, no row yet) is readable at an engine step, then denied; the
+/// person deletes it and makes it again with the same bytes, which the
+/// disk never lets the engine read; a row taken up for it is I3's.
+#[test]
+fn sim_23211_a_file_made_again_under_a_deny_was_not_observed() {
+    let start = World {
+        hearth: vec![("f", "c5", 1)],
+        disk: vec![("f", "c5")],
+        ..World::default()
+    };
+    let gone = World {
+        disk: Vec::new(),
+        ..start.clone()
+    };
+    let person = |act: Act| Event::Person {
+        side: Side::Device(DEVICE.into()),
+        act,
+        applied: true,
+    };
+    let t = trace(
+        &start,
+        vec![
+            (sends(home_read()), start.clone()),
+            (fault(FaultOp::Deny("f".into())), start.clone()),
+            (person(Act::Delete { path: "f".into() }), gone),
+            (
+                person(Act::Create {
+                    path: "f".into(),
+                    content: "c5".into(),
+                }),
+                start.clone(),
+            ),
+            (
+                commit(),
+                World {
+                    synced: vec![("f", "c5", 1)],
+                    ..start.clone()
+                },
+            ),
+        ],
+    );
+    one(
+        &t,
+        Guarantee::I3,
+        "only when the device's file and Hearth's entry both had it",
+    );
+}
+
 /// R4 (review 14's finding 3, the control for 73114's rule): a synced
 /// file `f`, Hearth's entry of it at its own name, listed `name_clash`
 /// on the device. No other item in its folder has its name; the only

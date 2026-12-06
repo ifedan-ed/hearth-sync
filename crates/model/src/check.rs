@@ -6845,9 +6845,14 @@ impl DepartedShares {
                     d != device || !is_within(&nfc_path(folder), &nfc_path(path))
                 });
             }
+            // A root replaced, or a database lost: the device keeps no
+            // record that the folder was a mount's, and syncs it as after
+            // a lost database (I12, R5: "what is only on the device is
+            // uploaded"; the simulator's seed 23427: Desk heard the share
+            // leave, lost its database, and sent the folder up).
             Event::Fault {
                 device,
-                fault: FaultOp::RootReplaced,
+                fault: FaultOp::RootReplaced | FaultOp::DbDeleted,
             } => self.watched.retain(|(d, _, _)| d != device),
             _ => {}
         }
