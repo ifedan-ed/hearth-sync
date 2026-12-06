@@ -407,6 +407,20 @@ pub struct Engine<S: Store> {
     /// node that is done (the step went through after all). In memory,
     /// as the count is.
     held_up_outside: BTreeSet<NodeId>,
+    /// Files with a creation in the journal whose finish was not sent
+    /// (`UploadNew`, `Planned` or `Transferring`) which a read found moved
+    /// or renamed since the plan: the creation is planned again from where
+    /// the file is now, never made at the place it left
+    /// (`exec::op_upload`). In memory: after a start, a creation not yet
+    /// sent is kept as tried and finds a file away from its planned place
+    /// by itself (`creation_as_planned`), and a move the store had not
+    /// recorded is found again by the start's full scan. Not covered: a
+    /// session under way whose move the store recorded just before a stop
+    /// (the mark is lost with the process, and the file is made at the
+    /// planned place, as without the mark). A mark left
+    /// by an operation that ended otherwise costs the node's next creation
+    /// one plan more, once.
+    creations_moved: BTreeSet<NodeId>,
     absent_roots: BTreeSet<NodeId>,
     /// Transfers whose bytes did not hash to what they should, per node:
     /// what was being moved and how often in a row (`exec::Mismatch`).
@@ -643,6 +657,7 @@ impl<S: Store> Engine<S> {
             hash_tries: BTreeMap::new(),
             changed_again: BTreeMap::new(),
             held_up_outside: BTreeSet::new(),
+            creations_moved: BTreeSet::new(),
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
             refused: BTreeMap::new(),
@@ -987,6 +1002,18 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
+        // The hold of a mount's folder the person removed ends with the
+        // old root (the ruling of 2026-12-02, point 1): its listing goes in
+        // the same batch, so that no start reads it back as a folder noted
+        // gone from the new root, kept back for good (E56).
+        for p in self.store.problems()? {
+            if p.kind == ProblemKind::MountRootMissing {
+                if let Subject::Node(n) = &p.subject {
+                    self.with_problem.remove(n);
+                }
+                b.push(Write::DelProblem(p.subject));
+            }
+        }
         for n in self.store.all_nodes()? {
             b.push(Write::DelSynced(n));
             b.push(Write::MarkDirty(n));
@@ -1216,6 +1243,7 @@ impl<S: Store> Engine<S> {
         self.hash_tries.remove(&n);
         self.changed_again.remove(&n);
         self.held_up_outside.remove(&n);
+        self.creations_moved.remove(&n);
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);
         self.ignored_names.remove(&n);
