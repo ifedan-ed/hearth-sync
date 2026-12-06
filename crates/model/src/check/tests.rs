@@ -496,6 +496,36 @@ fn sim_23211_a_file_read_before_its_path_was_denied_was_observed() {
     );
 }
 
+/// Review 14 on 1a2d41f, the control for 23211's `seen` cleared at a
+/// restore: the engine read `f` (`c5`) before Hearth was restored; after
+/// the restore the disk denies `f` before any engine step, the row is
+/// dropped and written again. The read before the restore is no
+/// observation since the base was lost (R22 part 2), so the row is I3's.
+#[test]
+fn review14_a_read_before_the_restore_observes_nothing_after_it() {
+    let synced = World {
+        hearth: vec![("f", "c5", 1)],
+        disk: vec![("f", "c5")],
+        synced: vec![("f", "c5", 1)],
+        ..World::default()
+    };
+    let dropped = World {
+        synced: Vec::new(),
+        ..synced.clone()
+    };
+    let t = trace(
+        &synced,
+        vec![
+            (sends(home_read()), synced.clone()),
+            (Event::Admin(AdminOp::Restore), synced.clone()),
+            (fault(FaultOp::Deny("f".into())), synced.clone()),
+            (sends(home_read()), dropped),
+            (commit(), synced.clone()),
+        ],
+    );
+    one(&t, Guarantee::I3, "only when the device's file and Hearth's entry both had it");
+}
+
 /// R4 (review 14's finding 3, the control for 73114's rule): a synced
 /// file `f`, Hearth's entry of it at its own name, listed `name_clash`
 /// on the device. No other item in its folder has its name; the only
