@@ -70,6 +70,7 @@ mod rc21_leaving;
 mod rc21_lock_until;
 mod rc22_r56_matrix;
 mod rc23_review;
+mod rc24_former_kills;
 mod rc24_guard_survivors;
 mod rc24_restore_in_flight;
 mod rc24_review17;

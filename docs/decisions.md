@@ -44,7 +44,15 @@ circle planned otherwise and never sent), and rv8_replay's trash scene on
 an external mount (TR1). Terms answered at the code as keeping more:
 `adopt-unplanned`, the three `folder-adopt` terms and the two
 `refused-delete` terms. RC11-F1 is equivalent (the answered count has no
-quiet reading between the answer and the pass that takes it). The
+quiet reading between the answer and the pass that takes it).
+A11, A-wait and W1 (wake targets) and RC-P1 survived their old killers
+because later code made the term redundant in those scenes (the
+once-per-stall decision of every waiting node, plan_pass.rs `list_stuck`;
+the print check in `approvals_ended_by`); RR5's old scene settles between
+its edits. `tests::rc24_former_kills` kills each again: the wakes come
+with no stall, a pass cut at the operations budget counts an approved
+item whose print changed, and a save right after a write that went
+through is refused as a first refusal. The
 accounting file: .work/mutant-accounting-682a1c4.txt.
 
 ## 2026-12-06: a lock that outlives its named end waits for the slow retry (the seventeenth review, blocking)
