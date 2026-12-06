@@ -2,6 +2,51 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: an unhashed download's base is the bytes received, confirmed by the read (the simulator's seed 23078)
+
+Seed 23078 (fails on every engine from 284ffdc to 682a1c4 under the
+simulator since its outside-mount work; an engine fault, not a
+regression): a file of an outside storage renamed behind Hearth's back
+has no hash on Hearth (R19). Its download read the temp file back once
+and, with no Hearth hash to compare, took that read's hash for the base
+(exec.rs, the `Transferring` step's `op.expect_hash = Some(got)`). A read
+the disk altered (the simulator's `bitrot`) became a base the disk never
+held (I5; R27: a base only for content both sides had). sync.md 3.6 asks
+for a content observed twice, and R19 and 4.5 item 2 excuse only an
+alteration on the way from Hearth.
+
+Now the engine keeps a running hash of the bytes received and written
+(`OpRuntime::received`) and the read-back must equal it; otherwise
+nothing is placed and the download goes through `hash_mismatch`
+(backoff, listed after repeats) and starts again. The running hash is
+memory: an unhashed download cut by a restart starts again from byte 0,
+the lead's ruling (a) (an exception to 3.6's resume for such files only;
+bandwidth, never content). Downloads Hearth gives a hash of are as
+before. The test kit gains `FakeFs::bitrot_next_read_under`. Scenes
+`tests::r19_altered_read` (two), failing first on the head
+(.work/hC-scene-before.log), passing after (.work/hC-scene-after.log);
+the simulator's shrunk scene and the seed replay clean
+(.work/hC-replay-fix.log, hC-seed-fix.log).
+
+## 2026-12-06: the seventeenth review's F3 and F4, and the mutant accounting at 682a1c4
+
+Scenes for the review's surviving mutants, each killing its mutant:
+`tests::rc24_review17` (the 404 record: the club-first 22899 scene, a
+404 whose second mount is listed from the start, an entry moved to
+another mount between the 404 and the feed; a new file's refused read),
+`tests::rc24_restore_in_flight` (a restore while an outside storage's
+trash step or its undoing is held, with a failed call, a stop and a lost
+database at every disk call; a 404 heard before a restore),
+`tests::rc24_guard_survivors` (the guard's approvals ended by a clean
+plan and by a folder's downloads, a departed mount's count, a removal
+begun on the disk at a departure, a share's folder found back, a
+circle planned otherwise and never sent), and rv8_replay's trash scene on
+an external mount (TR1). Terms answered at the code as keeping more:
+`adopt-unplanned`, the three `folder-adopt` terms and the two
+`refused-delete` terms. RC11-F1 is equivalent (the answered count has no
+quiet reading between the answer and the pass that takes it). The
+accounting file: .work/mutant-accounting-682a1c4.txt.
+
 ## 2026-12-06: a lock that outlives its named end waits for the slow retry (the seventeenth review, blocking)
 
 The seventeenth review (c11e9a4..caa2fee): a 423 lock that outlasts the

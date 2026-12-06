@@ -1180,8 +1180,15 @@ ordinary backoff (`Failure::Retry`), never listed and never placed. Once
 whole, the temp file is hashed and compared with Hearth's hash. Where
 Hearth knows no hash (`hash: null`, contract 7, R19) there is nothing to
 compare it with: the file is verified by size and etag only, as the plan
-says (docs/sync.md 4.5 item 2), and the hash computed is recorded in the
-base as the content the device holds. The observation says so
+says (docs/sync.md 4.5 item 2). The hash recorded in the base is the
+hash of the bytes received and written, kept as they arrive
+(`OpRuntime::received`), confirmed by the read of the temp file: a read
+that gives other bytes (a fault of the disk) is never the base; nothing
+is placed and the download starts again, as a mismatch with Hearth's
+hash does (the simulator's seed 23078; R27, I5). Those received bytes are
+memory, so such a download cut by a restart starts again from its first
+byte: a narrow exception to 3.6's resume, which costs bandwidth, never
+content (the lead's ruling (a), 2026-12-06). The observation says so
 (`SyncedView::checked`, `Checked::SizeAndEtagOnly`, while Hearth's
 picture has no hash). When Hearth's hash comes for that etag, the
 planner compares it with the base's like any hash of Hearth
