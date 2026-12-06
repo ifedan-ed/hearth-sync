@@ -1038,7 +1038,12 @@ A hold keeps names and moves, never unsent content.
      such operations together, at the step of the first one found (the
      plan pass that follows the news plans nothing of a node in the
      journal; `turn_back_overtaken_approvals`; looked for only at an
-     operation's own step, never per pass: the seventh review's F4; an
+     operation's own step, never per pass: the seventh review's F4; and
+     once after a pass that journaled anything, at the first step of a
+     counted change not begun, while an approval carries anything: a
+     pass cut at the budget journaled the few removals with no operation,
+     under the line, and the first went before the rest were turned
+     back, `rc12_c3`; an
      approval's mark is looked for in every mount, as the item may have
      left the one it was approved in, `overtaken_marks`; and so is an
      operation whose counted item left the mount it was counted in,
@@ -1092,6 +1097,18 @@ A hold keeps names and moves, never unsent content.
      time the machine ran counts; a count the guard asks about keeps no
      reading and does not run out while the question stands (R1, Maintainer
      2026-11-28: "fewer questions").
+  7. A resync of a mount whose server past is not the device's (a
+     restore's epoch, `ahead`, `invalid`, a write refused 412 `epoch`,
+     R22 part 2; not a share that comes back, point 6) voids the guard
+     of that mount whole (`Engine::resync_after_restore`): its
+     counts, what approvals carry, a question or an answer naming it
+     (`Engine::void_mass_guard_of`). An answer is taken at the step after
+     it (`Engine::take_mass_answer`), and nothing is planned on it
+     before the feed of each mount the question named is read to its
+     end, since a paused engine reads nothing (a restore answers 410
+     `epoch` there): an answer
+     given after a restore removed what Hearth held again (the
+     simulator's seed 23863, the lead's ruling of 2026-12-06).
   Seen from outside (the property `r1_never_more_than_the_line_between_two_answers`):
   between two answers taken for a mount and side, no more than the line
   is removed or overwritten there without a question, and no question
@@ -1374,7 +1391,12 @@ recovery reads, durable. In practice:
    rule and its outside check are one rule (review 2026-11-29 delta, F2;
    docs/decisions.md). Its own rows from an earlier step are on it, so they are
    durable before its first call; anything it commits during the step is
-   on it too, so a later call of the same step flushes first.
+   on it too, so a later call of the same step flushes first. A call
+   the step makes for another item than its own goes by rule 1 alone
+   (`Engine::outside_for_another`): the resync that a 412 `epoch` of the
+   step's write starts removes the temporary file of each other download
+   of the mount, whose last range's rows may be pending (the simulator's
+   seeds 23805 and 23589).
    An id counter written with a batch (`MetaKey::NextNode` and its kin,
    `WriteAbout::Counter`) counts as nothing: no call reads it, and it is
    in the batch whose rows use its ids, so a cut that loses it loses

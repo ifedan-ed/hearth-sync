@@ -381,6 +381,14 @@ fn fail(f: Fail) -> EngineResult<Outcome> {
     Ok(Outcome::Fail(Box::new(f)))
 }
 
+/// How many times the step that completes R24's window (a download's
+/// swap and the check of what it replaced, a removal's check) is tried
+/// when its place is not as expected before the file under the temporary
+/// name is put back at a free name and the window closes (`fail_op`; the
+/// lead's ruling of 2026-12-06 on seed 23768: the window holds every
+/// other piece of work, so it must end).
+pub(super) const WINDOW_TRIES: u32 = 3;
+
 /// How many transfers of the same content in a row may fail their hash
 /// check before the item is listed `HashMismatch`. One altered transfer
 /// is a fault on the way (a proxy, a flaky network card, the disk under
@@ -766,8 +774,26 @@ impl<S: Store> Engine<S> {
         // lead's ruling on the R1 property's case e2) is overtaken the same
         // way: it leaves the old count and is counted afresh where it is.
         if !self.overtaken_marks(&op)?.is_empty() {
-            self.turn_back_overtaken_approvals(env)?;
+            let _ = self.turn_back_overtaken_approvals(env)?;
             return Ok(());
+        }
+        // The same sweep before the first counted change a pass journaled
+        // takes its first step, once per pass and only while an approval
+        // carries anything: what overtook the approved operations still in
+        // the journal is counted with it. Left to the approved operations'
+        // own steps, a pass cut at the operations budget journaled the
+        // removals of the few files with no operation, under the line, and
+        // the first went before the turned-back rest made the count ask
+        // (`tests::rc12_probes::rc12_c3_...`, at 539b9ac with eight or
+        // nine steps between the answer and the removals).
+        if self.sweep_before_counted
+            && op.state == OpState::Planned
+            && super::plan_pass::mass_side(op.kind).is_some()
+        {
+            self.sweep_before_counted = false;
+            if self.an_approval_carries_anything()? && self.turn_back_overtaken_approvals(env)? {
+                return Ok(());
+            }
         }
         let outcome = self.run_op_kind(env, &op)?;
         self.after_outcome(env, &op, outcome)
@@ -794,7 +820,19 @@ impl<S: Store> Engine<S> {
     /// first one. One still leaving the journal afterwards (a download's
     /// temp file being cleared) holds the passes back until it has left
     /// (`turned_back_still_leaving`).
-    pub(super) fn turn_back_overtaken_approvals(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+    ///
+    /// True when it turned any back.
+    pub(super) fn turn_back_overtaken_approvals(
+        &mut self,
+        env: &mut Env<'_>,
+    ) -> EngineResult<bool> {
+        // The sweep acts for other operations than the step's own (a
+        // download it turns back clears its own temp file): the step's
+        // footprint covers none of their calls, so the step ends here
+        // and each goes by the plain rule (seeds 23805 and 23589 met the
+        // same in a resync; the step returns once the sweep is done).
+        self.end_step();
+        let mut any = false;
         for op in self.store.ops()? {
             if self.turned_back.contains(&op.id) {
                 continue;
@@ -810,8 +848,24 @@ impl<S: Store> Engine<S> {
             // going back first left the old mark standing in the count the
             // item had left, a false number (the eleventh review, N4).
             self.turn_back(env, op, ends)?;
+            any = true;
         }
-        Ok(())
+        Ok(any)
+    }
+
+    /// Whether an approval carries any item, in any count
+    /// (`Write::ApproveMassItem`): only then can news have overtaken one.
+    fn an_approval_carries_anything(&self) -> EngineResult<bool> {
+        for row in self.store.mass_counts()? {
+            if !self
+                .store
+                .mass_approved_nodes(&row.mount, row.side)?
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Turns an operation that has not begun back to the plan, for the
@@ -1029,10 +1083,33 @@ impl<S: Store> Engine<S> {
                 _ => "its place is not as expected".into(),
             };
             op.attempt = op.attempt.saturating_add(1);
+            // R24 (b) holds everything else while the window stands, so it
+            // must end (the lead's ruling of 2026-12-06 on seed 23768):
+            // after `WINDOW_TRIES` tries the file taken aside goes back at
+            // a free name (its own, or beside it as a conflict copy;
+            // `delete_put_back`, I1/I2), the window closes and the node is
+            // planned again from what is there. Only a put-back the disk
+            // refuses keeps the window, tried again with a backoff that
+            // grows to the slow period: nothing else can go on on that
+            // disk anyway.
+            let mut cap_ms = self.cfg.backoff_cap_ms;
+            if op.attempt >= WINDOW_TRIES {
+                if let Some(rec) = self.rec(op.node)?
+                    && let Some(l) = rec.local.clone()
+                    && let Some(target) = self.path(op.node)?
+                {
+                    let out = self.delete_put_back(env, &op, &l, &target, None)?;
+                    if !matches!(out, Outcome::Fail(_)) {
+                        self.runtime.remove(&op.id);
+                        return self.after_outcome(env, &op, out);
+                    }
+                }
+                cap_ms = self.cfg.problem_retry_s.saturating_mul(1000);
+            }
             let ms = backoff_ms(
                 op.attempt,
                 self.cfg.backoff_base_ms,
-                self.cfg.backoff_cap_ms,
+                cap_ms,
                 env.random.next_u64(),
                 None,
             );
@@ -2749,6 +2826,34 @@ impl<S: Store> Engine<S> {
                 // stayed listed until the person moved their file away.
                 op.state = OpState::Swapped;
                 Ok(Outcome::Continue(vec![Write::PutOp(op)]))
+            } else if at_temp.is_some()
+                && at_target.is_none()
+                && op.target_name.is_none()
+                && let Some(l) = rec.local.clone()
+            {
+                // The exchange was made (the file it took out is under the
+                // temporary name) and the person removed the downloaded
+                // file from the target since. Nothing is at the place to
+                // examine against, so the swap is not kept: the file taken
+                // out goes back at its free name, as a removal's does
+                // (`delete_put_back`; I2), and the node is planned again
+                // from the pictures as they are then (3.5). Left as a
+                // place not as expected, the operation held the file under
+                // its temporary name and was tried again every few minutes
+                // for ever (the simulator's seed 23768, I7).
+                let same = self
+                    .outside(env)?
+                    .fs
+                    .stat(&temp)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|m| {
+                        m.file_id == l.file_id && m.size == l.size && m.mtime_ns == l.mtime_ns
+                    });
+                let synced = l
+                    .hash
+                    .filter(|h| same && rec.synced.as_ref().is_some_and(|s| s.hash == Some(*h)));
+                self.delete_put_back(env, &op, &l, &target, synced)
             } else {
                 fail(Fail::replan().rescan(rec.local.as_ref().and_then(|l| l.parent)))
             }
@@ -4309,6 +4414,17 @@ impl<S: Store> Engine<S> {
         // folder Hearth holds at the planned name with it.
         let at_target = l.parent == op.target_parent
             && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name));
+        // A folder the device has seen renamed since the plan to a name
+        // Hearth refuses is never made under the old one: it is planned
+        // again, and listed for its name (the simulator's seed 23595:
+        // renamed to `.htaccess`, the making of `d11` went out, was refused
+        // `e2ee_required`, and the folder was listed for that; the lead's
+        // ruling: the name's refusal wins). Only for a refused name: a
+        // folder made under a name other than its own on the device (a
+        // held name's stand-in) is made as planned.
+        if crate::names::remote_refusal(&l.name, self.name_limit()).is_some() {
+            return fail(Fail::replan());
+        }
         // At a later try the same adoption is made above, after the feed
         // was read since the try (`settle_creation_before_sending`); here
         // it would only come before that read (the review's mutant

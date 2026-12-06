@@ -576,6 +576,10 @@ pub struct Engine<S: Store> {
     /// (the mass-change guard, point 5). In memory: a start drops or
     /// finishes them anyway.
     turned_back: BTreeSet<OpId>,
+    /// A pass journaled operations since the last sweep for overtaken
+    /// approvals at a counted change's first step (`run_op`, the guard's
+    /// point 5). In memory: a start sweeps anyway (`start_recover`).
+    sweep_before_counted: bool,
     // Timers.
     next_rescan_ns: Option<i64>,
     next_problem_retry_ns: Option<i64>,
@@ -677,6 +681,7 @@ impl<S: Store> Engine<S> {
             mass_shown: None,
             mass_approved: None,
             turned_back: BTreeSet::new(),
+            sweep_before_counted: false,
             next_rescan_ns: None,
             next_problem_retry_ns: None,
             next_slow_retry_ns: None,
@@ -780,6 +785,20 @@ impl<S: Store> Engine<S> {
             startup::Window::Waiting => return Ok(false),
             startup::Window::Clear => {}
         }
+        // The person's answer to a mass-change question is taken first,
+        // before anything is read or planned: it approves exactly the
+        // items its question showed, and the next pass's decisions end the
+        // approval of any item whose change has gone (`approvals_ended_by`).
+        // Taken after a planning, an item restored by news read after the
+        // answer was decided clean before it was approved, and its
+        // approval was never ended (the sixth review, F2). Nothing is
+        // planned on it before Hearth is read again
+        // (`approve_mass_change`); a restore found then voids it with the
+        // mount's guard (`resync_after_restore`, seed 23863).
+        if let Some(answer) = self.mass_approved.take() {
+            self.take_mass_answer(answer, env)?;
+            return Ok(true);
+        }
         self.fire_timers(now, env)?;
         if self.next_space_check_ns.is_some_and(|t| t <= now) {
             self.check_space(env, now)?;
@@ -806,6 +825,7 @@ impl<S: Store> Engine<S> {
             return Ok(true);
         }
         if self.ready_to_plan()? && self.plan_pass(env)? {
+            self.sweep_before_counted = true;
             return Ok(true);
         }
         if self.pause.is_some() {
@@ -835,12 +855,76 @@ impl<S: Store> Engine<S> {
     /// (from `PauseReason::MassChange`). It approves exactly the items
     /// that question counted; anything planned beyond them is counted
     /// afresh and asked about once it is over the line (`plan_pass`).
+    ///
+    /// The answer may come long after the question, and a paused engine
+    /// reads nothing of Hearth meanwhile. So nothing is planned on it
+    /// before the feed of every mount the question counted is read again
+    /// to its end (`take_mass_answer`): a restore found there (410
+    /// `epoch`) voids the answer with the mount's guard
+    /// (`resync_after_restore`, R22 part 2). Without the read, an answer
+    /// given after a restore removed on the old picture what Hearth held
+    /// again (the simulator's seed 23863).
     pub fn approve_mass_change(&mut self, token: u64) {
         if let Some(PauseReason::MassChange(v)) = &self.pause
             && v.token == token
             && self.mass_shown.as_ref().is_some_and(|s| s.token == token)
         {
             self.mass_approved = self.mass_shown.take();
+            self.pause = None;
+        }
+    }
+
+    /// Takes the person's answer (`approve_mass_change`) at the step after
+    /// it: what it approves is written, so that its count's quiet day
+    /// starts now and a restart keeps it; and every mount it names reads
+    /// its feed to the end before the next plan (`ready_to_plan` waits for
+    /// `caught_up`), so that news since the question, a restore above all,
+    /// is known before anything approved is carried out (seed 23863).
+    fn take_mass_answer(
+        &mut self,
+        answer: plan_pass::ShownMassChange,
+        env: &mut Env<'_>,
+    ) -> EngineResult<()> {
+        let named: BTreeSet<MountId> = answer.items.keys().map(|(m, _)| m.clone()).collect();
+        self.approve_what_was_shown(answer, env.clock)?;
+        let mut b = Vec::new();
+        for mut m in self.store.mounts()? {
+            if named.contains(&m.id) && m.cursor.is_some() {
+                m.caught_up = false;
+                self.wake.insert(m.id.clone());
+                b.push(Write::PutMount(m));
+            }
+        }
+        self.commit(b)
+    }
+
+    /// The mass-change guard's hold on a mount ends whole: its counts and
+    /// what an approval carries (in `batch`), and a question or an answer
+    /// naming it. For a mount resynced because its server past is not the
+    /// device's (`resync_after_restore`): its bases are dropped, so
+    /// nothing counted or approved of it still stands
+    /// (R22 part 2, the lead's ruling on seed 23863); the next plan counts
+    /// afresh from the resync and asks again if it must. A question or an
+    /// answer that named other mounts too ends for them as well: they are
+    /// counted again at the next pass, and asked about again if still over
+    /// the line.
+    fn void_mass_guard_of(&mut self, mount: &MountId, batch: &mut Vec<Write>) {
+        for side in [crate::tree::Side::Local, crate::tree::Side::Remote] {
+            batch.push(Write::DelMassCount(mount.clone(), side));
+        }
+        let names = |s: &Option<plan_pass::ShownMassChange>| {
+            s.as_ref()
+                .is_some_and(|s| s.items.keys().any(|(m, _)| m == mount))
+        };
+        if names(&self.mass_shown) {
+            self.mass_shown = None;
+        }
+        if names(&self.mass_approved) {
+            self.mass_approved = None;
+        }
+        if let Some(PauseReason::MassChange(v)) = &self.pause
+            && v.items.iter().any(|i| &i.mount == mount)
+        {
             self.pause = None;
         }
     }
