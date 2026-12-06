@@ -794,6 +794,14 @@ impl<S: Store> Engine<S> {
     ) -> EngineResult<()> {
         let nodes: std::collections::BTreeSet<NodeId> =
             self.store.mount_nodes(&m.id)?.into_iter().collect();
+        // The nodes of the operations that stay (below): their files are
+        // between two places, and the operation's own check reads them.
+        let mut kept_in_flight = std::collections::BTreeSet::new();
+        for op in self.store.ops()? {
+            if super::startup::begun_on_disk(&op) || op.state == OpState::Aborting {
+                kept_in_flight.extend(self.nodes_in_flight(std::slice::from_ref(&op))?);
+            }
+        }
         for n in &nodes {
             let Some(rec) = self.store.node(*n)? else {
                 continue;
@@ -803,6 +811,25 @@ impl<S: Store> Engine<S> {
             }
             if rec.synced.is_some() {
                 batch.push(Write::DelSynced(*n));
+            }
+            // R27 as the lead ruled it (docs/decisions.md, 2026-12-06): a
+            // base is taken up again only for content read after the
+            // bases went. A hash held from before is a past reading: the
+            // file may be denied, held open or behind a replaced root now,
+            // or changed where no read saw it. It is forgotten, and the
+            // file read again: a file the disk refuses stays without a
+            // base and listed until it is read (3.5's creation row then
+            // decides). The cost is one read of the mount's files, once
+            // per restore, as after a lost database.
+            if let Some(l) = rec.local.as_ref()
+                && l.kind == Kind::File
+                && l.hash.is_some()
+                && !kept_in_flight.contains(n)
+            {
+                let mut unread = l.clone();
+                unread.hash = None;
+                batch.push(Write::PutLocal(unread));
+                self.hash_queue.insert(*n);
             }
             batch.push(Write::MarkDirty(*n));
             self.refused.remove(n);
