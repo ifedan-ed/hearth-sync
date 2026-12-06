@@ -5078,20 +5078,13 @@ impl<'a> Planner<'a> {
         w.push(Write::DelLocal(l));
         w.push(Write::PutLocal(moved.clone()));
         w.push(Write::DelNode(l));
-        w.push(Write::PutSynced(SyncedRow {
-            node: r,
-            parent: moved.parent,
+        w.push(Write::PutSynced(SyncedRow::of_disk(
+            r,
+            moved.parent,
             name,
-            kind: lp.kind,
-            size: lp.size,
-            hash: lp.hash,
-            remote_etag: rp.etag.clone(),
-            local_file_id: lp.file_id,
-            local_mtime_ns: lp.mtime_ns,
-            exec: lp.exec,
-            trashed: None,
-            removed_alone: false,
-        }));
+            &lp,
+            rp.etag.clone(),
+        )));
         w.push(Write::MarkDirty(r));
         Ok(())
     }
@@ -5346,20 +5339,13 @@ impl<'a> Planner<'a> {
             return Decision::Wait(None);
         };
         Decision::Record(vec![
-            Write::PutSynced(SyncedRow {
-                node: rec.node,
-                parent: place.parent,
-                name: place.name,
-                kind: l.kind,
-                size: l.size,
-                hash: l.hash,
-                remote_etag: r.etag.clone(),
-                local_file_id: l.file_id,
-                local_mtime_ns: l.mtime_ns,
-                exec: l.exec,
-                trashed: None,
-                removed_alone: false,
-            }),
+            Write::PutSynced(SyncedRow::of_disk(
+                rec.node,
+                place.parent,
+                place.name,
+                l,
+                r.etag.clone(),
+            )),
             Write::MarkDirty(rec.node),
         ])
     }

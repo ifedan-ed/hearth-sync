@@ -2995,6 +2995,8 @@ fn note_35_the_fake_refuses_names_as_section_13_says() {
 /// the scanner's change detection is concerned: a truncate moves the
 /// file's modification time, an exchange moves both folders' times, and
 /// `remove_temp` unlinks one file, refusing a folder.
+// The fake disk's own exchange, tried directly (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 #[test]
 fn note_36_the_fake_disk_moves_times_as_a_disk_does() {
     use crate::fs::Fs;

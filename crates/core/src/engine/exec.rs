@@ -70,7 +70,7 @@ use super::{Engine, EngineResult, OpRuntime};
 use crate::env::Env;
 use crate::failure::{Failure, backoff_ms, classify_fs, classify_remote};
 use crate::fs::{FsError, FsResult, layout};
-use crate::ids::{FileId, Hash, Kind, MountId, NodeId, Perms, RemoteId};
+use crate::ids::{Hash, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::names::{LocalName, LocalPath, conflict_name, format_date, key_of_str, to_nfc};
 use crate::remote::{
     Entry, Epochs, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest, RemoteError,
@@ -84,6 +84,7 @@ use crate::tree::{
 use crate::view;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) mod looks;
 mod swap;
 pub(super) use swap::SwapRefusal;
 
@@ -2078,7 +2079,6 @@ impl<S: Store> Engine<S> {
         })
     }
 
-    /// The base for an item both sides now hold the same way.
     /// The etag of the content a download read: the one its read was
     /// conditioned on (`If-Match`), not the remote picture's present one,
     /// which a feed page may have moved on to a newer content meanwhile.
@@ -2089,21 +2089,16 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// The base for an item both sides now hold the same way, at the
+    /// place the device has it.
     fn base_from(l: &LocalRow, remote_etag: Option<crate::ids::Etag>) -> SyncedRow {
-        SyncedRow {
-            node: l.node,
-            parent: l.parent,
-            name: to_nfc(l.name.as_str().unwrap_or_default()),
-            kind: l.kind,
-            size: l.size,
-            hash: l.hash,
+        SyncedRow::of_disk(
+            l.node,
+            l.parent,
+            to_nfc(l.name.as_str().unwrap_or_default()),
+            l,
             remote_etag,
-            local_file_id: l.file_id,
-            local_mtime_ns: l.mtime_ns,
-            exec: l.exec,
-            trashed: None,
-            removed_alone: false,
-        }
+        )
     }
 
     /// The remote picture from a write's answer (F8: the answer's entry is
@@ -2772,24 +2767,30 @@ impl<S: Store> Engine<S> {
             Ok(m) => m,
             Err(e) => return fail(Fail::fs(&e)),
         };
-        if creating {
+        // The look at the file the download replaces (`looks`): none for a
+        // new name, where nothing may stand.
+        let looked = if creating {
             if now.is_some() || self.name_taken_locally(&op)? {
                 return fail(Fail::replan().rescan(op.target_parent));
             }
+            None
         } else {
             let Some(l) = &rec.local else {
                 return fail(Fail::replan());
             };
-            match &now {
-                Some(m) if l.same_metadata(m) => {}
+            match now
+                .as_ref()
+                .and_then(|m| Self::looked_at_file(l, &target, m))
+            {
+                Some(looked) => Some(looked),
                 // A local edit arrived: stop, back to the planner (3.7, 3).
-                _ => return fail(Fail::replan().rescan(l.parent)),
+                None => return fail(Fail::replan().rescan(l.parent)),
             }
-        }
+        };
         op.state = OpState::Swapping;
         self.commit(vec![Write::PutOp(op.clone())])?;
-        if creating {
-            match self.outside(env)?.fs.rename_noreplace(&temp, &target) {
+        let Some(looked) = looked else {
+            return match looks::move_own(self.outside(env)?.fs, &temp, &target) {
                 Ok(()) => self.download_new_done(env, &op, rec, &target),
                 Err(FsError::Exists) => fail(Fail::replan().rescan(op.target_parent)),
                 Err(FsError::InUse) => {
@@ -2807,39 +2808,38 @@ impl<S: Store> Engine<S> {
                     fail(Fail::fs(&FsError::InUse))
                 }
                 Err(e) => fail(Fail::fs(&e)),
-            }
-        } else {
-            match self.outside(env)?.fs.exchange(&temp, &target) {
-                Ok(()) => {
-                    // The exchange is durable before it is recorded
-                    // (finding 2): a power cut could otherwise undo it
-                    // under a journal that says `Swapped`, and the check
-                    // would take the download under the temporary name
-                    // for the replaced file. Should the flush fail, the
-                    // journal still says `Swapping`, whose step asks the
-                    // file ids where each file is.
-                    if let Err(e) = flush_rename(self.outside(env)?, &temp, &target) {
-                        return fail(Fail::fs(&e));
-                    }
-                    // R24 (b): the replaced file is examined in the same
-                    // step, waiting for nothing: no request, no timer, no
-                    // other operation comes between the swap and step 5.
-                    op.state = OpState::Swapped;
-                    self.commit(vec![Write::PutOp(op.clone())])?;
-                    self.download_examine(env, op, rec, false)
+            };
+        };
+        match looks::exchange_looked(self.outside(env)?.fs, &temp, looked) {
+            Ok(()) => {
+                // The exchange is durable before it is recorded
+                // (finding 2): a power cut could otherwise undo it
+                // under a journal that says `Swapped`, and the check
+                // would take the download under the temporary name
+                // for the replaced file. Should the flush fail, the
+                // journal still says `Swapping`, whose step asks the
+                // file ids where each file is.
+                if let Err(e) = flush_rename(self.outside(env)?, &temp, &target) {
+                    return fail(Fail::fs(&e));
                 }
-                Err(FsError::InUse) => {
-                    // Another program holds the file open, and the disk
-                    // refused the exchange: nothing moved (it is atomic),
-                    // so the download is back before its swap, its bytes
-                    // kept, and nothing waits under a temporary name. The
-                    // file is never written into while in use (I2).
-                    op.state = OpState::Verified;
-                    self.commit(vec![Write::PutOp(op)])?;
-                    fail(Fail::fs(&FsError::InUse))
-                }
-                Err(e) => fail(Fail::fs(&e).rescan(rec.local.as_ref().and_then(|l| l.parent))),
+                // R24 (b): the replaced file is examined in the same
+                // step, waiting for nothing: no request, no timer, no
+                // other operation comes between the swap and step 5.
+                op.state = OpState::Swapped;
+                self.commit(vec![Write::PutOp(op.clone())])?;
+                self.download_examine(env, op, rec, false)
             }
+            Err(FsError::InUse) => {
+                // Another program holds the file open, and the disk
+                // refused the exchange: nothing moved (it is atomic),
+                // so the download is back before its swap, its bytes
+                // kept, and nothing waits under a temporary name. The
+                // file is never written into while in use (I2).
+                op.state = OpState::Verified;
+                self.commit(vec![Write::PutOp(op)])?;
+                fail(Fail::fs(&FsError::InUse))
+            }
+            Err(e) => fail(Fail::fs(&e).rescan(rec.local.as_ref().and_then(|l| l.parent))),
         }
     }
 
@@ -3113,7 +3113,7 @@ impl<S: Store> Engine<S> {
                 // two finds it (3.10).
                 t.aside = Some(place.clone());
                 self.commit(vec![Write::PutTransfer(t.clone())])?;
-                match self.outside(env)?.fs.rename_noreplace(&temp, &place) {
+                match looks::move_own(self.outside(env)?.fs, &temp, &place) {
                     Ok(()) => {}
                     Err(FsError::Exists) => {
                         t.aside = None;
@@ -3706,20 +3706,19 @@ impl<S: Store> Engine<S> {
             }
             let mut row = r.clone();
             row.node = op.node;
-            let base = SyncedRow {
-                node: op.node,
-                parent: op.target_parent,
+            let base = SyncedRow::of_hearth(
+                op.node,
+                op.target_parent,
                 name,
-                kind,
-                size: r.size,
-                hash: expect,
-                remote_etag: r.etag.clone(),
-                local_file_id: l.map_or(FileId::NOT_ON_DISK, |l| l.file_id),
-                local_mtime_ns: l.map_or(0, |l| l.mtime_ns),
-                exec: r.exec,
-                trashed: None,
-                removed_alone: false,
-            };
+                crate::tree::HearthHolds {
+                    kind,
+                    size: r.size,
+                    hash: expect,
+                    etag: r.etag.clone(),
+                    exec: r.exec,
+                },
+                l,
+            );
             return Ok(Some(vec![
                 Write::DelRemote(c),
                 Write::DelNode(c),
@@ -4069,24 +4068,23 @@ impl<S: Store> Engine<S> {
         if !self.remote_answer_writes(rec, entry, &mut b)? {
             return fail(Fail::replan());
         }
-        b.push(Write::PutSynced(SyncedRow {
-            node: rec.node,
+        // `l` is the local file the content was read from. Its metadata
+        // tells the scan whether it changed since; a later edit has
+        // another hash than the one sent, which the plan sees. A file the
+        // person removed before the answer came has none.
+        b.push(Write::PutSynced(SyncedRow::of_hearth(
+            rec.node,
             parent,
             name,
-            kind: Kind::File,
-            size: entry.size.unwrap_or(0),
-            hash: Some(expect),
-            remote_etag: entry.etag.clone(),
-            // The local file the content was read from. Its metadata
-            // tells the scan whether it changed since; a later edit has
-            // another hash than the one sent, which the plan sees. A file
-            // the person removed before the answer came has none.
-            local_file_id: l.map_or(FileId::NOT_ON_DISK, |l| l.file_id),
-            local_mtime_ns: l.map_or(0, |l| l.mtime_ns),
-            exec: entry.exec,
-            trashed: None,
-            removed_alone: false,
-        }));
+            crate::tree::HearthHolds {
+                kind: Kind::File,
+                size: entry.size.unwrap_or(0),
+                hash: Some(expect),
+                etag: entry.etag.clone(),
+                exec: entry.exec,
+            },
+            l,
+        )));
         Ok(Outcome::Done(b))
     }
 
@@ -4290,10 +4288,10 @@ impl<S: Store> Engine<S> {
                 // Under the temporary name, something that is not the
                 // item (the person removed it there and put another):
                 // left where it is, and the folder is read.
-                if !self.is_the_pictured_item_after_its_rename(env, &l, &b, &m)? {
+                let Some(looked) = self.looked_at_after_its_rename(env, &l, &b, &m)? else {
                     return fail(Fail::replan().rescan(op.target_parent));
-                }
-                return match self.outside(env)?.fs.rename_noreplace(&b, &to) {
+                };
+                return match looks::rename_looked(self.outside(env)?.fs, looked, &to) {
                     Ok(()) => finish(self, env),
                     Err(e) => fail(Fail::fs(&e).rescan(op.target_parent)),
                 };
@@ -4336,11 +4334,14 @@ impl<S: Store> Engine<S> {
         {
             return fail(Fail::replan());
         }
-        match self.outside(env)?.fs.stat(&from) {
-            Ok(Some(m)) if self.is_the_pictured_item(env, &l, &from, &m)? => {}
-            Ok(_) => return fail(Fail::replan().rescan(l.parent)),
+        let looked = match self.outside(env)?.fs.stat(&from) {
+            Ok(Some(m)) => match self.looked_at(env, &l, &from, &m)? {
+                Some(looked) => looked,
+                None => return fail(Fail::replan().rescan(l.parent)),
+            },
+            Ok(None) => return fail(Fail::replan().rescan(l.parent)),
             Err(e) => return fail(Fail::fs(&e)),
-        }
+        };
         let same_key = l.parent == op.target_parent
             && op
                 .target_name
@@ -4366,10 +4367,10 @@ impl<S: Store> Engine<S> {
                 aside: Some(beside.clone()),
             };
             self.commit(vec![Write::PutOp(op.clone()), Write::PutTransfer(t)])?;
-            if let Err(e) = self.outside(env)?.fs.rename_noreplace(&from, &beside) {
+            if let Err(e) = looks::rename_looked(self.outside(env)?.fs, looked, &beside) {
                 return fail(Fail::fs(&e).rescan(l.parent));
             }
-            return match self.outside(env)?.fs.rename_noreplace(&beside, &to) {
+            return match looks::move_own(self.outside(env)?.fs, &beside, &to) {
                 Ok(()) => finish(self, env),
                 // Leave the item where it is; the kept operation finishes
                 // the second rename on the next try.
@@ -4389,7 +4390,7 @@ impl<S: Store> Engine<S> {
         if self.name_taken_locally(&op)? {
             return fail(Fail::replan().rescan(op.target_parent));
         }
-        match self.outside(env)?.fs.rename_noreplace(&from, &to) {
+        match looks::rename_looked(self.outside(env)?.fs, looked, &to) {
             Ok(()) => finish(self, env),
             Err(FsError::Exists) => fail(Fail::replan().rescan(op.target_parent)),
             Err(e) => fail(Fail::fs(&e).rescan(l.parent)),
@@ -4622,11 +4623,13 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         }
         // It must be exactly what the base and the local picture say.
-        match self.outside(env)?.fs.stat(path) {
-            Ok(Some(m)) if l.same_metadata(&m) => {}
-            Ok(_) => return fail(Fail::replan().rescan(l.parent)),
+        let looked = match self.outside(env)?.fs.stat(path) {
+            Ok(m) => match m.as_ref().and_then(|m| Self::looked_at_file(l, path, m)) {
+                Some(looked) => looked,
+                None => return fail(Fail::replan().rescan(l.parent)),
+            },
             Err(e) => return fail(Fail::fs(&e)),
-        }
+        };
         if l.hash.is_none() || l.hash != op.expect_hash {
             return fail(Fail::replan());
         }
@@ -4649,7 +4652,7 @@ impl<S: Store> Engine<S> {
             aside: None,
         };
         self.commit(vec![Write::PutOp(op.clone()), Write::PutTransfer(t)])?;
-        match self.outside(env)?.fs.rename_noreplace(path, &temp) {
+        match looks::rename_looked(self.outside(env)?.fs, looked, &temp) {
             Ok(()) => {
                 op.state = OpState::Swapped;
                 self.commit(vec![Write::PutOp(op.clone())])?;
@@ -4790,7 +4793,7 @@ impl<S: Store> Engine<S> {
             }
         };
         if at_temp.is_some() {
-            match self.outside(env)?.fs.rename_noreplace(&temp, &place) {
+            match looks::move_own(self.outside(env)?.fs, &temp, &place) {
                 Ok(()) => {}
                 Err(FsError::Exists) => {
                     // Taken in the meantime: another place on the next try.
@@ -4930,6 +4933,47 @@ impl<S: Store> Engine<S> {
         Ok(Outcome::Done(b))
     }
 
+    /// The look at the disk just before an item is deleted on Hearth: a
+    /// stat of the name it had when both sides last agreed. The plan to
+    /// delete rests on the scanner's "missing, confirmed" (a quiet period
+    /// or a full scan), which may be minutes old; the person may have put
+    /// the item back since, and no read has seen it yet. Then nothing is
+    /// removed on Hearth: the folder is read (`Some`, the folder's node)
+    /// and the planner decides again. Hearth's trash would give the file
+    /// back on most mounts, but not on one without a trash, and the stat
+    /// costs one call per delete (the design review of 2026-12-06, the
+    /// one destructive path that had no look in its own step).
+    ///
+    /// Not asked when the store already pictures another item at that
+    /// name (the person's new item there has a node of its own, and this
+    /// one's delete stands), nor when the folder it was in is not on the
+    /// disk (nothing can stand in it).
+    fn back_at_its_name(
+        &mut self,
+        env: &mut Env<'_>,
+        rec: &NodeRecord,
+    ) -> EngineResult<FsResult<Option<NodeId>>> {
+        let Some(base) = &rec.synced else {
+            return Ok(Ok(None));
+        };
+        let Some(folder) = base.parent else {
+            return Ok(Ok(None));
+        };
+        let Some(dir) = self.path(folder)? else {
+            return Ok(Ok(None));
+        };
+        let key = key_of_str(&base.name, &self.cfg.volume);
+        if self.store.local_child_by_key(folder, &key)?.is_some() {
+            return Ok(Ok(None));
+        }
+        let at = dir.join(&LocalName::from_str_nfc(&base.name));
+        Ok(self
+            .outside(env)?
+            .fs
+            .stat(&at)
+            .map(|found| found.map(|_| folder)))
+    }
+
     fn op_delete_remote(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
@@ -4942,6 +4986,13 @@ impl<S: Store> Engine<S> {
         // planner judges it anew and nothing is removed on Hearth.
         if rec.local.is_some() {
             return fail(Fail::replan().rescan(rec.local.as_ref().and_then(|l| l.parent)));
+        }
+        // And a look at the disk itself, just before the request: the name
+        // the item left must still be free (`back_at_its_name`).
+        match self.back_at_its_name(env, &rec)? {
+            Ok(None) => {}
+            Ok(Some(folder)) => return fail(Fail::replan().rescan(Some(folder))),
+            Err(e) => return fail(Fail::fs(&e)),
         }
         let Some(cond) = file_condition(op.condition.as_ref()) else {
             return fail(Fail::replan());
@@ -4983,6 +5034,13 @@ impl<S: Store> Engine<S> {
         // planner judges it anew and nothing is removed on Hearth.
         if rec.local.is_some() {
             return fail(Fail::replan().rescan(rec.local.as_ref().and_then(|l| l.parent)));
+        }
+        // And a look at the disk itself, just before the request: the name
+        // the item left must still be free (`back_at_its_name`).
+        match self.back_at_its_name(env, &rec)? {
+            Ok(None) => {}
+            Ok(Some(folder)) => return fail(Fail::replan().rescan(Some(folder))),
+            Err(e) => return fail(Fail::fs(&e)),
         }
         let Some(Condition::UnchangedSince(cursor)) = op.condition.clone() else {
             return fail(Fail::replan());
@@ -5076,17 +5134,20 @@ impl<S: Store> Engine<S> {
         // gives no right to create), nothing reads it again, and a save
         // of equal size with the old time put back would leave the copy
         // recorded with the hash of the content before it.
-        match self.outside(env)?.fs.stat(&path) {
-            Ok(Some(m)) if self.is_the_pictured_item(env, &l, &path, &m)? => {}
-            Ok(_) => return fail(Fail::replan().rescan(Some(parent))),
+        let looked = match self.outside(env)?.fs.stat(&path) {
+            Ok(Some(m)) => match self.looked_at(env, &l, &path, &m)? {
+                Some(looked) => looked,
+                None => return fail(Fail::replan().rescan(Some(parent))),
+            },
+            Ok(None) => return fail(Fail::replan().rescan(Some(parent))),
             Err(e) => return fail(Fail::fs(&e)),
-        }
+        };
         let original = to_nfc(l.name.as_str().unwrap_or_default());
         let Some(name) = self.local_conflict_name(env, parent, &dir, &original, l.mtime_ns)? else {
             return fail(Fail::new(Failure::Retry { after_s: None }));
         };
         let to = dir.join(&LocalName::from_str_nfc(&name));
-        match self.outside(env)?.fs.rename_noreplace(&path, &to) {
+        match looks::rename_looked(self.outside(env)?.fs, looked, &to) {
             Ok(()) => {}
             Err(FsError::Exists) => return fail(Fail::new(Failure::Retry { after_s: None })),
             Err(e) => return fail(Fail::fs(&e).rescan(Some(parent))),

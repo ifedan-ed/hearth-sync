@@ -110,12 +110,16 @@ impl ProbeDisk for FakeProbe<'_> {
             .map_err(|e| failed(&e))
     }
 
+    // The probe measures this very call of the disk (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     fn rename(&mut self, from: &str, to: &str) -> Result<(), ProbeError> {
         self.fs
             .rename_noreplace(&Self::at(from), &Self::at(to))
             .map_err(|e| failed(&e))
     }
 
+    // The probe measures this very call of the disk (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     fn rename_noreplace(&mut self, from: &str, to: &str) -> Result<Moved, ProbeError> {
         match self.fs.rename_noreplace(&Self::at(from), &Self::at(to)) {
             Ok(()) => Ok(Moved::Done),
@@ -124,6 +128,8 @@ impl ProbeDisk for FakeProbe<'_> {
         }
     }
 
+    // The probe measures this very call of the disk (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     fn exchange(&mut self, a: &str, b: &str) -> Result<Moved, ProbeError> {
         self.fs
             .exchange(&Self::at(a), &Self::at(b))

@@ -32,6 +32,7 @@ mod heard_folder_creations;
 mod held_folders;
 mod in_use;
 mod key_rebuild;
+mod looks_and_bases;
 mod mass_removal;
 mod mount_folder_remade;
 mod mount_folder_seen_missing;
