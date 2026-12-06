@@ -110,6 +110,47 @@ fn s23103_a_new_file_at_the_name_of_a_refused_delete_is_a_new_item() {
     }
 }
 
+/// 23103's shape with the delete and the new file found in one read of
+/// the folder (no read between them). The end is the ruling's: Hearth's
+/// version at the name, the person's new content beside it as one
+/// conflict copy that went up, both sides equal, nothing lost, nothing
+/// listed. (How the read takes the new file, a new item
+/// or the old one's edit by path continuity, is not asserted here: on a
+/// volume without birth times only the edit reading is open to it.)
+#[test]
+fn s23103_in_one_read_hearths_file_comes_back_and_the_new_one_goes_up_beside_it() {
+    for rules in [VolumeRules::WINDOWS, VolumeRules::LINUX, VolumeRules::MACOS] {
+        let tag = format!("{rules:?}");
+        let (mut w, mut e) = setup(23104, rules);
+        w.remote
+            .add_mount("share:1", "share", "home:9", "Club", "ada");
+        w.remote.mount_mut("share:1").perms = 5;
+        w.remote.mount_mut("share:1").versions = false;
+        w.remote.client_write(&["Club", "f6.txt"], b"c3");
+        settle(&mut w, &mut e);
+        w.remote.client_write(&["Club", "f6.txt"], b"c5");
+        w.fs.remove(&["Club", "f6.txt"]);
+        w.fs.write(&["Club", "f6.txt"], b"c6");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Club"])));
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(
+            w.fs.read_file(&["Club", "f6.txt"]).as_deref(),
+            Some(&b"c5"[..]),
+            "{tag}: Hearth's file at the name"
+        );
+        let copies = conflict_copies(&w);
+        assert_eq!(
+            copies.values().cloned().collect::<Vec<_>>(),
+            vec![b"c6".to_vec()],
+            "{tag}: one conflict copy: {copies:?}"
+        );
+        assert_empty(&listed(&e));
+        assert_converged(&w, &e);
+        assert_nothing_lost(&w, &[b"c5", b"c6"]);
+    }
+}
+
 /// Seed 22949, as the simulator shrank it: a folder Hearth moved into the
 /// read-only team folder holds a file the person made there (listed
 /// `read_only_create`). Hearth moves the folder out into home, where
@@ -120,7 +161,9 @@ fn s22949_a_creation_listed_read_only_goes_up_once_its_folder_is_moved_home() {
     for rules in [VolumeRules::WINDOWS, VolumeRules::LINUX] {
         let tag = format!("{rules:?}");
         let (mut w, mut e) = setup(22949, rules);
-        let team = w.remote.add_mount("team:1", "team", "team:1", "Team", "ada");
+        let team = w
+            .remote
+            .add_mount("team:1", "team", "team:1", "Team", "ada");
         w.remote.mounts[team].perms = 1;
         w.remote.mounts[team].trash = false;
         w.remote.client_mkdir(&["d1"]);
