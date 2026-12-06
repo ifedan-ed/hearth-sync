@@ -2782,8 +2782,10 @@ impl Removal<'_> {
 
     /// R55's protected case, file by file: a file Hearth never received
     /// (no synced row at its path, nor the row it stood for when its
-    /// person moved it, holds its content: a new file, an unsent edit) that this step took from its path, or wrote another
-    /// content over, while its bytes went to no new place: not to another
+    /// person moved it, holds its content: a new file, an unsent edit)
+    /// that this step took from its path (or from the engine's temporary
+    /// place, where it went from that path), or wrote another content
+    /// over, while its bytes went to no new place: not to another
     /// name on the disk that did not hold them before (a move, a conflict
     /// copy), not to a temporary name, `recovered/` or the computer's
     /// trash, not to Hearth. The per-content pass below lets such a step
@@ -2809,35 +2811,50 @@ impl Removal<'_> {
                 || newly_trashed(a, b).iter().any(|item| item.1 == *h)
                 || hearth_after.holds(h)
         };
-        b.tree
-            .entries
+        // Hearth received it: the synced row at its path holds it, or
+        // the row the file stood for when its person moved it (a rename
+        // not yet sent, of the file or a folder above it: span 0's seed
+        // 1553, Desk's `D2` renamed to `d20` offline and deleted on the
+        // web).
+        let received = |p: &str, h: &Hash| {
+            b.synced.hash_at(&nfc_path(p)) == Some(h)
+                || self
+                    .history
+                    .rows_when_moved(self.device, p)
+                    .iter()
+                    .any(|(_, held)| held == h)
+        };
+        // The files this step took: from a name of the disk, or, leaving
+        // the engine's temporary place, from the names they left for it
+        // (review 14's finding 1: the person's new copy moved there,
+        // then unlinked; [`Self::taken_into_temporary`]).
+        let from_names = b.tree.entries.iter().filter_map(|(p, k)| {
+            let h = k.hash()?;
+            (a.tree.hash_at(p) != Some(h)).then_some((p, h))
+        });
+        let from_temporary = b
+            .temporary
             .iter()
-            .filter_map(|(p, k)| {
-                let h = k.hash()?;
-                let still = a.tree.hash_at(p) == Some(h);
-                // Hearth received it: the synced row at its path holds
-                // it, or the row the file stood for when its person moved
-                // it (a rename not yet sent, of the file or a folder above
-                // it: span 0's seed 1553, Desk's `D2` renamed to `d20`
-                // offline and deleted on the web).
-                let synced_here = b.synced.hash_at(&nfc_path(p)) == Some(h)
-                    || self
-                        .history
-                        .rows_when_moved(self.device, p)
-                        .iter()
-                        .any(|(_, held)| held == h);
-                (!still && !synced_here && now.contains(h) && !new_place(h)).then(|| {
-                    violation(
-                        Guarantee::I1,
-                        self.step,
-                        Some(self.device),
-                        Some(p),
-                        format!(
-                            "a file whose content {h} Hearth never received to be taken off the device only to another place (R55)"
-                        ),
-                        "its bytes stay only at a name that held them before".into(),
-                    )
-                })
+            .filter(|h| !a.temporary.contains(*h))
+            .flat_map(|h| {
+                self.taken_into_temporary(h)
+                    .into_iter()
+                    .map(move |p| (p, h))
+            });
+        from_names
+            .chain(from_temporary)
+            .filter(|(p, h)| !received(p, h) && now.contains(h) && !new_place(h))
+            .map(|(p, h)| {
+                violation(
+                    Guarantee::I1,
+                    self.step,
+                    Some(self.device),
+                    Some(p),
+                    format!(
+                        "a file whose content {h} Hearth never received to be taken off the device only to another place (R55)"
+                    ),
+                    "its bytes stay only at a name that held them before".into(),
+                )
             })
             .collect()
     }
@@ -3362,6 +3379,11 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             continue;
         };
         let before = trace.before(i);
+        if let Some(d) = before.device(dev)
+            && d.root == RootState::Present
+        {
+            written.note_readable(dev, &d.tree, &|p| unreadable.refuses(dev, p));
+        }
         out.extend(synced_without_both(
             i,
             dev,
@@ -3372,7 +3394,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             windows.get(dev),
             last_seen.get(dev),
             &|p| unreadable.refuses(dev, p),
-            &|p, h| written.wrote(dev, p, h),
+            &|p, h| written.wrote(dev, p, h) || written.observed(dev, p, h),
             &|id, h| rows.held(dev, id, h),
             &unknown_hash[i],
         ));
@@ -4431,7 +4453,10 @@ fn synced_without_both(
         // the place (its download, written in this run) and no person
         // changed since is observed, even where the disk then refuses a
         // read of that path (the lead's ruling of 2026-12-05 on the
-        // simulator's seed 21844). R27 stays for a file found on the disk.
+        // simulator's seed 21844). So is content the disk let its engine
+        // read there before the refusal began, since its base was last
+        // lost (seed 23211, [`EngineWritten::note_readable`]). R27 stays
+        // for a file that came to the place while the disk refused it.
         let own_write = places.iter().any(|q| engine_wrote(q, hash));
         let file_has = ((!unread || own_write)
             && (holds(&a.tree) || holds(&b.tree) || seen_before_the_root_left))
@@ -4469,6 +4494,14 @@ struct EngineWritten {
     /// its temporary places (a swap's first half), while it is there:
     /// putting it back is no download (the tenth review's finding 9).
     aside: BTreeSet<(String, Hash)>,
+    /// (Device, path in NFC) to the content its file held when an engine
+    /// step of that device began with the disk letting it read the path
+    /// ([`Self::note_readable`]): the engine could observe that content
+    /// there, and a deny that comes later does not make the observation
+    /// untrue (the simulator's seed 23211: Desk re-read `d1/f8.txt` after
+    /// a restore, the path was denied, and the row was written after).
+    /// Until the person acts on the path, or the device's base is lost.
+    seen: BTreeMap<(String, String), Hash>,
 }
 
 impl EngineWritten {
@@ -4515,7 +4548,11 @@ impl EngineWritten {
                 fault: FaultOp::DbDeleted,
             } => {
                 self.at.retain(|(d, _), _| d != device);
+                self.seen.retain(|(d, _), _| d != device);
             }
+            // A restore loses every device's base (R22 part 2): what an
+            // engine observed before it is read again (R27).
+            Event::Admin(AdminOp::Restore) => self.seen.clear(),
             Event::Person {
                 side: Side::Device(device),
                 act,
@@ -4533,9 +4570,33 @@ impl EngineWritten {
                 };
                 self.at
                     .retain(|(d, p), _| d != device || !touched.iter().any(|t| is_within(p, t)));
+                self.seen
+                    .retain(|(d, p), _| d != device || !touched.iter().any(|t| is_within(p, t)));
             }
             _ => {}
         }
+    }
+
+    /// Takes in what `device`'s engine could read as its step began: each
+    /// file of `disk` (the disk before the step) at a path the disk does
+    /// not refuse.
+    fn note_readable(&mut self, device: &str, disk: &PathTree, refuses: &dyn Fn(&str) -> bool) {
+        for (p, k) in &disk.entries {
+            let p = nfc_path(p);
+            if let Some(h) = k.hash()
+                && !refuses(&p)
+            {
+                self.seen.insert((device.to_string(), p), h.clone());
+            }
+        }
+    }
+
+    /// Whether `device`'s engine could read `hash` at `path` (NFC) since
+    /// its base was last lost, and no person changed it since.
+    fn observed(&self, device: &str, path: &str, hash: &str) -> bool {
+        self.seen
+            .get(&(device.to_string(), path.to_string()))
+            .is_some_and(|h| h == hash)
     }
 
     /// Whether `device`'s engine wrote `hash` at `path` (NFC) and no
@@ -4917,6 +4978,39 @@ fn downloaded_altered<'a>(to_alter: &mut BTreeMap<&'a str, u32>, device: &'a str
     }
 }
 
+/// The contents a person's rename at step `i` brought into a device's
+/// tree from the engine's own places (a name of the engine's, such as its
+/// folder `.hearthsync`, which the tree does not show): the engine wrote
+/// them whole there, and the person's move makes them no less whole (the
+/// lead's ruling on the simulator's seed 23547: the engine's folder
+/// renamed to `d8/d10`, its marker now at `d8/d10/root`). A content an
+/// engine step itself shows at a real name is judged as before.
+fn moved_out_of_the_engines_places(trace: &Trace, i: usize) -> Vec<Hash> {
+    let Event::Person {
+        side: Side::Device(device),
+        act: Act::Rename { from, to },
+        applied: true,
+    } = &trace.steps[i].event
+    else {
+        return Vec::new();
+    };
+    let Some(volume) = trace.scenario.device(device).map(|spec| spec.volume) else {
+        return Vec::new();
+    };
+    if !engine_named(from, volume) {
+        return Vec::new();
+    }
+    let to = nfc_path(to);
+    trace.steps[i].after.device(device).map_or_default(|d| {
+        d.tree
+            .entries
+            .iter()
+            .filter(|(p, _)| is_within(&nfc_path(p), &to))
+            .filter_map(|(_, k)| k.hash().cloned())
+            .collect()
+    })
+}
+
 /// I4 and I5 (sync.md 2): "A file is never visible at its real name half
 /// written, on disk or on Hearth"; "a download becomes visible only after
 /// its SHA-256 equals the hash Hearth holds; an upload is committed by
@@ -4957,6 +5051,7 @@ pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
                     side,
                     trace.before(i),
                 ));
+                known.extend(moved_out_of_the_engines_places(trace, i));
             }
             Event::Fault {
                 device,
@@ -6784,9 +6879,14 @@ impl DepartedShares {
                     d != device || !is_within(&nfc_path(folder), &nfc_path(path))
                 });
             }
+            // A root replaced, or a database lost: the device keeps no
+            // record that the folder was a mount's, and syncs it as after
+            // a lost database (I12, R5: "what is only on the device is
+            // uploaded"; the simulator's seed 23427: Desk heard the share
+            // leave, lost its database, and sent the folder up).
             Event::Fault {
                 device,
-                fault: FaultOp::RootReplaced,
+                fault: FaultOp::RootReplaced | FaultOp::DbDeleted,
             } => self.watched.retain(|(d, _, _)| d != device),
             _ => {}
         }
