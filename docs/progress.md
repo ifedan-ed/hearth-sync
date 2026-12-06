@@ -107,10 +107,15 @@ Half done or not done:
 - The model's tests: its unit tests ran (122 passed) and the first three
   test targets; the whole release suite was stopped for time, not
   finished.
-- docs/sim.md and docs/core-design.md are changed only where they
-  described the removed rules; the plan's text of R1, R52 and R56
-  (docs/sync.md 3.11, 3.17 in the Hearth repository) is not changed
-  here: the owner's decision is recorded in docs/decisions.md.
+- The mirror's filter first refused the new commits (nine lines of the
+  public denylist: eight in main's own unmirrored commits, the model's
+  review notes of 2026-12-05 and a Python byte-code file once committed;
+  one a line of a run's output that this branch's formatting helper
+  wrote into crates/store/tests/contract.rs in 39dc394 and 74964c0 took
+  out). Fixed by the mirror's own rules (tools/export: two private
+  paths, one exact replacement; its test passes). Main does not have
+  these rules until this branch is merged: for main's run they were laid
+  on main in the coordinator's scratch clone only.
 
 ## 2026-12-05 (late): the reading on core-fix 6947237, the held items, the mutation check on 32a8475 (sim-final, the simulator's author)
 
