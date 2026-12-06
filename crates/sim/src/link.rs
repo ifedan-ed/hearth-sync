@@ -290,7 +290,7 @@ pub struct Logged {
     /// after the root went (`fault root-vanish-at`). False for the
     /// records of Hearth's own acts.
     pub root_away: bool,
-    /// For a read of the feed (`/sync/changes` or `/sync/tree`) answered:
+    /// For a read of the feed (`/sync/changes` or `/sync/tree`), answered or not:
     /// the mount read and whether the answer was its last page (the
     /// model's `RequestKind::MountRead`: only a read to the last page
     /// tells all of that mount's paths, sync-api 6.3, 6.4).
@@ -644,7 +644,7 @@ impl Link {
         self.unverified.extend(altered);
     }
 
-    /// A feed read answered: the mount, by its identity as the model
+    /// A feed read: the mount, by its identity as the model
     /// names it (`id|storage|root`, `model::snapshot`, so a read stays the
     /// mount's own when its path changes or it comes back), and whether
     /// the answer was the last page (`Logged::feed`).
@@ -656,6 +656,9 @@ impl Link {
                 |d| format!("{}|{}|{}", d.id, d.storage, d.root),
             )
         };
+        // Every feed read is named by its mount (the model's runner rule:
+        // an unnamed read is a runner's fault); only an answered last page
+        // tells all the mount's paths.
         match (req, r) {
             (Request::Changes { mount, .. }, Ok(Answer::Changes(page))) => {
                 Some((identity(mount), !page.more))
@@ -664,6 +667,9 @@ impl Link {
             // only.
             (Request::Tree { mount, root, .. }, Ok(Answer::Tree(page))) => {
                 Some((identity(mount), root.is_none() && page.page.is_none()))
+            }
+            (Request::Changes { mount, .. } | Request::Tree { mount, .. }, _) => {
+                Some((identity(mount), false))
             }
             _ => None,
         }
