@@ -1,3 +1,6 @@
+# R55/R56 (the owner's ruling of 2026-12-06, "Hearth is source of
+# truth"): on Hearth's own storage the device follows Hearth's replace or
+# removal with no copy in the computer's trash (before: kept there).
 # testLocalDelete (delete variant): a share without trash: the other device
 # puts its copy in the computer's trash (R52).
 hearth-sync-scenario 1
@@ -11,6 +14,6 @@ settle
 "Lap" delete "Team/a.txt"
 settle
 expect device "Desk" "Team/a.txt" absent
-expect computer-trash "Desk" c1
+expect not-computer-trash "Desk" c1
 expect not-computer-trash "Lap" c1
 expect engine-folder-clean "Desk"

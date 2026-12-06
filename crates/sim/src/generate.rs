@@ -1494,10 +1494,13 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
             g.folders.insert("Team".into());
         }
     }
-    // Storage outside the primary store (sync-api.md 4, plan 4.3): no
-    // trash, no versions, moves across its edge a copy and a delete, its
-    // far side seen only at Hearth's scan. Hearth says to ask about it;
-    // most devices' people allow it after the first settle, some never.
+    // Storage outside the primary store (sync-api.md 4, plan 4.3): moves
+    // across its edge a copy and a delete, its far side seen only at
+    // Hearth's scan. Hearth says to ask about it; most devices' people
+    // allow it after the first settle, some never. With and without a
+    // trash and versions: R56 (2026-12-06) keeps the computer's trash
+    // there for what Hearth replaces without versions or removes without
+    // a trash, and follows Hearth otherwise.
     if g.extra.chance(cfg.outside_percent) {
         let kind = if g.extra.chance(50) {
             StorageKind::External
@@ -1507,8 +1510,8 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         mounts.push(MountSpec {
             path: "Ext".into(),
             kind,
-            trash: false,
-            versions: false,
+            trash: g.extra.chance(50),
+            versions: g.extra.chance(50),
             perms: 31,
             at_start: true,
         });

@@ -18,4 +18,11 @@ settle
 "Desk" retype "n1.md" c6
 fault "Lap" deny "n1.md"
 settle
-expect hearth "n1.md" file c6
+# The lead's ruling with the engine's fix for E86 (core-fix-m7 1070243,
+# 2026-12-06): once the denial is over, Lap's folder goes up by the
+# plan's folder-against-file rule: Hearth ends with the folder n1.md
+# holding Lap's edit c2, and Desk's file c6 kept beside it as a conflict
+# copy. Nothing is lost.
+expect hearth "n1.md" folder
+expect hearth "n1.md/n2.txt" file c2
+expect hearth-holds c6

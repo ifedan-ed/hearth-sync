@@ -933,7 +933,7 @@ Where they come from:
   and out of ignored names: R21), and the world-level faults. From a
   stream of their own (`Gen::extra`, so a seed that draws neither is the
   scenario it was): in 15 runs of 100 a mount `Ext` of kind `external`
-  or `remote` (no trash, no versions; most devices' people allow it after
+  or `remote` (with or without a trash and versions, R56; most devices' people allow it after
   the first settle, some never), which the people's moves cross like any
   folder, with its far side renamed behind Hearth's back and Hearth's
   scan in some rounds; and in 10 rounds of 100 a place on one device
