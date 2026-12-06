@@ -1965,6 +1965,105 @@ seeds 0 to 53999 in 27 spans with the coverage gate, determinism pairs
 0, 17000 and 52000), and the "ready for the delta review" entry only on
 an all-clean result. The proof worktree and its two volumes, and the
 worktree and volume used to replay on feaf097, are removed.
+## 2026-12-06: a 404 across two mounts; a refused case-only rename (branch core-fix-refusals, from core-fix c11e9a4)
+
+Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).
+
+- Seed 22899: one 404 naming entries of two mounts (a move from home
+  into a team folder) is one answer. It is explained when the feed shows
+  any named entry changed, and judged unexplained only once every named
+  mount's feed was read to its end; before, the team folder's part was
+  judged alone, the team folder resynced without its base, and a delete
+  the person made there, not yet sent, was undone.
+- Seed 22981: a case-only rename's recovery on a volume where both
+  spellings are one name asks the folder for the exact spelling; a first
+  rename refused `in_use` keeps the old row, is listed `in_use`, and is
+  done when the use ends.
+- Scenes: `tests::rereads_and_case_renames`. Seeds 23103 and 22949 went to
+  branch core-fix-refusals2.
+
+## 2026-12-06: E86 (the simulator's M7), a denied listing after the denial ended (branch core-fix-m7, from core-fix c11e9a4)
+
+Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).
+
+- An upload's `denied` is a refused read (E22): the file is read again on
+  the slow timer, and a read that succeeds ends the listing (the deny-end
+  ruling, R46). Before, it was taken for a write's, and the slow look
+  planned the item again without reading it: the listing stood for good
+  over an unsent edit.
+- A folder kept for a listed item (R44, `holds_listed`) that waits loses
+  that listing, as a name clash does, so the item listed only against it
+  (Hearth's file at its name) is decided again.
+- Scenes `tests::e86_denial_ended` (both fail on c11e9a4). core 1032
+  pass; properties at 20,000 cases (seed 5150) pass; rc20 at 150,000: 0
+  failures; clippy and fmt clean.
+- The simulator's scene now has no finding of the world or the model; its
+  own `expect hearth "n1.md" file c6` fails: the device's edit makes its
+  folder again at n1.md and Hearth's file steps aside as a conflict copy,
+  as the model's trace of seed 20530 does too. Which is meant is the
+  lead's to rule (the scene's line or the engine).
+- Next: the engine author merges it into core-fix.
+
+## 2026-12-06: R27, a base only for content read, after a restore (branch core-fix-restore, from core-fix c11e9a4)
+
+- A drop of what the engine held of a mount from Hearth (a restore's new
+  epoch among the causes) forgets the mount's file hashes and reads the
+  files again; no base comes back for a file the disk refuses, one held
+  open without sharing, or one behind a root that is away
+  (docs/decisions.md, 2026-12-06; `tests::restore_unread`). Seeds 22935
+  and 23051 pass in the simulator with the model.
+- Seed 22967: the engine's read is a read (the simulator's `in-use`
+  refuses writes only); with the model's author.
+- Seed 20530, the model's: the engine read the edit (its upload had
+  started) and never took a base up again; the base of n1.md/n2.txt
+  (its download's content, marked `trashed` by Hearth's delete of the
+  folder) moved with the kept folder when Hearth's new folder took its
+  name (`Planner::merge`), and the edit then went up as a new entry. A
+  kit scene with the started upload and the denial at each of 0 to 15
+  steps keeps the rule on c11e9a4; it stops on the deny-end listing
+  (M7, the engine author's), so it is not kept here.
+- Seed 22968, the model's: an R21 delete of what the device held as
+  synced, under Hearth's folder listed `name_clash` after a retype.
+
+## 2026-12-06: refusals kept past their reason, seeds 23103 and 22949 (branch core-fix-refusals2, from core-fix c11e9a4)
+
+Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).
+
+- 23103: a new file at the name of a synced file whose delete the share
+  refused steps aside as a conflict copy and goes up; Hearth's file comes
+  back at the name (docs/decisions.md, 2026-12-06).
+- 22949: what is listed by node below a folder that moved (by the
+  engine or the person) is planned again
+  (`Engine::listings_after_folder_moves`, the former
+  `move_path_listings`): a creation listed `read_only_create` in a
+  read-only team folder goes up once Hearth moves its folder into home.
+- Scenes `tests::refusals2` fail on c11e9a4 and pass here.
+- The same 23103 shape found in one read (no read between the delete
+  and the new file) ends as ruled on ext4, NTFS and APFS rules: Hearth's
+  file at the name, one conflict copy up, nothing listed
+  (`tests::refusals2::s23103_in_one_read_*`, a guard added with the
+  fix; not run on c11e9a4).
+- rc20 at 150,000: 0 failures; core 1032 passed; properties at 20,000
+  (seed 23103) pass; clippy and fmt clean.
+
+## 2026-12-06: seeds 23187 and 23157 (branch core-fix-restore2, from core-fix c11e9a4)
+
+Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).
+
+- 23187 (the E84 class, after a restore): a creation planned for a file
+  with no row is no longer sent once the feed has brought Hearth's file
+  of the same name and content; the upload's step adopts it as one node
+  with no transfer (3.5's creation row).
+- 23157: a new file's download whose rename the disk refused for a name
+  in use goes back to `Verified` with its bytes, as a refused exchange
+  does; the in-use count is taken before R24 (c)'s guard. A known
+  download's temp is resumed or removed, never moved into `recovered/`.
+- The kit's disk refuses a rename onto a name held in use, as the
+  simulator's does. Scenes: `tests::heard_creations_and_known_temps`
+  (fail on c11e9a4, pass here); both seed files pass in the simulator.
+- Not checked (no scene run): whether a folder's creation
+  (`MkdirRemote`) heard on Hearth before it is sent has the same gap.
+
 ## 2026-12-06: R55 and R56, Hearth is the source of truth (branch core-fix)
 
 Built against the contract at Hearth abeeb383 (contract (u), the

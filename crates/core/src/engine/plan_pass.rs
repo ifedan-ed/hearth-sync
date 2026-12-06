@@ -396,11 +396,22 @@ impl<S: Store> Engine<S> {
                             // planner's, decided afresh on every pass: one
                             // that waits with no such note has left it (the
                             // web moved the item into a folder listed
-                            // itself, which covers it: E64).
+                            // itself, which covers it: E64). So is a folder
+                            // kept for a listed item (R44, `holds_listed`):
+                            // one that waits holds none any more (E86: its
+                            // file was read again once a denial ended, and
+                            // the folder, waiting for Hearth's file at its
+                            // name, stayed listed; that file, listed only
+                            // against the folder, was never decided again,
+                            // and the file's edit never went up).
                             if note.is_none()
                                 && matches!(
                                     listed.get(&n),
-                                    Some(ProblemKind::NameClash | ProblemKind::NameNotHoldable)
+                                    Some(
+                                        ProblemKind::NameClash
+                                            | ProblemKind::NameNotHoldable
+                                            | ProblemKind::HoldsListed
+                                    )
                                 )
                             {
                                 cleared.push(n);
@@ -660,6 +671,10 @@ impl<S: Store> Engine<S> {
         }
         if !self.stall_replanned {
             self.stall_replanned = true;
+            #[cfg(test)]
+            {
+                self.stall_replans += 1;
+            }
             self.commit(waiting.iter().map(|n| Write::MarkDirty(*n)).collect())?;
             return Ok(true);
         }
