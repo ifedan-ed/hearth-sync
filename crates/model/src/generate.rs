@@ -152,6 +152,12 @@ const SECOND_MOUNT: &str = "Club";
 /// holds `Team`: a departed folder of it may meet `Team` arriving at its
 /// place (the third review's finding 6).
 const NUMBERED_MOUNT: &str = "Team (2)";
+/// Storage outside the primary store (sync-api 4, `external` or `remote`;
+/// plan 4.3), with and without a trash and versions: R56 keeps the
+/// computer's trash there for what Hearth replaces without versions or
+/// removes without a trash (the thirteenth review's finding 6: no
+/// generated run reached R56).
+const OUTSIDE_MOUNT: &str = "Ext";
 
 /// The generator's working state.
 struct Gen {
@@ -185,6 +191,15 @@ struct Gen {
     /// mount; contract (p)'s policy), so that adding them left every other
     /// choice of a scenario as it was.
     fifth: Rng,
+    /// A stream of its own for the outside storage ([`OUTSIDE_MOUNT`]),
+    /// so that adding it left every scenario that does not draw it as it
+    /// was.
+    sixth: Rng,
+    /// The outside storage's path in the person's tree now, when the
+    /// scenario has one (it follows `admin mount-move`). Not among
+    /// `mounts`: it never leaves or arrives, and no person's move crosses
+    /// its edge ([`Gen::crosses_outside`]).
+    outside: Option<String>,
     /// Files made in use in this round, (device, path): each ends before
     /// the round's `settle` or lasts on, by a draw of `third`.
     in_use_now: Vec<(String, String)>,
@@ -218,6 +233,8 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         third: Rng::new(seed ^ 0x0001_15e0_f11e),
         fourth: Rng::new(seed ^ 0x00f0_0e7e_d1a7),
         fifth: Rng::new(seed ^ 0x0f1f_7e5e_a5e5),
+        sixth: Rng::new(seed ^ 0x0e47_0b5d_e0ff),
+        outside: None,
         in_use_now: Vec::new(),
         away: Vec::new(),
         offline_now: std::collections::BTreeSet::new(),
@@ -292,6 +309,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
             g.track_mount(NUMBERED_MOUNT);
         }
     }
+    mounts.extend(g.outside_storage());
     g.setup();
     let rounds = 1 + g.rng.below(cfg.max_rounds.max(1));
     for _ in 0..rounds {
@@ -380,6 +398,7 @@ impl Gen {
             .filter(|(_, n)| n.kind.is_folder() == folders)
             .filter_map(|(id, _)| self.world.path(*id).map(|p| p.join("/")))
             .filter(|p| !self.mounts.iter().any(|(m, _)| m == p))
+            .filter(|p| self.outside.as_ref() != Some(p))
             .collect()
     }
 
@@ -391,15 +410,42 @@ impl Gen {
                 .filter(|(_, present)| *present)
                 .map(|(m, _)| m.clone()),
         );
+        folders.extend(self.outside.clone());
         folders.push(String::new());
         self.rng.pick(&folders).cloned().unwrap_or_default()
     }
 
-    /// An existing item to act on.
+    /// Outside storage ([`OUTSIDE_MOUNT`]), now and then, from the sixth
+    /// stream: of either kind, with and without a trash and versions (as
+    /// the simulator's generator draws it), present from the start. A
+    /// move across its edge is a copy and a delete (plan 4.3, contract
+    /// item 19), which the stand-in does not play, so the generator makes
+    /// none ([`Gen::crosses_outside`]).
+    fn outside_storage(&mut self) -> Option<MountSpec> {
+        if !self.sixth.chance(20) {
+            return None;
+        }
+        let kind = if self.sixth.chance(50) {
+            "external"
+        } else {
+            "remote"
+        };
+        let spec = MountSpec {
+            path: OUTSIDE_MOUNT.into(),
+            trash: self.sixth.chance(50),
+            versions: self.sixth.chance(50),
+            perms: 31,
+            at_start: true,
+            kind: kind.into(),
+        };
+        self.outside = Some(OUTSIDE_MOUNT.into());
+        self.track_mount(OUTSIDE_MOUNT);
+        Some(spec)
+    }
+
     /// A mount's kind, from a stream of its own: a share or a team
-    /// folder of the primary store. External and remote storage are not
-    /// generated: the stand-in does not play their copy and delete (plan
-    /// 4.3), which the checker's unit tests show on traces by hand.
+    /// folder of the primary store (outside storage is a mount of its
+    /// own, [`OUTSIDE_MOUNT`]).
     fn kind(&mut self) -> String {
         if self.third.chance(50) {
             "share"
@@ -409,12 +455,31 @@ impl Gen {
         .to_string()
     }
 
+    /// An existing item to act on.
     fn existing(&mut self, folders: bool) -> Option<String> {
         let all = self.paths(folders);
         self.rng.pick(&all).cloned()
     }
 
+    /// Whether a move from `from` to `to` crosses the outside storage's
+    /// edge: one of the two is in it and the other is not. Such a move is
+    /// a copy and a delete (plan 4.3; the server refuses it by id,
+    /// contract item 19), which the stand-in does not play: the generator
+    /// leaves it out.
+    fn crosses_outside(&self, from: &str, to: &str) -> bool {
+        self.outside
+            .as_ref()
+            .is_some_and(|ext| is_within(from, ext) != is_within(to, ext))
+    }
+
+    /// A person's act, followed in the generator's picture. A move across
+    /// the outside storage's edge is left out ([`Gen::crosses_outside`]).
     fn push(&mut self, side: Side, act: Act) {
+        if let Act::Rename { from, to } = &act
+            && self.crosses_outside(from, to)
+        {
+            return;
+        }
         let mut next = self.next_id;
         apply_act(&mut self.world, Namespace::Hearth, &act, 0, &mut next);
         self.next_id = next;
@@ -550,12 +615,20 @@ impl Gen {
             .filter(|(_, present)| *present)
             .map(|(m, _)| m.clone())
             .collect();
+        // A change of path may take the outside storage too (the
+        // thirteenth review's finding 1: R56 after a mount move); it
+        // takes part in no other case here, since it never leaves.
+        let movable: Vec<String> = present
+            .iter()
+            .cloned()
+            .chain(self.outside.as_ref().map(|_| OUTSIDE_MOUNT.to_string()))
+            .collect();
         match self.fifth.below(6) {
             0 if !names.is_empty() => self.home_at_a_mounts_name(&names, &absent),
             1 if !absent.is_empty() && !self.devices.is_empty() => {
                 self.folder_at_an_arriving_mount(&absent);
             }
-            2 if !present.is_empty() => self.move_a_mount(&present),
+            2 if !movable.is_empty() => self.move_a_mount(&movable),
             5 if !present.is_empty() && !self.devices.is_empty() => {
                 self.mount_folder_made_again(&present);
             }
@@ -694,18 +767,28 @@ impl Gen {
                 },
             });
         }
+        // Where the mount is in the generator's picture: the outside
+        // storage's path follows its moves (no person's move may cross
+        // its edge where it is now); a share is looked for at its name.
+        let from = match &self.outside {
+            Some(at) if m == OUTSIDE_MOUNT => at.clone(),
+            _ => m.clone(),
+        };
         let mut next = self.next_id;
         apply_act(
             &mut self.world,
             Namespace::Hearth,
             &Act::Rename {
-                from: m.clone(),
+                from,
                 to: to.clone(),
             },
             0,
             &mut next,
         );
         self.next_id = next;
+        if m == OUTSIDE_MOUNT && self.outside.is_some() {
+            self.outside = Some(to.clone());
+        }
         self.ops
             .push(Op::Admin(AdminOp::MountMove { mount: m, to }));
     }
@@ -853,7 +936,8 @@ impl Gen {
         // past the line pauses once more: the person looks again for each
         // side of each mount as well (seed 6630 of the proof on 4901640: a
         // chain of three pauses on two devices).
-        let rounds = 2 * self.devices.len() * (1 + self.mounts.len());
+        let mounts = self.mounts.len() + usize::from(self.outside.is_some());
+        let rounds = 2 * self.devices.len() * (1 + mounts);
         for _ in 0..rounds {
             for d in self.devices.clone() {
                 self.ops.push(Op::Confirm { device: d });
@@ -1029,6 +1113,9 @@ impl Gen {
                             parent = String::new();
                         }
                         let to = join(&parent, &self.plain_name(true));
+                        if self.crosses_outside(&folder, &to) {
+                            continue;
+                        }
                         self.ops.push(Op::Person {
                             side,
                             act: Act::Rename {
@@ -1069,6 +1156,9 @@ impl Gen {
                         }
                         if moving {
                             let to = join(&self.folder(), &self.name_for(&side, false));
+                            if self.crosses_outside(&path, &to) {
+                                continue;
+                            }
                             self.ops.push(Op::Person {
                                 side,
                                 act: Act::Rename {
@@ -1605,6 +1695,44 @@ mod tests {
             spellings.contains("team") && spellings.contains("Team"),
             "{spellings:?}"
         );
+    }
+
+    /// The thirteenth review's finding 6: outside storage is generated, of
+    /// both kinds, with and without a trash and with and without versions,
+    /// now and then moved by `admin mount-move`; and no person's move
+    /// crosses its edge, where it is at that moment (plan 4.3: such a move
+    /// is a copy and a delete, which the stand-in does not play).
+    #[test]
+    fn outside_storage_is_generated_and_no_move_crosses_its_edge() {
+        let mut drawn = std::collections::BTreeSet::new();
+        let mut moved = 0;
+        for seed in 0..2000 {
+            let sc = generate(seed, &GenConfig::small());
+            let Some(m) = sc.mounts.iter().find(|m| m.is_external()) else {
+                continue;
+            };
+            drawn.insert((m.kind.clone(), m.trash, m.versions));
+            let mut at = m.path.clone();
+            for op in &sc.ops {
+                match op {
+                    Op::Admin(AdminOp::MountMove { mount, to }) if *mount == m.path => {
+                        at.clone_from(to);
+                        moved += 1;
+                    }
+                    Op::Person {
+                        act: Act::Rename { from, to },
+                        ..
+                    } => assert_eq!(
+                        is_within(from, &at),
+                        is_within(to, &at),
+                        "seed {seed}: {from:?} to {to:?} crosses the edge of {at:?}"
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(drawn.len(), 8, "kinds, trash and versions drawn: {drawn:?}");
+        assert!(moved > 0, "outside storage never moved");
     }
 
     /// The simulator's two words (a root that goes inside a step, a
