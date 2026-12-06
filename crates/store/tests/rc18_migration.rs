@@ -117,10 +117,9 @@ fn rc18_a_version_18_journal_with_counted_operations_runs_on() {
                 .collect::<Vec<_>>()
         );
         assert!(waiting, "five removals wait");
-        assert!(
-            ops.iter().any(|o| o.counted_in.is_some()),
-            "counted operations carry their count at 19"
-        );
+        // (The engine no longer counts an operation in a mount: R1's guard
+        // is gone, and `counted_in` is always empty. The column and its
+        // migration are what this scene still holds.)
     }
     to_v18(&path);
     assert_eq!(version(&path), (18, 0));
