@@ -621,6 +621,28 @@ impl<'a> Planner<'a> {
         false
     }
 
+    /// Whether `holder` is a synced file the person deleted in a folder
+    /// whose mount refuses deletes, listed for that, and coming back to its
+    /// name by a download (R18; `FileStep::DeleteRemote`). Its listing
+    /// says the delete is undone, not that the item cannot sync: a new
+    /// item of the person's at that name is another item (the scan gave it
+    /// a node of its own: the volume showed it is not the synced file),
+    /// and it steps aside under a conflict copy's name for the holder,
+    /// going up there where the mount allows creating (the lead's ruling
+    /// on the simulator's seed 23103). Taken for a holder that cannot
+    /// sync, the new item was listed `name_clash` and kept the name, and
+    /// Hearth's file, waiting for it, never came back.
+    fn refused_delete_comes_back(&self, holder: &NodeRecord) -> bool {
+        holder.local.is_none()
+            && holder.synced.as_ref().is_some_and(|s| s.kind == Kind::File)
+            && holder.remote.as_ref().is_some_and(|r| r.kind == Kind::File)
+            && self.problems.get(&holder.node) == Some(&ProblemKind::ReadOnly)
+            && self
+                .mounts
+                .get(&holder.mount)
+                .is_some_and(|m| !m.perms.allows(Perms::DELETE))
+    }
+
     /// A name clash with the node that holds the name: listed, and looked
     /// at again when that node changes or goes.
     fn clash(&self, me: NodeId, holder: NodeId, why: String) -> Target {
@@ -849,13 +871,22 @@ impl<'a> Planner<'a> {
         // review's search, seed 220727: `a/p/q` moved into `Team/s/v`,
         // which the person had moved into `Club`, then `Club` left; `q`
         // waited for `v` to be made on Hearth, and was listed `Stuck`).
-        if let (Some(l), Some(_)) = (&rec.local, &rec.synced)
+        // Only the person's move: the base was in the node's own mount. A
+        // node whose entry Hearth moved out of the share (feed rule 4: its
+        // mount is home's, its base still in the share's folder) and that
+        // the person renamed there follows Hearth, planned as any item
+        // (98ddfe5's rule for `Departed`); taken for a move into the
+        // departed share, its entry in home was deleted, the only live
+        // copy left in a folder no longer synced (the fifteenth review's
+        // F1, `tests::rc21_leaving`). As for a move across mounts below.
+        if let (Some(l), Some(s)) = (&rec.local, &rec.synced)
             && let Some(p) = l.parent
             && let Some(prec) = self.store.node(p)?
             && ((prec.mount != rec.mount
                 && self.mounts.get(&prec.mount).is_some_and(MountRow::has_left))
                 || self.left_with_a_departed_folder(&rec)?)
             && self.local_place(&rec) != view::base_place(&rec)
+            && self.base_mount(s)?.is_none_or(|bm| bm == rec.mount)
         {
             return self.split_local(&rec);
         }
@@ -3704,9 +3735,13 @@ impl<'a> Planner<'a> {
             && t != me
             && self.problems.contains_key(&t)
         {
-            let mut watch = vec![inside];
-            watch.extend(down.iter().copied().filter(|n| *n != t));
-            self.watch_way(me, watch);
+            // Woken when the folder that should leave changes. The folders
+            // on the way down to the target are not watched: a change there
+            // is found at the next stall, where every waiting node decides
+            // again (`list_stuck`, the fourteenth review's F4); watching them
+            // changed no end that any test or family saw (the fifteenth
+            // review's F4, mutant f3-target-no-down), so the line went.
+            self.watch_way(me, vec![inside]);
             return Ok(Decision::Wait(Some(t)));
         }
         // From the folder that should leave first, then from each folder
@@ -3721,14 +3756,15 @@ impl<'a> Planner<'a> {
     fn wait_on_the_way(&self, me: NodeId, starts: &[Option<NodeId>]) -> StoreResult<Decision> {
         for start in starts.iter().flatten() {
             if let Some((listed, way)) = self.listed_on_the_way(me, *start)? {
-                // Watched: every start (the folders the node should pass
-                // or enter, whose change may open its way even where the
-                // walk from them found the listed item at once) and the
-                // way walked (the fourteenth review's F3: a way of no node
-                // watched nothing, and a third device's move of the folder
-                // to enter woke nothing).
-                let mut watch: Vec<NodeId> = starts.iter().flatten().copied().collect();
-                watch.extend(way);
+                // Watched: the way walked. The starts themselves are not
+                // (the fourteenth review's F3 watched them, for a way of no
+                // node and a third device's move of the folder to enter):
+                // such a change is found at the next stall, where every
+                // waiting node decides again (`list_stuck`, that review's
+                // F4), and watching the starts changed no end that any test
+                // or family saw (the fifteenth review's F4, mutant
+                // f3-watch-no-starts), so the line went.
+                let mut watch = way;
                 watch.retain(|n| *n != listed);
                 self.watch_way(me, watch);
                 return Ok(Decision::Wait(Some(listed)));
@@ -4519,6 +4555,7 @@ impl<'a> Planner<'a> {
                 .get(&o)
                 .is_some_and(|k| !k.retried_by_slow_timer())
                 && self.cannot_sync(o, rec.node)
+                && !self.refused_delete_comes_back(&orec)
             {
                 return Ok(self.clash(
                     rec.node,

@@ -553,3 +553,33 @@ fn known_share_back_cases() {
     .collect();
     assert_cases("share_back", &cases);
 }
+
+/// Cases of the search at 150,000 where a copy the person moved into a
+/// share that left (F5's split) is not waited for by the node it came from
+/// (`moved_copy_not_sent`: a copy in a departed mount is not sent, so the
+/// original does not wait for it). Waited for, each ended `Stuck` (the
+/// fifteenth review's F4, mutant f5-copy-departed-waits: 13 cases on
+/// b0ded29, c30-mut-f5copy-rc20.log); killed before only by the family.
+#[test]
+fn known_copy_in_a_departed_mount() {
+    let all = sampled_cases(148_760);
+    let cases: Vec<Case> = [
+        11_990usize,
+        16_284,
+        33_807,
+        61_933,
+        71_125,
+        72_936,
+        97_680,
+        101_800,
+        102_905,
+        104_550,
+        111_005,
+        147_448,
+        148_759,
+    ]
+    .iter()
+    .map(|i| all[*i].clone())
+    .collect();
+    assert_cases("copy_in_a_departed_mount", &cases);
+}

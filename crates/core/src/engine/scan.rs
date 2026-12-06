@@ -954,7 +954,7 @@ impl<S: Store> Engine<S> {
                 self.scan_queue.insert(n, true);
             }
         }
-        self.move_path_listings(&moved_folders, &mut batch)?;
+        self.listings_after_folder_moves(&moved_folders, &mut batch)?;
         batch.extend(finals);
         // 3.10's "in use": a read of the folder is a hint for what is
         // listed in use in it, which is tried again now (a download kept
@@ -1592,7 +1592,16 @@ impl<S: Store> Engine<S> {
     /// below the outer folder's new place, where nothing is). The read of
     /// each folder at `to`, queued with its move, lists what it finds there
     /// afresh.
-    pub(super) fn move_path_listings(
+    ///
+    /// What is listed by node below a moved folder is decided again (its
+    /// node marked dirty): a listing says why an item cannot sync where it
+    /// was, and a move can end that reason, as a folder Hearth moved out
+    /// of a read-only team folder into home ends `read_only_create` for
+    /// what the person made in it (the simulator's seed 22949). Nothing of
+    /// the item's own rows changes with its folder's move, so without this
+    /// it stayed listed and unsent for good. One mark per move: it cannot
+    /// repeat without a new move.
+    pub(super) fn listings_after_folder_moves(
         &self,
         moves: &[(LocalPath, LocalPath)],
         batch: &mut Vec<Write>,
@@ -1601,8 +1610,20 @@ impl<S: Store> Engine<S> {
             return Ok(());
         }
         for p in self.store.problems()? {
-            let Subject::Path(at) = &p.subject else {
-                continue;
+            let at = match &p.subject {
+                Subject::Path(at) => at,
+                Subject::Node(n) => {
+                    // The store still has the item at its old place: the
+                    // move's own writes are in the batch, not yet applied.
+                    if let Some(at) = view::local_path(&self.store, *n)?
+                        && moves
+                            .iter()
+                            .any(|(from, _)| at.0.len() > from.0.len() && at.0.starts_with(&from.0))
+                    {
+                        batch.push(Write::MarkDirty(*n));
+                    }
+                    continue;
+                }
             };
             let deepest = moves
                 .iter()

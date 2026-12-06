@@ -490,3 +490,41 @@ fn r53_a_circles_answer_of_another_kind_is_not_applied() {
     settle(&mut w, &mut e);
     assert_nothing_lost(&w, &[b"x", b"y"]);
 }
+
+/// The fifteenth review's note on the slow-retry hold (read only): a held
+/// `SwapRemote` is dropped whole, but the hold clears only its own node,
+/// so a circle with a locked member could leave its other members
+/// planned and unlisted. As `r53_swap_locked`, then, before the slow
+/// period, the person's folder is read again, which plans both members
+/// again: both stay listed `locked`, the run settles, and nothing is sent
+/// until the slow timer's retry.
+#[test]
+fn rc21_a_held_circle_keeps_every_member_listed() {
+    let (mut w, mut e) = two_folders(5313);
+    swap_xy(&mut w);
+    e.notify(Event::WatcherOverflow);
+    let before = w.remote.log.len();
+    step_until_sent(&mut w, &mut e, before, "move", 1);
+    lock_next_move(&mut w);
+    settle(&mut w, &mut e);
+    let kinds = |e: &Engine<MemStore>| -> Vec<ProblemKind> {
+        obs(e).problems.iter().map(|p| p.kind).collect()
+    };
+    assert_eq!(kinds(&e), vec![ProblemKind::Locked, ProblemKind::Locked]);
+    let sent = count(&w, before, "move");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        kinds(&e),
+        vec![ProblemKind::Locked, ProblemKind::Locked],
+        "{:?}",
+        obs(&e).problems
+    );
+    assert_eq!(
+        count(&w, before, "move"),
+        sent,
+        "nothing sent before the slow retry"
+    );
+    let o = obs(&e);
+    assert!(o.ops.is_empty(), "{:?}", o.ops);
+}

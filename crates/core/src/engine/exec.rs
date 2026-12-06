@@ -243,6 +243,21 @@ impl Fail {
     }
 }
 
+/// Whether a creation's file on the device is as its operation planned
+/// it: hashed, with the content planned, at the folder and the name (in
+/// NFC, as Hearth compares names) it is to be made at.
+fn creation_as_planned(op: &OpRow, rec: &NodeRecord) -> bool {
+    rec.local.as_ref().is_some_and(|l| {
+        l.hash.is_some()
+            && l.hash == op.expect_hash
+            && l.parent == op.target_parent
+            && op
+                .target_name
+                .as_deref()
+                .is_some_and(|t| l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(t)))
+    })
+}
+
 /// Whether a server copy (9.6) was refused for its source, so that the
 /// file is uploaded instead: the source gone (404) or no longer holding
 /// the bytes (409 `hash_unknown`, 412 on its condition), a folder, on
@@ -994,6 +1009,11 @@ impl<S: Store> Engine<S> {
         for n in &f.rescan {
             self.scan_queue.entry(*n).or_insert(false);
         }
+        // The count of refusals for a file in use first: the one that
+        // lists the item turns the failure into a wait, and R24 (c) below
+        // must see that wait, or an operation with something under its
+        // temporary name left the journal by the listing (seed 23157).
+        self.count_in_use(&op, &mut f);
         // R24 (c): from its swap until it is done an operation does not
         // leave the journal while anything is under its temporary name
         // (also in R52's `Trashing` and `Restoring`: review 2026-11-29,
@@ -1026,7 +1046,6 @@ impl<S: Store> Engine<S> {
             )?;
             return self.commit(vec![Write::PutOp(op), w]);
         }
-        self.count_in_use(&op, &mut f);
         // A write refused for rights that the rights the device holds
         // allow: what it holds of the mounts is not what Hearth has
         // now. The mounts are read again, once, and the item is planned
@@ -1094,9 +1113,33 @@ impl<S: Store> Engine<S> {
                     && let Some(until_us) = f.lock_until_us
                 {
                     // Hearth names the end as a wall time; it is kept as
-                    // the moment of the timeline it falls on now.
+                    // the moment of the timeline it falls on now. Only an
+                    // end still ahead: a lock that outlives the end it was
+                    // given (an administrator's, or a clock that differs)
+                    // waits for the slow retry, read from its listing, as
+                    // any other lock; put back at a past end, the edit was
+                    // sent again at every step, for ever (the seventeenth
+                    // review, I7: about 10,000 tries in 20,000 steps).
                     let until = self.timeline.at_wall(until_us.saturating_mul(1_000));
-                    self.lock_ends.insert(op.node, until);
+                    if until > now {
+                        self.lock_ends.insert(op.node, until);
+                    } else {
+                        self.lock_ends.remove(&op.node);
+                    }
+                }
+                // An upload touches the disk only to read the file, so its
+                // `denied` is a refused read (E22), never a write's: the
+                // file is read again on the slow timer and with its
+                // folder, and a read that succeeds ends the listing. Taken
+                // for a write's (`wake_denied_writes`), the slow look only
+                // planned the item again, and a plan with nothing to send
+                // (its folder a file on Hearth) read nothing: the listing
+                // stood long after the denial ended, over an unsent edit
+                // (E86, the simulator's M7; the deny-end ruling, R46).
+                if kind == ProblemKind::Denied
+                    && matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
+                {
+                    self.refused_reads.insert(op.node);
                 }
                 if kind == ProblemKind::NoSpace && self.next_space_check_ns.is_none() {
                     self.next_space_check_ns =
@@ -1946,6 +1989,25 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// Whether the disk holds `path`'s last name spelled exactly so, byte
+    /// for byte, in its folder. A volume that takes case or form for one
+    /// name answers a `stat` of either spelling with the same item, so
+    /// that alone cannot tell a case-only rename made from one not made.
+    fn spelled_as_on_disk(
+        &mut self,
+        env: &mut Env<'_>,
+        path: &LocalPath,
+    ) -> EngineResult<FsResult<bool>> {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(Ok(true));
+        };
+        Ok(self
+            .outside(env)?
+            .fs
+            .list_dir(&dir)
+            .map(|entries| entries.iter().any(|e| &e.name == name)))
+    }
+
     /// The same question for an item the engine's own rename has moved
     /// and whose record a stop cut off (a local move finished after a
     /// crash): the rename moved the change time, so a file is known by
@@ -2671,6 +2733,20 @@ impl<S: Store> Engine<S> {
             match self.outside(env)?.fs.rename_noreplace(&temp, &target) {
                 Ok(()) => self.download_new_done(env, &op, rec, &target),
                 Err(FsError::Exists) => fail(Fail::replan().rescan(op.target_parent)),
+                Err(FsError::InUse) => {
+                    // Another program holds the name: nothing moved, so
+                    // the download is back before its swap with its bytes
+                    // kept under its temporary name, as for an exchange
+                    // refused below. Left at `Swapping`, the listing that
+                    // follows the second refusal gave the operation up and
+                    // left its temp unnamed by the journal, and the next
+                    // start moved it into `recovered/` (the simulator's
+                    // seed 23157; R17 and R24 (e) are for the temps of
+                    // unknown operations only).
+                    op.state = OpState::Verified;
+                    self.commit(vec![Write::PutOp(op)])?;
+                    fail(Fail::fs(&FsError::InUse))
+                }
                 Err(e) => fail(Fail::fs(&e)),
             }
         } else {
@@ -3289,17 +3365,25 @@ impl<S: Store> Engine<S> {
             // plan: planned again from what and where it is now, as a
             // folder is (sent at the name it left, a renamed file was
             // created a third time: the eleventh review, N5).
-            let as_planned = rec.local.as_ref().is_some_and(|l| {
-                l.hash.is_some()
-                    && l.hash == op.expect_hash
-                    && l.parent == op.target_parent
-                    && op.target_name.as_deref().is_some_and(|t| {
-                        l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(t))
-                    })
-            });
-            if !as_planned {
+            if !creation_as_planned(&op, &rec) {
                 return fail(Fail::replan());
             }
+        }
+        // 3.5's creation row, heard before the creation is sent (the
+        // simulator's seed 23187, after a restore): since the plan, the
+        // feed brought Hearth's file of the same name and content, which
+        // no node of the device holds. The two are one node, with no
+        // transfer; sent, the creation was refused 409 `exists` and its
+        // bytes went for nothing (I11). Only the file as it was planned,
+        // at its planned place: one changed or moved since is planned
+        // again below, and the plan pairs it (`Planner::pair`).
+        if op.kind == OpKind::UploadNew
+            && op.state == OpState::Planned
+            && creation_as_planned(&op, &rec)
+            && let Some(writes) =
+                self.own_creation_found(&op, &rec, rec.local.as_ref(), Kind::File)?
+        {
+            return Ok(Outcome::Done(writes));
         }
         let as_planned = rec
             .local
@@ -4140,6 +4224,23 @@ impl<S: Store> Engine<S> {
         let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
         };
+        // 3.5's creation row, heard before the making is sent (the
+        // folder twin of seed 23187): since the plan, the feed brought
+        // Hearth's folder of the same name, which no node of the device
+        // holds. The two are one folder, made by nobody; sent, the making
+        // was refused 409 `exists` and the folder planned again. Only for
+        // the folder at its planned place: one moved since is planned
+        // again (below, at its next try, or by the plan).
+        let at_target = l.parent == op.target_parent
+            && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name));
+        if op.attempt == 0
+            && at_target
+            && let Some(mut writes) = self.own_creation_found(op, &rec, Some(&l), Kind::Folder)?
+        {
+            // What is in Hearth's folder is planned against the device's.
+            writes.push(Write::MarkDirty(op.node));
+            return Ok(Outcome::Done(writes));
+        }
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
@@ -4213,9 +4314,10 @@ impl<S: Store> Engine<S> {
             // no node: a second spelling, a name refused, a link) moves
             // with it, in the batch that records the move: a listing
             // follows its item (E53, a mount the person moved in the web
-            // app, whose folder this is; I10).
+            // app, whose folder this is; I10). What is listed by node in it
+            // is decided again at its new place (seed 22949).
             if l.kind == Kind::Folder {
-                me.move_path_listings(&[(from.clone(), to.clone())], &mut b)?;
+                me.listings_after_folder_moves(&[(from.clone(), to.clone())], &mut b)?;
                 // ... and so does the watcher's news of what the person
                 // did in it under its old path (`moved`).
                 me.note_folder_moved_by_the_engine(&from, op.node);
@@ -4244,13 +4346,24 @@ impl<S: Store> Engine<S> {
                     Err(e) => fail(Fail::fs(&e).rescan(op.target_parent)),
                 };
             }
+            // Found at the target and spelled as the target: where the
+            // volume takes both spellings of a case-only rename for one
+            // name, the item still at its old spelling (the first rename
+            // was refused, an item in use) is found at the target too,
+            // and is not the rename made (the simulator's seed 22981: it
+            // was recorded at the new spelling, listed nothing, and never
+            // renamed). It is then renamed below, from where it is.
             if let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
                 && self.is_the_pictured_item_after_its_rename(env, &l, &to, &m)?
             {
-                // The second rename was made before the crash; the
-                // picture `finish` writes says what is known of the
-                // item's content now.
-                return finish(self, env);
+                match self.spelled_as_on_disk(env, &to)? {
+                    // The second rename was made before the crash; the
+                    // picture `finish` writes says what is known of the
+                    // item's content now.
+                    Ok(true) => return finish(self, env),
+                    Ok(false) => {}
+                    Err(e) => return fail(Fail::fs(&e)),
+                }
             }
         }
         // The rename was made and a crash cut it off from its record: the
@@ -4670,6 +4783,9 @@ impl<S: Store> Engine<S> {
             return fail(Fail::fs(&e));
         }
         let (approved, approval) = self.removal_approval(op.node, content)?;
+        // A node whose mount row is gone (its nodes passed elsewhere, or a
+        // new Hearth instance) has no outside storage to keep anything
+        // for: it follows Hearth, as every mount but an outside one does.
         let to_trash = !approved
             && self
                 .mount_of(rec)?

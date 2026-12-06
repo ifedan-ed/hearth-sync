@@ -201,7 +201,9 @@ pub struct FakeFs {
     pub read_only: Vec<LocalPath>,
     /// Paths open elsewhere in a way that blocks moving them (a Windows
     /// sharing violation): a rename or exchange of one of them, or of
-    /// anything below, is refused `InUse` until it is taken out again.
+    /// anything below, is refused `InUse` until it is taken out again, and
+    /// so is a rename onto one of them that does not exist yet (a name
+    /// another program holds, as the simulator's disk refuses it).
     /// Reads still work, as they do for a file opened for writing.
     pub in_use: Vec<LocalPath>,
     /// Paths open elsewhere in a way that blocks reading them too (a file
@@ -1363,6 +1365,7 @@ impl Fs for FakeFs {
         self.check_writable(from)?;
         self.check_writable(to)?;
         self.check_move_in_use(from)?;
+        self.check_in_use(to)?;
         self.check_same_volume(from, to)?;
         let (fp, fname) = self.parent_of(from)?;
         let (real, i) = self.lookup(fp, &fname).ok_or(FsError::NotFound)?;

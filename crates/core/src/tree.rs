@@ -305,11 +305,10 @@ pub struct SyncedRow {
     /// The execute bit then.
     pub exec: bool,
     /// Set when Hearth's entry left by a marker whose reason was
-    /// `trashed`: the id it had. The base's content is then in Hearth's
-    /// trash, and this is the one fact from which "Hearth's trash has it"
-    /// is known, so that the device's copy is removed rather than moved to
-    /// the computer's trash (R37, R52: never the mount's `trash` flag).
-    /// Cleared when that id comes back (a restore from the trash is an
+    /// `trashed`: the id it had, so that a restore from the trash finds
+    /// this node again (R37). It takes no part in where the device's copy
+    /// goes: that is the mount's kind and its `versions` or `trash` alone
+    /// (R56). Cleared when that id comes back (a restore from the trash is an
     /// upsert of the same id, sync-api.md 6.10), which also gives the
     /// entry back to this node; gone with the base.
     pub trashed: Option<RemoteId>,

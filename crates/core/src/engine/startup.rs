@@ -711,8 +711,9 @@ impl<S: Store> Engine<S> {
         // scan is tried a whole period after its own refusal (the
         // listing's `last_ns`), as before the start, not only at the first
         // tick a period after the start (review 2026-11-30 delta, G9). A
-        // lock's `until`, kept in memory only, is not known after a start:
-        // that retry comes at the period instead, later, never sooner.
+        // lock's `until` within a period is kept in the listing's time
+        // (`problem_write`), so its retry falls due at that end here too
+        // (the fifteenth review's F3).
         let due = self.slow_retries_due(now, false)?;
         self.commit(due)?;
         Ok(true)
