@@ -445,7 +445,10 @@ fn removal_finished_after_a_crash(kind: &'static str, edited: bool) -> Trace {
 
 #[test]
 fn m12_a_removal_cut_by_a_crash_follows_hearth_on_primary_storage() {
-    clean(&removal_finished_after_a_crash("share", false), Guarantee::I1);
+    clean(
+        &removal_finished_after_a_crash("share", false),
+        Guarantee::I1,
+    );
     for (kind, edited) in [("external", false), ("share", true), ("external", true)] {
         let lost = found(&removal_finished_after_a_crash(kind, edited), Guarantee::I1);
         assert_eq!(lost.len(), 2, "{kind} edited={edited}: {lost:#?}");
