@@ -1125,6 +1125,16 @@ impl<'r> World<'r> {
             .map(|f| f.hash)
             .collect();
         dev.moment = dev.disk.take_moment();
+        // R19-local (the lead's ruling on quick 23208): what a bitrot
+        // fault altered the read of, told to every device's witness, as
+        // the conflict copy it may cause is on every device.
+        let rotten = dev.disk.take_bitrot_read();
+        if !rotten.is_empty() {
+            for other in &mut self.devices {
+                other.witness.bitrot_read.extend(rotten.iter().copied());
+            }
+        }
+        let dev = &mut self.devices[d];
         let unverified = dev.link.take_unverified();
         dev.witness.unverified.extend(unverified.iter().copied());
         self.unverified.extend(unverified);

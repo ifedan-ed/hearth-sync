@@ -498,6 +498,9 @@ pub struct SimDisk {
     moment: Option<DiskMoment>,
     /// Numbered faults that happened, by their word, until taken.
     fired: Vec<&'static str>,
+    /// The contents of files whose read a `bitrot` fault altered
+    /// (`take_bitrot_read`).
+    bitrot_read: Vec<Hash>,
     /// Bytes the volume offers in all.
     pub capacity: u64,
     /// What the computer's trash took from this root, in order.
@@ -562,6 +565,7 @@ impl SimDisk {
             moment: None,
             refused_in_use: Vec::new(),
             fired: Vec::new(),
+            bitrot_read: Vec::new(),
             capacity: 1 << 40,
             trash: Vec::new(),
             no_trash: NoTrash::default(),
@@ -630,6 +634,12 @@ impl SimDisk {
     /// (`crash`, `power-cut`, `disk-full`, `bitrot`, `change-during-read`).
     pub fn take_fired(&mut self) -> Vec<&'static str> {
         std::mem::take(&mut self.fired)
+    }
+
+    /// The contents of the files whose read a `bitrot` fault altered since
+    /// the last call (the lead's ruling R19-local on quick 23208).
+    pub fn take_bitrot_read(&mut self) -> Vec<Hash> {
+        std::mem::take(&mut self.bitrot_read)
     }
 
     /// Contents another program replaced while the engine was working,
@@ -1830,6 +1840,7 @@ impl Fs for SimDisk {
         let mut out = b[start..end].to_vec();
         if self.faults.bitrot_at.remove(&self.reads) {
             self.fired.push("bitrot");
+            self.bitrot_read.push(Hash::of(b));
             if let Some(b) = out.first_mut() {
                 *b ^= 0x5a;
             }
