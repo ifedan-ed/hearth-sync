@@ -782,12 +782,9 @@ impl<S: Store> Engine<S> {
         let Ok((id, kept)) = self.recovered_place(env, &name) else {
             return Ok(false);
         };
-        if self
-            .outside(env)?
-            .fs
-            .rename_noreplace(place, &kept)
-            .is_err()
-        {
+        // A person's item a crash left under one of the engine's moving
+        // names: the engine gave the name, so no look is asked (`looks`).
+        if super::exec::looks::move_own(self.outside(env)?.fs, place, &kept).is_err() {
             return Ok(false);
         }
         // Flushed before it is recorded (E28). A failed flush does not stop
