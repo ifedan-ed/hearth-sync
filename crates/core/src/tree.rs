@@ -322,6 +322,90 @@ pub struct SyncedRow {
     pub removed_alone: bool,
 }
 
+/// What Hearth holds of an item, as far as a base records it: the evidence
+/// for Hearth's half of `SyncedRow::of_hearth`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HearthHolds {
+    /// File or folder.
+    pub kind: Kind,
+    /// Bytes.
+    pub size: u64,
+    /// The content Hearth confirmed: for a file, the hash the device sent
+    /// and Hearth answered with; none for a folder.
+    pub hash: Option<Hash>,
+    /// Hearth's etag of that content.
+    pub etag: Option<Etag>,
+    /// The execute bit.
+    pub exec: bool,
+}
+
+impl SyncedRow {
+    /// The base of an item both sides hold alike, taken from the device's
+    /// picture of it: its kind, size, content, identity and time are what
+    /// was read of the disk, so the hash is one only for what it was read
+    /// from (`LocalRow::hash`), and `remote_etag` is the etag of Hearth's
+    /// content found equal to it.
+    ///
+    /// With `SyncedRow::of_hearth`, the only two ways a base is made
+    /// (docs/decisions.md, 2026-12-06; `tests::looks_and_bases` holds the
+    /// engine and the planner to it). A base made elsewhere with a hash
+    /// nobody read is how a later version of Hearth's replaces a file as
+    /// unedited.
+    #[must_use]
+    pub fn of_disk(
+        node: NodeId,
+        parent: Option<NodeId>,
+        name: String,
+        read: &LocalRow,
+        remote_etag: Option<Etag>,
+    ) -> SyncedRow {
+        SyncedRow {
+            node,
+            parent,
+            name,
+            kind: read.kind,
+            size: read.size,
+            hash: read.hash,
+            remote_etag,
+            local_file_id: read.file_id,
+            local_mtime_ns: read.mtime_ns,
+            exec: read.exec,
+            trashed: None,
+            removed_alone: false,
+        }
+    }
+
+    /// The base of an item whose content Hearth has just confirmed it
+    /// holds (the answer to an upload, the device's own creation found in
+    /// the feed): the content is Hearth's (`holds`), and `read_from` is
+    /// the device's file it was read from, whose identity and time tell
+    /// the scan whether it changed since; `None` when the file is no
+    /// longer at its name (the person removed it before the answer came).
+    #[must_use]
+    pub fn of_hearth(
+        node: NodeId,
+        parent: Option<NodeId>,
+        name: String,
+        holds: HearthHolds,
+        read_from: Option<&LocalRow>,
+    ) -> SyncedRow {
+        SyncedRow {
+            node,
+            parent,
+            name,
+            kind: holds.kind,
+            size: holds.size,
+            hash: holds.hash,
+            remote_etag: holds.etag,
+            local_file_id: read_from.map_or(FileId::NOT_ON_DISK, |l| l.file_id),
+            local_mtime_ns: read_from.map_or(0, |l| l.mtime_ns),
+            exec: holds.exec,
+            trashed: None,
+            removed_alone: false,
+        }
+    }
+}
+
 /// What an operation does. Each is one small state machine
 /// (docs/sync.md 3.10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

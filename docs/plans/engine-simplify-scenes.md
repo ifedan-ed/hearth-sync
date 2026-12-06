@@ -269,3 +269,11 @@ wakes left with them (engine/mod.rs).
 ### rc20_probes
 - rc20_p7_a_change_of_the_way_wakes_the_wait_without_a_stall
 + rc20_p7_a_change_of_the_way_ends_the_wait
+
+## Step D: a look the types require; two ways to make a base; a stat before a delete on Hearth
+
+No scene left. New: `looks_and_bases` (no base built by hand in the
+engine's and the planner's sources; a file and a folder put back just
+before their delete on Hearth are not deleted there; a removal the person
+means still goes).
+

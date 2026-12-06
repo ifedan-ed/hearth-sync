@@ -2,6 +2,43 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: a look the types require; two ways to make a base; a stat before a delete on Hearth; an item back at its name is that item
+
+The design review's third change (its class H, the only true data-loss
+class: looks before acting and records after a crash).
+
+- The look is a value. `engine/exec/looks.rs`: the looks give a `Looked`
+  for the path they were asked about, when the item found there is the
+  pictured one; `rename_looked` and `exchange_looked` take it and consume
+  it. What the engine moves under a name it gave itself (a temporary
+  name, the middle name of a two-step rename, a parking name) goes
+  through `move_own`, which refuses any other source. The disk's two
+  moving calls, `Fs::rename_noreplace` and `Fs::exchange`, are forbidden
+  everywhere else by clippy.toml (`disallowed-methods`), so an operation
+  that renames without a look fails the build's lint step. The fake
+  disk's own helpers and the volume probe carry an `#[allow]` with their
+  reason.
+- A base is made in two ways only: `SyncedRow::of_disk` (from the
+  device's picture as read) and `SyncedRow::of_hearth` (from what Hearth
+  confirmed, with the file it was read from). No lint can forbid a row
+  literal, so a test reads the engine's and the planner's sources and
+  fails on one (`tests::looks_and_bases`). The store's codec and the
+  tests still build rows as data.
+- A stat before every delete on Hearth (`back_at_its_name`): the plan to
+  delete rests on the scanner's "missing, confirmed", which may be
+  minutes old. If something stands at the name the item left and the
+  store pictures no item there, nothing is removed: the folder is read
+  and the planner decides again.
+- So that this look changes the end and not only the order: an item the
+  scan finds at the name a known item left (its base in that folder, its
+  local picture gone, its entry still on Hearth, the same kind) is that
+  item, put back (`left_their_names`). This is how Nextcloud's client
+  and Dropbox see a file: the file at its path. Its content is compared
+  with the base like any change; equal, nothing is sent; changed, it
+  goes up as a version of the same entry. Before, it was a new item
+  beside the old one: the entry was deleted on Hearth and the same bytes
+  sent up as another entry, without its versions, links and id.
+
 ## 2026-12-06: waits and listings are decided again whenever the engine would rest
 
 The design review's first change (its class A: wake-ups and labels kept
