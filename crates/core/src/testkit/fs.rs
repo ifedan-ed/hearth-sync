@@ -245,6 +245,11 @@ pub struct FakeFs {
     /// move, as with any write. For tests of an edit that lands between
     /// the engine's look at a file and its rename to a temporary name (I2).
     pub edit_after_call: Option<(&'static str, Vec<u8>)>,
+    /// The next read of a file at or below this path returns its first
+    /// byte altered, once; the file itself keeps its bytes (a fault of
+    /// the disk or its driver on the way to the engine, as the
+    /// simulator's `bitrot`).
+    pub bitrot_next_read_under: Option<LocalPath>,
     /// When set, every call is checked against the store's durability
     /// (docs/core-design.md, "The durability boundary"): a call made while
     /// a batch is not yet durable panics, unless it is a download's step on
@@ -299,6 +304,7 @@ impl FakeFs {
             no_trash: None,
             other_volume: Vec::new(),
             edit_after_call: None,
+            bitrot_next_read_under: None,
             durability: None,
         }
     }
@@ -1268,7 +1274,17 @@ impl Fs for FakeFs {
                 let end = start
                     .saturating_add(usize::try_from(len).unwrap_or(usize::MAX))
                     .min(b.len());
-                Ok(b[start..end].to_vec())
+                let mut out = b[start..end].to_vec();
+                if self
+                    .bitrot_next_read_under
+                    .as_ref()
+                    .is_some_and(|d| path.0.starts_with(&d.0))
+                    && let Some(first) = out.first_mut()
+                {
+                    self.bitrot_next_read_under = None;
+                    *first ^= 0x5a;
+                }
+                Ok(out)
             }
             _ => Err(FsError::Io("not a file".into())),
         }
