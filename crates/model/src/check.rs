@@ -2836,7 +2836,11 @@ impl Removal<'_> {
             .temporary
             .iter()
             .filter(|h| !a.temporary.contains(*h))
-            .flat_map(|h| self.taken_into_temporary(h).into_iter().map(move |p| (p, h)));
+            .flat_map(|h| {
+                self.taken_into_temporary(h)
+                    .into_iter()
+                    .map(move |p| (p, h))
+            });
         from_names
             .chain(from_temporary)
             .filter(|(p, h)| !received(p, h) && now.contains(h) && !new_place(h))

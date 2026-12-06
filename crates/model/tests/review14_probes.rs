@@ -145,7 +145,6 @@ fn all_found(t: &Trace) -> Vec<Violation> {
     check_trace(t, &CheckConfig::plan_defaults())
 }
 
-
 /// The ext4 device `Lap` with no mount, playing `ops` in the stand-in.
 fn standin_home(ops: &str) -> Trace {
     let text = format!("hearth-sync-scenario 2\nseed 0\ndevice \"Lap\" ext4 +0\n---\n{ops}\n");
@@ -172,11 +171,16 @@ fn review14_holds_a_moved_files_unsent_edit_is_not_its_rows_bytes() {
         "web mkdir \"Team/D\"\nweb create \"Team/D/f\" c1\nsettle\nfault \"Lap\" offline\n\"Lap\" create \"Team/x\" c3\n\"Lap\" rename \"Team/D\" \"Team/E\"\n\"Lap\" edit \"Team/E/f\" c3",
     );
     assert_eq!(
-        last(&t).devices["Lap"].tree.hash_at("Team/E/f").map(String::as_str),
+        last(&t).devices["Lap"]
+            .tree
+            .hash_at("Team/E/f")
+            .map(String::as_str),
         Some("c3")
     );
     online(&mut t);
-    disk(&mut t, "take away Team/E/f", |d| take_away(d, "Team/E/f", false));
+    disk(&mut t, "take away Team/E/f", |d| {
+        take_away(d, "Team/E/f", false)
+    });
     let found = check_i1(&t);
     assert!(!found.is_empty(), "I1 silent on the unsent edit taken away");
 }
@@ -194,7 +198,9 @@ fn review14_holds_a_new_file_at_a_moved_path_is_not_the_rows_item() {
         "web mkdir \"Team/D\"\nweb create \"Team/D/f\" c1\nsettle\nfault \"Lap\" offline\n\"Lap\" create \"Team/x\" c1\n\"Lap\" rename \"Team/D\" \"Team/E\"\n\"Lap\" delete \"Team/E/f\"\n\"Lap\" create \"Team/E/f\" c1\nweb edit \"Team/D/f\" c5",
     );
     online(&mut t);
-    disk(&mut t, "take away Team/E/f", |d| take_away(d, "Team/E/f", false));
+    disk(&mut t, "take away Team/E/f", |d| {
+        take_away(d, "Team/E/f", false)
+    });
     let found = check_i1(&t);
     assert!(!found.is_empty(), "I1 silent on the new file taken away");
 }
@@ -224,7 +230,9 @@ fn new_copy_through_the_temporary_place(settle: bool) -> Trace {
     disk(&mut t, "temporary removed", |d| {
         d.temporary.remove("c2");
     });
-    disk(&mut t, "put Team/f (c5) in place", |d| take_hearths(d, "Team/f", "c5"));
+    disk(&mut t, "put Team/f (c5) in place", |d| {
+        take_hearths(d, "Team/f", "c5")
+    });
     if settle {
         settled(&mut t);
     }
@@ -236,7 +244,10 @@ fn new_copy_through_the_temporary_place(settle: bool) -> Trace {
 #[test]
 fn review14_finding_a_new_file_through_the_temporary_place_passes_i1() {
     let found = check_i1(&new_copy_through_the_temporary_place(false));
-    assert!(!found.is_empty(), "I1 silent on the person's new copy unlinked from the temporary place");
+    assert!(
+        !found.is_empty(),
+        "I1 silent on the person's new copy unlinked from the temporary place"
+    );
 }
 
 /// With the settled point every checker together reports the run.
@@ -262,10 +273,19 @@ fn readable_delete_after_restore_undone(settle: bool) -> Trace {
         "web mkdir \"d2\"\nweb create \"d2/n2\" c1\nsettle\nadmin restore\nsettle\nfault \"Lap\" offline\n\"Lap\" delete \"d2/n2\"",
     );
     let at = last(&t);
-    assert_eq!(at.server.tree.hash_at("d2/n2").map(String::as_str), Some("c1"), "Hearth holds d2/n2");
-    assert!(at.devices["Lap"].tree.hash_at("d2/n2").is_none(), "the person deleted it");
+    assert_eq!(
+        at.server.tree.hash_at("d2/n2").map(String::as_str),
+        Some("c1"),
+        "Hearth holds d2/n2"
+    );
+    assert!(
+        at.devices["Lap"].tree.hash_at("d2/n2").is_none(),
+        "the person deleted it"
+    );
     online(&mut t);
-    disk(&mut t, "download d2/n2 (c1)", |d| take_hearths(d, "d2/n2", "c1"));
+    disk(&mut t, "download d2/n2 (c1)", |d| {
+        take_hearths(d, "d2/n2", "c1")
+    });
     if settle {
         settled(&mut t);
     }
@@ -278,7 +298,10 @@ fn review14_holds_a_readable_delete_after_restore_reaches_hearth() {
     let t = standin_home(
         "web mkdir \"d2\"\nweb create \"d2/n2\" c1\nsettle\nadmin restore\nsettle\nfault \"Lap\" offline\n\"Lap\" delete \"d2/n2\"\nsettle",
     );
-    assert!(last(&t).server.tree.hash_at("d2/n2").is_none(), "Hearth still has d2/n2");
+    assert!(
+        last(&t).server.tree.hash_at("d2/n2").is_none(),
+        "Hearth still has d2/n2"
+    );
     assert!(all_found(&t).is_empty(), "{}", show(&all_found(&t)));
 }
 
