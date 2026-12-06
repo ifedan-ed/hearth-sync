@@ -1098,6 +1098,20 @@ impl<S: Store> Engine<S> {
                     let until = self.timeline.at_wall(until_us.saturating_mul(1_000));
                     self.lock_ends.insert(op.node, until);
                 }
+                // An upload touches the disk only to read the file, so its
+                // `denied` is a refused read (E22), never a write's: the
+                // file is read again on the slow timer and with its
+                // folder, and a read that succeeds ends the listing. Taken
+                // for a write's (`wake_denied_writes`), the slow look only
+                // planned the item again, and a plan with nothing to send
+                // (its folder a file on Hearth) read nothing: the listing
+                // stood long after the denial ended, over an unsent edit
+                // (E86, the simulator's M7; the deny-end ruling, R46).
+                if kind == ProblemKind::Denied
+                    && matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
+                {
+                    self.refused_reads.insert(op.node);
+                }
                 if kind == ProblemKind::NoSpace && self.next_space_check_ns.is_none() {
                     self.next_space_check_ns =
                         Some(now.saturating_add(super::secs(self.cfg.space_check_s)));

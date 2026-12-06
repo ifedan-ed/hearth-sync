@@ -375,9 +375,11 @@ pub struct Engine<S: Store> {
     /// read again on the slow timer or a hint, so a change inside them
     /// is not lost with the hint (E21). Rebuilt by a start's full scan.
     unread: BTreeMap<NodeId, bool>,
-    /// Files the system refused the engine reading (E22): listed, and
-    /// read again on the slow timer or a read of their folder. Rebuilt
-    /// by a start's full scan, which reads every file with no hash.
+    /// Files the system refused the engine reading (E22), by a hash or by
+    /// an upload's read (E86): listed, and read again on the slow timer
+    /// or a read of their folder. Rebuilt by a start's full scan, which
+    /// reads every file with no hash, and by the plan a start makes of
+    /// every `denied` item (an upload reads its file again).
     refused_reads: BTreeSet<NodeId>,
     /// Steps of a node in a row that the disk refused because another
     /// program holds the item open (3.10's "in use"), for the listing at

@@ -20,6 +20,7 @@ mod e63_e73;
 mod e81_denied_folders;
 mod e84_lost_answers;
 mod e85_versions_across_mounts;
+mod e86_denial_ended;
 mod e87_lock_gone;
 mod faults;
 mod guards;
