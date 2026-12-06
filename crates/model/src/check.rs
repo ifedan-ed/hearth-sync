@@ -3362,6 +3362,11 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             continue;
         };
         let before = trace.before(i);
+        if let Some(d) = before.device(dev)
+            && d.root == RootState::Present
+        {
+            written.note_readable(dev, &d.tree, &|p| unreadable.refuses(dev, p));
+        }
         out.extend(synced_without_both(
             i,
             dev,
@@ -3372,7 +3377,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             windows.get(dev),
             last_seen.get(dev),
             &|p| unreadable.refuses(dev, p),
-            &|p, h| written.wrote(dev, p, h),
+            &|p, h| written.wrote(dev, p, h) || written.observed(dev, p, h),
             &|id, h| rows.held(dev, id, h),
             &unknown_hash[i],
         ));
@@ -4431,7 +4436,10 @@ fn synced_without_both(
         // the place (its download, written in this run) and no person
         // changed since is observed, even where the disk then refuses a
         // read of that path (the lead's ruling of 2026-12-05 on the
-        // simulator's seed 21844). R27 stays for a file found on the disk.
+        // simulator's seed 21844). So is content the disk let its engine
+        // read there before the refusal began, since its base was last
+        // lost (seed 23211, [`EngineWritten::note_readable`]). R27 stays
+        // for a file that came to the place while the disk refused it.
         let own_write = places.iter().any(|q| engine_wrote(q, hash));
         let file_has = ((!unread || own_write)
             && (holds(&a.tree) || holds(&b.tree) || seen_before_the_root_left))
@@ -4469,6 +4477,14 @@ struct EngineWritten {
     /// its temporary places (a swap's first half), while it is there:
     /// putting it back is no download (the tenth review's finding 9).
     aside: BTreeSet<(String, Hash)>,
+    /// (Device, path in NFC) to the content its file held when an engine
+    /// step of that device began with the disk letting it read the path
+    /// ([`Self::note_readable`]): the engine could observe that content
+    /// there, and a deny that comes later does not make the observation
+    /// untrue (the simulator's seed 23211: Desk re-read `d1/f8.txt` after
+    /// a restore, the path was denied, and the row was written after).
+    /// Until the person acts on the path, or the device's base is lost.
+    seen: BTreeMap<(String, String), Hash>,
 }
 
 impl EngineWritten {
@@ -4515,7 +4531,11 @@ impl EngineWritten {
                 fault: FaultOp::DbDeleted,
             } => {
                 self.at.retain(|(d, _), _| d != device);
+                self.seen.retain(|(d, _), _| d != device);
             }
+            // A restore loses every device's base (R22 part 2): what an
+            // engine observed before it is read again (R27).
+            Event::Admin(AdminOp::Restore) => self.seen.clear(),
             Event::Person {
                 side: Side::Device(device),
                 act,
@@ -4533,9 +4553,33 @@ impl EngineWritten {
                 };
                 self.at
                     .retain(|(d, p), _| d != device || !touched.iter().any(|t| is_within(p, t)));
+                self.seen
+                    .retain(|(d, p), _| d != device || !touched.iter().any(|t| is_within(p, t)));
             }
             _ => {}
         }
+    }
+
+    /// Takes in what `device`'s engine could read as its step began: each
+    /// file of `disk` (the disk before the step) at a path the disk does
+    /// not refuse.
+    fn note_readable(&mut self, device: &str, disk: &PathTree, refuses: &dyn Fn(&str) -> bool) {
+        for (p, k) in &disk.entries {
+            let p = nfc_path(p);
+            if let Some(h) = k.hash()
+                && !refuses(&p)
+            {
+                self.seen.insert((device.to_string(), p), h.clone());
+            }
+        }
+    }
+
+    /// Whether `device`'s engine could read `hash` at `path` (NFC) since
+    /// its base was last lost, and no person changed it since.
+    fn observed(&self, device: &str, path: &str, hash: &str) -> bool {
+        self.seen
+            .get(&(device.to_string(), path.to_string()))
+            .is_some_and(|h| h == hash)
     }
 
     /// Whether `device`'s engine wrote `hash` at `path` (NFC) and no

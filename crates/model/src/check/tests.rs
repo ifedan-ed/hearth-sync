@@ -456,6 +456,46 @@ fn m12_a_removal_cut_by_a_crash_follows_hearth_on_primary_storage() {
     }
 }
 
+/// The simulator's seed 23211 (R27 with R22 part 2): Hearth is restored,
+/// the device drops its row of `f` (`c5`, as on Hearth), and its disk
+/// denies `f`; then the row is written again. `read_first`: an engine
+/// step of the device began with `f` readable after the restore and
+/// before the deny, so the engine could observe `c5` there, and the row
+/// is true; without it the disk never let the engine read `f` since the
+/// base was lost, and the row is I3's.
+fn row_after_a_restore_and_a_deny(read_first: bool) -> Trace {
+    let synced = World {
+        hearth: vec![("f", "c5", 1)],
+        disk: vec![("f", "c5")],
+        synced: vec![("f", "c5", 1)],
+        ..World::default()
+    };
+    let dropped = World {
+        synced: Vec::new(),
+        ..synced.clone()
+    };
+    let deny = (fault(FaultOp::Deny("f".into())), synced.clone());
+    let read = (sends(home_read()), dropped.clone());
+    let mut steps = vec![(Event::Admin(AdminOp::Restore), synced.clone())];
+    if read_first {
+        steps.extend([read, (deny.0, dropped)]);
+    } else {
+        steps.extend([deny, read]);
+    }
+    steps.push((commit(), synced.clone()));
+    trace(&synced, steps)
+}
+
+#[test]
+fn sim_23211_a_file_read_before_its_path_was_denied_was_observed() {
+    clean(&row_after_a_restore_and_a_deny(true), Guarantee::I3);
+    one(
+        &row_after_a_restore_and_a_deny(false),
+        Guarantee::I3,
+        "only when the device's file and Hearth's entry both had it",
+    );
+}
+
 /// R52's accepted risk (behind-the-back-edit): on a mount with versions,
 /// the content a backend act replaced, taken away by the download of the
 /// content that act wrote, is reported apart, counted, and is no
