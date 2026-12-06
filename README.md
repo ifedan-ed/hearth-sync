@@ -19,8 +19,9 @@ code yet, so it does not sync real folders yet.
 - Know files by identity, not by path, so a rename or a move is one cheap
   operation on any size of folder.
 - Take the server's state for every change made there: the server is the
-  source of truth, on outside storage (external or remote) as everywhere
-  else. Content the server never received is never
+  source of truth. On an outside storage (external or remote) that keeps
+  no versions or no trash, what the server replaced or removed goes to
+  the computer's own trash. Content the server never received is never
   removed or overwritten: it is kept as a conflict copy or put back. The
   device keeps no copies of its own.
 - Keep both versions when two devices change the same file, the second
@@ -69,9 +70,9 @@ kept with the server. `CONTRACT` names the version this code implements.
   free places and cycles before any step; an executor with resumable
   downloads and upload sessions, SHA-256 checks end to end, swaps that
   examine what they replace, removals that examine what they take,
-  conflict copies. Guards for a missing root, a changed or restored
-  server, and one question before more than a hundred files are removed
-  (go on, or keep the files). Every outside thing (disk, Hearth, clock,
+  conflict copies, and the computer's trash for outside storage that
+  keeps nothing of what leaves. Guards for a missing root, mass deletions, a
+  changed or restored server. Every outside thing (disk, Hearth, clock,
   randomness, scheduling) is an interface, so a run replays from a seed.
   It follows the rulings of the plan's section 3.17: moves the rights
   refuse are undone, a name the device cannot hold leaves only the name
