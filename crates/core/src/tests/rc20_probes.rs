@@ -248,13 +248,6 @@ fn rc20_p3_a_wait_behind_a_listing_whose_nodes_go() {
         assert!(c.is_empty(), "{variant}: I11 {c:?}");
         let v = guarantees::i10_problems_listed(&obs);
         assert!(v.is_empty(), "{variant}: I10 {v:?}");
-        // The ways kept in memory name no node that is gone or no longer
-        // waits (the fourteenth review's F6: their upkeep had no test).
-        let stale = e.stale_ways().expect("ok");
-        assert!(
-            stale.is_empty(),
-            "{variant}: ways kept for no wait: {stale:?}"
-        );
         // At rest: five rounds write nothing.
         let before = e.store().writes_applied();
         for _ in 0..5 {
@@ -317,11 +310,6 @@ fn rc20_p4_a_wait_behind_a_listing_when_its_share_leaves_and_returns() {
             assert!(c.is_empty(), "{tag}: I11 {c:?}");
             let v = guarantees::i10_problems_listed(&obs);
             assert!(v.is_empty(), "{variant} {tag}: I10 {v:?}");
-            let stale = e.stale_ways().expect("ok");
-            assert!(
-                stale.is_empty(),
-                "{variant} {tag}: ways kept for no wait: {stale:?}"
-            );
             assert_nothing_lost(w, &[b"a", b"b", b"h"]);
             let before = e.store().writes_applied();
             let asked = w.remote.log.len();
@@ -381,20 +369,16 @@ fn rc20_p6_a_second_stall_with_no_operation_between() {
     assert!(v.is_empty(), "I10 {v:?}");
 }
 
-/// P7: a start between a wait behind a listing and the change of its way
-/// wakes the wait at once, not one stall later by the stall's replan (the
-/// fifteenth review's F4: the start's wake of the listings' waiters,
-/// `waiters_of_listings`, changed no end any test saw, because
-/// `list_stuck` decides every waiting node again at the first stall). The
-/// J2 world at rest, for each held folder; then one change of the way, with
-/// and without a start between: Hearth moves `b` out of `a` to the top as
-/// `c` (O1), or the person moves `b` out of the held folder to the top
-/// (O2). The run comes to rest converged as P1 asks, and no stall after the
-/// change had to plan the waiting nodes again (nothing waits at the end).
-/// Without the start's wake, a lock (which a start does not plan again)
-/// leaves the wait unwatched, and O1 and O2 after a start need a stall.
+/// P7: a wait behind a listing whose way changes, with and without a
+/// start between (the fifteenth review's F4). The J2 world at rest, for
+/// each held folder; then one change of the way: Hearth moves `b` out of
+/// `a` to the top as `c` (O1), or the person moves `b` out of the held
+/// folder to the top (O2). The run comes to rest converged as P1 asks,
+/// with nothing left waiting inside the listing. (It once also counted the
+/// stalls that planned the waiting nodes again; every rest decides them
+/// again now, and the count went with the stall.)
 #[test]
-fn rc20_p7_a_change_of_the_way_wakes_the_wait_without_a_stall() {
+fn rc20_p7_a_change_of_the_way_ends_the_wait() {
     let mut failures = Vec::new();
     for held in [Held::RefusedName, Held::Locked] {
         for change in ["O1", "O2"] {
@@ -406,7 +390,6 @@ fn rc20_p7_a_change_of_the_way_wakes_the_wait_without_a_stall() {
                     let store = e.into_store();
                     e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
                 }
-                let before = e.stall_replans();
                 if change == "O1" {
                     w.remote.client_move(&["a", "b"], &["c"]);
                     e.notify(Event::RemoteHint);
@@ -415,11 +398,10 @@ fn rc20_p7_a_change_of_the_way_wakes_the_wait_without_a_stall() {
                     e.notify(Event::WatcherOverflow);
                 }
                 let out = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-                let replans = e.stall_replans() - before;
                 let obs = e.observe().expect("ok");
                 let i10 = guarantees::i10_problems_listed(&obs);
                 println!(
-                    "RC20 P7 {tag}: {out:?}; stall replans after the change {replans}; listed {:?}; inside {:?}; I10 {i10:?}",
+                    "RC20 P7 {tag}: {out:?}; listed {:?}; inside {:?}; I10 {i10:?}",
                     listed(&e),
                     obs.inside_listings
                 );
@@ -427,7 +409,6 @@ fn rc20_p7_a_change_of_the_way_wakes_the_wait_without_a_stall() {
                     || !i10.is_empty()
                     || listed(&e).iter().any(|(k, _)| *k == ProblemKind::Stuck)
                     || obs.inside_listings.contains(&a)
-                    || replans != 0
                 {
                     failures.push(tag);
                 }

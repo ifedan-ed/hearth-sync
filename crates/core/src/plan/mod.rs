@@ -406,11 +406,6 @@ pub struct Planner<'a> {
     /// or is the folder they cannot go into, with that node: the engine
     /// plans them again when it changes.
     blockers: RefCell<BTreeMap<NodeId, NodeId>>,
-    /// The nodes this pass set waiting for a listed item at the end of a
-    /// way of waits (`listed_on_the_way`), each with the nodes on that way
-    /// before the item: the engine wakes the node when any of them changes
-    /// (`take_ways`; the thirteenth review's F2).
-    ways: RefCell<BTreeMap<NodeId, Vec<NodeId>>>,
     /// Per pass, read on first use: the nodes that wait, directly or
     /// through others, for a listed node, as the store holds the waits
     /// at the pass's start (`observe::waiting_inside_listings`).
@@ -499,7 +494,6 @@ impl<'a> Planner<'a> {
             mount_places: RefCell::new(None),
             claimed: RefCell::new(claimed),
             blockers: RefCell::new(BTreeMap::new()),
-            ways: RefCell::new(BTreeMap::new()),
             inside_listings: RefCell::new(None),
             engine_names: crate::names::EngineNames::new(&cfg.volume),
             planned_local_s,
@@ -553,12 +547,6 @@ impl<'a> Planner<'a> {
     /// with that node.
     pub fn take_blockers(&self) -> BTreeMap<NodeId, NodeId> {
         std::mem::take(&mut self.blockers.borrow_mut())
-    }
-
-    /// The nodes this pass set waiting for a listed item at the end of a
-    /// way of waits, each with the nodes on the way before it.
-    pub fn take_ways(&self) -> BTreeMap<NodeId, Vec<NodeId>> {
-        std::mem::take(&mut self.ways.borrow_mut())
     }
 
     /// Whether the holder `o` of a name `me` wants is listed as an item
@@ -3717,15 +3705,10 @@ impl<'a> Planner<'a> {
 
     /// The first listed node on the way of waits from `start` (itself
     /// included), or the first that already waits inside a listing,
-    /// each step given by `blocker_on_either_side`, with the nodes on the
-    /// way before it; or none. The walk ends at `me` or another node seen
+    /// each step given by `blocker_on_either_side`; or none. The walk ends at `me` or another node seen
     /// before (a circle), at its end, or after 64 steps, as the circle
     /// walks do.
-    fn listed_on_the_way(
-        &self,
-        me: NodeId,
-        start: NodeId,
-    ) -> StoreResult<Option<(NodeId, Vec<NodeId>)>> {
+    fn listed_on_the_way(&self, me: NodeId, start: NodeId) -> StoreResult<Option<NodeId>> {
         let mut way = Vec::new();
         let mut cur = start;
         for _ in 0..64 {
@@ -3739,7 +3722,7 @@ impl<'a> Planner<'a> {
             // 242155, where the way passed a folder that waited behind its
             // listed folder of a name Hearth refuses).
             if self.problems.contains_key(&cur) || self.waits_inside_a_listing(cur)? {
-                return Ok(Some((cur, way)));
+                return Ok(Some(cur));
             }
             if way.contains(&cur) {
                 break;
@@ -3758,11 +3741,11 @@ impl<'a> Planner<'a> {
     /// should go into one inside it: the folder that should leave it, and
     /// the folder it should enter, whose own way out may be what is held;
     /// the thirteenth review's search, seed 891381): for the listed item at its end
-    /// (`listed_on_the_way`), inside that listing (E10), and woken as well
-    /// when any node on the way before it changes (`take_ways`: the way may
-    /// change elsewhere, Hearth or the person moving a folder on it, while
-    /// the item stays listed; the thirteenth review's F2, where the node
-    /// was left apart and listed nowhere); else for any operation to end.
+    /// (`listed_on_the_way`), inside that listing (E10); else for any
+    /// operation to end. A way that changes elsewhere while the item stays
+    /// listed (Hearth or the person moving a folder on it) is found when
+    /// the engine would rest, where every waiting node is decided again
+    /// (the engine's `decided_otherwise_at_rest`).
     /// `wait_on_the_way` for a folder that should go into `target`, a
     /// folder inside it, past `inside`, the folder on the way that should
     /// leave it. A listed `target` holds it however it is listed: it is
@@ -3783,13 +3766,6 @@ impl<'a> Planner<'a> {
             && t != me
             && self.problems.contains_key(&t)
         {
-            // Woken when the folder that should leave changes. The folders
-            // on the way down to the target are not watched: a change there
-            // is found at the next stall, where every waiting node decides
-            // again (`list_stuck`, the fourteenth review's F4); watching them
-            // changed no end that any test or family saw (the fifteenth
-            // review's F4, mutant f3-target-no-down), so the line went.
-            self.watch_way(me, vec![inside]);
             return Ok(Decision::Wait(Some(t)));
         }
         // From the folder that should leave first, then from each folder
@@ -3803,31 +3779,11 @@ impl<'a> Planner<'a> {
 
     fn wait_on_the_way(&self, me: NodeId, starts: &[Option<NodeId>]) -> StoreResult<Decision> {
         for start in starts.iter().flatten() {
-            if let Some((listed, way)) = self.listed_on_the_way(me, *start)? {
-                // Watched: the way walked. The starts themselves are not
-                // (the fourteenth review's F3 watched them, for a way of no
-                // node and a third device's move of the folder to enter):
-                // such a change is found at the next stall, where every
-                // waiting node decides again (`list_stuck`, that review's
-                // F4), and watching the starts changed no end that any test
-                // or family saw (the fifteenth review's F4, mutant
-                // f3-watch-no-starts), so the line went.
-                let mut watch = way;
-                watch.retain(|n| *n != listed);
-                self.watch_way(me, watch);
+            if let Some(listed) = self.listed_on_the_way(me, *start)? {
                 return Ok(Decision::Wait(Some(listed)));
             }
         }
         Ok(Decision::Wait(None))
-    }
-
-    /// Records the nodes whose change wakes `me` (`take_ways`), each once,
-    /// `me` left out.
-    fn watch_way(&self, me: NodeId, mut way: Vec<NodeId>) {
-        way.retain(|n| *n != me);
-        way.sort();
-        way.dedup();
-        self.ways.borrow_mut().insert(me, way);
     }
 
     /// Whether a node waits, directly or through others, for a listed node

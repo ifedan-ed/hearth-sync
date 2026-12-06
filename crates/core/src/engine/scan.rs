@@ -297,7 +297,6 @@ impl<S: Store> Engine<S> {
         self.absent_roots.remove(&root);
         batch.push(Write::Reselect(root));
         batch.push(Write::DelProblem(Subject::Node(root)));
-        self.with_problem.remove(&root);
         batch.push(Write::DelMount(left.id.clone()));
         Ok(())
     }
@@ -564,7 +563,6 @@ impl<S: Store> Engine<S> {
             // Read at last: its listing goes, and a read that was to go
             // through everything below it still does.
             batch.push(Write::DelProblem(Subject::Node(dir)));
-            self.with_problem.remove(&dir);
         }
         // Path problems of this folder are listed afresh. One deeper down
         // stays only while the folder it is in can still be there: a
@@ -1020,7 +1018,7 @@ impl<S: Store> Engine<S> {
         // looks at the place first (`wake_denied_writes`). A mount's own
         // folder is no child of any entry: its write acts in the folder its
         // path puts it in, so a read of that folder wakes it too (E81).
-        if !self.with_problem.is_empty() {
+        if !self.store.problems()?.is_empty() {
             let mut here = self.store.local_children(dir)?;
             if let Some(folder) = self.store.node(dir)?.and_then(|r| r.remote) {
                 here.extend(self.store.remote_children(&folder.id)?);
@@ -1041,11 +1039,10 @@ impl<S: Store> Engine<S> {
             here.sort_unstable();
             here.dedup();
             for k in here {
-                if self.with_problem.contains(&k)
-                    && self
-                        .store
-                        .problem(&Subject::Node(k))?
-                        .is_some_and(|p| p.kind == ProblemKind::Denied)
+                if self
+                    .store
+                    .problem(&Subject::Node(k))?
+                    .is_some_and(|p| p.kind == ProblemKind::Denied)
                 {
                     batch.push(Write::MarkDirty(k));
                 }
@@ -1603,7 +1600,7 @@ impl<S: Store> Engine<S> {
         // A file that keeps changing stays listed until it is in sync
         // (`Engine::changed_again`).
         if !self.keeps_changing(n) {
-            self.clear_problem(n, &mut b);
+            self.clear_problem(n, &mut b)?;
         }
         self.commit(b)?;
         Ok(())

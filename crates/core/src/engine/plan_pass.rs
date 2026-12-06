@@ -19,13 +19,18 @@
 //! - No operation that removes or replaces anything on either side, or
 //!   moves anything on Hearth, is journalled unless the root marker and
 //!   the volume were found to be the ones set up in the same pass (I6).
-//! - A pass that a guard stops writes nothing and changes nothing the
-//!   engine keeps in memory of the listings (`with_problem`): the
-//!   listings it decided go into its batch only once it is sure to be
-//!   written (`write_listings`), so the memory never says a row is gone
-//!   that the store still holds.
+//! - A pass that a guard stops writes nothing: the listings it decided go
+//!   into its batch only once it is sure to be written
+//!   (`write_listings`). Whether an item is listed is read from the
+//!   store, never kept beside it.
+//! - The engine rests only after every waiting item and every listed
+//!   item was decided again and none came out otherwise than the store
+//!   records it (`decided_otherwise_at_rest`): a wait or a listing that
+//!   outlived its reason is found there, whatever changed it, so no wake
+//!   of another item has to be placed where that change is made.
 
 use std::cell::Cell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Engine, EngineResult, PauseReason};
@@ -231,6 +236,12 @@ impl<S: Store> Engine<S> {
         let mut unhashed: Vec<NodeId> = Vec::new();
         self.end_moves_refused_for_a_place_left()?;
         let refused_moves: BTreeSet<NodeId> = self.refused_moves.keys().copied().collect();
+        // The engine would rest: nothing to plan, nothing in the journal,
+        // no item missing whose removal is not yet confirmed (the scanner
+        // finds it or confirms it gone, and that wakes what waits for it).
+        let at_rest =
+            ops.is_empty() && self.missing.is_empty() && self.store.dirty(None, 1)?.is_empty();
+        let mut rest_wakes: Vec<NodeId> = Vec::new();
         {
             let mut planner = Planner::new(
                 &self.store,
@@ -256,6 +267,17 @@ impl<S: Store> Engine<S> {
             planner
                 .clash_not_decided
                 .clone_from(&self.clash_not_decided);
+            if at_rest && !self.rest_checked {
+                let waiting = self.store.waiting(usize::MAX)?;
+                rest_wakes = Self::decided_otherwise_at_rest(
+                    &self.store,
+                    &planner,
+                    &waiting,
+                    &listed,
+                    &self.plan_listed,
+                    &mounts,
+                )?;
+            }
             let mut after = None;
             'pages: loop {
                 let page = self.store.dirty(after, DIRTY_PAGE)?;
@@ -308,8 +330,7 @@ impl<S: Store> Engine<S> {
                     // (`Planner::cannot_sync`). No scene tells the
                     // difference: it needs that later listing to come
                     // by another route than a holder's.
-                    Self::unlist(&mut self.blocked_on, &mut self.listed_for, n);
-                    Self::unwatch(&mut self.watching, &mut self.watched_by, n);
+                    self.blocked_on.remove(&n);
                     self.clash_not_decided.remove(&n);
                     // R10, R42: a name this device cannot hold, or that
                     // another item here holds, is listed while everything
@@ -340,45 +361,15 @@ impl<S: Store> Engine<S> {
                         }
                         Decision::Wait(on) => {
                             writes.push(Write::Wait(n, on.unwrap_or(crate::store::WAIT_ANY)));
-                            // A listing of the item's place (a name clash,
-                            // a name this device cannot hold) is the
-                            // planner's, decided afresh on every pass: one
-                            // that waits with no such note has left it (the
-                            // web moved the item into a folder listed
-                            // itself, which covers it: E64). So is a folder
-                            // kept for a listed item (R44, `holds_listed`):
-                            // one that waits holds none any more (E86: its
-                            // file was read again once a denial ended, and
-                            // the folder, waiting for Hearth's file at its
-                            // name, stayed listed; that file, listed only
-                            // against the folder, was never decided again,
-                            // and the file's edit never went up).
-                            if note.is_none()
-                                && matches!(
-                                    listed.get(&n),
-                                    Some(
-                                        ProblemKind::NameClash
-                                            | ProblemKind::NameNotHoldable
-                                            | ProblemKind::HoldsListed
-                                    )
-                                )
-                            {
-                                cleared.push(n);
-                            }
-                            // An item that waits for its mount's folder,
-                            // which the person removed from the disk, went
-                            // with that folder: its own listing ends, and
-                            // the folder's one listing (`mount_root_missing`)
-                            // stands for the mount (I10; the simulator's
-                            // seed 20823, E55's rule for a mount that left).
-                            // If the folder comes back, the item is decided
-                            // again and listed again when its reason holds.
-                            else if listed.contains_key(&n)
-                                && let Some(rec) = self.store.node(n)?
-                                && let Some(m) = mounts.get(&rec.mount)
-                                && on == Some(m.root_node)
-                                && planner.root_absent(m)?
-                            {
+                            if Self::wait_ends_listing(
+                                &self.store,
+                                &planner,
+                                n,
+                                on,
+                                note.is_some(),
+                                &listed,
+                                &mounts,
+                            )? {
                                 cleared.push(n);
                             }
                         }
@@ -391,24 +382,6 @@ impl<S: Store> Engine<S> {
                         }
                         Decision::Problem(k, why) => {
                             writes.push(Write::ClearDirty(n));
-                            // A mount's folder found removed: what is
-                            // listed of the mount below it is decided
-                            // again, so that its listing ends with it (the
-                            // wait above). Nothing else would wake an item
-                            // whose own rows did not change.
-                            if k == ProblemKind::MountRootMissing
-                                && let Some(root) = self.store.node(n)?
-                            {
-                                for other in listed.keys().filter(|o| **o != n) {
-                                    if self
-                                        .store
-                                        .node(*other)?
-                                        .is_some_and(|r| r.mount == root.mount)
-                                    {
-                                        writes.push(Write::MarkDirty(*other));
-                                    }
-                                }
-                            }
                             problems.push((n, k, why));
                         }
                         Decision::Op(op) => {
@@ -459,12 +432,24 @@ impl<S: Store> Engine<S> {
                     }
                 }
             }
-            for (listed, holder) in planner.take_blockers() {
-                Self::list_against(&mut self.blocked_on, &mut self.listed_for, listed, holder);
+            self.blocked_on.extend(planner.take_blockers());
+        }
+        if at_rest {
+            // Nothing was planned (nothing is dirty). Items decided
+            // otherwise than the store records them are planned by the
+            // next pass; with none, the engine rests.
+            if !rest_wakes.is_empty() {
+                self.commit(rest_wakes.into_iter().map(Write::MarkDirty).collect())?;
+                return Ok(true);
             }
-            for (waiter, way) in planner.take_ways() {
-                Self::watch(&mut self.watching, &mut self.watched_by, waiter, way);
-            }
+            self.rest_checked = true;
+            // At rest the run's count of removals ends, and an answer to
+            // the mass-removal question has let go what it showed and
+            // speaks for nothing later.
+            self.mass_agreed.clear();
+            self.run_removals = 0;
+            let now = self.timeline.now(env.clock);
+            return self.list_stuck(env, now);
         }
         if next_node.get() != self.ids.node {
             self.ids.node = next_node.get();
@@ -512,7 +497,6 @@ impl<S: Store> Engine<S> {
         // Past the guards, the pass is written: its listings with it.
         self.write_listings(listings, &mut writes, now)?;
         let progressed = !writes.is_empty() || !planned.is_empty();
-        let planned_any = !planned.is_empty();
         for (n, op) in planned {
             let id = self.alloc_op();
             if let Some((k, why)) = &op.problem {
@@ -544,30 +528,8 @@ impl<S: Store> Engine<S> {
             writes.push(Write::ClearDirty(n));
         }
         let changed = !writes.is_empty();
-        if planned_any {
-            self.stall_replanned = false;
-        }
         self.commit(writes)?;
         self.run_removals = self.run_removals.saturating_add(journalled_removals);
-        // The engine rests (nothing to plan, nothing in the journal, no
-        // item missing whose removal is not yet confirmed): the run's
-        // count of removals ends, and an answer to the mass-removal
-        // question has let go what it showed and speaks for nothing later.
-        if !progressed && !changed && self.missing.is_empty() && self.store.op_count()? == 0 {
-            self.mass_agreed.clear();
-            self.run_removals = 0;
-        }
-        // Waiting while an item is missing, not yet confirmed, is not
-        // stuck: the scanner finds it or confirms it gone, and that wakes
-        // what waits for it.
-        if !progressed
-            && self.missing.is_empty()
-            && self.store.op_count()? == 0
-            && !self.store.waiting(1)?.is_empty()
-            && self.list_stuck(env, now)?
-        {
-            return Ok(true);
-        }
         Ok(progressed || changed)
     }
 
@@ -575,12 +537,10 @@ impl<S: Store> Engine<S> {
     /// those that ended, those that begin, and the reads of files that
     /// had no hash. Called only once the pass is sure to be written (past
     /// the root guard and the mass-change pause, or with a record), since
-    /// the memory of who is listed (`with_problem`) changes here with the
-    /// batch: changed for a pass that a guard then dropped, a listing that
-    /// ended was forgotten in memory while its row stayed, and no later
-    /// pass took the row away (the simulator's seed 23577: a name clash
-    /// whose holder moved away stayed listed after the item came down,
-    /// the pass that ended it dropped by the mass-change pause).
+    /// a listing must not be written, or ended, for a pass that a guard then
+    /// dropped (the simulator's seed 23577: a name clash whose holder moved
+    /// away stayed listed after the item came down, the pass that ended it
+    /// dropped by the mass-change pause).
     fn write_listings(
         &mut self,
         listings: PassListings,
@@ -588,7 +548,7 @@ impl<S: Store> Engine<S> {
         now: i64,
     ) -> EngineResult<()> {
         for n in listings.cleared {
-            self.clear_problem(n, writes);
+            self.clear_problem(n, writes)?;
         }
         for n in listings.unhashed {
             let no_hash = self
@@ -596,14 +556,164 @@ impl<S: Store> Engine<S> {
                 .node(n)?
                 .and_then(|r| r.local)
                 .is_some_and(|l| l.kind == crate::ids::Kind::File && l.hash.is_none());
-            if no_hash && !self.with_problem.contains(&n) {
+            if no_hash && !self.is_listed(n)? {
                 self.hash_queue.insert(n);
             }
         }
         for (n, k, why) in listings.problems {
             writes.push(self.problem_write(Subject::Node(n), k, why, now)?);
+            self.plan_listed.insert(n);
         }
         Ok(())
+    }
+
+    /// Whether a plan that sets `n` waiting ends the listing `n` has.
+    ///
+    /// A listing of the item's place (a name clash, a name this device
+    /// cannot hold) is the planner's, decided afresh on every plan: one
+    /// that waits with no such note has left it (the web moved the item
+    /// into a folder listed itself, which covers it: E64). So is a folder
+    /// kept for a listed item (R44, `holds_listed`): one that waits holds
+    /// none any more (E86).
+    ///
+    /// And an item that waits for its mount's folder, which the person
+    /// removed from the disk, went with that folder: its own listing ends,
+    /// and the folder's one listing (`mount_root_missing`) stands for the
+    /// mount (I10; the simulator's seed 20823, E55's rule for a mount that
+    /// left). If the folder comes back, the item is decided again and
+    /// listed again when its reason holds.
+    fn wait_ends_listing(
+        store: &S,
+        planner: &Planner<'_>,
+        n: NodeId,
+        on: Option<NodeId>,
+        noted: bool,
+        listed: &BTreeMap<NodeId, ProblemKind>,
+        mounts: &BTreeMap<MountId, crate::tree::MountRow>,
+    ) -> EngineResult<bool> {
+        let Some(kind) = listed.get(&n) else {
+            return Ok(false);
+        };
+        if !noted
+            && matches!(
+                kind,
+                ProblemKind::NameClash | ProblemKind::NameNotHoldable | ProblemKind::HoldsListed
+            )
+        {
+            return Ok(true);
+        }
+        if noted {
+            return Ok(false);
+        }
+        if let Some(rec) = store.node(n)?
+            && let Some(m) = mounts.get(&rec.mount)
+            && on == Some(m.root_node)
+            && planner.root_absent(m)?
+        {
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// The waiting and the listed nodes that the planner, asked again now,
+    /// decides otherwise than the store records them: to be planned by the
+    /// next pass. Called when the engine would rest (nothing dirty, nothing
+    /// in the journal), with the planner of that pass; nothing is written
+    /// and nothing the planner would record is taken.
+    ///
+    /// This is what makes the waits and the listings a derived state: the
+    /// planner is a pure function of the store, so whatever changed since
+    /// an item was decided, by whichever route, its answer now is the
+    /// right one, and a record that differs from it is planned again. The
+    /// wakes in `commit` only make that sooner.
+    ///
+    /// What "otherwise" means, by what the store records of the node:
+    ///
+    /// - Waiting: any answer but a wait for the same node (or the same
+    ///   wait for any operation), or a wait that ends the node's listing
+    ///   (`wait_ends_listing`), or one with a note of another kind than
+    ///   it is listed with.
+    /// - Listed and not waiting: a note or a listing of another kind; a
+    ///   wait (but for a node listed `Stuck`, which is a wait that nothing
+    ///   ends, reported); a record; and, where the listing is the
+    ///   planner's own (`Engine::plan_listed`), a clean answer and an
+    ///   operation, which say its reason is over. An item listed by a
+    ///   step's outcome is another matter: one the scan listed (a folder
+    ///   the disk would not read, a symbolic link) is clean to the planner
+    ///   while it is listed, and one Hearth or the disk refused is planned
+    ///   to act for as long as it is listed. Each is tried again by its
+    ///   own timer or by a change of the item, never here, or every rest
+    ///   would send the refused request again.
+    fn decided_otherwise_at_rest(
+        store: &S,
+        planner: &Planner<'_>,
+        waiting: &[NodeId],
+        listed: &BTreeMap<NodeId, ProblemKind>,
+        plan_listed: &BTreeSet<NodeId>,
+        mounts: &BTreeMap<MountId, crate::tree::MountRow>,
+    ) -> EngineResult<Vec<NodeId>> {
+        let waits: BTreeSet<NodeId> = waiting.iter().copied().collect();
+        // Who waits for a target, read once per target.
+        let mut waiters: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+        let mut otherwise = Vec::new();
+        for n in waits
+            .iter()
+            .chain(listed.keys().filter(|n| !waits.contains(n)))
+        {
+            let n = *n;
+            if store.node(n)?.is_none() {
+                continue;
+            }
+            let decision = planner.plan(n)?;
+            let note = planner.take_note(n).map(|(kind, _)| kind);
+            let stored = listed.get(&n).copied();
+            // A note lists the item with its kind beside any answer but a
+            // listing of its own.
+            let noted_otherwise = note.is_some_and(|k| stored != Some(k));
+            let differs = if waits.contains(&n) {
+                match &decision {
+                    Decision::Wait(on) => {
+                        let target = on.unwrap_or(crate::store::WAIT_ANY);
+                        let on_target = match waiters.entry(target) {
+                            Entry::Occupied(o) => o.into_mut(),
+                            Entry::Vacant(v) => {
+                                v.insert(store.waiters_on(target)?.into_iter().collect())
+                            }
+                        };
+                        !on_target.contains(&n)
+                            || noted_otherwise
+                            || Self::wait_ends_listing(
+                                store,
+                                planner,
+                                n,
+                                *on,
+                                note.is_some(),
+                                listed,
+                                mounts,
+                            )?
+                    }
+                    _ => true,
+                }
+            } else {
+                match (&decision, stored) {
+                    (Decision::Clean, _) => {
+                        noted_otherwise || (note.is_none() && plan_listed.contains(&n))
+                    }
+                    (Decision::NotReady, _) => noted_otherwise,
+                    (Decision::Problem(kind, _), _) => stored != Some(*kind),
+                    (Decision::Wait(_), Some(ProblemKind::Stuck)) => false,
+                    (Decision::Wait(_) | Decision::Record(_), _) => true,
+                    (Decision::Op(_), _) => plan_listed.contains(&n),
+                }
+            };
+            if differs {
+                otherwise.push(n);
+            }
+        }
+        // Nothing the planner noted for the engine while it was asked is
+        // kept: the pass that plans the nodes notes it again.
+        let _ = planner.take_blockers();
+        Ok(otherwise)
     }
 
     /// Nodes that wait for something no operation in flight and no item
@@ -618,15 +728,10 @@ impl<S: Store> Engine<S> {
     /// woken when the listed item changes. Listing it `Stuck` said there
     /// was a fault where there was none (E10).
     ///
-    /// Once per stall, every waiting node decides again first, covered or
-    /// not (the lead's ruling on the fourteenth review's F4): a wait record
-    /// is the planner's answer when it was made, and the way it named may
-    /// have changed since with nothing to wake it (a restart lost the
-    /// watch, Hearth moved a folder on the way). Decided again now, a node
-    /// waits behind a listing only where its way passes that listing
-    /// (`Planner::wait_on_the_way`); any other wait is `Stuck` at the next
-    /// stall. Spared by its old record alone, a node apart on the two sides
-    /// counted as covered for good (the review's F2 and F3).
+    /// Every waiting node was decided again just before (`plan_pass`,
+    /// `decided_otherwise_at_rest`), so a wait record here is the planner's
+    /// answer now: a node waits behind a listing only where its way passes
+    /// that listing (`Planner::wait_on_the_way`); any other wait is `Stuck`.
     ///
     /// Before a node is listed, a wait on a picture of Hearth that cannot
     /// be true is checked against Hearth (`two_entries_at_one_name`).
@@ -634,15 +739,6 @@ impl<S: Store> Engine<S> {
         let waiting = self.store.waiting(usize::MAX)?;
         if waiting.is_empty() {
             return Ok(false);
-        }
-        if !self.stall_replanned {
-            self.stall_replanned = true;
-            #[cfg(test)]
-            {
-                self.stall_replans += 1;
-            }
-            self.commit(waiting.iter().map(|n| Write::MarkDirty(*n)).collect())?;
-            return Ok(true);
         }
         let covered = self.inside_listed()?;
         let stuck: Vec<NodeId> = waiting
@@ -666,6 +762,9 @@ impl<S: Store> Engine<S> {
                 "waiting for another item that cannot change; reported as a fault".into(),
                 now,
             )?);
+            // The engine's own answer for the node, as a planner's listing
+            // is: a plan that would act ends it.
+            self.plan_listed.insert(n);
             b.push(Write::ClearDirty(n));
         }
         self.commit(b)?;

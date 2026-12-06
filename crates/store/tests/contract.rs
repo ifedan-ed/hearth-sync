@@ -547,7 +547,8 @@ fn a_version_11_database_migrates_with_its_remote_pictures_from_the_feed() {
     assert_eq!(
         conformance::dump(&s),
         feed(rows),
-        "every row kept, from the feed"
+        "ev
+ery row kept, from the feed"
     );
     let mut one = pictures(&s).remove(0);
     one.source = RowSource::Listing;
