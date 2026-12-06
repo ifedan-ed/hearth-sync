@@ -1667,13 +1667,12 @@ fn r35_a_full_quota_holds_uploads_by_the_owner_key_only() {
 
 // ----- R37: the trash basis -----
 
-/// R37 under R52: "Hearth's trash has it" comes only from a `trashed`
-/// marker. The trashed file's copy is removed from the device (Hearth's
-/// trash holds it); a file removed behind Hearth's back on a mount with a
-/// trash arrives as `deleted`, and the device's copy goes to the
-/// computer's trash, never unlinked because of the mount's flag.
+/// R37 under R55 (the owner's ruling of 2026-12-06): a file trashed on
+/// Hearth and one removed behind Hearth's back (a `deleted` marker) on the
+/// home mount are both taken off the device with no copy in the
+/// computer's trash; the marker decides nothing about the device's copy.
 #[test]
-fn r37_the_trash_basis_comes_from_a_trashed_marker_only() {
+fn r37_trashed_and_deleted_removals_are_both_taken() {
     let (mut w, mut e) = synced(
         300,
         VolumeRules::LINUX,
@@ -1686,23 +1685,17 @@ fn r37_the_trash_basis_comes_from_a_trashed_marker_only() {
     w.remote.backend_delete(&["gone.txt"]);
     run(&mut w, &mut e);
     assert_empty(&local_names(&w));
-    let trashed: Vec<(String, Vec<u8>)> =
-        w.fs.trash
-            .iter()
-            .map(|t| (t.original.display(), t.bytes.clone()))
-            .collect();
-    assert_eq!(
-        trashed,
-        vec![("gone.txt".to_string(), b"removed behind".to_vec())]
-    );
+    assert_empty(&w.fs.trash);
     assert!(!kept_by_the_engine(&w, b"trashed"));
-    assert_nothing_lost(&w, &[b"trashed", b"removed behind"]);
+    assert!(!kept_by_the_engine(&w, b"removed behind"));
+    assert_nothing_lost(&w, &[b"trashed"]);
 }
 
 /// R37: a restore from the trash is an upsert of the same id. The node
 /// that held it holds it again (the file is neither taken off the disk
-/// nor fetched anew), and it is no longer "in the trash": removed behind
-/// Hearth's back afterwards, the copy held then has no proof.
+/// nor fetched anew), and it is no longer "in the trash"; removed behind
+/// Hearth's back afterwards, the copy is taken off the disk as any removal
+/// Hearth made on its own storage (R55).
 #[test]
 fn r37_a_restored_entry_is_held_again_and_no_longer_in_the_trash() {
     let (mut w, mut e) = synced(301, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
@@ -1719,14 +1712,14 @@ fn r37_a_restored_entry_is_held_again_and_no_longer_in_the_trash() {
     );
     assert_empty(&w.fs.trash);
     assert_converged(&w, &e);
-    // Trashed, restored, then removed behind Hearth's back: the marker
-    // that ends it says `deleted`, so the copy goes to the computer's trash.
+    // Trashed, restored, then removed behind Hearth's back: taken off the
+    // disk, nothing in the computer's trash.
     w.remote.client_delete(&["a.txt"]);
     w.remote.client_restore(&id);
     w.remote.backend_delete(&["a.txt"]);
     run(&mut w, &mut e);
-    assert_eq!(w.fs.trash.len(), 1, "{:?}", w.fs.trash);
-    assert_nothing_lost(&w, &[b"a"]);
+    assert_empty(&local_names(&w));
+    assert_empty(&w.fs.trash);
 }
 
 // ----- the simulator's engine findings -----

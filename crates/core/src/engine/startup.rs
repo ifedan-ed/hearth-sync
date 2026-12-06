@@ -680,6 +680,7 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
+        batch.extend(self.waiters_of_listings()?);
         self.commit(batch)?;
         // Point 5 after a stop: the operations a stop left in the journal
         // whose counted items news had overtaken (an approval no longer as
@@ -710,11 +711,30 @@ impl<S: Store> Engine<S> {
         // scan is tried a whole period after its own refusal (the
         // listing's `last_ns`), as before the start, not only at the first
         // tick a period after the start (review 2026-11-30 delta, G9). A
-        // lock's `until`, kept in memory only, is not known after a start:
-        // that retry comes at the period instead, later, never sooner.
+        // lock's `until` within a period is kept in the listing's time
+        // (`problem_write`), so its retry falls due at that end here too
+        // (the fifteenth review's F3).
         let due = self.slow_retries_due(now, false)?;
         self.commit(due)?;
         Ok(true)
+    }
+
+    /// The nodes waiting behind a listing, of every kind, to be planned
+    /// again at a start: the ways that wake them (`Engine::watching`) are
+    /// memory, and are found again only by their plans. An item listed
+    /// for a lock, a full quota or a scan is not planned again itself at a
+    /// start, so its waiters were not woken by it, and one whose way
+    /// changed while the engine was stopped stayed apart until the slow
+    /// timer's hour (the fourteenth review's F2; the lead's ruling: wake
+    /// the waiters of every listing; nothing is sent for the listed item).
+    fn waiters_of_listings(&self) -> EngineResult<Vec<Write>> {
+        let mut b = Vec::new();
+        for n in crate::observe::waiting_inside_listings(&self.store)? {
+            if self.store.node(n)?.is_some() {
+                b.push(Write::MarkDirty(n));
+            }
+        }
+        Ok(b)
     }
 
     /// R24 (d): every download caught between its swap and its check is

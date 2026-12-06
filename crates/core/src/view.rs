@@ -215,6 +215,11 @@ pub enum Exclusion {
     /// It is below the top of an end-to-end encrypted folder, which this
     /// version does not sync into (sync-api.md 15.2).
     E2ee,
+    /// It is below the folder of a mount that has left (R6), by one of its
+    /// pictures' parents: shut out like an unselected folder when Hearth
+    /// does not hold it, planned as any item when Hearth does (the
+    /// planner's answer only; `exclusion` here does not give it).
+    Departed,
 }
 
 /// Whether a node is out of sync by selection or encryption, by either

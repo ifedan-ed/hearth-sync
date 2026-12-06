@@ -794,6 +794,14 @@ impl<S: Store> Engine<S> {
     ) -> EngineResult<()> {
         let nodes: std::collections::BTreeSet<NodeId> =
             self.store.mount_nodes(&m.id)?.into_iter().collect();
+        // The nodes of the operations that stay (below): their files are
+        // between two places, and the operation's own check reads them.
+        let mut kept_in_flight = std::collections::BTreeSet::new();
+        for op in self.store.ops()? {
+            if super::startup::begun_on_disk(&op) || op.state == OpState::Aborting {
+                kept_in_flight.extend(self.nodes_in_flight(std::slice::from_ref(&op))?);
+            }
+        }
         for n in &nodes {
             let Some(rec) = self.store.node(*n)? else {
                 continue;
@@ -804,9 +812,29 @@ impl<S: Store> Engine<S> {
             if rec.synced.is_some() {
                 batch.push(Write::DelSynced(*n));
             }
+            // R27 as the lead ruled it (docs/decisions.md, 2026-12-06): a
+            // base is taken up again only for content read after the
+            // bases went. A hash held from before is a past reading: the
+            // file may be denied, held open or behind a replaced root now,
+            // or changed where no read saw it. It is forgotten, and the
+            // file read again: a file the disk refuses stays without a
+            // base and listed until it is read (3.5's creation row then
+            // decides). The cost is one read of the mount's files, once
+            // per restore, as after a lost database.
+            if let Some(l) = rec.local.as_ref()
+                && l.kind == Kind::File
+                && l.hash.is_some()
+                && !kept_in_flight.contains(n)
+            {
+                let mut unread = l.clone();
+                unread.hash = None;
+                batch.push(Write::PutLocal(unread));
+                self.hash_queue.insert(*n);
+            }
             batch.push(Write::MarkDirty(*n));
             self.refused.remove(n);
             self.lock_ends.remove(n);
+            self.lock_ended.remove(n);
             self.refused_moves.remove(n);
             self.swap_refused.remove(n);
             self.mismatches.remove(n);
@@ -856,7 +884,9 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::DelFolderList(f.mount, f.folder));
             }
         }
-        self.unexplained.retain(|u| u.mount != m.id);
+        // A 404 naming an entry of the mount needs no explanation any
+        // more: the mount is listed from the start, or it left.
+        self.unexplained.retain(|u| !u.names_mount(&m.id));
         Ok(())
     }
 
@@ -1364,6 +1394,15 @@ impl<S: Store> Engine<S> {
         {
             return Ok(Upserted::KindChanged(r.mount));
         }
+        // The folder the entry was in before, to tell a move into another.
+        let old_parent = match held {
+            Some(n) => ov
+                .node(n)?
+                .and_then(|rec| rec.remote)
+                .and_then(|r| r.parent),
+            None => None,
+        };
+        let mut written = false;
         let row = |node: NodeId, old_listed: u64| RemoteRow {
             node,
             id: e.id.clone(),
@@ -1404,6 +1443,7 @@ impl<S: Store> Engine<S> {
                     ov.set_mount(n, m.id.clone())?;
                     ov.put_remote(row(n, r.listed))?;
                     ov.push(Write::MarkDirty(n));
+                    written = true;
                     // What is inside a folder that crossed mounts keeps
                     // numbers this mount's feed will not send, and the
                     // old mount marked it departed: list the folder so
@@ -1416,6 +1456,7 @@ impl<S: Store> Engine<S> {
                 Some(r) if e.seq > r.seq || (r.departed.is_some() && e.seq >= r.seq) => {
                     ov.put_remote(row(n, r.listed))?;
                     ov.push(Write::MarkDirty(n));
+                    written = true;
                     // A folder held only as departed left this mount's
                     // view and is back (moved out and in again): what
                     // is inside it is still marked departed and gets
@@ -1467,6 +1508,7 @@ impl<S: Store> Engine<S> {
                     }
                     ov.put_remote(row(n, 0))?;
                     ov.push(Write::MarkDirty(n));
+                    written = true;
                     // The device does not hold this id in its remote
                     // picture (a folder restored from the trash, whose
                     // node was found by its trash mark): what is
@@ -1484,9 +1526,31 @@ impl<S: Store> Engine<S> {
             ov.create_node(n, m.id.clone());
             ov.put_remote(row(n, 0))?;
             ov.push(Write::MarkDirty(n));
+            written = true;
             if e.kind == Kind::Folder && e.list {
                 list_folders.push(e.id.clone());
             }
+        }
+        // An entry that came into a folder (new there, or moved there) is
+        // a change of that folder's children on Hearth, which its own
+        // decision may rest on: a folder the person removed is made again
+        // for what Hearth holds in it (3.5, F), and waited for a child of
+        // its own meanwhile (`folder_deleted_locally`), not for one that
+        // arrives. It decides again (the fourteenth review's search, case
+        // 137173: a third device moved `b` into `a/p/q`, which the person
+        // had removed; `q` kept waiting for its old child, `b` for `q`,
+        // both inside a listing, and decided again both moved at once).
+        let new_parent = if e.id == m.root_remote {
+            None
+        } else {
+            e.parent.clone()
+        };
+        if written
+            && new_parent != old_parent
+            && let Some(p) = &new_parent
+            && let Some(pn) = ov.node_by_remote(p)?
+        {
+            ov.push(Write::MarkDirty(pn));
         }
         Ok(Upserted::Applied)
     }
@@ -1650,21 +1714,23 @@ impl<S: Store> Engine<S> {
 
     /// Records a 404 for an entry the engine holds (rule 8): the feed is
     /// read to `more: false` before anything is planned again, and must
-    /// explain it. `named` is every node the refused request named.
+    /// explain it. `named` is every node the refused request named; their
+    /// mounts are each read, and the one 404 waits for all of them.
     pub(super) fn note_not_found(&mut self, named: &[NodeId]) -> EngineResult<()> {
-        let mut by_mount: std::collections::BTreeMap<MountId, Vec<(RemoteId, u64)>> =
-            std::collections::BTreeMap::new();
+        let mut held = Vec::new();
+        let mut unread = std::collections::BTreeSet::new();
         for n in named {
             if let Some(r) = self.store.node(*n)?.and_then(|rec| rec.remote) {
-                by_mount.entry(r.mount).or_default().push((r.id, r.seq));
+                self.wake.insert(r.mount.clone());
+                unread.insert(r.mount.clone());
+                held.push((r.mount, r.id, r.seq));
             }
         }
-        for (mount, held) in by_mount {
-            self.wake.insert(mount.clone());
+        if !held.is_empty() {
             self.unexplained.push(super::Unexplained {
-                mount,
                 round: self.ids.round,
                 held,
+                unread,
             });
         }
         Ok(())
@@ -1672,8 +1738,8 @@ impl<S: Store> Engine<S> {
 
     /// Whether a 404 still waits for the feed's explanation: nothing is
     /// planned meanwhile, so the refused request is not sent again (rule
-    /// 9). A 404 whose mount is no longer followed, or is being listed
-    /// from the start, needs no explanation any more.
+    /// 9). A 404 naming an entry of a mount that is no longer followed,
+    /// or is being listed from the start, needs no explanation any more.
     pub(super) fn awaiting_explanation(&mut self) -> EngineResult<bool> {
         if self.unexplained.is_empty() {
             return Ok(false);
@@ -1685,44 +1751,56 @@ impl<S: Store> Engine<S> {
             .filter(|m| m.selected && m.cursor.is_some() && m.listing.is_none())
             .map(|m| m.id)
             .collect();
-        self.unexplained.retain(|u| followed.contains(&u.mount));
+        self.unexplained
+            .retain(|u| u.held.iter().all(|(m, _, _)| followed.contains(m)));
         Ok(!self.unexplained.is_empty())
     }
 
     /// The feed of a mount was read to `more: false` in a round begun
-    /// after a 404: either it explained the 404 (the entry, or the folder
-    /// the request named, left, moved or changed), or the 404 cannot be
-    /// true and the mount is resynced without its base (rules 8 and 9,
-    /// R22 parts 3 and 4). While the mounts list is to be read again the
-    /// judgement waits: a mount that left explains it too.
+    /// after a 404: either the feed explained the 404 (an entry the
+    /// request named, or the folder it named, left, moved or changed, in
+    /// this mount or another it named), or, once every mount it named has
+    /// been read so, the 404 cannot be true and those mounts are resynced
+    /// without their base (rules 8 and 9, R22 parts 3 and 4). While the
+    /// mounts list is to be read again the judgement waits: a mount that
+    /// left explains it too.
     fn settle_unexplained(
         &mut self,
         env: &mut Env<'_>,
         mount: &MountId,
         round: u64,
     ) -> EngineResult<()> {
-        if self.mounts_stale || !self.unexplained.iter().any(|u| &u.mount == mount) {
+        if self.mounts_stale || !self.unexplained.iter().any(|u| u.unread.contains(mount)) {
             return Ok(());
         }
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unexplained)
-            .into_iter()
-            .partition(|u| &u.mount == mount && round > u.round);
-        self.unexplained = rest;
-        let mut unexplained = false;
-        for u in mine {
+        let mut waiting = Vec::new();
+        let mut resync = std::collections::BTreeSet::new();
+        for mut u in std::mem::take(&mut self.unexplained) {
+            if !(round > u.round && u.unread.remove(mount)) {
+                waiting.push(u);
+                continue;
+            }
             let mut explained = false;
-            for (id, seq) in &u.held {
+            for (m, id, seq) in &u.held {
                 let now = match self.store.node_by_remote(id)? {
                     Some(n) => self.store.node(n)?.and_then(|rec| rec.remote),
                     None => None,
                 };
                 explained |=
-                    now.is_none_or(|r| r.seq != *seq || r.departed.is_some() || r.mount != u.mount);
+                    now.is_none_or(|r| r.seq != *seq || r.departed.is_some() || r.mount != *m);
             }
-            unexplained |= !explained;
+            if explained {
+                continue;
+            }
+            if u.unread.is_empty() {
+                resync.extend(u.held.into_iter().map(|(m, _, _)| m));
+            } else {
+                waiting.push(u);
+            }
         }
-        if unexplained {
-            self.resync_without_history(env, &[mount.clone()].into())?;
+        self.unexplained = waiting;
+        if !resync.is_empty() {
+            self.resync_without_history(env, &resync)?;
         }
         Ok(())
     }

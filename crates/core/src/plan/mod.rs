@@ -406,10 +406,6 @@ pub struct Planner<'a> {
     /// or is the folder they cannot go into, with that node: the engine
     /// plans them again when it changes.
     blockers: RefCell<BTreeMap<NodeId, NodeId>>,
-    /// The nodes whose entry this pass split off to a node of its own,
-    /// still current on Hearth under a name this device leaves out (R21
-    /// part 2, `split_remote`): taken by the engine with `take_split_off`.
-    split_off: RefCell<BTreeSet<NodeId>>,
     /// The nodes this pass set waiting for a listed item at the end of a
     /// way of waits (`listed_on_the_way`), each with the nodes on that way
     /// before the item: the engine wakes the node when any of them changes
@@ -499,7 +495,6 @@ impl<'a> Planner<'a> {
             mount_places: RefCell::new(None),
             claimed: RefCell::new(claimed),
             blockers: RefCell::new(BTreeMap::new()),
-            split_off: RefCell::new(BTreeSet::new()),
             ways: RefCell::new(BTreeMap::new()),
             inside_listings: RefCell::new(None),
             engine_names: crate::names::EngineNames::new(&cfg.volume),
@@ -560,12 +555,6 @@ impl<'a> Planner<'a> {
     /// way of waits, each with the nodes on the way before it.
     pub fn take_ways(&self) -> BTreeMap<NodeId, Vec<NodeId>> {
         std::mem::take(&mut self.ways.borrow_mut())
-    }
-
-    /// The nodes this pass split off a current entry (`split_remote`), for
-    /// the engine's note of them (`Engine::split_off`).
-    pub fn take_split_off(&self) -> BTreeSet<NodeId> {
-        std::mem::take(&mut self.split_off.borrow_mut())
     }
 
     /// Whether the holder `o` of a name `me` wants is listed as an item
@@ -630,6 +619,28 @@ impl<'a> Planner<'a> {
         // forms, so its listings do not stand to be asked about. The
         // answer is the one that cannot keep a listing alive.
         false
+    }
+
+    /// Whether `holder` is a synced file the person deleted in a folder
+    /// whose mount refuses deletes, listed for that, and coming back to its
+    /// name by a download (R18; `FileStep::DeleteRemote`). Its listing
+    /// says the delete is undone, not that the item cannot sync: a new
+    /// item of the person's at that name is another item (the scan gave it
+    /// a node of its own: the volume showed it is not the synced file),
+    /// and it steps aside under a conflict copy's name for the holder,
+    /// going up there where the mount allows creating (the lead's ruling
+    /// on the simulator's seed 23103). Taken for a holder that cannot
+    /// sync, the new item was listed `name_clash` and kept the name, and
+    /// Hearth's file, waiting for it, never came back.
+    fn refused_delete_comes_back(&self, holder: &NodeRecord) -> bool {
+        holder.local.is_none()
+            && holder.synced.as_ref().is_some_and(|s| s.kind == Kind::File)
+            && holder.remote.as_ref().is_some_and(|r| r.kind == Kind::File)
+            && self.problems.get(&holder.node) == Some(&ProblemKind::ReadOnly)
+            && self
+                .mounts
+                .get(&holder.mount)
+                .is_some_and(|m| !m.perms.allows(Perms::DELETE))
     }
 
     /// A name clash with the node that holds the name: listed, and looked
@@ -841,6 +852,44 @@ impl<'a> Planner<'a> {
                 Decision::Clean
             });
         }
+        // Moved by the person into the folder of a mount that has left
+        // since (the lead's ruling on the fourteenth review's F5): the item
+        // stays where the person put it, in a folder that is the person's
+        // own now (R6: shut out of sync, listed once at its top), and its
+        // content left this mount: here that is a removal like any item's
+        // that left (R1 counts it). The device's picture becomes a node of
+        // its own in that folder; this node keeps its entry and base, with
+        // no picture on the disk, and the ordinary rows remove it on
+        // Hearth. Taken for a move by id below the departed folder, it
+        // waited for a place in a mount no longer synced and was listed
+        // `Stuck` (the review's largest class).
+        // A folder of the departed mount's folder may belong to another
+        // mount itself (one the person had moved in there, or one of a
+        // mount still synced that Hearth removed), so the departed folder
+        // is looked for up the disk's folders, not only as the folder
+        // the item is in (`inside_departed_folder`; the fourteenth
+        // review's search, seed 220727: `a/p/q` moved into `Team/s/v`,
+        // which the person had moved into `Club`, then `Club` left; `q`
+        // waited for `v` to be made on Hearth, and was listed `Stuck`).
+        // Only the person's move: the base was in the node's own mount. A
+        // node whose entry Hearth moved out of the share (feed rule 4: its
+        // mount is home's, its base still in the share's folder) and that
+        // the person renamed there follows Hearth, planned as any item
+        // (98ddfe5's rule for `Departed`); taken for a move into the
+        // departed share, its entry in home was deleted, the only live
+        // copy left in a folder no longer synced (the fifteenth review's
+        // F1, `tests::rc21_leaving`). As for a move across mounts below.
+        if let (Some(l), Some(s)) = (&rec.local, &rec.synced)
+            && let Some(p) = l.parent
+            && let Some(prec) = self.store.node(p)?
+            && ((prec.mount != rec.mount
+                && self.mounts.get(&prec.mount).is_some_and(MountRow::has_left))
+                || self.left_with_a_departed_folder(&rec)?)
+            && self.local_place(&rec) != view::base_place(&rec)
+            && self.base_mount(s)?.is_none_or(|bm| bm == rec.mount)
+        {
+            return self.split_local(&rec);
+        }
         match self.exclusion(&rec)? {
             view::Exclusion::None => {}
             view::Exclusion::E2ee => {
@@ -854,6 +903,33 @@ impl<'a> Planner<'a> {
                 });
             }
             view::Exclusion::Unselected => return self.plan_unselected(&rec, mount),
+            // Below a departed share's folder by one of its pictures'
+            // parents, and not on Hearth: that folder's, shut out (E51).
+            // Held by Hearth in a mount this device syncs, it is planned
+            // as any item, below: its copy is under the departed
+            // folder only because the device has not followed Hearth yet
+            // (Hearth moved its folder out of the share before the share
+            // left), or its folder on Hearth is such an item. Taken for an
+            // unselected item, its synced copy was removed from the device
+            // and Hearth's entry never came back down, unlisted (the rc20
+            // family at 150,000, 749 cases: case 2433).
+            // An item only on the device takes its folder's mount first,
+            // as anywhere (below): counted in another mount, it was not
+            // planned again when the share came back (only the share's
+            // own nodes are), and stayed on the device unsent and
+            // unlisted. The person's folder moved into the share's
+            // folder before the share left is split off into a node of
+            // the share (F5), and what is in it keeps its node in the
+            // mount it came from (the rc20 family at 150,000 on
+            // ff0b46d: case 57730, `known_share_back_cases`).
+            view::Exclusion::Departed => {
+                if local_only && let Some(d) = self.pass_to_its_folders_mount(&rec)? {
+                    return Ok(d);
+                }
+                if rec.remote.is_none() {
+                    return self.plan_unselected(&rec, mount);
+                }
+            }
         }
         // R21: an entry on Hearth under an ignored name, or under one of
         // the engine's own, is left out of the planner's input.
@@ -911,17 +987,8 @@ impl<'a> Planner<'a> {
         // hold, unsent.
         // (The test of the mounts first: it is false for nearly every
         // item, and the other walks up through the folders above.)
-        if local_only
-            && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
-            && let Some(prec) = self.store.node(p)?
-            && prec.mount != rec.mount
-            && self.mounts.contains_key(&prec.mount)
-            && !self.is_a_held_copy_beside_an_entry(&rec)?
-        {
-            return Ok(Decision::Record(vec![
-                Write::PutNode(n, prec.mount),
-                Write::MarkDirty(n),
-            ]));
+        if local_only && let Some(d) = self.pass_to_its_folders_mount(&rec)? {
+            return Ok(d);
         }
         // A local move into another mount's folder (4.3 at Hearth 79c1a8ac).
         // Inside the primary store it is one move by id, carrying both
@@ -985,10 +1052,10 @@ impl<'a> Planner<'a> {
                 false
             };
             if !gone {
+                let into = self.mounts.get(&prec.mount);
                 // Out of a mount without the right to delete, or into one
                 // without the right to create: undone on the device (R18),
                 // so the file's synced place is never the one it left.
-                let into = self.mounts.get(&prec.mount);
                 if !mount.perms.allows(Perms::DELETE)
                     || into.is_none_or(|m| !m.perms.allows(Perms::CREATE))
                 {
@@ -1017,6 +1084,14 @@ impl<'a> Planner<'a> {
     }
 
     // ----- exclusions -----
+
+    /// Whether `n` is the folder of a mount that has left (R6), which
+    /// stays on the disk unselected.
+    fn departed_root(&self, n: NodeId) -> bool {
+        self.mounts
+            .values()
+            .any(|m| m.root_node == n && m.has_left())
+    }
 
     /// Whether a node is out of sync by selection or encryption (the same
     /// answer as `view::exclusion`), with each folder's answer kept for the
@@ -1055,6 +1130,8 @@ impl<'a> Planner<'a> {
         self.excluded.borrow_mut().insert(n, view::Exclusion::None);
         let e = if depth > 1_000 {
             view::Exclusion::None
+        } else if self.unselected.contains(&n) && self.departed_root(n) {
+            view::Exclusion::Departed
         } else if self.unselected.contains(&n) {
             view::Exclusion::Unselected
         } else {
@@ -1088,6 +1165,18 @@ impl<'a> Planner<'a> {
                             out = x;
                             break;
                         }
+                    }
+                    // A folder Hearth holds in a mount this device syncs is
+                    // planned as any item though a departed share's folder
+                    // is above one of its pictures (`plan`): so is what is
+                    // in it. Passed down, `Departed` shut out what the
+                    // person put in such a folder on the device, never sent
+                    // (the rc20 family, case 128151).
+                    if out == view::Exclusion::Departed
+                        && rec.remote.is_some()
+                        && self.mounts.get(&rec.mount).is_some_and(|m| m.selected)
+                    {
+                        out = view::Exclusion::None;
                     }
                     out
                 }
@@ -1158,7 +1247,6 @@ impl<'a> Planner<'a> {
                 w.push(Write::MarkDirty(c));
             }
         }
-        self.split_off.borrow_mut().insert(rec.node);
         Ok(Decision::Record(w))
     }
 
@@ -1236,6 +1324,40 @@ impl<'a> Planner<'a> {
                 .node(c)?
                 .and_then(|r| r.local)
                 .and_then(|l| l.parent);
+        }
+        Ok(false)
+    }
+
+    /// Whether a node stays, on the disk, in the folder of a share that has
+    /// left (`inside_departed_folder`), and not only for now: no folder
+    /// between it and the departed folder is one Hearth holds in a mount
+    /// this device syncs. Such a folder follows Hearth's place, out of the
+    /// departed folder, and takes the node with it (Hearth moved it out of
+    /// the share before the share left): a move by the person into it is a
+    /// move into that synced folder (the rc20 family at 150,000: 279 cases
+    /// taken for moves into the departed share, the item's copy kept there
+    /// and listed nowhere, when the folder they were in went home).
+    fn left_with_a_departed_folder(&self, rec: &NodeRecord) -> StoreResult<bool> {
+        let mut cur = rec.local.as_ref().and_then(|l| l.parent);
+        for _ in 0..10_000 {
+            let Some(c) = cur else {
+                return Ok(false);
+            };
+            if self.unselected.contains(&c)
+                && self.problems.get(&c) == Some(&ProblemKind::MountGone)
+            {
+                return Ok(true);
+            }
+            let crec = self.store.node(c)?;
+            if crec
+                .as_ref()
+                .and_then(|r| r.remote.as_ref())
+                .and_then(|r| self.mounts.get(&r.mount))
+                .is_some_and(|m| m.selected && !m.has_left())
+            {
+                return Ok(false);
+            }
+            cur = crec.and_then(|r| r.local).and_then(|l| l.parent);
         }
         Ok(false)
     }
@@ -2563,6 +2685,10 @@ impl<'a> Planner<'a> {
     /// number holds a number the volume reused for a new file. Waited for,
     /// that file, made at the deleted file's own name, waited in turn for
     /// the name the delete frees, and both were listed for good (E73).
+    /// Not a copy in the folder of a mount that has left: it is never sent
+    /// (R6), and the bytes stay on the device there (I1); the delete waits
+    /// for nothing (the lead's ruling on the fourteenth review's F5: the
+    /// content left this mount, a removal here).
     fn moved_copy_not_sent(&self, rec: &NodeRecord) -> StoreResult<Option<NodeId>> {
         let Some(s) = &rec.synced else {
             return Ok(None);
@@ -2577,6 +2703,11 @@ impl<'a> Planner<'a> {
             if let Some(crec) = self.store.node(c)?
                 && crec.synced.is_none()
                 && crec.mount != rec.mount
+                && !self.mounts.get(&crec.mount).is_some_and(MountRow::has_left)
+                // Nor a copy in a folder of another mount inside the
+                // departed mount's folder: never sent either (seed 220727,
+                // the file of `q` moved there, after the rule above).
+                && !self.left_with_a_departed_folder(&crec)?
                 && crec
                     .local
                     .as_ref()
@@ -3537,8 +3668,7 @@ impl<'a> Planner<'a> {
     }
 
     /// The first listed node on the way of waits from `start` (itself
-    /// included) that its listing holds where it is (`held_where_it_is`),
-    /// or the first that already waits inside a listing,
+    /// included), or the first that already waits inside a listing,
     /// each step given by `blocker_on_either_side`, with the nodes on the
     /// way before it; or none. The walk ends at `me` or another node seen
     /// before (a circle), at its end, or after 64 steps, as the circle
@@ -3556,13 +3686,11 @@ impl<'a> Planner<'a> {
             if cur == me {
                 break;
             }
-            // A listed node held where it is, or one already waiting inside
-            // a listing (its own wait leads there: the thirteenth review's
-            // search, seed 242155, where the way passed a folder that
-            // waited behind its listed folder of a name Hearth refuses).
-            if (self.problems.contains_key(&cur) && self.held_where_it_is(cur)?)
-                || self.waits_inside_a_listing(cur)?
-            {
+            // A listed node, or one already waiting inside a listing (its
+            // own wait leads there: the thirteenth review's search, seed
+            // 242155, where the way passed a folder that waited behind its
+            // listed folder of a name Hearth refuses).
+            if self.problems.contains_key(&cur) || self.waits_inside_a_listing(cur)? {
                 return Ok(Some((cur, way)));
             }
             if way.contains(&cur) {
@@ -3601,11 +3729,19 @@ impl<'a> Planner<'a> {
         inside: NodeId,
         target: Option<NodeId>,
     ) -> StoreResult<Decision> {
+        // The folders on the way down to the target, the target first.
+        let down = self.way_up(me, target)?.unwrap_or_default();
         if let Some(t) = target
             && t != me
             && self.problems.contains_key(&t)
         {
-            self.ways.borrow_mut().insert(me, vec![inside]);
+            // Woken when the folder that should leave changes. The folders
+            // on the way down to the target are not watched: a change there
+            // is found at the next stall, where every waiting node decides
+            // again (`list_stuck`, the fourteenth review's F4); watching them
+            // changed no end that any test or family saw (the fifteenth
+            // review's F4, mutant f3-target-no-down), so the line went.
+            self.watch_way(me, vec![inside]);
             return Ok(Decision::Wait(Some(t)));
         }
         // From the folder that should leave first, then from each folder
@@ -3613,24 +3749,37 @@ impl<'a> Planner<'a> {
         // inside a listing: seed 113860, where the folder inside waited
         // behind a folder of a name Hearth refuses below it).
         let mut starts = vec![Some(inside)];
-        starts.extend(
-            self.way_up(me, target)?
-                .unwrap_or_default()
-                .into_iter()
-                .rev()
-                .map(Some),
-        );
+        starts.extend(down.into_iter().rev().map(Some));
         self.wait_on_the_way(me, &starts)
     }
 
     fn wait_on_the_way(&self, me: NodeId, starts: &[Option<NodeId>]) -> StoreResult<Decision> {
         for start in starts.iter().flatten() {
             if let Some((listed, way)) = self.listed_on_the_way(me, *start)? {
-                self.ways.borrow_mut().insert(me, way);
+                // Watched: the way walked. The starts themselves are not
+                // (the fourteenth review's F3 watched them, for a way of no
+                // node and a third device's move of the folder to enter):
+                // such a change is found at the next stall, where every
+                // waiting node decides again (`list_stuck`, that review's
+                // F4), and watching the starts changed no end that any test
+                // or family saw (the fifteenth review's F4, mutant
+                // f3-watch-no-starts), so the line went.
+                let mut watch = way;
+                watch.retain(|n| *n != listed);
+                self.watch_way(me, watch);
                 return Ok(Decision::Wait(Some(listed)));
             }
         }
         Ok(Decision::Wait(None))
+    }
+
+    /// Records the nodes whose change wakes `me` (`take_ways`), each once,
+    /// `me` left out.
+    fn watch_way(&self, me: NodeId, mut way: Vec<NodeId>) {
+        way.retain(|n| *n != me);
+        way.sort();
+        way.dedup();
+        self.ways.borrow_mut().insert(me, way);
     }
 
     /// Whether a node waits, directly or through others, for a listed node
@@ -3661,21 +3810,6 @@ impl<'a> Planner<'a> {
             Some(b) => Ok(Some(b)),
             None => self.local_blocker(n),
         }
-    }
-
-    /// Whether a listed node is held from a place it should go to: its
-    /// place on the disk is not Hearth's for it (it has none there yet, or
-    /// another), so its listing is what keeps it where it is. A node
-    /// listed only for a note while it syncs on where it stands (a name
-    /// this device cannot hold, R10, kept here with Hearth's name shown)
-    /// holds nothing up: a wait through it is not inside its listing, and
-    /// waiting for it alone was waiting for ever while the folders around
-    /// it moved (the circle families on a Windows volume, seed 46913).
-    fn held_where_it_is(&self, n: NodeId) -> StoreResult<bool> {
-        let Some(rec) = self.store.node(n)? else {
-            return Ok(false);
-        };
-        Ok(self.local_place(&rec) != self.remote_place(&rec)?)
     }
 
     /// Whether a node is on disk somewhere else than Hearth's place for it,
@@ -4421,6 +4555,7 @@ impl<'a> Planner<'a> {
                 .get(&o)
                 .is_some_and(|k| !k.retried_by_slow_timer())
                 && self.cannot_sync(o, rec.node)
+                && !self.refused_delete_comes_back(&orec)
             {
                 return Ok(self.clash(
                     rec.node,
@@ -5120,6 +5255,26 @@ impl<'a> Planner<'a> {
         w.push(Write::MarkDirty(new));
         w.push(Write::MarkDirty(rec.node));
         Ok(new)
+    }
+
+    /// The node of an item only on the device passed to the mount of the
+    /// folder it is in on the disk, when that is another mount this device
+    /// knows (and the item is not a copy the engine made beside its entry
+    /// in a held folder, which stays in the entry's mount); `None` when it
+    /// is counted where it belongs.
+    fn pass_to_its_folders_mount(&self, rec: &NodeRecord) -> StoreResult<Option<Decision>> {
+        if let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
+            && let Some(prec) = self.store.node(p)?
+            && prec.mount != rec.mount
+            && self.mounts.contains_key(&prec.mount)
+            && !self.is_a_held_copy_beside_an_entry(rec)?
+        {
+            return Ok(Some(Decision::Record(vec![
+                Write::PutNode(rec.node, prec.mount),
+                Write::MarkDirty(rec.node),
+            ])));
+        }
+        Ok(None)
     }
 
     /// The writes that give a node's local picture a node of its own (a

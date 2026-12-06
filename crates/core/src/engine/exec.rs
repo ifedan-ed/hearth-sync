@@ -23,14 +23,15 @@
 //!   in the same step, so no edit can slip in between the look and the
 //!   removal (I2, 3.7).
 //! - What a removal takes away is only ever the synced content: anything
-//!   else goes back to its name, or beside it as a conflict copy. The
-//!   synced content is removed where Hearth keeps it (a `trashed` marker
-//!   on a mount with versions, R37 and E61; a current file holding it),
-//!   and otherwise moved to the
-//!   computer's trash (`Fs::move_to_system_trash`, as the journalled state
-//!   `Trashing`); where the computer has none, it goes back to its name
-//!   and is listed `no_trash` (R52). The engine never removes such a file
-//!   for good unless the person chose Remove.
+//!   else goes back to its name, or beside it as a conflict copy (I2). The
+//!   synced content is removed: Hearth is the source of truth (R55, the
+//!   owner's ruling of 2026-12-06). Only on an outside storage (`external`
+//!   or `remote`) without versions (a replace) or without a trash (a
+//!   removal) is it moved to the computer's trash instead
+//!   (`Fs::move_to_system_trash`, as the journalled state `Trashing`);
+//!   where the computer has none, it goes back to its name and is listed
+//!   `no_trash` (R52). The engine never removes such a file for good
+//!   unless the person chose Remove.
 //! - An upload whose session was started never leaves the journal before
 //!   the session is aborted on Hearth, unless it succeeded (R26).
 //! - A write that may have reached Hearth with its answer lost (tried
@@ -242,6 +243,21 @@ impl Fail {
     }
 }
 
+/// Whether a creation's file on the device is as its operation planned
+/// it: hashed, with the content planned, at the folder and the name (in
+/// NFC, as Hearth compares names) it is to be made at.
+fn creation_as_planned(op: &OpRow, rec: &NodeRecord) -> bool {
+    rec.local.as_ref().is_some_and(|l| {
+        l.hash.is_some()
+            && l.hash == op.expect_hash
+            && l.parent == op.target_parent
+            && op
+                .target_name
+                .as_deref()
+                .is_some_and(|t| l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(t)))
+    })
+}
+
 /// Whether a server copy (9.6) was refused for its source, so that the
 /// file is uploaded instead: the source gone (404) or no longer holding
 /// the bytes (409 `hash_unknown`, 412 on its condition), a folder, on
@@ -273,6 +289,46 @@ fn same_request(a: &OpRow, b: &OpRow) -> bool {
         && a.target_parent == b.target_parent
         && a.target_name == b.target_name
         && a.expect_hash == b.expect_hash
+}
+
+impl<S: Store> Engine<S> {
+    /// Whether an item may send its write to Hearth: it is not listed for
+    /// a cause R46's slow retry waits out, or that retry is due: a whole
+    /// slow period since its listing was written (or a listing written
+    /// later than now, by a run whose clock was set back since), as
+    /// `slow_retries_due` has it, or the lock's end reached
+    /// (`lock_ended`).
+    fn slow_retry_due(&self, n: NodeId, now: i64) -> EngineResult<bool> {
+        if self.lock_ended.contains(&n) {
+            return Ok(true);
+        }
+        let Some(p) = self.store.problem(&Subject::Node(n))? else {
+            return Ok(true);
+        };
+        if !p.kind.waits_for_the_slow_retry() {
+            return Ok(true);
+        }
+        let due = p
+            .last_ns
+            .saturating_add(super::secs(self.cfg.problem_retry_s));
+        Ok(now >= due || p.last_ns > now)
+    }
+}
+
+/// Whether an operation of this kind sends a write to Hearth (the
+/// requests R46's slow retry holds back).
+fn writes_to_hearth(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::Upload
+            | OpKind::UploadNew
+            | OpKind::MkdirRemote
+            | OpKind::MoveRemote
+            | OpKind::DeleteRemote
+            | OpKind::DeleteRemoteFolder
+            | OpKind::ConflictAsideRemote
+            | OpKind::SwapRemote
+    )
 }
 
 /// A request Hearth refused for the state it assumed (E23): the
@@ -674,6 +730,22 @@ impl<S: Store> Engine<S> {
         if super::plan_pass::needs_root_check(op.kind) && !self.root_is_ours(env)? {
             return Ok(());
         }
+        // R46 and E23: an item listed for a cause the slow retry waits out
+        // (a lock, a full quota, a scan Hearth could not make) sends no
+        // write to Hearth before its retry is due, whatever marks it to be
+        // planned again meanwhile (a child's removal marked a folder
+        // whose making was refused 423, and the making went out again at
+        // once: the fourteenth review, F7). Read from the listing, which
+        // is durable: held in memory, the hold was lost at a restart and
+        // the write went again (the rc20 family, 14 cases with a stop).
+        if op.state == OpState::Planned
+            && writes_to_hearth(op.kind)
+            && !self.slow_retry_due(op.node, self.timeline.now(env.clock))?
+        {
+            self.runtime.remove(&op.id);
+            return self.commit(vec![Write::DelOp(op.id), Write::ClearDirty(op.node)]);
+        }
+        self.lock_ended.remove(&op.node);
         if op.state == OpState::Planned
             && self
                 .refused
@@ -937,6 +1009,11 @@ impl<S: Store> Engine<S> {
         for n in &f.rescan {
             self.scan_queue.entry(*n).or_insert(false);
         }
+        // The count of refusals for a file in use first: the one that
+        // lists the item turns the failure into a wait, and R24 (c) below
+        // must see that wait, or an operation with something under its
+        // temporary name left the journal by the listing (seed 23157).
+        self.count_in_use(&op, &mut f);
         // R24 (c): from its swap until it is done an operation does not
         // leave the journal while anything is under its temporary name
         // (also in R52's `Trashing` and `Restoring`: review 2026-11-29,
@@ -969,7 +1046,6 @@ impl<S: Store> Engine<S> {
             )?;
             return self.commit(vec![Write::PutOp(op), w]);
         }
-        self.count_in_use(&op, &mut f);
         // A write refused for rights that the rights the device holds
         // allow: what it holds of the mounts is not what Hearth has
         // now. The mounts are read again, once, and the item is planned
@@ -1040,6 +1116,20 @@ impl<S: Store> Engine<S> {
                     // the moment of the timeline it falls on now.
                     let until = self.timeline.at_wall(until_us.saturating_mul(1_000));
                     self.lock_ends.insert(op.node, until);
+                }
+                // An upload touches the disk only to read the file, so its
+                // `denied` is a refused read (E22), never a write's: the
+                // file is read again on the slow timer and with its
+                // folder, and a read that succeeds ends the listing. Taken
+                // for a write's (`wake_denied_writes`), the slow look only
+                // planned the item again, and a plan with nothing to send
+                // (its folder a file on Hearth) read nothing: the listing
+                // stood long after the denial ended, over an unsent edit
+                // (E86, the simulator's M7; the deny-end ruling, R46).
+                if kind == ProblemKind::Denied
+                    && matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
+                {
+                    self.refused_reads.insert(op.node);
                 }
                 if kind == ProblemKind::NoSpace && self.next_space_check_ns.is_none() {
                     self.next_space_check_ns =
@@ -1397,10 +1487,16 @@ impl<S: Store> Engine<S> {
         // the node is planned again. Taken for somebody else's change, it
         // made the person's newer edit a conflict copy of the device's own
         // earlier content (E74). A session given up for a refusal made
-        // nothing of its own and leaves as before.
+        // nothing of its own and leaves as before; so does one whose mount
+        // this device no longer syncs (it left, or the person took it out
+        // of the selection): no feed round of it comes, its picture is
+        // gone, and waiting for one held the operation in the journal for
+        // ever, stepped at once again and again (the fourteenth review,
+        // P5 and P7; R26: the abort answered, the operation leaves).
         if matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
             && !self.after_abort.contains_key(&op.id)
             && let Some(rec) = self.rec(op.node)?
+            && self.mount_of(&rec)?.is_some_and(|m| m.selected)
         {
             if !self.feed_read_since_asked(&op, &rec)? {
                 self.aborts_answered.insert(op.id);
@@ -1881,6 +1977,25 @@ impl<S: Store> Engine<S> {
             (Kind::Folder, crate::fs::EntryKind::Folder) => self.folder_known_here(env, l, path, m),
             _ => Ok(false),
         }
+    }
+
+    /// Whether the disk holds `path`'s last name spelled exactly so, byte
+    /// for byte, in its folder. A volume that takes case or form for one
+    /// name answers a `stat` of either spelling with the same item, so
+    /// that alone cannot tell a case-only rename made from one not made.
+    fn spelled_as_on_disk(
+        &mut self,
+        env: &mut Env<'_>,
+        path: &LocalPath,
+    ) -> EngineResult<FsResult<bool>> {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(Ok(true));
+        };
+        Ok(self
+            .outside(env)?
+            .fs
+            .list_dir(&dir)
+            .map(|entries| entries.iter().any(|e| &e.name == name)))
     }
 
     /// The same question for an item the engine's own rename has moved
@@ -2608,6 +2723,20 @@ impl<S: Store> Engine<S> {
             match self.outside(env)?.fs.rename_noreplace(&temp, &target) {
                 Ok(()) => self.download_new_done(env, &op, rec, &target),
                 Err(FsError::Exists) => fail(Fail::replan().rescan(op.target_parent)),
+                Err(FsError::InUse) => {
+                    // Another program holds the name: nothing moved, so
+                    // the download is back before its swap with its bytes
+                    // kept under its temporary name, as for an exchange
+                    // refused below. Left at `Swapping`, the listing that
+                    // follows the second refusal gave the operation up and
+                    // left its temp unnamed by the journal, and the next
+                    // start moved it into `recovered/` (the simulator's
+                    // seed 23157; R17 and R24 (e) are for the temps of
+                    // unknown operations only).
+                    op.state = OpState::Verified;
+                    self.commit(vec![Write::PutOp(op)])?;
+                    fail(Fail::fs(&FsError::InUse))
+                }
                 Err(e) => fail(Fail::fs(&e)),
             }
         } else {
@@ -2958,12 +3087,12 @@ impl<S: Store> Engine<S> {
     }
 
     /// The replaced file, examined and found to be the synced content (or
-    /// the very content that replaced it), is taken away (3.7, R52): it is
-    /// removed where Hearth keeps
-    /// what it replaced (a mount with versions; an identical replacement
-    /// loses nothing; the person's Remove of a `no_trash` listing for this
-    /// very content, `taken`), and otherwise moved to the computer's trash
-    /// (`Trashing`). The person's Remove leaves the store in the batch
+    /// the very content that replaced it), is taken away (3.7, R55): it is
+    /// removed, as Hearth is the source of truth, except where an outside
+    /// storage without versions replaced it (`computer_trash_keeps_a_replace`):
+    /// there it is moved to the computer's trash (`Trashing`), unless the
+    /// replacement is identical (nothing is lost) or the person chose
+    /// Remove of a `no_trash` listing for this very content (`taken`). The person's Remove leaves the store in the batch
     /// that uses it or finds it was for another content. The swap was made
     /// durable before it was recorded (`download_swap`).
     fn download_take_away(
@@ -2983,7 +3112,7 @@ impl<S: Store> Engine<S> {
         // The swap is durable already: it was flushed before it was
         // recorded `Swapped`, and nothing reaches this step before that.
         let (approved, approval) = self.removal_approval(op.node, taken)?;
-        if mount.versions || identical || approved {
+        if !Self::computer_trash_keeps_a_replace(&mount) || identical || approved {
             if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
                 return fail(Fail::fs(&e));
             }
@@ -3002,8 +3131,8 @@ impl<S: Store> Engine<S> {
         self.download_to_trash(env, op, rec)
     }
 
-    /// A replace on a mount without versions: the replaced, synced file
-    /// goes from the temporary name to the computer's trash, recorded at
+    /// A replace on an outside storage without versions: the replaced,
+    /// synced file goes from the temporary name to the computer's trash, recorded at
     /// the target's place. After a crash, one no longer under the
     /// temporary name went there. Where the computer has no trash for it,
     /// the replace is undone (`download_unswap`) and the item listed.
@@ -3226,17 +3355,25 @@ impl<S: Store> Engine<S> {
             // plan: planned again from what and where it is now, as a
             // folder is (sent at the name it left, a renamed file was
             // created a third time: the eleventh review, N5).
-            let as_planned = rec.local.as_ref().is_some_and(|l| {
-                l.hash.is_some()
-                    && l.hash == op.expect_hash
-                    && l.parent == op.target_parent
-                    && op.target_name.as_deref().is_some_and(|t| {
-                        l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(t))
-                    })
-            });
-            if !as_planned {
+            if !creation_as_planned(&op, &rec) {
                 return fail(Fail::replan());
             }
+        }
+        // 3.5's creation row, heard before the creation is sent (the
+        // simulator's seed 23187, after a restore): since the plan, the
+        // feed brought Hearth's file of the same name and content, which
+        // no node of the device holds. The two are one node, with no
+        // transfer; sent, the creation was refused 409 `exists` and its
+        // bytes went for nothing (I11). Only the file as it was planned,
+        // at its planned place: one changed or moved since is planned
+        // again below, and the plan pairs it (`Planner::pair`).
+        if op.kind == OpKind::UploadNew
+            && op.state == OpState::Planned
+            && creation_as_planned(&op, &rec)
+            && let Some(writes) =
+                self.own_creation_found(&op, &rec, rec.local.as_ref(), Kind::File)?
+        {
+            return Ok(Outcome::Done(writes));
         }
         let as_planned = rec
             .local
@@ -4150,9 +4287,10 @@ impl<S: Store> Engine<S> {
             // no node: a second spelling, a name refused, a link) moves
             // with it, in the batch that records the move: a listing
             // follows its item (E53, a mount the person moved in the web
-            // app, whose folder this is; I10).
+            // app, whose folder this is; I10). What is listed by node in it
+            // is decided again at its new place (seed 22949).
             if l.kind == Kind::Folder {
-                me.move_path_listings(&[(from.clone(), to.clone())], &mut b)?;
+                me.listings_after_folder_moves(&[(from.clone(), to.clone())], &mut b)?;
                 // ... and so does the watcher's news of what the person
                 // did in it under its old path (`moved`).
                 me.note_folder_moved_by_the_engine(&from, op.node);
@@ -4181,13 +4319,24 @@ impl<S: Store> Engine<S> {
                     Err(e) => fail(Fail::fs(&e).rescan(op.target_parent)),
                 };
             }
+            // Found at the target and spelled as the target: where the
+            // volume takes both spellings of a case-only rename for one
+            // name, the item still at its old spelling (the first rename
+            // was refused, an item in use) is found at the target too,
+            // and is not the rename made (the simulator's seed 22981: it
+            // was recorded at the new spelling, listed nothing, and never
+            // renamed). It is then renamed below, from where it is.
             if let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
                 && self.is_the_pictured_item_after_its_rename(env, &l, &to, &m)?
             {
-                // The second rename was made before the crash; the
-                // picture `finish` writes says what is known of the
-                // item's content now.
-                return finish(self, env);
+                match self.spelled_as_on_disk(env, &to)? {
+                    // The second rename was made before the crash; the
+                    // picture `finish` writes says what is known of the
+                    // item's content now.
+                    Ok(true) => return finish(self, env),
+                    Ok(false) => {}
+                    Err(e) => return fail(Fail::fs(&e)),
+                }
             }
         }
         // The rename was made and a crash cut it off from its record: the
@@ -4417,14 +4566,12 @@ impl<S: Store> Engine<S> {
     ///    the name was taken meanwhile; the node is planned again (row B
     ///    sends an edit up again). No edit can slip in between the look and
     ///    the removal.
-    /// 3. The synced content is taken away: removed where Hearth keeps it
-    ///    (its trash took the entry on a mount with versions, R37 and E61,
-    ///    or a current file holds it: the person stopped syncing the
-    ///    folder), or else moved to the computer's trash (`Trashing`): a
-    ///    delete on a mount without a trash, a `trashed` removal on a mount
-    ///    without versions, a removal Hearth reported `deleted`, a listing
-    ///    that lacked the entry. The person's Remove of a `no_trash` listing
-    ///    removes it for good (`Engine::remove_without_trash`).
+    /// 3. The synced content is taken away: removed (R55: Hearth is the
+    ///    source of truth, whatever the marker's reason, and when the
+    ///    person stopped syncing the folder), except on an outside storage
+    ///    without a trash, where it is moved to the computer's trash
+    ///    (`Trashing`). The person's Remove of a `no_trash` listing removes
+    ///    it for good (`Engine::remove_without_trash`).
     /// 4. Where the computer has no trash for it, the file goes back to its
     ///    name (`Restoring`) and is listed `no_trash`; nothing is removed.
     fn op_delete_local(&mut self, env: &mut Env<'_>, mut op: OpRow) -> EngineResult<Outcome> {
@@ -4609,18 +4756,14 @@ impl<S: Store> Engine<S> {
             return fail(Fail::fs(&e));
         }
         let (approved, approval) = self.removal_approval(op.node, content)?;
-        let versions = self.mount_of(rec)?.is_some_and(|m| m.versions);
-        let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec, versions) {
-            true
-        } else if !self.a_current_file_may_keep_it(rec, versions) {
-            false
-        } else {
-            match Self::a_current_file_holds(self.outside(env)?, rec, content) {
-                Ok(k) => k,
-                Err(f) => return Ok(Outcome::Fail(f)),
-            }
-        };
-        if kept {
+        // A node whose mount row is gone (its nodes passed elsewhere, or a
+        // new Hearth instance) has no outside storage to keep anything
+        // for: it follows Hearth, as every mount but an outside one does.
+        let to_trash = !approved
+            && self
+                .mount_of(rec)?
+                .is_some_and(|m| Self::computer_trash_keeps_a_removal(&m));
+        if !to_trash {
             if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
                 return fail(Fail::fs(&e));
             }
@@ -4638,83 +4781,32 @@ impl<S: Store> Engine<S> {
         self.delete_to_trash(env, op, rec, l, path)
     }
 
-    /// Whether Hearth keeps the content a removal from the disk takes, by
-    /// the pictures alone, so that the device's copy is unlinked rather
-    /// than moved to the computer's trash (3.7, R52): Hearth's trash took
-    /// the entry (a `trashed` marker, R37; never the mount's trash flag),
-    /// and the mount keeps versions (`versions`, the node's mount as listed
-    /// now; a mount that left counts as keeping none).
-    ///
-    /// Why the versions: the marker says only that the entry went to the
-    /// trash, not with which content. The feed gives an entry once, at its
-    /// latest change, so a replace on Hearth followed by the delete reaches
-    /// the device as the marker alone; on a mount without versions the
-    /// replaced content is then nowhere on Hearth, and the device's copy
-    /// may be the last one (E61, I1; the lead's widening of R52,
-    /// docs/decisions.md 2026-12-02). With versions, the replaced content
-    /// is a version of the trashed entry. Without them, only a current
-    /// file holding the very content shows that Hearth keeps it
-    /// (`a_current_file_holds`, asked by the caller), and failing that the
-    /// file goes to the computer's trash.
-    ///
-    /// That a current file holds the content (the person stopped syncing
-    /// the folder, 3.13) is asked of Hearth at that moment instead
-    /// (`a_current_file_holds`): the remote picture is as of the last feed
-    /// page, and a replace on a mount without versions since then leaves the
-    /// device's copy the only one (I1 "at that moment"; review 2026-11-29
-    /// finding 9). Every other removal (a `deleted` marker, a mount
-    /// without a trash, a listing that lacked the entry) goes to the trash,
-    /// unless the person chose Remove for it (`removal_approval`).
-    fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord, versions: bool) -> bool {
-        versions && rec.synced.as_ref().is_some_and(|s| s.trashed.is_some())
+    /// Whether the computer's trash keeps the synced content a replace
+    /// takes (R55 as amended by the owner, 2026-12-06): only on an outside
+    /// storage (a mount of kind `external` or `remote`, contract section 4)
+    /// that keeps no versions. Everywhere else Hearth is the source of
+    /// truth: home, shares, team folders and libraries follow Hearth with
+    /// no copy, whatever their `versions` say (E85, the simulator's seed
+    /// 23185, is such a case).
+    fn computer_trash_keeps_a_replace(mount: &crate::tree::MountRow) -> bool {
+        Self::outside_storage(mount) && !mount.versions
     }
 
-    /// Whether a current file on Hearth holding the very content may stand
-    /// for Hearth keeping what a removal takes (`a_current_file_holds`).
-    /// Of the removals Hearth reports, only a `trashed` one on a mount
-    /// without versions (E61). R52 sends every other removal Hearth keeps
-    /// nothing of to the computer's trash with no exception: a delete on a
-    /// mount without a trash, and every removal Hearth reports `deleted`
-    /// (the lead's ruling on E69: a file renamed on an outside storage's
-    /// far side, reported `deleted`, was removed for good because the web
-    /// had copied its content to a name this device ignores, on a storage
-    /// that keeps no versions).
-    ///
-    /// Outside R52's cases, where Hearth reported no removal and the
-    /// node's own entry is still current, the check stands: a folder the
-    /// person stopped syncing (the node still holds its entry; finding 9)
-    /// and a file the web renamed into a name this device leaves out (its
-    /// entry split off to a node of its own, `split_off`; R21 part 2, E34).
-    fn a_current_file_may_keep_it(&self, rec: &NodeRecord, versions: bool) -> bool {
-        let trashed = rec.synced.as_ref().is_some_and(|s| s.trashed.is_some());
-        (!versions && trashed) || rec.remote.is_some() || self.split_off.contains(&rec.node)
+    /// Whether the computer's trash keeps the synced content a removal
+    /// takes: only on an outside storage that keeps no trash (R55 as
+    /// amended). A removal on any other mount, and one on an outside
+    /// storage that has a trash, is taken off the disk with no copy.
+    fn computer_trash_keeps_a_removal(mount: &crate::tree::MountRow) -> bool {
+        Self::outside_storage(mount) && !mount.trash
     }
 
-    /// Whether one of Hearth's current files in the node's mount holds this
-    /// content, asked of Hearth (the hash check, section 12: current files
-    /// only), for a removal that the pictures alone would send to the
-    /// computer's trash (E34), and for every removal of a folder the person
-    /// stopped syncing (finding 9). A file the web renamed into a name the
-    /// device ignores is such a case: its entry left this node for one of
-    /// its own (R21 part 2), and Hearth's current file holds the content,
-    /// so nothing is lost by unlinking it (I1: "among Hearth's current
-    /// files"). A failure 3.10 retries is retried; any other answer counts
-    /// as "not held", which only sends the file to the trash.
-    fn a_current_file_holds(
-        env: &mut Env<'_>,
-        rec: &NodeRecord,
-        content: Option<Hash>,
-    ) -> Result<bool, Box<Fail>> {
-        let Some(h) = content else {
-            return Ok(false);
-        };
-        match env.remote.hashes_have(&rec.mount, &[h]) {
-            Ok(have) => Ok(have.iter().any(|x| x.hash == h)),
-            Err(e) => match classify_remote(&e) {
-                Failure::Retry { .. } | Failure::Stop(_) => Err(Box::new(Fail::remote(&e))),
-                Failure::WaitForChange(..) | Failure::Replan | Failure::Resync => Ok(false),
-            },
-        }
+    /// An outside storage: a mount of kind `external` or `remote`
+    /// (contract section 4), whose files live beyond Hearth's own storage.
+    fn outside_storage(mount: &crate::tree::MountRow) -> bool {
+        matches!(
+            mount.kind,
+            crate::tree::MountKind::External | crate::tree::MountKind::Remote
+        )
     }
 
     /// Whether the person chose Remove (3.7, R52) for exactly the content a

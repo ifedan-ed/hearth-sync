@@ -454,6 +454,9 @@ fn assert_at_rest_and_listed(w: &mut World, e: &mut Engine<MemStore>) {
         !problems.iter().any(|(k, _)| *k == ProblemKind::Stuck),
         "{problems:?}"
     );
+    // The ways kept in memory stand only for waits that are still there.
+    let stale = e.stale_ways().expect("readable");
+    assert!(stale.is_empty(), "ways kept for no wait: {stale:?}");
 }
 
 /// O1 (the thirteenth review's F2, Hearth's side): J2 at rest; another
@@ -477,4 +480,34 @@ fn a_wait_behind_a_listing_whose_way_the_person_changes() {
     w.fs.rename(&["x\\y", "b"], &["b"]);
     e.notify(Event::WatcherOverflow);
     assert_at_rest_and_listed(&mut w, &mut e);
+}
+
+/// The stall's replan (`Engine::stall_replanned`) is once per stall: set
+/// when the nodes waiting for any operation are planned once more before
+/// a listing `Stuck`, and reset by a pass that plans an operation, so that
+/// a later stall has its own replan (the fourteenth review's F6: the
+/// reset had no test). A node is set waiting for any operation by hand
+/// (the store's own write), the engine stalls; then a new file plans its
+/// upload.
+#[test]
+fn a_stall_replan_is_reset_by_a_planned_operation() {
+    let (mut w, mut e) = synced(20_201, VolumeRules::LINUX, &[(&["a", "f.txt"], b"a")]);
+    let a = node_at(&e, "a");
+    e.store_mut()
+        .apply(vec![crate::store::Write::Wait(a, crate::store::WAIT_ANY)])
+        .expect("written");
+    e.notify(Event::WatcherOverflow);
+    run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    assert!(
+        e.stall_replanned(),
+        "the stall planned its waiters once more"
+    );
+    w.fs.write(&["n.txt"], b"new");
+    e.notify(Event::WatcherOverflow);
+    run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    assert!(w.remote.id_at(&["n.txt"]).is_some(), "the upload went");
+    assert!(
+        !e.stall_replanned(),
+        "a pass that planned an operation ends the stall"
+    );
 }
