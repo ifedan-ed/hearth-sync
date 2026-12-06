@@ -5,9 +5,9 @@
 //! The number of seeds is one explicit setting: `MODEL_SEEDS` (the CI run
 //! keeps the default small; longer runs set it). Three more, each
 //! optional and explicit: `MODEL_FIRST_SEED` (where the span starts),
-//! `MODEL_REQUIRE_CELLS=1` (every cell of the decision table must be
-//! reached by the span: the coverage gate of sync.md 3.5 and 7.2, for the
-//! nightly size) and `MODEL_DIGESTS=<file>` (per seed, digests of the
+//! `MODEL_REQUIRE_CELLS=1` (every cell of the decision table, and every
+//! cell of outside storage, must be reached by the span: the coverage
+//! gate of sync.md 3.5 and 7.2, for the nightly size) and `MODEL_DIGESTS=<file>` (per seed, digests of the
 //! scenario, of every step and of the findings, written to that file, so
 //! that two runs in two processes can be compared byte for byte: I13).
 
@@ -225,7 +225,9 @@ fn naive_sync_satisfies_every_checker() {
     );
     eprintln!("longest run: {} steps (seed {})", longest.0, longest.1);
     eprintln!("removals passed as the accepted risk of R52 (R54) (outside_change): {accepted}");
-    let all = hearth_sync_model::reconcile::all_cells();
+    // The decision table's cells and outside storage's (R56).
+    let mut all = hearth_sync_model::reconcile::all_cells();
+    all.extend(common::outside_cells());
     let missing: Vec<&String> = all.iter().filter(|c| !cells.contains(*c)).collect();
     eprintln!(
         "cells of the decision table reached: {} of {}; not reached: {missing:?}",
