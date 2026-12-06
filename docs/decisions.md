@@ -2,6 +2,32 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: a base only for content read (R27, the lead's ruling)
+
+The lead's ruling on the simulator's R27 group (seeds 20530, 22935,
+22967, 23051, 22968): the engine may not take up or take up again a
+synced row for content it has not read in this life of its database. A
+file it cannot read at that moment (denied, held open without sharing,
+behind a root that is away or replaced) stays without a base and listed
+until it is read; then the plan's 3.5 creation row applies: equal
+content is adopted as one node with no transfer, different content is
+kept (a conflict copy, or sent up).
+
+The code: when the engine drops what it held of a mount from Hearth (a
+restore's new epoch, `ahead`, `invalid`, an answer that cannot be true,
+a mount that left; `drop_held_of_mount`), it also forgets the hash of
+every file of the mount, except the files of an operation that stays
+(begun on the disk, or aborting: their own check reads them), and queues
+each for a read. The planner already waits for a hash before any
+adoption (`plan_creation`, `plan_mount_root`), so nothing else changes.
+Cost: one read of the mount's files per restore, as after a lost
+database; a restore is rare.
+
+Not a fault of the engine: in seed 22967 the simulator's `in-use` fault
+refuses writes only, so the engine's read after the restore is a read;
+the model's judgement of it went to the model's author (the lead,
+2026-12-06).
+
 ## 2026-12-06: Hearth is the source of truth (R55, amended by R56)
 
 The owner's ruling (Maintainer, 2026-12-06): "Hearth is source of truth"

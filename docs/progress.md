@@ -2,6 +2,23 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-06: R27, a base only for content read, after a restore (branch core-fix-restore, from core-fix c11e9a4)
+
+- A drop of what the engine held of a mount from Hearth (a restore's new
+  epoch among the causes) forgets the mount's file hashes and reads the
+  files again; no base comes back for a file the disk refuses, one held
+  open without sharing, or one behind a root that is away
+  (docs/decisions.md, 2026-12-06; `tests::restore_unread`). Seeds 22935
+  and 23051 pass in the simulator with the model.
+- Seed 22967: the engine's read is a read (the simulator's `in-use`
+  refuses writes only); with the model's author.
+- Open: seed 20530 (a base for n1.md/n2.txt at its old content after
+  Hearth deleted and remade its denied folder; no restore in it, and a
+  kit scene of that shape without the started upload passes on
+  c11e9a4), and seed 22968 (an R21 folder delete under a folder listed
+  `name_clash` after a retype on a case-insensitive disk; not a restore
+  path).
+
 ## 2026-12-06: R55 and R56, Hearth is the source of truth (branch core-fix)
 
 Built against the contract at Hearth abeeb383 (contract (u), the
