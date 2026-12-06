@@ -25084,7 +25084,7 @@ fn sim_20711_rows_shown_at_the_step_that_lost_them_are_not_synced_afresh() {
 }
 
 /// Seed 72554 of the span on edbe88b (the same checker fault as seed
-/// 1553, tests/review13_spans.rs, for a file its person renamed): offline Desk renames the synced
+/// 1553, `tests/review13_spans.rs`, for a file its person renamed): offline Desk renames the synced
 /// `d1/n3` to `d1/n4`; Lap deletes `d1`. The file leaves Desk as Hearth's
 /// removal of its synced content, its row still at `d1/n3`.
 #[test]
