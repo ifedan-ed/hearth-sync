@@ -283,7 +283,7 @@ fn without_birth_times_a_shares_folder_made_again_empty_unseen_reads_as_emptied(
 #[test]
 fn without_birth_times_a_large_shares_folder_made_again_empty_unseen_asks_first() {
     for news in EVERY_NEWS {
-        let (mut w, mut e, _) = synced_share(61_270, 60);
+        let (mut w, mut e, _) = synced_share(61_270, 110);
         let old = w.fs.file_id_at(&["Team"]);
         w.fs.remove(&["Team"]);
         w.fs.mkdir_all(&["Team"]);
@@ -294,6 +294,6 @@ fn without_birth_times_a_large_shares_folder_made_again_empty_unseen_asks_first(
             asked.is_some(),
             "{news:?}: R1 asks before the first removal"
         );
-        assert_eq!(w.remote.files().len(), 60, "nothing has left Hearth");
+        assert_eq!(w.remote.files().len(), 110, "nothing has left Hearth");
     }
 }
