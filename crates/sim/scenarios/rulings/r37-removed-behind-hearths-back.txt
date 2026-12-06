@@ -1,3 +1,6 @@
+# R55/R56 (the owner's ruling of 2026-12-06, "Hearth is source of
+# truth"): on Hearth's own storage the device follows Hearth's replace or
+# removal with no copy in the computer's trash (before: kept there).
 # R37 with R52 (behind-the-back-remove): a file is removed on the storage
 # behind Hearth's back, on a mount with a trash. The marker says `deleted`:
 # it is not in Hearth's trash, so the device's copy goes to the computer's
@@ -12,8 +15,8 @@ admin backend-delete "f.txt"
 settle
 expect no-trash c1
 expect device "Lap" "f.txt" absent
-expect computer-trash "Lap" c1
+expect not-computer-trash "Lap" c1
 expect engine-folder-clean "Lap"
 wait 700000
 settle
-expect computer-trash "Lap" c1
+expect not-computer-trash "Lap" c1

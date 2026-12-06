@@ -1,3 +1,6 @@
+# R56 (2026-12-06): the computer's trash, no_trash and the person's
+# Remove are outside storage's only, so this runs on a mount of kind
+# external.
 # R52, no-trash: an outside mount on a device volume with no trash. A
 # delete and a replace arrive from the web: each old file stays where it
 # is, listed NoTrash, the replace's new content waits (listed too, on
@@ -5,11 +8,13 @@
 # it was, the new `d.txt` comes down. The person's Remove on each listing
 # then removes the old file for good (the delete's), lets the replace go
 # on, and the listings go.
-hearth-sync-scenario 1
+hearth-sync-scenario 2
 seed 0
 device "Lap" ext4 +0
-mount "Ext" trash=no versions=no perms=31 at-start=yes
+mount "Ext" trash=no versions=no perms=31 at-start=yes kind=external
 ---
+settle
+"Lap" allow-mount "Ext"
 fault "Lap" no-trash
 web create "Ext/a.txt" c1
 web create "Ext/b.txt" c2
