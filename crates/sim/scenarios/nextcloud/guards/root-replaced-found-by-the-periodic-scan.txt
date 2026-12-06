@@ -1,0 +1,26 @@
+# An empty folder without the marker in the root's place, found by the
+# periodic full scan six hours on (plan 3.3), not by the watcher (review
+# 2026-12-01 P6: a second catcher of the mutant `no-root-guard`, which
+# one scenario alone met). The engine must pause
+# for the root rather than take the folder for deletions: nothing leaves
+# Hearth.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "d"
+web create "d/a" c1
+web create "b" c2
+settle
+fault "Lap" root-replaced
+wait 21700
+run 40
+expect paused "Lap" root
+expect hearth "d/a" file c1
+expect hearth "b" file c2
+expect never-sent "Lap" delete-file
+expect never-sent "Lap" delete-folder
+fault "Lap" root-back
+settle
+expect hearth "d/a" file c1
+expect hearth "b" file c2

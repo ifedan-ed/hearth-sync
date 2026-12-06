@@ -1,0 +1,19 @@
+# Plan 3.11 and 7.3: the volume changes identity (a disk restored onto a new
+# one). The root is unavailable; nothing is deleted; the volume back, sync
+# goes on. The watcher overflows while the other volume answers, so the
+# engine reads the root then (review N34).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "a.txt" c1
+settle
+fault "Lap" volume-changed
+fault "Lap" watcher-overflow
+run 40
+expect paused "Lap" root
+web delete "a.txt"
+web create "b.txt" c2
+run 40
+fault "Lap" root-back
+settle

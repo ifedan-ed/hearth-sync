@@ -1,0 +1,9 @@
+hearth-sync-scenario 2
+seed 69077
+device "My:PC|with a name over thirty characters" apfs +3600
+device "Phone-1" hfsplus +46800
+---
+admin e2ee-required on
+"Phone-1" mkdir "d14"
+"My:PC|with a name over thirty characters" create "d14" c17
+settle

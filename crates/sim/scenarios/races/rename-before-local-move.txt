@@ -1,0 +1,14 @@
+# N35: Hearth's file is renamed on the web; the device plans the local
+# rename, and the person renames the file to a name of their own before
+# its step. Both renames meet: no copy of the file is lost, the trees
+# agree.
+hearth-sync-scenario 1
+seed 10
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" race rename 1
+run 0
+web rename "f.txt" "g.txt"
+settle

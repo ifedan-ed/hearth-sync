@@ -1,0 +1,30 @@
+# found: on sim-fix 5586d33 with core-fix 29b7d20 and model-fix 5cfde52 (seed 23, the quick set, shrunk), as E52 in docs/sim-findings.md:
+# Lap's root vanishes at its first disk call while the web edits d8/m38.txt twice and then deletes it; once the root is back and the pause answered, Lap asks Hearth for an entry (GET entry) that is gone, 404, a thousand times in a row (I7).
+# fixed: passes every judge on core-fix 32cc9dc (merged into sim-fix with 9aade02).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 23
+device "Lap" fat +0
+device "Desk" ntfs +46800
+---
+web create "d2/f7.txt" c4
+settle
+fault "Desk" offline
+web mkdir "d8"
+web create "d8/m0.txt" c5
+web create "d8/m1.txt" c6
+web create "d8/m36.txt" c41
+web create "d8/m37.txt" c42
+web create "d8/m38.txt" c43
+web create "d8/m39.txt" c44
+web create "d8/m40.txt" c45
+web create "d8/m41.txt" c46
+confirm "Lap"
+confirm "Desk"
+settle
+"Desk" create "d1/p15" c144
+web edit "d8/m38.txt" c145
+web edit "d8/m38.txt" c146
+fault "Lap" root-vanish-at 1
+web delete "d8/m38.txt"

@@ -184,3 +184,55 @@ byte-identical logs). Each returns `Vec<Violation>`; empty means it holds.
 How the planner chose an operation, the dirty set, and the order of the
 scheduler's queue are internal and may change without notice. The model
 must judge outcomes, never mirror the engine's reasoning.
+
+## 6. What the rulings of 2026-11-27 change here
+
+Written by the model's author, as the brief of that work asked; the
+core's author changes the sections above when the engine follows (the
+plan's 3.17, R50, R52, R53; contract changelog (j)). Until then the
+sections above describe the engine as it is, and the simulator maps
+them to the model's trace as docs/model-needs.md says.
+
+The invariants, as the plan's section 2 now states them:
+
+- I1. The engine removes or replaces a file on a device only when its
+  content is the synced content of that entry, which Hearth has had
+  (I2 keeps every other content), and at that moment the same bytes
+  exist in at least one of: Hearth's current files; what Hearth's own
+  write put into that entry's versions or trash when it left the
+  current files (however long Hearth keeps it); the same device under
+  another name; or the computer's own trash, where the engine puts the
+  file whenever Hearth keeps nothing of what leaves (a replace on a
+  mount without `versions`, a delete on a mount without `trash`, every
+  removal reported `deleted`). Devices keep no copies of their own of
+  what sync removes. A file waiting under a temporary name for its
+  check is still on the device. Accepted (R52): a content changed on
+  Hearth's backend behind its back, on a mount with versions, was never
+  a version; and what Hearth's retention let go is gone.
+- I2. The engine never overwrites a local file whose current content
+  it has not recorded as synced. Before a replace (and, since R52,
+  before a delete) it swaps the file to a temporary name, compares it
+  with the synced tree, and keeps it as a conflict copy if it differs;
+  only the synced content is then removed. The file waits under the
+  temporary name only between the swap and that check (R24). The one
+  place of the engine's own that keeps a content is
+  `.hearthsync/recovered/`: what a crash and a lost database left in
+  the temporary places, listed `recovered`, never removed.
+
+What a checker then needs from an observation, in place of section 2's
+`held` and `HeldView` (which R52 retires with the holding area, the
+emptying pass and `PurgeBasis`):
+
+- the contents under `.hearthsync/recovered/`, each with its
+  `Recovered` problem;
+- what the engine put in the computer's trash, with the original path
+  the trash records (the platform layer's trash interface reports it;
+  the simulator's simulated trash holds it);
+- a `NoTrash` problem kind (code `no_trash`) for an item left where it
+  is because the computer has no trash for its place, and the host's
+  "Remove" for it;
+- a `SwapInterrupted` problem kind (code `swap_interrupted`) for an
+  item Hearth still has under a swap's transient name (R53);
+- Hearth's entry id with every node's synced and remote picture (both
+  are there: `RemoteView.id`, and the node's remote id for its synced
+  row) and with every request the simulated server logs (R50).

@@ -44,8 +44,27 @@ jobs:
         run: cargo fmt --all --check
       - name: Lints
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Lints of the simulator with the model (review N29)
+        # The feature adds the second judge and its adapter, which the
+        # workspace's lint above does not build.
+        run: cargo clippy -p hearth-sync-sim --features model --all-targets --locked -- -D warnings
       - name: Tests
         # Core dumps off: a crashed test once left two in the checkout.
         run: |
           ulimit -c 0
           cargo test --workspace --locked
+      - name: Simulator (named scenarios against their list, archive, judges, determinism)
+        run: |
+          ulimit -c 0
+          cargo test --release -p hearth-sync-sim --features model --locked
+      - name: Simulator, quick set (docs/sim.md)
+        # A gate. 200 seeds, compared with the committed list of expected
+        # failures (crates/sim/quick-expected.txt): the step fails on a
+        # seed that fails and is not listed, a listed seed that fails in
+        # another way, and a listed seed that passes. The list can only
+        # shrink; what is on it and what closes it is in
+        # docs/sim-findings.md ("The quick set") and in the plan's state
+        # (Hearth repository, docs/todo.md, "the simulator's quick set").
+        run: |
+          ulimit -c 0
+          cargo run --release -p hearth-sync-sim --features model --locked -- quick --model --count 200 --first 0 --shrink 0 --expect crates/sim/quick-expected.txt --model-judged-at-least 120 --disagreements-at-most 8

@@ -1,0 +1,30 @@
+# Area (d): a share leaves and the device is told; the person deletes the
+# leftover and makes a folder of that name with a file of their own (a
+# volume with birth times): it is the person's, goes up into home, and
+# never into the share when the share returns (placed then at "Team (2)",
+# contract (o)).
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/a.txt" c1
+web create "Team/b.txt" c2
+web create "Team/c.txt" c3
+settle
+admin share-leave "Team"
+settle
+"Lap" delete "Team"
+run 0
+"Lap" mkdir "Team"
+run 0
+"Lap" create "Team/mine.txt" c9
+settle
+expect hearth "Team/mine.txt" file c9
+admin share-arrive "Team"
+settle
+expect hearth "Team/mine.txt" file c9
+expect hearth "Team (2)/a.txt" file c1
+expect hearth "Team (2)/mine.txt" absent
+expect device "Lap" "Team (2)/a.txt" file c1
+expect device "Lap" "Team/mine.txt" file c9

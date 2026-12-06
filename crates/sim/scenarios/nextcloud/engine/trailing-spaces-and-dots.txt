@@ -1,0 +1,13 @@
+# testCreateFileWithTrailingLeadingSpaces: names Windows cannot hold stay on Hearth, listed on Windows only.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+device "Usb" fat +0
+---
+web create "name " c1
+web create "name." c2
+web create " lead" c3
+web create "CON.txt" c4
+web create "a:b" c5
+settle

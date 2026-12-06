@@ -1,0 +1,2 @@
+# Quick seeds 0 to 199, run with `quick --model --shrink 0 --expect crates/sim/quick-expected.txt`.
+# Empty: every seed passes.

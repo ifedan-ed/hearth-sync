@@ -1,0 +1,25 @@
+# C1 (contract (m), the simulator's E37 at first): the device renames a
+# file inside its home mount while the web moves the same file into the
+# share Team. The device's move names home's epoch only; Team's is not
+# named, which is no evidence of a restore, so Hearth answers the ordinary
+# 412 with the entry (the web's move gave it a new etag), never 412
+# `epoch`. The device applies the entry and plans again: Hearth's place
+# wins (3.5, C), and the file ends at Team/f6.txt only, on both sides,
+# with no second copy of its content (no file made anew).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=no perms=31 at-start=yes
+---
+web mkdir "d1"
+web create "f4.txt" c3
+settle
+"Lap" rename "f4.txt" "d1/a.txt"
+web rename "f4.txt" "Team/f6.txt"
+settle
+expect hearth "Team/f6.txt" file c3
+expect hearth "d1/a.txt" absent
+expect hearth "f4.txt" absent
+expect device "Lap" "Team/f6.txt" file c3
+expect device "Lap" "d1/a.txt" absent
+expect never-sent "Lap" "create"

@@ -1,0 +1,22 @@
+# testDeepHierarchy: nested renames with new files on each side. The ops
+# after the first rename come at once (`run 0`), so the web's new file is
+# made in the old place before the device's renames reach Hearth (review
+# N25: they had reached it, and the web's create found no a/b/c).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "a"
+web mkdir "a/b"
+web mkdir "a/b/c"
+web create "a/b/c/f" c1
+settle
+"Lap" rename "a/b/c" "a/b/c2"
+run 0
+"Lap" rename "a/b" "a/b2"
+run 0
+"Lap" create "a/b2/c2/new" c2
+run 0
+web create "a/b/c/new2" c3
+settle

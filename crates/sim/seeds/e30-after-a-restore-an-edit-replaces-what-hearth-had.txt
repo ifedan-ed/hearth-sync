@@ -1,0 +1,23 @@
+# found: on sim-fix with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 149, shrunk 33 -> 12 ops), as E30 in docs/sim-findings.md:
+# Hearth is restored from its backup; Lap's person then edits f5.txt (c3 to c8) before Lap has taken the restored Hearth up; Lap replaces Hearth's c3 with c8 (the model's I6: R13, R22, R48).
+# outcome: I6 missing root or restored server is not a deletion[Model] @"f5.txt"
+# detail: expected without its history a device removes from Hearth only what its person replaced or deleted after the engine took it up since (3.17, R13, R22, R48; I12); found Replace removed content c3
+# status: fixed
+# fixed: passes with every judge on core-fix 8eb20f4 (E30)
+hearth-sync-scenario 1
+seed 149
+device "Lap" apfs +46800
+device "Desk" ntfs +19800
+---
+web create "f5.txt" c3
+web create "d1/f7.txt" c5
+web create "d1/f8.txt" c6
+settle
+"Desk" delete "d2/f4.txt"
+"Lap" edit "d1/f6.txt" c7
+"Desk" delete "d2"
+confirm "Lap"
+confirm "Desk"
+settle
+admin restore
+"Lap" edit "f5.txt" c8

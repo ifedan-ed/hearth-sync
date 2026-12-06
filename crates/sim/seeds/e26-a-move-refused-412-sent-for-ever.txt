@@ -1,0 +1,16 @@
+# found: on sim-fix 55c9d7d with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 73, shrunk 29 -> 4 ops), as E26 in docs/sim-findings.md:
+# The device renames f4.txt to d1/a<b while the web moves f4.txt into the share Team (a new etag); the device sends its move with the old etag, is answered 412 with the current entry, and sends the same move again for ever without reading the feed (I7). Since fixed (E23); the outcome below is the seed's new failure.
+# fixed: passes every judge with the simulated Hearth of contract (m) (Hearth 8cf3ad8e, the sync lead's ruling on C1); the move is the ordinary 412 with the entry and the file ends at Team/f6.txt only (`rulings/c1-a-move-meets-the-web-moving-it-into-a-share`).
+# outcome: pass
+# status: fixed
+# cause: C1 in docs/sim-findings.md (replayed): Hearth answers the device's move 412 `epoch` though nothing was restored, because the entry is now in Team, a storage the header did not name (8.1); the device resyncs its mount as after a lost database, finds d1/a<b only on the device and uploads it, so c3 is at d1/a<b and Team/f6.txt. Ruled by the lead a fault of the contract, to change as (m): 412 `epoch` only for a stale named epoch.
+# reopened: on sim-fix with core-fix 8eb20f4 and model-fix c0fe3c9 it fails again, otherwise: one losing version copied twice by the model's I9 (listed as E37 at first; replayed, it is C1); passed on core-fix 14d1f06 (E23)
+hearth-sync-scenario 1
+seed 73
+device "My:PC|with a name over thirty characters" apfs +46800
+mount "Team" trash=yes versions=no perms=31 at-start=yes
+---
+web mkdir "d1"
+web create "f4.txt" c3
+"My:PC|with a name over thirty characters" rename "f4.txt" "d1/a<b"
+web rename "f4.txt" "Team/f6.txt"

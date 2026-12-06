@@ -1,0 +1,14 @@
+# N35: Hearth's file is edited on the web; the device plans the download
+# that replaces its copy, and the person saves new bytes into the copy
+# before the step that swaps it. The swap must keep the person's bytes
+# (a conflict copy, I2, I9).
+hearth-sync-scenario 1
+seed 4
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" race edit 1
+run 0
+web edit "f.txt" c2
+settle

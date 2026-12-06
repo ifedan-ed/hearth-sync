@@ -1,0 +1,118 @@
+# found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20619, written by hand from its shrunk 108 acts, which fail the same way): MR1's kind, a file replaced twice rather than replaced then removed.
+# Desk holds 51 synced files in d11. The web edits 50 of them, which Desk replaces (50: not over 50); after the settle the web edits d11/m27.txt once more, which Desk replaces again. Fifty files in all changed on Desk since the last confirmation: no pause is due (R1, the lead's ruling of 2026-12-02: within one count a file counts once), and none is asked for. The model counts 51 and asks for one.
+# fixed: passes every judge on model-fix b8296ea (MR1: a file counts once), merged into sim-fix 7cac721.
+# outcome: pass
+# detail: expected a pause before deleting or overwriting more than 50 files and a quarter of the mount (51 synced files) on device; found 51 files deleted or overwritten since the last confirmation, without one
+# status: fixed
+hearth-sync-scenario 2
+seed 20619
+device "Desk" ext4 +46800
+---
+web mkdir "d11"
+web create "d11/m0.txt" c1
+web create "d11/m1.txt" c2
+web create "d11/m2.txt" c3
+web create "d11/m3.txt" c4
+web create "d11/m4.txt" c5
+web create "d11/m5.txt" c6
+web create "d11/m6.txt" c7
+web create "d11/m7.txt" c8
+web create "d11/m8.txt" c9
+web create "d11/m9.txt" c10
+web create "d11/m10.txt" c11
+web create "d11/m11.txt" c12
+web create "d11/m12.txt" c13
+web create "d11/m13.txt" c14
+web create "d11/m14.txt" c15
+web create "d11/m15.txt" c16
+web create "d11/m16.txt" c17
+web create "d11/m17.txt" c18
+web create "d11/m18.txt" c19
+web create "d11/m19.txt" c20
+web create "d11/m20.txt" c21
+web create "d11/m21.txt" c22
+web create "d11/m22.txt" c23
+web create "d11/m23.txt" c24
+web create "d11/m24.txt" c25
+web create "d11/m25.txt" c26
+web create "d11/m26.txt" c27
+web create "d11/m27.txt" c28
+web create "d11/m28.txt" c29
+web create "d11/m29.txt" c30
+web create "d11/m30.txt" c31
+web create "d11/m31.txt" c32
+web create "d11/m32.txt" c33
+web create "d11/m33.txt" c34
+web create "d11/m34.txt" c35
+web create "d11/m35.txt" c36
+web create "d11/m36.txt" c37
+web create "d11/m37.txt" c38
+web create "d11/m38.txt" c39
+web create "d11/m39.txt" c40
+web create "d11/m40.txt" c41
+web create "d11/m41.txt" c42
+web create "d11/m42.txt" c43
+web create "d11/m43.txt" c44
+web create "d11/m44.txt" c45
+web create "d11/m45.txt" c46
+web create "d11/m46.txt" c47
+web create "d11/m47.txt" c48
+web create "d11/m48.txt" c49
+web create "d11/m49.txt" c50
+web create "d11/m50.txt" c51
+settle
+web edit "d11/m0.txt" c60
+web edit "d11/m1.txt" c61
+web edit "d11/m2.txt" c62
+web edit "d11/m3.txt" c63
+web edit "d11/m4.txt" c64
+web edit "d11/m5.txt" c65
+web edit "d11/m6.txt" c66
+web edit "d11/m7.txt" c67
+web edit "d11/m8.txt" c68
+web edit "d11/m9.txt" c69
+web edit "d11/m10.txt" c70
+web edit "d11/m11.txt" c71
+web edit "d11/m12.txt" c72
+web edit "d11/m13.txt" c73
+web edit "d11/m14.txt" c74
+web edit "d11/m15.txt" c75
+web edit "d11/m16.txt" c76
+web edit "d11/m17.txt" c77
+web edit "d11/m18.txt" c78
+web edit "d11/m19.txt" c79
+web edit "d11/m20.txt" c80
+web edit "d11/m21.txt" c81
+web edit "d11/m22.txt" c82
+web edit "d11/m23.txt" c83
+web edit "d11/m24.txt" c84
+web edit "d11/m25.txt" c85
+web edit "d11/m26.txt" c86
+web edit "d11/m27.txt" c87
+web edit "d11/m28.txt" c88
+web edit "d11/m29.txt" c89
+web edit "d11/m30.txt" c90
+web edit "d11/m31.txt" c91
+web edit "d11/m32.txt" c92
+web edit "d11/m33.txt" c93
+web edit "d11/m34.txt" c94
+web edit "d11/m35.txt" c95
+web edit "d11/m36.txt" c96
+web edit "d11/m37.txt" c97
+web edit "d11/m38.txt" c98
+web edit "d11/m39.txt" c99
+web edit "d11/m40.txt" c100
+web edit "d11/m41.txt" c101
+web edit "d11/m42.txt" c102
+web edit "d11/m43.txt" c103
+web edit "d11/m44.txt" c104
+web edit "d11/m45.txt" c105
+web edit "d11/m46.txt" c106
+web edit "d11/m47.txt" c107
+web edit "d11/m48.txt" c108
+web edit "d11/m49.txt" c109
+settle
+web edit "d11/m27.txt" c128
+settle
+expect device "Desk" "d11/m27.txt" file c128
+expect lists-nothing "Desk"

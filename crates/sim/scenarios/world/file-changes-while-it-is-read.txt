@@ -1,0 +1,10 @@
+# Plan 7.3: a file changing while it is hashed or uploaded. What ends on
+# Hearth is the content the file has at rest.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+settle
+fault "Lap" change-during-read "doc.txt" c5
+"Lap" create "doc.txt" c4
+settle

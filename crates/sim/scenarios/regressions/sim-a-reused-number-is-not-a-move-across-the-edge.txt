@@ -1,0 +1,27 @@
+# The simulator's own fault (quick seed 30 on sim-fix, once the generator
+# made outside mounts): Desk, on NFS, deletes the folder Ext/n1.pdf in a
+# remote mount; NFS gives its freed number to a file Desk downloads
+# meanwhile (n3.md), and the world's judge `edge` took the delete for the
+# half a person's move into home leaves behind, by that number alone. The
+# judge now names only moves the person made (`item_place`); this is an
+# ordinary delete in the outside storage and passes.
+hearth-sync-scenario 2
+seed 30
+device "Lap" apfs +3600
+device "Desk" nfs +3600
+device "Work" apfs -18000
+mount "Ext" trash=no versions=no perms=31 at-start=yes kind=remote
+---
+web mkdir "Ext/n1.pdf"
+web create "Ext/n2.txt" c1
+settle
+"Desk" allow-mount "Ext"
+"Work" allow-mount "Ext"
+web create "n3.md" c2
+web create "Ext/n1.pdf/n4" c3
+web create "Ext/n1.pdf/n5" c4
+admin scan
+settle
+"Desk" delete "Ext/n1.pdf"
+web edit "n3.md" c9
+settle
