@@ -99,6 +99,10 @@ fn system_drive() -> PathBuf {
 /// (`volume_type`), for this system and this volume.
 fn expected_for(kind: &str, place: Where) -> VolumeFacts {
     if cfg!(target_os = "linux") {
+        // The build directory of a build machine may be on btrfs.
+        if kind.starts_with("btrfs") && place != Where::NoBirths {
+            return expected::btrfs();
+        }
         assert!(
             kind.starts_with("ext2/ext3/ext4"),
             "no facts are expected of this file system: {kind}"

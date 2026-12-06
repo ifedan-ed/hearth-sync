@@ -2,6 +2,116 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-06 (evening): the engine's simplification (branch engine-simplify, the engine's author)
+
+The owner's decision on the design review of 2026-12-06
+(docs/plans/engine-simplify.md; every choice in docs/decisions.md, the
+entries of that date at its top). Branch engine-simplify from main
+f8fc2a2; not merged. Built against the contract pin as it is (abeeb38);
+the contract is not changed. Logs in the worktree's .work, every run on
+the bench machine.
+
+Done, in the order it was done:
+
+- Mass removals and outside storage (810b042). R1's guard is out of the
+  engine (plan_pass.rs 2,138 lines to 1,040): a run that would remove
+  more than `Config::mass_change_count` files (100) pauses once, as
+  Nextcloud's client does; `approve_mass_change` lets what was shown
+  go, the new `keep_mass_change` restores it. R56's computer trash is
+  out of exec.rs: outside storage follows Hearth like any folder.
+- Waits and listings decided again at every rest; one owner for memory
+  (39dc394): `decided_otherwise_at_rest`, `engine/memory.rs`.
+- A look the types require, two makers of a base, a stat before a delete
+  on Hearth, an item back at its name is that item (74964c0):
+  `engine/exec/looks.rs`, clippy.toml, `SyncedRow::of_disk` and
+  `of_hearth`, `back_at_its_name`, `left_their_names`.
+- The probe's facts for btrfs (the owner report's item 8).
+- The simulator and the model, only where the removed rules changed
+  what they expect (listed below).
+
+Changes of the core's public types, for the owners of `crates/fs`,
+`crates/remote` and `crates/sim`:
+
+- `Config`: `mass_change_per_mille` and `mass_change_quiet_s` are gone;
+  `mass_change_count` is the one line (100) for the whole root.
+  `ConfigError::TooShort` is gone.
+- `MassChangeItem` has no `total`; `MassChangeView` has `removed_before`.
+- `Engine::keep_mass_change(token)` is new; `Engine::remove_without_trash`
+  is gone.
+- Never used by the engine any more, and still in the vocabulary:
+  `Fs::move_to_system_trash` and `FsError::NoTrash`, `OpState::Trashing`,
+  `ProblemKind::NoTrash`, the store's rows and writes of the old guard
+  (`PutMassCount`, `PutMassCounted`, `ApproveMassItem`, the removal
+  approvals, `OpRow::counted_in`). Removing them is a new schema version
+  of the state database and touches the store, its conformance tests
+  and the simulator's store: not done here (half done, below).
+- `volume::expected::btrfs` is new.
+
+What changed in the model (crates/model) and the simulator (crates/sim):
+
+- Model: `CheckConfig::mass_guard` (true in `plan_defaults`). The model's
+  R1 check is as it was and still judges the model's own traces; the
+  simulator sets it false, because the engine no longer follows R1.
+  Nothing else of the model is touched; its R1 module (check/guard.rs)
+  is for its author to remove or to rewrite to the new rule.
+- Simulator, judges: `pause_is_due` judges a mass pause by the engine's
+  own numbers against its line; the world's own R1 count
+  (`mass_change_window`, `world_mass_count`, the witness's counts,
+  answers, quiet day and "changed since confirmed") is gone, with its
+  eight tests. `outside_removals_trashed` is gone, and I1's excuse for
+  what Hearth took holds on outside storage too (`taken_by_hearth`
+  without `outside_took`). The simulated Hearth records a content
+  replaced behind its back as the accepted risk on every mount, and the
+  runner takes that record after the scan of a settle.
+- Simulator, runner: the `remove` act finds nothing to press (the engine
+  lists nothing `no_trash`).
+- Simulator, scenarios removed (they stated the removed rules): the nine
+  of `mass-guard/`; `rulings/r1-*` (five); `rulings/r52-mass-delete-*`
+  (two); `rulings/r52-no-trash*` (two);
+  `rulings/r56-a-moved-outside-mount-keeps-the-computers-trash`;
+  `regressions/e85-a-replace-on-outside-storage-without-versions-keeps-a-trash-copy`;
+  `regressions/sim-a-confirmed-pause-restarts-the-count-it-names` (with
+  its test in model.rs);
+  `world/outside-a-delete-goes-to-the-computers-trash`;
+  `outside-check/nb-a-shares-folder-made-again-empty-over-the-line-asks-first`.
+- Simulator, scenarios rewritten to the new behaviour:
+  `rulings/r52-outside-delete-and-replace` and
+  `rulings/r52-behind-the-back-edit` (the old contents are in no trash);
+  `world/outside-a-folder-moved-out-of-it` and
+  `world/outside-renamed-on-the-far-side` (their `expect computer-trash`
+  lines are gone); the generated families `races/crash-approved-*` and
+  `races/late-answer-*` delete a folder of 110 files in one act (a pause
+  under the new rule; deleted one by one with the engine resting between
+  them, 110 files are never one run and nothing is asked, which is the
+  rule); `model::tests::a_mass_change_pause_names_its_crossings` uses
+  101 files.
+- `scenarios/known-failures.txt`: the one line (M13, the model's) has
+  another outcome on this branch (I10 alone), written there.
+
+Half done or not done:
+
+- The store's vocabulary of the old guard and the trash call of `Fs`
+  (above): unused, not removed.
+- `tools/mutants.py` still lists mutants of the removed guard and two
+  scenarios that are gone (`pause-names-every-count`,
+  `pause-names-raised`); the mutation check was not run.
+- The direct dirty marks (76 writes in the engine, 80 before) were not
+  thinned: a clean node is not asked again at rest, so they are needed.
+- The owner report's engine items 1 to 4 and 6 stand (docs/decisions.md
+  says how each stands and which pattern to follow). Its seeds on this
+  branch (.work/e-seed-*.log): 23499, 23567 and 23449 pass; 23466 (I8)
+  and 23547 still fail.
+- The review (docs/reviews/2026-12-06-engine-simplify.md): its blocking
+  finding and its finding 3 are fixed; its finding 2 (the rest check
+  needs an empty journal) and four notes are open.
+- The model's tests: its unit tests ran (122 passed) and the first three
+  test targets; the whole release suite was stopped for time, not
+  finished.
+- docs/sim.md and docs/core-design.md are changed only where they
+  described the removed rules; the plan's text of R1, R52 and R56
+  (docs/sync.md 3.11, 3.17 in the Hearth repository) is not changed
+  here: the owner's decision is recorded in docs/decisions.md.
+
 ## 2026-12-05 (late): the reading on core-fix 6947237, the held items, the mutation check on 32a8475 (sim-final, the simulator's author)
 
 Branch sim-final: core-fix 6947237 and model-fix 0ba826b merged

@@ -88,6 +88,10 @@ fn removal_side(kind: OpKind) -> Option<Side> {
     }
 }
 
+/// A mass-removal question as `mass_removal` asks it: what the person is
+/// shown, and what the engine keeps of it until the answer.
+type Asked = (MassChangeView, MassQuestion);
+
 /// How many example paths a mass-removal question names for the person.
 const MASS_EXAMPLES: usize = 10;
 
@@ -447,7 +451,7 @@ impl<S: Store> Engine<S> {
             // the mass-removal question has let go what it showed and
             // speaks for nothing later.
             self.mass_agreed.clear();
-            self.run_removals = 0;
+            self.run_removals.clear();
             let now = self.timeline.now(env.clock);
             return self.list_stuck(env, now);
         }
@@ -529,7 +533,7 @@ impl<S: Store> Engine<S> {
         }
         let changed = !writes.is_empty();
         self.commit(writes)?;
-        self.run_removals = self.run_removals.saturating_add(journalled_removals);
+        self.run_removals.extend(journalled_removals);
         Ok(progressed || changed)
     }
 
@@ -664,6 +668,9 @@ impl<S: Store> Engine<S> {
             if store.node(n)?.is_none() {
                 continue;
             }
+            // Each node by itself, as the pass that plans it would find it
+            // (at rest nothing is in flight, so no name is taken).
+            planner.drop_claims();
             let decision = planner.plan(n)?;
             let note = planner.take_note(n).map(|(kind, _)| kind);
             let stored = listed.get(&n).copied();
@@ -713,6 +720,7 @@ impl<S: Store> Engine<S> {
         // Nothing the planner noted for the engine while it was asked is
         // kept: the pass that plans the nodes notes it again.
         let _ = planner.take_blockers();
+        planner.drop_claims();
         Ok(otherwise)
     }
 
@@ -880,7 +888,7 @@ impl<S: Store> Engine<S> {
         &self,
         planned: impl IntoIterator<Item = &'p (NodeId, PlannedOp)>,
         mounts: &BTreeMap<MountId, crate::tree::MountRow>,
-    ) -> EngineResult<(u64, Option<(MassChangeView, MassQuestion)>)> {
+    ) -> EngineResult<(Vec<NodeId>, Option<Asked>)> {
         let mut removals: BTreeMap<NodeId, OpKind> = BTreeMap::new();
         let mut files: BTreeMap<(MountId, Side), Vec<NodeId>> = BTreeMap::new();
         for (n, op) in planned {
@@ -915,10 +923,17 @@ impl<S: Store> Engine<S> {
                 .or_default()
                 .extend(counted);
         }
-        let total: usize = files.values().map(Vec::len).sum();
-        let total = u64::try_from(total).unwrap_or(u64::MAX);
-        if self.run_removals.saturating_add(total) <= self.cfg.mass_change_count {
-            return Ok((total, None));
+        // Each file once: one counted in this run already (its removal
+        // planned again) is not counted a second time.
+        let counted: Vec<NodeId> = files.values().flatten().copied().collect();
+        let fresh = counted
+            .iter()
+            .filter(|n| !self.run_removals.contains(n))
+            .count();
+        let before = u64::try_from(self.run_removals.len()).unwrap_or(u64::MAX);
+        let total = before.saturating_add(u64::try_from(fresh).unwrap_or(u64::MAX));
+        if total <= self.cfg.mass_change_count {
+            return Ok((counted, None));
         }
         // The token names exactly the removals shown, so an answer never
         // passes to another plan, also one of the same size.
@@ -946,11 +961,11 @@ impl<S: Store> Engine<S> {
             });
         }
         Ok((
-            total,
+            counted,
             Some((
                 MassChangeView {
                     token,
-                    removed_before: self.run_removals,
+                    removed_before: before,
                     items,
                 },
                 MassQuestion { token, removals },

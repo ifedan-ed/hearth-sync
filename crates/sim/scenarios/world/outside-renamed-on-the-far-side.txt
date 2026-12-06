@@ -1,8 +1,8 @@
 # Contract 4 (`prompt`): on an external storage Hearth learns of changes
 # only by scanning, so they arrive late and a rename looks like a delete
 # and a creation. The device keeps the file at its old name until the
-# scan; then the old copy goes to the computer's trash (R52: reported
-# `deleted`) and the new entry arrives, its hash unknown (18.2: no hashing
+# scan; then the old copy leaves the device with no copy kept (outside
+# storage is synced like any folder) and the new entry arrives, its hash unknown (18.2: no hashing
 # job there), verified by size and etag.
 hearth-sync-scenario 2
 seed 0
@@ -21,4 +21,3 @@ settle
 expect hearth "Ext/d/b.txt" file c1
 expect device "Lap" "Ext/d/b.txt" file c1
 expect device "Lap" "Ext/d/a.txt" absent
-expect computer-trash "Lap" c1

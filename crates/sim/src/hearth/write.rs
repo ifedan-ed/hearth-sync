@@ -1090,7 +1090,11 @@ impl Hearth {
         }
         let e = self.state.entries[&id].clone();
         let hashed = hashed && self.scanner_hashes(&e);
-        if self.mount_of(&e).is_some_and(|m| m.versions) && e.bytes != bytes {
+        // On every mount, with versions or without: the device follows
+        // Hearth and keeps no copy (the engine's docs/decisions.md,
+        // 2026-12-06; before, a mount without versions had the device's
+        // computer trash keep the old content).
+        if e.bytes != bytes {
             self.outside_changed.push(Hash::of(&e.bytes));
         }
         let storage = e.storage;

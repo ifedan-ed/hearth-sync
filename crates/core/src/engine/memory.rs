@@ -114,6 +114,7 @@ impl<S: Store> Engine<S> {
             // The count of one run and its question: ended by a restore
             // through `void_mass_question`, which knows the pause.
             mass_shown: _,
+            // Nodes removed in this run stay counted when they are gone.
             run_removals: _,
             mass_answered: _,
             next_rescan_ns: _,

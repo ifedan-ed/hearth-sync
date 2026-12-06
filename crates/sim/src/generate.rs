@@ -627,8 +627,11 @@ fn restore_scenarios() -> Vec<(String, Scenario)> {
 
 /// A mass-change pause left standing while the person and Hearth go on
 /// changing things, and answered late (the lead, 2026-12-05):
-/// `races/late-answer-<what>-<k>`. Sixty files are deleted on the web
-/// and the device pauses; then, before the person's "go on", more files
+/// `races/late-answer-<what>-<k>`. A folder of a hundred and ten files
+/// is deleted on the web in one act, and the device pauses before the
+/// first removal (the engine's line is a hundred in one run of it; under
+/// R1 they were sixty files deleted one by one against a line of fifty,
+/// counted across the engine's rests, which the engine no longer does); then, before the person's "go on", more files
 /// are deleted on the web, or the person edits files of the plan, or
 /// Hearth brings some of them back; the answer comes after `k` further
 /// steps. What the approval then covers is the plan it answered.
@@ -641,21 +644,23 @@ fn late_answer_scenarios() -> Vec<(String, Scenario)> {
         String::new(),
         String::new(),
     );
-    for k in 0..90 {
+    for k in 0..110 {
         let _ = writeln!(many, "web create \"D/m{k}.txt\" c{}", k + 100);
     }
-    for k in 0..60 {
-        let _ = writeln!(gone, "web delete \"D/m{k}.txt\"");
+    for k in 110..140 {
+        let _ = writeln!(many, "web create \"E/m{k}.txt\" c{}", k + 100);
     }
-    for k in 60..90 {
-        let _ = writeln!(more, "web delete \"D/m{k}.txt\"");
+    gone.push_str("web delete \"D\"\n");
+    for k in 110..140 {
+        let _ = writeln!(more, "web delete \"E/m{k}.txt\"");
     }
-    // The last files of the plan: the engine lets the first ones go
-    // before it asks.
-    for k in 55..60 {
+    // Some files of the plan.
+    for k in 105..110 {
         let _ = writeln!(edits, "\"Lap\" edit \"D/m{k}.txt\" c{}", k + 300);
-        let _ = writeln!(back, "web restore \"D/m{k}.txt\"");
     }
+    // The folder comes back whole: a file of a deleted folder is not
+    // restored by itself.
+    back.push_str("web restore \"D\"\n");
     let whats = [
         ("more-deleted", more.as_str()),
         ("plan-edited-here", edits.as_str()),
@@ -670,7 +675,7 @@ fn late_answer_scenarios() -> Vec<(String, Scenario)> {
                 format!("run {k}\n")
             };
             let text = format!(
-                "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\nweb mkdir \"D\"\n{many}settle\n{gone}run 400\n{what}{between}confirm \"Lap\"\nsettle\nconfirm \"Lap\"\nsettle\n",
+                "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\nweb mkdir \"D\"\nweb mkdir \"E\"\n{many}settle\n{gone}run 400\n{what}{between}confirm \"Lap\"\nsettle\nconfirm \"Lap\"\nsettle\n",
                 crate::scenario::HEADER
             );
             out.push((
@@ -1095,16 +1100,17 @@ fn crash_scenarios() -> Vec<(String, Scenario)> {
     out
 }
 
-/// A mass change's approval cut by a crash: 60 files deleted on the web,
+/// A mass removal's approval cut by a crash: a folder of 110 files deleted
+/// on the web in one act,
 /// the pause, the person's "go on", and the process killed at the n-th
 /// disk call after it (`races/crash-approved-<n>`).
 fn crash_approved_scenarios() -> Vec<(String, Scenario)> {
     use std::fmt::Write as _;
     let (mut many, mut gone) = (String::new(), String::new());
-    for k in 0..60 {
+    for k in 0..110 {
         let _ = writeln!(many, "web create \"D/m{k}.txt\" c{}", k + 100);
-        let _ = writeln!(gone, "web delete \"D/m{k}.txt\"");
     }
+    gone.push_str("web delete \"D\"\n");
     (1..=APPROVED_CUTS)
         .map(|n| {
             let text = format!(
