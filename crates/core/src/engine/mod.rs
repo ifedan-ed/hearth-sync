@@ -326,7 +326,8 @@ pub struct Engine<S: Store> {
     /// Items refused for a lock whose end Hearth gave (`details.lock.
     /// until`), with that end on the clock: each is planned once more then
     /// (R46: "once more at a lock's until"), and forgotten. In memory: the
-    /// slow timer still tries them after a restart.
+    /// end is also kept in the listing's time (`problem_write`), so a start
+    /// finds its retry there.
     lock_ends: BTreeMap<NodeId, i64>,
     /// Items whose lock Hearth said ends at a time now reached
     /// (`lock_ends`): their next write goes once, though the slow period
@@ -990,8 +991,8 @@ impl<S: Store> Engine<S> {
     }
 
     /// Stops syncing a folder (3.13): what is on disk and synced leaves
-    /// the device (a current file on Hearth holds it, so it is removed, as
-    /// R52 has it); nothing is deleted on Hearth.
+    /// the device, by the person's choice and the base, with no hash check
+    /// first (R56); nothing is deleted on Hearth.
     ///
     /// # Errors
     ///
@@ -1519,15 +1520,29 @@ impl<S: Store> Engine<S> {
         now: i64,
     ) -> EngineResult<Write> {
         let old = self.store.problem(&subject)?;
+        let mut last_ns = now;
         if let Subject::Node(n) = &subject {
             self.with_problem.insert(*n);
+            // R46, "once more at a lock's until", across a stop (the
+            // fifteenth review's F3): a lock whose end Hearth named within
+            // a slow period is listed as refused one period before that
+            // end, so its retry, read from the listing (`exec::
+            // slow_retry_due`, `slow_retries_due`), falls due at the end.
+            // A start then wakes for it as the running engine does
+            // (`lock_ends`, memory). An end further off than a period
+            // leaves the slow timer's own retry, which comes first.
+            if kind == ProblemKind::Locked
+                && let Some(until) = self.lock_ends.get(n)
+            {
+                last_ns = now.min(until.saturating_sub(secs(self.cfg.problem_retry_s)));
+            }
         }
         Ok(Write::PutProblem(ProblemRow {
             subject,
             kind,
             reason,
             first_ns: old.as_ref().map_or(now, |o| o.first_ns),
-            last_ns: now,
+            last_ns,
             count: old.map_or(1, |o| o.count.saturating_add(1)),
         }))
     }

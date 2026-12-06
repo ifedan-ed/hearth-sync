@@ -2,6 +2,40 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: a lock's `until` outlives a stop (the fifteenth review's F3)
+
+R46: "once more at a lock's until". The end Hearth names for a lock was
+kept in memory alone (`lock_ends`), so after a stop a 423 with an
+`until` ten minutes ahead waited for the slow timer's whole hour. Now a
+`locked` listing whose lock ends within a slow period is written as
+refused one period before that end (`problem_write`: `last_ns` is the
+earlier of now and the end less a period). Its retry, read from the
+listing as every slow retry is (`slow_retry_due`, `slow_retries_due`,
+which a start already runs, G9), falls due at the end, across a stop.
+No new column. The test kit gains a lasting lock with an end
+(`FakeRemote::lock_until`, `unlock`), so the 423 carries
+`details.lock.until`. Scene `tests::rc21_lock_until`, failing first on
+3bc0b0b (.work/zr-f3-before.log: the started engine woke an hour on),
+passing after (.work/zr-f3-after.log).
+
+The review's note on a held `SwapRemote` (dropped whole, its own node
+alone cleared): the scene `tests::r53::rc21_a_held_circle_keeps_every_member_listed`
+(a swap locked, both members listed, then the folder read again before
+the slow retry) passes as the code stands (.work/zr-swaphold.log): both
+members stay listed and nothing is sent. Kept as a guard; no change.
+
+Review 16 (origin/review-core22 c834af2, clean) in the same change: its
+matrix test, which holds the two terms of the trash decision no branch
+test held (kind `remote`; a removal on outside storage that has a trash),
+taken into the branch as `tests::rc22_r56_matrix`, with two scenes of
+our own for the same terms in tests/e85_versions_across_mounts.rs; the
+comments still telling the removed rule (`Engine::unselect`,
+`SyncedRow::trashed`, the fs module) brought to R56; a comment that a
+removal whose mount row is gone follows Hearth (N4); and the test kit's
+Hearth copies across an outside storage as the contract has it (a
+`deleted` on the side left, new ids on the other; N3), where it moved
+the entry by id.
+
 ## 2026-12-06: a lock leaves with its entry (E87)
 
 The simulator's quick seed 22819 (4c757c7; passed on 284ffdc): the

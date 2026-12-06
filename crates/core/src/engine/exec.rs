@@ -4670,6 +4670,9 @@ impl<S: Store> Engine<S> {
             return fail(Fail::fs(&e));
         }
         let (approved, approval) = self.removal_approval(op.node, content)?;
+        // A node whose mount row is gone (its nodes passed elsewhere, or a
+        // new Hearth instance) has no outside storage to keep anything
+        // for: it follows Hearth, as every mount but an outside one does.
         let to_trash = !approved
             && self
                 .mount_of(rec)?

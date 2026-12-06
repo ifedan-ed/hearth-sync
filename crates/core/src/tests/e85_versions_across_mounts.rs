@@ -246,3 +246,41 @@ fn an_external_mount_with_versions_and_trash_follows_hearth() {
     );
     assert_empty(&w.fs.trash);
 }
+
+/// An outside storage with a trash (review 16, F1): what Hearth removed
+/// there is in Hearth's trash, and the device follows with no copy.
+#[test]
+fn an_external_mount_with_a_trash_follows_hearth_on_a_removal() {
+    let (mut w, mut e) = synced_on_external(8_513, false, true);
+    w.remote.client_delete(&["Ext", "f.txt"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["Ext", "f.txt"]));
+    assert_empty(&w.fs.trash);
+}
+
+/// A share from another server (kind `remote`, review 16, F1) is outside
+/// storage too: without versions, what Hearth replaced there goes to the
+/// computer's trash.
+#[test]
+fn a_remote_mount_without_versions_keeps_a_replaced_file_in_the_computers_trash() {
+    let (mut w, mut e) = setup(8_514, VolumeRules::LINUX);
+    w.remote.add_mount("fed:1", "remote", "fed:1", "Fed", "ada");
+    w.remote.mount_mut("fed:1").versions = false;
+    w.remote.mount_mut("fed:1").trash = true;
+    w.remote.client_write(&["Fed", "f.txt"], b"c2");
+    settle(&mut w, &mut e);
+    w.remote.client_write(&["Fed", "f.txt"], b"c5");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["Fed", "f.txt"]).as_deref(),
+        Some(&b"c5"[..])
+    );
+    assert_eq!(
+        in_the_computers_trash(&w),
+        vec![("Fed/f.txt".to_string(), b"c2".to_vec())]
+    );
+}

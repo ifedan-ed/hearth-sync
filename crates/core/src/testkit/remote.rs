@@ -174,10 +174,12 @@ pub struct FakeRemote {
     versions: BTreeMap<u64, Vec<Hash>>,
     /// Faults for the next requests, in order.
     pub faults: VecDeque<Fault>,
-    /// Entries an administrator holds locked (`lock`): every replace or
-    /// move of one is refused 423 `locked` while it lasts (the simulator's
-    /// `admin refuse ... locked`). A removal on the web is not refused.
-    pub locked: BTreeSet<u64>,
+    /// Entries an administrator holds locked (`lock`, `lock_until`), with
+    /// the lock's end Hearth names, if any (`details.lock.until`, in
+    /// microseconds): every replace or move of one is refused 423
+    /// `locked` while it lasts (the simulator's `admin refuse ... locked`).
+    /// A removal on the web is not refused.
+    pub locked: BTreeMap<u64, Option<i64>>,
     /// Every request, by name, in order (for quiescence checks).
     pub log: Vec<String>,
     /// The cursors of every `/sync/ack` answered, in order (6.7).
@@ -276,7 +278,7 @@ impl FakeRemote {
             uploads: BTreeMap::new(),
             versions: BTreeMap::new(),
             faults: VecDeque::new(),
-            locked: BTreeSet::new(),
+            locked: BTreeMap::new(),
             log: Vec::new(),
             acks: Vec::new(),
             listing_skips: BTreeSet::new(),
@@ -1092,13 +1094,41 @@ impl FakeRemote {
     /// When nothing is at `path`.
     pub fn lock(&mut self, path: &[&str]) {
         let i = self.locate(path).expect("an entry to lock");
-        self.locked.insert(i);
+        self.locked.insert(i, None);
     }
 
-    /// 423 `locked` for a write to a locked entry.
+    /// Locks the entry at `path` with an end Hearth names in its refusals
+    /// (`details.lock.until`, microseconds of the wall clock). The lock
+    /// itself lasts until `unlock`, as an administrator's may.
+    ///
+    /// # Panics
+    ///
+    /// When nothing is at `path`.
+    pub fn lock_until(&mut self, path: &[&str], until_us: i64) {
+        let i = self.locate(path).expect("an entry to lock");
+        self.locked.insert(i, Some(until_us));
+    }
+
+    /// Ends the lock of the entry at `path`.
+    pub fn unlock(&mut self, path: &[&str]) {
+        if let Some(i) = self.locate(path) {
+            self.locked.remove(&i);
+        }
+    }
+
+    /// 423 `locked` for a write to a locked entry, with the lock's end
+    /// where one was given.
     fn refuse_locked(&self, i: u64) -> RemoteResult<()> {
-        if self.locked.contains(&i) {
-            return Err(api(423, "locked", Details::default()));
+        if let Some(until) = self.locked.get(&i) {
+            let details = Details {
+                lock: Some(crate::remote::Lock {
+                    kind: "office".into(),
+                    by: "admin".into(),
+                    until_us: *until,
+                }),
+                ..Details::default()
+            };
+            return Err(api(423, "locked", details));
         }
         Ok(())
     }
@@ -1278,7 +1308,50 @@ impl FakeRemote {
         if self.name_holder(parent, name).is_some() {
             return;
         }
+        // To or from an outside storage (a mount of kind `external` or
+        // `remote`), Hearth copies: the entries are gone `deleted` on the
+        // side they leave and arrive with new ids on the other (contract
+        // section 6's table; review 16, N3). Hearth never moves an entry
+        // by id across such a boundary.
+        let outside = |s: &Self, n: u64| {
+            s.mount_of(n)
+                .is_some_and(|m| matches!(s.mounts[m].kind.as_str(), "external" | "remote"))
+        };
+        let crosses = self.mount_of(id).map(|m| self.mounts[m].storage.clone())
+            != self
+                .mount_of(parent)
+                .map(|m| self.mounts[m].storage.clone());
+        if crosses && (outside(self, id) || outside(self, parent)) {
+            self.copy_below(id, parent, name);
+            let _ = self.remove(id, false);
+            return;
+        }
         self.relocate(id, parent, name);
+    }
+
+    /// Copies the entry `id` and what is below it into `parent` under
+    /// `name`, with new ids (Hearth's copy across a storage boundary).
+    fn copy_below(&mut self, id: u64, parent: u64, name: &str) {
+        let Some(e) = self.entries.get(&id).cloned() else {
+            return;
+        };
+        let Ok(new) = self.create(parent, name, e.kind, &e.content, e.mtime_us, e.exec) else {
+            return;
+        };
+        let Some(new) = Self::parse_id(&new.id) else {
+            return;
+        };
+        if e.kind == Kind::Folder {
+            let kids: Vec<(u64, String)> = self
+                .entries
+                .values()
+                .filter(|c| c.parent == Some(id))
+                .map(|c| (c.id, c.name.clone()))
+                .collect();
+            for (c, n) in kids {
+                self.copy_below(c, new, &n);
+            }
+        }
     }
 
     /// Puts an entry at `parent` under `name`, as a move does on Hearth
