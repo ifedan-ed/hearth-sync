@@ -580,6 +580,49 @@ fn sim_23211_a_file_made_again_under_a_deny_was_not_observed() {
     );
 }
 
+/// The simulator's seed 23547 (the lead's ruling): the person renames
+/// the engine's folder `.hearthsync` to `d8/d10`, and the engine's marker
+/// shows at `d8/d10/root` with bytes nobody saved: the engine wrote them
+/// whole in its own place, and the person's move keeps them whole (I4
+/// passes). `by_engine`: the twin, an engine step that shows the same
+/// unsaved bytes at a real name, a half-written file made visible, is
+/// I4's.
+fn engine_folder_moved_into_the_tree(by_engine: bool) -> Trace {
+    let start = World {
+        hearth: vec![("d8", "", 2)],
+        disk: vec![("d8", "")],
+        synced: vec![("d8", "", 2)],
+        ..World::default()
+    };
+    let moved = World {
+        disk: vec![("d8", ""), ("d8/d10", ""), ("d8/d10/root", "marker")],
+        ..start.clone()
+    };
+    let event = if by_engine {
+        disk_step("shown at a real name")
+    } else {
+        Event::Person {
+            side: Side::Device(DEVICE.into()),
+            act: Act::Rename {
+                from: ".hearthsync".into(),
+                to: "d8/d10".into(),
+            },
+            applied: true,
+        }
+    };
+    trace(&start, vec![(event, moved)])
+}
+
+#[test]
+fn sim_23547_the_engines_files_moved_by_the_person_are_whole() {
+    clean(&engine_folder_moved_into_the_tree(false), Guarantee::I4);
+    one(
+        &engine_folder_moved_into_the_tree(true),
+        Guarantee::I4,
+        "only whole, verified contents at real names",
+    );
+}
+
 /// R4 (review 14's finding 3, the control for 73114's rule): a synced
 /// file `f`, Hearth's entry of it at its own name, listed `name_clash`
 /// on the device. No other item in its folder has its name; the only
