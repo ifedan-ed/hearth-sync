@@ -50,7 +50,13 @@
 //!   outside, so no recovery depends on it, and what the engine learns
 //!   from it is committed after it like any other news. (Not after a
 //!   wide batch: the root's own rows are meta values.)
-//! - Every other call: everything committed is durable first.
+//! - Every other call: everything committed is durable first. A call a
+//!   step makes for another item than its own (`outside_for_another`:
+//!   the resync a refusal of the step's write starts clears the temporary
+//!   files of the mount's other downloads) is one of these: the step's
+//!   footprint covers its own item only, and another download's rows
+//!   written by its own step and pending name the very file removed
+//!   (the simulator's seeds 23805 and 23589).
 //!
 //! What this module keeps true:
 //!
@@ -371,6 +377,23 @@ impl<S: Store> Engine<S> {
         if self.durability.unsynced && !self.step_goes_ahead()? {
             self.make_durable()?;
         }
+        Ok(env)
+    }
+
+    /// The world once everything committed is durable, whatever step is
+    /// under way: for a call the step makes for another item than its own
+    /// (the module's rule). The step's footprint says nothing of that
+    /// item, so the call never goes ahead of a batch: the resync a 412
+    /// `epoch` of the step's write starts removes the temporary file of
+    /// each other download of the mount, whose last range's rows, written
+    /// by its own step, may still be pending (seeds 23805 and 23589). A
+    /// cut that kept the removal and lost those rows left the journal
+    /// naming a file that was gone.
+    pub(super) fn outside_for_another<'e, 'w>(
+        &mut self,
+        env: &'e mut Env<'w>,
+    ) -> EngineResult<&'e mut Env<'w>> {
+        self.make_durable()?;
         Ok(env)
     }
 

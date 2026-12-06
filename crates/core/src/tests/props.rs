@@ -1611,6 +1611,27 @@ fn regression_a_circle_waiting_for_a_move_is_not_covered_by_an_unrelated_listing
     assert_eq!(w.fs.user_files(), hearth, "the circle converged");
 }
 
+/// Regression, shrunk from `random_changes_with_an_ignored_name_and_a_share`
+/// at 20,000 cases (2026-12-06; fails on 539b9ac): the device moves
+/// `Team/f.txt` (the share) to `a/h`, `a/f.txt` into the share as
+/// `Team/f.txt`, and `a/h` to `a/f.txt`: the two files trade places
+/// across the two mounts. The run ended with `Team/f.txt` and `a/f.txt`
+/// listed `Stuck`.
+#[test]
+fn regression_two_files_trade_places_across_mounts() {
+    let r = mixed_case(
+        0,
+        &[
+            Change::Move(2, 0, 0, 3),
+            Change::Move(0, 0, 2, 0),
+            Change::Move(0, 3, 0, 0),
+        ],
+        &[],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}
+
 /// The kit's at-rest check itself (the fourteenth review's F6, R13rest):
 /// an engine at rest whose store is written in a round that ends idle is
 /// caught. A synced world at rest; one of its settled nodes is marked to

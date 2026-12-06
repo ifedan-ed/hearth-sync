@@ -1475,3 +1475,80 @@ fn regression_r1_a_question_never_names_more_than_its_line() {
         panic!("{e}");
     }
 }
+
+/// Mutant `R1U-keep-stale` (the review's N1): an answer that approves a
+/// file shown under the node it is now (put back as a new node since it
+/// was counted, `counted_at_place`) drops the file's old mark. Kept, the
+/// stale mark held the file's place, and the same file put back again and
+/// removed within the quiet day was taken onto that mark instead of being
+/// counted: the count ran one low per such file.
+#[test]
+fn rc25_a_file_put_back_after_an_answer_is_counted_again_when_removed() {
+    use crate::store::Store;
+    let (mut w, store) = from_template(0);
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.mass_change_count = ABSOLUTE as u64;
+    let mut e = Engine::new(store, cfg).expect("valid settings");
+    let team = MountId("team:1".into());
+    let count = |e: &Engine<MemStore>| {
+        e.store()
+            .mass_counts()
+            .expect("ok")
+            .into_iter()
+            .find(|r| r.mount == team && r.side == Side::Local)
+            .map_or(0, |r| r.count)
+    };
+    let f = ["Team", "t000.txt"];
+    // The web removes the file and the device follows: counted once, at
+    // its place.
+    let id = w.remote.id_at(&f).expect("on Hearth");
+    w.remote.client_delete(&f);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(count(&e), 1, "the first removal is counted");
+    // Put back (a new node), then removed again with six others: the
+    // question holds the file under its new node, taken onto its old mark.
+    w.remote.client_restore(&id);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(w.fs.user_files().contains_key("Team/t000.txt"), "put back");
+    let id = w.remote.id_at(&f).expect("put back on Hearth");
+    w.remote.client_delete(&f);
+    for i in 1..7 {
+        w.remote.client_delete(&["Team", &format!("t{i:03}.txt")]);
+    }
+    e.notify(Event::RemoteHint);
+    let Settled::Paused(PauseReason::MassChange(v)) =
+        run_to_idle(&mut e, &mut w, BOUND).expect("no store failure")
+    else {
+        panic!("no question: {:?}", e.store().mass_counts());
+    };
+    assert_eq!(v.items.len(), 1, "{v:?}");
+    assert_eq!(v.items[0].count, 7, "{v:?}");
+    e.approve_mass_change(v.token);
+    settle(&mut w, &mut e);
+    assert!(!w.fs.user_files().contains_key("Team/t000.txt"), "removed");
+    assert_eq!(count(&e), 0, "the answered count starts afresh");
+    // The same file put back again, and removed again within the quiet
+    // day: a file the count does not hold since the answer, counted.
+    w.remote.client_restore(&id);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(
+        w.fs.user_files().contains_key("Team/t000.txt"),
+        "put back again"
+    );
+    w.remote.client_delete(&f);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(
+        !w.fs.user_files().contains_key("Team/t000.txt"),
+        "removed again"
+    );
+    assert_eq!(
+        count(&e),
+        1,
+        "the removal after the answer is counted: {:?}",
+        e.store().mass_counts()
+    );
+}

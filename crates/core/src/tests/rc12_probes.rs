@@ -1254,7 +1254,9 @@ fn rc12_c2_one_answer_for_two_counts_one_of_which_ran_out() {
 fn rc12_c3_removals_that_overtake_approved_replaces_in_the_journal_ask_before_the_first() {
     let mut bad = Vec::new();
     for side in ["web", "device"] {
-        for steps in [1usize, 3, 12] {
+        // Every count of steps up to 24 between the answer and the
+        // removals (at 539b9ac eight and nine failed on the device side).
+        for steps in 0usize..24 {
             let (mut w, mut e, names) = many_in_d(54_220, 80);
             for nm in &names[..60] {
                 if side == "web" {

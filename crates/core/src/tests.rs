@@ -24,6 +24,8 @@ mod e86_denial_ended;
 mod e87_lock_gone;
 mod e88_denied_rename;
 mod faults;
+mod fresh2_scenes;
+mod fresh_23200;
 mod guards;
 mod heard_creations_and_known_temps;
 mod heard_folder_creations;

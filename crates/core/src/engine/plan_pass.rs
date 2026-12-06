@@ -24,6 +24,11 @@
 //! - No operation that removes or replaces anything on either side, or
 //!   moves anything on Hearth, is journalled unless the root marker and
 //!   the volume were found to be the ones set up in the same pass (I6).
+//! - A pass that a guard stops writes nothing and changes nothing the
+//!   engine keeps in memory of the listings (`with_problem`): the
+//!   listings it decided go into its batch only once it is sure to be
+//!   written (`write_listings`), so the memory never says a row is gone
+//!   that the store still holds.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +41,17 @@ use crate::plan::{Decision, PlannedOp, Planner};
 use crate::store::{Store, Write};
 use crate::tree::{MassCountRow, OpKind, OpRow, OpState, ProblemKind, QuietStamp, Subject};
 use crate::view;
+
+/// What a planning pass decided of the listings, held until the pass is
+/// sure to be written (`Engine::write_listings`).
+struct PassListings {
+    /// Nodes whose listing ended.
+    cleared: Vec<NodeId>,
+    /// Files with no hash, for the hash queue unless listed.
+    unhashed: Vec<NodeId>,
+    /// Listings that begin or are written again.
+    problems: Vec<(NodeId, ProblemKind, String)>,
+}
 
 /// Whether an operation may only run while the sync root is the one set
 /// up (3.11, I6): what removes or replaces something on either side, and
@@ -197,16 +213,6 @@ impl<S: Store> Engine<S> {
     // `planner` and `planned_at` are the pass's own words.
     #[allow(clippy::similar_names)]
     pub(super) fn plan_pass(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        // The person's answer comes first, before anything is planned: it
-        // approves exactly the items its question showed that the plan
-        // still holds, and this pass's decisions then end the approval of
-        // any item whose change has gone (`approvals_ended_by`). Taken
-        // after the planning, an item restored by news read after the
-        // answer was decided clean before it was approved, and its
-        // approval was never ended (the sixth review, F2).
-        if let Some(answer) = self.mass_approved.take() {
-            self.approve_what_was_shown(answer, env.clock)?;
-        }
         // Journaled operations whose approved change news overtook went
         // back to the plan together (`turn_back_overtaken_approvals`);
         // nothing is planned while one of them is still leaving the
@@ -532,23 +538,13 @@ impl<S: Store> Engine<S> {
             self.commit(ends)?;
         }
         let now = self.timeline.now(env.clock);
-        for n in cleared {
-            self.clear_problem(n, &mut writes);
-        }
-        for n in unhashed {
-            let no_hash = self
-                .store
-                .node(n)?
-                .and_then(|r| r.local)
-                .is_some_and(|l| l.kind == crate::ids::Kind::File && l.hash.is_none());
-            if no_hash && !self.with_problem.contains(&n) {
-                self.hash_queue.insert(n);
-            }
-        }
-        for (n, k, why) in problems {
-            writes.push(self.problem_write(Subject::Node(n), k, why, now)?);
-        }
+        let listings = PassListings {
+            cleared,
+            unhashed,
+            problems,
+        };
         if let Some(r) = record {
+            self.write_listings(listings, &mut writes, now)?;
             // The decisions made before it stand, and the record comes
             // after them in the batch: what it changes is newer than they
             // are. A node decided clean earlier in this pass that the
@@ -584,6 +580,8 @@ impl<S: Store> Engine<S> {
             self.commit(asked.into_iter().map(Write::PutMassCount).collect())?;
             return Ok(true);
         }
+        // Past the guards, the pass is written: its listings with it.
+        self.write_listings(listings, &mut writes, now)?;
         // The counts and their items go in the batch that journals what
         // they count.
         writes.extend(counted.rows.into_iter().map(Write::PutMassCount));
@@ -636,11 +634,46 @@ impl<S: Store> Engine<S> {
             && self.missing.is_empty()
             && self.store.op_count()? == 0
             && !self.store.waiting(1)?.is_empty()
-            && self.list_stuck(now)?
+            && self.list_stuck(env, now)?
         {
             return Ok(true);
         }
         Ok(progressed || changed)
+    }
+
+    /// The listings a pass decided, into the batch that writes the pass:
+    /// those that ended, those that begin, and the reads of files that
+    /// had no hash. Called only once the pass is sure to be written (past
+    /// the root guard and the mass-change pause, or with a record), since
+    /// the memory of who is listed (`with_problem`) changes here with the
+    /// batch: changed for a pass that a guard then dropped, a listing that
+    /// ended was forgotten in memory while its row stayed, and no later
+    /// pass took the row away (the simulator's seed 23577: a name clash
+    /// whose holder moved away stayed listed after the item came down,
+    /// the pass that ended it dropped by the mass-change pause).
+    fn write_listings(
+        &mut self,
+        listings: PassListings,
+        writes: &mut Vec<Write>,
+        now: i64,
+    ) -> EngineResult<()> {
+        for n in listings.cleared {
+            self.clear_problem(n, writes);
+        }
+        for n in listings.unhashed {
+            let no_hash = self
+                .store
+                .node(n)?
+                .and_then(|r| r.local)
+                .is_some_and(|l| l.kind == crate::ids::Kind::File && l.hash.is_none());
+            if no_hash && !self.with_problem.contains(&n) {
+                self.hash_queue.insert(n);
+            }
+        }
+        for (n, k, why) in listings.problems {
+            writes.push(self.problem_write(Subject::Node(n), k, why, now)?);
+        }
+        Ok(())
     }
 
     /// Nodes that wait for something no operation in flight and no item
@@ -664,7 +697,10 @@ impl<S: Store> Engine<S> {
     /// (`Planner::wait_on_the_way`); any other wait is `Stuck` at the next
     /// stall. Spared by its old record alone, a node apart on the two sides
     /// counted as covered for good (the review's F2 and F3).
-    fn list_stuck(&mut self, now: i64) -> EngineResult<bool> {
+    ///
+    /// Before a node is listed, a wait on a picture of Hearth that cannot
+    /// be true is checked against Hearth (`two_entries_at_one_name`).
+    fn list_stuck(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<bool> {
         let waiting = self.store.waiting(usize::MAX)?;
         if waiting.is_empty() {
             return Ok(false);
@@ -686,6 +722,9 @@ impl<S: Store> Engine<S> {
         if stuck.is_empty() {
             return Ok(false);
         }
+        if self.two_entries_at_one_name(env, &stuck)? {
+            return Ok(true);
+        }
         let mut b = Vec::new();
         for n in stuck {
             if self.store.node(n)?.is_none() {
@@ -700,6 +739,78 @@ impl<S: Store> Engine<S> {
             b.push(Write::ClearDirty(n));
         }
         self.commit(b)?;
+        Ok(true)
+    }
+
+    /// A stuck node whose picture of Hearth shares its exact place (the
+    /// folder and the name in NFC) with another entry's: no honest server
+    /// holds two entries at one name in one folder at a point where every
+    /// feed was read to its end (6.6 rule 7), so the picture is not
+    /// Hearth's. That is the past of a server put back from an image the
+    /// restore guard never sees (6.8, "what the guard does not catch"):
+    /// a marker below the device's cursor is never delivered, and an id
+    /// given out again reads as a rename onto the name of an entry that
+    /// is gone (the simulator's seed 23686, where a folder waited for good
+    /// for a file to leave its name, and was listed `Stuck`). Both entries
+    /// are read back by id (6.5): a 404 is noted for the feed to explain
+    /// (rule 8; not explained, rule 9 resyncs the mount); an answer that
+    /// changes the picture plans both again; an answer that confirms both
+    /// at the one name cannot be true, and their mounts are resynced as
+    /// `invalid` (6.8). True when any of that was done; false, with
+    /// nothing read, when no stuck node shares its place, and when a read
+    /// failed otherwise (the node is then listed, and decides again at its
+    /// next change, so the read is never repeated in a loop).
+    fn two_entries_at_one_name(
+        &mut self,
+        env: &mut Env<'_>,
+        stuck: &[NodeId],
+    ) -> EngineResult<bool> {
+        let mut pair = None;
+        'nodes: for n in stuck {
+            let Some(r) = self.store.node(*n)?.and_then(|rec| rec.remote) else {
+                continue;
+            };
+            let Some(parent) = r.parent.as_ref().filter(|_| r.departed.is_none()) else {
+                continue;
+            };
+            for o in self.store.remote_children(parent)? {
+                if o == *n {
+                    continue;
+                }
+                if let Some(other) = self.store.node(o)?.and_then(|rec| rec.remote)
+                    && other.departed.is_none()
+                    && other.parent.as_ref() == Some(parent)
+                    && other.name == r.name
+                {
+                    pair = Some([(*n, r.clone()), (o, other)]);
+                    break 'nodes;
+                }
+            }
+        }
+        let Some(pair) = pair else {
+            return Ok(false);
+        };
+        let mut changed = false;
+        for (n, held) in &pair {
+            match self.outside(env)?.remote.entry(&held.id) {
+                Ok(info) => {
+                    self.take_in_entry(env, *n, &info.entry)?;
+                    let now_held = self.store.node(*n)?.and_then(|rec| rec.remote);
+                    changed |= now_held.as_ref() != Some(held);
+                }
+                Err(e) if e.code() == Some(&crate::remote::ErrorCode::NotFound) => {
+                    self.note_not_found(&[*n])?;
+                    return Ok(true);
+                }
+                Err(_) => return Ok(false),
+            }
+        }
+        if changed {
+            self.commit(pair.iter().map(|(n, _)| Write::MarkDirty(*n)).collect())?;
+        } else {
+            let mounts = pair.iter().map(|(_, r)| r.mount.clone()).collect();
+            self.resync_without_history(env, &mounts)?;
+        }
         Ok(true)
     }
 
@@ -1146,7 +1257,7 @@ impl<S: Store> Engine<S> {
     /// followed found it ended again, set the approvals aside, and asked
     /// the same question after every answer until the slow timer's next
     /// reading (the fifth review, F1).
-    fn approve_what_was_shown(
+    pub(super) fn approve_what_was_shown(
         &mut self,
         answer: ShownMassChange,
         clock: &dyn Clock,

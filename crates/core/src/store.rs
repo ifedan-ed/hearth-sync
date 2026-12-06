@@ -806,7 +806,8 @@ pub trait Store {
 /// Checks the schema's promises (docs/sync.md 3.2): every local parent
 /// exists and is a folder, no cycles, unique name keys per folder, every
 /// base parent exists, no operation on a missing node, every transfer has
-/// its operation, every mount's root node exists. Returns what is wrong;
+/// its operation, every mount's root node exists, every node of a mount the
+/// store has (once it has any: E49). Returns what is wrong;
 /// empty means consistent. Runs after every simulated crash (I11).
 ///
 /// # Errors
@@ -822,8 +823,16 @@ pub fn check_consistency(store: &dyn Store) -> StoreResult<Vec<String>> {
             continue;
         };
         // A node is of a mount the store has: one left behind in a mount
-        // that was forgotten would be planned by rules of nothing.
-        if !mounts.contains(&rec.mount) {
+        // that was forgotten would be planned by rules of nothing. Not
+        // while the store holds no mount at all: that is the window E49
+        // makes on purpose, a new instance confirmed and its first mounts
+        // answer not yet applied (`forget_remote_history` deletes every
+        // mount row and keeps each node under its mount's id, which the
+        // answer gives again). Nothing is planned in that window (no
+        // mount, no plan), and a start in it converges (the simulator's
+        // seeds 24188 and 23408, the lead's ruling of 2026-12-06). Only
+        // this check waits for the answer; every other one runs.
+        if !mounts.is_empty() && !mounts.contains(&rec.mount) {
             bad.push(format!("{n}: its mount {} is not in the store", rec.mount));
         }
         if let Some(l) = &rec.local {
