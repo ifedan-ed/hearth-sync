@@ -305,6 +305,12 @@ struct OpRuntime {
     /// the journal holds) is that file; after a start they are not
     /// known, and the file is read instead (`downloaded_pictures`).
     placed: Option<(u64, i64)>,
+    /// For a download of a file Hearth has no hash of (R19): how many
+    /// bytes were received and written to the temp file in this run, and
+    /// the hash of them. The read of the finished temp file is checked
+    /// against it, so the base is a content seen twice, once from Hearth
+    /// and once from the disk (3.6), never one read of the disk alone.
+    received: Option<(u64, crate::ids::ContentHasher)>,
 }
 
 /// One sync root's engine.
@@ -1562,7 +1568,7 @@ impl<S: Store> Engine<S> {
             // (`lock_ends`, memory). An end further off than a period
             // leaves the slow timer's own retry, which comes first.
             if kind == ProblemKind::Locked
-                && let Some(until) = self.lock_ends.get(n)
+                && let Some(until) = self.lock_ends.get(n).filter(|u| **u > now)
             {
                 last_ns = now.min(until.saturating_sub(secs(self.cfg.problem_retry_s)));
             }
