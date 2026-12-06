@@ -56,7 +56,7 @@ fn an_emptied_root_with_its_marker_gone_pauses() {
 
 #[test]
 fn a_mass_deletion_pauses_and_goes_on_only_when_approved() {
-    let names: Vec<String> = (0..80).map(|i| format!("f{i:03}.txt")).collect();
+    let names: Vec<String> = (0..180).map(|i| format!("f{i:03}.txt")).collect();
     let files: Vec<(Vec<&str>, Vec<u8>)> = names
         .iter()
         .map(|n| (vec![n.as_str()], n.as_bytes().to_vec()))
@@ -76,15 +76,15 @@ fn a_mass_deletion_pauses_and_goes_on_only_when_approved() {
     };
     assert_eq!(
         w.remote.files().len(),
-        80,
+        180,
         "nothing deleted before approval"
     );
-    assert!(v.items.iter().any(|i| i.count == 80));
+    assert!(v.items.iter().any(|i| i.count == 180));
     e.approve_mass_change(v.token);
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert_empty(&w.remote.files());
-    assert_nothing_lost(&w, &[b"f000.txt", b"f079.txt"]);
+    assert_nothing_lost(&w, &[b"f000.txt", b"f179.txt"]);
 }
 
 #[test]

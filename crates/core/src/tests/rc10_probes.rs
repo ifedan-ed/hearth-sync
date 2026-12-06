@@ -9,7 +9,7 @@
 //! mutant the rest of the suite does not (the review's M24).
 
 use super::*;
-use crate::engine::{Event, PauseReason};
+use crate::engine::Event;
 use crate::names::LocalPath;
 use crate::testkit::Fault;
 use crate::tree::ProblemKind;
@@ -117,102 +117,6 @@ fn rc10_a1_a_refusal_for_rights_is_forgotten_at_a_restore() {
 }
 
 // ----- A2: an approval taken for a plan that was not shown (R1) -----
-
-fn mass_world(seed: u64, names: &[String]) -> (World, Engine<MemStore>) {
-    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
-    for n in names {
-        w.remote.client_write(&["d", n.as_str()], n.as_bytes());
-    }
-    settle(&mut w, &mut e);
-    assert_converged(&w, &e);
-    (w, e)
-}
-
-fn edit(w: &mut World, names: &[String], range: std::ops::Range<usize>, how: &str) {
-    for n in &names[range] {
-        w.remote
-            .client_write(&["d", n.as_str()], format!("{n} {how}").as_bytes());
-    }
-}
-
-fn put_back(w: &mut World, names: &[String], range: std::ops::Range<usize>) {
-    for n in &names[range] {
-        w.remote.client_write(&["d", n.as_str()], n.as_bytes());
-    }
-}
-
-fn replaced_on_disk(w: &World, names: &[String]) -> usize {
-    names
-        .iter()
-        .filter(|n| w.fs.read_file(&["d", n.as_str()]).as_deref() != Some(n.as_bytes()))
-        .count()
-}
-
-/// 200 files. The web edits 51 (m0..m50): the device asks, naming 51 of
-/// 200. Before the pass after the answer, the web puts those 51 back and
-/// edits 50 others (m100..m149): under the line, they go without a
-/// question, as they would have. Then the web edits 50 more
-/// (m150..m199). Since the confirmation the device has replaced 100
-/// files, none of which was shown; R1: "between two confirmations, an
-/// engine that is not paused never removes or replaces more than that in
-/// one mount on one side". It must ask.
-#[test]
-fn rc10_a2_an_answer_taken_for_a_smaller_other_plan_lets_twice_the_line_through() {
-    let names: Vec<String> = (0..200).map(|i| format!("m{i}.txt")).collect();
-    let (mut w, mut e) = mass_world(52_100, &names);
-    edit(&mut w, &names, 0..51, "edited");
-    e.notify(Event::RemoteHint);
-    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    let Settled::Paused(PauseReason::MassChange(v)) = r else {
-        panic!("R1: no question at 51 of 200: {r:?}");
-    };
-    println!("RC10 A2 asked: {:?}", v.items);
-    put_back(&mut w, &names, 0..51);
-    edit(&mut w, &names, 100..150, "other edit");
-    e.notify(Event::RemoteHint);
-    e.approve_mass_change(v.token);
-    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    println!(
-        "RC10 A2 after the answer: {r:?}; replaced on the disk: {}",
-        replaced_on_disk(&w, &names)
-    );
-    edit(&mut w, &names, 150..200, "third edit");
-    e.notify(Event::RemoteHint);
-    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    let replaced = replaced_on_disk(&w, &names);
-    println!("RC10 A2 after 50 more: {r:?}; replaced on the disk: {replaced}");
-    assert!(
-        matches!(r, Settled::Paused(PauseReason::MassChange(_))),
-        "R1: {replaced} files replaced since the confirmation, none of them shown, and no question"
-    );
-}
-
-/// The same with a plan of the very count shown: the web puts the 51
-/// back and edits 51 others (m100..m150). The answer was for m0..m50;
-/// the 51 replaced were never shown. R1 and 3.11 ("pauses and asks,
-/// showing what and where from"): it must ask.
-#[test]
-fn rc10_a2_an_answer_taken_for_another_plan_of_the_same_count() {
-    let names: Vec<String> = (0..200).map(|i| format!("m{i}.txt")).collect();
-    let (mut w, mut e) = mass_world(52_110, &names);
-    edit(&mut w, &names, 0..51, "edited");
-    e.notify(Event::RemoteHint);
-    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    let Settled::Paused(PauseReason::MassChange(v)) = r else {
-        panic!("R1: no question at 51 of 200: {r:?}");
-    };
-    put_back(&mut w, &names, 0..51);
-    edit(&mut w, &names, 100..151, "other edit");
-    e.notify(Event::RemoteHint);
-    e.approve_mass_change(v.token);
-    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    let replaced = replaced_on_disk(&w, &names);
-    println!("RC10 A2 same count: {r:?}; replaced on the disk: {replaced}");
-    assert!(
-        matches!(r, Settled::Paused(PauseReason::MassChange(_))),
-        "R1: {replaced} files replaced that the question never named"
-    );
-}
 
 // ----- A3: a file brought back under the base's name (seed 21045's fix) -----
 
@@ -549,34 +453,4 @@ fn rc10_a1b_a_refusal_that_went_through_is_not_held_across_a_restore() {
     assert_nothing_lost(&w, &[b"new here", b"edited after the restore"]);
     assert_empty(&listed(&e));
     assert_eq!(w.fs.user_files(), w.remote.files());
-}
-
-/// A2's family, the half the author built: the plan shrinks between the
-/// question and the pass after the answer but stays over the line (60
-/// shown, 55 left). The answer covers it: no second question, and the
-/// count starts again (nine more files ask nothing).
-#[test]
-fn rc10_a2c_an_answer_covers_a_plan_that_shrank_but_stays_over_the_line() {
-    let names: Vec<String> = (0..200).map(|i| format!("m{i}.txt")).collect();
-    let (mut w, mut e) = mass_world(52_120, &names);
-    edit(&mut w, &names, 0..60, "edited");
-    e.notify(Event::RemoteHint);
-    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    let Settled::Paused(PauseReason::MassChange(v)) = r else {
-        panic!("R1: no question at 60 of 200: {r:?}");
-    };
-    put_back(&mut w, &names, 55..60);
-    e.notify(Event::RemoteHint);
-    e.approve_mass_change(v.token);
-    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    println!("RC10 A2c: {r:?}; replaced {}", replaced_on_disk(&w, &names));
-    assert!(
-        matches!(r, Settled::Idle { .. }),
-        "asked again for less: {r:?}"
-    );
-    assert_eq!(replaced_on_disk(&w, &names), 55);
-    edit(&mut w, &names, 100..109, "more");
-    e.notify(Event::RemoteHint);
-    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    assert!(matches!(r, Settled::Idle { .. }), "asked for nine: {r:?}");
 }

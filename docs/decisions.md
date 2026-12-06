@@ -2,6 +2,79 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: mass removals are asked about once, as Nextcloud's client asks (R1 replaced)
+
+The owner's decision on the design review of 2026-12-06 ("I don't
+understand this mass change thing, just follow Dropbox/Nextcloud"). The
+guard of R1 is gone whole: the counts per mount and side kept in the
+store, the line of fifty and a quarter, the quiet day, the approvals
+carried item by item with their prints, the sweep and the turn-back of
+journalled operations, the count across passes.
+
+The pattern followed is Nextcloud's desktop client (`deleteFilesThreshold`
+in its sync engine, read as behaviour, no code taken): when one sync run
+would remove more than a set number of files, it stops before the first
+and asks once; "proceed" lets that run go; "restore" clears what it
+recorded as synced, so the files come back from the side that still has
+them. Here:
+
+- A planning pass counts the files its plan would remove, for the whole
+  root, both sides together: a file the device loses because Hearth no
+  longer holds its entry, a file Hearth loses because the person removed
+  it, every file below a folder removed on Hearth in one request. A pass
+  cut at the operations budget plans the rest of the dirty nodes for the
+  count before it journals anything. More than `Config::mass_change_count`
+  (100, Nextcloud's default) pauses with `PauseReason::MassChange`.
+- A replace is not counted (Hearth keeps versions; Nextcloud counts
+  removals only), nor a folder the person stopped syncing (Nextcloud
+  leaves selective sync out).
+- `Engine::approve_mass_change` lets exactly the removals shown go on,
+  each once, in memory: an answer ends with each removal done, with a
+  plan that decides otherwise for the item, when the engine next rests,
+  at a restart (the question is asked again), and with a restore of
+  Hearth (`void_mass_question`, the ruling on seed 23863, kept). Before
+  anything is planned on an answer every mount's feed is read to its end.
+- `Engine::keep_mass_change` is Nextcloud's "restore files": the base of
+  everything shown is dropped, nothing is removed, and the next plan makes
+  each item again on the side that lost it.
+
+Not taken from Nextcloud: its second trigger, "every file of the folder
+would be removed". It exists to catch a folder emptied or unmounted under
+the client; the root marker and the volume check already stop that here
+(I6), and with it removing the last file of a folder would ask every
+time. MEGA's client and Dropbox ask nothing before removals (MEGA moves
+what sync removes into a debris folder, Dropbox keeps removed files for
+its history); Hearth's trash and versions are that net here.
+
+What this gives up, knowingly: removals that arrive in several passes,
+each under the line, are never added up (Nextcloud does not add up
+several runs either), and nothing of a question survives a restart.
+
+## 2026-12-06: outside storage is synced like any folder (R56's exception removed)
+
+The owner's decision of the same day ("same thing for the outside
+storage stuff"). R56 kept the synced content a replace or a removal took
+in the computer's trash on a mount of kind `external` or `remote` without
+versions or without a trash, with a journalled state (`Trashing`), a
+listing where the computer has no trash (`no_trash`) and the person's
+"Remove". All of it is gone from the engine: on every mount the examined,
+synced content is removed (R55, Hearth is the source of truth), and
+`Engine::remove_without_trash` no longer exists.
+
+The pattern followed is Nextcloud's: external storage is asked about
+before it is synced (its `confirmExternalStorage`; here the mount's
+`prompt: ask` and `Engine::select_mount`, unchanged) and from then on is
+a folder like any other. MEGA and Dropbox have no separate rule for
+storage behind the server either. Unchanged: what the device has not
+sent is never taken away (I2: the compare under the temporary name, the
+conflict copy, the put back), and a move between an outside mount and
+another is still a removal and a creation, because the contract has no
+move across storages.
+
+Accepted risk, wider than R55's by exactly these mounts: what Hearth
+replaced or removed on an outside storage without versions or trash is
+kept nowhere once devices follow.
+
 ## 2026-12-06: the simulator's fresh range, second half (seeds 23803, 23577, 23466, 23686, 24037)
 
 Five engine faults on 539b9ac, each with a scene in
