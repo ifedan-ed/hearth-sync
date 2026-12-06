@@ -2782,8 +2782,10 @@ impl Removal<'_> {
 
     /// R55's protected case, file by file: a file Hearth never received
     /// (no synced row at its path, nor the row it stood for when its
-    /// person moved it, holds its content: a new file, an unsent edit) that this step took from its path, or wrote another
-    /// content over, while its bytes went to no new place: not to another
+    /// person moved it, holds its content: a new file, an unsent edit)
+    /// that this step took from its path (or from the engine's temporary
+    /// place, where it went from that path), or wrote another content
+    /// over, while its bytes went to no new place: not to another
     /// name on the disk that did not hold them before (a move, a conflict
     /// copy), not to a temporary name, `recovered/` or the computer's
     /// trash, not to Hearth. The per-content pass below lets such a step
@@ -2809,35 +2811,46 @@ impl Removal<'_> {
                 || newly_trashed(a, b).iter().any(|item| item.1 == *h)
                 || hearth_after.holds(h)
         };
-        b.tree
-            .entries
+        // Hearth received it: the synced row at its path holds it, or
+        // the row the file stood for when its person moved it (a rename
+        // not yet sent, of the file or a folder above it: span 0's seed
+        // 1553, Desk's `D2` renamed to `d20` offline and deleted on the
+        // web).
+        let received = |p: &str, h: &Hash| {
+            b.synced.hash_at(&nfc_path(p)) == Some(h)
+                || self
+                    .history
+                    .rows_when_moved(self.device, p)
+                    .iter()
+                    .any(|(_, held)| held == h)
+        };
+        // The files this step took: from a name of the disk, or, leaving
+        // the engine's temporary place, from the names they left for it
+        // (review 14's finding 1: the person's new copy moved there,
+        // then unlinked; [`Self::taken_into_temporary`]).
+        let from_names = b.tree.entries.iter().filter_map(|(p, k)| {
+            let h = k.hash()?;
+            (a.tree.hash_at(p) != Some(h)).then_some((p, h))
+        });
+        let from_temporary = b
+            .temporary
             .iter()
-            .filter_map(|(p, k)| {
-                let h = k.hash()?;
-                let still = a.tree.hash_at(p) == Some(h);
-                // Hearth received it: the synced row at its path holds
-                // it, or the row the file stood for when its person moved
-                // it (a rename not yet sent, of the file or a folder above
-                // it: span 0's seed 1553, Desk's `D2` renamed to `d20`
-                // offline and deleted on the web).
-                let synced_here = b.synced.hash_at(&nfc_path(p)) == Some(h)
-                    || self
-                        .history
-                        .rows_when_moved(self.device, p)
-                        .iter()
-                        .any(|(_, held)| held == h);
-                (!still && !synced_here && now.contains(h) && !new_place(h)).then(|| {
-                    violation(
-                        Guarantee::I1,
-                        self.step,
-                        Some(self.device),
-                        Some(p),
-                        format!(
-                            "a file whose content {h} Hearth never received to be taken off the device only to another place (R55)"
-                        ),
-                        "its bytes stay only at a name that held them before".into(),
-                    )
-                })
+            .filter(|h| !a.temporary.contains(*h))
+            .flat_map(|h| self.taken_into_temporary(h).into_iter().map(move |p| (p, h)));
+        from_names
+            .chain(from_temporary)
+            .filter(|(p, h)| !received(p, h) && now.contains(h) && !new_place(h))
+            .map(|(p, h)| {
+                violation(
+                    Guarantee::I1,
+                    self.step,
+                    Some(self.device),
+                    Some(p),
+                    format!(
+                        "a file whose content {h} Hearth never received to be taken off the device only to another place (R55)"
+                    ),
+                    "its bytes stay only at a name that held them before".into(),
+                )
             })
             .collect()
     }
