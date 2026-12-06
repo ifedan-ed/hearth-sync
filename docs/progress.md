@@ -5713,3 +5713,26 @@ Not done in step 1 (by the plan's split or the brief):
 
 Next: sync-sim drives the core through `Env` and `Engine::step`
 (docs/observation.md); sync-model checks the guarantees over traces.
+
+## 2026-12-06: closing state
+
+The engine head c8b8f92 ends the fix rounds of 2026-12-05 and 2026-12-06.
+
+- Hearth is the source of truth (R55/R56): the device follows Hearth's own
+  changes to synced content; only outside storage without versions or trash
+  keeps the computer's trash; unsynced work stays protected.
+- Fixed from the simulator's fresh seeds 23200-24399: an approval given before
+  an admin restore no longer applies after it; a swap retried for ever; another
+  download's temporary file removed early; ended listings that stayed; a new
+  file moved during its upload; a folder making sent after a rename to a refused
+  name; three local moves that traded places and ended Stuck; a window put-back
+  that made conflict copies of a download's own bytes.
+- Proof on c8b8f92: GitHub run 47657084017 (Linux, macOS, Windows); fmt,
+  clippy, core 1143, fs (ext4), store at 2000 seeds, properties at 20000 cases on
+  two seeds, rc20 and circles_deep at 150000 cases (logs in .work/gwin-*.log).
+
+Known issues, not fixed: a file renamed out of a refused folder comes back as a
+second file; a removal cycles on a disk that never lets a temporary file go; a
+new file moved just before a stop in an upload session; fresh seeds 23466, 23499
+and 23567; the file-system probe has no btrfs facts. Mutation testing was last
+run in full at 539b9ac.
