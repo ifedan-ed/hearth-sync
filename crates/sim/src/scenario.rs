@@ -1057,16 +1057,10 @@ fn parse_mount(path: &str, rest: &[&str], version: u8) -> Result<MountSpec, Stri
             return Err(format!("mount needs {k}="));
         }
     }
-    // An outside storage has neither (sync-api.md 4: `trash` is false on
-    // external and remote storage; plan 3.17, R52: "outside storages
-    // mounted into Hearth, which have neither versions nor trash"). A
-    // header saying otherwise describes no storage there is.
-    if m.kind.is_outside() && (m.trash || m.versions) {
-        return Err(format!(
-            "a mount of kind {} has neither trash nor versions",
-            m.kind.word()
-        ));
-    }
+    // An outside storage may have a trash and versions or not (R56, the
+    // contract's changelog (u), 2026-12-06): the computer's trash keeps
+    // what Hearth replaces there without versions or removes without a
+    // trash, so both kinds of outside mount are written.
     Ok(m)
 }
 

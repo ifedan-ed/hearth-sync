@@ -1,13 +1,18 @@
+# R56 (2026-12-06): the computer's trash, no_trash and the person's
+# Remove are outside storage's only, so this runs on a mount of kind
+# external.
 # R52, outside-delete and outside-replace: on a mount without a trash and
 # versions (an outside storage), the web deletes one synced file and
 # replaces another. Settled, each old content is in the device's computer
 # trash with its own original place, the new content at the name, and
 # nothing kept in the engine's folder.
-hearth-sync-scenario 1
+hearth-sync-scenario 2
 seed 0
 device "Lap" ext4 +0
-mount "Ext" trash=no versions=no perms=31 at-start=yes
+mount "Ext" trash=no versions=no perms=31 at-start=yes kind=external
 ---
+settle
+"Lap" allow-mount "Ext"
 web create "Ext/a.txt" c1
 web create "Ext/b.txt" c2
 settle
