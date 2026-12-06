@@ -41,6 +41,27 @@ Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).
   lead's to rule (the scene's line or the engine).
 - Next: the engine author merges it into core-fix.
 
+## 2026-12-06: R27, a base only for content read, after a restore (branch core-fix-restore, from core-fix c11e9a4)
+
+- A drop of what the engine held of a mount from Hearth (a restore's new
+  epoch among the causes) forgets the mount's file hashes and reads the
+  files again; no base comes back for a file the disk refuses, one held
+  open without sharing, or one behind a root that is away
+  (docs/decisions.md, 2026-12-06; `tests::restore_unread`). Seeds 22935
+  and 23051 pass in the simulator with the model.
+- Seed 22967: the engine's read is a read (the simulator's `in-use`
+  refuses writes only); with the model's author.
+- Seed 20530, the model's: the engine read the edit (its upload had
+  started) and never took a base up again; the base of n1.md/n2.txt
+  (its download's content, marked `trashed` by Hearth's delete of the
+  folder) moved with the kept folder when Hearth's new folder took its
+  name (`Planner::merge`), and the edit then went up as a new entry. A
+  kit scene with the started upload and the denial at each of 0 to 15
+  steps keeps the rule on c11e9a4; it stops on the deny-end listing
+  (M7, the engine author's), so it is not kept here.
+- Seed 22968, the model's: an R21 delete of what the device held as
+  synced, under Hearth's folder listed `name_clash` after a retype.
+
 ## 2026-12-06: R55 and R56, Hearth is the source of truth (branch core-fix)
 
 Built against the contract at Hearth abeeb383 (contract (u), the
