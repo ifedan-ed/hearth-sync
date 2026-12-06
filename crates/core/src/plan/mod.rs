@@ -3713,9 +3713,13 @@ impl<'a> Planner<'a> {
             && t != me
             && self.problems.contains_key(&t)
         {
-            let mut watch = vec![inside];
-            watch.extend(down.iter().copied().filter(|n| *n != t));
-            self.watch_way(me, watch);
+            // Woken when the folder that should leave changes. The folders
+            // on the way down to the target are not watched: a change there
+            // is found at the next stall, where every waiting node decides
+            // again (`list_stuck`, the fourteenth review's F4); watching them
+            // changed no end that any test or family saw (the fifteenth
+            // review's F4, mutant f3-target-no-down), so the line went.
+            self.watch_way(me, vec![inside]);
             return Ok(Decision::Wait(Some(t)));
         }
         // From the folder that should leave first, then from each folder
@@ -3730,14 +3734,15 @@ impl<'a> Planner<'a> {
     fn wait_on_the_way(&self, me: NodeId, starts: &[Option<NodeId>]) -> StoreResult<Decision> {
         for start in starts.iter().flatten() {
             if let Some((listed, way)) = self.listed_on_the_way(me, *start)? {
-                // Watched: every start (the folders the node should pass
-                // or enter, whose change may open its way even where the
-                // walk from them found the listed item at once) and the
-                // way walked (the fourteenth review's F3: a way of no node
-                // watched nothing, and a third device's move of the folder
-                // to enter woke nothing).
-                let mut watch: Vec<NodeId> = starts.iter().flatten().copied().collect();
-                watch.extend(way);
+                // Watched: the way walked. The starts themselves are not
+                // (the fourteenth review's F3 watched them, for a way of no
+                // node and a third device's move of the folder to enter):
+                // such a change is found at the next stall, where every
+                // waiting node decides again (`list_stuck`, that review's
+                // F4), and watching the starts changed no end that any test
+                // or family saw (the fifteenth review's F4, mutant
+                // f3-watch-no-starts), so the line went.
+                let mut watch = way;
                 watch.retain(|n| *n != listed);
                 self.watch_way(me, watch);
                 return Ok(Decision::Wait(Some(listed)));

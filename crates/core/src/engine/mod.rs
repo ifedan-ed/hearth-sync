@@ -438,6 +438,10 @@ pub struct Engine<S: Store> {
     /// inside a listing is decided again once before anything is listed
     /// `Stuck` (the thirteenth review's search, seed 633689).
     stall_replanned: bool,
+    /// How many stalls planned the waiting nodes again (`list_stuck`), for
+    /// the tests: a wait woken by what changed its way needs none.
+    #[cfg(test)]
+    stall_replans: usize,
     /// The roots of the mounts, each with whether its mount has left,
     /// as the store has them; read once and kept until a batch writes a
     /// mount (`durable`). A read of a folder asks of every folder it
@@ -629,6 +633,8 @@ impl<S: Store> Engine<S> {
             watching: BTreeMap::new(),
             watched_by: BTreeMap::new(),
             stall_replanned: false,
+            #[cfg(test)]
+            stall_replans: 0,
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeMap::new(),
@@ -1109,6 +1115,13 @@ impl<S: Store> Engine<S> {
     #[cfg(test)]
     pub(crate) fn stall_replanned(&self) -> bool {
         self.stall_replanned
+    }
+
+    /// How many stalls so far planned the waiting nodes again
+    /// (`list_stuck`), for the tests.
+    #[cfg(test)]
+    pub(crate) fn stall_replans(&self) -> usize {
+        self.stall_replans
     }
 
     /// The nodes of the ways kept in memory (`watching`, `watched_by`) that

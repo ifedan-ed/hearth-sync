@@ -380,3 +380,59 @@ fn rc20_p6_a_second_stall_with_no_operation_between() {
     let v = guarantees::i10_problems_listed(&e.observe().expect("ok"));
     assert!(v.is_empty(), "I10 {v:?}");
 }
+
+/// P7: a start between a wait behind a listing and the change of its way
+/// wakes the wait at once, not one stall later by the stall's replan (the
+/// fifteenth review's F4: the start's wake of the listings' waiters,
+/// `waiters_of_listings`, changed no end any test saw, because
+/// `list_stuck` decides every waiting node again at the first stall). The
+/// J2 world at rest, for each held folder; then one change of the way, with
+/// and without a start between: Hearth moves `b` out of `a` to the top as
+/// `c` (O1), or the person moves `b` out of the held folder to the top
+/// (O2). The run comes to rest converged as P1 asks, and no stall after the
+/// change had to plan the waiting nodes again (nothing waits at the end).
+/// Without the start's wake, a lock (which a start does not plan again)
+/// leaves the wait unwatched, and O1 and O2 after a start need a stall.
+#[test]
+fn rc20_p7_a_change_of_the_way_wakes_the_wait_without_a_stall() {
+    let mut failures = Vec::new();
+    for held in [Held::RefusedName, Held::Locked] {
+        for change in ["O1", "O2"] {
+            for restart in [false, true] {
+                let tag = format!("{held:?} {change} restart {restart}");
+                let (mut w, mut e) = j2(20_107, held);
+                let a = node_at(&e, &format!("{}/b/a", held.name())).expect("a");
+                if restart {
+                    let store = e.into_store();
+                    e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+                }
+                let before = e.stall_replans();
+                if change == "O1" {
+                    w.remote.client_move(&["a", "b"], &["c"]);
+                    e.notify(Event::RemoteHint);
+                } else {
+                    w.fs.rename(&[held.name(), "b"], &["b"]);
+                    e.notify(Event::WatcherOverflow);
+                }
+                let out = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+                let replans = e.stall_replans() - before;
+                let obs = e.observe().expect("ok");
+                let i10 = guarantees::i10_problems_listed(&obs);
+                println!(
+                    "RC20 P7 {tag}: {out:?}; stall replans after the change {replans}; listed {:?}; inside {:?}; I10 {i10:?}",
+                    listed(&e),
+                    obs.inside_listings
+                );
+                if !matches!(out, Settled::Idle { .. })
+                    || !i10.is_empty()
+                    || listed(&e).iter().any(|(k, _)| *k == ProblemKind::Stuck)
+                    || obs.inside_listings.contains(&a)
+                    || replans != 0
+                {
+                    failures.push(tag);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "failed: {failures:?}");
+}

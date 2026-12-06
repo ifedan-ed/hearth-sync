@@ -660,6 +660,10 @@ impl<S: Store> Engine<S> {
         }
         if !self.stall_replanned {
             self.stall_replanned = true;
+            #[cfg(test)]
+            {
+                self.stall_replans += 1;
+            }
             self.commit(waiting.iter().map(|n| Write::MarkDirty(*n)).collect())?;
             return Ok(true);
         }
