@@ -4386,8 +4386,16 @@ impl<S: Store> Engine<S> {
             if let Some(settled) = self.settle_creation_before_sending(op, &rec, Kind::Folder)? {
                 return Ok(settled);
             }
-            // Nothing made: the folder moved or went since the plan is
-            // planned again from where it is now (below).
+            // Nothing made, and the folder moved or went since the plan:
+            // planned again from where it is now, never made at the place
+            // it left.
+            let at_target = rec.local.as_ref().is_some_and(|l| {
+                l.parent == op.target_parent
+                    && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name))
+            });
+            if !at_target {
+                return fail(Fail::replan());
+            }
         }
         let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
@@ -4398,18 +4406,23 @@ impl<S: Store> Engine<S> {
         // holds. The two are one folder, made by nobody; sent, the making
         // was refused 409 `exists` and the folder planned again. Only for
         // the folder at its planned place: one moved since is planned
-        // again first (below); adopted elsewhere, the person's move would
-        // carry the folder Hearth holds at the planned name with it.
+        // again (below, at its next try, or by the plan). A move the
+        // pictures show is planned again before this step runs (the plan
+        // pass comes first), so no scene reaches the term with the folder
+        // elsewhere (the review's mutant `folder-adopt-anywhere`
+        // survives); adopted there, the person's move would carry the
+        // folder Hearth holds at the planned name with it.
         let at_target = l.parent == op.target_parent
             && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name));
-        // A folder the device has seen moved or renamed since the plan is
-        // never made at the place it left, at the first try either: it is
-        // planned again where it is, and its new name judged there (the
-        // simulator's seed 23595: renamed to `.htaccess`, a name Hearth
-        // refuses, the making of `d11` went out, was refused
-        // `e2ee_required`, and the folder was listed for that instead of
-        // for its name, the lead's ruling: the name's refusal wins).
-        if !at_target {
+        // A folder the device has seen renamed since the plan to a name
+        // Hearth refuses is never made under the old one: it is planned
+        // again, and listed for its name (the simulator's seed 23595:
+        // renamed to `.htaccess`, the making of `d11` went out, was refused
+        // `e2ee_required`, and the folder was listed for that; the lead's
+        // ruling: the name's refusal wins). Only for a refused name: a
+        // folder made under a name other than its own on the device (a
+        // held name's stand-in) is made as planned.
+        if crate::names::remote_refusal(&l.name, self.name_limit()).is_some() {
             return fail(Fail::replan());
         }
         // At a later try the same adoption is made above, after the feed
@@ -4417,6 +4430,7 @@ impl<S: Store> Engine<S> {
         // it would only come before that read (the review's mutant
         // `folder-adopt-any-attempt` changes no end).
         if op.attempt == 0
+            && at_target
             && let Some(mut writes) = self.own_creation_found(op, &rec, Some(&l), Kind::Folder)?
         {
             // What is in Hearth's folder is planned against the device's.

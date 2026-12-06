@@ -589,7 +589,12 @@ fn fresh_24062_what_is_below_an_engine_named_folder_is_covered_by_its_listing() 
     settle(&mut w, &mut e);
     let obs = e.observe().expect("observable");
     let listed: Vec<_> = obs.problems.iter().map(|p| p.path.clone()).collect();
-    assert_eq!(listed, vec!["n2.hearthtmp".to_owned()], "{:?}", obs.problems);
+    assert_eq!(
+        listed,
+        vec!["n2.hearthtmp".to_owned()],
+        "{:?}",
+        obs.problems
+    );
     assert!(!w.fs.exists(&["n2.hearthtmp"]));
     let v = guarantees::i10_problems_listed(&obs);
     assert!(v.is_empty(), "I10: {v:#?}");
@@ -606,8 +611,7 @@ fn fresh_23595_a_folder_renamed_to_a_refused_name_before_its_making_is_listed_fo
     w.fs.mkdir_all(&["d11"]);
     e.notify(Event::FolderChanged(LocalPath::root()));
     for _ in 0..BOUND {
-        if e
-            .store()
+        if e.store()
             .ops()
             .expect("readable")
             .iter()
@@ -635,5 +639,46 @@ fn fresh_23595_a_folder_renamed_to_a_refused_name_before_its_making_is_listed_fo
         .into_iter()
         .map(|p| (p.kind, p.path))
         .collect();
-    assert_eq!(listed, vec![(ProblemKind::NameRefused, ".htaccess".to_owned())]);
+    assert_eq!(
+        listed,
+        vec![(ProblemKind::NameRefused, ".htaccess".to_owned())]
+    );
+}
+
+/// Seed 23595 whole: the making of `d11` is refused for the encryption
+/// policy and listed so; then the person renames it to `.htaccess`. The
+/// name's refusal wins: it is listed `name_refused`, and nothing is sent.
+#[test]
+fn fresh_23595_a_folder_listed_for_the_policy_then_renamed_to_a_refused_name() {
+    let (mut w, mut e) = setup(23_596, VolumeRules::LINUX);
+    w.remote.e2ee_required = true;
+    settle(&mut w, &mut e);
+    w.fs.mkdir_all(&["d11"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    let listed = |e: &Engine<MemStore>| -> Vec<(ProblemKind, String)> {
+        e.observe()
+            .expect("observable")
+            .problems
+            .into_iter()
+            .map(|p| (p.kind, p.path))
+            .collect()
+    };
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::E2eeRequired, "d11".to_owned())]
+    );
+    let from = w.remote.log.len();
+    w.fs.rename(&["d11"], &[".htaccess"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r == "make_folder"),
+        "{:?}",
+        &w.remote.log[from..]
+    );
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::NameRefused, ".htaccess".to_owned())]
+    );
 }

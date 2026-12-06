@@ -3112,9 +3112,16 @@ impl<'a> Planner<'a> {
         // to let it go), never on a start, a rescan or a rename at the top
         // of home, which the policy refuses alike. Moved below the top, it
         // is no longer what the policy covers, and goes. The listing stays
-        // as it is (Hearth's words).
+        // as it is (Hearth's words), unless the folder now bears a name
+        // Hearth refuses: that refusal wins, and is what is listed
+        // (`check_remote_target`; the lead's ruling on seed 23595, renamed
+        // to `.htaccess` after its making was refused for the policy).
         if self.problems.get(&rec.node) == Some(&ProblemKind::E2eeRequired)
             && place.parent == Some(self.root)
+            && rec
+                .local
+                .as_ref()
+                .is_none_or(|l| remote_refusal(&l.name, self.name_bytes_max).is_none())
         {
             return Ok(Decision::NotReady);
         }
