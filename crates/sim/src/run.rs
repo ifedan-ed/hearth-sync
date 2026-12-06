@@ -1148,6 +1148,16 @@ impl<'r> World<'r> {
         // R19-local (the lead's ruling on quick 23208): what a bitrot
         // fault altered the read of, told to every device's witness, as
         // the conflict copy it may cause is on every device.
+        for (h, outside) in dev.link.take_restore_took() {
+            self.hearth_took
+                .entry(h)
+                .or_default()
+                .insert("hearth".to_owned());
+            if outside {
+                self.outside_took.insert(h);
+            }
+        }
+        let dev = &mut self.devices[d];
         let rotten = dev.disk.take_bitrot_read();
         if !rotten.is_empty() {
             for other in &mut self.devices {
