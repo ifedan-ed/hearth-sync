@@ -1,0 +1,279 @@
+# Engine simplification: the scenes that changed
+
+For docs/plans/engine-simplify.md. Per step, the scenes of
+crates/core/src/tests that left (`-`) and came (`+`), by file. A scene that
+left asserted a rule that was removed; where the rule has a successor the
+scene was rewritten under a new name (in the same file or in the new file
+named), and otherwise it is listed here and nowhere else.
+
+## Step A: mass removals and outside storage
+
+Removed rules: R1's guard (counts per mount and side, the line of fifty
+and a quarter, the quiet day, approvals carried with their prints, the
+sweep and turn-back, replaces counted) and R56's computer trash on outside
+storage (`Trashing`, `no_trash`, the person's Remove).
+
+Successors: `mass_removal` (new file: the line, both sides, "go on",
+"keep", a restart, a run of several passes, outside storage follows
+Hearth); `rc22_r56_matrix::rc22_every_mount_follows_hearth_with_no_copy`
+(from the trash decision matrix); `r52::a_stop_at_any_call_of_a_*_on_outside_storage_ends_converged`
+(from the two crash scenes of the computer's trash); the three
+`e85_versions_across_mounts::*_follows_hearth_*` (from the three
+"keeps ... in the computer's trash"); `rc24_restore_in_flight`'s
+`outside_replace` and `outside_removal` families (from the four families
+of `Trashing` and `Restoring`). Scenes kept with larger worlds, to be over
+the new line of 100: `guards::a_mass_deletion_pauses_and_goes_on_only_when_approved`,
+`fresh_23200::fresh_23863_an_answer_given_after_a_restore_removes_nothing`,
+`fresh2_scenes::seed_23577_*`, the three "made again empty ... asks first"
+scenes of `mount_folder_remade`, `mount_folder_seen_missing` and
+`nb_folder_acts`.
+
+One scene left that was not about either rule:
+`rc24_guard_survivors::a_circle_planned_otherwise_and_never_sent_ends_its_carriers_note`
+used the old question about sixty overwrites to hold a circle back unsent;
+replaces are no longer asked about, so its staging is gone. The note it
+checked (`refused_against_held_rights` ending with a plan that decides
+otherwise) is unchanged code.
+
+### e54_e61
+- e59_a_file_found_again_after_its_folders_approved_delete_goes_up_new_and_leaves_no_approved_item
+- e59_a_folder_delete_approved_and_done_leaves_no_approved_item
+- e59_an_approved_change_planned_again_after_a_restart_is_not_asked_again
+- e59_a_removal_that_overtakes_an_approved_replace_is_counted_afresh
+- e59_removals_after_a_confirmed_mass_replace_are_counted_afresh
+### e62_e69
+- r1_a_confirmation_with_no_pause_standing_ends_no_count
+### e85_versions_across_mounts
+- an_external_mount_without_trash_keeps_a_removed_file_in_the_computers_trash
+- an_external_mount_without_versions_keeps_a_replaced_file_in_the_computers_trash
+- a_remote_mount_without_versions_keeps_a_replaced_file_in_the_computers_trash
++ an_external_mount_without_trash_follows_hearth_on_a_removal
++ an_external_mount_without_versions_follows_hearth_on_a_replace
++ a_remote_mount_without_versions_follows_hearth_on_a_replace
+### faults
+- a_mass_deletion_larger_than_the_operations_budget_pauses
+- e31_one_file_planned_again_and_again_is_counted_once
+- the_mass_change_count_spans_passes_and_stops_and_starts_again_at_approval
+### mass_guard_edges (file removed)
+- a_count_that_ran_out_counts_its_items_afresh_when_they_are_planned_again
+- a_download_turned_back_part_way_holds_the_plan_until_it_has_left
+- a_download_turned_back_whose_temp_file_waits_holds_the_plan
+- a_folder_put_back_before_the_answer_is_asked_about_when_removed_again
+- a_new_file_at_the_place_of_a_counted_file_moved_away_is_counted
+- seed_20607_a_question_never_names_more_files_than_its_line
+- the_answer_keeps_the_mark_of_a_counted_file_moved_away_from_a_place_shown
+### props_r1 (file removed)
+- act
+- moves_and_restarts
+- rc13_shrunk_home_removals_moves_and_a_day
+- rc13_shrunk_the_share_a_removal_carried_out_late
+- rc14_shrunk_home_local_removals_web_moves_replaces_and_removals
+- rc15_shrunk_r1_home_remote_side_after_a_restart
+- rc25_a_file_put_back_after_an_answer_is_counted_again_when_removed
+- regression_r1_a_counted_change_moves_to_the_mount_it_is_carried_out_in
+- regression_r1_a_file_taken_twice_is_judged_once
+- regression_r1_a_file_taken_under_two_paths_is_one_take
+- regression_r1_a_moved_file_followed_is_the_mount_it_went_to
+- regression_r1_an_answer_then_hearth_not_reached_keeps_the_durability_boundary
+- regression_r1_an_approval_checked_where_it_was_given
+- regression_r1_a_question_never_names_more_than_its_line
+- regression_r1_a_question_standing_through_a_day_keeps_its_window
+- regression_r1_a_replace_after_files_moved_out_of_home
+- regression_r1_a_window_stays_while_its_removals_wait_in_the_journal
+- regression_r1_conflict_copies_are_files_of_the_line
+- regression_r1_files_put_back_are_not_also_counted_as_left
+- regression_r1_files_removed_on_both_sides_stay_in_the_tree_at_a_question
+- regression_r1_folder_moves
+- regression_r1_moves_both_ways
+- regression_r1_remote_side_after_a_web_move_and_a_restart
+- regression_r1_the_line_holds_the_files_by_their_bases
+- template
+### r1_counted_where_carried_out (file removed)
+- r1_a_begun_change_carried_out_after_a_move_stamps_the_count_it_was_counted_in
+### r1_line_rulings (file removed)
+- ruling_b_a_hundred_and_one_asks
+- ruling_b_a_hundred_is_a_quarter_and_not_above_it
+- ruling_b_ninety_nine_against_a_line_of_four_hundred_asks_nothing
+### r1_quiet (file removed)
+- r1_a_gap_shorter_than_a_day_ends_nothing
+- r1_a_process_restart_within_the_gap
+- r1_a_reboot_within_the_gap_counts_no_time_off
+- r1_a_standing_question_does_not_run_out
+- r1_a_wall_clock_that_jumps_a_year_does_not_end_the_count
+- r1_sixty_deletes_with_a_quiet_day_between_ask_nothing
+- r1_sixty_deletes_within_an_hour_pause_before_the_fifty_first
+### r52
+- e35_a_no_trash_listing_stays_until_the_removal_is_done
+- finding_15_a_stop_inside_a_deletes_trash_call_is_finished_at_the_start
+- finding_15_a_stop_inside_a_replaces_trash_call_is_finished_at_the_start
+- finding_1_a_swap_back_that_meets_a_removed_target_puts_the_old_file_back
+- finding_1_a_swap_back_that_meets_a_saved_over_target_keeps_both
+- finding_4_a_later_mass_change_pauses_before_its_first_removal_while_an_item_waits
+- finding_7_a_failed_look_in_the_trash_step_keeps_the_operation
+- r1w_deletes_in_small_batches_pause_before_the_fifty_first
+- r52_a_stop_at_any_call_of_a_delete_to_the_computers_trash_loses_nothing
+- r52_a_stop_at_any_call_of_a_replace_to_the_computers_trash_loses_nothing
+- r52_a_trash_that_fails_once_is_tried_again
+- r52_mass_delete_from_web_pauses_before_the_first_removal
+- r52_mass_delete_larger_than_a_pass_pauses_before_the_first_removal
+- r52_no_trash_leaves_a_deleted_file_listed_until_the_persons_remove
+- r52_no_trash_leaves_a_replaced_file_in_place_until_the_persons_remove
+- r52_no_trash_remove_does_not_cover_a_content_changed_since
+- r52_no_trash_remove_survives_a_restart
+- r52_outside_delete_and_replace_go_to_the_computers_trash
+- r52_remove_without_trash_ignores_an_item_not_so_listed
++ a_stop_at_any_call_of_a_delete_on_outside_storage_ends_converged
++ a_stop_at_any_call_of_a_replace_on_outside_storage_ends_converged
+### rc10_probes
+- rc10_a2_an_answer_taken_for_another_plan_of_the_same_count
+- rc10_a2_an_answer_taken_for_a_smaller_other_plan_lets_twice_the_line_through
+- rc10_a2c_an_answer_covers_a_plan_that_shrank_but_stays_over_the_line
+### rc11_probes
+- rc11_b1_the_answer_to_a_second_change_of_approved_items_is_taken
+- rc11_b2_a_change_of_kind_between_the_question_and_the_answer
+- rc11_b3_the_answer_to_a_question_of_a_count_that_ran_out_is_taken
+- rc11_b4_an_approved_item_whose_place_or_content_changed_counts_afresh
+- rc11_b5_a_question_and_its_answer_across_a_restart
+- rc11_b6_an_answer_for_one_mount_approves_nothing_of_another
+- rc11_b7_what_arrives_while_the_question_stands_is_counted_after_the_answer
+- rc11_b8_an_approved_upload_whose_content_or_place_changed_here_counts_afresh
+### rc12_probes
+- rc12_a1_an_approval_whose_change_went_away_does_not_carry_a_removal_days_later
+- rc12_a1b_the_same_with_the_files_made_again_as_new_entries
+- rc12_a2_the_line_while_an_approved_removal_is_under_way
+- rc12_a3b_the_line_after_files_were_moved_out_of_the_mount
+- rc12_a3_the_line_after_the_mount_shrank_by_what_this_count_did_not_count
+- rc12_a4_an_approved_replace_whose_content_changed_again_with_no_hash_on_hearth
+- rc12_a5_between_two_confirmations_never_more_than_the_line_over_many_rounds
+- rc12_a6_a_count_that_ran_out_a_stop_and_the_next_line
+- rc12_c1_an_unheard_change_of_an_approved_item_is_not_carried_out_under_the_answer
+- rc12_c2_one_answer_for_two_counts_one_of_which_ran_out
+- rc12_c3_removals_that_overtake_approved_replaces_in_the_journal_ask_before_the_first
+### rc13_probes
+- rc13_k1_files_retyped_to_folders_on_the_web
+- rc13_k3_a_folder_of_hundreds_removed_as_one
+- rc13_l1_moves_out_and_removals_heard_in_one_read
+- rc13_l2_a_count_larger_than_its_mount
+- rc13_m1_three_mounts_both_sides_at_once
+- rc13_m2_moved_into_another_mount_and_removed_there_before_the_device_looked
+- rc13_m3_a_share_leaves_and_returns_mid_count
+- rc13_q1_a_count_runs_out_while_its_removals_wait_in_the_journal
+- rc13_q2_an_approval_outlives_a_quiet_day_while_its_items_wait
+- rc13_q3_the_quiet_day_is_running_time_alone
+- rc13_s1_a_stop_at_every_step_after_the_answer
+### rc15_f3 (file removed)
+- rc15_a_folder_moved_into_a_mount_counts_as_its_files_do
+- rc15_a_folder_moved_into_a_mount_does_not_keep_the_question_away
+### rc15_guard_reads (file removed)
+- rc15_n16_a_failed_read_of_the_marks_never_ends_a_count_whose_item_waits
+- rc15_n16_a_failed_read_of_the_marks_stops_the_pass_that_counts
+### rc16_fixes
+- rc16_f1_a_stop_between_ending_approvals_and_the_turn_back
+- rc16_f5_a_change_carried_out_in_the_old_mount_stays_in_its_count
+- rc16_f5_a_change_in_another_count_does_not_keep_a_count_running
+- rc16_f5_a_count_left_by_an_item_counts_one_fewer
+- rc17_n4_a_stop_inside_the_turn_back_leaves_no_mark_in_the_count_left
+### rc16_probes
+- rc16_r1_a_stop_between_leaving_the_old_count_and_the_turn_back
+### rc17_probes
+- rc17_b1b_a_change_counted_in_team_carried_out_back_in_home
+- rc17_b1_moves_across_three_mounts_with_a_count_waiting
+- rc17_b2_a_mount_leaving_while_its_count_waits
+- rc17_b3_a_quiet_day_crossing_an_answer
+- rc17_b3b_a_count_waiting_in_the_journal_outlives_a_quiet_day
+- rc17_b4_a_restart_between_a_heard_move_and_its_carrying_out
+- rc17_f1_a_second_stop_inside_the_start_sweep
+### rc18_probes
+- rc18_a_change_planned_in_a_departed_mount_carried_out_in_home
+- rc18_a_change_planned_in_home_dropped_with_a_departed_mount
+- rc18_examples_of_a_count_a_departed_mount_lowered
+- rc18_f7_a_departed_mount_takes_its_approvals_and_its_empty_count
+- rc19_f4_an_approval_carried_by_a_staying_removal_outlives_its_mount
+- rc19_f4_approved_items_leaving_a_count_leave_its_number_as_it_is
+### rc19_probes
+- rc19_b1_a_departure_meets_a_removal_begun_on_the_disk
+### rc22_r56_matrix
+- rc22_outside_replace_then_moved_home_reports_where_the_old_content_went
+- rc22_trash_decision_matrix
++ rc22_every_mount_follows_hearth_with_no_copy
+### rc24_former_kills
+- rc_p1_a_cut_pass_counts_ahead_for_approved_items_whose_print_changed
+### rc24_guard_survivors
+- a_circle_planned_otherwise_and_never_sent_ends_its_carriers_note
+- a_count_a_departed_mount_lowered_names_only_what_stays
+- a_folders_approval_ended_by_its_files_downloads_leaves_the_line_whole
+- approvals_ended_by_a_clean_plan_leave_the_line_whole
+- a_removal_begun_on_the_disk_when_its_mount_leaves_keeps_its_mark
+### rc24_restore_in_flight
+-     rc24_restore_delete_restoring_failed_call
+-     rc24_restore_delete_restoring_lost_database_at_every_call
+-     rc24_restore_delete_restoring_stop_at_every_call
+-     rc24_restore_delete_trashing_failed_call
+-     rc24_restore_delete_trashing_lost_database_at_every_call
+-     rc24_restore_delete_trashing_stop_at_every_call
+-     rc24_restore_download_restoring_failed_call
+-     rc24_restore_download_restoring_lost_database_at_every_call
+-     rc24_restore_download_restoring_stop_at_every_call
+-     rc24_restore_download_trashing_failed_call
+-     rc24_restore_download_trashing_lost_database_at_every_call
+-     rc24_restore_download_trashing_stop_at_every_call
++     rc24_restore_outside_removal_failed_call
++     rc24_restore_outside_removal_lost_database_at_every_call
++     rc24_restore_outside_removal_stop_at_every_call
++     rc24_restore_outside_replace_failed_call
++     rc24_restore_outside_replace_lost_database_at_every_call
++     rc24_restore_outside_replace_stop_at_every_call
+### rv8_mass (file removed)
+- after_an_answer_the_line_is_a_quarter_of_the_files_at_the_next_crossing
+- an_approval_covers_the_items_shown_and_what_was_planned_beyond_them_counts_on
+- seed_20619_an_approval_does_not_carry_items_whose_place_changed_since_the_question
+- seed_20619_replaces_journaled_by_the_answer_are_counted_afresh_when_their_folder_moves
+- seed_20619_steps_before_the_news_go_under_the_approval_and_those_after_count_afresh
+- seed_21253_an_approval_is_taken_when_the_plan_shrank_before_the_count_after_it
+- seed_21253_a_plan_that_grows_after_its_approval_is_asked_about_only_for_the_growth
+### mass_removal (new file)
++ a_folder_no_longer_synced_is_not_asked_about
++ a_folder_removed_on_the_device_counts_its_files
++ an_answer_does_not_cover_a_later_removal
++ an_answer_to_another_question_changes_nothing
++ an_unsent_edit_on_outside_storage_survives_a_removal_there
++ a_removal_larger_than_a_pass_pauses_before_the_first_removal
++ a_restart_asks_again
++ exactly_the_line_asks_nothing
++ keep_brings_back_to_the_device_what_was_removed_there
++ keep_puts_back_on_hearth_what_the_web_removed
++ more_than_the_line_removed_on_the_device_pauses_before_hearth_loses_any
++ more_than_the_line_removed_on_the_web_pauses_before_the_first_removal
++ outside_storage_follows_hearth_with_no_copy_on_the_device
++ removals_of_two_runs_are_not_added_up
++ removals_on_both_sides_and_in_several_passes_of_a_run_are_counted_together
++ replaces_are_not_counted
+
+## Steps B and C: waits and listings decided again at rest; one owner for memory
+
+Removed mechanisms: the once-per-stall replan and its test counters
+(`stall_replanned`, `stall_replans`), the ways kept in memory
+(`stale_ways`), the wake of the nodes waiting for any operation at a new
+listing. The scenes that counted stalls or looked at the kept ways keep
+their outcomes and lose those assertions (`rc24_former_kills`, three
+scenes; `rc20_probes` P3, P4 and P7; `rc18_circle_scenes`'s
+`assert_at_rest_and_listed`). Two unit tests of `Engine::commit`'s removed
+wakes left with them (engine/mod.rs).
+
+### mod
+- a_listing_wakes_those_waiting_for_any_operation_only_when_new
+- a_wait_behind_a_listing_is_woken_by_its_way
+### rc18_circle_scenes
+- a_stall_replan_is_reset_by_a_planned_operation
++ a_wait_nothing_stands_for_ends_at_rest
+### rc20_probes
+- rc20_p7_a_change_of_the_way_wakes_the_wait_without_a_stall
++ rc20_p7_a_change_of_the_way_ends_the_wait
+
+## Step D: a look the types require; two ways to make a base; a stat before a delete on Hearth
+
+No scene left. New: `looks_and_bases` (no base built by hand in the
+engine's and the planner's sources; a file and a folder put back just
+before their delete on Hearth are not deleted there; a removal the person
+means still goes).
+

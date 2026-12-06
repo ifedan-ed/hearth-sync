@@ -264,9 +264,9 @@ fn nfs_a_large_shares_folder_made_again_empty_just_before_the_engines_move_asks_
     let mut tried = 0;
     for steps in 0..16 {
         let (mut w, mut e) = nfs_share(49_060 + steps);
-        for i in 0..60 {
+        for i in 0..110 {
             w.remote
-                .client_write(&["Team", format!("m{i:02}.txt").as_str()], b"m");
+                .client_write(&["Team", format!("m{i:03}.txt").as_str()], b"m");
         }
         e.notify(Event::RemoteHint);
         settle(&mut w, &mut e);
@@ -288,7 +288,7 @@ fn nfs_a_large_shares_folder_made_again_empty_just_before_the_engines_move_asks_
         );
         assert_eq!(
             w.remote.files().len(),
-            63,
+            113,
             "steps {steps}: nothing has left Hearth"
         );
     }

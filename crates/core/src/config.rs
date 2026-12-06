@@ -18,18 +18,10 @@ pub struct Config {
     pub volume: Volume,
     /// The ignore patterns (3.14), gitignore syntax.
     pub ignore: Vec<String>,
-    /// The mass-change guard pauses a plan that deletes or overwrites more
-    /// than this many files on one side of a mount (3.11)...
+    /// A plan that would remove more than this many files, on the device
+    /// and on Hearth together, pauses once and asks (3.11; the threshold
+    /// of Nextcloud's client, `deleteFilesThreshold`, and its default).
     pub mass_change_count: u64,
-    /// ...and more than this many per thousand of the mount's items (both
-    /// must be exceeded; 250 is the plan's quarter).
-    pub mass_change_per_mille: u64,
-    /// A mass-change count of a mount and side ends after this many seconds
-    /// with no counted removal or overwrite there, measured on the
-    /// machine's elapsed time (R1, Maintainer 2026-11-28: "fewer questions").
-    /// Never under a day: the ruling's floor, so a slow mass delete over
-    /// hours is still one count.
-    pub mass_change_quiet_s: u64,
     /// Bytes kept free on the volume besides a download (3.10).
     pub disk_reserve_bytes: u64,
     /// Files up to this size go in one request; larger ones in a session
@@ -81,13 +73,7 @@ pub struct Config {
 pub enum ConfigError {
     /// A size or count is zero where it cannot be.
     Zero(&'static str),
-    /// A period is shorter than its floor (the setting, the floor in
-    /// seconds).
-    TooShort(&'static str, u64),
 }
-
-/// The floor of `mass_change_quiet_s`: a day (R1).
-pub const MASS_CHANGE_QUIET_MIN_S: u64 = 86_400;
 
 impl Config {
     /// The values the plan sets, for a device name and a probed volume.
@@ -100,9 +86,7 @@ impl Config {
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
-            mass_change_count: 50,
-            mass_change_per_mille: 250,
-            mass_change_quiet_s: MASS_CHANGE_QUIET_MIN_S,
+            mass_change_count: 100,
             disk_reserve_bytes: 1 << 30,
             small_file_max: 8 << 20,
             chunk_size: 8 << 20,
@@ -139,12 +123,6 @@ impl Config {
             if v == 0 {
                 return Err(ConfigError::Zero(name));
             }
-        }
-        if self.mass_change_quiet_s < MASS_CHANGE_QUIET_MIN_S {
-            return Err(ConfigError::TooShort(
-                "mass_change_quiet_s",
-                MASS_CHANGE_QUIET_MIN_S,
-            ));
         }
         Ok(())
     }

@@ -284,6 +284,10 @@ pub fn judged_run(sc: &Scenario, cfg: &RunConfig) -> RunReport {
     trace.log.clone_from(&r.log);
     let check = CheckConfig {
         settle_bound: usize::try_from(cfg.settle_bound).unwrap_or(usize::MAX),
+        // The engine asks about mass removals as Nextcloud's client does,
+        // not by R1 (its docs/decisions.md, 2026-12-06): the model's R1
+        // check is not asked of it.
+        mass_guard: false,
         ..CheckConfig::plan_defaults()
     };
     for v in check_trace(&trace, &check) {
@@ -2139,13 +2143,14 @@ mod tests {
     /// model's word, from the snapshot the confirmation answers; and with
     /// an empty list wherever no such pause stands (never `None`: the
     /// model then reads the engine's crossings, not its own inference).
-    /// Fifty-one files deleted on the web are a crossing of home on the
-    /// device's side; fifty-one deleted on the device in a share are one
-    /// of that share on Hearth's.
+    /// A hundred and one files deleted on the web are a crossing of home
+    /// on the device's side; a hundred and one deleted on the device in a
+    /// share are one of that share on Hearth's (over the engine's line of
+    /// a hundred; they were fifty-one under R1).
     #[test]
     fn a_mass_change_pause_names_its_crossings() {
         let files = |dir: &str| {
-            (0..51).fold(String::new(), |mut all, i| {
+            (0..101).fold(String::new(), |mut all, i| {
                 writeln!(all, "web create \"{dir}/f{i}.txt\" c{}", i + 1).expect("a string");
                 all
             })
@@ -2188,104 +2193,6 @@ mod tests {
         );
         let c = crossing_at_confirm(&share);
         assert_eq!((c.side.as_str(), c.mount.as_str()), ("hearth", "Team"));
-    }
-
-    /// Every device as the trace shows it: at the start, after each step,
-    /// and as its engine held it where a step says so.
-    fn each_device_view(trace: &mut mt::Trace, mut f: impl FnMut(&mut mt::DeviceView)) {
-        trace.start.devices.values_mut().for_each(&mut f);
-        for s in &mut trace.steps {
-            s.after.devices.values_mut().for_each(&mut f);
-            if let Some(d) = &mut s.held {
-                f(d);
-            }
-        }
-    }
-
-    /// MR2's witness, in two scenes. First: the scenario's confirmed plan
-    /// removes fewer files than its pause showed, and five more go
-    /// afterwards; with the engine's crossings in the trace the model
-    /// finds nothing (quick seed 20619 on f15af99 failed for want of
-    /// them). Second, the model author's scene (the lead's held item of
-    /// 2026-12-05), where the crossings decide the verdict: home's folder
-    /// `e` of 40 files and the share's `Team/d` of 60 are deleted on the
-    /// web, so a pause is due for Team alone. As recorded (the engine
-    /// names Team) the model finds nothing; the same trace with the pause
-    /// made to name home too is reported, a pause naming a count that is
-    /// not due; with the crossings taken out (`None`: "the runner does
-    /// not report it") the model infers Team alone and finds nothing.
-    #[test]
-    fn a_confirmed_pause_restarts_the_count_the_engine_names() {
-        let sc = Scenario::parse(include_str!(
-            "../scenarios/regressions/sim-a-confirmed-pause-restarts-the-count-it-names.txt"
-        ))
-        .expect("the scenario parses");
-        let ModelView::Reads(m) = model_view(&sc) else {
-            panic!("the model reads the scenario")
-        };
-        let mut rec = TraceRecorder::new(m, Names::of(&sc));
-        let report = run(&sc, &RunConfig::named(), &mut rec);
-        assert!(!report.failed(), "{}", report.summary(5));
-        let found = check_trace(&rec.finish(), &CheckConfig::plan_defaults());
-        assert!(found.is_empty(), "{found:?}");
-
-        let files = |dir: &str, n: usize, first: usize| {
-            (0..n).fold(String::new(), |mut all, i| {
-                writeln!(all, "web create \"{dir}/f{i}.txt\" c{}", first + i).expect("a string");
-                all
-            })
-        };
-        let trace = recorded_with(
-            "mount \"Team\" kind=share trash=yes versions=yes perms=31 at-start=yes\n",
-            &format!(
-                "web mkdir \"e\"\n{}web mkdir \"Team/d\"\n{}settle\nweb delete \"e\"\nweb delete \"Team/d\"\nrun 300\nconfirm \"Lap\"\nsettle\n",
-                files("e", 40, 1),
-                files("Team/d", 60, 101)
-            ),
-        );
-        let named = trace
-            .steps
-            .iter()
-            .find_map(|s| {
-                s.after.devices["Lap"]
-                    .pause_crossings
-                    .clone()
-                    .filter(|c| !c.is_empty())
-            })
-            .expect("the engine paused and named its crossings");
-        let named: Vec<(&str, &str)> = named
-            .iter()
-            .map(|c| (c.side.as_str(), c.mount.as_str()))
-            .collect();
-        assert_eq!(named, [("device", "Team")]);
-        let found = check_trace(&trace, &CheckConfig::plan_defaults());
-        assert!(found.is_empty(), "{found:?}");
-
-        let home = mt::Crossing {
-            side: "device".to_owned(),
-            mount: String::new(),
-            items: (0..40).map(|i| format!("e/f{i}.txt")).collect(),
-        };
-        let mut both = trace.clone();
-        each_device_view(&mut both, |d| {
-            if d.paused.as_deref() == Some("mass_change") {
-                d.pause_crossings
-                    .get_or_insert_with(Vec::new)
-                    .push(home.clone());
-            }
-        });
-        let found = check_trace(&both, &CheckConfig::plan_defaults());
-        assert!(
-            found
-                .iter()
-                .any(|v| v.guarantee == hearth_sync_model::check::Guarantee::MassChange),
-            "a pause naming home, whose count is not due, is reported: {found:?}"
-        );
-
-        let mut stripped = both;
-        each_device_view(&mut stripped, |d| d.pause_crossings = None);
-        let found = check_trace(&stripped, &CheckConfig::plan_defaults());
-        assert!(found.is_empty(), "{found:?}");
     }
 
     /// The model's words since model-fix 3f54258 (docs/model-needs.md):

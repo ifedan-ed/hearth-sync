@@ -2,6 +2,221 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: the owner report's engine known issues after the simplification
+
+The eight engine items of the owner's report of 2026-12-06, each as it
+stands on engine-simplify. Where a choice was needed, the pattern
+followed is named.
+
+- 1 (a file renamed out of a refused folder goes up as a new file). Not
+  changed. Nextcloud's client and Dropbox both treat a file they could
+  not read as unknown and what appears elsewhere as new; the engine does
+  the same today. To do better it has to keep the picture of what a
+  refused folder held and match by file id on the way out, which is the
+  scanner's work and is not in this branch.
+- 2 and 3 (a disk that never lets a temporary file be removed: a removal
+  cycles, and a replaced file equal to the download can still become a
+  copy). Not changed: both are the end of R24 (b) after its tries, on a
+  disk that refuses the engine its own temporary names. MEGA's client
+  stops and reports such a disk as a stall for the person; that would be
+  the pattern to follow, as a listing of the folder instead of a copy.
+- 4 (a new file moved just before a stop during an upload session). Not
+  changed.
+- 5 (seeds 23466, 23499, 23567). Run again on this branch: 23499 and
+  23567 pass; 23466 fails as before (a folder stays on Hearth that the
+  device no longer has). Of the simulator's item 12, 23449 passes and
+  23547 fails.
+- 6 (the scan's fallback takes a file pushed out of its name, in a folder
+  read first, for new). Not changed. Related and done: an item found back
+  at the name it left is that item (the entry above).
+- 7, the review notes. Gone with their mechanisms: the stale in-memory
+  listing after a denied write ends (no listing is kept in memory any
+  more, `is_listed` reads the store) and the put-back that restarted the
+  quiet day (no quiet day). Standing: a server that holds two entries at
+  one name is asked about at every rest that finds a node stuck on it;
+  the store's consistency check with no mount rows; a restore whose
+  image lacks a folder (R22, as ruled).
+- 8 (the probe had no facts for btrfs). Done: `volume::expected::btrfs`
+  from the record measured on the build machine's disk (as ext4, but a
+  freed number was not seen handed out again), and the real-disk probe
+  test expects it there.
+
+## 2026-12-06: a look the types require; two ways to make a base; a stat before a delete on Hearth; an item back at its name is that item
+
+The design review's third change (its class H, the only true data-loss
+class: looks before acting and records after a crash).
+
+- The look is a value. `engine/exec/looks.rs`: the looks give a `Looked`
+  for the path they were asked about, when the item found there is the
+  pictured one; `rename_looked` and `exchange_looked` take it and consume
+  it. What the engine moves under a name it gave itself (a temporary
+  name, the middle name of a two-step rename, a parking name) goes
+  through `move_own`, which refuses any other source. The disk's two
+  moving calls, `Fs::rename_noreplace` and `Fs::exchange`, are forbidden
+  everywhere else by clippy.toml (`disallowed-methods`), so an operation
+  that renames without a look fails the build's lint step. The fake
+  disk's own helpers and the volume probe carry an `#[allow]` with their
+  reason.
+- A base is made in two ways only: `SyncedRow::of_disk` (from the
+  device's picture as read) and `SyncedRow::of_hearth` (from what Hearth
+  confirmed, with the file it was read from). No lint can forbid a row
+  literal, so a test reads the engine's and the planner's sources and
+  fails on one (`tests::looks_and_bases`). The store's codec and the
+  tests still build rows as data.
+- A stat before every delete on Hearth (`back_at_its_name`): the plan to
+  delete rests on the scanner's "missing, confirmed", which may be
+  minutes old. If something stands at the name the item left and the
+  store pictures no item there, nothing is removed: the folder is read
+  and the planner decides again.
+- So that this look changes the end and not only the order: an item the
+  scan finds at the name a known item left (its base in that folder, its
+  local picture gone, its entry still on Hearth, the same kind) is that
+  item, put back (`left_their_names`). This is how Nextcloud's client
+  and Dropbox see a file: the file at its path. Its content is compared
+  with the base like any change; equal, nothing is sent; changed, it
+  goes up as a version of the same entry. Before, it was a new item
+  beside the old one: the entry was deleted on Hearth and the same bytes
+  sent up as another entry, without its versions, links and id.
+
+## 2026-12-06: waits and listings are decided again whenever the engine would rest
+
+The design review's first change (its class A: wake-ups and labels kept
+by hand). The planner is a pure function of the store, so what a waiting
+or a listed item should do now can always be asked again; what the store
+records of it (a wait for a node, a listing) is only the answer of the
+last time it was asked.
+
+- When a planning pass finds nothing to plan, nothing in the journal and
+  no item missing whose removal is unconfirmed, every waiting node and
+  every listed node is put to the planner again, with nothing written
+  (`Engine::decided_otherwise_at_rest`). A node whose answer differs from
+  its record is planned by the next pass; only when none differs does
+  the engine rest (`rest_checked`, ended by any step that works).
+- "Differs" is written once, with the rule the pass itself uses for a
+  wait that ends a listing (`wait_ends_listing`). A node listed by a
+  step's outcome (Hearth or the disk refused it; the scan could not read
+  it) is not woken for an answer that would act or that is clean: those
+  are tried again by their own timers, never at every rest. Which
+  listings are the planner's own is kept as they are written
+  (`plan_listed`).
+- Gone, because the rest finds what they woke: the ways watched in memory
+  (`watching`, `watched_by`, the planner's `take_ways`), the reverse map
+  of name holders (`listed_for`), the once-per-stall flag and its test
+  counters, the wake of every node waiting for any operation at a new
+  listing, the wake of a node at the end of its own listing, the wake of
+  a mount's listed items when its folder is found removed, the start's
+  wake of the nodes waiting inside listings.
+- Whether a node is listed is read from the store (`is_listed`); the set
+  kept beside it (`with_problem`) is gone, with the seven places that
+  had to keep it in step.
+- Kept, as the fast path: a node marked dirty, listed or removed wakes
+  the nodes that wait for it, and a finished operation wakes those that
+  wait for any, in the same batch (`commit`). The marks that say "this
+  node's own pictures or surroundings changed" stay too (76 writes in the
+  engine, of 80 before): a clean node is not asked again at rest, only waiting and
+  listed ones are.
+
+Cost: one plan of each waiting and listed node per rest, and none while
+the engine works. A first sync is never at rest until its journal is
+empty.
+
+## 2026-12-06: one owner for what the engine remembers in memory
+
+The design review's second change (its class B: memory that outlives
+what it stood for). `engine/memory.rs`: `Engine::forget` ends everything
+kept in memory about what ended, for the three things that can end: an
+item (`Void::Item`, its node left the store), a past of Hearth
+(`Void::HearthPast`: a restore, a resync without history, a mount that
+left, a new instance) and the disk under the root (`Void::DiskPast`, a
+replaced root confirmed).
+
+- The function names every field of the engine in a pattern with no
+  rest, so a field added later does not compile until it is given its
+  group there. Three scenes fill every set and check each case.
+- `forget_node` and the lists of single removals in `drop_held_of_mount`
+  and `confirm_replaced_root` are that one call now.
+- Wider than before, on purpose: a new instance the person confirmed
+  (`forget_remote_history`) now ends every hold the old instance's
+  answers left (refusals, locks' ends, notes of rights, quotas, mounts
+  held back), which it did not; a mount's void past also ends its split
+  folder deletes, its answered removals and the cursor last acknowledged;
+  a replaced root also ends the read queues, the ignored names and the
+  old places of moved folders, which the full scan that follows builds
+  again.
+
+## 2026-12-06: mass removals are asked about once, as Nextcloud's client asks (R1 replaced)
+
+The owner's decision on the design review of 2026-12-06 ("I don't
+understand this mass change thing, just follow Dropbox/Nextcloud"). The
+guard of R1 is gone whole: the counts per mount and side kept in the
+store, the line of fifty and a quarter, the quiet day, the approvals
+carried item by item with their prints, the sweep and the turn-back of
+journalled operations, the count across passes.
+
+The pattern followed is Nextcloud's desktop client (`deleteFilesThreshold`
+in its sync engine, read as behaviour, no code taken): when one sync run
+would remove more than a set number of files, it stops before the first
+and asks once; "proceed" lets that run go; "restore" clears what it
+recorded as synced, so the files come back from the side that still has
+them. Here:
+
+- A planning pass counts the files its plan would remove, for the whole
+  root, both sides together: a file the device loses because Hearth no
+  longer holds its entry, a file Hearth loses because the person removed
+  it, every file below a folder removed on Hearth in one request. A pass
+  cut at the operations budget plans the rest of the dirty nodes for the
+  count before it journals anything. More than `Config::mass_change_count`
+  (100, Nextcloud's default) pauses with `PauseReason::MassChange`.
+- A replace is not counted (Hearth keeps versions; Nextcloud counts
+  removals only), nor a folder the person stopped syncing (Nextcloud
+  leaves selective sync out).
+- `Engine::approve_mass_change` lets exactly the removals shown go on,
+  each once, in memory: an answer ends with each removal done, with a
+  plan that decides otherwise for the item, when the engine next rests,
+  at a restart (the question is asked again), and with a restore of
+  Hearth (`void_mass_question`, the ruling on seed 23863, kept). Before
+  anything is planned on an answer every mount's feed is read to its end.
+- `Engine::keep_mass_change` is Nextcloud's "restore files": the base of
+  everything shown is dropped, nothing is removed, and the next plan makes
+  each item again on the side that lost it.
+
+Not taken from Nextcloud: its second trigger, "every file of the folder
+would be removed". It exists to catch a folder emptied or unmounted under
+the client; the root marker and the volume check already stop that here
+(I6), and with it removing the last file of a folder would ask every
+time. MEGA's client and Dropbox ask nothing before removals (MEGA moves
+what sync removes into a debris folder, Dropbox keeps removed files for
+its history); Hearth's trash and versions are that net here.
+
+What this gives up, knowingly: removals that arrive in several passes,
+each under the line, are never added up (Nextcloud does not add up
+several runs either), and nothing of a question survives a restart.
+
+## 2026-12-06: outside storage is synced like any folder (R56's exception removed)
+
+The owner's decision of the same day ("same thing for the outside
+storage stuff"). R56 kept the synced content a replace or a removal took
+in the computer's trash on a mount of kind `external` or `remote` without
+versions or without a trash, with a journalled state (`Trashing`), a
+listing where the computer has no trash (`no_trash`) and the person's
+"Remove". All of it is gone from the engine: on every mount the examined,
+synced content is removed (R55, Hearth is the source of truth), and
+`Engine::remove_without_trash` no longer exists.
+
+The pattern followed is Nextcloud's: external storage is asked about
+before it is synced (its `confirmExternalStorage`; here the mount's
+`prompt: ask` and `Engine::select_mount`, unchanged) and from then on is
+a folder like any other. MEGA and Dropbox have no separate rule for
+storage behind the server either. Unchanged: what the device has not
+sent is never taken away (I2: the compare under the temporary name, the
+conflict copy, the put back), and a move between an outside mount and
+another is still a removal and a creation, because the contract has no
+move across storages.
+
+Accepted risk, wider than R55's by exactly these mounts: what Hearth
+replaced or removed on an outside storage without versions or trash is
+kept nowhere once devices follow.
+
 ## 2026-12-06: the simulator's fresh range, second half (seeds 23803, 23577, 23466, 23686, 24037)
 
 Five engine faults on 539b9ac, each with a scene in

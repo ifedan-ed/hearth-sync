@@ -1,0 +1,183 @@
+//! The two rules of docs/decisions.md, 2026-12-06, "a look the types
+//! require; two ways to make a base; a stat before a delete on Hearth".
+
+use super::*;
+use crate::engine::Event;
+use crate::store::Store;
+
+/// The sources of the engine and the planner make a base only through
+/// `SyncedRow::of_disk` and `SyncedRow::of_hearth`: no literal of the row
+/// (which could carry a hash nobody read) stands in them. The disk's two
+/// moving calls are held to `engine/exec/looks.rs` by clippy.toml; this
+/// is the same hold for the base, which no lint can say.
+#[test]
+fn the_engine_and_the_planner_build_no_base_by_hand() {
+    let sources = [
+        ("engine/exec.rs", include_str!("../engine/exec.rs")),
+        (
+            "engine/exec/swap.rs",
+            include_str!("../engine/exec/swap.rs"),
+        ),
+        (
+            "engine/exec/looks.rs",
+            include_str!("../engine/exec/looks.rs"),
+        ),
+        ("engine/mod.rs", include_str!("../engine/mod.rs")),
+        ("engine/memory.rs", include_str!("../engine/memory.rs")),
+        (
+            "engine/plan_pass.rs",
+            include_str!("../engine/plan_pass.rs"),
+        ),
+        (
+            "engine/remote_sync.rs",
+            include_str!("../engine/remote_sync.rs"),
+        ),
+        ("engine/scan.rs", include_str!("../engine/scan.rs")),
+        ("engine/startup.rs", include_str!("../engine/startup.rs")),
+        ("engine/durable.rs", include_str!("../engine/durable.rs")),
+        ("engine/choose.rs", include_str!("../engine/choose.rs")),
+        ("engine/overlay.rs", include_str!("../engine/overlay.rs")),
+        ("plan/mod.rs", include_str!("../plan/mod.rs")),
+        ("plan/table.rs", include_str!("../plan/table.rs")),
+    ];
+    let literal = ["SyncedRow", " {"].concat();
+    for (name, text) in sources {
+        let at: Vec<usize> = text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| {
+                l.contains(&literal)
+                    && !l.contains("-> SyncedRow")
+                    && !l.trim_start().starts_with("//")
+            })
+            .map(|(i, _)| i + 1)
+            .collect();
+        assert_empty(&at.iter().map(|l| format!("{name}:{l}")).collect::<Vec<_>>());
+    }
+}
+
+/// A file the person removed and put back before the delete went to
+/// Hearth, with no news of it reaching the engine: the stat just before
+/// the request finds the name taken, nothing is removed on Hearth, and
+/// the folder's read shows the file is there.
+#[test]
+fn a_file_put_back_just_before_its_delete_on_hearth_is_not_deleted_there() {
+    let (mut w, mut e) = synced(
+        7101,
+        VolumeRules::LINUX,
+        &[(&["d", "a.txt"], b"a"), (&["d", "b.txt"], b"b")],
+    );
+    w.fs.remove(&["d", "a.txt"]);
+    e.notify(Event::WatcherOverflow);
+    // Up to the delete's operation in the journal, not yet sent.
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("readable")
+        .iter()
+        .any(|o| o.kind == crate::tree::OpKind::DeleteRemote)
+    {
+        steps += 1;
+        assert!(steps < BOUND, "the delete was never planned");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    // The person puts the file back; the watcher says nothing.
+    w.fs.write(&["d", "a.txt"], b"a");
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r.starts_with("delete")),
+        "{:?}",
+        &w.remote.log[from..]
+    );
+    assert_eq!(
+        w.remote.read_path(&["d", "a.txt"]).as_deref(),
+        Some(&b"a"[..])
+    );
+    assert_converged(&w, &e);
+}
+
+/// The same for a folder deleted in one request.
+#[test]
+fn a_folder_put_back_just_before_its_delete_on_hearth_is_not_deleted_there() {
+    let (mut w, mut e) = synced(
+        7102,
+        VolumeRules::LINUX,
+        &[(&["d", "a.txt"], b"a"), (&["keep.txt"], b"k")],
+    );
+    w.fs.remove(&["d", "a.txt"]);
+    w.fs.remove(&["d"]);
+    e.notify(Event::WatcherOverflow);
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("readable")
+        .iter()
+        .any(|o| o.kind == crate::tree::OpKind::DeleteRemoteFolder)
+    {
+        steps += 1;
+        assert!(steps < BOUND, "the folder's delete was never planned");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    w.fs.write(&["d", "a.txt"], b"a");
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r.starts_with("delete")),
+        "{:?}",
+        &w.remote.log[from..]
+    );
+    assert_eq!(
+        w.remote.read_path(&["d", "a.txt"]).as_deref(),
+        Some(&b"a"[..])
+    );
+    assert_converged(&w, &e);
+}
+
+/// A removal the person means goes to Hearth as before: the stat finds
+/// the name free.
+#[test]
+fn a_file_removed_on_the_device_is_still_deleted_on_hearth() {
+    let (mut w, mut e) = synced(
+        7103,
+        VolumeRules::LINUX,
+        &[(&["d", "a.txt"], b"a"), (&["d", "b.txt"], b"b")],
+    );
+    w.fs.remove(&["d", "a.txt"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert!(w.remote.read_path(&["d", "a.txt"]).is_none());
+    assert_converged(&w, &e);
+}
+
+/// What stands at the name a removed file left but is nothing a read
+/// would picture there (here a folder, where the item was a file, under a
+/// name the rules ignore) does not hold the delete back: it goes to
+/// Hearth, and the engine comes to rest (the review of this branch,
+/// blocking: the look turned the delete back at every step, for ever).
+#[test]
+fn something_no_read_pictures_at_the_name_does_not_hold_the_delete() {
+    let mut w = World::new(7104, VolumeRules::LINUX);
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.ignore = vec!["build/".into()];
+    let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
+    w.remote
+        .client_write(&["d", "build"], b"a file named build");
+    w.remote.client_write(&["d", "keep.txt"], b"k");
+    settle(&mut w, &mut e);
+    w.fs.remove(&["d", "build"]);
+    w.fs.write(&["d", "build", "out.o"], b"ignored");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert!(w.remote.read_path(&["d", "build"]).is_none());
+    assert_eq!(
+        w.remote.read_path(&["d", "keep.txt"]).as_deref(),
+        Some(&b"k"[..])
+    );
+}

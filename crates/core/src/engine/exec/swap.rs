@@ -505,7 +505,7 @@ impl<S: Store> Engine<S> {
             b.push(Write::MarkDirty(m.node));
             self.swap_refused.remove(&m.node);
             if m.ord > 0 {
-                self.clear_problem(m.node, &mut b);
+                self.clear_problem(m.node, &mut b)?;
             }
             if m.step != SwapStep::Move {
                 continue;
