@@ -65,3 +65,15 @@ fn review13_seed_73114() {
 fn span0_seed_1553() {
     assert_eq!(found(include_str!("review13_spans/1553.txt")), "");
 }
+
+/// Span 68000's seed 69077 on 4d9f947 (I10, `e2ee_required`). A
+/// stand-in fault. Under the encryption policy Phone-1's new folder `d14`
+/// in home's root is refused `e2ee_required`; another device then makes
+/// the file `d14`. Contract (p) refuses such a folder "while Hearth has
+/// no entry of that name there": from then on the folder meets Hearth's
+/// file at its name as any new folder does. The stand-in kept both ends
+/// listed `e2ee_required`.
+#[test]
+fn span68000_seed_69077() {
+    assert_eq!(found(include_str!("review13_spans/69077.txt")), "");
+}

@@ -456,6 +456,191 @@ fn m12_a_removal_cut_by_a_crash_follows_hearth_on_primary_storage() {
     }
 }
 
+/// The simulator's seed 23211 (R27 with R22 part 2): Hearth is restored,
+/// the device drops its row of `f` (`c5`, as on Hearth), and its disk
+/// denies `f`; then the row is written again. `read_first`: an engine
+/// step of the device began with `f` readable after the restore and
+/// before the deny, so the engine could observe `c5` there, and the row
+/// is true; without it the disk never let the engine read `f` since the
+/// base was lost, and the row is I3's.
+fn row_after_a_restore_and_a_deny(read_first: bool) -> Trace {
+    let synced = World {
+        hearth: vec![("f", "c5", 1)],
+        disk: vec![("f", "c5")],
+        synced: vec![("f", "c5", 1)],
+        ..World::default()
+    };
+    let dropped = World {
+        synced: Vec::new(),
+        ..synced.clone()
+    };
+    let deny = (fault(FaultOp::Deny("f".into())), synced.clone());
+    let read = (sends(home_read()), dropped.clone());
+    let mut steps = vec![(Event::Admin(AdminOp::Restore), synced.clone())];
+    if read_first {
+        steps.extend([read, (deny.0, dropped)]);
+    } else {
+        steps.extend([deny, read]);
+    }
+    steps.push((commit(), synced.clone()));
+    trace(&synced, steps)
+}
+
+#[test]
+fn sim_23211_a_file_read_before_its_path_was_denied_was_observed() {
+    clean(&row_after_a_restore_and_a_deny(true), Guarantee::I3);
+    one(
+        &row_after_a_restore_and_a_deny(false),
+        Guarantee::I3,
+        "only when the device's file and Hearth's entry both had it",
+    );
+}
+
+/// Review 14 on 1a2d41f, the control for 23211's `seen` cleared at a
+/// restore: the engine read `f` (`c5`) before Hearth was restored; after
+/// the restore the disk denies `f` before any engine step, the row is
+/// dropped and written again. The read before the restore is no
+/// observation since the base was lost (R22 part 2), so the row is I3's.
+#[test]
+fn review14_a_read_before_the_restore_observes_nothing_after_it() {
+    let synced = World {
+        hearth: vec![("f", "c5", 1)],
+        disk: vec![("f", "c5")],
+        synced: vec![("f", "c5", 1)],
+        ..World::default()
+    };
+    let dropped = World {
+        synced: Vec::new(),
+        ..synced.clone()
+    };
+    let t = trace(
+        &synced,
+        vec![
+            (sends(home_read()), synced.clone()),
+            (Event::Admin(AdminOp::Restore), synced.clone()),
+            (fault(FaultOp::Deny("f".into())), synced.clone()),
+            (sends(home_read()), dropped),
+            (commit(), synced.clone()),
+        ],
+    );
+    one(
+        &t,
+        Guarantee::I3,
+        "only when the device's file and Hearth's entry both had it",
+    );
+}
+
+/// Review 14's last mutant (`seen-person-kept`): what the engine could
+/// read stops counting once the person acts on the path. `f` (`c5`, as on
+/// Hearth, no row yet) is readable at an engine step, then denied; the
+/// person deletes it and makes it again with the same bytes, which the
+/// disk never lets the engine read; a row taken up for it is I3's.
+#[test]
+fn sim_23211_a_file_made_again_under_a_deny_was_not_observed() {
+    let start = World {
+        hearth: vec![("f", "c5", 1)],
+        disk: vec![("f", "c5")],
+        ..World::default()
+    };
+    let gone = World {
+        disk: Vec::new(),
+        ..start.clone()
+    };
+    let person = |act: Act| Event::Person {
+        side: Side::Device(DEVICE.into()),
+        act,
+        applied: true,
+    };
+    let t = trace(
+        &start,
+        vec![
+            (sends(home_read()), start.clone()),
+            (fault(FaultOp::Deny("f".into())), start.clone()),
+            (person(Act::Delete { path: "f".into() }), gone),
+            (
+                person(Act::Create {
+                    path: "f".into(),
+                    content: "c5".into(),
+                }),
+                start.clone(),
+            ),
+            (
+                commit(),
+                World {
+                    synced: vec![("f", "c5", 1)],
+                    ..start.clone()
+                },
+            ),
+        ],
+    );
+    one(
+        &t,
+        Guarantee::I3,
+        "only when the device's file and Hearth's entry both had it",
+    );
+}
+
+/// The simulator's seed 23547 (the lead's ruling): the person renames
+/// the engine's folder `.hearthsync` to `d8/d10`, and the engine's marker
+/// shows at `d8/d10/root` with bytes nobody saved: the engine wrote them
+/// whole in its own place, and the person's move keeps them whole (I4
+/// passes). `by_engine`: the twin, an engine step that shows the same
+/// unsaved bytes at a real name, a half-written file made visible, is
+/// I4's.
+fn engine_folder_moved_into_the_tree(by_engine: bool) -> Trace {
+    let start = World {
+        hearth: vec![("d8", "", 2)],
+        disk: vec![("d8", "")],
+        synced: vec![("d8", "", 2)],
+        ..World::default()
+    };
+    let moved = World {
+        disk: vec![("d8", ""), ("d8/d10", ""), ("d8/d10/root", "marker")],
+        ..start.clone()
+    };
+    let event = if by_engine {
+        disk_step("shown at a real name")
+    } else {
+        Event::Person {
+            side: Side::Device(DEVICE.into()),
+            act: Act::Rename {
+                from: ".hearthsync".into(),
+                to: "d8/d10".into(),
+            },
+            applied: true,
+        }
+    };
+    trace(&start, vec![(event, moved)])
+}
+
+#[test]
+fn sim_23547_the_engines_files_moved_by_the_person_are_whole() {
+    clean(&engine_folder_moved_into_the_tree(false), Guarantee::I4);
+    one(
+        &engine_folder_moved_into_the_tree(true),
+        Guarantee::I4,
+        "only whole, verified contents at real names",
+    );
+}
+
+/// R4 (review 14's finding 3, the control for 73114's rule): a synced
+/// file `f`, Hearth's entry of it at its own name, listed `name_clash`
+/// on the device. No other item in its folder has its name; the only
+/// entry under that name in the folder it wants on Hearth is its own,
+/// which is no clash, so the listing is untrue.
+#[test]
+fn r4_a_files_own_entry_at_its_name_is_no_clash() {
+    let listed = World {
+        listed: vec![(ListedAt::Device("f".into()), "name_clash")],
+        ..synced_f()
+    };
+    let t = trace(
+        &synced_f(),
+        vec![(commit(), listed.clone()), (Event::Settled, listed)],
+    );
+    one(&t, Guarantee::I10, "true of this item");
+}
+
 /// R52's accepted risk (behind-the-back-edit): on a mount with versions,
 /// the content a backend act replaced, taken away by the download of the
 /// content that act wrote, is reported apart, counted, and is no

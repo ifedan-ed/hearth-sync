@@ -4224,6 +4224,24 @@ impl World {
         // finding 5: listed in the round that met the delete, and in
         // none after it.)
         refused_copies.extend(sent.refused);
+        // Contract (p) refuses a folder "while Hearth has no entry of that
+        // name there": once another device's item has the name, the
+        // folder, still never sent (and not sent again until a policy item
+        // or a listing of home), waits as a name clash with that item, on
+        // both ends (R4; the span's seed 69077: another device's file
+        // `d14`).
+        let hearth_names = self.server.to_paths();
+        for p in &dev.e2ee_refused {
+            if hearth_names.get(p).is_some() {
+                for at in [ListedAt::Device(p.clone()), ListedAt::Hearth(p.clone())] {
+                    if let Some(why) = listed.get_mut(&at)
+                        && why == "e2ee_required"
+                    {
+                        *why = "name_clash".into();
+                    }
+                }
+            }
+        }
         // What holds its name on the device this round: the kept-back
         // items and the folders kept for them.
         blocked_nodes.extend(kept_folders);

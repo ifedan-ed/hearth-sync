@@ -519,6 +519,44 @@ Not yet done (next):
 6. Clippy with dependencies fails in crates/core on core-fix b0e8897
    (plan_pass.rs:705, `map(..).unwrap_or_default()`): the engine's; the
    simulator's own (`--no-deps`) is clean.
+## 2026-12-06: M12, review 13's red seeds, the simulator's 23211, review 14's findings (sync-model, branch model-fix-m12)
+
+Logs in .work/m12, each with its command as the first line.
+
+- M12 (the simulator's 36 `races/crash-to-computer-trash-*`): a removal
+  Hearth called for, cut by a crash with the file in the engine's
+  temporary place and finished after the restart, follows Hearth on
+  primary storage (R56). `m12_*` fails on baaa04f.
+- Seeds 72537 (a restore resyncs as after a lost database: an unread
+  file the person deletes is no act on Hearth's entry) and 73114
+  (`name_clash` is true where the item waits to go, R4): checker faults;
+  tests/review13_spans.rs fails on baaa04f.
+- Span 0's 1553 and the simulator's 23049, and r13b's 72554: R55's
+  file-by-file pass reads a file Hearth received by the row it stood for
+  when its person moved it (109037c; r13b's 3865388 is the same rule,
+  only its 72554 probe kept).
+- The simulator's 23211: a file the disk let the engine read since its
+  base was last lost was observed; a later deny does not make the row
+  untrue (`sim_23211_*` fails on 2d883bb). 23371 is the engine's (the
+  lead's ruling): the model stays.
+- Span 68000's 69077 (stand-in): a folder refused `e2ee_required` waits
+  as `name_clash` once another device's item has its name.
+- The simulator's fresh seeds on engine 539b9ac (.work/m12/u1-replay-*.log):
+  23427 (a lost database ends R6's watch), 23985 (a program's write is an
+  edit the rights may refuse), 24119/24239/24311/23711 (names the
+  engine's key joins and NTFS/FAT keeps apart: two permitted outcomes,
+  the window inexact), 23547 (I4: what the person moves out of the
+  engine's places is whole; `sim_23547_*` with its twin). 24062, 23595
+  and 23863 posted as engine questions.
+- Review 14's last mutants: `seen-restore-kept` and `seen-person-kept`
+  killed by their controls (mut-seen-*.log).
+- Review 14 (origin/review-model14): finding 1, the file-by-file pass
+  follows a file through the temporary place
+  (`review14_finding_*` fails on 7580c43); finding 2, its control kills
+  `moved-row-any-content` (mut-moved-row-any-content.log); finding 3,
+  `waits_to_move` dropped as redundant, `r4_a_files_own_entry_at_its_name_is_no_clash`
+  kills `clash-own-id-any` (mut-clash-own-id-any.log).
+
 ## 2026-12-06: the thirteenth review's NTFS letters, outside storage generated, mutants, 23103 on NFS (sync-model, branch model-fix-r13b, not merged)
 
 The review: origin/review-model13, docs/reviews/2026-12-06-model-delta-6.md.
@@ -552,6 +590,18 @@ Logs in .work/logs, each with its command as the first line.
   (`name_clash` and `read_only_edit`, Hearth's file never back) is reported
   on `nfs` as on `ntfs` (scratch-23103-2.log): no reading gives it; for the
   lead if that outcome was what the ruling meant.
+- Spans on edbe88b (.work/spans): 0 red on 1553, 72000 red on 72537 and
+  73114 (the other model author's) and 72554. 1553 was red the same on
+  baaa04f (model-fix .work/spans-baaa04f/span-0.log): a checker fault of
+  finding 1 as built there, `Removal::unreceived_taken` read the synced
+  row only at the file's present path, so a file whose folder (1553) or
+  own name (72554) its person changed offline read as one Hearth never
+  received when Hearth's delete took it. The row its person's moves took
+  it from now counts. The rule is model-fix-m12's 109037c (the same
+  reading, made there first); of this branch's 3865388 only the probe
+  `seed_72554_*` is kept (1553's is `span0_seed_1553` in
+  tests/review13_spans.rs). `seed_72554_*` fails on baaa04f
+  (seed72554-baaa04f.log) and passes here (seed72554-head-x86.log).
 
 ## 2026-12-06: Hearth is source of truth; span 68000's seeds; the simulator's model-only list (sync-model, branch model-fix, not merged)
 
