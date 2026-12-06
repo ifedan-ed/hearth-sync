@@ -39,7 +39,7 @@ use hearth_sync_core::ids::{Hash, Kind};
 use hearth_sync_core::ignore::IgnoreRules;
 use hearth_sync_core::names::{ENGINE_DIR, LocalPath, TEMP_SUFFIX};
 use hearth_sync_core::observe::{NodeView, Observation, ProblemView};
-use hearth_sync_core::tree::{ProblemKind, Side as TreeSide};
+use hearth_sync_core::tree::ProblemKind;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::disk::{RootState, SimDisk};
@@ -159,19 +159,6 @@ pub struct Witness {
     /// until then the device holds nothing of them and no settled point
     /// compares them.
     pub allowed_mounts: BTreeSet<String>,
-    /// Items (file ids) last seen at a real name inside a mount of kind
-    /// `external` or `remote`: when the engine takes one off the disk it
-    /// goes to the computer's trash (`outside_removals_trashed`).
-    outside_items: BTreeSet<u128>,
-    /// Files (file ids) the person moved into an `external` or `remote`
-    /// mount from elsewhere on the device, while Hearth holds no entry at
-    /// their place there: still home's entry until the engine carries the
-    /// move across the edge, so not yet among `outside_items`.
-    moved_in_unsent: BTreeSet<u128>,
-    /// Files (file ids) last seen at a real name outside every `external`
-    /// and `remote` mount: one found inside such a mount later was moved
-    /// in from there (`moved_in_unsent`).
-    home_items: BTreeSet<u128>,
     /// The database was deleted after a crash since the last settled
     /// point, so a crash may have left an operation in its swap window
     /// with nothing naming it any more (R24 (e)): until the next settled
@@ -234,25 +221,6 @@ pub struct Witness {
     /// refused 409 `exists` for, with no read of Hearth since
     /// (`planned_again_after_exists`).
     exists_refused: BTreeSet<String>,
-    /// Paths (NFC) whose item this device's person changed in content or
-    /// place, or whose change by the web or another device this device
-    /// heard of (`unheard`), since its last confirmation of a mass change
-    /// (`mass_change_window`, MQ12).
-    changed_since_confirmed: BTreeSet<String>,
-    /// Paths (NFC) whose item the web or another device changed in
-    /// content or place on Hearth, of which this device has not yet heard:
-    /// they join `changed_since_confirmed` at its next answer from
-    /// Hearth's feed or listing (`changes`, `tree`, `entry`). The lead's
-    /// ruling on quick 20619 (2026-12-05): an approved item counts afresh
-    /// only from the moment the device has heard of the change; what it
-    /// carries out under the approval before that is covered.
-    unheard: Vec<String>,
-    /// Of those, the ones the device has heard of since its last settled
-    /// point (`unheard` drained by a feed's answer): a file the web or
-    /// another device moved out of its mount is no file that is to stay
-    /// from then on, carried out or not (`files_to_stay`; the lead's ruling
-    /// (a) on R1's line, 2026-12-05).
-    heard: BTreeSet<String>,
     /// The lead's ruling on R-E2EE-MOVE (review 2026-12-01 P11): the
     /// synced items this device moved into a top folder refused
     /// `e2ee_required`, as the last settled point found them waiting, by
@@ -345,28 +313,6 @@ pub struct Witness {
     /// (`folder_deletes_keep_what_f_keeps`). Starts again with
     /// `taken_away`.
     unsynced_when_taken: BTreeSet<String>,
-    /// R1's count since the last confirmation of a mass change, or since
-    /// the engine's first start: per mount and side (`"device"` or
-    /// `"hearth"`), the files the engine removed or replaced there (by
-    /// the item on the device, by entry id on Hearth: one file counts
-    /// once, whatever happened to it), the most synced
-    /// files the mount had meanwhile, and whether the crossing was found
-    /// already (`mass_change_window`).
-    mass: BTreeMap<(String, &'static str), MassCount>,
-    /// The crossings the person said "go on" to, each with the files it
-    /// approved, that the engine has not acted on yet. A confirmation
-    /// starts a count again only when the engine took it: at the first
-    /// file it then removes or replaces there (`mass_restart_answered`).
-    /// An engine that asks again for the same mount and side before that
-    /// did not take the approval (`Engine::approve_mass_change` approves
-    /// one plan by its token; a plan that changed meanwhile is not it),
-    /// and the count stands (`mass_asked`; the review of 2026-12-04, F2:
-    /// the world restarted on every answer, and made up for it by adding
-    /// the ended window to every later pause's bound).
-    mass_answered: BTreeMap<(String, &'static str), (u64, BTreeSet<String>, i64)>,
-    /// The device's time (ns) at the last step that began with a removal of
-    /// that mount and side waiting in the journal (`journal_waiting`).
-    mass_waited: BTreeMap<(String, &'static str), i64>,
     /// The last of Hearth's refusals for a lock, a quota, an infection or
     /// a scanner that is down that this device RECEIVED for a write at
     /// each of Hearth's paths (NFC), with the owner whose quota the write
@@ -428,186 +374,6 @@ impl NoPermission {
         !self.answered || self.second
     }
 }
-
-/// A crossing a confirmation answers (`pause_is_due`): the mount, the
-/// side, how many files it approves, and which (keys as `MassCount::items`).
-pub type Approved = (String, &'static str, u64, BTreeSet<String>);
-
-/// The key of a synced file in R1's count on this side: the device's node
-/// on the device's side, Hearth's entry on Hearth's.
-fn mass_key(n: &NodeView, side: &str) -> Option<String> {
-    if side == "device" {
-        Some(format!("node {}", n.node.0))
-    } else {
-        n.remote.as_ref().map(|r| r.id.0.clone())
-    }
-}
-
-/// R1's line for a mount and side, read at every step (the lead's rulings
-/// on the mass-change guard, 2026-12-05): the files that are to stay. The
-/// mount's synced files now, with every file this window has already
-/// removed or replaced counted as there (it was when the count began:
-/// ruling (b), 400 files, 49 gone, 50 more planned is 99 against 100), less
-/// the files an approval is still removing, and less the files the web or
-/// another device moved out of the mount once the device has heard of the
-/// move, carried out or not (ruling (a)).
-/// The mount a node's synced base lies in: the mount of the top of its
-/// synced tree (its synced parents followed up). The lead's rulings on
-/// R1's line (2026-12-05, F1 and the model's eleventh review, finding 5):
-/// the line counts the files whose synced base is in the mount's synced
-/// tree; a move heard into the mount and not followed yet is not in the
-/// new mount's line. None for a node with no synced base, or a chain
-/// that does not end.
-fn synced_mount<'o>(obs: &'o Observation, n: &'o NodeView) -> Option<&'o str> {
-    n.synced.as_ref()?;
-    let mut cur = n;
-    for _ in 0..=obs.nodes.len() {
-        // A folder above with no synced base (a mount's root folder) is
-        // the top.
-        match cur.synced.as_ref().and_then(|s| s.parent) {
-            Some(p) => cur = obs.node(p)?,
-            None => return Some(cur.mount.0.as_str()),
-        }
-    }
-    None
-}
-
-fn files_to_stay(
-    w: &Witness,
-    hearth: &Hearth,
-    obs: &Observation,
-    mount: &str,
-    side: &str,
-    c: Option<&MassCount>,
-) -> u64 {
-    let moved_out_heard = |n: &NodeView| {
-        let elsewhere = n
-            .remote
-            .as_ref()
-            .and_then(|r| r.id.0.parse::<u64>().ok())
-            .and_then(|e| hearth.path_of(e))
-            .and_then(|at| hearth.split_path(&at).map(|(m, _)| m.id != mount))
-            .unwrap_or(false);
-        let at = n.local_path.as_ref().map(LocalPath::display);
-        elsewhere
-            && at.is_some_and(|at| {
-                let nfc: String = at.nfc().collect();
-                w.heard.iter().any(|h| within(&nfc, h))
-            })
-    };
-    let mut there: BTreeSet<String> = obs
-        .nodes
-        .iter()
-        .filter(|n| n.synced.as_ref().is_some_and(|s| s.kind == Kind::File))
-        // In the mount's synced tree, and still in the mount: a move out
-        // the engine knows of (the person's, or one heard from Hearth:
-        // ruling (a), both sides) takes a file out of the line.
-        .filter(|n| n.mount.0 == mount && synced_mount(obs, n) == Some(mount))
-        .filter(|n| !moved_out_heard(n))
-        .filter_map(|n| mass_key(n, side))
-        .collect();
-    let Some(c) = c else {
-        return there.len() as u64;
-    };
-    there.extend(c.items.iter().cloned());
-    let still_removing = c.approved_items.difference(&c.items).count() as u64;
-    (there.len() as u64).saturating_sub(still_removing)
-}
-
-/// The mounts and sides with an operation in the journal that would
-/// remove or replace one of their files (on the device's side `Download`,
-/// `DeleteLocal`, `RemoveLocalFolder`; on Hearth's `Upload`, `DeleteRemote`,
-/// `DeleteRemoteFolder`) that no approval of that mount and side covers:
-/// review-core13 F1/F2 and the lead's ruling N3 (2026-12-05, in its
-/// words): a count does not run out while counted, unapproved changes of
-/// it wait in the journal; an approval ends by its quiet day even if the
-/// removals it approved still wait (then the question is asked again).
-fn journal_waiting(w: &Witness, obs: &Observation) -> BTreeSet<(String, &'static str)> {
-    use hearth_sync_core::tree::OpKind;
-    let approved = |k: &(String, &'static str), item: &str| {
-        w.mass
-            .get(k)
-            .is_some_and(|c| c.approved_items.contains(item))
-            || w.mass_answered
-                .get(k)
-                .is_some_and(|(_, items, _)| items.contains(item))
-    };
-    obs.ops
-        .iter()
-        .filter_map(|op| {
-            let side = match op.kind {
-                OpKind::Download | OpKind::DeleteLocal | OpKind::RemoveLocalFolder => "device",
-                OpKind::Upload | OpKind::DeleteRemote | OpKind::DeleteRemoteFolder => "hearth",
-                _ => return None,
-            };
-            let n = obs.node(op.node)?;
-            let k = (n.mount.0.clone(), side);
-            match mass_key(n, side) {
-                Some(item) if approved(&k, &item) => None,
-                _ => Some(k),
-            }
-        })
-        .collect()
-}
-
-/// R1's quiet end (option (b)) as review-core13 F1/F2 rules it: a quiet
-/// day from the later of the count's last change carried out (the world
-/// counts a file when its removal is carried out) and the last step that
-/// found a removal of that mount and side waiting in the journal
-/// (`waited`): a count never runs out while its removals wait.
-fn quiet_since(last: Option<i64>, waited: Option<i64>, now_ns: i64) -> bool {
-    match last.max(waited) {
-        Some(since) => now_ns - since >= QUIET_DAY_NS,
-        None => false,
-    }
-}
-
-/// One mount and side's count in R1's window (`Witness::mass`).
-#[derive(Clone, Debug, Default)]
-struct MassCount {
-    /// The files removed or replaced so far.
-    items: BTreeSet<String>,
-    /// Of those, the ones whose content or place another side changed
-    /// after the confirmation that opened the window: a new decision,
-    /// never covered by what it approved (the lead's ruling on MQ12).
-    fresh: BTreeSet<String>,
-    /// The crossing was reported.
-    found: bool,
-    /// The files (keys as `items`) the confirmation that opened the window
-    /// approved: those the world's count found still to come on this side
-    /// when the pause was answered (`pause_is_due`). Another file removed
-    /// or replaced in the window is a new decision, counted afresh (the
-    /// lead's ruling MQ12, by identity); one of them not yet carried out is
-    /// no file that is to stay (`files_to_stay`).
-    approved_items: BTreeSet<String>,
-    /// How many files the confirmation that opened the window approved
-    /// for this mount and side: the plan the person waved through may
-    /// carry them out.
-    approved: u64,
-    /// The device's time on (ns) at the last removal or replace counted
-    /// here: a window ends after a quiet day of it (`QUIET_DAY_NS`).
-    last_ns: Option<i64>,
-    /// Files the person edited on this device while Hearth's replace of
-    /// them was already waiting on Hearth (`Witness::edited_over_waiting`):
-    /// the device may have planned and counted that replace before it saw
-    /// the edit, and such a count is not taken back when the edit is
-    /// then kept aside as a conflict copy (the lead's ruling, as for
-    /// quick 21253, 2026-12-05: R1's count is made from what the device
-    /// knows when it plans, and errs toward asking). So they may be
-    /// counted; the world's bound allows them (`world_mass_count`).
-    could: BTreeSet<String>,
-}
-
-/// R1 as the owner chose it (option (b), "fewer questions"): a mount and
-/// side's count also ends after at least 86,400 s with no removal or
-/// overwrite counted there, measured in elapsed time (never by wall-clock
-/// differences: a skew or a jump of the device's clock ends nothing). A
-/// slow delete spread over more than a quiet day is not one mass change;
-/// one within the window still is. The elapsed time is the device's time
-/// on (`SimClock::on_time_ns`): across a `reboot` only the time it was
-/// running counts. A pause already asking never runs out: that is the
-/// paused engine's own judge (`paused_step`: it stays paused).
-const QUIET_DAY_NS: i64 = 24 * 3600 * 1_000_000_000;
 
 impl Witness {
     /// A person's act on the device removed or replaced these contents.
@@ -676,63 +442,6 @@ impl Witness {
         }
     }
 
-    /// The person confirmed a mass change whose crossings are these
-    /// (mount, side, files): the count of each crossing it answers starts
-    /// again, with the files it approved, once the engine acts on it
-    /// (`mass_answered`), and no other count does (the lead's ruling R1W:
-    /// a settled point ends nothing either).
-    pub fn mass_confirmed(&mut self, approved: &[Approved]) {
-        self.changed_since_confirmed.clear();
-        for (mount, side, n, items) in approved {
-            self.mass_answered
-                .insert((mount.clone(), *side), (*n, items.clone(), self.now_ns));
-        }
-    }
-
-    /// The person edited on this device the synced file `item` ("node
-    /// <n>") of this mount while Hearth's replace of it was already
-    /// waiting on Hearth (`MassCount::could`).
-    pub fn edited_over_waiting(&mut self, mount: &str, item: String) {
-        self.mass
-            .entry((mount.to_owned(), "device"))
-            .or_default()
-            .could
-            .insert(item);
-    }
-
-    /// The engine removes or replaces a file of this mount on this side:
-    /// a confirmation waiting there was taken, and its count starts
-    /// again with the files the confirmation approved.
-    fn mass_restart_answered(&mut self, key: &(String, &'static str)) {
-        if let Some((approved, approved_items, _)) = self.mass_answered.remove(key) {
-            self.mass.insert(
-                key.clone(),
-                MassCount {
-                    approved_items,
-                    approved,
-                    ..MassCount::default()
-                },
-            );
-        }
-    }
-
-    /// The engine pauses for a mass change: a confirmation still waiting
-    /// for a mount and side this pause names approved nothing there (the
-    /// engine asks again before it removed anything), and that count
-    /// stands as it was.
-    pub fn mass_asked(&mut self, p: &PauseReason) {
-        let PauseReason::MassChange(v) = p else {
-            return;
-        };
-        for i in &v.items {
-            let side = match i.side {
-                TreeSide::Local => "device",
-                TreeSide::Remote => "hearth",
-            };
-            self.mass_answered.remove(&(i.mount.0.clone(), side));
-        }
-    }
-
     /// Hearth was restored or rebuilt: the device resyncs without history
     /// (R22), and its operations in flight are dropped, a swap of names
     /// among them (R53 point 6).
@@ -795,26 +504,6 @@ impl Witness {
         self.moved_from.clear();
         self.put.clear();
         self.unsynced_when_taken.clear();
-    }
-
-    /// A new engine started on an empty database: its first start, from
-    /// which every count of R1 starts.
-    pub fn mass_first_start(&mut self) {
-        self.mass.clear();
-        self.mass_answered.clear();
-    }
-
-    /// This device's person changed the content or the place of the item
-    /// at this path (others' changes go through `others_changed`).
-    pub fn item_changed(&mut self, path: &str) {
-        self.changed_since_confirmed.insert(path.nfc().collect());
-    }
-
-    /// The web or another device changed the item at this path on Hearth
-    /// (content or place): this device hears of it at its next read of
-    /// Hearth (`unheard`).
-    pub fn others_changed(&mut self, path: &str) {
-        self.unheard.push(path.nfc().collect());
     }
 
     /// The person made a folder, or moved one into place (its disk item).
@@ -1087,7 +776,6 @@ impl Witness {
     /// The settled point is passed: what was only true "since the last
     /// one" starts again.
     fn settled(&mut self) {
-        self.heard.clear();
         self.blocked.clear();
         self.blocked_files.clear();
         self.altered = false;
@@ -1160,10 +848,6 @@ pub struct StepFacts<'a> {
     /// content Hearth replaced or removed, by a change another side made,
     /// is no loss (I1). Content Hearth never had stays protected.
     pub hearth_took: &'a BTreeMap<Hash, BTreeSet<String>>,
-    /// Of those, the contents that left an outside storage (`external`,
-    /// `remote`): R55 as the owner amended it (2026-12-06) keeps the
-    /// computer's trash there, so I1 still holds them.
-    pub outside_took: &'a BTreeSet<Hash>,
     /// The requests the step made, in order.
     pub requests: &'a [Logged],
     /// The items (file ids) this device's person moved or renamed since
@@ -1179,10 +863,6 @@ pub struct StepFacts<'a> {
     /// temporary name and lost in the same step is in neither `before`
     /// nor `after`: the mutant local-delete-unchecked).
     pub written_meanwhile: &'a [DiskFile],
-    /// R1's thresholds: more than this many files...
-    pub mass_change_count: u64,
-    /// ...and more than this many per mille of the mount's synced files.
-    pub mass_change_per_mille: u64,
     /// The device's ignore patterns (`Config::ignore`): a place sync
     /// ignores is no place of a synced item (R16).
     pub ignore: &'a [String],
@@ -1216,13 +896,6 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     for l in f.requests {
         if told(l) {
             w.mounts_answered();
-        }
-        // An answer of Hearth's feed or listing: the device has heard of
-        // what others changed there (`Witness::unheard`).
-        if matches!(l.name, "changes" | "tree" | "entry") && matches!(l.outcome, Outcome::Done) {
-            let heard = std::mem::take(&mut w.unheard);
-            w.heard.extend(heard.iter().cloned());
-            w.changed_since_confirmed.extend(heard);
         }
         let Some(path) = &l.path else { continue };
         match &l.outcome {
@@ -1267,8 +940,6 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     folder_deletes_follow_a_person(w, f, &mut out);
     copy_before_delete_across_the_edge(f, &mut out);
     planned_again_after_exists(w, f, &mut out);
-    outside_removals_trashed(w, f, &mut out);
-    mass_change_window(w, f, &mut out);
     i11_synced_files_survive_a_power_cut(f, &on_disk, &mut out);
     if let Some(obs) = f.after_obs {
         i5(obs, f, &mut out);
@@ -1412,13 +1083,12 @@ fn parked_node(p: &LocalPath) -> Option<u64> {
 /// disk name it) that a change made on Hearth by another side (the web,
 /// the operator, another device) took out of Hearth's files, versions and
 /// trash is no loss when the device takes Hearth's state. A content Hearth
-/// never received is never covered: it is not in `hearth_took`. R55 as the
-/// owner amended it the same day: on outside storage (`external`,
-/// `remote`) the device keeps the computer's trash, so a content that left
-/// one is still held to I1 (`outside_took`).
+/// never received is never covered: it is not in `hearth_took`. On every
+/// mount: outside storage (`external`, `remote`) is synced like any
+/// folder (the engine's docs/decisions.md, 2026-12-06, which took R56's
+/// computer trash back).
 fn taken_by_hearth(f: &StepFacts<'_>, synced: &BTreeSet<Hash>, h: Hash) -> bool {
     synced.contains(&h)
-        && !f.outside_took.contains(&h)
         && f.hearth_took
             .get(&h)
             .is_some_and(|who| who.iter().any(|d| d != f.device))
@@ -1762,133 +1432,6 @@ fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Fo
                     ),
                 ));
             }
-        }
-    }
-}
-
-/// R1 as the plan words it and the lead ruled it (R1W): "between two
-/// confirmations, an engine that is not paused never removes or replaces
-/// more than that in one mount on one side". Counted from the last
-/// confirmation or the engine's first start; a settled point does not end
-/// the window. On the device: a synced file at a real name before the
-/// step whose content is at no real name of that file after it (removed
-/// or replaced), by file id. On Hearth: every file content a request of
-/// the step removed (a replace, a delete, each file of a folder's delete),
-/// by entry id. R1's line is the files that are to stay (`files_to_stay`).
-/// Found once per window, at the step that crosses both thresholds. A
-/// count, and an answer not yet taken, ends with its quiet day
-/// (`quiet_since`), judged at the step's start before the step's own
-/// journal is read.
-#[allow(clippy::many_single_char_names)] // the module's own short names: w, f, n a node, p its path, s its base, x a file
-fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
-    // The quiet end, by what the steps before this one found waiting; then
-    // what waits now (review-core13 F1/F2).
-    let now = f.now_ns;
-    let waited = w.mass_waited.clone();
-    w.mass
-        .retain(|k, c| !quiet_since(c.last_ns, waited.get(k).copied(), now));
-    w.mass_answered
-        .retain(|k, (_, _, at)| !quiet_since(Some(*at), waited.get(k).copied(), now));
-    for k in journal_waiting(w, f.before_obs) {
-        w.mass_waited.insert(k, now);
-    }
-    let after: BTreeMap<u128, (&LocalPath, Hash)> = f
-        .after
-        .iter()
-        .filter(|x| !engine_path(&x.path))
-        .map(|x| (x.file_id.id, (&x.path, x.hash)))
-        .collect();
-    // (mount, side, the item's id, its path): what this step removed or
-    // replaced.
-    let mut counted: Vec<(String, &'static str, String, String)> = Vec::new();
-    for n in &f.before_obs.nodes {
-        let (Some(p), Some(s)) = (&n.local_path, &n.synced) else {
-            continue;
-        };
-        if s.kind != Kind::File {
-            continue;
-        }
-        let Some(x) = f.before.iter().find(|x| x.path == *p) else {
-            continue;
-        };
-        let kept = after.get(&x.file_id.id).is_some_and(|(_, h)| *h == x.hash);
-        if !kept && f.root_before == RootState::Present && f.disk.root_state() == RootState::Present
-        {
-            // By the item, not by its file id: a file replaced (a new
-            // file at its name) and later removed is one file of R1's
-            // count, not two (the lead's ruling, 2026-12-02: R1 counts
-            // files, and E31 counts a file once).
-            counted.push((
-                n.mount.0.clone(),
-                "device",
-                format!("node {}", n.node.0),
-                x.path.display(),
-            ));
-        }
-    }
-    for l in f.requests {
-        if !matches!(l.outcome, Outcome::Done | Outcome::AnswerLost) {
-            continue;
-        }
-        for r in &l.removed {
-            if l.content == Some(r.hash) {
-                continue;
-            }
-            let mount = f
-                .before_obs
-                .nodes
-                .iter()
-                .find(|n| n.remote.as_ref().is_some_and(|x| x.id.0 == r.id))
-                .map(|n| n.mount.0.clone());
-            if let Some(m) = mount {
-                counted.push((m, "hearth", r.id.clone(), r.path.clone()));
-            }
-        }
-    }
-    for (mount, side, id, path) in counted {
-        let nfc: String = path.nfc().collect();
-        let changed = w
-            .changed_since_confirmed
-            .iter()
-            .any(|c| within(&nfc, c) || within(c, &nfc));
-        let key = (mount.clone(), side);
-        w.mass_restart_answered(&key);
-        {
-            let c = w.mass.entry(key.clone()).or_default();
-            c.last_ns = Some(f.now_ns);
-            // A file the approval did not show is a new decision too (MQ12).
-            if changed || (c.approved > 0 && !c.approved_items.contains(&id)) {
-                c.fresh.insert(id.clone());
-            }
-            c.items.insert(id);
-        }
-        let total = files_to_stay(
-            w,
-            f.hearth_now,
-            f.before_obs,
-            &mount,
-            side,
-            w.mass.get(&key),
-        );
-        let Some(c) = w.mass.get_mut(&key) else {
-            continue;
-        };
-        // What the confirmation approved covers only the items unchanged
-        // since it; a changed one counts afresh (the lead on MQ12).
-        let fresh = c.fresh.len() as u64;
-        let n = (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh;
-        if !c.found
-            && n > f.mass_change_count
-            && n.saturating_mul(1000) > total.saturating_mul(f.mass_change_per_mille)
-        {
-            c.found = true;
-            out.push(found(
-                "pause",
-                None,
-                format!(
-                    "{n} files of mount {mount} removed or replaced on {side} since the last confirmation, of {total} to stay, with no pause (R1)"
-                ),
-            ));
         }
     }
 }
@@ -2312,95 +1855,6 @@ fn there_when(f: &StepFacts<'_>, i: usize, at: &str) -> BTreeSet<Hash> {
     there
 }
 
-/// R52 for storage outside the primary store (plan 3.17: "outside
-/// storages mounted into Hearth, which have neither versions nor trash:
-/// files deleted or replaced there go to the computer's own Trash"; R56:
-/// one with versions or a trash keeps them itself, and the device follows
-/// Hearth there): an
-/// item the engine takes off the disk that was last at a real name inside
-/// an `external` or `remote` mount is in the computer's trash, by the
-/// item's own content, whether a delete or a replace took it, unless the
-/// person pressed "Remove" on it (`no_trash`). Stricter than I1, which a
-/// copy of the same bytes elsewhere satisfies. A power cut's undoing is
-/// I1's and I11's to judge.
-///
-/// A file the person moved into such a mount from elsewhere on the device
-/// is not yet the outside storage's: it is home's entry until the engine
-/// carries the move across the edge (9.5: "an upload or a copy there and
-/// a delete here"), and what a replace takes from it before then is
-/// home's synced content, which home's versions keep. I1 judges it, as it
-/// judges an item moved out; it joins once Hearth holds an entry at its
-/// place in the mount (quick 20668 on c176228: the web's newer content
-/// downloaded into such a file before its upload there).
-fn outside_removals_trashed(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
-    let after: BTreeMap<u128, &DiskFile> = f.after.iter().map(|x| (x.file_id.id, x)).collect();
-    if !f.power_cut {
-        let trashed = f.disk.trash_hashes();
-        for x in f.before {
-            let id = x.file_id.id;
-            if !w.outside_items.contains(&id) || after.contains_key(&id) {
-                continue;
-            }
-            // R56 (2026-12-06): an outside storage with versions or a trash
-            // keeps what it replaces or removes itself; there the device
-            // follows Hearth, and I1 judges the content by Hearth's copy.
-            let path = x.path.display();
-            let kept_by_its_mount =
-                f.hearth.contains(&x.hash)
-                    && f.hearth_now.state.mounts.iter().any(|m| {
-                        m.is_outside() && (m.versions || m.trash) && within(&path, &m.path)
-                    });
-            if !trashed.contains(&x.hash)
-                && !w.removed_by_choice.contains(&x.hash)
-                && !kept_by_its_mount
-            {
-                out.push(found(
-                    "R52",
-                    Some(x.path.display()),
-                    format!(
-                        "content {} of an item on outside storage was taken off the disk and is not in the computer's trash",
-                        x.hash
-                    ),
-                ));
-            }
-        }
-    }
-    // What the next step judges: the items at a real name in an outside
-    // mount now (an item a person moved out of one is judged by I1
-    // alone), but for a file moved in from elsewhere on the device, which
-    // waits until Hearth holds an entry at its place there.
-    w.outside_items.retain(|id| after.contains_key(id));
-    w.moved_in_unsent.retain(|id| after.contains_key(id));
-    let home_before = std::mem::take(&mut w.home_items);
-    for x in f.after {
-        if engine_path(&x.path) {
-            continue;
-        }
-        let id = x.file_id.id;
-        let path = x.path.display();
-        if f.hearth_now.outside_mount_at(&path).is_none() {
-            w.outside_items.remove(&id);
-            w.moved_in_unsent.remove(&id);
-            w.home_items.insert(id);
-            continue;
-        }
-        if w.outside_items.contains(&id) {
-            continue;
-        }
-        let moved_in = w.moved_in_unsent.contains(&id) || home_before.contains(&id);
-        let held_there = f
-            .hearth_now
-            .at_path(&path.nfc().collect::<String>())
-            .is_some();
-        if moved_in && !held_there {
-            w.moved_in_unsent.insert(id);
-        } else {
-            w.moved_in_unsent.remove(&id);
-            w.outside_items.insert(id);
-        }
-    }
-}
-
 /// R26, the device's half (contract 10.5): when a finish is refused for
 /// the target or the conditions (404, 409 `exists`, 412) the device plans
 /// again, and it aborts the session before the new plan's first request,
@@ -2699,180 +2153,39 @@ pub fn paused_step(
     out
 }
 
-/// What the world itself counts for one crossing a mass-change pause
-/// names: the files of the mount removed or replaced on that side since
-/// the last confirmation (`Witness::mass`), and the synced files of the
-/// mount the plan could still remove or replace there, read from the disk
-/// and from Hearth and not from the engine's numbers. On Hearth's side: a
-/// synced file the device no longer has with its synced content (a delete
-/// or an edit to send). On the device's side: a synced file whose entry
-/// Hearth no longer has with that content. An upper bound: a file counted
-/// here need not be in the plan. What the last confirmation the engine
-/// took approved is taken off, as R1's own count takes it off; a
-/// confirmation the engine did not take restarted nothing (quick 111 of
-/// the model's seeds on d6c6115: 10 carried out before the first pause,
-/// 43 still to come, the plan changed under the confirmation and the
-/// engine asked again naming 53). So a crossing the world's count does
-/// not reach is none. On the device's side the files so far also hold an
-/// edit of the person's kept aside where Hearth's replace of the file
-/// was already waiting when the person made it (`MassCount::could`: the
-/// device may have counted it before it saw the edit). Returns the files
-/// removed or replaced so far and not approved, those that still could
-/// be (their keys: what a confirmation approves), and R1's line, the files
-/// that are to stay (`files_to_stay`).
-fn world_mass_count(
-    w: &Witness,
-    obs: &Observation,
-    disk: &SimDisk,
-    hearth: &Hearth,
-    mount: &str,
-    side: &'static str,
-) -> (u64, BTreeSet<String>, u64) {
-    let on_disk = person_view(disk);
-    let on_hearth = hearth.person_tree();
-    let synced: Vec<&NodeView> = obs
-        .nodes
-        .iter()
-        .filter(|n| n.mount.0 == mount && n.synced.as_ref().is_some_and(|s| s.kind == Kind::File))
-        .collect();
-    let pending: BTreeSet<String> = synced
-        .iter()
-        .filter(|n| {
-            let base = n.synced.as_ref().and_then(|s| s.hash);
-            if side == "hearth" {
-                let here = n
-                    .local_path
-                    .as_ref()
-                    .and_then(|l| on_disk.get(&l.display()));
-                here.copied().flatten() != base || base.is_none()
-            } else {
-                let entry = n.remote.as_ref().and_then(|r| r.id.0.parse::<u64>().ok());
-                let there = entry
-                    .and_then(|e| hearth.path_of(e))
-                    .and_then(|at| on_hearth.get(&at).copied().flatten());
-                there.map(|(hash, _)| hash) != base || base.is_none()
-            }
-        })
-        .filter_map(|n| mass_key(n, side))
-        .collect();
-    // A count with nothing counted for a quiet day has ended (R1, option
-    // (b)), though the world forgets it only when it counts the next file.
-    let count = w.mass.get(&(mount.to_owned(), side)).filter(|c| {
-        let waited = w.mass_waited.get(&(mount.to_owned(), side)).copied();
-        !quiet_since(c.last_ns, waited, w.now_ns)
-    });
-    let done = count.map_or(0, |c| {
-        let fresh = c.fresh.len() as u64;
-        // An edit kept aside that the device may have counted before it
-        // saw it (`MassCount::could`), unless counted already.
-        let could = c
-            .could
-            .iter()
-            .filter(|k| !c.items.contains(*k) && !pending.contains(*k))
-            .count() as u64;
-        (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh + could
-    });
-    (
-        done,
-        pending,
-        files_to_stay(w, hearth, obs, mount, side, count),
-    )
-}
-
-/// A mass-change pause names only crossings: every mount and side it
-/// names is over the thresholds (R1: more than 50 files and more than a
-/// quarter), by the engine's own numbers and by the world's own count
-/// (`world_mass_count`; the delta review of 2026-12-04, B3: the test
-/// asked that any named item be over, by the engine's numbers alone, so
-/// an engine that named every count above zero passed, and its
-/// confirmation restarted them all). Returns the findings, and the
-/// crossings the world agrees with, each with the files a confirmation
-/// approves there (the engine's count, and no more than could still be
-/// removed or replaced): what `Witness::mass_confirmed` restarts, and
-/// nothing else. With no observation of the engine (`obs` none: the observation
-/// failed) the world has no count, and the engine's numbers are judged
-/// alone.
+/// A mass-removal pause is due by the engine's own numbers: the files it
+/// names, with those it says it removed before in the same run, are more
+/// than `Config::mass_change_count`, and it names something
+/// (docs/decisions.md of the engine, 2026-12-06: mass removals are asked
+/// about once, as Nextcloud's client asks). The world keeps no count of
+/// its own any more: the rule is of one run of the engine (from one rest
+/// to the next), which the world does not see, and R1's count per mount
+/// and side with its quiet day and approvals is gone with the rule.
 #[must_use]
-pub fn pause_is_due(
-    w: &Witness,
-    p: &PauseReason,
-    cfg: &Config,
-    obs: Option<&Observation>,
-    disk: &SimDisk,
-    hearth: &Hearth,
-) -> (Vec<Found>, Vec<Approved>) {
+pub fn pause_is_due(p: &PauseReason, cfg: &Config) -> Vec<Found> {
     let PauseReason::MassChange(v) = p else {
-        return (Vec::new(), Vec::new());
-    };
-    let over = |count: u64, total: u64| {
-        count > cfg.mass_change_count
-            && count.saturating_mul(1000) > total.saturating_mul(cfg.mass_change_per_mille)
+        return Vec::new();
     };
     let mut out = Vec::new();
-    let mut agreed = Vec::new();
     if v.items.is_empty() {
         out.push(found(
             "pause",
             None,
-            "paused for a mass change that names nothing".into(),
+            "paused for a mass removal that names nothing".into(),
         ));
     }
-    for i in &v.items {
-        let side = match i.side {
-            TreeSide::Local => "device",
-            TreeSide::Remote => "hearth",
-        };
-        // A count above the mount's own number of files counts some file
-        // more than once (R1 counts files; quick seed 101: one file
-        // counted 51 times, one per pass).
-        if i.count > i.total {
-            out.push(found(
-                "pause",
-                None,
-                format!(
-                    "paused for a mass change counting {} files of a mount that has {}: {:?}",
-                    i.count, i.total, i.examples
-                ),
-            ));
-            continue;
-        }
-        if !over(i.count, i.total) {
-            out.push(found(
-                "pause",
-                None,
-                format!(
-                    "paused for a mass change naming mount {} on {side}, which by its own numbers is not over the thresholds: {} of {}",
-                    i.mount.0, i.count, i.total
-                ),
-            ));
-            continue;
-        }
-        let Some(obs) = obs else {
-            agreed.push((i.mount.0.clone(), side, i.count, BTreeSet::new()));
-            continue;
-        };
-        let (done, still, total) = world_mass_count(w, obs, disk, hearth, &i.mount.0, side);
-        let pending = still.len() as u64;
-        let count = done + pending;
-        if over(count, total) {
-            // The confirmation approves what is still to come, no more:
-            // the engine's count less what it removed already in this
-            // window (R1 lets the first files go before it asks), and no
-            // more than could still be removed.
-            let to_come = i.count.saturating_sub(done).min(pending);
-            agreed.push((i.mount.0.clone(), side, to_come, still));
-        } else {
-            out.push(found(
-                "pause",
-                None,
-                format!(
-                    "paused for a mass change naming mount {} on {side} with {} of {}, where at most {count} of {total} files were or could be removed or replaced since the last confirmation",
-                    i.mount.0, i.count, i.total
-                ),
-            ));
-        }
+    let named: u64 = v.items.iter().map(|i| i.count).sum();
+    if v.removed_before.saturating_add(named) <= cfg.mass_change_count {
+        out.push(found(
+            "pause",
+            None,
+            format!(
+                "paused for a mass removal of {named} files after {} removed, which is not over the line of {}",
+                v.removed_before, cfg.mass_change_count
+            ),
+        ));
     }
-    (out, agreed)
+    out
 }
 
 // ----- quiet ---------------------------------------------------------------------
@@ -5003,6 +4316,9 @@ pub fn disk_change(before: &[DiskFile], after: &[DiskFile]) -> String {
 }
 
 #[cfg(test)]
+// The judges' tests move files on the simulated disk as an engine's step
+// would, to show each judge what it must find (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use crate::rng::SimRng;
@@ -5333,7 +4649,6 @@ mod tests {
         // judges have nothing to say here.
         let hearth_now = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
         let took = TOOK.with(|t| t.borrow().clone());
-        let outside = OUTSIDE.with(|t| t.borrow().clone());
         step(
             w,
             &StepFacts {
@@ -5354,11 +4669,8 @@ mod tests {
                 unverified: &unverified,
                 let_go,
                 hearth_took: &took,
-                outside_took: &outside,
                 requests,
                 person_moves: &BTreeSet::new(),
-                mass_change_count: 50,
-                mass_change_per_mille: 250,
                 ignore: &[],
                 replaced_meanwhile: &BTreeSet::new(),
                 written_meanwhile: &[],
@@ -5375,10 +4687,6 @@ mod tests {
         /// (`StepFacts::hearth_took`).
         static TOOK: std::cell::RefCell<BTreeMap<Hash, BTreeSet<String>>> =
             const { std::cell::RefCell::new(BTreeMap::new()) };
-        /// What left an outside storage, for the helpers
-        /// (`StepFacts::outside_took`).
-        static OUTSIDE: std::cell::RefCell<BTreeSet<Hash>> =
-            const { std::cell::RefCell::new(BTreeSet::new()) };
     }
 
     fn kinds(found: &[Found]) -> Vec<&'static str> {
@@ -5473,10 +4781,6 @@ mod tests {
         assert_none(&judge(&synced, "Desk"));
         assert_eq!(judge(&synced, "Lap"), ["I1"], "this device's own change");
         assert_eq!(judge(&obs(&[]), "hearth"), ["I1"], "never synced here");
-        // R55 as amended: outside storage keeps the computer's trash.
-        OUTSIDE.with(|t| t.borrow_mut().insert(Hash::of(b"mine")));
-        assert_eq!(judge(&synced, "hearth"), ["I1"], "left an outside storage");
-        OUTSIDE.with(|t| t.borrow_mut().clear());
     }
 
     /// I1 since R52: a file the engine takes away from its temporary name
@@ -5883,91 +5187,6 @@ mod tests {
         assert!(by_nobody(&mut w));
         w.person_moved("a", "b");
         assert!(!by_nobody(&mut w));
-    }
-
-    /// R1 as ruled (R1W): more than R1's thresholds removed in one mount on
-    /// one side between two confirmations, without a pause, is found, also
-    /// when a settled point falls between; a confirmation starts the count
-    /// again.
-    #[test]
-    fn a_mass_removal_without_a_pause_is_found_across_settled_points() {
-        let names: Vec<String> = (0..60).map(|i| format!("f{i}")).collect();
-        let setup = || {
-            let mut d = disk();
-            for n in &names {
-                d.person_write(&p(n), n.as_bytes(), 0).unwrap();
-            }
-            d
-        };
-        let all: Vec<&str> = names.iter().map(String::as_str).collect();
-        let contents: Vec<&[u8]> = names.iter().map(String::as_bytes).collect();
-        // Removes names[from..to] in one step and judges it.
-        let remove = |w: &mut Witness, d: &mut SimDisk, from: usize, to: usize| {
-            let before = d.files();
-            // Each file keeps its node from step to step (R1 counts by the
-            // item): the nodes of the names left, numbered from `from`.
-            let mut base = recorded_as_on_disk(d, &all[from..]);
-            for node in &mut base.nodes {
-                node.node.0 += from as u64;
-            }
-            for n in &names[from..to] {
-                assert!(d.rogue_remove(&p(n)));
-            }
-            kinds(&judged(
-                w,
-                d,
-                &before,
-                &base,
-                &[],
-                RootState::Present,
-                &contents,
-            ))
-        };
-        let mut d = setup();
-        let mut w = Witness::default();
-        assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
-        w.settled();
-        assert_eq!(remove(&mut w, &mut d, 30, 51), ["pause"]);
-        let mut d = setup();
-        let mut w = Witness::default();
-        assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
-        // A confirmation of another mount's crossing restarts nothing here.
-        w.mass_confirmed(&[("share:1".to_owned(), "device", 51, BTreeSet::new())]);
-        assert_eq!(remove(&mut w, &mut d, 30, 51), ["pause"]);
-        // A confirmation that answers no mass-change crossing (a `confirm`
-        // with no such pause standing, the lead's ruling on MR2) restarts
-        // nothing: only a pause's own crossings end a window.
-        let mut d = setup();
-        let mut w = Witness::default();
-        assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
-        w.mass_confirmed(&[]);
-        w.mass_confirmed(&[]);
-        assert_eq!(remove(&mut w, &mut d, 30, 51), ["pause"]);
-        let mut d = setup();
-        let mut w = Witness::default();
-        assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
-        w.mass_first_start();
-        assert_eq!(remove(&mut w, &mut d, 30, 51), Vec::<&str>::new());
-        // A confirmation approves the plan it answered, and no more.
-        let mut d = setup();
-        let mut w = Witness::default();
-        // The files it showed: the first 51 (nodes numbered from 1).
-        let shown = (1..=51).map(|i| format!("node {i}")).collect();
-        w.mass_confirmed(&[("home".to_owned(), "device", 51, shown)]);
-        assert_eq!(remove(&mut w, &mut d, 0, 51), Vec::<&str>::new());
-        assert_eq!(remove(&mut w, &mut d, 51, 60), Vec::<&str>::new());
-        // R1, option (b): at least 86,400 s with nothing counted on that
-        // mount and side ends the count; within the day it runs on.
-        let day = 86_400 * 1_000_000_000;
-        for (gap, want) in [(day, Vec::<&str>::new()), (day - 1, vec!["pause"])] {
-            let mut d = setup();
-            let mut w = Witness::default();
-            NOW_NS.with(|t| t.set(0));
-            assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
-            NOW_NS.with(|t| t.set(gap));
-            assert_eq!(remove(&mut w, &mut d, 30, 51), want, "a gap of {gap} ns");
-        }
-        NOW_NS.with(|t| t.set(0));
     }
 
     /// I2 since R52: unsynced content is never left only in the computer's
@@ -6990,80 +6209,6 @@ mod tests {
         );
     }
 
-    /// R1W and MR2 (the delta review of 2026-12-04, B3): a pause names
-    /// only crossings. Home's 60 synced files are gone from Hearth, a
-    /// crossing by the world's own count; in the share 40 of 100 were
-    /// removed since the last confirmation and nothing more is to come.
-    /// A pause that names the share too is refused, by the engine's own
-    /// numbers where they are under the thresholds and by the world's
-    /// count where the engine's are not; and only home's count is the
-    /// confirmation's to restart.
-    #[test]
-    fn a_pause_names_only_what_the_worlds_count_finds_crossed() {
-        use hearth_sync_core::ids::MountId;
-        use hearth_sync_core::observe::{MassChangeItem, MassChangeView};
-        let names: Vec<String> = (0..60).map(|i| format!("M/f{i}.txt")).collect();
-        let synced: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
-        let o = obs(&synced);
-        let d = disk();
-        let h = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
-        let mut w = Witness::default();
-        w.mass.insert(
-            ("share:1".to_owned(), "device"),
-            MassCount {
-                items: (0..40).map(|i| format!("e{i}")).collect(),
-                ..MassCount::default()
-            },
-        );
-        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
-        let item = |mount: &str, count, total| MassChangeItem {
-            mount: MountId(mount.to_owned()),
-            side: TreeSide::Local,
-            count,
-            total,
-            examples: Vec::new(),
-        };
-        let judge = |items: Vec<MassChangeItem>| {
-            let pause = PauseReason::MassChange(MassChangeView { token: 1, items });
-            let (found, agreed) = pause_is_due(&w, &pause, &cfg, Some(&o), &d, &h);
-            (found.len(), agreed)
-        };
-        let all_of_home: BTreeSet<String> = o
-            .nodes
-            .iter()
-            .map(|n| format!("node {}", n.node.0))
-            .collect();
-        let home = ("home".to_owned(), "device", 60, all_of_home);
-        assert_eq!(judge(vec![item("home", 60, 60)]), (0, vec![home.clone()]));
-        // The mutant's pause: the share's 40 named with it.
-        assert_eq!(
-            judge(vec![item("home", 60, 60), item("share:1", 40, 160)]),
-            (1, vec![home.clone()])
-        );
-        // Numbers over the thresholds that the world's count does not reach.
-        assert_eq!(
-            judge(vec![item("home", 60, 60), item("share:1", 60, 100)]),
-            (1, vec![home])
-        );
-        assert_eq!(judge(Vec::new()), (1, Vec::new()));
-        // A confirmation the engine did not take restarts nothing: it
-        // asks again, and the count it had stands (quick 111).
-        let mut confirmed = Witness::default();
-        let share = ("share:1".to_owned(), "device");
-        confirmed.mass.insert(share.clone(), w.mass[&share].clone());
-        confirmed.mass_confirmed(&[("share:1".to_owned(), "device", 20, BTreeSet::new())]);
-        let again = PauseReason::MassChange(MassChangeView {
-            token: 2,
-            items: vec![item("share:1", 60, 100)],
-        });
-        confirmed.mass_asked(&again);
-        confirmed.mass_restart_answered(&share);
-        assert_eq!(
-            world_mass_count(&confirmed, &o, &d, &h, "share:1", "device").0,
-            40
-        );
-    }
-
     /// The review of 2026-12-04, F3 (its probe): R8's survivor again, but
     /// the engine's row of the entry still stands at `old/sub` (it has
     /// not followed Hearth's move to `keep/sub`). The delete of
@@ -7142,69 +6287,6 @@ mod tests {
         );
         o.problems.pop();
         assert_none(&settled_on(&d, &h, &o, &Witness::default()));
-    }
-
-    /// The review of 2026-12-04, F2 (its probe): the share's count was
-    /// confirmed once (60 files, carried out), and 30 files were removed
-    /// there since: under the thresholds. A pause for home that names
-    /// the share too, with numbers raised over the thresholds, is no
-    /// crossing of the share's, and its confirmation must not restart
-    /// the share's count.
-    #[test]
-    fn a_window_confirmed_once_is_not_named_again_under_the_thresholds() {
-        use hearth_sync_core::ids::MountId;
-        use hearth_sync_core::observe::{MassChangeItem, MassChangeView};
-        let names: Vec<String> = (0..60).map(|i| format!("M/f{i}.txt")).collect();
-        let synced: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
-        let o = obs(&synced);
-        let d = disk();
-        let h = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
-        let mut w = Witness::default();
-        let share = ("share:1".to_owned(), "device");
-        w.mass.insert(
-            share.clone(),
-            MassCount {
-                items: (0..60).map(|i| format!("e{i}")).collect(),
-                ..MassCount::default()
-            },
-        );
-        // The crossing confirmed, all 60 approved; the engine took it and
-        // carried them out, and removed 30 more since with no pause.
-        let shown = (0..60).map(|i| format!("e{i}")).collect();
-        w.mass_confirmed(&[("share:1".to_owned(), "device", 60, shown)]);
-        w.mass_restart_answered(&share);
-        if let Some(c) = w.mass.get_mut(&share) {
-            c.items = (0..60).chain(100..130).map(|i| format!("e{i}")).collect();
-        }
-        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
-        let item = |mount: &str, count, total| MassChangeItem {
-            mount: MountId(mount.to_owned()),
-            side: TreeSide::Local,
-            count,
-            total,
-            examples: Vec::new(),
-        };
-        let pause = PauseReason::MassChange(MassChangeView {
-            token: 1,
-            items: vec![item("home", 60, 60), item("share:1", 51, 51)],
-        });
-        let (found, agreed) = pause_is_due(&w, &pause, &cfg, Some(&o), &d, &h);
-        assert_eq!(
-            (found.len(), agreed),
-            (
-                1,
-                vec![(
-                    "home".to_owned(),
-                    "device",
-                    60,
-                    o.nodes
-                        .iter()
-                        .map(|n| format!("node {}", n.node.0))
-                        .collect()
-                )]
-            ),
-            "the share's 30 since its confirmation are no crossing"
-        );
     }
 
     /// The lead on quick 21612 (2026-12-05): a listing excuses the item
@@ -7299,49 +6381,6 @@ mod tests {
         assert_eq!(judged("what").0, 1, "every folder above it can be held");
     }
 
-    /// The lead's rulings on quick 20619 (2026-12-05): another side's
-    /// change of an approved item counts afresh only from the moment the
-    /// device has heard of it, at an answer of Hearth's feed or listing;
-    /// a lost answer tells nothing, and the person's own change counts at
-    /// once.
-    #[test]
-    fn another_sides_change_counts_from_the_answer_that_tells_it() {
-        let d = disk();
-        let before = d.files();
-        let mut read = request("changes", WriteFacts::DeleteFolder, "", b"");
-        read.write = None;
-        read.removed.clear();
-        let mut lost = read.clone();
-        lost.outcome = Outcome::AnswerLost;
-        let mut w = Witness::default();
-        w.others_changed("M/f.txt");
-        let heard = |w: &Witness| w.changed_since_confirmed.contains("M/f.txt");
-        judged(&mut w, &d, &before, &obs(&[]), &[], RootState::Present, &[]);
-        assert!(!heard(&w), "no answer yet");
-        judged(
-            &mut w,
-            &d,
-            &before,
-            &obs(&[]),
-            &[lost],
-            RootState::Present,
-            &[],
-        );
-        assert!(!heard(&w), "a lost answer tells nothing");
-        judged(
-            &mut w,
-            &d,
-            &before,
-            &obs(&[]),
-            &[read],
-            RootState::Present,
-            &[],
-        );
-        assert!(heard(&w), "heard at the feed's answer");
-        w.item_changed("own.txt");
-        assert!(w.changed_since_confirmed.contains("own.txt"));
-    }
-
     /// The lead on quick 20837 (2026-12-04): which mounts are present is
     /// what the last answer to `mounts` the device received said. A
     /// device that was never told of a share's leave still knows it as
@@ -7379,220 +6418,6 @@ mod tests {
         );
         assert!(!w.told_present("share:1"), "told that the share is away");
         assert!(w.told_present("home"));
-    }
-
-    /// The lead's ruling as for quick 21253 (2026-12-05), on the shrink of
-    /// quick 20619: a file the person edited on the device while Hearth's
-    /// replace of it was waiting may have been counted for R1 before the
-    /// device saw the edit, and the world's bound for "could be removed or
-    /// replaced" allows it, once, unless it is counted already.
-    #[test]
-    fn an_edit_over_a_waiting_replace_may_be_counted() {
-        let h = with_share(31);
-        let d = disk();
-        let o = obs(&[]);
-        let mut w = Witness::default();
-        assert_eq!(world_mass_count(&w, &o, &d, &h, "home", "device").0, 0);
-        w.edited_over_waiting("home", "node 7".to_owned());
-        assert_eq!(world_mass_count(&w, &o, &d, &h, "home", "device").0, 1);
-        w.mass
-            .get_mut(&("home".to_owned(), "device"))
-            .expect("the count")
-            .items
-            .insert("node 7".to_owned());
-        assert_eq!(
-            world_mass_count(&w, &o, &d, &h, "home", "device").0,
-            1,
-            "counted once"
-        );
-        assert_eq!(world_mass_count(&w, &o, &d, &h, "home", "hearth").0, 0);
-    }
-
-    /// The lead's rulings (a) and (b) on R1's line (2026-12-05). (b): 400
-    /// files, 49 removed earlier under this count, 351 synced now: the
-    /// line counts the 49 as there, 400 in all. (a): files the web moved
-    /// out of the mount are no files that are to stay once the device has
-    /// heard of the move, carried out or not; before it has heard, they
-    /// are.
-    #[test]
-    fn the_line_is_the_files_that_are_to_stay() {
-        let names: Vec<String> = (0..351).map(|i| format!("M/f{i}.txt")).collect();
-        let synced: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
-        let o = obs(&synced);
-        let h = with_share(31);
-        let w = Witness::default();
-        let count = MassCount {
-            items: (1000..1049).map(|i| format!("node {i}")).collect(),
-            ..MassCount::default()
-        };
-        assert_eq!(
-            files_to_stay(&w, &h, &o, "home", "device", Some(&count)),
-            400
-        );
-        assert_eq!(files_to_stay(&w, &h, &o, "home", "device", None), 351);
-
-        let mut h = with_share(31);
-        assert!(h.web_mkdir("M"));
-        for i in 0..10 {
-            assert!(h.web_write(&format!("M/f{i}.txt"), b"x".to_vec(), true));
-        }
-        let names: Vec<String> = (0..10).map(|i| format!("M/f{i}.txt")).collect();
-        let synced: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
-        let mut o = obs(&synced);
-        entries_of(&mut o, &h);
-        for i in 0..8 {
-            assert!(h.web_rename(&format!("M/f{i}.txt"), &format!("Team/f{i}.txt")));
-        }
-        let mut w = Witness::default();
-        for i in 0..8 {
-            w.others_changed(&format!("M/f{i}.txt"));
-        }
-        assert_eq!(
-            files_to_stay(&w, &h, &o, "home", "device", None),
-            10,
-            "not heard yet"
-        );
-        w.heard = w.unheard.drain(..).collect();
-        assert_eq!(
-            files_to_stay(&w, &h, &o, "home", "device", None),
-            2,
-            "heard"
-        );
-    }
-
-    /// The lead's rulings on R1's line (F1, and the model's eleventh
-    /// review, finding 5): a file counts in the line of a mount only if
-    /// its synced base lies in that mount's synced tree. A node the engine
-    /// already places in the share (a move heard, not followed yet) whose
-    /// base is still in home's synced tree is not in the share's line; nor
-    /// in home's, which it is known to have left (ruling (a), both sides:
-    /// mass-guard mg-1b).
-    #[test]
-    fn the_line_goes_by_the_synced_base_place() {
-        let mut o = obs(&[("d", b""), ("d/f.txt", b"x")]);
-        o.nodes[0].synced.as_mut().expect("a base").kind = Kind::Folder;
-        let f = &mut o.nodes[1];
-        f.mount = MountId("Team".into());
-        f.synced.as_mut().expect("a base").parent = Some(NodeId(1));
-        let h = with_share(31);
-        let w = Witness::default();
-        assert_eq!(files_to_stay(&w, &h, &o, "Team", "device", None), 0);
-        assert_eq!(files_to_stay(&w, &h, &o, "home", "device", None), 0);
-        o.nodes[1].mount = MountId("home".into());
-        assert_eq!(files_to_stay(&w, &h, &o, "home", "device", None), 1);
-    }
-
-    /// R1's quiet end (option (b), ruling r1-quiet-day-ends-the-count): a
-    /// count with nothing counted for a quiet day has ended, also when the
-    /// world reads it to judge a pause and what its answer approves (mass-
-    /// guard mg-1c: the engine's question "140 of 149" came after a quiet
-    /// day; the world took the ended count's 51 as done in this window,
-    /// approved only 89 of the 140, and reported the rest). And R1 asks
-    /// above a quarter: 100 of 400 is no crossing, 101 is.
-    /// The lead's ruling N3 (2026-12-05): only counted changes no
-    /// approval covers keep a count alive while they wait in the journal;
-    /// an approved removal waiting does not, so the approval ends by its
-    /// quiet day and the question is asked again.
-    #[test]
-    fn only_unapproved_removals_waiting_keep_a_count_alive() {
-        use hearth_sync_core::ids::OpId;
-        use hearth_sync_core::observe::OpView;
-        use hearth_sync_core::tree::OpKind;
-        let mut o = obs(&[("a", b"x"), ("b", b"y")]);
-        let delete = |id: u64, node: u64| OpView {
-            id: OpId(id),
-            kind: OpKind::DeleteLocal,
-            node: NodeId(node),
-            state: "planned".into(),
-            attempt: 0,
-            next_try: None,
-            condition: None,
-        };
-        let key = ("home".to_owned(), "device");
-        let mut w = Witness::default();
-        w.mass_answered
-            .insert(key.clone(), (1, BTreeSet::from(["node 1".to_owned()]), 0));
-        o.ops = vec![delete(1, 1)];
-        assert!(journal_waiting(&w, &o).is_empty(), "approved: no hold");
-        o.ops = vec![delete(1, 1), delete(2, 2)];
-        assert_eq!(journal_waiting(&w, &o), BTreeSet::from([key]));
-    }
-
-    #[test]
-    fn a_count_ended_by_a_quiet_day_is_no_part_of_a_pause() {
-        let h = with_share(31);
-        let names: Vec<String> = (0..149).map(|i| format!("M/f{i}.txt")).collect();
-        let synced: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
-        let o = obs(&synced);
-        let d = disk();
-        let mut w = Witness::default();
-        w.mass.insert(
-            ("home".to_owned(), "device"),
-            MassCount {
-                items: (1000..1051).map(|i| format!("node {i}")).collect(),
-                fresh: (1000..1051).map(|i| format!("node {i}")).collect(),
-                last_ns: Some(0),
-                ..MassCount::default()
-            },
-        );
-        w.now_ns = QUIET_DAY_NS - 1;
-        assert_eq!(world_mass_count(&w, &o, &d, &h, "home", "device").0, 51);
-        w.now_ns = QUIET_DAY_NS;
-        let (done, _, total) = world_mass_count(&w, &o, &d, &h, "home", "device");
-        assert_eq!(
-            (done, total),
-            (0, 149),
-            "the count ended with its quiet day"
-        );
-        let over = |n: u64, total: u64| n > 50 && n * 1000 > total * 250;
-        assert!(!over(100, 400) && over(101, 400));
-        // Review-core13 F1/F2: never while a removal of that mount and
-        // side waits in the journal: the quiet day runs from the last step
-        // that found one waiting.
-        let key = ("home".to_owned(), "device");
-        w.mass_waited.insert(key.clone(), QUIET_DAY_NS - 1);
-        assert_eq!(
-            world_mass_count(&w, &o, &d, &h, "home", "device").0,
-            51,
-            "a removal waited a moment ago: the count runs on"
-        );
-        assert!(quiet_since(Some(0), None, QUIET_DAY_NS));
-        assert!(!quiet_since(Some(0), Some(1), QUIET_DAY_NS));
-        assert!(!quiet_since(None, None, QUIET_DAY_NS));
-        // An answer not taken within its quiet day approves nothing: a
-        // step after it drops it, unless a removal waited meanwhile.
-        let mut answered = Witness::default();
-        NOW_NS.with(|t| t.set(0));
-        answered.now_ns = 0;
-        answered.mass_confirmed(&[("home".to_owned(), "device", 60, BTreeSet::new())]);
-        let mut kept = answered.clone();
-        kept.mass_waited.insert(key.clone(), QUIET_DAY_NS / 2);
-        NOW_NS.with(|t| t.set(QUIET_DAY_NS));
-        let before = d.files();
-        judged(
-            &mut answered,
-            &d,
-            &before,
-            &obs(&[]),
-            &[],
-            RootState::Present,
-            &[],
-        );
-        judged(
-            &mut kept,
-            &d,
-            &before,
-            &obs(&[]),
-            &[],
-            RootState::Present,
-            &[],
-        );
-        NOW_NS.with(|t| t.set(0));
-        assert!(
-            !answered.mass_answered.contains_key(&key),
-            "the answer ended"
-        );
-        assert!(kept.mass_answered.contains_key(&key), "a removal waited");
     }
 
     /// The lead, 2026-12-05, and the rule for the final set of that day.

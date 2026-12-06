@@ -1050,6 +1050,8 @@ impl FakeFs {
 
     /// Renames or moves an item (the person's own rename, durable at
     /// once: the tests' power cuts are about the engine's).
+    // The person's act on the fake disk, not the engine's (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     pub fn rename(&mut self, from: &[&str], to: &[&str]) {
         let pending = self.unflushed.len();
         // The person's rename, not the engine's: not held to the engine's
@@ -1659,6 +1661,8 @@ fn apfs_fold(name: &[u8]) -> Option<String> {
 }
 
 #[cfg(test)]
+// The fake disk's own calls, tried directly (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::{FakeFs, NameCompare};
     use crate::fs::Fs;

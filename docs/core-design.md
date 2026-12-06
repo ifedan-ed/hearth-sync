@@ -959,168 +959,38 @@ A hold keeps names and moves, never unsent content.
   nothing is sent: a root emptied or unmounted under a running engine is
   never read as "everything deleted" (I6). After `resume()` the start's
   recovery drops those operations and the root is scanned again.
-- The mass-change guard (R1). Its invariants; nothing of the guard is
-  a number carried from one pass to the next, everything is read from
-  the store at the pass that uses it (the sixth review: F1 to F5 were
-  each a number or a mark that outlived what it stood for).
-  1. A count, per mount and side, is the set of files the plan has held
-     for a counted change on that side since the last answer taken for
-     that mount and side (or since the count began): a removal, or a
-     plain overwrite (a download over a synced file whose content is
-     the synced one; an upload over Hearth's file; a folder's delete on
-     Hearth counts the files below it). Each file is in it once, whatever
-     its changes (R1 counts files), as a mark in the store
-     (`Write::PutMassCounted`, written in the batch that journals what it
-     counts), so an item planned again after a refusal, a restart or a
-     resync is not counted twice (E31). A file is known by its place, its
-     whole path within the mount in NFC as that side names it
-     (`MassItem::place`, schema 18): a file removed, put back (a new
-     node) and removed again is the item the count holds, which takes
-     the new node (`Write::DelMassCounted`, `Store::mass_counted_at`;
-     only from a node that is gone: a node still in the tree under
-     another name is another file). Keyed by nodes, a share of five
-     files removed and put back eleven times asked about "55 of 55" (the
-     seventh review, F3). The count is the number of its marks. A
-     counted change belongs to the mount the file is in when the change
-     is carried out (the lead's ruling of 2026-12-05 on the R1
-     property's case e2): one not yet begun whose item has since been
-     heard in another mount leaves its count (`Write::DelMassCounted`,
-     the count's number with it; the count is the one the operation was
-     planned in, `OpRow::counted_in`, schema 19, so a mark of an older
-     change of the file carried out in the mount it is in now stays
-     there: the eleventh review, F3) and goes back to the plan, which counts
-     it afresh in the mount it is in, so the question, if due, names the
-     mount where the person sees the file go (point 5,
-     `counted_in_a_mount_left`). One begun finishes in the count it was
-     counted in, and that count, found by the item's mark, takes the
-     reading of point 6 when it is carried out.
-  2. The line is computed at every pass that counts a change into a
-     count over the absolute threshold, from the store as it is then
-     (never kept from an earlier pass): the files of that
-     mount in the synced tree that are to stay, plus the count's own
-     items that have left it. "To stay" leaves out the files an approval
-     carries for a removal not yet carried out (the lead's ruling of
-     2026-12-05 on R1's denominator); "left it" is the count's removals
-     carried out, files on Hearth below a folder's delete that the device
-     did not hold, and items moved out of the mount. So the count's own
-     removals do not shrink the line, and everything else that left the
-     mount does (the other side's removals, moves out, an item no longer
-     selected). The guard asks when the count is above the absolute
-     threshold and above the quarter of the line.
-  3. A question shows, per count it names, every item of the count with
-     the change it is counted for and its print (`mass_print`: the
-     entry's id, etag and hash, the contents on both sides, the folder
-     and name on the device, the whole path on Hearth). An answer
-     approves exactly those items, as shown, and those counts start
-     again from nothing (`Write::ApproveMassItem`). The answer is taken
-     at the start of the next pass, before anything is planned, so that
-     pass's decisions end the approval of an item whose change went
-     away (point 4). An item shown whose change was already carried out,
-     or whose node is gone, is approved as well and carries nothing: its
-     print is of the state the change ended, and node numbers are never
-     given again.
-  4. An approval carries an item while the plan holds that change of
-     that item with that print, and no longer: its mark ends when the
-     plan decides the node clean or decides an operation that is not
-     the approved one (another kind, or the same kind with another
-     print), when the operation that carries it is done (for every node
-     it covers, `Write::DelApprovedMassCounted`), when its node is
-     forgotten (`Write::DelNode`), and when its count ends. A node that
-     waits, is listed or is not yet decidable keeps it: the change still
-     stands, held up (ended there, an item that waits would be asked
-     about, approved, and asked about again, with no end); it loses it
-     at its next plan for an operation if its print changed meanwhile,
-     and when its count ends. Kept meanwhile, it carries nothing: an
-     operation is judged by its print at its own step. An item whose
-     approval ended is counted afresh at its next counted change.
-  5. "Before the first removal" (R1, R52). A paused engine carries out
-     nothing. An operation in the journal that has not begun (a download
-     before its swap; any other counted kind before its first step)
-     whose approved items are no longer as shown is turned back, all
-     such operations together, at the step of the first one found (the
-     plan pass that follows the news plans nothing of a node in the
-     journal; `turn_back_overtaken_approvals`; looked for only at an
-     operation's own step, never per pass: the seventh review's F4; and
-     once after a pass that journaled anything, at the first step of a
-     counted change not begun, while an approval carries anything: a
-     pass cut at the budget journaled the few removals with no operation,
-     under the line, and the first went before the rest were turned
-     back, `rc12_c3`; an
-     approval's mark is looked for in every mount, as the item may have
-     left the one it was approved in, `overtaken_marks`; and so is an
-     operation whose counted item left the mount it was counted in,
-     point 1; each goes back to the plan in the batch that ends its marks,
-     `Engine::turn_back`, and the operations a stop left in the journal so
-     overtaken go back together at the next start, `start_recover`: the
-     tenth review's F1, the eleventh's N4), and
-     the pass
-     journals no counted change while one of them is still leaving the
-     journal (a download's temp file being cleared): what overtook them
-     is counted in one pass and asked about before any of it runs. An
-     operation that has begun finishes the change it was counted or
-     approved for. A pass cut at the operations budget whose plan holds
-     a counted change of an item in no count (and no approval carrying
-     it as planned) plans every other dirty node too, for the count
-     alone, before it journals anything; what it counts is recorded, so
-     the next cut pass of the same burst finds nothing new and does not
-     plan ahead again.
-  6. (The lead's ruling of 2026-12-05 on the eleventh review's N3, in
-     its words: a count does not run out while counted, unapproved
-     changes of it wait in the journal. An approval ends by its quiet day
-     even if the removals it approved still wait in the journal; then the
-     question is asked again.) A mount that leaves: every operation that
-     leaves the journal with it (one of its nodes, not begun on the disk;
-     one being given up, `Aborting`, too: it carries out nothing more)
-     takes its marks out of the count it was
-     planned in (`OpRow::counted_in`), whatever mount that is; one that
-     stays (its item is in another mount now) keeps its marks until its
-     own turn back moves them; every approval of the departed mount that
-     no staying operation carries ends. What was carried out stays
-     counted; a count left with no mark ends, after a departure or a turn
-     back alike; a count lowered names the items it keeps, its number
-     lowered by its counted items only (`counts_of_a_departed_mount`,
-     `lowered_or_ended`, `count_without`; the
-     lead's ruling on the twelfth review's F1, the eleventh review's F2,
-     the seventh's M3).
-     A count ends after `mass_change_quiet_s` (at least a day) since its
-     last counted change carried out (its reading starts with its first
-     item and again at every operation done that carries one of its
-     items, `carried_out_for_a_count`), and never while an item it counts
-     waits in the journal (the lead's ruling of 2026-12-05 on the seventh
-     review's F1: measured from the plan, a count ran out while its
-     removals waited for Hearth, and the next fifty went within the
-     hour). It ends with all its marks, approved ones included, and what
-     its approvals let into the journal and is not begun goes back to the
-     plan, to be counted afresh (`end_count`, F2). An answer starts the
-     answered count's reading (a count first met at the question gets a
-     row), so an approval ends a quiet day after the last change carried
-     out. Measured on the machine's elapsed time (`Clock::monotonic_ns`,
-     `QuietStamp`), never on the wall clock; across a reboot only the
-     time the machine ran counts; a count the guard asks about keeps no
-     reading and does not run out while the question stands (R1, Maintainer
-     2026-11-28: "fewer questions").
-  7. A resync of a mount whose server past is not the device's (a
-     restore's epoch, `ahead`, `invalid`, a write refused 412 `epoch`,
-     R22 part 2; not a share that comes back, point 6) voids the guard
-     of that mount whole (`Engine::resync_after_restore`): its
-     counts, what approvals carry, a question or an answer naming it
-     (`Engine::void_mass_guard_of`). An answer is taken at the step after
-     it (`Engine::take_mass_answer`), and nothing is planned on it
-     before the feed of each mount the question named is read to its
-     end, since a paused engine reads nothing (a restore answers 410
-     `epoch` there): an answer
-     given after a restore removed what Hearth held again (the
-     simulator's seed 23863, the lead's ruling of 2026-12-06).
-  Seen from outside (the property `r1_never_more_than_the_line_between_two_answers`):
-  between two answers taken for a mount and side, no more than the line
-  is removed or overwritten there without a question, and no question
-  is asked again and again for the same plan.
-- The guard against a stall (`list_stuck`): with nothing in the journal
-  and nodes waiting, every waiting node decides again once per stall;
-  at the next stall a node still waiting is listed `Stuck` unless it
-  waits behind a listed item (its way, decided now, passes that listing;
-  E10). A wait record alone never spares a node (the lead's ruling on
-  the fourteenth review's F4).
+- The question before many removals (`mass_removal`; docs/decisions.md,
+  2026-12-06, which replaced R1's guard with the rule of Nextcloud's
+  client). Before a pass journals anything, the files its plan would
+  remove are counted for the whole root, both sides together: a file the
+  device loses because Hearth no longer holds its entry, a file Hearth
+  loses because the person removed it, every file below a folder deleted
+  on Hearth in one request. A replace is not counted, nor a folder the
+  person stopped syncing. A pass cut at the operations budget whose plan
+  removes something plans the rest of the dirty nodes for the count.
+  With the files the passes before it journalled since the engine last
+  rested or was answered (`run_removals`), more than
+  `Config::mass_change_count` (100) pauses with
+  `PauseReason::MassChange` and nothing of the pass written.
+  `approve_mass_change` lets exactly the removals shown go on, each once
+  (`mass_agreed`: ended by the removal done, a plan that decides
+  otherwise, the engine's next rest, a restart, a restore of Hearth);
+  `keep_mass_change` drops their bases, so each is made again on the
+  side that lost it. Before anything is planned on an answer, every
+  mount's feed is read to its end. Nothing of this is in the store.
+- The rest (`decided_otherwise_at_rest`; docs/decisions.md, 2026-12-06).
+  A pass with nothing to plan, an empty journal and nothing missing puts
+  every waiting node and every listed node to the planner again, writing
+  nothing; a node whose answer differs from what the store records of it
+  is planned by the next pass, and only a pass that finds none lets the
+  engine rest. So a wait or a listing that outlived its reason is found
+  whatever changed it. A node listed by a step's outcome (Hearth or the
+  disk refused it, the scan could not read it) is left to its own timer.
+- The guard against a stall (`list_stuck`): at a rest (above), with
+  every waiting node just decided again, a node still waiting is listed
+  `Stuck` unless it waits behind a listed item (its way, decided now,
+  passes that listing; E10). A wait record alone never spares a node
+  (the lead's ruling on the fourteenth review's F4).
 - A write refused for a cause R46's slow retry waits out (423 `locked`,
   507 `quota`, 503 `scan_unavailable`) lists its item, and the listing
   holds it: no write of that item goes to Hearth before the slow period
@@ -1283,27 +1153,11 @@ download and the removal are in R24's window while something
 unexamined is under the temporary name; a single fault there keeps the
 file under that name and tries again, never moving it elsewhere. The
 synced content is then removed: Hearth is the source of truth (R55,
-the owner's ruling of 2026-12-06, as R56 amends it). Only on an outside
-storage (a mount of kind `external` or `remote`, contract section 4)
-does the computer's trash keep it: a replace there on a mount without
-versions (unless the replacement is identical), a removal there on a
-mount without a trash, whatever the marker's reason; such a file is
-moved to the computer's trash, as the journalled state `Trashing`. On
-Hearth's own storage (home, shares, team folders, libraries), with
-versions or a trash off and for every `deleted` report, the device
-follows Hearth with no copy. No hash check is asked before any removal,
-a folder the person stopped syncing (3.13) included. A refusal of the trash undoes the step
-(`Restoring`: a removal's file renamed back, written down first; a
-replace swapped back and the downloaded file dropped), and the item is
-listed `no_trash` until it or Hearth's side changes, or the person
-chooses Remove, after which that one removal unlinks. The person's
-Remove is a row (`Write::PutRemovalApproval`, schema 6) with the hash of
-the content listed: it outlives a restart, applies to that content alone
-(a file changed since goes to the trash again and is asked about again),
-and leaves the store in the batch that uses it or finds it stale, or with
-its node. The listing stays until that step is done (E35). A trash fault that
-passes (I/O) is retried with the backoff; what waits meanwhile is the
-synced content.
+the owner's ruling of 2026-12-06), on every mount: outside storage
+(`external`, `remote`) is synced like any folder (docs/decisions.md,
+2026-12-06), and the engine never uses the computer's trash. No hash
+check is asked before any removal, a folder the person stopped syncing
+(3.13) included.
 
 A pass that ends in a change of the store alone (a `Record`: a split, a
 merge, an agreement) commits the decisions it made before that record
@@ -1311,6 +1165,10 @@ first and the record after them, so a node the record changes stays
 dirty even if it was decided clean earlier in the pass.
 
 ## What the engine keeps in memory
+
+What ends with an item, with a past of Hearth or with the disk under
+the root ends in one place, `engine/memory.rs` (`Engine::forget`), which
+names every field of the engine, so a new one must say where it belongs.
 
 Some facts live only in memory, each rebuilt by a start (a full scan,
 every listed node planned again): the scan and hash queues, the missing
@@ -1654,7 +1512,8 @@ facts: the engine looks for itself.
   file, so nothing syncs until it is read, finding 10;
   `VolumeChanged(changes)`: the folder is back on the disk it was set up
   on, "The volume probe"),
-  `approve_mass_change(token)`, `confirm_new_instance()`,
+  `approve_mass_change(token)` or `keep_mass_change(token)`,
+  `confirm_new_instance()`,
   `confirm_replaced_root(env)`. A paused engine answers `Paused` to
   every `step` and sends nothing.
 - A full disk is no pause (I10, F4): a download that does not fit beside
@@ -1881,7 +1740,7 @@ Errors by class, which is what the engine acts on:
 | `Io(text)` | anything else, with the system's words | tries again with backoff |
 | `NoSpace` | disk or quota full | the item waits for space, listed `NoSpace`; the engine goes on |
 | `RootUnavailable` | the sync root itself is missing or on another volume | pauses the root (I6) |
-| `NoTrash(text)` | `move_to_system_trash` only: the computer has no trash for this place | undoes the step (the file back at its name; a replace swapped back) and lists the item `no_trash`, until a change or the person's Remove (`Engine::remove_without_trash`) |
+| `NoTrash(text)` | `move_to_system_trash` only, which the engine no longer calls (docs/decisions.md, 2026-12-06: outside storage is synced like any folder) | none: the call and the answer wait to leave the `Fs` trait with the store's rows of the old guard |
 | `CrossVolume` | a rename or exchange between two volumes (EXDEV) | lists the item `OtherVolume` and leaves it where it is (I10) |
 
 What the test kit's fake disk does silently and a real one must do

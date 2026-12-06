@@ -1,0 +1,8 @@
+# The engine renames or exchanges a person's item only through a look
+# (crates/core/src/engine/exec/looks.rs; docs/decisions.md, 2026-12-06): the
+# disk's two calls that move an item are refused everywhere else. A fake
+# disk's own helpers and the volume probe say `#[allow]` with their reason.
+disallowed-methods = [
+    { path = "hearth_sync_core::fs::Fs::rename_noreplace", reason = "a person's item is renamed only through engine::exec::looks (rename_looked, move_own)" },
+    { path = "hearth_sync_core::fs::Fs::exchange", reason = "a person's file is exchanged only through engine::exec::looks (exchange_looked)" },
+]

@@ -1302,6 +1302,20 @@ pub mod expected {
         posix(false, STEADY_BIRTHS, Reuse::Seen, 1)
     }
 
+    /// btrfs: as ext4, but a freed number was not seen handed out again
+    /// (measured on a build machine's disk, 2026-12-06: the record of
+    /// `real_disk_probe` there, "a freed number handed out again: not seen
+    /// in 4 tries"; btrfs gives object ids in rising order).
+    #[must_use]
+    pub fn btrfs() -> VolumeFacts {
+        posix(
+            false,
+            STEADY_BIRTHS,
+            Reuse::NotSeen { tries: REUSE_TRIES },
+            1,
+        )
+    }
+
     /// An ext2 volume with 128-byte inodes (`mkfs.ext2 -I 128`), the
     /// volume without birth times the tests use: as ext4, with no birth
     /// times and times in whole seconds.

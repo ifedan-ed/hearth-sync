@@ -170,7 +170,7 @@ fn a_fault_armed_before_settle_happens_while_settling() {
 #[test]
 fn a_confirmation_given_early_answers_the_pause_when_it_comes() {
     let mut ops = String::from("web mkdir \"d\"\n");
-    for i in 0..60 {
+    for i in 0..110 {
         let _ = writeln!(ops, "web create \"d/m{i}.txt\" c{}", i + 1);
     }
     ops.push_str("settle\n\"Lap\" delete \"d\"\nconfirm \"Lap\"\nsettle\n");
@@ -274,33 +274,6 @@ fn a_web_move_put_back_is_found() {
         broken.findings.iter().any(|f| f.guarantee == "I8"
             && f.judge == Judge::World
             && f.detail.contains("in the web app")),
-        "{}",
-        broken.summary(5)
-    );
-}
-
-/// R52 for storage outside the primary store (`outside_removals_trashed`):
-/// a synced file of an external mount taken off the disk without going to
-/// the computer's trash is found, though Hearth holds the same bytes in
-/// home (so I1, which a copy anywhere satisfies, says nothing).
-#[test]
-fn an_outside_file_removed_without_the_trash_is_found() {
-    let sc = Scenario::parse(
-        "hearth-sync-scenario 2\nseed 3\ndevice \"Lap\" ext4 +0\n\
-         mount \"Ext\" kind=external trash=no versions=no perms=31 at-start=yes\n---\n\
-         web create \"Ext/a.txt\" c1\nweb create \"b.txt\" c1\nsettle\n\
-         \"Lap\" allow-mount \"Ext\"\nsettle\nrun 30\nweb create \"c.txt\" c2\nsettle\n",
-    )
-    .expect("the test's scenario parses");
-    let clean = play(&sc, None);
-    assert!(!clean.failed(), "{}", clean.summary(5));
-    // Late in the run: the file has long been downloaded and synced.
-    let at = clean.steps - 12;
-    let broken = play(&sc, Some(Sabotage::RemoveAfter(at, "Ext/a.txt".into())));
-    let first = broken.findings.first().expect("the breach is found");
-    assert_eq!(
-        (first.guarantee.as_str(), first.judge, first.path.as_deref()),
-        ("R52", Judge::World, Some("Ext/a.txt")),
         "{}",
         broken.summary(5)
     );

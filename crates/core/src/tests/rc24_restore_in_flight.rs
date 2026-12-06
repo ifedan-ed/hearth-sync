@@ -11,11 +11,15 @@
 //!   and its check (R24 (b): `Engine::run` and `remote_wait` wait for the
 //!   window), so the restore is taken in once the check is done, or,
 //!   after a stop, once the start has finished it.
-//! - `DownloadTrashing`, `DownloadRestoring`, `DeleteTrashing`,
-//!   `DeleteRestoring`: on an outside storage (no versions, no trash), the
-//!   states of `begun_on_disk` outside the window, where the restore is
-//!   heard while the operation waits for its next try: the replaced or
-//!   removed file is under the operation's temporary name.
+//! - `OutsideReplace`, `OutsideRemoval`: on an outside storage (no
+//!   versions, no trash), a replace and a removal whose examined old file
+//!   could not yet be cleared from its temporary name (the states of
+//!   `begun_on_disk`) when the restore is heard. Rewritten from the four
+//!   scenes of the computer's trash (`DownloadTrashing`,
+//!   `DownloadRestoring`, `DeleteTrashing`, `DeleteRestoring`), which went
+//!   with the trash itself (docs/decisions.md, 2026-12-06): outside
+//!   storage follows Hearth, so the old content is kept nowhere and is
+//!   not among the saved contents.
 //!
 //! Without the exception (the mutant), the replace's node is read while
 //! the download stands at its name and the old file waits to go back:
@@ -35,10 +39,8 @@ use crate::tree::{OpKind, OpState, ProblemKind};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scene {
     MidSwap,
-    DownloadTrashing,
-    DownloadRestoring,
-    DeleteTrashing,
-    DeleteRestoring,
+    OutsideReplace,
+    OutsideRemoval,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,8 +84,7 @@ fn step_until(w: &mut World, e: &mut Engine<MemStore>, kind: OpKind, state: OpSt
     panic!("no {kind:?} reached {state:?}: {:#?}", e.store().ops());
 }
 
-/// An outside storage `Ext` (kind `external`, no versions, no trash):
-/// the one place the computer's trash keeps what leaves (R56).
+/// An outside storage `Ext` (kind `external`, no versions, no trash).
 fn outside(seed: u64, files: &[(&[&str], &[u8])]) -> (World, Engine<MemStore>) {
     let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
     w.remote
@@ -128,33 +129,27 @@ fn scene(s: Scene) -> (World, Engine<MemStore>, Vec<&'static [u8]>) {
             assert!(w.fs.edit_after_call.is_none(), "the edit landed");
             (w, e, vec![b"c2", b"theirs", b"g", b"mine"])
         }
-        Scene::DownloadTrashing | Scene::DownloadRestoring => {
+        Scene::OutsideReplace => {
             let (mut w, mut e) = outside(24_202, &[(&["a.txt"], b"old"), (&["b.txt"], b"b")]);
             w.remote.client_write(&["Ext", "a.txt"], b"new");
-            w.fs.fail_call = Some(("move_to_system_trash", io("the trash is busy")));
+            w.fs.fail_call = Some(("remove_temp", io("the disk is busy")));
             e.notify(Event::RemoteHint);
-            step_until(&mut w, &mut e, OpKind::Download, OpState::Trashing);
-            if s == Scene::DownloadRestoring {
-                // The trash refuses; the swap back fails once.
-                w.fs.no_trash = Some("this volume has no trash".into());
-                w.fs.fail_call = Some(("exchange", io("the disk is busy")));
-                step_until(&mut w, &mut e, OpKind::Download, OpState::Restoring);
+            step_until(&mut w, &mut e, OpKind::Download, OpState::Swapped);
+            while w.fs.fail_call.is_some() {
+                assert_eq!(step_or_wake(&mut w, &mut e), StepOutcome::Worked);
             }
-            (w, e, vec![b"old", b"new", b"b"])
+            (w, e, vec![b"new", b"b"])
         }
-        Scene::DeleteTrashing | Scene::DeleteRestoring => {
+        Scene::OutsideRemoval => {
             let (mut w, mut e) = outside(24_203, &[(&["a.txt"], b"old"), (&["b.txt"], b"b")]);
             w.remote.client_delete(&["Ext", "a.txt"]);
-            w.fs.fail_call = Some(("move_to_system_trash", io("the trash is busy")));
+            w.fs.fail_call = Some(("remove_temp", io("the disk is busy")));
             e.notify(Event::RemoteHint);
-            step_until(&mut w, &mut e, OpKind::DeleteLocal, OpState::Trashing);
-            if s == Scene::DeleteRestoring {
-                // The trash refuses; the way back to the name fails once.
-                w.fs.no_trash = Some("this volume has no trash".into());
-                w.fs.fail_call = Some(("rename_noreplace", io("the disk is busy")));
-                step_until(&mut w, &mut e, OpKind::DeleteLocal, OpState::Restoring);
+            step_until(&mut w, &mut e, OpKind::DeleteLocal, OpState::Swapped);
+            while w.fs.fail_call.is_some() {
+                assert_eq!(step_or_wake(&mut w, &mut e), StepOutcome::Worked);
             }
-            (w, e, vec![b"old", b"b"])
+            (w, e, vec![b"b"])
         }
     };
     w.remote.new_epoch("restored");
@@ -177,23 +172,10 @@ fn to_rest(w: &mut World, e: &mut Engine<MemStore>) {
     panic!("paused again and again");
 }
 
-/// Runs to rest, lets any `no_trash` listing go by the person's Remove
-/// and the volume's trash back, and checks the end.
+/// Runs to rest and checks the end.
 fn finish(w: &mut World, e: &mut Engine<MemStore>, saved: &[&[u8]], lost_db: bool) {
     to_rest(w, e);
-    w.fs.no_trash = None;
     w.fs.fail_call = None;
-    let no_trash: Vec<_> = e
-        .observe()
-        .expect("observable")
-        .problems
-        .into_iter()
-        .filter(|p| p.kind == ProblemKind::NoTrash)
-        .filter_map(|p| p.node)
-        .collect();
-    for n in no_trash {
-        e.remove_without_trash(n).expect("ok");
-    }
     w.clock.advance(3_600_000_000_000);
     to_rest(w, e);
     let problems = e.observe().expect("observable").problems;
@@ -293,18 +275,12 @@ scenes! {
     rc24_restore_mid_swap_failed_call: Scene::MidSwap, After::GoesOn;
     rc24_restore_mid_swap_stop_at_every_call: Scene::MidSwap, After::Stop;
     rc24_restore_mid_swap_lost_database_at_every_call: Scene::MidSwap, After::LostDatabase;
-    rc24_restore_download_trashing_failed_call: Scene::DownloadTrashing, After::GoesOn;
-    rc24_restore_download_trashing_stop_at_every_call: Scene::DownloadTrashing, After::Stop;
-    rc24_restore_download_trashing_lost_database_at_every_call: Scene::DownloadTrashing, After::LostDatabase;
-    rc24_restore_download_restoring_failed_call: Scene::DownloadRestoring, After::GoesOn;
-    rc24_restore_download_restoring_stop_at_every_call: Scene::DownloadRestoring, After::Stop;
-    rc24_restore_download_restoring_lost_database_at_every_call: Scene::DownloadRestoring, After::LostDatabase;
-    rc24_restore_delete_trashing_failed_call: Scene::DeleteTrashing, After::GoesOn;
-    rc24_restore_delete_trashing_stop_at_every_call: Scene::DeleteTrashing, After::Stop;
-    rc24_restore_delete_trashing_lost_database_at_every_call: Scene::DeleteTrashing, After::LostDatabase;
-    rc24_restore_delete_restoring_failed_call: Scene::DeleteRestoring, After::GoesOn;
-    rc24_restore_delete_restoring_stop_at_every_call: Scene::DeleteRestoring, After::Stop;
-    rc24_restore_delete_restoring_lost_database_at_every_call: Scene::DeleteRestoring, After::LostDatabase;
+    rc24_restore_outside_replace_failed_call: Scene::OutsideReplace, After::GoesOn;
+    rc24_restore_outside_replace_stop_at_every_call: Scene::OutsideReplace, After::Stop;
+    rc24_restore_outside_replace_lost_database_at_every_call: Scene::OutsideReplace, After::LostDatabase;
+    rc24_restore_outside_removal_failed_call: Scene::OutsideRemoval, After::GoesOn;
+    rc24_restore_outside_removal_stop_at_every_call: Scene::OutsideRemoval, After::Stop;
+    rc24_restore_outside_removal_lost_database_at_every_call: Scene::OutsideRemoval, After::LostDatabase;
 }
 
 /// Mutant `R17-unexpl-drop-keeps`: a 404 the feed has not yet explained,

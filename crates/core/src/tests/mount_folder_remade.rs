@@ -394,9 +394,9 @@ fn accepted_limit_without_birth_times_a_mounts_folder_made_again_empty_reads_as_
 #[test]
 fn without_birth_times_a_large_mounts_folder_made_again_empty_asks_first() {
     let (mut w, mut e) = synced_mount(61_007, "team", 31, Volume::ReusesNoBirth);
-    for i in 0..60 {
+    for i in 0..110 {
         w.remote
-            .client_write(&["Team", format!("m{i:02}.txt").as_str()], b"m");
+            .client_write(&["Team", format!("m{i:03}.txt").as_str()], b"m");
     }
     e.notify(Event::RemoteHint);
     settle(&mut w, &mut e);
@@ -405,7 +405,7 @@ fn without_birth_times_a_large_mounts_folder_made_again_empty_asks_first() {
     e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
     let asked = super::e54_e61::run_to_question(&mut w, &mut e);
     assert!(asked.is_some(), "R1 asks before the first removal");
-    assert_eq!(w.remote.files().len(), 62, "nothing has left Hearth");
+    assert_eq!(w.remote.files().len(), 112, "nothing has left Hearth");
 }
 
 /// The rule's second limit, pinned as it behaves: made again with a file

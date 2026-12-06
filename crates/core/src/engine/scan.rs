@@ -297,7 +297,6 @@ impl<S: Store> Engine<S> {
         self.absent_roots.remove(&root);
         batch.push(Write::Reselect(root));
         batch.push(Write::DelProblem(Subject::Node(root)));
-        self.with_problem.remove(&root);
         batch.push(Write::DelMount(left.id.clone()));
         Ok(())
     }
@@ -392,6 +391,58 @@ impl<S: Store> Engine<S> {
             holds_something = true;
         }
         Ok(!holds_something && !seen_missing)
+    }
+
+    /// The items whose base is in this folder, whose local picture is
+    /// gone (the scanner confirmed them missing) and whose entry Hearth
+    /// still holds at that very place, by the key of the name they had,
+    /// each with its kind: an item found at such a name is that item put
+    /// back, not a new one beside it (the pattern of Nextcloud's client and
+    /// of Dropbox, where a file is the file at its path; docs/decisions.md,
+    /// 2026-12-06). Taken for new, its entry was deleted on Hearth and the
+    /// file sent up again as another: the same bytes, without the entry's
+    /// versions, links and id.
+    ///
+    /// Read only when the folder has more bases than pictures (some item
+    /// of it is not at its place): the common read of a folder costs two
+    /// counts and nothing more.
+    fn left_their_names(
+        &self,
+        dir: NodeId,
+    ) -> EngineResult<BTreeMap<crate::names::NameKey, (NodeId, Kind)>> {
+        let mut left = BTreeMap::new();
+        let based = self.store.synced_children(dir)?;
+        if based.len() <= self.store.local_children(dir)?.len() {
+            return Ok(left);
+        }
+        let Some(mount) = self.store.node(dir)?.map(|r| r.mount) else {
+            return Ok(left);
+        };
+        for n in based {
+            let Some(rec) = self.store.node(n)? else {
+                continue;
+            };
+            let (Some(base), Some(r), None) = (&rec.synced, &rec.remote, &rec.local) else {
+                continue;
+            };
+            // Hearth holds the entry where the base has it: the item is
+            // unchanged there, and only left the disk. One Hearth moved or
+            // renamed meanwhile is another case, decided as before.
+            let in_place = r.departed.is_none()
+                && r.mount == mount
+                && r.name == base.name
+                && match &r.parent {
+                    Some(p) => self.store.node_by_remote(p)? == Some(dir),
+                    None => false,
+                };
+            if in_place && rec.mount == mount {
+                left.insert(
+                    crate::names::key_of_str(&base.name, &self.cfg.volume),
+                    (n, base.kind),
+                );
+            }
+        }
+        Ok(left)
     }
 
     /// Whether a folder found at its own place under its number was known
@@ -564,7 +615,6 @@ impl<S: Store> Engine<S> {
             // Read at last: its listing goes, and a read that was to go
             // through everything below it still does.
             batch.push(Write::DelProblem(Subject::Node(dir)));
-            self.with_problem.remove(&dir);
         }
         // Path problems of this folder are listed afresh. One deeper down
         // stays only while the folder it is in can still be there: a
@@ -1020,7 +1070,7 @@ impl<S: Store> Engine<S> {
         // looks at the place first (`wake_denied_writes`). A mount's own
         // folder is no child of any entry: its write acts in the folder its
         // path puts it in, so a read of that folder wakes it too (E81).
-        if !self.with_problem.is_empty() {
+        if !self.store.problems()?.is_empty() {
             let mut here = self.store.local_children(dir)?;
             if let Some(folder) = self.store.node(dir)?.and_then(|r| r.remote) {
                 here.extend(self.store.remote_children(&folder.id)?);
@@ -1041,11 +1091,10 @@ impl<S: Store> Engine<S> {
             here.sort_unstable();
             here.dedup();
             for k in here {
-                if self.with_problem.contains(&k)
-                    && self
-                        .store
-                        .problem(&Subject::Node(k))?
-                        .is_some_and(|p| p.kind == ProblemKind::Denied)
+                if self
+                    .store
+                    .problem(&Subject::Node(k))?
+                    .is_some_and(|p| p.kind == ProblemKind::Denied)
                 {
                     batch.push(Write::MarkDirty(k));
                 }
@@ -1068,6 +1117,13 @@ impl<S: Store> Engine<S> {
                 self.ignored_names.insert(dir, ignored_names_here);
             }
         }
+        // The items of this folder that left their names and whose entry
+        // Hearth still holds (`left_their_names`), for the new names below.
+        let left = if later.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.left_their_names(dir)?
+        };
         for (e, key, kind) in later {
             // New. A folder at the place of a mount that left (R6) whose root
             // has no local picture yet (a lost database, E44) is that root:
@@ -1091,6 +1147,16 @@ impl<S: Store> Engine<S> {
                         node = Some((m.root_node, m.id.clone()));
                     }
                 }
+            }
+            // Back at the name a known item left: that item, as Nextcloud's
+            // client and Dropbox take a file found again at its path. Its
+            // content is read and compared with the base like any change
+            // of it; its delete on Hearth, if planned, is planned again.
+            if node.is_none()
+                && let Some((back, was)) = left.get(&key)
+                && *was == kind
+            {
+                node = Some((*back, dir_rec.mount.clone()));
             }
             let (n, mount) = match node {
                 Some(x) => x,
@@ -1603,7 +1669,7 @@ impl<S: Store> Engine<S> {
         // A file that keeps changing stays listed until it is in sync
         // (`Engine::changed_again`).
         if !self.keeps_changing(n) {
-            self.clear_problem(n, &mut b);
+            self.clear_problem(n, &mut b)?;
         }
         self.commit(b)?;
         Ok(())

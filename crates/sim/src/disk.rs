@@ -2424,6 +2424,8 @@ fn gc(v: &mut Volume) {
 }
 
 #[cfg(test)]
+// The simulated disk's own calls, tried directly (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
     use crate::clock::WorldTime;

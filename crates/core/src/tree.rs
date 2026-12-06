@@ -322,6 +322,90 @@ pub struct SyncedRow {
     pub removed_alone: bool,
 }
 
+/// What Hearth holds of an item, as far as a base records it: the evidence
+/// for Hearth's half of `SyncedRow::of_hearth`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HearthHolds {
+    /// File or folder.
+    pub kind: Kind,
+    /// Bytes.
+    pub size: u64,
+    /// The content Hearth confirmed: for a file, the hash the device sent
+    /// and Hearth answered with; none for a folder.
+    pub hash: Option<Hash>,
+    /// Hearth's etag of that content.
+    pub etag: Option<Etag>,
+    /// The execute bit.
+    pub exec: bool,
+}
+
+impl SyncedRow {
+    /// The base of an item both sides hold alike, taken from the device's
+    /// picture of it: its kind, size, content, identity and time are what
+    /// was read of the disk, so the hash is one only for what it was read
+    /// from (`LocalRow::hash`), and `remote_etag` is the etag of Hearth's
+    /// content found equal to it.
+    ///
+    /// With `SyncedRow::of_hearth`, the only two ways a base is made
+    /// (docs/decisions.md, 2026-12-06; `tests::looks_and_bases` holds the
+    /// engine and the planner to it). A base made elsewhere with a hash
+    /// nobody read is how a later version of Hearth's replaces a file as
+    /// unedited.
+    #[must_use]
+    pub fn of_disk(
+        node: NodeId,
+        parent: Option<NodeId>,
+        name: String,
+        read: &LocalRow,
+        remote_etag: Option<Etag>,
+    ) -> SyncedRow {
+        SyncedRow {
+            node,
+            parent,
+            name,
+            kind: read.kind,
+            size: read.size,
+            hash: read.hash,
+            remote_etag,
+            local_file_id: read.file_id,
+            local_mtime_ns: read.mtime_ns,
+            exec: read.exec,
+            trashed: None,
+            removed_alone: false,
+        }
+    }
+
+    /// The base of an item whose content Hearth has just confirmed it
+    /// holds (the answer to an upload, the device's own creation found in
+    /// the feed): the content is Hearth's (`holds`), and `read_from` is
+    /// the device's file it was read from, whose identity and time tell
+    /// the scan whether it changed since; `None` when the file is no
+    /// longer at its name (the person removed it before the answer came).
+    #[must_use]
+    pub fn of_hearth(
+        node: NodeId,
+        parent: Option<NodeId>,
+        name: String,
+        holds: HearthHolds,
+        read_from: Option<&LocalRow>,
+    ) -> SyncedRow {
+        SyncedRow {
+            node,
+            parent,
+            name,
+            kind: holds.kind,
+            size: holds.size,
+            hash: holds.hash,
+            remote_etag: holds.etag,
+            local_file_id: read_from.map_or(FileId::NOT_ON_DISK, |l| l.file_id),
+            local_mtime_ns: read_from.map_or(0, |l| l.mtime_ns),
+            exec: holds.exec,
+            trashed: None,
+            removed_alone: false,
+        }
+    }
+}
+
 /// What an operation does. Each is one small state machine
 /// (docs/sync.md 3.10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -420,11 +504,11 @@ pub enum OpState {
     /// late or repeated finish can land after the node is planned again
     /// (sync-api.md 10.5 and 10.6, R26).
     Aborting,
-    /// The file under the temporary name was examined and is the synced
-    /// content, and Hearth keeps nothing of it: it is being moved into the
-    /// computer's trash (`Fs::move_to_system_trash`; 3.7, R52). After a
-    /// crash, the file still at the temporary name is moved again; one no
-    /// longer there went to the trash.
+    /// Once: the examined, synced content on its way into the computer's
+    /// trash. No operation enters it since the engine stopped using that
+    /// trash (docs/decisions.md, 2026-12-06); kept only because its code
+    /// is a stored number. One found in a journal of an older engine goes
+    /// back to the plan (`run_op_kind`'s steps answer it `Replan`).
     Trashing,
     /// The computer's trash refused the examined file: the step is being
     /// undone, so nothing is removed (3.7, R52). A removal renames the file
@@ -728,12 +812,11 @@ pub enum ProblemKind {
     /// or goes, and when the engine measures enough free space for it
     /// (`Config::space_check_s`).
     NoSpace,
-    /// The computer has no trash for this place, and Hearth keeps nothing
-    /// of what would leave (3.7, R52): the item stays where it is, and for
-    /// a replace the new content is not put in place. Ends when the item
-    /// or Hearth's side changes, or when the person chooses Remove
-    /// (`Engine::remove_without_trash`); the engine never removes it by
-    /// itself.
+    /// The computer has no trash for this place. Never listed since the
+    /// engine stopped using the computer's trash (docs/decisions.md,
+    /// 2026-12-06: outside storage is synced like any folder); kept only
+    /// because its code is a stored number, until the store's rows of
+    /// the old rules are removed with a new schema version.
     NoTrash,
     /// The item is on another volume than the engine's temporary folder
     /// (a volume mounted inside the sync root): taking it away or putting
