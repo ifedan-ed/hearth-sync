@@ -3733,10 +3733,10 @@ impl<'r> World<'r> {
             .is_ok_and(|o| o.mounts.iter().any(|m| m.id == id));
         let allowed = known && e.select_mount(&id, true).is_ok();
         if allowed {
-            self.devices[d]
-                .witness
-                .allowed_mounts
-                .insert(path.to_owned());
+            // By the mount's identity: a mount the operator moves stays
+            // allowed at its new path (rulings/r56-a-moved-outside-mount-
+            // keeps-the-computers-trash).
+            self.devices[d].witness.allowed_mounts.insert(id.0.clone());
         }
         allowed
     }
