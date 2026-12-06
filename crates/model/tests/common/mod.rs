@@ -6263,7 +6263,27 @@ impl World {
             .path(node)
             .or_else(|| dev.base.path(id))
             .map(|p| p.join("/"));
-        let mount = row.and_then(|r| self.mount_at(&nfc(&r)));
+        // The mount of the row by identity: the present mount whose root
+        // entry is the row's folder or one above it in the device's synced
+        // tree, wherever Hearth moved it since (the thirteenth review's
+        // finding 2: after `admin mount-move` the row's old path was in
+        // home); else by the row's path.
+        let by_identity = {
+            let start = if dev.base.has(node) { node } else { id };
+            let mut at = dev.base.get(start).map(|n| n.parent);
+            let mut found = None;
+            while let Some(folder) = at {
+                found = self.mounts.iter().find(|m| {
+                    m.present && lookup(&self.server, Namespace::Hearth, &m.path) == Some(folder)
+                });
+                if found.is_some() || folder == ROOT {
+                    break;
+                }
+                at = dev.base.get(folder).map(|n| n.parent);
+            }
+            found
+        };
+        let mount = by_identity.or_else(|| row.and_then(|r| self.mount_at(&nfc(&r))));
         // The owner's ruling of 2026-12-06, "Hearth is source of truth":
         // the synced content of the item's entry (its row holds exactly
         // `h`) leaves only because Hearth's side replaced, moved away or

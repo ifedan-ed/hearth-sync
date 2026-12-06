@@ -1865,7 +1865,8 @@ fn rows_moved_with(
 /// there instead is reported, and so is an engine step that takes the
 /// file away or moves it (the disk refuses both: `DiskRefused` is the
 /// trace's word for that). Which files are in use, and from when to
-/// when, is [`InUseWatch`]'s, the one rule R27's unread files read too.
+/// when, is [`InUseWatch`]'s. (The fault refuses writes only: R27 reads a
+/// file in use as read, [`Unreadable`].)
 /// (The listing "in use", after two failures in a row, is judged with
 /// the other listings: [`crate::listing`].)
 #[must_use]
@@ -2021,12 +2022,6 @@ impl InUseWatch {
             }
         });
         seen
-    }
-
-    /// Whether `device`'s disk reports its file at `path` (NFC) in use.
-    fn holds(&self, device: &str, path: &str) -> bool {
-        self.at
-            .contains_key(&(device.to_string(), path.to_string()))
     }
 }
 
@@ -2843,7 +2838,9 @@ impl Removal<'_> {
             let standing = paths
                 .iter()
                 .any(|q| self.file_of_entry(*id, row, q, &listings, place));
-            let outside = before.server.on_outside_storage(row, *id);
+            let outside = before
+                .device(self.device)
+                .is_some_and(|b| before.server.on_outside_storage(&b.synced, row, *id));
             (!still && standing && !outside).then_some(*id)
         })
     }
@@ -3237,11 +3234,17 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     let mut last_seen: BTreeMap<&str, Shared> = BTreeMap::new();
     let mut unreadable = Unreadable::default();
     let mut written = EngineWritten::default();
+    let mut rows = RowsHeld::default();
+    rows.note_new(&Snapshot::default(), &trace.start);
     let unknown_hash = hash_unknown_by_step(trace);
     for (i, step) in trace.steps.iter().enumerate() {
         held.note(&step.after);
         note_last_seen(&mut last_seen, trace.before(i));
-        unreadable.note(&step.event, trace.before(i), &step.after);
+        unreadable.note(&step.event);
+        if i > 0 {
+            rows.note_new(trace.before(i - 1), trace.before(i));
+        }
+        rows.lose(&step.event);
         written.note(&step.event, trace.before(i), &step.after);
         note_window_event(&mut windows, &step.event);
         let Some(dev) = engine_device(&step.event) else {
@@ -3259,6 +3262,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             last_seen.get(dev),
             &|p| unreadable.refuses(dev, p),
             &|p, h| written.wrote(dev, p, h),
+            &|id, h| rows.held(dev, id, h),
             &unknown_hash[i],
         ));
         let (hearth_before, hearth_after) = (&before.server.tree, &step.after.server.tree);
@@ -4121,6 +4125,27 @@ fn removed_unsynced(
                 .keys()
                 .filter(|p| **p != folder && is_within(p, &folder))
                 .filter(|p| listings.kept_on_hearth(p))
+                // (An entry the device holds a synced row of, with
+                // Hearth's very content, is one it syncs, whatever is
+                // listed above it: the listing is of the name. The
+                // simulator's seed 22968: Work's person deleted `n1.md`
+                // and made `N1.MD`, so Hearth's `n1.md` is listed
+                // `name_clash`; the folder's delete refused 412, Work
+                // deleted what it held synced one by one (R21 part 3),
+                // `n1.md/p11` with its synced, unchanged `n5`.)
+                .filter(|p| {
+                    let row = hearth
+                        .id_at(p)
+                        .and_then(|id| device.synced.path_of(id));
+                    let synced_here = row.is_some_and(|r| {
+                        device
+                            .synced
+                            .get(r)
+                            .zip(hearth.get(p))
+                            .is_some_and(|(k, h)| k.same_content(h))
+                    });
+                    !synced_here
+                })
                 .map(|p| {
                     violation(
                         Guarantee::I3,
@@ -4191,7 +4216,7 @@ fn note_window_event(windows: &mut BTreeMap<&str, ItemWindow>, event: &Event) {
 /// runner's slip (R50: the synced tree gives each row's id).
 #[allow(
     clippy::too_many_arguments,
-    reason = "one rule's inputs: the step, its device, the snapshots around it, what Hearth held, the person's renames, what the disk refuses to read and what the engine wrote"
+    reason = "one rule's inputs: the step, its device, the snapshots around it, what Hearth held, the person's renames, what the disk refuses to read, what the engine wrote and the rows it held"
 )]
 fn synced_without_both(
     step: usize,
@@ -4204,6 +4229,7 @@ fn synced_without_both(
     last_seen: Option<&Shared>,
     unreadable: &dyn Fn(&str) -> bool,
     engine_wrote: &dyn Fn(&str, &str) -> bool,
+    row_held: &dyn Fn(EntryId, &str) -> bool,
     unknown_hash: &BTreeSet<EntryId>,
 ) -> Vec<Violation> {
     let (Some(b), Some(a)) = (before.device(dev), after.device(dev)) else {
@@ -4238,7 +4264,14 @@ fn synced_without_both(
             continue;
         };
         let was = b.synced.path_of(id).and_then(|p| b.synced.hash_at(p));
-        if was == Some(hash) {
+        // (Or the device's last row of this entry, in this life of its
+        // database, held this very content: the same row, which a trace
+        // by path may show gone while its folder was replaced and back
+        // under the new folder, is no content taken up. The simulator's
+        // seed 20530: Lap's row of `n1.md/n2.txt` (c1) left the trace with
+        // the folder Desk made a file and came back under the folder Work
+        // made again; the engine's own trace shows the base never dropped.)
+        if was == Some(hash) || row_held(id, hash) {
             continue;
         }
         // (Or Hearth knows no hash for the entry: the device's verified
@@ -4274,8 +4307,9 @@ fn synced_without_both(
         let seen_before_the_root_left =
             b.root == RootState::Missing && last_seen.is_some_and(|disk| holds(disk));
         // What the disk holds counts only where the engine could read
-        // it: a file the disk refuses to read (in use, 3.10; a denied
-        // path) was never observed, whatever it holds (the lead's ruling
+        // it: a file the disk refuses to read (a denied path; not a file
+        // in use, whose reads get through: [`Unreadable`]) was never
+        // observed, whatever it holds (the lead's ruling
         // of 2026-12-05 on an unread file: "when the read succeeds, equal
         // content is one item"). A read that got through (an upload's)
         // still counts.
@@ -4402,21 +4436,88 @@ impl EngineWritten {
     }
 }
 
-/// The files each device's disk refuses to read: a file in use by
-/// another program, as [`InUseWatch`] follows it (3.10), and a denied
-/// path, with all below it, until its `deny-end`.
+/// For R27's second rule: per device and entry, the content of the last
+/// synced row the device held of that entry, in this life of its
+/// database. A base lost (a lost database, the confirmation of a replaced
+/// root, a restore) forgets the device's rows: a row after it is taken up
+/// afresh.
+#[derive(Default)]
+struct RowsHeld {
+    /// (Device, entry) to the content its last row held.
+    last: BTreeMap<(String, EntryId), Hash>,
+    /// Devices whose root was replaced and not yet confirmed.
+    replaced: BTreeSet<String>,
+}
+
+impl RowsHeld {
+    /// Takes in the rows a step wrote: those of `now` that `then` did not
+    /// hold as they are. A row still in the snapshot of the step that
+    /// lost the base (the engine drops it at its next request) is not
+    /// taken in again (as for seed 20711 in I8's rule).
+    fn note_new(&mut self, then: &Snapshot, now: &Snapshot) {
+        for (name, d) in &now.devices {
+            let had = then.device(name);
+            for (path, id) in &d.synced.ids {
+                let Some(h) = d.synced.hash_at(path) else {
+                    continue;
+                };
+                let old = had.is_some_and(|b| {
+                    b.synced.ids.get(path) == Some(id) && b.synced.hash_at(path) == Some(h)
+                });
+                if !old {
+                    self.last.insert((name.clone(), *id), h.clone());
+                }
+            }
+        }
+    }
+
+    /// Forgets what a step's event loses (before its snapshot is noted).
+    fn lose(&mut self, event: &Event) {
+        let forget = |last: &mut BTreeMap<(String, EntryId), Hash>, device: &str| {
+            last.retain(|(d, _), _| d != device);
+        };
+        match event {
+            Event::Fault {
+                device,
+                fault: FaultOp::DbDeleted,
+            } => forget(&mut self.last, device),
+            Event::Fault {
+                device,
+                fault: FaultOp::RootReplaced,
+            } => {
+                self.replaced.insert(device.clone());
+            }
+            Event::Confirm { device } if self.replaced.remove(device) => {
+                forget(&mut self.last, device);
+            }
+            Event::Admin(AdminOp::Restore | AdminOp::RestoreFound) => self.last.clear(),
+            _ => {}
+        }
+    }
+
+    /// Whether `device`'s last row of entry `id` held content `hash`.
+    fn held(&self, device: &str, id: EntryId, hash: &str) -> bool {
+        self.last
+            .get(&(device.to_string(), id))
+            .is_some_and(|h| h == hash)
+    }
+}
+
+/// The files each device's disk refuses to read: a denied path, with
+/// all below it, until its `deny-end`. Not a file in use: "in use" is
+/// per operation (3.7, "an item the disk reports in use"), and the
+/// fault refuses writes only, so a read of the file gets through and its
+/// row may be taken up from it (the lead's ruling on the simulator's seed
+/// 22967; before, the model held every file in use unread).
 #[derive(Default)]
 struct Unreadable {
-    /// The files in use.
-    in_use: InUseWatch,
     /// (Device, path in NFC) of each denied path.
     denied: BTreeSet<(String, String)>,
 }
 
 impl Unreadable {
     /// Takes in one step (`before` and `after` its snapshots).
-    fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
-        self.in_use.note(event, before, after);
+    fn note(&mut self, event: &Event) {
         let Event::Fault { device, fault } = event else {
             return;
         };
@@ -4433,11 +4534,9 @@ impl Unreadable {
 
     /// Whether `device`'s disk refuses to read its file at `path` (NFC).
     fn refuses(&self, device: &str, path: &str) -> bool {
-        self.in_use.holds(device, path)
-            || self
-                .denied
-                .iter()
-                .any(|(d, p)| d == device && is_within(path, p))
+        self.denied
+            .iter()
+            .any(|(d, p)| d == device && is_within(path, p))
     }
 }
 

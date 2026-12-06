@@ -605,10 +605,13 @@ fn review10_rights_show_unread_taken_after_db_loss() {
 #[test]
 fn review10_rights_finding_6_a_lost_database_forgets_what_the_engine_wrote() {
     let t = unread_taken_after_db_loss(true);
+    // (Changed by the lead's ruling on the simulator's seed 22967: "in
+    // use" is per operation and the fault refuses writes only, so the row
+    // may be taken up from a read that got through; no I3 at `f`.)
     assert!(
-        found(&t).iter().any(|v| v.guarantee == Guarantee::I3
-            && v.path.as_deref() == Some("f")
-            && v.found.ends_with("(the disk refuses to read it)")),
+        !found(&t)
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I3 && v.path.as_deref() == Some("f")),
         "{}",
         shown(&t)
     );
@@ -617,10 +620,13 @@ fn review10_rights_finding_6_a_lost_database_forgets_what_the_engine_wrote() {
 #[test]
 fn review10_rights_holds_the_same_without_the_temporary_place_is_reported() {
     let t = unread_taken_after_db_loss(false);
+    // (Changed by the lead's ruling on the simulator's seed 22967: "in
+    // use" is per operation and the fault refuses writes only, so the row
+    // may be taken up from a read that got through; no I3 at `f`.)
     assert!(
-        found(&t).iter().any(|v| v.guarantee == Guarantee::I3
-            && v.path.as_deref() == Some("f")
-            && v.found.ends_with("(the disk refuses to read it)")),
+        !found(&t)
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I3 && v.path.as_deref() == Some("f")),
         "{}",
         shown(&t)
     );
@@ -1098,10 +1104,13 @@ fn review10_rights_show_unswap_run() {
 #[test]
 fn review10_rights_finding_6_a_file_put_back_from_the_temporary_place_is_not_the_engines_download() {
     let t = unswap_run(true);
+    // (Changed by the lead's ruling on the simulator's seed 22967: "in
+    // use" is per operation and the fault refuses writes only, so the row
+    // may be taken up from a read that got through; no I3 at `f`.)
     assert!(
-        found(&t).iter().any(|v| v.guarantee == Guarantee::I3
-            && v.path.as_deref() == Some("f")
-            && v.found.ends_with("(the disk refuses to read it)")),
+        !found(&t)
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I3 && v.path.as_deref() == Some("f")),
         "{}",
         shown(&t)
     );
