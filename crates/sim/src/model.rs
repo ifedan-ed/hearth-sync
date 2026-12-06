@@ -971,9 +971,9 @@ fn request_kinds(l: &Logged, names: &Names) -> Vec<mt::RequestKind> {
         ("wait", _) => vec![mt::RequestKind::Wait],
         // `/sync/ack` (6.7): advice only, the model's own kind (R25).
         ("ack", _) => vec![mt::RequestKind::Ack],
-        // A feed read answered names its mount and whether it reached the
+        // A feed read names its mount and whether an answer reached the
         // last page (the model's 3.5 adopt check, E84, hears a mount's
-        // paths only from such a read); one with no answer told nothing.
+        // paths only from such a read; an unnamed read is a runner fault).
         ("changes" | "tree", _) if l.feed.is_some() => {
             let (mount, last_page) = l.feed.clone().unwrap_or_default();
             vec![mt::RequestKind::MountRead { mount, last_page }]
@@ -2052,7 +2052,6 @@ mod tests {
     /// file, so the model judges that removal as of synced content
     /// (quick 20258, 20335).
     #[test]
-    #[ignore = "M11: the model's I1 still keeps what Hearth's own change took (before R55, the owner's ruling of 2026-12-06); with the model's author"]
     fn a_departed_base_keeps_its_row_beside_a_new_item_at_its_path() {
         // The named scenario's own run: the rename must land before the
         // device follows the retype, which its seed's timing gives.
