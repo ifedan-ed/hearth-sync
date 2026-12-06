@@ -2790,6 +2790,32 @@ impl<S: Store> Engine<S> {
                 // stayed listed until the person moved their file away.
                 op.state = OpState::Swapped;
                 Ok(Outcome::Continue(vec![Write::PutOp(op)]))
+            } else if at_temp.is_some()
+                && at_target.is_none()
+                && op.target_name.is_none()
+                && let Some(l) = rec.local.clone()
+            {
+                // The exchange was made (the file it took out is under the
+                // temporary name) and the person removed the downloaded
+                // file from the target since. Nothing is at the place to
+                // examine against, so the swap is not kept: the file taken
+                // out goes back at its free name, as a removal's does
+                // (`delete_put_back`; I2), and the node is planned again
+                // from the pictures as they are then (3.5). Left as a
+                // place not as expected, the operation held the file under
+                // its temporary name and was tried again every few minutes
+                // for ever (the simulator's seed 23768, I7).
+                let same = self
+                    .outside(env)?
+                    .fs
+                    .stat(&temp)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|m| m.file_id == l.file_id && m.size == l.size && m.mtime_ns == l.mtime_ns);
+                let synced = l.hash.filter(|h| {
+                    same && rec.synced.as_ref().is_some_and(|s| s.hash == Some(*h))
+                });
+                self.delete_put_back(env, &op, &l, &target, synced)
             } else {
                 fail(Fail::replan().rescan(rec.local.as_ref().and_then(|l| l.parent)))
             }

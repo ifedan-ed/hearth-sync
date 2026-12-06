@@ -39,6 +39,12 @@
 //!   or question of the guard for it is void then (R22 part 2, the lead's
 //!   ruling of 2026-12-06); Hearth is read again before an answer is
 //!   carried out.
+//! - Seed 23768: a download's exchange was made and the process died
+//!   before it was recorded; the person then removed the downloaded file.
+//!   At the start the swap was a place not as expected, and the file the
+//!   exchange took out stayed under its temporary name, tried again every
+//!   few minutes for ever (I7). It goes back at its free name now, and
+//!   the node is planned again from what is there.
 //!
 //! Every world here has the witness of the store's durability on its disk
 //! and Hearth (`setup`, `new_store`): the witness fails a run whose call
@@ -380,4 +386,77 @@ fn fresh_23863_an_answer_given_after_a_restore_removes_nothing() {
     settle(&mut w, &mut e);
     assert_eq!(w.remote.files().len(), 80, "{:?}", &w.remote.log[from..]);
     assert_converged(&w, &e);
+}
+
+/// Seed 23768: `n1.md` synced with c1; Hearth's edit c9 is downloaded; the
+/// process dies at each write of the store from the download's verified
+/// file on, and the scenes where the exchange was made and not recorded
+/// are kept; the person then removes `n1.md`, and the engine starts
+/// again. It comes to rest with Hearth's content at the name, c1 nowhere
+/// lost and nothing under a temporary name. Before, it never came to rest.
+#[test]
+fn fresh_23768_a_swap_whose_download_the_person_removed_after_a_crash_ends() {
+    let mut met = 0;
+    for cut in 0..40 {
+        let (mut w, mut e) = synced(23_768, VolumeRules::LINUX, &[(&["n1.md"], b"c1")]);
+        w.remote.client_write(&["n1.md"], b"c9 from the web");
+        e.notify(Event::RemoteHint);
+        for _ in 0..BOUND {
+            let verified = e
+                .store()
+                .ops()
+                .expect("readable")
+                .iter()
+                .any(|o| o.kind == OpKind::Download && o.state == OpState::Verified);
+            if verified {
+                break;
+            }
+            if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+                e.wait_remote(&mut w.env(), 0).expect("no store failure");
+            }
+        }
+        e.store_mut().fail_writes_after(Some(cut));
+        let mut died = false;
+        for _ in 0..50 {
+            if e.step(&mut w.env()).is_err() {
+                died = true;
+                break;
+            }
+        }
+        if !died {
+            break;
+        }
+        let mut store = e.into_store();
+        store.fail_writes_after(None);
+        // The scene: the exchange made, not recorded.
+        let op = store
+            .ops()
+            .expect("readable")
+            .into_iter()
+            .find(|o| o.kind == OpKind::Download);
+        let swapped_unrecorded = op.as_ref().is_some_and(|o| {
+            o.state == OpState::Swapping
+                && store
+                    .transfer(o.id)
+                    .expect("readable")
+                    .and_then(|t| t.new_file_id)
+                    .is_some_and(|f| w.fs.file_id_at(&["n1.md"]) == Some(f.id))
+        });
+        if !swapped_unrecorded {
+            continue;
+        }
+        met += 1;
+        w.fs.remove(&["n1.md"]);
+        let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+        settle(&mut w, &mut e);
+        assert_eq!(
+            w.fs.read_file(&["n1.md"]).as_deref(),
+            Some(&b"c9 from the web"[..]),
+            "cut {cut}"
+        );
+        assert!(e.store().ops().expect("readable").is_empty(), "cut {cut}");
+        assert_converged(&w, &e);
+        assert_nothing_lost(&w, &[b"c1", b"c9 from the web"]);
+    }
+    assert!(met > 0, "the scene was never met");
 }
