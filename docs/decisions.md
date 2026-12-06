@@ -2,6 +2,28 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: a lock leaves with its entry (E87)
+
+The simulator's quick seed 22819 (4c757c7; passed on 284ffdc): the
+device's edit and rename of a file Hearth held locked were refused 423;
+the web then deleted the file. The slow-retry hold, read from the
+durable `locked` listing (the fourteenth review's F7), held back what the
+device now sends, the edit as a new file by the rule for an edit meeting
+a delete: the edit never reached Hearth for a whole slow period, and the
+device listed its file `locked` at a place nothing locked (I8, I10).
+
+A lock is on an entry. A `locked` listing ends in the batch that takes
+the node's entry out of Hearth's picture (`locks_gone_with_their_entries`
+in the commit), so the hold reads no listing and what the device sends
+next goes. A listing written after the entry left (a folder made again
+and refused 423 inside a locked folder, F7's case) stays. (A first try,
+ending the hold for any node with a base and no entry, held F7's folder
+no more and failed `rc20_f7_a_locked_folder_making_waits_for_its_slow_retry`.) The test kit gains a lasting lock (`FakeRemote::lock`:
+every replace or move of the entry refused 423 `locked`), the
+simulator's `admin refuse ... locked`. Scene `tests::e87_lock_gone`,
+failing first on c11e9a4 (.work/zr-e87-before.log), passing after
+(.work/zr-e87-after.log).
+
 ## 2026-12-06: Hearth is the source of truth (R55, amended by R56)
 
 The owner's ruling (Maintainer, 2026-12-06): "Hearth is source of truth"

@@ -174,6 +174,10 @@ pub struct FakeRemote {
     versions: BTreeMap<u64, Vec<Hash>>,
     /// Faults for the next requests, in order.
     pub faults: VecDeque<Fault>,
+    /// Entries an administrator holds locked (`lock`): every replace or
+    /// move of one is refused 423 `locked` while it lasts (the simulator's
+    /// `admin refuse ... locked`). A removal on the web is not refused.
+    pub locked: BTreeSet<u64>,
     /// Every request, by name, in order (for quiescence checks).
     pub log: Vec<String>,
     /// The cursors of every `/sync/ack` answered, in order (6.7).
@@ -272,6 +276,7 @@ impl FakeRemote {
             uploads: BTreeMap::new(),
             versions: BTreeMap::new(),
             faults: VecDeque::new(),
+            locked: BTreeSet::new(),
             log: Vec::new(),
             acks: Vec::new(),
             listing_skips: BTreeSet::new(),
@@ -1078,6 +1083,24 @@ impl FakeRemote {
     /// The id at a path of names in the person's tree, if any.
     pub fn id_at(&self, path: &[&str]) -> Option<RemoteId> {
         self.locate(path).map(Self::rid)
+    }
+
+    /// Locks the entry at `path` for the device's writes (`locked`).
+    ///
+    /// # Panics
+    ///
+    /// When nothing is at `path`.
+    pub fn lock(&mut self, path: &[&str]) {
+        let i = self.locate(path).expect("an entry to lock");
+        self.locked.insert(i);
+    }
+
+    /// 423 `locked` for a write to a locked entry.
+    fn refuse_locked(&self, i: u64) -> RemoteResult<()> {
+        if self.locked.contains(&i) {
+            return Err(api(423, "locked", Details::default()));
+        }
+        Ok(())
     }
 
     fn folder_at(&mut self, path: &[&str]) -> u64 {
@@ -2028,6 +2051,7 @@ impl Remote for FakeRemote {
             s.judge_epochs("replace_content", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
             s.check_file_condition(i, condition)?;
+            s.refuse_locked(i)?;
             if s.perms_of(i) & 2 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
             }
@@ -2087,6 +2111,7 @@ impl Remote for FakeRemote {
             s.judge_epochs("move", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
             let e = s.entries.get(&i).cloned().ok_or_else(not_found)?;
+            s.refuse_locked(i)?;
             if e.parent.is_none() {
                 return Err(api(403, "mount_root", Details::default()));
             }

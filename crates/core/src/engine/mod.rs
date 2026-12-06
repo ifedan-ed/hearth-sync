@@ -1193,6 +1193,39 @@ impl<S: Store> Engine<S> {
         self.swap_refused.remove(&n);
     }
 
+    /// A lock is on an entry: a `locked` listing ends in the batch that
+    /// takes the node's entry out of Hearth's picture (deleted, gone with
+    /// its folder or its mount), so that what the device sends next (an
+    /// edit as a new file, by the rule for an edit meeting a delete) is not
+    /// held for a lock nothing has any more (E87, the simulator's seed
+    /// 22819: the edit waited a whole slow period while the device listed
+    /// its file `locked` at a place nothing locked). A listing written
+    /// after the entry left (a folder made again and refused 423 inside a
+    /// locked folder, the fourteenth review's F7) stays. Not when the
+    /// batch writes a listing for the node itself.
+    fn locks_gone_with_their_entries(&self, batch: &mut Batch) -> EngineResult<()> {
+        let mut ended = Vec::new();
+        for w in batch.iter() {
+            let Write::DelRemote(n) = w else {
+                continue;
+            };
+            let subject = crate::tree::Subject::Node(*n);
+            let relisted = batch
+                .iter()
+                .any(|x| matches!(x, Write::PutProblem(p) if p.subject == subject));
+            if !relisted
+                && self
+                    .store
+                    .problem(&subject)?
+                    .is_some_and(|p| p.kind == crate::tree::ProblemKind::Locked)
+            {
+                ended.push(Write::DelProblem(subject));
+            }
+        }
+        batch.extend(ended);
+        Ok(())
+    }
+
     /// Commits a batch, with the id counters it used, and wakes the nodes
     /// waiting for what it changes: a node marked dirty or removed wakes
     /// those waiting for it; a completed operation wakes those waiting
@@ -1200,6 +1233,7 @@ impl<S: Store> Engine<S> {
     /// change, so a crash cannot lose it.
     fn commit(&mut self, mut batch: Batch) -> EngineResult<()> {
         let mut woken = Vec::new();
+        self.locks_gone_with_their_entries(&mut batch)?;
         let removed: BTreeSet<NodeId> = batch
             .iter()
             .filter_map(|w| match w {
