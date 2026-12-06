@@ -1,1 +1,6 @@
 # Named scenes that fail for a written-up reason (docs/sim-findings.md).
+# M13 (the lead's ruling on quick 23547): the engine's marker the person
+# moved into the tree with the engine's folder is theirs, saved and whole;
+# the world and the engine's I4 take it so, the model still finds it never
+# whole (I4) and judges it on. For the model's author.
+regressions/sim-the-engines-folder-the-person-moved-is-theirs M13 I4 never half written[Model]+I5 verified end to end[Model]+I10 unsyncable items listed and untouched[Model] @"d8/d10/root"

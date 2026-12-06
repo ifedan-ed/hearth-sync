@@ -2916,6 +2916,13 @@ impl<'r> World<'r> {
         for h in after.difference(&before) {
             dev.witness.person_saved(*h);
         }
+        // What the person's act brought to a real name is theirs, saved
+        // and whole: also a file the engine wrote whole in its own places
+        // that the person moved into the tree (the lead's ruling on quick
+        // 23547: `.hearthsync` renamed to `d8/d10` put the engine's marker
+        // at `d8/d10/root`, and I4 called it never whole). What the
+        // engine itself puts at a real name gains nothing here.
+        self.saved.extend(after.difference(&before).copied());
         if let Act::Create { content, .. }
         | Act::Edit { content, .. }
         | Act::Retype { content, .. } = act

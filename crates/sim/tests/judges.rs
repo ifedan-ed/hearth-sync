@@ -341,3 +341,20 @@ fn a_delete_across_the_edge_before_the_copy_is_found() {
         broken.summary(5)
     );
 }
+
+/// The twin of `regressions/sim-the-engines-folder-the-person-moved-is-theirs`
+/// (the lead's ruling on quick 23547): only what a person's act brings to
+/// a real name counts as saved. Bytes the engine itself made visible,
+/// never whole (a synced file's byte changed as a download put in place
+/// unverified would leave it), are still I4's (the engine's I4 function,
+/// given the world's saved contents).
+#[test]
+fn bytes_the_engine_made_visible_never_whole_are_still_i4() {
+    let sc = scenario(SYNCED);
+    let broken = play(&sc, Some(Sabotage::FlipAfter(1, "f.txt".into())));
+    assert!(
+        broken.findings.iter().any(|f| f.guarantee == "I4"),
+        "{}",
+        broken.summary(5)
+    );
+}
