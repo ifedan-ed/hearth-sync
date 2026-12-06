@@ -1562,7 +1562,7 @@ impl<S: Store> Engine<S> {
             // (`lock_ends`, memory). An end further off than a period
             // leaves the slow timer's own retry, which comes first.
             if kind == ProblemKind::Locked
-                && let Some(until) = self.lock_ends.get(n)
+                && let Some(until) = self.lock_ends.get(n).filter(|u| **u > now)
             {
                 last_ns = now.min(until.saturating_sub(secs(self.cfg.problem_retry_s)));
             }

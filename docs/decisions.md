@@ -2,6 +2,23 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: a lock that outlives its named end waits for the slow retry (the seventeenth review, blocking)
+
+The seventeenth review (c11e9a4..caa2fee): a 423 lock that outlasts the
+`until` Hearth gave (an administrator's lock, or a device clock ahead)
+was sent again at every step, for ever (I7: about 10,000 tries in 20,000
+steps), also across a stop. The once-more try at the end was refused
+with the same, now past, end, which went back into `lock_ends` and fired
+at once. Now an end is kept only while it is ahead: a lock refused past
+its named end is held by its listing alone, tried once a slow period as
+any lock (R46), across a stop (the listing's time is the refusal's), and
+stays listed (I10). The listing's time is set one period before the end
+only for an end still ahead (`problem_write`). The review's scenes, taken
+in as `tests::rc23_review`: the four `rc23_lock_*` fail first on d8f5251
+(.work/zr-rc23-before.log), pass after (.work/zr-rc23-after.log; an
+earlier after-run on x86run reused a kept job's stale tree and is
+superseded).
+
 ## 2026-12-06: a folder making heard on Hearth before it is sent is merged (23187's folder twin)
 
 Seed 23187's fix (core-fix-restore2) adopts a file whose equal Hearth's

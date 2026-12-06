@@ -1113,9 +1113,19 @@ impl<S: Store> Engine<S> {
                     && let Some(until_us) = f.lock_until_us
                 {
                     // Hearth names the end as a wall time; it is kept as
-                    // the moment of the timeline it falls on now.
+                    // the moment of the timeline it falls on now. Only an
+                    // end still ahead: a lock that outlives the end it was
+                    // given (an administrator's, or a clock that differs)
+                    // waits for the slow retry, read from its listing, as
+                    // any other lock; put back at a past end, the edit was
+                    // sent again at every step, for ever (the seventeenth
+                    // review, I7: about 10,000 tries in 20,000 steps).
                     let until = self.timeline.at_wall(until_us.saturating_mul(1_000));
-                    self.lock_ends.insert(op.node, until);
+                    if until > now {
+                        self.lock_ends.insert(op.node, until);
+                    } else {
+                        self.lock_ends.remove(&op.node);
+                    }
                 }
                 // An upload touches the disk only to read the file, so its
                 // `denied` is a refused read (E22), never a write's: the
