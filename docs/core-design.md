@@ -1186,9 +1186,11 @@ hash of the bytes received and written, kept as they arrive
 that gives other bytes (a fault of the disk) is never the base; nothing
 is placed and the download starts again, as a mismatch with Hearth's
 hash does (the simulator's seed 23078; R27, I5). Those received bytes are
-memory, so such a download cut by a restart starts again from its first
-byte: a narrow exception to 3.6's resume, which costs bandwidth, never
-content (the lead's ruling (a), 2026-12-06). The observation says so
+memory. A restart already sets such a download back to its first byte
+(`start_recover`, review note 26), which the lead's ruling (a) of
+2026-12-06 confirms; the step itself starts it again once more only when
+Hearth's hash went in the middle of a run and the ranges written do not
+match the bytes received. The observation says so
 (`SyncedView::checked`, `Checked::SizeAndEtagOnly`, while Hearth's
 picture has no hash). When Hearth's hash comes for that etag, the
 planner compares it with the base's like any hash of Hearth

@@ -1197,6 +1197,16 @@ impl<S: Store> Engine<S> {
                     Some(p) => match self.outside(env)?.fs.stat(&p) {
                         Ok(Some(m)) => m.file_id != meta.file_id,
                         Ok(None) => true,
+                        // The system refuses the old place (E88, the
+                        // simulator's seed 23371: a file listed `denied`
+                        // renamed out of the refused path). The refusal
+                        // says nothing of what is there; its folder's
+                        // listing does. Taken for "still there", the file
+                        // at its new name went up as a new one, and
+                        // Hearth's edit came back at the old name.
+                        Err(FsError::PermissionDenied) => {
+                            !self.folder_lists(env, &p, &l, meta.file_id)?
+                        }
                         Err(_) => false,
                     },
                     None => false,
@@ -1214,6 +1224,29 @@ impl<S: Store> Engine<S> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the folder of place `p`, the place of the known item `l`
+    /// that the system refused to stat, lists an entry under `l`'s name
+    /// numbered `file_id`. A listing that fails says yes: a place that
+    /// cannot be read is never taken for empty.
+    fn folder_lists(
+        &mut self,
+        env: &mut Env<'_>,
+        p: &LocalPath,
+        l: &LocalRow,
+        file_id: crate::ids::FileId,
+    ) -> EngineResult<bool> {
+        let Some(dir) = p.parent() else {
+            return Ok(true);
+        };
+        let Ok(entries) = self.outside(env)?.fs.list_dir(&dir) else {
+            return Ok(true);
+        };
+        Ok(entries.iter().any(|e| {
+            e.meta.file_id == file_id
+                && name_key(&e.name, &self.cfg.volume).as_ref() == Some(&l.key)
+        }))
     }
 
     /// Whether a folder found at a new place under the file id of node

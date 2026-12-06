@@ -250,6 +250,9 @@ pub struct FakeFs {
     /// the disk or its driver on the way to the engine, as the
     /// simulator's `bitrot`).
     pub bitrot_next_read_under: Option<LocalPath>,
+    /// The mask the altered read's first byte is xored with (the
+    /// eighteenth review: a disk that alters every read differently).
+    pub bitrot_mask: u8,
     /// When set, every call is checked against the store's durability
     /// (docs/core-design.md, "The durability boundary"): a call made while
     /// a batch is not yet durable panics, unless it is a download's step on
@@ -305,6 +308,7 @@ impl FakeFs {
             other_volume: Vec::new(),
             edit_after_call: None,
             bitrot_next_read_under: None,
+            bitrot_mask: 0x5a,
             durability: None,
         }
     }
@@ -1282,7 +1286,7 @@ impl Fs for FakeFs {
                     && let Some(first) = out.first_mut()
                 {
                     self.bitrot_next_read_under = None;
-                    *first ^= 0x5a;
+                    *first ^= self.bitrot_mask;
                 }
                 Ok(out)
             }
