@@ -649,6 +649,16 @@ impl<'a> Planner<'a> {
         Target::Instead(Decision::Problem(ProblemKind::NameClash, why))
     }
 
+    /// Forgets the names nodes took in this planner (`claim`): for the
+    /// engine's rest check, which asks about each node by itself and
+    /// journals nothing, so no node's answer may rest on a name an earlier
+    /// one of the same check took (the review of the engine's
+    /// simplification, finding 3: a node asked after another got a wait
+    /// the pass that plans it alone would not give).
+    pub fn drop_claims(&self) {
+        self.claimed.borrow_mut().clear();
+    }
+
     /// Takes a name on disk for a node, unless another node is already
     /// taking it: then that node.
     fn claim(&self, parent: NodeId, key: NameKey, me: NodeId) -> Option<NodeId> {
@@ -856,7 +866,7 @@ impl<'a> Planner<'a> {
         // stays where the person put it, in a folder that is the person's
         // own now (R6: shut out of sync, listed once at its top), and its
         // content left this mount: here that is a removal like any item's
-        // that left (R1 counts it). The device's picture becomes a node of
+        // that left (the mass-removal question counts it). The device's picture becomes a node of
         // its own in that folder; this node keeps its entry and base, with
         // no picture on the disk, and the ordinary rows remove it on
         // Hearth. Taken for a move by id below the departed folder, it

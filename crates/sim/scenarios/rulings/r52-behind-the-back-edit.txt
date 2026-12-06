@@ -1,11 +1,10 @@
-# R56 (2026-12-06): the computer's trash, no_trash and the person's
-# Remove are outside storage's only, so this runs on a mount of kind
-# external.
-# R52, behind-the-back-edit (the accepted risk): on the home mount a
-# file's content is changed on the storage behind Hearth's back; the
-# device takes the new content and the old one leaves it with no copy
-# anywhere (it was never a version): allowed, not I1. The same act on a
-# mount without versions puts the old content in the computer's trash.
+# R52, behind-the-back-edit (the accepted risk): a file's content is
+# changed on the storage behind Hearth's back, on the home mount and on an
+# outside storage without versions; the device takes the new content and
+# the old one leaves it with no copy anywhere (it was never a version):
+# allowed, not I1. The computer's trash is not used on either (the engine's
+# docs/decisions.md, 2026-12-06: outside storage is synced like any
+# folder; before, the outside mount's old content went there).
 hearth-sync-scenario 2
 seed 0
 device "Lap" ext4 +0
@@ -21,6 +20,6 @@ admin backend-edit "Ext/g.txt" c4
 settle
 expect device "Lap" "f.txt" file c2
 expect device "Lap" "Ext/g.txt" file c4
-expect computer-trash "Lap" c3
+expect not-computer-trash "Lap" c3
 expect not-computer-trash "Lap" c1
 expect engine-folder-clean "Lap"

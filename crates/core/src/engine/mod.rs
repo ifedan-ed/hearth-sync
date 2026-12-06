@@ -585,9 +585,14 @@ pub struct Engine<S: Store> {
     /// The files the planning passes journalled for removal since the
     /// engine last rested or the person last answered a mass-removal
     /// question, those an answer let go on left out: the run's part of
-    /// the count the next pass judges (`plan_pass`, `mass_removal`). In
-    /// memory: a start counts from nothing.
-    run_removals: u64,
+    /// the count the next pass judges (`plan_pass`, `mass_removal`). By
+    /// node, so a file whose removal is planned again and again (a
+    /// refusal, a step turned back) is one file of the run, not one per
+    /// plan (E31's rule, kept: counted per plan, one file sent round a
+    /// hundred times asked about "a hundred removed"). A node that left
+    /// the store stays counted: it was removed. In memory: a start counts
+    /// from nothing.
+    run_removals: BTreeSet<NodeId>,
     /// The person answered a mass-removal question: every mount's feed is
     /// read to its end before the next plan (`run`), so that news since
     /// the question, a restore above all, is known before anything is
@@ -690,7 +695,7 @@ impl<S: Store> Engine<S> {
             mass_shown: None,
             mass_agreed: BTreeMap::new(),
             mass_answered: false,
-            run_removals: 0,
+            run_removals: BTreeSet::new(),
             next_rescan_ns: None,
             next_problem_retry_ns: None,
             next_slow_retry_ns: None,
@@ -898,7 +903,7 @@ impl<S: Store> Engine<S> {
         }
         self.pause = None;
         self.mass_answered = true;
-        self.run_removals = 0;
+        self.run_removals.clear();
         self.mass_shown.take()
     }
 
@@ -926,7 +931,7 @@ impl<S: Store> Engine<S> {
     fn void_mass_question(&mut self) {
         self.mass_shown = None;
         self.mass_agreed.clear();
-        self.run_removals = 0;
+        self.run_removals.clear();
         if matches!(self.pause, Some(PauseReason::MassChange(_))) {
             self.pause = None;
         }

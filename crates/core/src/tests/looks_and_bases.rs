@@ -155,3 +155,29 @@ fn a_file_removed_on_the_device_is_still_deleted_on_hearth() {
     assert!(w.remote.read_path(&["d", "a.txt"]).is_none());
     assert_converged(&w, &e);
 }
+
+/// What stands at the name a removed file left but is nothing a read
+/// would picture there (here a folder, where the item was a file, under a
+/// name the rules ignore) does not hold the delete back: it goes to
+/// Hearth, and the engine comes to rest (the review of this branch,
+/// blocking: the look turned the delete back at every step, for ever).
+#[test]
+fn something_no_read_pictures_at_the_name_does_not_hold_the_delete() {
+    let mut w = World::new(7104, VolumeRules::LINUX);
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.ignore = vec!["build/".into()];
+    let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
+    w.remote
+        .client_write(&["d", "build"], b"a file named build");
+    w.remote.client_write(&["d", "keep.txt"], b"k");
+    settle(&mut w, &mut e);
+    w.fs.remove(&["d", "build"]);
+    w.fs.write(&["d", "build", "out.o"], b"ignored");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert!(w.remote.read_path(&["d", "build"]).is_none());
+    assert_eq!(
+        w.remote.read_path(&["d", "keep.txt"]).as_deref(),
+        Some(&b"k"[..])
+    );
+}
