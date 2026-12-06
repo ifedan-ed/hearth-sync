@@ -2,6 +2,17 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-06: seed 23078 and the review-17 scenes (branch core-fix)
+
+- An unhashed (R19) download's base is the bytes received, confirmed by
+  the read of the temp file; an altered read is a mismatch, never the
+  base. Such a download cut by a restart starts again from byte 0 (the
+  lead's ruling (a): bandwidth, never content).
+- The seventeenth review's F3 and F4 scenes and the guard survivors'
+  scenes; the mutant accounting at 682a1c4 in
+  .work/mutant-accounting-682a1c4.txt.
+- Next: the full closing set at this head.
+
 ## 2026-12-06: a 404 across two mounts; a refused case-only rename (branch core-fix-refusals, from core-fix c11e9a4)
 
 Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).

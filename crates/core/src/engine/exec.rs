@@ -2522,6 +2522,25 @@ impl<S: Store> Engine<S> {
                     op.state = OpState::Planned;
                     return Ok(Outcome::Continue(vec![Write::PutOp(op)]));
                 };
+                // A file Hearth has no hash of (R19) is checked at the end
+                // against the bytes received, as they were written: the
+                // ranges written in an earlier run of the engine are not
+                // known, so its download starts again from the first byte.
+                // A narrow exception to 3.6's resume at the first missing
+                // range, for such files only, by the lead's ruling (a) of
+                // 2026-12-06: it costs bandwidth, never content.
+                let received = self
+                    .runtime
+                    .get(&op.id)
+                    .and_then(|rt| rt.received.as_ref())
+                    .map(|(n, _)| *n);
+                if r.hash.is_none() && t.done > 0 && received != Some(t.done) {
+                    if let Some(rt) = self.runtime.get_mut(&op.id) {
+                        rt.received = None;
+                    }
+                    t.done = 0;
+                    return Ok(Outcome::Continue(vec![Write::PutTransfer(t)]));
+                }
                 if t.done < t.total {
                     let len = t.chunk_size.min(t.total - t.done);
                     let ans = match self
@@ -2555,6 +2574,15 @@ impl<S: Store> Engine<S> {
                     {
                         return fail(Fail::fs(&e));
                     }
+                    if r.hash.is_none() {
+                        let rt = self.runtime.entry(op.id).or_default();
+                        let mut h = match rt.received.take() {
+                            Some((_, h)) if t.done > 0 => h,
+                            _ => crate::ids::ContentHasher::new(),
+                        };
+                        h.update(&ans.bytes);
+                        rt.received = Some((t.done + len, h));
+                    }
                     t.done += len;
                     return Ok(Outcome::Continue(vec![Write::PutTransfer(t)]));
                 }
@@ -2572,9 +2600,41 @@ impl<S: Store> Engine<S> {
                 // check is the size and the etag only, each range's answer
                 // checked above: a same-size alteration on the way is not
                 // seen here (docs/decisions.md, "Unhashed downloads"). The
-                // hash computed is recorded as the content the device holds
+                // hash recorded as the content the device holds
                 // (`expect_hash`), so that Hearth's hash for this etag,
-                // when it comes and differs, plans the download again.
+                // when it comes and differs, plans the download again, is
+                // a content seen twice: the read of the temp file must
+                // equal the bytes received and written. A read that gives
+                // other bytes (a fault of the disk or its driver) is never
+                // taken for the base, which would then be a content the
+                // disk never held (R27, I5; the simulator's seed 23078):
+                // nothing is placed, and the download starts again, as a
+                // mismatch with Hearth's hash does.
+                if r.hash.is_none() {
+                    let known = if t.total == 0 {
+                        Some(crate::ids::ContentHasher::new().finish())
+                    } else {
+                        self.runtime
+                            .get(&op.id)
+                            .and_then(|rt| rt.received.as_ref())
+                            .filter(|(n, _)| *n == t.total)
+                            .map(|(_, h)| h.clone().finish())
+                    };
+                    if known != Some(got) {
+                        if let Some(rt) = self.runtime.get_mut(&op.id) {
+                            rt.received = None;
+                        }
+                        let received = known.map_or_else(|| "unknown".into(), |h| h.to_string());
+                        return self.hash_mismatch(
+                            env,
+                            &op,
+                            Transferred::Download(etag, known.unwrap_or(got)),
+                            &format!(
+                                "the downloaded file reads back otherwise than the bytes received: received {received}, read {got}"
+                            ),
+                        );
+                    }
+                }
                 if let Some(want) = r.hash
                     && want != got
                 {
@@ -3370,7 +3430,12 @@ impl<S: Store> Engine<S> {
             }
         }
         // 3.5's creation row, heard before the creation is sent (the
-        // simulator's seed 23187, after a restore): since the plan, the
+        // simulator's seed 23187, after a restore). Only for the file as
+        // planned: adopted with content saved since, the base would hold
+        // the planned content and the save go up as an edit over it, the
+        // end of an adoption made before the save; the term keeps the
+        // pairing to the plan, which reads the file as it is (the
+        // review's mutant `adopt-unplanned` changes no end). Since the plan, the
         // feed brought Hearth's file of the same name and content, which
         // no node of the device holds. The two are one node, with no
         // transfer; sent, the creation was refused 409 `exists` and its
@@ -3499,6 +3564,7 @@ impl<S: Store> Engine<S> {
                             op.id,
                             OpRuntime {
                                 placed: None,
+                                received: None,
                                 hasher: Some(crate::ids::ContentHasher::new()),
                                 next_chunk: 1,
                                 stored: s.chunks.into_iter().collect(),
@@ -3553,6 +3619,7 @@ impl<S: Store> Engine<S> {
                                     op.id,
                                     OpRuntime {
                                         placed: None,
+                                        received: None,
                                         hasher: Some(crate::ids::ContentHasher::new()),
                                         next_chunk: 1,
                                         stored: s.chunks.into_iter().collect(),
@@ -4230,14 +4297,27 @@ impl<S: Store> Engine<S> {
         // holds. The two are one folder, made by nobody; sent, the making
         // was refused 409 `exists` and the folder planned again. Only for
         // the folder at its planned place: one moved since is planned
-        // again (below, at its next try, or by the plan).
+        // again (below, at its next try, or by the plan). A move the
+        // pictures show is planned again before this step runs (the plan
+        // pass comes first), so no scene reaches the term with the folder
+        // elsewhere (the review's mutant `folder-adopt-anywhere`
+        // survives); adopted there, the person's move would carry the
+        // folder Hearth holds at the planned name with it.
         let at_target = l.parent == op.target_parent
             && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name));
+        // At a later try the same adoption is made above, after the feed
+        // was read since the try (`settle_creation_before_sending`); here
+        // it would only come before that read (the review's mutant
+        // `folder-adopt-any-attempt` changes no end).
         if op.attempt == 0
             && at_target
             && let Some(mut writes) = self.own_creation_found(op, &rec, Some(&l), Kind::Folder)?
         {
             // What is in Hearth's folder is planned against the device's.
+            // (Each item below plans by its own news too, and a node that
+            // waits for this folder is decided again at the next stall at
+            // the latest: the mark spares that wait, the review's mutant
+            // `folder-adopt-no-markdirty` changes no end.)
             writes.push(Write::MarkDirty(op.node));
             return Ok(Outcome::Done(writes));
         }
