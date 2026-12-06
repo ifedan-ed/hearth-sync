@@ -1153,7 +1153,28 @@ impl<S: Store> Engine<S> {
     ) -> EngineResult<()> {
         let mut b = Vec::new();
         let kept = self.store.mass_counts()?;
+        let mounts: BTreeMap<MountId, crate::tree::MountRow> = self
+            .store
+            .mounts()?
+            .into_iter()
+            .map(|m| (m.id.clone(), m))
+            .collect();
         for ((mount, side), items) in answer.items {
+            // A file the question showed under the node it is now, counted
+            // under a node that is gone (put back since: point 1, each file
+            // once; `counted_at_place`): its old mark goes with the answer.
+            // Kept, unapproved, it stayed in the count beside the approved
+            // file and the next question named that file twice, seven
+            // files against a line of six (the R1 property's case on the
+            // Ubuntu runner at dc9d29f, seed 0).
+            let mut rekeyed = BTreeSet::new();
+            for n in items.keys() {
+                let place = self.mass_place(*n, side, &mounts)?;
+                if let Some(old) = self.counted_at_place(&mount, side, *n, &place)? {
+                    b.push(Write::DelMassCounted(mount.clone(), side, old));
+                    rekeyed.insert(old);
+                }
+            }
             let row = kept.iter().find(|r| r.mount == mount && r.side == side);
             let ran_out = match row {
                 Some(r) => self.quiet_ran_out(r, clock)?,
@@ -1188,7 +1209,7 @@ impl<S: Store> Engine<S> {
                 .store
                 .mass_counted_nodes(&mount, side)?
                 .into_iter()
-                .filter(|n| !items.contains_key(n))
+                .filter(|n| !items.contains_key(n) && !rekeyed.contains(n))
                 .count();
             // The answered count starts its reading now (point 6): what
             // the answer carries ends with it a quiet day after the last
