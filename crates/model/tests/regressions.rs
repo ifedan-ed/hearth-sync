@@ -25083,6 +25083,37 @@ fn sim_20711_rows_shown_at_the_step_that_lost_them_are_not_synced_afresh() {
     );
 }
 
+/// Seed 1553 of the span on baaa04f (I1 reported wrongly; a checker
+/// fault of the thirteenth review's finding 1 as built there): Desk's
+/// person renamed the synced folder `D2` to `d20` offline, and the web
+/// deleted `D2` with Lap's copy `n4` in it. The file left Desk as Hearth's
+/// removal of its synced content; the check of a file Hearth never
+/// received read the row only at the file's present path, and the row
+/// was still at `D2/n4`. A file followed back through its person's moves
+/// to a row with its content was received.
+#[test]
+fn seed_1553_a_file_in_a_folder_its_person_renamed_was_received() {
+    passes_text(
+        "hearth-sync-scenario 2\nseed 1553\ndevice \"Lap\" ext4 +46800\ndevice \"Desk\" ext4 +0\n---\n\
+         web mkdir \"d2\"\nweb create \"n2\" c4\n\"Lap\" copy \"n2\" \"n3\"\nweb rename \"n3\" \"d2/n4\"\n\
+         \"Desk\" rename \"d2\" \"D2\"\nfault \"Desk\" offline\nweb edit \"n2\" c18\n\
+         \"Desk\" rename \"D2\" \"d20\"\nweb delete \"D2\"\nsettle\n",
+    );
+}
+
+/// Seed 72554 of the span on edbe88b (the same checker fault as seed
+/// 1553, for a file its person renamed): offline Desk renames the synced
+/// `d1/n3` to `d1/n4`; Lap deletes `d1`. The file leaves Desk as Hearth's
+/// removal of its synced content, its row still at `d1/n3`.
+#[test]
+fn seed_72554_a_file_its_person_renamed_was_received() {
+    passes_text(
+        "hearth-sync-scenario 2\nseed 72554\ndevice \"Lap\" ext4 -18000\ndevice \"Desk\" apfs +3600\n---\n\
+         web mkdir \"d1\"\nweb create \"n2\" c1\nweb copy \"n2\" \"d1/n3\"\nfault \"Desk\" offline\n\
+         \"Desk\" rename \"d1/n3\" \"d1/n4\"\n\"Lap\" delete \"n2\"\n\"Lap\" delete \"d1\"\nsettle\n",
+    );
+}
+
 /// The simulator's seeds 50 and 20700: on a volume without birth times an
 /// EMPTY folder that is moved, or renamed by case only, reads as a delete
 /// and a new folder (sync.md 3.4 rule 3: "Where no birth time exists,
