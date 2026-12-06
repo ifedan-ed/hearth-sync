@@ -42,6 +42,7 @@
 mod choose;
 mod durable;
 mod exec;
+mod memory;
 mod moved;
 mod noting;
 mod overlay;
@@ -450,35 +451,29 @@ pub struct Engine<S: Store> {
     /// placement that meets one unknown fails `Exists` and reads again.
     ignored_names: BTreeMap<NodeId, BTreeMap<crate::names::NameKey, String>>,
     // Planning and operations.
-    with_problem: BTreeSet<NodeId>,
     /// Nodes listed as a name clash, each with the node that holds the
-    /// name: when the holder changes or goes, they are planned again at
-    /// once (rebuilt at a start, when every listed node is planned again).
+    /// name, as the last plan of each found it: the planner reads it to
+    /// tell a listing that only waits for another's name from one with a
+    /// reason of its own (`Planner::cannot_sync`). Rebuilt at a start,
+    /// when every listed node is planned again (`clash_not_decided` until
+    /// then).
     blocked_on: BTreeMap<NodeId, NodeId>,
-    /// `blocked_on` the other way round: for each holder, the nodes
-    /// listed against it, so that a changed node finds them without a
-    /// walk of the whole map (kept by `list_against` and `unlist`).
-    listed_for: BTreeMap<NodeId, BTreeSet<NodeId>>,
-    /// The nodes that wait for a listed item at the end of a way of waits
-    /// (`Planner::wait_on_the_way`), each with the nodes on that way before
-    /// the item: a change of any of them wakes it (the thirteenth review's
-    /// F2). Memory only: at a start every node waiting behind a listing,
-    /// of any kind, is planned again (`start_recover`), and the ways are
-    /// found again.
-    watching: BTreeMap<NodeId, Vec<NodeId>>,
-    /// `watching` the other way round: for each node on a way, the nodes
-    /// that watch it (kept by `watch` and `unwatch`).
-    watched_by: BTreeMap<NodeId, BTreeSet<NodeId>>,
-    /// Whether the nodes waiting for any operation were planned once more
-    /// since the last pass that planned an operation (`list_stuck`): a
-    /// wait for any operation decided before another node's wait put it
-    /// inside a listing is decided again once before anything is listed
-    /// `Stuck` (the thirteenth review's search, seed 633689).
-    stall_replanned: bool,
-    /// How many stalls planned the waiting nodes again (`list_stuck`), for
-    /// the tests: a wait woken by what changed its way needs none.
-    #[cfg(test)]
-    stall_replans: usize,
+    /// The nodes whose present listing is the planner's own answer for the
+    /// node (a listing or a note of a planning pass, or `Stuck`), not the
+    /// outcome of a step that Hearth or the disk refused. For such a node
+    /// a plan that would act says the listing's reason is over; a node
+    /// listed by an outcome is planned to act for as long as it is listed
+    /// (`decided_otherwise_at_rest`). Kept by `problem_write` (an outcome's
+    /// listing takes the node out), `write_listings` and `list_stuck` (put
+    /// in) and `clear_problem`. In memory: a start plans every listed node
+    /// again but those that wait for the slow retry, which an outcome
+    /// listed.
+    plan_listed: BTreeSet<NodeId>,
+    /// Whether every waiting and every listed item was decided again since
+    /// the engine last did any work, and none came out otherwise than the
+    /// store records it (`plan_pass`, `decided_otherwise_at_rest`): only
+    /// then does the engine rest. Any step that works ends it.
+    rest_checked: bool,
     /// The roots of the mounts, each with whether its mount has left,
     /// as the store has them; read once and kept until a batch writes a
     /// mount (`durable`). A read of a folder asks of every folder it
@@ -672,15 +667,10 @@ impl<S: Store> Engine<S> {
             refused_stored: String::new(),
             ignored: BTreeMap::new(),
             ignored_names: BTreeMap::new(),
-            with_problem: BTreeSet::new(),
             durability: durable::Durability::at_start(),
             blocked_on: BTreeMap::new(),
-            listed_for: BTreeMap::new(),
-            watching: BTreeMap::new(),
-            watched_by: BTreeMap::new(),
-            stall_replanned: false,
-            #[cfg(test)]
-            stall_replans: 0,
+            plan_listed: BTreeSet::new(),
+            rest_checked: false,
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeMap::new(),
@@ -772,6 +762,9 @@ impl<S: Store> Engine<S> {
             Stage::Hello => self.start_hello(env)?,
             Stage::Running => self.run(env)?,
         };
+        if worked {
+            self.rest_checked = false;
+        }
         if worked && self.pause.is_none() {
             return Ok(StepOutcome::Worked);
         }
@@ -1000,7 +993,6 @@ impl<S: Store> Engine<S> {
         b.push(Write::Reselect(gone.root_node));
         b.push(Write::DelProblem(Subject::Node(gone.root_node)));
         b.push(Write::DelMount(gone.id.clone()));
-        self.with_problem.remove(&gone.root_node);
         self.commit_now(b)?;
         self.queue_full_scan();
         Ok(())
@@ -1087,9 +1079,6 @@ impl<S: Store> Engine<S> {
         // gone from the new root, kept back for good (E56).
         for p in self.store.problems()? {
             if p.kind == ProblemKind::MountRootMissing {
-                if let Subject::Node(n) = &p.subject {
-                    self.with_problem.remove(n);
-                }
                 b.push(Write::DelProblem(p.subject));
             }
         }
@@ -1106,20 +1095,12 @@ impl<S: Store> Engine<S> {
             self.cfg.volume.facts().record(),
         ));
         self.commit_now(b)?;
-        self.runtime.clear();
         // What the scans noted in memory of the old root's disk goes with
         // its pictures; the full scan of `Stage::Root` notes the new one.
         // A mount's folder noted gone (`absent_roots`) was kept back as
         // "missing on disk, nothing is changed" for good: with no base it
         // is a folder of Hearth's to make again, as home's are (E56).
-        self.absent_roots.clear();
-        self.missing.clear();
-        self.unread.clear();
-        self.refused_reads.clear();
-        self.in_use.clear();
-        self.hash_tries.clear();
-        self.changed_again.clear();
-        self.held_up_outside.clear();
+        self.forget(&memory::Void::DiskPast);
         self.pause = None;
         self.stage = Stage::Root;
         Ok(())
@@ -1202,40 +1183,6 @@ impl<S: Store> Engine<S> {
         Ok(o)
     }
 
-    /// Whether the nodes waiting for any operation were planned once more
-    /// in the present stall (`stall_replanned`), for the tests.
-    #[cfg(test)]
-    pub(crate) fn stall_replanned(&self) -> bool {
-        self.stall_replanned
-    }
-
-    /// How many stalls so far planned the waiting nodes again
-    /// (`list_stuck`), for the tests.
-    #[cfg(test)]
-    pub(crate) fn stall_replans(&self) -> usize {
-        self.stall_replans
-    }
-
-    /// The nodes of the ways kept in memory (`watching`, `watched_by`) that
-    /// no longer stand for a wait: a watching node gone or no longer
-    /// waiting, or a watched node gone. Empty at rest, for the tests.
-    #[cfg(test)]
-    pub(crate) fn stale_ways(&self) -> crate::store::StoreResult<Vec<NodeId>> {
-        let waiting: BTreeSet<NodeId> = self.store.waiting(usize::MAX)?.into_iter().collect();
-        let mut stale = Vec::new();
-        for n in self.watching.keys() {
-            if self.store.node(*n)?.is_none() || !waiting.contains(n) {
-                stale.push(*n);
-            }
-        }
-        for n in self.watched_by.keys() {
-            if self.store.node(*n)?.is_none() {
-                stale.push(*n);
-            }
-        }
-        Ok(stale)
-    }
-
     /// The phase for the observation.
     fn phase(&self) -> crate::observe::Phase {
         use crate::observe::Phase;
@@ -1247,59 +1194,6 @@ impl<S: Store> Engine<S> {
     }
 
     // ----- shared helpers -----
-
-    /// Drops a node the store no longer has from every set the engine
-    /// keeps in memory, once the batch that removed it is committed. A set
-    /// that still named it would later write for it (a name clash's
-    /// listed node woken by its holder's change is a `MarkDirty`), and the
-    /// store refuses a write for a node it does not have: the engine
-    /// stopped with `dirty mark on missing nN` (the simulator's E20).
-    fn forget_node(&mut self, n: NodeId) {
-        Self::unlist(&mut self.blocked_on, &mut self.listed_for, n);
-        // The records of the nodes listed against this one go with it.
-        // Equivalent to keeping them (mutant RC27, shown by a probe run
-        // over the core suite that compared both answers at every reading,
-        // f3-rc27-probe-core.log): the only reader is the planner's
-        // `cannot_sync`, which answers alike for a holder that is gone
-        // (it has no listing) and for none; and each such node is woken by
-        // this removal and its record written anew at its next plan. Kept
-        // so that the memory holds no node that is gone.
-        for listed in self.listed_for.remove(&n).unwrap_or_default() {
-            self.blocked_on.remove(&listed);
-        }
-        // A node that is gone watches no way; those that watched it were
-        // woken by its removal and find their ways again.
-        Self::unwatch(&mut self.watching, &mut self.watched_by, n);
-        for waiter in self.watched_by.remove(&n).unwrap_or_default() {
-            if let Some(way) = self.watching.get_mut(&waiter) {
-                way.retain(|m| *m != n);
-            }
-        }
-        self.clash_not_decided.remove(&n);
-        self.scan_queue.remove(&n);
-        self.missing.remove(&n);
-        self.hash_queue.remove(&n);
-        self.unread.remove(&n);
-        self.refused_reads.remove(&n);
-        self.in_use.remove(&n);
-        self.hash_tries.remove(&n);
-        self.changed_again.remove(&n);
-        self.held_up_outside.remove(&n);
-        self.creations_moved.remove(&n);
-        self.absent_roots.remove(&n);
-        self.ignored.remove(&n);
-        self.ignored_names.remove(&n);
-        self.lock_ends.remove(&n);
-        self.lock_ended.remove(&n);
-        self.with_problem.remove(&n);
-        self.refused_moves.remove(&n);
-        self.refused_against_held_rights.remove(&n);
-        self.split_deletes.remove(&n);
-        self.mismatches.remove(&n);
-        self.refused.remove(&n);
-        self.swap_refused.remove(&n);
-        self.mass_agreed.remove(&n);
-    }
 
     /// A lock is on an entry: a `locked` listing ends in the batch that
     /// takes the node's entry out of Hearth's picture (deleted, gone with
@@ -1335,10 +1229,17 @@ impl<S: Store> Engine<S> {
     }
 
     /// Commits a batch, with the id counters it used, and wakes the nodes
-    /// waiting for what it changes: a node marked dirty or removed wakes
-    /// those waiting for it; a completed operation wakes those waiting
-    /// for any (`WAIT_ANY`). The wake is in the same transaction as the
-    /// change, so a crash cannot lose it.
+    /// waiting for what it changes: a node marked dirty, listed or removed
+    /// wakes those waiting for it; a completed operation wakes those
+    /// waiting for any (`WAIT_ANY`). The wake is in the same transaction as
+    /// the change, so a crash cannot lose it.
+    ///
+    /// This is the fast path only. Whatever else may change what a waiting
+    /// or a listed item should do (a way of waits that changed elsewhere, a
+    /// holder's listing that ended, a mount's folder gone) is found when
+    /// the engine would rest: every such item is decided again there
+    /// (`plan_pass`, `decided_otherwise_at_rest`), so no wake has to be
+    /// placed by hand for it.
     fn commit(&mut self, mut batch: Batch) -> EngineResult<()> {
         let mut woken = Vec::new();
         self.locks_gone_with_their_entries(&mut batch)?;
@@ -1349,17 +1250,14 @@ impl<S: Store> Engine<S> {
                 _ => None,
             })
             .collect();
-        let (listed_here, listed_clean) = listed_in(&batch);
+        let listed_clean = listed_and_cleaned(&batch);
         let mut targets: BTreeSet<NodeId> = BTreeSet::new();
-        let mut changed: BTreeSet<NodeId> = BTreeSet::new();
         for w in &batch {
             match w {
                 Write::MarkDirty(n) => {
                     targets.insert(*n);
-                    changed.insert(*n);
                 }
                 Write::DelNode(n) => {
-                    changed.insert(*n);
                     targets.insert(*n);
                     targets.insert(crate::store::WAIT_ANY);
                 }
@@ -1367,40 +1265,9 @@ impl<S: Store> Engine<S> {
                     targets.insert(crate::store::WAIT_ANY);
                 }
                 // A node listed as a problem will not move: those waiting
-                // for it decide again (they become problems themselves).
-                // So do those waiting for any operation: their waits may
-                // lead to it, and decided again they wait inside its
-                // listing (`Planner::listed_on_the_way`; the twelfth
-                // review's F5, scene J2: planned in the pass that listed
-                // it, such a node was listed `Stuck`). Only for a new
-                // listing: the same problem listed again (a planner's
-                // note is written at every plan of its node) changes
-                // nothing for them, and woke a node that waits for any
-                // operation and carries such a note at every pass, for
-                // ever (the thirteenth review's L3). Not for a `Stuck`
-                // listing either, which only reports nodes that wait;
-                // and a node is never woken by its own listing (below).
+                // for it decide again.
                 Write::PutProblem(p) => {
                     targets.extend(p.subject.node());
-                    let before = self.store.problem(&p.subject)?.map(|r| r.kind);
-                    if p.kind != crate::tree::ProblemKind::Stuck && before != Some(p.kind) {
-                        targets.insert(crate::store::WAIT_ANY);
-                    }
-                }
-                // A node whose own listing ended may move again: the
-                // nodes listed as clashing with its name decide again. A
-                // listing whose only reason is another item's listing
-                // ends when that item's own reason ends (seed 20556: the
-                // folder listed against a file in use stayed listed when
-                // the file was free, and the file was then listed
-                // against it). Since the record of who is listed for
-                // whom outlives the holder's waking (below), the scenes
-                // end the same without this arm (mutant L2 survives):
-                // it is kept for a holder whose listing ends in a pass
-                // that planned the listed node before it.
-                Write::DelProblem(crate::tree::Subject::Node(n)) => {
-                    changed.insert(*n);
-                    targets.insert(*n);
                 }
                 _ => {}
             }
@@ -1417,31 +1284,11 @@ impl<S: Store> Engine<S> {
         for t in &targets {
             let mut ws = self.store.waiters_on(*t)?;
             ws.extend(parked.iter().filter(|(_, pt)| pt == t).map(|(n, _)| *n));
-            // Nodes listed as clashing with this one's name look again when
-            // it changed or went: the clash may be over. Not when it was
-            // merely listed itself: two nodes that hold each other's names
-            // would then wake each other for ever.
-            //
-            // The record stays until the listed node is decided again
-            // (`plan_pass` takes it out as it plans the node, and writes it
-            // anew if the node is listed against a holder again): the
-            // pass that decides the two must still know which of them
-            // is listed for the other. Taken out here, a holder that
-            // changed (the person's file, free again and saved once
-            // more) was decided as if the node listed against it could
-            // not sync for a reason of its own, and the two were listed
-            // each for the other for good (the simulator's seed 20556).
-            if changed.contains(t) {
-                ws.extend(self.listed_for.get(t).into_iter().flatten().copied());
-                ws.extend(self.watched_by.get(t).into_iter().flatten().copied());
-            }
             for w in ws {
                 // A node listed and taken off the dirty set by this very
-                // batch does not wake itself, nor through the wake of
-                // those waiting for any operation that its listing gives.
-                let own_listing = *t == crate::store::WAIT_ANY && listed_here.contains(&w);
+                // batch does not wake itself.
                 let own_clean = w == *t && listed_clean.contains(&w);
-                if !removed.contains(&w) && !own_clean && !own_listing {
+                if !removed.contains(&w) && !own_clean {
                     woken.push(Write::MarkDirty(w));
                 }
             }
@@ -1470,8 +1317,11 @@ impl<S: Store> Engine<S> {
         for n in placed {
             self.missing.remove(&n);
         }
+        // A set that still named a removed node would later write for it,
+        // and the store refuses a write for a node it does not have (the
+        // simulator's E20).
         for n in &removed {
-            self.forget_node(*n);
+            self.forget(&memory::Void::Item(*n));
         }
         Ok(())
     }
@@ -1629,7 +1479,9 @@ impl<S: Store> Engine<S> {
         let old = self.store.problem(&subject)?;
         let mut last_ns = now;
         if let Subject::Node(n) = &subject {
-            self.with_problem.insert(*n);
+            // Listed by whoever calls: a planning pass says so afterwards
+            // (`write_listings`).
+            self.plan_listed.remove(n);
             // R46, "once more at a lock's until", across a stop (the
             // fifteenth review's F3): a lock whose end Hearth named within
             // a slow period is listed as refused one period before that
@@ -1685,75 +1537,6 @@ impl<S: Store> Engine<S> {
         *count >= self.cfg.hash_attempts
     }
 
-    /// Records that `n` is listed `name_clash` against `holder`, in
-    /// `blocked_on` and `listed_for` (given as the two maps: the plan
-    /// pass holds the store while it calls this).
-    fn list_against(
-        blocked_on: &mut BTreeMap<NodeId, NodeId>,
-        listed_for: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
-        n: NodeId,
-        holder: NodeId,
-    ) {
-        // Untested branch (mutant RC28): every node listed here was
-        // unlisted earlier in the same pass (`plan_pass`, before each
-        // plan), except a node decided in the pass's count ahead, which is
-        // planned for the count alone; no scene and no property case has a
-        // node listed against one holder and then, in a count ahead, against
-        // another (a probe over the core suite never met an old holder
-        // here: f3-rc28-probe-core.log). Kept so that a node's records
-        // never name two holders.
-        Self::unlist(blocked_on, listed_for, n);
-        blocked_on.insert(n, holder);
-        listed_for.entry(holder).or_default().insert(n);
-    }
-
-    /// Records that `waiter` waits on a way of waits through `way`: a
-    /// change of any node of it wakes `waiter` (`Engine::commit`).
-    fn watch(
-        watching: &mut BTreeMap<NodeId, Vec<NodeId>>,
-        watched_by: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
-        waiter: NodeId,
-        way: Vec<NodeId>,
-    ) {
-        Self::unwatch(watching, watched_by, waiter);
-        for n in &way {
-            watched_by.entry(*n).or_default().insert(waiter);
-        }
-        watching.insert(waiter, way);
-    }
-
-    /// Ends the record of the way `waiter` watches, if any.
-    fn unwatch(
-        watching: &mut BTreeMap<NodeId, Vec<NodeId>>,
-        watched_by: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
-        waiter: NodeId,
-    ) {
-        for n in watching.remove(&waiter).unwrap_or_default() {
-            if let Some(set) = watched_by.get_mut(&n) {
-                set.remove(&waiter);
-                if set.is_empty() {
-                    watched_by.remove(&n);
-                }
-            }
-        }
-    }
-
-    /// Ends the record of the holder `n` is listed against, if any.
-    fn unlist(
-        blocked_on: &mut BTreeMap<NodeId, NodeId>,
-        listed_for: &mut BTreeMap<NodeId, BTreeSet<NodeId>>,
-        n: NodeId,
-    ) {
-        if let Some(holder) = blocked_on.remove(&n)
-            && let Some(set) = listed_for.get_mut(&holder)
-        {
-            set.remove(&n);
-            if set.is_empty() {
-                listed_for.remove(&holder);
-            }
-        }
-    }
-
     /// Whether a node is a mount's root, and if so whether that mount
     /// has left (`mount_roots`).
     fn mount_root(&self, n: NodeId) -> EngineResult<Option<bool>> {
@@ -1787,10 +1570,18 @@ impl<S: Store> Engine<S> {
         )
     }
 
-    fn clear_problem(&mut self, n: NodeId, batch: &mut Batch) {
-        if self.with_problem.remove(&n) {
+    /// Whether a node is listed, as the store has it.
+    fn is_listed(&self, n: NodeId) -> EngineResult<bool> {
+        Ok(self.store.problem(&Subject::Node(n))?.is_some())
+    }
+
+    /// Ends a node's listing, if it has one.
+    fn clear_problem(&mut self, n: NodeId, batch: &mut Batch) -> EngineResult<()> {
+        self.plan_listed.remove(&n);
+        if self.is_listed(n)? {
             batch.push(Write::DelProblem(Subject::Node(n)));
         }
+        Ok(())
     }
 
     /// Every node below a folder by any picture (for selective sync).
@@ -2087,10 +1878,9 @@ impl RefusedChange {
     }
 }
 
-/// The nodes a batch lists (any kind), and of them those the batch also
-/// takes off the dirty set (`Engine::commit`: neither wakes itself by its
-/// own listing).
-fn listed_in(batch: &Batch) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
+/// The nodes a batch lists and also takes off the dirty set
+/// (`Engine::commit`: such a node is not woken by its own listing).
+fn listed_and_cleaned(batch: &Batch) -> BTreeSet<NodeId> {
     let cleaned: BTreeSet<NodeId> = batch
         .iter()
         .filter_map(|w| match w {
@@ -2098,109 +1888,12 @@ fn listed_in(batch: &Batch) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
             _ => None,
         })
         .collect();
-    let listed: BTreeSet<NodeId> = batch
+    batch
         .iter()
         .filter_map(|w| match w {
             Write::PutProblem(p) => p.subject.node(),
             _ => None,
         })
-        .collect();
-    let clean = listed.intersection(&cleaned).copied().collect();
-    (listed, clean)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Engine;
-    use crate::ids::{MountId, NodeId};
-    use crate::memstore::MemStore;
-    use crate::names::VolumeRules;
-    use crate::store::{Store, WAIT_ANY, Write};
-    use crate::testkit::World;
-    use crate::tree::{ProblemKind, ProblemRow, Subject};
-
-    fn listing(n: NodeId, kind: ProblemKind) -> Write {
-        Write::PutProblem(ProblemRow {
-            subject: Subject::Node(n),
-            kind,
-            reason: "a reason".into(),
-            first_ns: 1,
-            last_ns: 1,
-            count: 1,
-        })
-    }
-
-    fn dirty(e: &Engine<MemStore>, n: NodeId) -> bool {
-        e.store()
-            .dirty(None, usize::MAX)
-            .expect("readable")
-            .contains(&n)
-    }
-
-    /// Which listings wake the nodes that wait for any operation (the
-    /// twelfth review's F5, the thirteenth's L3): a new listing of another
-    /// node does; the same problem listed again does not (a planner's note
-    /// is written at every plan of its node, and two such nodes would wake
-    /// each other for ever); a `Stuck` listing does not; and a node is
-    /// never woken by its own listing.
-    #[test]
-    fn a_listing_wakes_those_waiting_for_any_operation_only_when_new() {
-        let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::WINDOWS))
-            .expect("valid settings");
-        let (x, w) = (NodeId(10), NodeId(11));
-        let mount = MountId("home".into());
-        let wait = |e: &mut Engine<MemStore>| {
-            e.commit(vec![Write::ClearDirty(w), Write::Wait(w, WAIT_ANY)])
-                .expect("committed");
-            assert!(!dirty(e, w));
-        };
-        e.commit(vec![
-            Write::PutNode(x, mount.clone()),
-            Write::PutNode(w, mount),
-        ])
-        .expect("committed");
-        wait(&mut e);
-        e.commit(vec![listing(x, ProblemKind::NameNotHoldable)])
-            .expect("committed");
-        assert!(dirty(&e, w), "a new listing wakes it");
-        wait(&mut e);
-        e.commit(vec![listing(x, ProblemKind::NameNotHoldable)])
-            .expect("committed");
-        assert!(!dirty(&e, w), "the same problem listed again does not");
-        e.commit(vec![listing(x, ProblemKind::Stuck)])
-            .expect("committed");
-        assert!(!dirty(&e, w), "a `Stuck` listing does not");
-        e.commit(vec![listing(w, ProblemKind::NameNotHoldable)])
-            .expect("committed");
-        assert!(!dirty(&e, w), "nor its own listing");
-    }
-
-    /// A node that waits behind a listed item is woken by a change of any
-    /// node on its way (the thirteenth review's F2), and no longer once
-    /// its way is dropped.
-    #[test]
-    fn a_wait_behind_a_listing_is_woken_by_its_way() {
-        let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX))
-            .expect("valid settings");
-        let (listed, on_way, w) = (NodeId(10), NodeId(11), NodeId(12));
-        let mount = MountId("home".into());
-        e.commit(vec![
-            Write::PutNode(listed, mount.clone()),
-            Write::PutNode(on_way, mount.clone()),
-            Write::PutNode(w, mount),
-            listing(listed, ProblemKind::NameRefused),
-        ])
-        .expect("committed");
-        e.commit(vec![Write::ClearDirty(on_way), Write::Wait(w, listed)])
-            .expect("committed");
-        Engine::<MemStore>::watch(&mut e.watching, &mut e.watched_by, w, vec![on_way]);
-        assert!(!dirty(&e, w));
-        e.commit(vec![Write::MarkDirty(on_way)]).expect("committed");
-        assert!(dirty(&e, w), "a change on its way wakes it");
-        e.commit(vec![Write::ClearDirty(on_way), Write::Wait(w, listed)])
-            .expect("committed");
-        Engine::<MemStore>::unwatch(&mut e.watching, &mut e.watched_by, w);
-        e.commit(vec![Write::MarkDirty(on_way)]).expect("committed");
-        assert!(!dirty(&e, w), "its way dropped, that change does not");
-    }
+        .filter(|n| cleaned.contains(n))
+        .collect()
 }

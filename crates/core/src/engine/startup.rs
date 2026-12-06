@@ -656,7 +656,6 @@ impl<S: Store> Engine<S> {
         // on either side, as it did before the start.
         for p in self.store.problems()? {
             if let crate::tree::Subject::Node(n) = p.subject {
-                self.with_problem.insert(n);
                 if p.kind == crate::tree::ProblemKind::NameClash {
                     self.clash_not_decided.insert(n);
                 }
@@ -687,7 +686,6 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
-        batch.extend(self.waiters_of_listings()?);
         self.commit(batch)?;
         // Files in the temp folder that no operation names are taken in
         // once the mounts are known (`adopt_orphan_temps`).
@@ -716,24 +714,6 @@ impl<S: Store> Engine<S> {
         let due = self.slow_retries_due(now, false)?;
         self.commit(due)?;
         Ok(true)
-    }
-
-    /// The nodes waiting behind a listing, of every kind, to be planned
-    /// again at a start: the ways that wake them (`Engine::watching`) are
-    /// memory, and are found again only by their plans. An item listed
-    /// for a lock, a full quota or a scan is not planned again itself at a
-    /// start, so its waiters were not woken by it, and one whose way
-    /// changed while the engine was stopped stayed apart until the slow
-    /// timer's hour (the fourteenth review's F2; the lead's ruling: wake
-    /// the waiters of every listing; nothing is sent for the listed item).
-    fn waiters_of_listings(&self) -> EngineResult<Vec<Write>> {
-        let mut b = Vec::new();
-        for n in crate::observe::waiting_inside_listings(&self.store)? {
-            if self.store.node(n)?.is_some() {
-                b.push(Write::MarkDirty(n));
-            }
-        }
-        Ok(b)
     }
 
     /// R24 (d): every download caught between its swap and its check is
