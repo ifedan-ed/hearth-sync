@@ -153,7 +153,8 @@ pub fn persons_at_engine_names(disk: &SimDisk, files: &[DiskFile]) -> BTreeMap<u
 #[derive(Clone, Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // four separate facts, each set by one kind of event
 pub struct Witness {
-    /// The mounts of kind `external` or `remote` (their paths) that this
+    /// The mounts of kind `external` or `remote` (by their ids, which stay
+    /// when the operator moves a mount) that this
     /// device's person allowed to sync (sync-api.md 4, `prompt: ask`);
     /// until then the device holds nothing of them and no settled point
     /// compares them.
@@ -2990,7 +2991,7 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
         .iter()
         .filter(|m| m.present && m.is_outside())
     {
-        if !w.allowed_mounts.contains(&m.path) {
+        if !w.allowed_mounts.contains(&m.id) {
             tree.retain(|p, _| !within(p, &m.path));
         }
     }
@@ -3014,7 +3015,7 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
         .state
         .mounts
         .iter()
-        .filter(|m| m.present && m.is_outside() && !w.allowed_mounts.contains(&m.path))
+        .filter(|m| m.present && m.is_outside() && !w.allowed_mounts.contains(&m.id))
         .map(|m| m.path.as_str())
         .collect();
     w.settled_exact = f
@@ -3823,7 +3824,7 @@ fn removed_mount_folders_stay_removed(w: &Witness, f: &SettledFacts<'_>) -> Vec<
     }
     let kind = f.disk.kind();
     for m in &f.hearth.state.mounts {
-        let synced = !m.is_outside() || w.allowed_mounts.contains(&m.path);
+        let synced = !m.is_outside() || w.allowed_mounts.contains(&m.id);
         if !m.present || !synced || !w.mounts_folder_removed.contains(&m.id) {
             continue;
         }
@@ -4545,7 +4546,7 @@ fn listing_untrue(
                 .mounts
                 .iter()
                 .filter(|m| m.present && m.is_outside())
-                .any(|m| !w.allowed_mounts.contains(&m.path) && within(&any_path, &m.path));
+                .any(|m| !w.allowed_mounts.contains(&m.id) && within(&any_path, &m.path));
             untrue(
                 not_allowed && local.contains_key(&any_path),
                 "nothing in this world gives that reason: the item is not on the device inside a mount this device's person has not allowed",
@@ -8114,7 +8115,15 @@ mod tests {
         );
         // The person said yes: the mount is synced here.
         let mut allowed = Witness::default();
-        allowed.allowed_mounts.insert("Ext".to_owned());
+        let ext = h
+            .state
+            .mounts
+            .iter()
+            .find(|m| m.path == "Ext")
+            .expect("the mount")
+            .id
+            .clone();
+        allowed.allowed_mounts.insert(ext);
         assert_eq!(listing_found_with(&allowed, &d, &h, "Ext", sel).0.len(), 1);
     }
 
