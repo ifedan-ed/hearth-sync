@@ -381,6 +381,20 @@ fn fail(f: Fail) -> EngineResult<Outcome> {
     Ok(Outcome::Fail(Box::new(f)))
 }
 
+/// What `clear_window_temp` left under an operation's temporary name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowTemp {
+    /// Nothing: the operation may leave the journal.
+    Clear,
+    /// A download's own bytes (its `new_file_id`, before the exchange)
+    /// whose removal the disk refused: Hearth's content, nobody else's.
+    OwnBytes,
+    /// The file the operation took aside (the replaced or the deleted
+    /// file), or something the disk would not let be told apart: it is
+    /// kept, and only `WINDOW_TRIES` tries put it back.
+    Held,
+}
+
 /// How many times the step that completes R24's window (a download's
 /// swap and the check of what it replaced, a removal's check) is tried
 /// when its place is not as expected before the file under the temporary
@@ -1074,10 +1088,14 @@ impl<S: Store> Engine<S> {
         // finding 7). If
         // that name cannot be cleared now, the operation stays and is
         // tried again, listed so the person sees what sync waits for.
-        if super::startup::may_hold_under_temp(&op)
+        let window = if super::startup::may_hold_under_temp(&op)
             && matches!(f.failure, Failure::WaitForChange(..) | Failure::Replan)
-            && !self.clear_window_temp(env, &op)?
         {
+            self.clear_window_temp(env, &op)?
+        } else {
+            WindowTemp::Clear
+        };
+        if window != WindowTemp::Clear {
             let why = match &f.failure {
                 Failure::WaitForChange(_, why) => why.clone(),
                 _ => "its place is not as expected".into(),
@@ -1087,18 +1105,48 @@ impl<S: Store> Engine<S> {
             // must end (the lead's ruling of 2026-12-06 on seed 23768):
             // after `WINDOW_TRIES` tries the file taken aside goes back at
             // a free name (its own, or beside it as a conflict copy;
-            // `delete_put_back`, I1/I2), the window closes and the node is
+            // `delete_put_back`, I1/I2; for a download whose exchange
+            // stands, beside it as a recorded copy with its own pictures,
+            // `download_examine`), the window closes and the node is
             // planned again from what is there. Only a put-back the disk
             // refuses keeps the window, tried again with a backoff that
             // grows to the slow period: nothing else can go on on that
             // disk anyway.
+            //
+            // Not so for a download's own bytes under the temporary name
+            // (before its exchange): nothing was taken aside, and putting
+            // them "back" made a conflict copy of Hearth's current content
+            // on every cycle (I9; review 20, M1). The download is given up
+            // instead, as E29 gives up one before its swap: `Aborting`,
+            // its temp file named in the journal and cleared by a later
+            // pass (`step_clear_temp`), after which the node is planned
+            // again. `Aborting` is outside the window, so other work runs.
             let mut cap_ms = self.cfg.backoff_cap_ms;
+            if op.attempt >= WINDOW_TRIES && window == WindowTemp::OwnBytes {
+                self.runtime.remove(&op.id);
+                // Planned again once the temp file is gone, not listed:
+                // nothing of the person's is in question.
+                self.after_abort.remove(&op.id);
+                let op = self.clearing_temp(env, op, now);
+                return self.commit(vec![Write::PutOp(op)]);
+            }
             if op.attempt >= WINDOW_TRIES {
                 if let Some(rec) = self.rec(op.node)?
                     && let Some(l) = rec.local.clone()
                     && let Some(target) = self.path(op.node)?
                 {
-                    let out = self.delete_put_back(env, &op, &l, &target, None)?;
+                    // A download whose exchange stands (its own file at
+                    // the target) keeps the replaced file beside it with
+                    // its own pictures (`download_examine`'s
+                    // `keep_beside`); anything else goes back by name.
+                    let out = if op.kind == OpKind::Download
+                        && op.state == OpState::Swapped
+                        && self.download_at_target(env, &op, &target)?
+                    {
+                        self.download_examine(env, op.clone(), &rec, true)?
+                    } else {
+                        self.delete_put_back(env, &op, &l, &target, None)?
+                    };
                     if !matches!(out, Outcome::Fail(_)) {
                         self.runtime.remove(&op.id);
                         return self.after_outcome(env, &op, out);
@@ -1700,7 +1748,7 @@ impl<S: Store> Engine<S> {
     /// R24 (c): an operation between its swap and its check (a download,
     /// or a removal from the disk) leaves the journal only once nothing is
     /// under its temporary name. This clears that name for an operation
-    /// that cannot go on, and says whether it is clear. What is there is
+    /// that cannot go on, and says what is left there. What is there is
     /// told apart by its identity: the file a download wrote holds bytes
     /// Hearth has, and is removed; anything else is the replaced or the
     /// deleted file, not yet examined, which is never unlinked nor moved
@@ -1708,18 +1756,41 @@ impl<S: Store> Engine<S> {
     /// it under its journalled temporary name, and tries the check again.
     /// Only a double fault, a crash in the window and a lost database,
     /// takes it to `.hearthsync/recovered/` (R24 (e), `adopt_orphan_temps`).
-    fn clear_window_temp(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<bool> {
+    fn clear_window_temp(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<WindowTemp> {
         let temp = layout::temp_for(op.id);
         let meta = match self.outside(env)?.fs.stat(&temp) {
-            Ok(None) => return Ok(true),
+            Ok(None) => return Ok(WindowTemp::Clear),
             Ok(Some(m)) => m,
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(WindowTemp::Held),
         };
         let downloaded = self.store.transfer(op.id)?.and_then(|t| t.new_file_id);
         if op.kind == OpKind::Download && downloaded == Some(meta.file_id) {
-            return Ok(remove_temp_durably(self.outside(env)?, &temp).is_ok());
+            return Ok(if remove_temp_durably(self.outside(env)?, &temp).is_ok() {
+                WindowTemp::Clear
+            } else {
+                WindowTemp::OwnBytes
+            });
         }
-        Ok(false)
+        Ok(WindowTemp::Held)
+    }
+
+    /// Whether the file at `target` is the one this download wrote (its
+    /// `new_file_id`): its exchange was made and stands.
+    fn download_at_target(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        target: &LocalPath,
+    ) -> EngineResult<bool> {
+        let written = self.store.transfer(op.id)?.and_then(|t| t.new_file_id);
+        let at = self
+            .outside(env)?
+            .fs
+            .stat(target)
+            .ok()
+            .flatten()
+            .map(|m| m.file_id);
+        Ok(written.is_some() && at == written)
     }
 
     /// A present entry from a refusal goes into the remote picture by the
@@ -2772,7 +2843,7 @@ impl<S: Store> Engine<S> {
         rec: &NodeRecord,
     ) -> EngineResult<Outcome> {
         if op.state == OpState::Swapped {
-            return self.download_examine(env, op, rec);
+            return self.download_examine(env, op, rec, false);
         }
         let n = op.node;
         let temp = layout::temp_for(op.id);
@@ -2936,7 +3007,7 @@ impl<S: Store> Engine<S> {
                     // other operation comes between the swap and step 5.
                     op.state = OpState::Swapped;
                     self.commit(vec![Write::PutOp(op.clone())])?;
-                    self.download_examine(env, op, rec)
+                    self.download_examine(env, op, rec, false)
                 }
                 Err(FsError::InUse) => {
                     // Another program holds the file open, and the disk
@@ -3095,6 +3166,16 @@ impl<S: Store> Engine<S> {
     /// Steps 5 and 6 of 3.7: what was replaced is examined. The synced
     /// content is taken away (`download_take_away`); anything else is a
     /// version nobody has, kept beside the target as a conflict copy (I2).
+    ///
+    /// `keep_beside` is R24 (b)'s end after `WINDOW_TRIES` (`fail_op`):
+    /// the take-away was refused at every try, so the replaced file is
+    /// kept beside as a conflict copy whatever its content, with its own
+    /// node and local picture, and the download is recorded done. Put
+    /// back by name alone, the copy kept the file identity the node's
+    /// local picture still named, so the scan read it as the person's
+    /// rename of the file: the rename went to Hearth, Hearth's current
+    /// content came down into the copy, and the next window made a
+    /// second copy (I9; review 20, M1, `.work/scn-rc26-v4.log`).
     // The check of what a swap replaced, 3.7's steps 5 and 6 in order: R24
     // lets nothing come between them, and so does the text.
     #[allow(clippy::too_many_lines)]
@@ -3103,6 +3184,7 @@ impl<S: Store> Engine<S> {
         env: &mut Env<'_>,
         op: OpRow,
         rec: &NodeRecord,
+        keep_beside: bool,
     ) -> EngineResult<Outcome> {
         let temp = layout::temp_for(op.id);
         let Some(mut t) = self.store.transfer(op.id)? else {
@@ -3166,7 +3248,7 @@ impl<S: Store> Engine<S> {
                 let is_synced = synced_old
                     || (old_hash.is_some()
                         && rec.synced.as_ref().is_some_and(|s| s.hash == old_hash));
-                if is_synced || old_hash == new_hash {
+                if !keep_beside && (is_synced || old_hash == new_hash) {
                     return self.download_take_away(env, op, rec, old_hash, old_hash == new_hash);
                 }
                 let Some(parent) = l.parent else {

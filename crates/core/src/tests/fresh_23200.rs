@@ -46,7 +46,13 @@
 //!   few minutes for ever (I7). It goes back at its free name now, and
 //!   the node is planned again from what is there. And whatever keeps a
 //!   window's place not as expected, the window ends after
-//!   `WINDOW_TRIES` tries (the lead's ruling on R24 (b)).
+//!   `WINDOW_TRIES` tries (the lead's ruling on R24 (b)). Only what the
+//!   operation took aside is kept then: a download's own bytes under its
+//!   temporary name, before its exchange, are given up with the download
+//!   (E29's `Aborting`); a file a standing exchange replaced is kept
+//!   beside as a recorded conflict copy with its own pictures, never put
+//!   back under the identity the node's picture names, which the scan
+//!   read as a rename (I9; review 20, M1).
 //! - Seed 24062: Hearth's `n2.hearthtmp/n3.hearthtmp` was listed
 //!   `engine_name` beside its folder `n2.hearthtmp`, already listed so.
 //!   What is below an engine-named folder is covered by that folder's one
@@ -530,20 +536,7 @@ fn fresh_23768_a_window_whose_check_is_refused_for_good_ends_after_its_tries() {
     );
     w.remote.client_write(&["n1.md"], b"c9 from the web");
     e.notify(Event::RemoteHint);
-    for _ in 0..BOUND {
-        let verified = e
-            .store()
-            .ops()
-            .expect("readable")
-            .iter()
-            .any(|o| o.kind == OpKind::Download && o.state == OpState::Verified);
-        if verified {
-            break;
-        }
-        if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
-            e.wait_remote(&mut w.env(), 0).expect("no store failure");
-        }
-    }
+    to_verified(&mut w, &mut e);
     // From the swap on, every removal of the temporary file is refused.
     let mut steps = 0;
     let mut held = 0;
@@ -576,6 +569,168 @@ fn fresh_23768_a_window_whose_check_is_refused_for_good_ends_after_its_tries() {
     assert_eq!(w.fs.read_file(&["other.txt"]).as_deref(), Some(&b"o2"[..]));
     assert_converged(&w, &e);
     assert_nothing_lost(&w, &[b"c1", b"c9 from the web", b"o2"]);
+}
+
+/// Runs the engine until a download's bytes are whole and verified, the
+/// step before its exchange (R24's window opens at the next).
+fn to_verified(w: &mut World, e: &mut Engine<MemStore>) {
+    for _ in 0..BOUND {
+        if e.store()
+            .ops()
+            .expect("readable")
+            .iter()
+            .any(|o| o.kind == OpKind::Download && o.state == OpState::Verified)
+        {
+            return;
+        }
+        if step_or_wake(w, e) != StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("no store failure");
+        }
+    }
+    panic!("no download was verified");
+}
+
+/// The conflict copies on the disk as I9 judges them: each named copy
+/// against the node `n1.md` it lost to. The disk is read, not the
+/// engine's record, so a copy the engine made without recording it is
+/// judged as well.
+fn i9_on_disk(w: &World, e: &Engine<MemStore>) -> Vec<crate::guarantees::Violation> {
+    let obs = e.observe().expect("observable");
+    let node_at = |name: &str| {
+        let at = LocalPath::from_strs(&[name]);
+        obs.nodes
+            .iter()
+            .find(|n| n.local_path.as_ref() == Some(&at))
+            .map(|n| n.node)
+    };
+    let winner = node_at("n1.md").expect("n1.md synced");
+    let rows: Vec<crate::tree::ConflictRow> = conflict_copies(w)
+        .into_iter()
+        .zip(1..)
+        .map(|((name, bytes), id)| crate::tree::ConflictRow {
+            id: crate::ids::ConflictId(id),
+            node: winner,
+            copy: node_at(&name).expect("the copy synced"),
+            hash: Some(Hash::of(&bytes)),
+            name,
+            at_ns: 0,
+        })
+        .collect();
+    guarantees::i9_conflict_copies(&obs, &rows)
+}
+
+/// Review 20, M1, with the reviewer's scene: Hearth's edit of `n1.md` is
+/// verified, then the web deletes a folder of sixty files and the person
+/// is asked (3.11); every removal of a temporary file is refused. The
+/// download's exchange is made and the take-away of the replaced `c1` is
+/// refused at every try. After `WINDOW_TRIES` tries `c1` went back beside
+/// `n1.md` by name alone, under the file identity the node's local
+/// picture still named: the scan took it for a rename of `n1.md`, sent
+/// it, and Hearth's `c9` came down into the copy; the next window made a
+/// second copy. Two copies of Hearth's current content (I9). Now the copy
+/// is kept with its own pictures: one copy, of `c1`. (The approved
+/// removals' own put-backs still bring the question back: review 20, N1.)
+#[test]
+fn fresh_23768_a_window_ended_beside_a_download_makes_one_copy_of_the_replaced_file() {
+    let (mut w, mut e) = setup(26_006, VolumeRules::LINUX);
+    for i in 0..60 {
+        w.remote.client_write(
+            &["big", &format!("b{i:02}.txt")],
+            format!("b{i}").as_bytes(),
+        );
+    }
+    for i in 0..20 {
+        w.remote
+            .client_write(&["d", &format!("o{i:02}.txt")], format!("o{i}").as_bytes());
+    }
+    w.remote.client_write(&["n1.md"], b"c1");
+    settle(&mut w, &mut e);
+    w.remote.client_write(&["n1.md"], b"c9 from the web");
+    e.notify(Event::RemoteHint);
+    to_verified(&mut w, &mut e);
+    w.remote.client_delete(&["big"]);
+    e.notify(Event::RemoteHint);
+    let mut asked = 0;
+    for _ in 0..2000 {
+        w.fs.fail_call = Some(("remove_temp", crate::fs::FsError::PermissionDenied));
+        match e.step(&mut w.env()).expect("no store failure") {
+            StepOutcome::Paused(PauseReason::MassChange(v)) => {
+                asked += 1;
+                assert!(asked < 5, "asked over and over");
+                e.approve_mass_change(v.token);
+            }
+            StepOutcome::Idle { wake_at } => {
+                if let Some(t) = wake_at
+                    && t > w.clock.now_ns()
+                {
+                    w.clock.set(t);
+                }
+                e.wait_remote(&mut w.env(), 0).expect("no store failure");
+                if asked > 0 && e.store().ops().expect("readable").is_empty() {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        assert_nothing_lost(&w, &[b"c1", b"c9 from the web"]);
+    }
+    w.fs.fail_call = None;
+    settle(&mut w, &mut e);
+    let v = i9_on_disk(&w, &e);
+    assert!(v.is_empty(), "I9: {v:#?}");
+    let copies = conflict_copies(&w);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(copies.values().all(|v| v == b"c1"), "{copies:?}");
+    assert_eq!(
+        w.fs.read_file(&["n1.md"]).as_deref(),
+        Some(&b"c9 from the web"[..])
+    );
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"c1", b"c9 from the web"]);
+}
+
+/// Review 20, M1, the case the review names: a download's exchange is
+/// refused (the disk denies it) and so is every removal of its temporary
+/// file, which holds the download's own bytes. After `WINDOW_TRIES` tries
+/// those bytes were "put back" beside `n1.md` as a conflict copy of
+/// Hearth's current content, a new one each cycle (I9). The download is
+/// given up instead, as E29 gives one up (`Aborting`, its temp named in
+/// the journal): no copy, the window closes, and once the disk allows it
+/// all converges with Hearth's content in place.
+#[test]
+fn fresh_23768_a_downloads_own_bytes_in_the_window_make_no_conflict_copy() {
+    let (mut w, mut e) = synced(23_770, VolumeRules::LINUX, &[(&["n1.md"], b"c1")]);
+    w.remote.client_write(&["n1.md"], b"c9 from the web");
+    e.notify(Event::RemoteHint);
+    to_verified(&mut w, &mut e);
+    w.fs.refuse_calls = vec![
+        ("exchange", crate::fs::FsError::PermissionDenied),
+        ("remove_temp", crate::fs::FsError::PermissionDenied),
+    ];
+    let mut aborted = false;
+    for _ in 0..400 {
+        let _ = step_or_wake(&mut w, &mut e);
+        aborted |= e
+            .store()
+            .ops()
+            .expect("readable")
+            .iter()
+            .any(|o| o.kind == OpKind::Download && o.state == OpState::Aborting);
+        assert_nothing_lost(&w, &[b"c1", b"c9 from the web"]);
+    }
+    let copies = conflict_copies(&w);
+    w.fs.refuse_calls.clear();
+    assert!(copies.is_empty(), "{copies:?}");
+    assert!(aborted, "the download was never given up");
+    settle(&mut w, &mut e);
+    let v = i9_on_disk(&w, &e);
+    assert!(v.is_empty(), "I9: {v:#?}");
+    assert!(conflict_copies(&w).is_empty());
+    assert_eq!(
+        w.fs.read_file(&["n1.md"]).as_deref(),
+        Some(&b"c9 from the web"[..])
+    );
+    assert_converged(&w, &e);
 }
 
 /// Seed 24062: Hearth holds `n2.hearthtmp`, with `n3.hearthtmp` and a file
