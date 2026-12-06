@@ -376,6 +376,10 @@ struct Device {
     /// The scenario's `confirm` stands: every pause of the device is
     /// answered, up to the end of the next settle.
     confirm_pending: bool,
+    /// The root came back (the scenario's `root-back`, or the host
+    /// plugging it in) and a pause for it has not been resumed since: the
+    /// host resumes the engine once for it (`host_fixes`).
+    root_came_back: bool,
     /// How many pauses the standing `confirm` has answered.
     answered: u32,
     /// The kinds of pause (`pause_word`) the standing `confirm` has
@@ -545,6 +549,7 @@ impl Device {
     /// disk unseen until the six-hourly scan.
     fn root_returned(&mut self) {
         self.quiet = false;
+        self.root_came_back = true;
         if let Some(e) = self.engine.as_mut() {
             e.notify(Event::WatcherOverflow);
         }
@@ -761,6 +766,7 @@ impl<'r> World<'r> {
                     watcher_miss: false,
                     missed_until: None,
                     confirm_pending: false,
+                    root_came_back: false,
                     answered_kinds: BTreeSet::new(),
                     answered: 0,
                     quiet_watch: 0,
@@ -3790,8 +3796,19 @@ impl<'r> World<'r> {
                 failed = e.confirm_new_instance().err();
             }
             // R5: the folder found in the root's place becomes the root.
-            Some(PauseReason::RootUnavailable) if dev.disk.root_state() == RootState::Replaced => {
-                dev.disk.root_accept();
+            // R5, and also a root that is there but that the engine does
+            // not know (a database lost while another folder stood in its
+            // place, the root then back: quick 24253 on 94c12d6): the
+            // person's "go on" makes it the root.
+            Some(PauseReason::RootUnavailable)
+                if matches!(
+                    dev.disk.root_state(),
+                    RootState::Replaced | RootState::Present
+                ) =>
+            {
+                if dev.disk.root_state() == RootState::Replaced {
+                    dev.disk.root_accept();
+                }
                 dev.witness.root_accepted();
                 let mut env = Env {
                     fs: &mut dev.disk,
@@ -3974,6 +3991,7 @@ impl<'r> World<'r> {
                     .take(4)
                     .map(|(n, what)| format!("{n} x {what}"))
                     .collect();
+                self.log_busy_journals(&busy);
                 self.record(SimEvent::Stuck {
                     reason: format!("not settled within {bound} steps"),
                 });
@@ -4037,6 +4055,41 @@ impl<'r> World<'r> {
         })
     }
 
+    /// What each busy engine still holds at a hang, for whoever classes
+    /// it: its journal (kind, durable point, tries, not before) and its
+    /// listings, from its last observation.
+    fn log_busy_journals(&mut self, busy: &[String]) {
+        for name in busy {
+            let lines: Vec<String> = self
+                .devices
+                .iter()
+                .filter(|d| &d.spec.name == name)
+                .filter_map(|d| d.obs.as_ref())
+                .flat_map(|o| {
+                    o.ops
+                        .iter()
+                        .map(|op| {
+                            let path = o
+                                .node(op.node)
+                                .and_then(|n| n.local_path.as_ref())
+                                .map(LocalPath::display);
+                            format!(
+                                "  {name} journal: {:?} {path:?} at {} try {} not before {:?}",
+                                op.kind, op.state, op.attempt, op.next_try
+                            )
+                        })
+                        .chain(o.problems.iter().map(|p| {
+                            format!("  {name} lists {:?} {:?}: {}", p.kind, p.path, p.reason)
+                        }))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            for l in lines {
+                self.log(l);
+            }
+        }
+    }
+
     /// What a host fixes without asking the person, whenever it arises
     /// while settling: the disk is plugged in again, space is freed.
     fn host_fixes(&mut self) {
@@ -4051,9 +4104,17 @@ impl<'r> World<'r> {
                 dev.disk.faults.full = false;
                 dev.quiet = false;
             }
-            if matches!(dev.paused, Some(PauseReason::RootUnavailable))
+            // Only a root that came back is a reason to go on, once:
+            // a root pause that stands with the root present (a replaced
+            // root a lost database cannot vouch for) is the person's to
+            // answer, and resuming it at every turn spun the engine for
+            // good (quick 23645, 24253 on 94c12d6: 20,000 steps of
+            // "paused: root").
+            if dev.root_came_back
+                && matches!(dev.paused, Some(PauseReason::RootUnavailable))
                 && let Some(e) = dev.engine.as_mut()
             {
+                dev.root_came_back = false;
                 e.resume();
                 dev.paused = None;
                 dev.quiet = false;
