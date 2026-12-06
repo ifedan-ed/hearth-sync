@@ -305,6 +305,12 @@ struct OpRuntime {
     /// the journal holds) is that file; after a start they are not
     /// known, and the file is read instead (`downloaded_pictures`).
     placed: Option<(u64, i64)>,
+    /// For a download of a file Hearth has no hash of (R19): how many
+    /// bytes were received and written to the temp file in this run, and
+    /// the hash of them. The read of the finished temp file is checked
+    /// against it, so the base is a content seen twice, once from Hearth
+    /// and once from the disk (3.6), never one read of the disk alone.
+    received: Option<(u64, crate::ids::ContentHasher)>,
 }
 
 /// One sync root's engine.

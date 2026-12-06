@@ -820,7 +820,13 @@ impl<S: Store> Engine<S> {
             // file read again: a file the disk refuses stays without a
             // base and listed until it is read (3.5's creation row then
             // decides). The cost is one read of the mount's files, once
-            // per restore, as after a lost database.
+            // per restore, as after a lost database. A node whose operation
+            // has begun on the disk keeps its hash: its file is between two
+            // places, and read again at its name it was taken for the
+            // person's (an outside storage's trash step or its undoing,
+            // held at a restore: Hearth's content lost, or the removal sent
+            // round for ever; `tests::rc24_restore_in_flight`, the review's
+            // mutant `restore-ignore-inflight`).
             if let Some(l) = rec.local.as_ref()
                 && l.kind == Kind::File
                 && l.hash.is_some()
@@ -885,7 +891,12 @@ impl<S: Store> Engine<S> {
             }
         }
         // A 404 naming an entry of the mount needs no explanation any
-        // more: the mount is listed from the start, or it left.
+        // more: the mount is listed from the start, or it left. Here, not
+        // only at `awaiting_explanation`: a listing runs to its end before
+        // that is asked, and a record kept past it was judged on the first
+        // feed after the listing and resynced the mount a second time
+        // (`tests::rc24_restore_in_flight`, the review's mutant
+        // `unexpl-drop-keeps`).
         self.unexplained.retain(|u| !u.names_mount(&m.id));
         Ok(())
     }

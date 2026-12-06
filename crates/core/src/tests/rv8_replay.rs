@@ -130,9 +130,10 @@ fn rv8_replay_a_new_files_download_cut_anywhere_and_the_file_saved_into_or_made_
 }
 
 /// A removal to the computer's trash, cut anywhere (the simulator's
-/// races crash-to-computer-trash): the share `Team` keeps neither a
-/// trash nor versions, so a file Hearth deleted goes to the computer's
-/// trash. The process is killed at each call of the disk in turn;
+/// races crash-to-computer-trash): the outside storage `Team` (kind
+/// `external`, since R56 the one place the computer's trash keeps what
+/// leaves) keeps neither a trash nor versions, so a file Hearth deleted
+/// goes to the computer's trash. The process is killed at each call of the disk in turn;
 /// before the start the person puts a file of their own at the name.
 /// It goes up, whatever the cut. Before, at the cuts after the file
 /// went to the trash and before that was recorded, the person's new
@@ -142,7 +143,7 @@ fn rv8_replay_a_removal_to_the_computers_trash_cut_anywhere_and_a_file_made_at_t
     let world = || {
         let (mut w, mut e) = setup(48_720, VolumeRules::LINUX);
         w.remote
-            .add_mount("team:1", "share", "team:1", "Team", "ada");
+            .add_mount("team:1", "external", "team:1", "Team", "ada");
         w.remote.mount_mut("team:1").trash = false;
         w.remote.mount_mut("team:1").versions = false;
         w.remote.client_write(&["Team", "f.txt"], b"c1");
