@@ -2,13 +2,13 @@
 //! go at 682a1c4 (mutants A11, A-wait, W1, RC-P1 and RR5 of the mutant
 //! list). Each scene here puts back the strength its former killer lost.
 //!
-//! A11, A-wait and W1 are wakes: a node that waits must be woken by the
-//! change it waits for. Since the once-per-stall decision of every
-//! waiting node (`list_stuck`, `stall_replanned`), a wake that is lost
-//! still ends the same, one stall later, and the older scenes, which
-//! look only at the end, no longer tell the two apart. These scenes
-//! check that the node is woken before any stall decides the waiting
-//! nodes again (`Engine::stall_replans`).
+//! A11, A-wait and W1 are wakes: a node that waits must come to be
+//! decided again after the change it waits for. Since the engine decides
+//! every waiting and every listed node again whenever it would rest
+//! (`decided_otherwise_at_rest`), by whichever route that happens, these
+//! scenes check the end alone: the change is carried out and nothing is
+//! left waiting. (They once counted the stalls, to tell a wake from the
+//! stall's own decision; that count went with the stall.)
 //!
 //! RC-P1: a pass cut at the operations budget asks whether its plan
 //! holds a change no count holds (`holds_a_change_no_count_holds`)
@@ -94,15 +94,9 @@ fn a11_the_topmost_folders_listing_wakes_the_edit_before_any_stall() {
     ));
     let period = i64::try_from(e.config().problem_retry_s).expect("small");
     w.clock.advance(period * 1_000_000_000 + 1);
-    let stalls = e.stall_replans();
     step_until(&mut w, &mut e, "the edit goes up", |w, _| {
         w.remote.read_path(&["a", "f.txt"]).as_deref() == Some(&b"f edited here"[..])
     });
-    assert_eq!(
-        e.stall_replans(),
-        stalls,
-        "the edit was sent only by a stall's decision of the waiting nodes"
-    );
     settle(&mut w, &mut e);
     assert_eq!(
         listed(&e),
@@ -140,15 +134,9 @@ fn a_wait_a_held_folders_listing_wakes_the_edit_moved_below_it_before_any_stall(
     e.notify(Event::FolderChanged(LocalPath::from_strs(&["a"])));
     e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
     e.notify(Event::RemoteHint);
-    let stalls = e.stall_replans();
     step_until(&mut w, &mut e, "the edit goes onto its entry", |w, _| {
         w.remote.read_path(&["a", "f.txt"]).as_deref() == Some(&b"f edited here"[..])
     });
-    assert_eq!(
-        e.stall_replans(),
-        stalls,
-        "the edit was sent only by a stall's decision of the waiting nodes"
-    );
     settle(&mut w, &mut e);
     look_at_both(&mut w, &mut e);
     assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(&id));
@@ -216,13 +204,7 @@ fn w1_the_folder_that_stays_wakes_the_file_with_no_stall() {
         w.remote
             .client_write(&["n1 (conflict Desk, 2026-11-25 14.07.01).pdf"], b"c7");
         e.notify(Event::RemoteHint);
-        let stalls = e.stall_replans();
         settle(&mut w, &mut e);
-        assert_eq!(
-            e.stall_replans(),
-            stalls,
-            "birth times {birth_times}: the file moved only at a stall's decision of the waiting nodes"
-        );
         assert_empty(&listed(&e));
         assert_eq!(
             w.fs.read_file(&["n1.pdf", "n3.pdf"]).as_deref(),

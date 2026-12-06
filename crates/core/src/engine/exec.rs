@@ -619,9 +619,7 @@ impl<S: Store> Engine<S> {
             .any(|x| matches!(x, Write::DelNode(n) if *n == op.node));
         b.extend(w);
         self.served(op)?;
-        if gone {
-            self.with_problem.remove(&op.node);
-        } else {
+        if !gone {
             b.push(Write::MarkDirty(op.node));
             // A folder made again because Hearth keeps in it what
             // this device does not sync stays listed (R21): the
@@ -629,7 +627,7 @@ impl<S: Store> Engine<S> {
             let stays_listed = op.kind == OpKind::MkdirLocal
                 && self.problem_kind(op.node)? == Some(ProblemKind::KeptForIgnored);
             if !stays_listed {
-                self.clear_problem(op.node, &mut b);
+                self.clear_problem(op.node, &mut b)?;
             }
         }
         self.runtime.remove(&op.id);
@@ -850,15 +848,7 @@ impl<S: Store> Engine<S> {
 
     /// The kind of problem a node is listed with, if any.
     fn problem_kind(&self, n: NodeId) -> EngineResult<Option<ProblemKind>> {
-        if !self.with_problem.contains(&n) {
-            return Ok(None);
-        }
-        Ok(self
-            .store
-            .problems()?
-            .into_iter()
-            .find(|p| p.subject == Subject::Node(n))
-            .map(|p| p.kind))
+        Ok(self.store.problem(&Subject::Node(n))?.map(|p| p.kind))
     }
 
     /// 3.10's "in use": a step the disk refused because another program
@@ -2391,7 +2381,7 @@ impl<S: Store> Engine<S> {
                 .map_or(0, |r| r.size);
             if need <= room {
                 room -= need;
-                self.clear_problem(n, &mut b);
+                self.clear_problem(n, &mut b)?;
                 b.push(Write::MarkDirty(n));
             } else {
                 still_waiting = true;

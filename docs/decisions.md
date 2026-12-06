@@ -2,6 +2,72 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: waits and listings are decided again whenever the engine would rest
+
+The design review's first change (its class A: wake-ups and labels kept
+by hand). The planner is a pure function of the store, so what a waiting
+or a listed item should do now can always be asked again; what the store
+records of it (a wait for a node, a listing) is only the answer of the
+last time it was asked.
+
+- When a planning pass finds nothing to plan, nothing in the journal and
+  no item missing whose removal is unconfirmed, every waiting node and
+  every listed node is put to the planner again, with nothing written
+  (`Engine::decided_otherwise_at_rest`). A node whose answer differs from
+  its record is planned by the next pass; only when none differs does
+  the engine rest (`rest_checked`, ended by any step that works).
+- "Differs" is written once, with the rule the pass itself uses for a
+  wait that ends a listing (`wait_ends_listing`). A node listed by a
+  step's outcome (Hearth or the disk refused it; the scan could not read
+  it) is not woken for an answer that would act or that is clean: those
+  are tried again by their own timers, never at every rest. Which
+  listings are the planner's own is kept as they are written
+  (`plan_listed`).
+- Gone, because the rest finds what they woke: the ways watched in memory
+  (`watching`, `watched_by`, the planner's `take_ways`), the reverse map
+  of name holders (`listed_for`), the once-per-stall flag and its test
+  counters, the wake of every node waiting for any operation at a new
+  listing, the wake of a node at the end of its own listing, the wake of
+  a mount's listed items when its folder is found removed, the start's
+  wake of the nodes waiting inside listings.
+- Whether a node is listed is read from the store (`is_listed`); the set
+  kept beside it (`with_problem`) is gone, with the seven places that
+  had to keep it in step.
+- Kept, as the fast path: a node marked dirty, listed or removed wakes
+  the nodes that wait for it, and a finished operation wakes those that
+  wait for any, in the same batch (`commit`). The marks that say "this
+  node's own pictures or surroundings changed" stay too (76 writes in the
+  engine, of 80 before): a clean node is not asked again at rest, only waiting and
+  listed ones are.
+
+Cost: one plan of each waiting and listed node per rest, and none while
+the engine works. A first sync is never at rest until its journal is
+empty.
+
+## 2026-12-06: one owner for what the engine remembers in memory
+
+The design review's second change (its class B: memory that outlives
+what it stood for). `engine/memory.rs`: `Engine::forget` ends everything
+kept in memory about what ended, for the three things that can end: an
+item (`Void::Item`, its node left the store), a past of Hearth
+(`Void::HearthPast`: a restore, a resync without history, a mount that
+left, a new instance) and the disk under the root (`Void::DiskPast`, a
+replaced root confirmed).
+
+- The function names every field of the engine in a pattern with no
+  rest, so a field added later does not compile until it is given its
+  group there. Three scenes fill every set and check each case.
+- `forget_node` and the lists of single removals in `drop_held_of_mount`
+  and `confirm_replaced_root` are that one call now.
+- Wider than before, on purpose: a new instance the person confirmed
+  (`forget_remote_history`) now ends every hold the old instance's
+  answers left (refusals, locks' ends, notes of rights, quotas, mounts
+  held back), which it did not; a mount's void past also ends its split
+  folder deletes, its answered removals and the cursor last acknowledged;
+  a replaced root also ends the read queues, the ignored names and the
+  old places of moved folders, which the full scan that follows builds
+  again.
+
 ## 2026-12-06: mass removals are asked about once, as Nextcloud's client asks (R1 replaced)
 
 The owner's decision on the design review of 2026-12-06 ("I don't

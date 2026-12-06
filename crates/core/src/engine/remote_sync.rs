@@ -466,7 +466,7 @@ impl<S: Store> Engine<S> {
             // (another mount moved), though that hold is durable (the
             // ruling of 2026-12-02, point 1; the simulator's seed
             // 20645).
-            if self.with_problem.remove(&row.root_node) {
+            if self.is_listed(row.root_node)? {
                 batch.push(Write::DelProblem(Subject::Node(row.root_node)));
                 batch.push(Write::MarkDirty(row.root_node));
             }
@@ -686,9 +686,8 @@ impl<S: Store> Engine<S> {
         for n in self.store.mount_nodes(&m.id)? {
             let gone_from_disk = (n == m.root_node && self.absent_roots.contains(&n))
                 || self.store.node(n)?.is_some_and(|r| r.local.is_none());
-            if self.with_problem.contains(&n) && gone_from_disk {
+            if gone_from_disk && self.is_listed(n)? {
                 batch.push(Write::DelProblem(Subject::Node(n)));
-                self.with_problem.remove(&n);
             }
         }
         batch.push(Write::Unselect(m.root_node));
@@ -835,23 +834,14 @@ impl<S: Store> Engine<S> {
                 self.hash_queue.insert(*n);
             }
             batch.push(Write::MarkDirty(*n));
-            self.refused.remove(n);
-            self.lock_ends.remove(n);
-            self.lock_ended.remove(n);
-            self.refused_moves.remove(n);
-            self.swap_refused.remove(n);
-            self.mismatches.remove(n);
-            self.refused_against_held_rights.remove(n);
         }
+        let mut ops_of_mount = std::collections::BTreeSet::new();
         for op in self.store.ops()? {
             let members = self.nodes_in_flight(std::slice::from_ref(&op))?;
             if members.is_disjoint(&nodes) {
                 continue;
             }
-            self.after_abort.remove(&op.id);
-            self.swap_refusal.remove(&op.id);
-            self.awaiting_echo.remove(&op.id);
-            self.aborts_answered.remove(&op.id);
+            ops_of_mount.insert(op.id);
             if super::startup::begun_on_disk(&op) || op.state == OpState::Aborting {
                 continue;
             }
@@ -890,14 +880,20 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::DelFolderList(f.mount, f.folder));
             }
         }
-        // A 404 naming an entry of the mount needs no explanation any
-        // more: the mount is listed from the start, or it left. Here, not
-        // only at `awaiting_explanation`: a listing runs to its end before
-        // that is asked, and a record kept past it was judged on the first
-        // feed after the listing and resynced the mount a second time
+        // Every hold the engine keeps in memory because of something Hearth
+        // answered about the mount, its nodes or their operations
+        // (`memory`): among them a 404 naming an entry of the mount, which
+        // needs no explanation any more. Here, not only at
+        // `awaiting_explanation`: a listing runs to its end before that is
+        // asked, and a record kept past it was judged on the first feed
+        // after the listing and resynced the mount a second time
         // (`tests::rc24_restore_in_flight`, the review's mutant
         // `unexpl-drop-keeps`).
-        self.unexplained.retain(|u| !u.names_mount(&m.id));
+        self.forget(&super::memory::Void::HearthPast {
+            nodes: &nodes,
+            ops: &ops_of_mount,
+            mount: Some(&m.id),
+        });
         Ok(())
     }
 
@@ -1165,7 +1161,6 @@ impl<S: Store> Engine<S> {
             {
                 w.push(Write::DelProblem(Subject::Node(n)));
                 w.push(Write::MarkDirty(n));
-                self.with_problem.remove(&n);
             }
         }
         Ok(())
@@ -2051,10 +2046,12 @@ impl<S: Store> Engine<S> {
         new_instance: Option<String>,
     ) -> EngineResult<()> {
         let mut w = Vec::new();
-        for n in self.store.all_nodes()? {
-            w.push(Write::DelRemote(n));
-            w.push(Write::DelSynced(n));
-            w.push(Write::MarkDirty(n));
+        let nodes: std::collections::BTreeSet<NodeId> =
+            self.store.all_nodes()?.into_iter().collect();
+        for n in &nodes {
+            w.push(Write::DelRemote(*n));
+            w.push(Write::DelSynced(*n));
+            w.push(Write::MarkDirty(*n));
         }
         // Two facts of the old mount rows outlive a new instance the person
         // confirmed (E49), by mount id, until the new instance's first
@@ -2091,6 +2088,14 @@ impl<S: Store> Engine<S> {
         // (8.1); another instance knows nothing of that, and its own hello
         // says whether it wants the header.
         w.push(Write::DelMeta(MetaKey::EpochWrites));
+        // Nothing the old instance answered stands for anything (R22):
+        // every hold kept in memory because of it ends (`memory`).
+        let ops = self.store.ops()?.into_iter().map(|o| o.id).collect();
+        self.forget(&super::memory::Void::HearthPast {
+            nodes: &nodes,
+            ops: &ops,
+            mount: None,
+        });
         self.commit(w)?;
         self.mounts_stale = true;
         Ok(())

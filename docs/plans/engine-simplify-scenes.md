@@ -248,3 +248,24 @@ otherwise) is unchanged code.
 + removals_of_two_runs_are_not_added_up
 + removals_on_both_sides_and_in_several_passes_of_a_run_are_counted_together
 + replaces_are_not_counted
+
+## Steps B and C: waits and listings decided again at rest; one owner for memory
+
+Removed mechanisms: the once-per-stall replan and its test counters
+(`stall_replanned`, `stall_replans`), the ways kept in memory
+(`stale_ways`), the wake of the nodes waiting for any operation at a new
+listing. The scenes that counted stalls or looked at the kept ways keep
+their outcomes and lose those assertions (`rc24_former_kills`, three
+scenes; `rc20_probes` P3, P4 and P7; `rc18_circle_scenes`'s
+`assert_at_rest_and_listed`). Two unit tests of `Engine::commit`'s removed
+wakes left with them (engine/mod.rs).
+
+### mod
+- a_listing_wakes_those_waiting_for_any_operation_only_when_new
+- a_wait_behind_a_listing_is_woken_by_its_way
+### rc18_circle_scenes
+- a_stall_replan_is_reset_by_a_planned_operation
++ a_wait_nothing_stands_for_ends_at_rest
+### rc20_probes
+- rc20_p7_a_change_of_the_way_wakes_the_wait_without_a_stall
++ rc20_p7_a_change_of_the_way_ends_the_wait
