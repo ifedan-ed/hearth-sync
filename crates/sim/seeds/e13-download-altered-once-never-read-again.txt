@@ -1,0 +1,24 @@
+# found: on sim-fix 0c6c53d with core-fix 67ef797 (quick set, seed 67), as E13 in docs/sim-findings.md:
+# a download altered in flight once (fault corrupt) is listed as Hearth's copy not matching its hash and never read again; Hearth's file is whole (I8).
+# fixed: passes every judge on core-fix 3082fbc (sim-fix 9236714).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 67
+device "Lap" ext4 +19800
+---
+web mkdir "d1"
+web create "d1/f2.txt" c1
+web create "f3.txt" c2
+web create "f4.txt" c3
+web create "d1/f5.txt" c4
+web create "f6.txt" c5
+web create "f7.txt" c6
+settle
+"Lap" copy "d1/f5.txt" "f8.txt"
+"Lap" rename "d1" "d1"
+fault "Lap" drop 8
+web create "d1/p11" c7
+"Lap" edit "d1/f5.txt" c8
+fault "Lap" crash 1
+fault "Lap" corrupt 2

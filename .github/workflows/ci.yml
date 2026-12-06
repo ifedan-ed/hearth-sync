@@ -30,6 +30,8 @@ jobs:
         run: cargo fmt --all --check
       - name: Lints
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Lints of the simulator with the model (review N29)
+        run: cargo clippy -p hearth-sync-sim --features model --all-targets --locked -- -D warnings
       # The real-disk identity tests (crates/fs/tests/real_disk_identity.rs)
       # run every scene a second time on a volume that keeps no birth
       # times: an ext2 image with 128-byte inodes, which have no room for

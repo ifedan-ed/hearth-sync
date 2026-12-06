@@ -1,0 +1,17 @@
+# Quick seed 21375 on sim-final 58460fd, shrunk. Hearth's folder has a name
+# this volume cannot hold and is held under its old name (R10); a file in
+# it with a name the volume cannot hold either is listed by Hearth's path.
+# The world compared the file through the pair at the device's path and did
+# not find the listing there: on Hearth, not on the device.
+hearth-sync-scenario 2
+seed 21375
+device "Lap" ext4 +46800
+device "Desk" fat +3600
+---
+web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+"Lap" rename "d1" "LPT9.log"
+fault "Desk" lose-answer 1
+"Lap" rename "LPT9.log" "lpt9.LOG"
+web create "lpt9.LOG/a<b" c4

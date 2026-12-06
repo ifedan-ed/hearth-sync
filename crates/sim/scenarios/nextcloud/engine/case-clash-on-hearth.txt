@@ -1,0 +1,13 @@
+# testServer_caseClash_createConflict: two names one volume holds as one.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+device "Mac" apfs -18000
+---
+web create "Report.pdf" c1
+web create "report.pdf" c2
+web mkdir "Dir"
+web mkdir "dir"
+web create "Dir/x" c3
+settle

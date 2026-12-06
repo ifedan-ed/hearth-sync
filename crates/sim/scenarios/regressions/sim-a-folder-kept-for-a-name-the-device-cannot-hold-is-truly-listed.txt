@@ -1,0 +1,16 @@
+# Quick seed 21320 on sim-final 58460fd, shrunk. docs/model-needs.md,
+# kept_for_ignored, the second case: the device deleted a folder and Hearth
+# still holds in it something this device does not sync, here a name the
+# volume cannot hold; the folder is made again and listed. The world's test
+# knew the ignored names only and called the listing untrue.
+hearth-sync-scenario 2
+seed 21320
+device "Lap" nfs +0
+device "Desk" ntfs +19800
+device "Work" apfs +0
+---
+web mkdir "n1.jpg"
+settle
+"Lap" create "n1.jpg/a?b" c3
+"Work" create "n3.jpg" c5
+"Desk" delete "n1.jpg"

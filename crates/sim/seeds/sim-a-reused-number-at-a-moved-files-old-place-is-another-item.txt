@@ -1,0 +1,18 @@
+# found: quick seed 24236 on sim-final 94c12d6 (engine dc9d29f), traced by the engine-fresh2 helper to the world's judge; the lead's ruling 2026-12-06: the person's move was judged undone because a download took the freed number of the moved file at its old place (I8). The judge knows the item by number and birth (SimDisk::item_identity).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 24236
+device "Lap" ntfs +46800
+device "Desk" ext4 +46800
+---
+web create "report.pdf" c1
+fault "Desk" power-cut 33
+web edit "report.pdf" c2
+"Desk" rename "report.pdf" "n1.txt"
+"Lap" edit "n1.txt" c4
+"Desk" create "n3.txt" c5
+fault "Lap" watcher-overflow
+web create "n4.txt" c6
+fault "Lap" skew -2592000
+web create "report.pdf" c7

@@ -1,0 +1,12 @@
+# Two sides create the same bytes at one name: one file, no conflict copy.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+fault "Lap" offline
+"Lap" create "f" c1
+web create "f" c1
+fault "Lap" online
+settle

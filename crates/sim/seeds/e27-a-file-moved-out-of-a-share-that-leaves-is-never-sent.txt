@@ -1,0 +1,17 @@
+# found: on sim-fix 55c9d7d with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 187, shrunk 29 -> 7 ops), as E27 in docs/sim-findings.md:
+# Offline, Lap edits Team/f6.txt and moves it into home as d1/f9.txt; the share Team leaves; back online the edit's replace is answered 404 and d1/f9.txt stays on the device only, never uploaded and not listed (I8; the model's I1 for its content c10).
+# fixed: passes every judge on core-fix d2a74a2 (merged into sim-fix with core-fix 07600c4).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 187
+device "Lap" ext4 +19800
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web mkdir "d1"
+web create "Team/f6.txt" c5
+settle
+fault "Lap" offline
+"Lap" edit "Team/f6.txt" c10
+"Lap" rename "Team/f6.txt" "d1/f9.txt"
+admin share-leave "Team"

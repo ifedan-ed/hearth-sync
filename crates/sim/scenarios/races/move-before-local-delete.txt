@@ -1,0 +1,14 @@
+# N35: the file Hearth deleted is moved by the person into another folder
+# before the local removal's step. Whatever the engine does with the
+# delete, the moved file is the person's: nothing is lost.
+hearth-sync-scenario 1
+seed 3
+device "Lap" apfs +0
+---
+web mkdir "D"
+web create "f.txt" c1
+settle
+fault "Lap" race move 1
+run 0
+web delete "f.txt"
+settle

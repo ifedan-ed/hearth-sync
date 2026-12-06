@@ -1,0 +1,18 @@
+# The simulator's own fault (quick 111 on bcdeee8): a `deny` fault covers
+# what the volume takes for that name (the disk compares by the volume's
+# keys), so on APFS `deny "d3/readme"` covers `d3/README`; the world's
+# judge of listings compared the paths as text and called the engine's
+# true `Denied` listing untrue.
+hearth-sync-scenario 1
+seed 0
+device "Phone" apfs +0
+---
+web mkdir "d3"
+web create "d3/README" c1
+settle
+fault "Phone" deny "d3/readme"
+web edit "d3/README" c2
+run 40
+expect listed "Phone" "d3/README" Denied
+settle
+expect device "Phone" "d3/README" file c2

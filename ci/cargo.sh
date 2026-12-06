@@ -20,6 +20,14 @@
 #   HS_TARGET=hearth-sync-target-sim ci/cargo.sh clippy --workspace --all-targets -- -D warnings
 #   ci/cargo.sh run -p hearth-sync-sim --release -- quick
 set -euo pipefail
+# Never on the live server (2026-12-05: all build and test work on the
+# rented test machines): the server that holds the test runners' settings
+# is that one. There, use `syncrun cargo-bench <worktree> cargo ...`; on a
+# test machine or a CI runner this runs.
+if [ -e /usr/local/lib/the bench runner/settings.x86 ]; then
+  echo "ci/cargo.sh: not on the live server; run cargo on a test machine: syncrun cargo-bench <worktree> cargo ARGS... (AGENTS.md)" >&2
+  exit 3
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 image="${HS_IMAGE:-hearth-mail-builder:3}"
 run=(docker run --rm --init
@@ -36,7 +44,7 @@ run=(docker run --rm --init
   -v "$root:/src"
   -w /src)
 # Pass the test runners' settings through when they are set.
-for v in PROPTEST_CASES STORE_SEEDS SIM_SEEDS SIM_FIRST_SEED SIM_BUDGET RUST_BACKTRACE BUDGET_NODES ENGINE_FILES ENGINE_DB ENGINE_OPS; do
+for v in PROPTEST_CASES STORE_SEEDS SIM_SEEDS SIM_FIRST_SEED SIM_BUDGET MODEL_SEEDS MODEL_FIRST_SEED MODEL_REPORT_EVERY MODEL_REQUIRE_CELLS MODEL_DIGESTS MODEL_REPLAY MODEL_REPLAY_SEED MODEL_REPLAY_TRACE RUST_BACKTRACE BUDGET_NODES ENGINE_FILES ENGINE_DB ENGINE_OPS; do
   [ -n "${!v:-}" ] && run+=(-e "$v=${!v}")
 done
 run+=("$image" bash -c 'ulimit -c 0 && mkdir -p /target/tmp && exec cargo "$@"' cargo "$@")

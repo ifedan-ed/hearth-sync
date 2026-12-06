@@ -1,0 +1,13 @@
+# testBlacklistBasic, testSyncLockedFiles: a lock waits; when released the change goes.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "f" c1
+settle
+admin refuse "f" locked
+"Lap" edit "f" c2
+run 30
+admin unrefuse "f"
+settle

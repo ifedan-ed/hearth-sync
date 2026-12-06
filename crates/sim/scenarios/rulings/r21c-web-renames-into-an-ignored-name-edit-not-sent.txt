@@ -1,0 +1,17 @@
+# R21, test (c): as (b), with an edit on the device not yet sent: the edit
+# wins (row B) and is uploaded as a new file under the old name. Hearth ends
+# with report.tmp and a new report.txt holding the edit.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "report.txt" c1
+settle
+fault "Lap" offline
+"Lap" edit "report.txt" c3
+web rename "report.txt" "report.tmp"
+settle
+expect hearth "report.tmp" file c1
+expect hearth "report.txt" file c3
+expect device "Lap" "report.txt" file c3
+expect device "Lap" "report.tmp" absent

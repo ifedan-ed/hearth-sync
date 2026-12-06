@@ -1,0 +1,19 @@
+# Contract (l), E30: Hearth is restored between the device's plan of an
+# edit and its write. The write, planned in a past the restore took away,
+# is refused 412 `epoch` and changes nothing; the device resyncs without
+# history and keeps both contents: Hearth's (the backup's, c2) and its own.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+web edit "f.txt" c2
+settle
+fault "Lap" restore-under-write
+"Lap" edit "f.txt" c3
+confirm "Lap"
+settle
+expect hearth-holds c2
+expect hearth-holds c3
+expect device-holds "Lap" c3

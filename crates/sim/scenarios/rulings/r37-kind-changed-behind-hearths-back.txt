@@ -1,0 +1,23 @@
+# R55/R56 (the owner's ruling of 2026-12-06, "Hearth is source of
+# truth"): on Hearth's own storage the device follows Hearth's replace or
+# removal with no copy in the computer's trash (before: kept there).
+# R37: the storage is found to hold a folder where a file was, then a file
+# where the folder was. An id never changes kind: each time the old entry is
+# gone (`deleted`) and a new one arrives; the file it was goes to the
+# computer's trash (R52: Hearth keeps nothing of it).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "x" c1
+settle
+admin backend-retype "x" c3
+settle
+expect hearth "x" folder
+expect device "Lap" "x" folder
+expect not-computer-trash "Lap" c1
+admin backend-retype "x" c4
+admin hash-all
+settle
+expect hearth "x" file c4
+expect device "Lap" "x" file c4
