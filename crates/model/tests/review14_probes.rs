@@ -179,7 +179,7 @@ fn review14_holds_a_moved_files_unsent_edit_is_not_its_rows_bytes() {
     );
     online(&mut t);
     disk(&mut t, "take away Team/E/f", |d| {
-        take_away(d, "Team/E/f", false)
+        take_away(d, "Team/E/f", false);
     });
     let found = check_i1(&t);
     assert!(!found.is_empty(), "I1 silent on the unsent edit taken away");
@@ -199,7 +199,7 @@ fn review14_holds_a_new_file_at_a_moved_path_is_not_the_rows_item() {
     );
     online(&mut t);
     disk(&mut t, "take away Team/E/f", |d| {
-        take_away(d, "Team/E/f", false)
+        take_away(d, "Team/E/f", false);
     });
     let found = check_i1(&t);
     assert!(!found.is_empty(), "I1 silent on the new file taken away");
@@ -231,7 +231,7 @@ fn new_copy_through_the_temporary_place(settle: bool) -> Trace {
         d.temporary.remove("c2");
     });
     disk(&mut t, "put Team/f (c5) in place", |d| {
-        take_hearths(d, "Team/f", "c5")
+        take_hearths(d, "Team/f", "c5");
     });
     if settle {
         settled(&mut t);
@@ -284,7 +284,7 @@ fn readable_delete_after_restore_undone(settle: bool) -> Trace {
     );
     online(&mut t);
     disk(&mut t, "download d2/n2 (c1)", |d| {
-        take_hearths(d, "d2/n2", "c1")
+        take_hearths(d, "d2/n2", "c1");
     });
     if settle {
         settled(&mut t);
