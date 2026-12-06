@@ -1374,7 +1374,12 @@ recovery reads, durable. In practice:
    rule and its outside check are one rule (review 2026-11-29 delta, F2;
    docs/decisions.md). Its own rows from an earlier step are on it, so they are
    durable before its first call; anything it commits during the step is
-   on it too, so a later call of the same step flushes first.
+   on it too, so a later call of the same step flushes first. A call
+   the step makes for another item than its own goes by rule 1 alone
+   (`Engine::outside_for_another`): the resync that a 412 `epoch` of the
+   step's write starts removes the temporary file of each other download
+   of the mount, whose last range's rows may be pending (the simulator's
+   seeds 23805 and 23589).
    An id counter written with a batch (`MetaKey::NextNode` and its kin,
    `WriteAbout::Counter`) counts as nothing: no call reads it, and it is
    in the batch whose rows use its ids, so a cut that loses it loses

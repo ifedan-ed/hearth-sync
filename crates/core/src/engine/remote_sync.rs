@@ -864,10 +864,13 @@ impl<S: Store> Engine<S> {
                 op.state = OpState::Aborting;
                 op.next_try_ns = None;
                 batch.push(Write::PutOp(op));
-            } else if !Self::downloaded_temp_cleared(self.outside(env)?, &op) {
+            } else if !Self::downloaded_temp_cleared(self.outside_for_another(env)?, &op) {
                 // Not yet swapped in: its temp file holds only bytes Hearth
                 // has, and the operation stays until its removal is
-                // durable (E29).
+                // durable (E29). The removal is made for this operation,
+                // not for the step under way (a resync started by a
+                // refusal of another file's write): everything committed
+                // is durable first, its own rows among them.
                 let mut op = op;
                 op.state = OpState::Aborting;
                 op.next_try_ns = None;
