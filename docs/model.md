@@ -571,7 +571,11 @@ Built: I1 passes such a removal (`Removal::changed_on_hearth`: an entry
 whose synced row held exactly the content, the device's file standing
 for it, and Hearth no longer holding the entry with that content before
 the step), unless the row's mount or the entry's mount now is outside
-storage (`ServerView::on_outside_storage`); the `no_trash` listing is
+storage (`ServerView::on_outside_storage`; the row's mount is known by
+identity, its root entry above the row in the device's synced tree,
+wherever Hearth moved the mount since: the thirteenth review's finding
+2, a removal on outside storage after `admin mount-move` read as one in
+home; the stand-in finds the mount the same way); the `no_trash` listing is
 true only there (`listing::hearth_lets_it_go`); the stand-in follows
 Hearth with nothing kept elsewhere (`hearth_keeps_nothing`). The mutant
 `HoldsWhatHearthChanged` keeps the old rule on primary storage and is
@@ -610,9 +614,9 @@ copy"; those about the `no_trash` listing's truth run on outside storage.
   device cannot hold Hearth's new name and keeps its own, the copy takes
   that one, beside it.
 - Engine faults (the model right; sent on by the lead): 22949, 22981,
-  22899, 23103, 23187, and the R27 group 20530, 22935, 22967, 22968,
-  23051 (the lead: no row is taken up for a content not read in this
-  life of the database), 23157 (the lead: `recovered/` only for the
+  22899, 23103, 23187, and of the R27 group 22935 (the lead: no row is
+  taken up for a content not read in this life of the database; 20530,
+  22967, 22968 and 23051 below), 23157 (the lead: `recovered/` only for the
   temporaries of operations the engine does not know, after a lost
   database; a known download's temporary is resumed or discarded, a root
   that vanished between changes nothing). 23103 the lead confirmed where
@@ -620,6 +624,25 @@ copy"; those about the `no_trash` listing's truth run on outside storage.
   volume without birth times (NFS) the engine's reading of the new file
   as an edit (`read_only_edit` with a name clash) is to be allowed: not
   built yet, open.
+- Seed 22967 (the lead's ruling, after first classing it with R27's
+  engine faults): "in use" is per operation (3.7); the fault refuses
+  writes only, so a read of a file in use gets through and a row may be
+  taken up from it. R27's unread files are the denied paths only
+  (`check::Unreadable`); a file in use is no longer one. Seed 23051
+  (the same in-use read) passes with it.
+- Seed 22968 (a checker fault, R21 part 3): a `name_clash` listing of
+  Hearth's folder is of its name; an entry below it that the device
+  holds a synced row of, with Hearth's content, is one it syncs, and its
+  person's delete of it (one by one, after the folder's delete was
+  refused 412) is theirs to send.
+- Seed 20530 (a checker fault, R27's second rule; the restore helper's
+  engine trace, core-fix-restore/.work/cfr-20530-enginetrace.log, shows
+  the base never dropped): a trace by path showed Lap's row of
+  `n1.md/n2.txt` gone while its folder was made a file and made again,
+  and back under the new folder with the same id and content; R27 read
+  that as a content taken up from a file the disk denied. A row whose
+  device's last row of that entry, in this life of its database, held
+  the very content is the same row (`check::RowsHeld`).
 
 ### MR27 (2026-11-28; the simulator's race family, R27)
 

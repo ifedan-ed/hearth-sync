@@ -24057,8 +24057,11 @@ fn unread_taken_as_the_files_own(row: bool) -> Trace {
 }
 
 /// Its companions: Hearth's entry listed `in_use` as the file's own with
-/// no row that says so is untrue; a row recorded for the unread file is
-/// a content the engine never observed (R27).
+/// no row that says so is untrue. A row recorded for the file in use is
+/// no I3 finding since the lead's ruling on the simulator's seed 22967:
+/// "in use" is per operation, the fault refuses writes only, and the
+/// engine may take a row up from a read that got through (before, R27
+/// held every file in use unread).
 #[test]
 fn ruling_unread_companion_the_entry_taken_for_the_files_own_is_reported() {
     let listed = unread_taken_as_the_files_own(false);
@@ -24073,11 +24076,9 @@ fn ruling_unread_companion_the_entry_taken_for_the_files_own_is_reported() {
     );
     let recorded = unread_taken_as_the_files_own(true);
     assert!(
-        check_trace(&recorded, &CheckConfig::plan_defaults())
+        !check_trace(&recorded, &CheckConfig::plan_defaults())
             .iter()
-            .any(|v| v.guarantee == Guarantee::I3
-                && v.path.as_deref() == Some("f")
-                && v.found.ends_with("(the disk refuses to read it)")),
+            .any(|v| v.guarantee == Guarantee::I3 && v.path.as_deref() == Some("f")),
         "{}",
         all_found(&recorded)
     );
