@@ -3447,8 +3447,8 @@ fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> boo
     // person swapped two names in `n2`, the one file's move held by the
     // other's denied path; Hearth's `n2/n3` is the other file).
     let wanted_folder = all.to_hearth(folder);
-    let waits_to_move = parent_path(&own) != wanted_folder
-        || one_name_key(facts.volume, base_name(&own)) != key;
+    let waits_to_move =
+        parent_path(&own) != wanted_folder || one_name_key(facts.volume, base_name(&own)) != key;
     let at_wanted = waits_to_move
         && facts.server.tree.entries.keys().any(|q| {
             parent_path(q) == wanted_folder
