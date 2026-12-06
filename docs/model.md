@@ -628,8 +628,17 @@ copy"; those about the `no_trash` listing's truth run on outside storage.
   that vanished between changes nothing). 23103 the lead confirmed where
   the volume tells a new file from an edit (birth time or file id); on a
   volume without birth times (NFS) the engine's reading of the new file
-  as an edit (`read_only_edit` with a name clash) is to be allowed: not
-  built yet, open.
+  as the deleted file's edit is allowed. The model allows it as it
+  stands: by 3.5's rule for an edit the rights refuse, Hearth's version
+  is restored at the name and the edit kept as a conflict copy that
+  goes up where the person may create, the outcome of the new item's
+  reading too; the trace of the edit reading with the person's delete
+  and new file passes on `nfs`
+  (`sim_23103_without_birth_times_the_new_file_may_be_read_as_an_edit`).
+  The engine's old outcome (the new file kept at the name, listed
+  `name_clash`, Hearth's file listed `read_only_edit` and never back) is
+  no outcome of either reading and is reported on `nfs` as elsewhere (I8,
+  I10, I7).
 - Seed 22967 (the lead's ruling, after first classing it with R27's
   engine faults): "in use" is per operation (3.7); the fault refuses
   writes only, so a read of a file in use gets through and a row may be
@@ -2999,6 +3008,22 @@ uppercases to `S` and so is one name with `s` (as in the simulator); the
 lead's ruling names it among the pairs NTFS keeps apart: for the
 measurement to decide.
 
+Since the thirteenth review's finding 5 (2026-12-06) NTFS and FAT read
+the table itself, not Unicode's present case pairs: the twelfth review
+had found Georgian and Cherokee letters the table leaves alone, and the
+thirteenth five more (`ɡ`, `ɥ`, `ʞ`, `ϳ`, `ꞵ`); the whole table against
+the old mapping differed in 85 units, both ways (the table also joins the
+Greek letters with ypogegrammeni to their titlecase forms). The table is
+data in the crate (crates/model/data/ntfs-upcase-windows7.txt), read
+from ntfs-3g's `ntfs_upcase_table_build` with the Vista and Windows 7
+changes, checked against the MD5 ntfs-3g records for the `$UpCase` of
+Windows 8; its entries are the same as the simulator's and the test
+kit's (crates/core/data/ntfs-upcase-windows-7.txt on the core's
+branches), kept here apart because the model is the engine's
+independent judge. `ſ` maps to itself by it. Tests: tests/review13_names.rs
+(the letters, the Greek titlecase joins, and every join of the table one
+name to the engine's key, as `one_name_key` relies on).
+
 ### The exact outcome compares names in NFC (the property run's seed 3560; 2026-12-05)
 
 With a denial no longer turning the exact outcome off (4a4eca6), a
@@ -4119,9 +4144,7 @@ device that has nothing to do, and the run settles again (R25).
 
 From a third stream of its own (so that adding them left every other
 choice as it was): each mount's kind, a share or a team folder of the
-primary store (external and remote storage are not generated: the
-stand-in does not play their copy and delete, which the checker's unit
-tests show on traces by hand); and, after a fault pattern about one
+primary store; and, after a fault pattern about one
 time in seven, a file of the device in use by another program (3.10),
 let go before the round's settle half the time and left in use for the
 rest of the run otherwise. The stand-in makes its round one visible
@@ -4141,6 +4164,24 @@ change of path (`admin mount-move`); `Team (2)` leaving while home takes
 the encryption policy with a device's new top folder, a plain file and
 a folder inside another (contract (p)), the policy lifted again half the
 time.
+
+From a sixth stream of its own (the thirteenth review's finding 6: no
+span reached R56), one scenario in five has outside storage, `Ext`, of
+kind `external` or `remote`, with and without a trash and with and
+without versions (as the simulator's generator draws it), present from
+the start; the people's acts make, edit, copy, delete and move inside
+it like anywhere, and the fifth stream's change of path may take it
+(`admin mount-move`; the thirteenth review's finding 1). No person's
+move crosses its edge, where it is at that moment (`crosses_outside`):
+such a move is a copy and a delete (plan 4.3; the server refuses it by
+id, contract item 19), which the stand-in does not play. It never
+leaves or arrives. The span's coverage gate (`MODEL_REQUIRE_CELLS=1`)
+asks, besides the decision table's 40 cells, the eight cells of outside
+storage the stand-in reaches when a round takes a synced content off
+it: `outside:<external|remote> removal trash=<yes|no>` and
+`outside:<external|remote> replace versions=<yes|no>`
+(`common::outside_cells`; R56 decides by those flags whether the
+computer's trash takes the old content).
 
 New names come from the corpus of sync.md 7.7 (crates/model/src/corpus.rs)
 35 percent of the time: composed and decomposed pairs, case pairs

@@ -368,44 +368,61 @@ pub fn volume_key(volume: Volume, name: &str) -> String {
     }
 }
 
-/// NTFS's upcase of one character (its own table, one UTF-16 unit to
-/// one): the uppercase of a lowercase letter of the basic plane whose
-/// uppercase lowercases back to it and is one unit too; any other
-/// character maps to itself (the Kelvin sign, `ſ`, `ı`, `ß` and `ẞ` stay
-/// as they are). A letter outside the basic plane is two surrogate units,
-/// which the table maps to themselves: it is never one name with its
-/// capital (the eleventh review's finding 6, the lead: "letters beyond
-/// the BMP are never joined"). Nor are the letters of the basic plane
-/// that Unicode gave an uppercase after the table Windows writes at format
-/// time (the Windows XP table with the Vista and Windows 7 changes, as
-/// ntfs-3g's `ntfs_upcase_table_build` publishes it): Georgian Mkhedruli
-/// (its Mtavruli capitals, Unicode 11) and the Cherokee small letters
-/// (Unicode 8) map to themselves. The lead's ruling on the twelfth
-/// review's note 9: the model follows the volume's table; the engine's
-/// key may join such names, which lists a clash, a permitted outcome
-/// (the listing's truth reads `name_key`).
+/// NTFS's upcase of one character, by the table Windows writes on the
+/// volume at format time ([`NTFS_UPCASE`]): one UTF-16 unit to one. A
+/// character outside the basic plane is two surrogate units, which the
+/// table maps to themselves: it is never one name with its capital (the
+/// eleventh review's finding 6, the lead: "letters beyond the BMP are
+/// never joined"). The table, not Unicode's present case pairs, decides:
+/// it leaves as they are the Kelvin sign, `ſ`, `ı`, `ß`, `ẞ`, final sigma
+/// and every letter whose uppercase Unicode added after it (Georgian
+/// Mkhedruli, the Cherokee small letters, `ɡ`, `ꞵ` and the rest: the
+/// twelfth review's note 9, the thirteenth review's finding 5), and it
+/// joins the Greek letters with ypogegrammeni to their titlecase forms.
+/// The lead's ruling on the twelfth review's note 9: the model follows
+/// the volume's table; the engine's key may join more names, which lists
+/// a clash, a permitted outcome (the listing's truth reads `name_key`).
 fn upcase(c: char) -> char {
-    if c.len_utf16() != 1 || newer_than_the_table(c) {
-        return c;
-    }
-    let mut up = c.to_uppercase();
-    let (Some(u), None) = (up.next(), up.next()) else {
+    let Ok(unit) = u16::try_from(u32::from(c)) else {
         return c;
     };
-    let mut back = u.to_lowercase();
-    match (back.next(), back.next()) {
-        (Some(l), None) if l == c && u.len_utf16() == 1 => u,
-        _ => c,
-    }
+    ntfs_upcase()
+        .get(&unit)
+        .and_then(|&u| char::from_u32(u32::from(u)))
+        .unwrap_or(c)
 }
 
-/// For [`upcase`]: a lowercase letter whose uppercase Unicode added after
-/// the table an NTFS volume is formatted with: Georgian Mkhedruli
-/// (U+10D0-U+10FA, U+10FD-U+10FF), Cherokee small letters (U+13F8-U+13FD,
-/// U+AB70-U+ABBF).
-fn newer_than_the_table(c: char) -> bool {
-    matches!(c, '\u{10d0}'..='\u{10fa}' | '\u{10fd}'..='\u{10ff}' | '\u{13f8}'..='\u{13fd}' | '\u{ab70}'..='\u{abbf}')
+/// [`upcase`]'s table, read once from [`NTFS_UPCASE`]: each unit the
+/// table maps to another, with that other.
+fn ntfs_upcase() -> &'static std::collections::BTreeMap<u16, u16> {
+    static TABLE: std::sync::OnceLock<std::collections::BTreeMap<u16, u16>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        NTFS_UPCASE
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+            .map(|line| {
+                let read = |hex: Option<&str>| {
+                    hex.and_then(|h| u16::from_str_radix(h, 16).ok())
+                        .unwrap_or_else(|| panic!("ntfs-upcase-windows7.txt: bad line {line:?}"))
+                };
+                let mut fields = line.split_whitespace();
+                (read(fields.next()), read(fields.next()))
+            })
+            .collect()
+    })
 }
+
+/// NTFS's default upcase table as Windows 7 and later write it (the
+/// Windows XP table with the Vista and Windows 7 changes), one line per
+/// unit it maps to another. Read from ntfs-3g's published form,
+/// `ntfs_upcase_table_build` in libntfs-3g/unistr.c with `UPCASE_MAJOR` 6
+/// and `UPCASE_MINOR` 1 (github.com/tuxera/ntfs-3g, commit ff38bd6); the
+/// whole table these lines give has the MD5 that file records for the
+/// `$UpCase` of Windows 8 (the file's header says how it was checked).
+/// Kept as data in the crate, as [`CASE_FOLDING`] is, so that no range is
+/// copied by hand.
+const NTFS_UPCASE: &str = include_str!("../data/ntfs-upcase-windows7.txt");
 
 /// The full case folding of one character: the mappings of status C and
 /// F in [`CASE_FOLDING`] (F, which may give several characters, wins over

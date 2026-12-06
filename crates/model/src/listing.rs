@@ -3439,7 +3439,23 @@ fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> boo
             && parent_path(q) == hearth_folder
             && one_name_key(facts.volume, base_name(q)) == key
     });
-    on_device || on_hearth
+    // The name the item wants on Hearth: its own name in the Hearth
+    // folder its device folder stands for. Where a pair ties the item to
+    // another Hearth path, its person's move there waits, and another
+    // entry of Hearth's under that name in that folder is "another item
+    // in the same folder" (R4) as well (review 13's seed 73114: the
+    // person swapped two names in `n2`, the one file's move held by the
+    // other's denied path; Hearth's `n2/n3` is the other file).
+    let wanted_folder = all.to_hearth(folder);
+    let waits_to_move =
+        parent_path(&own) != wanted_folder || one_name_key(facts.volume, base_name(&own)) != key;
+    let at_wanted = waits_to_move
+        && facts.server.tree.entries.keys().any(|q| {
+            parent_path(q) == wanted_folder
+                && one_name_key(facts.volume, base_name(q)) == key
+                && facts.server.tree.id_at(q) != own_id
+        });
+    on_device || on_hearth || at_wanted
 }
 
 /// R4 for a Hearth item that waits for its name: another entry of

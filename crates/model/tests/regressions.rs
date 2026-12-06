@@ -24679,6 +24679,61 @@ fn told_on(scene: &dyn Fn(&str) -> Scenario, base: &str, told: &str) -> Trace {
     Trace { steps, ..b }
 }
 
+/// The simulator's seed 23103 as it shrank (2026-12-06): `Club` lets the
+/// person read and create, not update or delete; Hearth's `f6.txt` is
+/// edited on the web while offline Lap's person deletes the synced file
+/// and makes a new one at its name.
+fn s23103_scene(volume: &str, acts: &str) -> Scenario {
+    let text = format!(
+        "hearth-sync-scenario 2\nseed 23103\ndevice \"Lap\" {volume} +46800\n\
+         mount \"Club\" trash=yes versions=no perms=5 at-start=yes kind=share\n---\n\
+         web create \"Club/f6.txt\" c3\nsettle\nfault \"Lap\" offline\n\
+         web edit \"Club/f6.txt\" c5\n{acts}fault \"Lap\" online\nsettle\n"
+    );
+    Scenario::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"))
+}
+
+/// The lead's ruling on seed 23103 (2026-12-06): where the volume tells a
+/// new file from an edit (a birth time or file id), the file made at the
+/// name of a refused delete is a new item; on a volume without birth
+/// times (`nfs`, a freed file number handed to the next new file) the
+/// engine may read it as the deleted file's edit. The trace of that
+/// reading (the run of the scene with the person's acts told as one edit,
+/// with the acts as the person did them) passes there: 3.5's rule for an
+/// edit the rights refuse (Hearth's version restored at the name, the
+/// edit kept as a conflict copy, which goes up where the person may
+/// create) ends where the new item's reading does.
+#[test]
+fn sim_23103_without_birth_times_the_new_file_may_be_read_as_an_edit() {
+    let edit = "\"Lap\" edit \"Club/f6.txt\" c6\n";
+    let remade = "\"Lap\" delete \"Club/f6.txt\"\n\"Lap\" create \"Club/f6.txt\" c6\n";
+    let t = told_on(&|acts| s23103_scene("nfs", acts), edit, remade);
+    assert!(
+        t.steps.iter().any(|s| matches!(
+            &s.event,
+            Event::Person {
+                act: hearth_sync_model::scenario::Act::Delete { .. },
+                ..
+            }
+        )),
+        "the person's delete is in the trace"
+    );
+    assert_eq!(all_found(&t), "");
+    let end = &t.steps.last().expect("a step").after;
+    assert_eq!(
+        end.server.tree.hash_at("Club/f6.txt").map(String::as_str),
+        Some("c5")
+    );
+    assert!(
+        end.server
+            .tree
+            .entries
+            .iter()
+            .any(|(p, k)| p.contains("(conflict Lap") && k.hash().map(String::as_str) == Some("c6")),
+        "the edit went up as a conflict copy"
+    );
+}
+
 const INVERSION: &str = "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" rename \"A\" \"B/A\"\n";
 const INVERSION_AS_REMADE: &str =
     "\"Lap\" rename \"A/B\" \"B\"\n\"Lap\" delete \"A\"\n\"Lap\" mkdir \"B/A\"\n";
@@ -24975,6 +25030,56 @@ fn sim_20711_no_synced_place_to_keep_after_the_base_is_lost() {
         vec![],
         "{}",
         all_found(&t)
+    );
+}
+
+/// The thirteenth review's mutant `ever-every-row` (every row of a step's
+/// snapshot counted as synced afresh, the base's loss notwithstanding):
+/// the scene of seed 20711 as the simulator traces it, Phone-1's old rows
+/// still in the snapshot of the confirmation that lost them (R5), dropped
+/// by its next step. The file Hearth then moves into `what?` was synced
+/// only before the base was lost: there is no synced place to keep it at,
+/// and the rule of the lead's plan ruling (`check_kept_out_of_unheld_folders`)
+/// asks nothing.
+#[test]
+fn sim_20711_rows_shown_at_the_step_that_lost_them_are_not_synced_afresh() {
+    let text = "hearth-sync-scenario 2\nseed 20711\ndevice \"Phone-1\" fat +0\n---\n\
+        web create \"f8.txt\" c5\nsettle\nfault \"Phone-1\" root-replaced\n\
+        web mkdir \"what?\"\nweb rename \"f8.txt\" \"what?/f8.txt\"\nconfirm \"Phone-1\"\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let confirm = t
+        .steps
+        .iter()
+        .position(|s| matches!(&s.event, Event::Confirm { device } if device == "Phone-1"))
+        .expect("the confirmation");
+    // The last snapshot before the confirmation that holds the old row,
+    // carried through the confirmation's own snapshot.
+    let held = (0..confirm)
+        .rev()
+        .find(|k| {
+            t.steps[*k].after.devices["Phone-1"]
+                .synced
+                .ids
+                .contains_key("f8.txt")
+        })
+        .expect("Phone-1's row of f8.txt before the confirmation");
+    let rows = t.steps[held].after.devices["Phone-1"].synced.clone();
+    for step in &mut t.steps[held + 1..=confirm] {
+        step.after
+            .devices
+            .get_mut("Phone-1")
+            .expect("Phone-1")
+            .synced = rows.clone();
+    }
+    assert!(
+        !t.steps[confirm + 1..]
+            .iter()
+            .any(|s| s.after.devices["Phone-1"].synced.ids.contains_key("f8.txt")),
+        "the row is dropped after the confirmation"
+    );
+    assert_eq!(
+        hearth_sync_model::check::check_kept_out_of_unheld_folders(&t),
+        vec![]
     );
 }
 

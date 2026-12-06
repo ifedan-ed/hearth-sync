@@ -1,0 +1,14 @@
+hearth-sync-scenario 2
+seed 72537
+device "My:PC|with a name over thirty characters" ext4 +46800
+---
+web mkdir "d2"
+web create "d2/n2" c1
+settle
+fault "My:PC|with a name over thirty characters" deny "d2/n2"
+admin restore
+settle
+fault "My:PC|with a name over thirty characters" offline
+"My:PC|with a name over thirty characters" rename "d2" "D2"
+"My:PC|with a name over thirty characters" delete "D2/n2"
+settle

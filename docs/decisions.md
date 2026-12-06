@@ -5025,6 +5025,18 @@ or hours) is still one count and still asked about.
   finding 16). The file is Unicode's data, under the Unicode Data Files
   and Software licence, which allows its redistribution with its notice
   (the file's own header carries it); it is data, not code.
+- NTFS's (and FAT's) case-insensitive compare in the model reads the
+  upcase table Windows 7 and later write on a volume, kept in the crate
+  as data (crates/model/data/ntfs-upcase-windows7.txt: one line per UTF-16
+  unit the table maps to another). It was read from ntfs-3g's published
+  form of the table (libntfs-3g/unistr.c, `ntfs_upcase_table_build`,
+  with the Vista and Windows 7 changes; commit ff38bd6 of
+  github.com/tuxera/ntfs-3g), and the whole table matches the MD5 that
+  file records for the `$UpCase` of Windows 8. Only the table's values
+  are kept, which every NTFS volume carries in its `$UpCase` file; no
+  ntfs-3g code. Before, the model took Unicode's present case pairs less
+  ranges found newer than the table, one review at a time (the twelfth
+  review's note 9, the thirteenth's finding 5: 85 units differed).
 - An allowance for a content to stay on Hearth after a person replaced
   or deleted it lasts from the rule that grants it to the next settled
   point; what is on Hearth by such a rule there is an ordinary file

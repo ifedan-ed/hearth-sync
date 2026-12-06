@@ -255,13 +255,62 @@ fn a_refused_name_whose_pair_stands_is_held_untouched() {
             device: "A".into(),
             action: EngineAction::Disk("moved".into()),
         },
-        |s| {
-            let d = s.devices.get_mut("A").expect("A");
-            let mut tree: PathTree = (*d.tree).clone();
-            let k = tree.entries.remove(KEPT).expect("the kept file");
-            tree.entries.insert("d1/moved".into(), k);
-            d.tree = Shared::new(tree);
+        kept_file_moved,
+    );
+    let found = all_found(&t);
+    assert!(
+        found.contains("listed item (name_refused:control) left untouched"),
+        "{found}"
+    );
+}
+
+/// `A`'s disk with its kept file ([`KEPT`]) moved to `d1/moved`.
+fn kept_file_moved(s: &mut Snapshot) {
+    let d = s.devices.get_mut("A").expect("A");
+    let mut tree: PathTree = (*d.tree).clone();
+    let k = tree.entries.remove(KEPT).expect("the kept file");
+    tree.entries.insert("d1/moved".into(), k);
+    d.tree = Shared::new(tree);
+}
+
+/// The thirteenth review's mutant `pair-ended-entry-any` (a pair counted
+/// ended once Hearth's `other_name` listing is gone, whether or not
+/// Hearth deleted the entry): the wrong engine of `A` drops the listing
+/// of Hearth's `d1/n3`, which stays on Hearth, and moves the kept file in
+/// the same step. A pair that ended otherwise than by Hearth's delete
+/// holds the item as before (the twelfth review's note 7): reported.
+#[test]
+fn a_refused_name_whose_hearth_listing_is_dropped_is_held_untouched() {
+    let mut t = run(
+        &Scenario::parse(REFUSED).expect("the scenario"),
+        Mutant::None,
+    );
+    assert_eq!(all_found(&t), "", "the stand-in's own run");
+    push(
+        &mut t,
+        Event::Engine {
+            device: "A".into(),
+            action: EngineAction::Disk("moved".into()),
         },
+        |s| {
+            kept_file_moved(s);
+            s.devices
+                .get_mut("A")
+                .expect("A")
+                .listed
+                .remove(&ListedAt::Hearth("d1/n3".into()));
+        },
+    );
+    assert!(
+        t.steps
+            .last()
+            .expect("steps")
+            .after
+            .server
+            .tree
+            .get("d1/n3")
+            .is_some(),
+        "the entry stays on Hearth"
     );
     let found = all_found(&t);
     assert!(

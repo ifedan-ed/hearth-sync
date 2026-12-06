@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use common::{Mutant, run};
 use hearth_sync_model::check::{
-    CheckConfig, Items, LineViews, MountPlaces, Violation, check_trace, line_total,
+    CheckConfig, Guarantee, Items, LineViews, MountPlaces, Violation, check_trace, line_total,
 };
 use hearth_sync_model::scenario::Scenario;
 use hearth_sync_model::trace::{
@@ -393,4 +393,32 @@ fn review12_holds_a_false_row_elsewhere_is_reported() {
 #[test]
 fn review12_note_5_a_dropped_row_under_a_waiting_folder_with_history_is_reported() {
     assert_ne!(all_found(&waiting_with_row(None)), "");
+}
+
+/// [`WAITING`] with Lap's database lost and its resync settled before
+/// Hearth moves the mount: the folder begins to wait after the resync,
+/// with the history the resync rebuilt.
+const WAITING_AFTER_A_RESYNC: &str = "hearth-sync-scenario 2\nseed 44307\ndevice \"Lap\" apfs +3600\n\
+    mount \"Club\" trash=yes versions=no perms=31 at-start=yes kind=team\n---\n\
+    confirm \"Lap\"\nweb create \"Club/f\" c5\nsettle\nfault \"Lap\" db-deleted\nconfirm \"Lap\"\nsettle\n\
+    fault \"Lap\" offline\n\"Lap\" mkdir \"n1\"\n\"Lap\" create \"n1/n2\" c246\n\
+    admin mount-move \"Club\" \"n1\"\nsettle\n";
+
+/// Note 5's scoping by time, pinned (the thirteenth review's mutant
+/// `waiting-rows-any-time`: rows excused after any resync without
+/// history, also one before the folder began to wait, and
+/// `review12_note_5_*` passed with it, the dropped row being reported by
+/// another checker too): a resync before the wait excuses nothing, and
+/// I8's own rule reports the dropped row.
+#[test]
+fn review13_a_resync_before_the_wait_excuses_no_dropped_row() {
+    let t = with_row(WAITING_AFTER_A_RESYNC, None);
+    let found = check_trace(&t, &CheckConfig::plan_defaults());
+    assert!(
+        found.iter().any(|v| v.guarantee == Guarantee::I8
+            && v.path.as_deref() == Some("Club/f")
+            && v.expected.starts_with("the synced tree to record")),
+        "{}",
+        all_found(&t)
+    );
 }

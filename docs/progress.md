@@ -519,6 +519,40 @@ Not yet done (next):
 6. Clippy with dependencies fails in crates/core on core-fix b0e8897
    (plan_pass.rs:705, `map(..).unwrap_or_default()`): the engine's; the
    simulator's own (`--no-deps`) is clean.
+## 2026-12-06: the thirteenth review's NTFS letters, outside storage generated, mutants, 23103 on NFS (sync-model, branch model-fix-r13b, not merged)
+
+The review: origin/review-model13, docs/reviews/2026-12-06-model-delta-6.md.
+Logs in .work/logs, each with its command as the first line.
+
+- Finding 5: NTFS and FAT names compare through the upcase table Windows
+  writes on the volume, kept as data (crates/model/data/ntfs-upcase-windows7.txt,
+  from ntfs-3g's `ntfs_upcase_table_build`, checked against the MD5 it
+  records for Windows 8's `$UpCase`), not Unicode's case pairs less
+  ranges: 85 units differed. tests/review13_names.rs: the letters and the
+  Greek titlecase joins fail on baaa04f (base-new-tests-baaa04f.log).
+- Finding 6: the generator draws outside storage `Ext` (external or
+  remote, with and without trash and versions; moved now and then; no
+  move across its edge), and the coverage gate asks eight cells of
+  outside storage besides the decision table's. The generator's test
+  fails on baaa04f (same log).
+- Note 9's unnoticed mutants: `pair-ended-entry-any`
+  (`a_refused_name_whose_hearth_listing_is_dropped_is_held_untouched`),
+  `waiting-rows-any-time` (`review13_a_resync_before_the_wait_excuses_no_dropped_row`)
+  and `ever-every-row`
+  (`sim_20711_rows_shown_at_the_step_that_lost_them_are_not_synced_afresh`)
+  are killed (mut-<name>-baaa04f.log; each control passes on baaa04f).
+  `carried-any-below` is equivalent: `disk_change` reads a step as
+  `Moved` only when every path removed below the source stands below the
+  target with the same kind and nothing else changed, so in a tree whose
+  paths all have their folders, what lies below the item before equals
+  what lies below its new place after.
+- 23103 on a volume without birth times: the edit reading passes as the
+  model stands (`sim_23103_without_birth_times_the_new_file_may_be_read_as_an_edit`,
+  passing on baaa04f too: base-23103-baaa04f.log). The engine's old outcome
+  (`name_clash` and `read_only_edit`, Hearth's file never back) is reported
+  on `nfs` as on `ntfs` (scratch-23103-2.log): no reading gives it; for the
+  lead if that outcome was what the ruling meant.
+
 ## 2026-12-06: Hearth is source of truth; span 68000's seeds; the simulator's model-only list (sync-model, branch model-fix, not merged)
 
 Logs in .work/logs8, each with its command as the first line.
@@ -548,7 +582,8 @@ Logs in .work/logs8, each with its command as the first line.
   red): 20711 and 22960 (checker faults), 22847 and M10 fixed; the 11
   left are engine faults by the lead's rulings (docs/model.md, "Seeds of
   span 68000 and the simulator's model-only list").
-- Open: 23103's allowance on a volume without birth times (NFS).
+- Open: 23103's allowance on a volume without birth times (NFS); see
+  above.
 
 ## 2026-12-05 (late night): the twelfth review answered (sync-model, branch model-fix, not merged)
 
