@@ -621,6 +621,28 @@ impl<'a> Planner<'a> {
         false
     }
 
+    /// Whether `holder` is a synced file the person deleted in a folder
+    /// whose mount refuses deletes, listed for that, and coming back to its
+    /// name by a download (R18; `FileStep::DeleteRemote`). Its listing
+    /// says the delete is undone, not that the item cannot sync: a new
+    /// item of the person's at that name is another item (the scan gave it
+    /// a node of its own: the volume showed it is not the synced file),
+    /// and it steps aside under a conflict copy's name for the holder,
+    /// going up there where the mount allows creating (the lead's ruling
+    /// on the simulator's seed 23103). Taken for a holder that cannot
+    /// sync, the new item was listed `name_clash` and kept the name, and
+    /// Hearth's file, waiting for it, never came back.
+    fn refused_delete_comes_back(&self, holder: &NodeRecord) -> bool {
+        holder.local.is_none()
+            && holder.synced.as_ref().is_some_and(|s| s.kind == Kind::File)
+            && holder.remote.as_ref().is_some_and(|r| r.kind == Kind::File)
+            && self.problems.get(&holder.node) == Some(&ProblemKind::ReadOnly)
+            && self
+                .mounts
+                .get(&holder.mount)
+                .is_some_and(|m| !m.perms.allows(Perms::DELETE))
+    }
+
     /// A name clash with the node that holds the name: listed, and looked
     /// at again when that node changes or goes.
     fn clash(&self, me: NodeId, holder: NodeId, why: String) -> Target {
@@ -4533,6 +4555,7 @@ impl<'a> Planner<'a> {
                 .get(&o)
                 .is_some_and(|k| !k.retried_by_slow_timer())
                 && self.cannot_sync(o, rec.node)
+                && !self.refused_delete_comes_back(&orec)
             {
                 return Ok(self.clash(
                     rec.node,

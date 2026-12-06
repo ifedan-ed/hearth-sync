@@ -67,6 +67,7 @@ mod rc21_leaving;
 mod rc21_lock_until;
 mod rc22_r56_matrix;
 mod recovery;
+mod refusals2;
 mod rereads_and_case_renames;
 mod restore_unread;
 mod rights_refused;

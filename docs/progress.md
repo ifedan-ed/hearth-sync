@@ -62,6 +62,27 @@ Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).
 - Seed 22968, the model's: an R21 delete of what the device held as
   synced, under Hearth's folder listed `name_clash` after a retype.
 
+## 2026-12-06: refusals kept past their reason, seeds 23103 and 22949 (branch core-fix-refusals2, from core-fix c11e9a4)
+
+Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).
+
+- 23103: a new file at the name of a synced file whose delete the share
+  refused steps aside as a conflict copy and goes up; Hearth's file comes
+  back at the name (docs/decisions.md, 2026-12-06).
+- 22949: what is listed by node below a folder that moved (by the
+  engine or the person) is planned again
+  (`Engine::listings_after_folder_moves`, the former
+  `move_path_listings`): a creation listed `read_only_create` in a
+  read-only team folder goes up once Hearth moves its folder into home.
+- Scenes `tests::refusals2` fail on c11e9a4 and pass here.
+- The same 23103 shape found in one read (no read between the delete
+  and the new file) ends as ruled on ext4, NTFS and APFS rules: Hearth's
+  file at the name, one conflict copy up, nothing listed
+  (`tests::refusals2::s23103_in_one_read_*`, a guard added with the
+  fix; not run on c11e9a4).
+- rc20 at 150,000: 0 failures; core 1032 passed; properties at 20,000
+  (seed 23103) pass; clippy and fmt clean.
+
 ## 2026-12-06: R55 and R56, Hearth is the source of truth (branch core-fix)
 
 Built against the contract at Hearth abeeb383 (contract (u), the

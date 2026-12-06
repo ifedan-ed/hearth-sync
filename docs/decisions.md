@@ -84,6 +84,28 @@ refuses writes only, so the engine's read after the restore is a read;
 the model's judgement of it went to the model's author (the lead,
 2026-12-06).
 
+## 2026-12-06: a new file at the name of a refused delete is a new item (seed 23103)
+
+The lead's ruling on the simulator's seed 23103 (the reference model is
+right). In a share that allows creating but not deleting, the person
+deletes a synced file and makes a new file at its name before the
+deleted one is back. Where the volume shows the new file's identity
+(its file id or birth time is not the synced file's, so the scan gives
+it a node of its own), the refused delete is undone as R18 has it:
+Hearth's file comes back at the name. The new file is a new item, not
+an edit; the share allows creating, so it steps aside under a conflict
+copy's name and goes up there. The reading as an edit (`read_only_edit`)
+is allowed only where the volume cannot tell the two apart (no birth
+times), and is not changed here.
+
+The code: a holder of the name on Hearth that is listed `read_only` for
+a refused delete, gone from the disk and coming back by its download,
+is no item that "cannot sync" (`Planner::refused_delete_comes_back`);
+the new item steps aside for it (`ConflictAsideLocal`), as for any
+holder that stays. Before, the new item was listed `name_clash` and
+kept the name, and Hearth's file, waiting for it, never came back
+(`tests::refusals2::s23103_*`).
+
 ## 2026-12-06: Hearth is the source of truth (R55, amended by R56)
 
 The owner's ruling (Maintainer, 2026-12-06): "Hearth is source of truth"

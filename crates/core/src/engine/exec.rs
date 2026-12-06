@@ -4246,9 +4246,10 @@ impl<S: Store> Engine<S> {
             // no node: a second spelling, a name refused, a link) moves
             // with it, in the batch that records the move: a listing
             // follows its item (E53, a mount the person moved in the web
-            // app, whose folder this is; I10).
+            // app, whose folder this is; I10). What is listed by node in it
+            // is decided again at its new place (seed 22949).
             if l.kind == Kind::Folder {
-                me.move_path_listings(&[(from.clone(), to.clone())], &mut b)?;
+                me.listings_after_folder_moves(&[(from.clone(), to.clone())], &mut b)?;
                 // ... and so does the watcher's news of what the person
                 // did in it under its old path (`moved`).
                 me.note_folder_moved_by_the_engine(&from, op.node);
