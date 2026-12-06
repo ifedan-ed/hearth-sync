@@ -88,6 +88,18 @@ What changed in the model (crates/model) and the simulator (crates/sim):
 - `scenarios/known-failures.txt`: the one line (M13, the model's) has
   another outcome on this branch (I10 alone), written there.
 
+The closing set on the bench machine (.work/hfin-*.log on 3b408b4, the store
+piece again on c1f6104 as hfin2-store.log): fmt, clippy of the workspace
+and of the simulator with the model, core 1020 passed, fs passed (on
+btrfs, the probe's test with it), store at 2,000 seeds, the properties at
+20,000 cases on seeds 515 and 151, rc20 and the deep circles at 150,000
+cases: all green. The simulator on 3b408b4: the named set 2,559
+scenarios with the one listed failure and no difference from the list
+(h-named.log), quick 0..199 none of 200 failing (h-quick-0.log), the
+judges' tests 15 passed (h-judges.log). No fresh range of 400 seeds was
+run, and the mutation check was not run: the claim is the brief's set,
+not the merge rule's.
+
 Half done or not done:
 
 - The store's vocabulary of the old guard and the trash call of `Fs`
