@@ -3715,6 +3715,11 @@ fn mount_places_kept(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
         .mounts
         .iter()
         .filter(|m| m.present && !m.path.is_empty() && m.kind != "home")
+        // A mount Hearth asks about that this device's person never
+        // allowed is not synced here: a folder of theirs at its place is
+        // a choice not to sync, listed not_selected (E54), not a place
+        // taken (the lead's ruling on quick 23649).
+        .filter(|m| !m.is_outside() || w.allowed_mounts.contains(&m.id))
         // A folder made again under the mount's number on a volume
         // without birth times is the mount's to the engine (limits 1 and
         // 2 of "A folder's identity"; the lead's rule for the final set,
