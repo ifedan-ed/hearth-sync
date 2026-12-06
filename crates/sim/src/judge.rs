@@ -402,6 +402,9 @@ pub struct Witness {
     /// of the entry (etag and size stand in), and holds the device to
     /// Hearth's bytes once it does (the repair).
     pub unverified: BTreeSet<Hash>,
+    /// Contents whose read a `bitrot` fault altered, on any device, for
+    /// the whole run (R19-local, the lead's ruling on quick 23208).
+    pub bitrot_read: BTreeSet<Hash>,
 }
 
 /// A `no_permission` refusal (403) the device received for a write at
@@ -3049,7 +3052,16 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
         .iter()
         .map(|(p, id)| (key(kind, p), *id))
         .collect();
-    out.extend(i9_conflict_copies(&tree, f.person_names));
+    // R19-local (the lead's ruling on quick 23208, 2026-12-06): a conflict
+    // copy with its original's content is excused only where a `bitrot`
+    // fault altered a read of that content (the compare a lost database
+    // makes, decided by the altered read, keeps both; nothing is lost).
+    // Any other copy of identical content is still I9's.
+    out.extend(bitrot_copies_excused(
+        i9_conflict_copies(&tree, f.person_names),
+        &tree,
+        &w.bitrot_read,
+    ));
     out.extend(transient_names_listed(w, f, &tree));
     w.settled();
     out
@@ -4895,6 +4907,29 @@ fn copied_name(name: &str) -> String {
 /// "while nothing else changes", and a file people named like a conflict
 /// copy (or a real copy they edited) that is then changed on two sides
 /// is a new conflict (seed 41 of the quick set on sim-fix 0c6c53d).
+/// R19-local (the lead's ruling on quick 23208, 2026-12-06): of I9's
+/// findings, a conflict copy with its original's content is excused where
+/// a `bitrot` fault altered a read of that content (`bitrot`); every other
+/// finding stands.
+fn bitrot_copies_excused(
+    found: Vec<Found>,
+    tree: &BTreeMap<String, Option<(Hash, i64)>>,
+    bitrot: &BTreeSet<Hash>,
+) -> Vec<Found> {
+    found
+        .into_iter()
+        .filter(|x| {
+            !(x.detail
+                .starts_with("a conflict copy with the same content")
+                && x.path
+                    .as_ref()
+                    .and_then(|p| tree.get(p))
+                    .and_then(|v| v.map(|y| y.0))
+                    .is_some_and(|h| bitrot.contains(&h)))
+        })
+        .collect()
+}
+
 fn i9_conflict_copies(
     tree: &BTreeMap<String, Option<(Hash, i64)>>,
     person_names: &BTreeSet<String>,
@@ -7596,6 +7631,17 @@ mod tests {
         let named: BTreeSet<String> = [name_of(copy).to_owned()].into();
         assert_none(&i9_conflict_copies(&both, &named));
         assert_eq!(i9_conflict_copies(&both, &BTreeSet::new()).len(), 1);
+        // R19-local: excused only where a bitrot fault altered a read of
+        // that very content.
+        let found = || i9_conflict_copies(&both, &BTreeSet::new());
+        assert_eq!(
+            bitrot_copies_excused(found(), &both, &BTreeSet::new()).len(),
+            1
+        );
+        let other: BTreeSet<Hash> = [Hash::of(b"other")].into();
+        assert_eq!(bitrot_copies_excused(found(), &both, &other).len(), 1);
+        let rotten: BTreeSet<Hash> = [Hash::of(b"same")].into();
+        assert_none(&bitrot_copies_excused(found(), &both, &rotten));
     }
 
     /// The lead's ruling on M7 (2026-12-06): a `denied` listing whose
