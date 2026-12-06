@@ -2,6 +2,142 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: a lock that outlives its named end waits for the slow retry (the seventeenth review, blocking)
+
+The seventeenth review (c11e9a4..caa2fee): a 423 lock that outlasts the
+`until` Hearth gave (an administrator's lock, or a device clock ahead)
+was sent again at every step, for ever (I7: about 10,000 tries in 20,000
+steps), also across a stop. The once-more try at the end was refused
+with the same, now past, end, which went back into `lock_ends` and fired
+at once. Now an end is kept only while it is ahead: a lock refused past
+its named end is held by its listing alone, tried once a slow period as
+any lock (R46), across a stop (the listing's time is the refusal's), and
+stays listed (I10). The listing's time is set one period before the end
+only for an end still ahead (`problem_write`). The review's scenes, taken
+in as `tests::rc23_review`: the four `rc23_lock_*` fail first on d8f5251
+(.work/zr-rc23-before.log), pass after (.work/zr-rc23-after.log; an
+earlier after-run on x86run reused a kept job's stale tree and is
+superseded).
+
+## 2026-12-06: a folder making heard on Hearth before it is sent is merged (23187's folder twin)
+
+Seed 23187's fix (core-fix-restore2) adopts a file whose equal Hearth's
+feed brought before its creation was sent; the lead asked whether a
+folder has the same gap. It had: four folders made on the device, made
+on Hearth by another device while their makings waited, were each sent
+after the feed had brought Hearth's folders (`make_folder` refused 409
+`exists`, the folder planned again). Now the making's step, at its first
+try and for the folder at its planned place, adopts Hearth's folder of
+the name that no node of the device holds (`own_creation_found`, as the
+retry of a lost answer already did, E84) and plans the node again so
+what is in Hearth's folder meets the device's. Scene
+`tests::heard_folder_creations`, failing first on caa2fee
+(.work/zr-heardfolder.log), passing after (.work/zr-heardfolder-after.log).
+
+## 2026-12-06: a lock's `until` outlives a stop (the fifteenth review's F3)
+
+R46: "once more at a lock's until". The end Hearth names for a lock was
+kept in memory alone (`lock_ends`), so after a stop a 423 with an
+`until` ten minutes ahead waited for the slow timer's whole hour. Now a
+`locked` listing whose lock ends within a slow period is written as
+refused one period before that end (`problem_write`: `last_ns` is the
+earlier of now and the end less a period). Its retry, read from the
+listing as every slow retry is (`slow_retry_due`, `slow_retries_due`,
+which a start already runs, G9), falls due at the end, across a stop.
+No new column. The test kit gains a lasting lock with an end
+(`FakeRemote::lock_until`, `unlock`), so the 423 carries
+`details.lock.until`. Scene `tests::rc21_lock_until`, failing first on
+3bc0b0b (.work/zr-f3-before.log: the started engine woke an hour on),
+passing after (.work/zr-f3-after.log).
+
+The review's note on a held `SwapRemote` (dropped whole, its own node
+alone cleared): the scene `tests::r53::rc21_a_held_circle_keeps_every_member_listed`
+(a swap locked, both members listed, then the folder read again before
+the slow retry) passes as the code stands (.work/zr-swaphold.log): both
+members stay listed and nothing is sent. Kept as a guard; no change.
+
+Review 16 (origin/review-core22 c834af2, clean) in the same change: its
+matrix test, which holds the two terms of the trash decision no branch
+test held (kind `remote`; a removal on outside storage that has a trash),
+taken into the branch as `tests::rc22_r56_matrix`, with two scenes of
+our own for the same terms in tests/e85_versions_across_mounts.rs; the
+comments still telling the removed rule (`Engine::unselect`,
+`SyncedRow::trashed`, the fs module) brought to R56; a comment that a
+removal whose mount row is gone follows Hearth (N4); and the test kit's
+Hearth copies across an outside storage as the contract has it (a
+`deleted` on the side left, new ids on the other; N3), where it moved
+the entry by id.
+
+## 2026-12-06: a lock leaves with its entry (E87)
+
+The simulator's quick seed 22819 (4c757c7; passed on 284ffdc): the
+device's edit and rename of a file Hearth held locked were refused 423;
+the web then deleted the file. The slow-retry hold, read from the
+durable `locked` listing (the fourteenth review's F7), held back what the
+device now sends, the edit as a new file by the rule for an edit meeting
+a delete: the edit never reached Hearth for a whole slow period, and the
+device listed its file `locked` at a place nothing locked (I8, I10).
+
+A lock is on an entry. A `locked` listing ends in the batch that takes
+the node's entry out of Hearth's picture (`locks_gone_with_their_entries`
+in the commit), so the hold reads no listing and what the device sends
+next goes. A listing written after the entry left (a folder made again
+and refused 423 inside a locked folder, F7's case) stays. (A first try,
+ending the hold for any node with a base and no entry, held F7's folder
+no more and failed `rc20_f7_a_locked_folder_making_waits_for_its_slow_retry`.) The test kit gains a lasting lock (`FakeRemote::lock`:
+every replace or move of the entry refused 423 `locked`), the
+simulator's `admin refuse ... locked`. Scene `tests::e87_lock_gone`,
+failing first on c11e9a4 (.work/zr-e87-before.log), passing after
+(.work/zr-e87-after.log).
+
+## 2026-12-06: a base only for content read (R27, the lead's ruling)
+
+The lead's ruling on the simulator's R27 group (seeds 20530, 22935,
+22967, 23051, 22968): the engine may not take up or take up again a
+synced row for content it has not read in this life of its database. A
+file it cannot read at that moment (denied, held open without sharing,
+behind a root that is away or replaced) stays without a base and listed
+until it is read; then the plan's 3.5 creation row applies: equal
+content is adopted as one node with no transfer, different content is
+kept (a conflict copy, or sent up).
+
+The code: when the engine drops what it held of a mount from Hearth (a
+restore's new epoch, `ahead`, `invalid`, an answer that cannot be true,
+a mount that left; `drop_held_of_mount`), it also forgets the hash of
+every file of the mount, except the files of an operation that stays
+(begun on the disk, or aborting: their own check reads them), and queues
+each for a read. The planner already waits for a hash before any
+adoption (`plan_creation`, `plan_mount_root`), so nothing else changes.
+Cost: one read of the mount's files per restore, as after a lost
+database; a restore is rare.
+
+Not a fault of the engine: in seed 22967 the simulator's `in-use` fault
+refuses writes only, so the engine's read after the restore is a read;
+the model's judgement of it went to the model's author (the lead,
+2026-12-06).
+
+## 2026-12-06: a new file at the name of a refused delete is a new item (seed 23103)
+
+The lead's ruling on the simulator's seed 23103 (the reference model is
+right). In a share that allows creating but not deleting, the person
+deletes a synced file and makes a new file at its name before the
+deleted one is back. Where the volume shows the new file's identity
+(its file id or birth time is not the synced file's, so the scan gives
+it a node of its own), the refused delete is undone as R18 has it:
+Hearth's file comes back at the name. The new file is a new item, not
+an edit; the share allows creating, so it steps aside under a conflict
+copy's name and goes up there. The reading as an edit (`read_only_edit`)
+is allowed only where the volume cannot tell the two apart (no birth
+times), and is not changed here.
+
+The code: a holder of the name on Hearth that is listed `read_only` for
+a refused delete, gone from the disk and coming back by its download,
+is no item that "cannot sync" (`Planner::refused_delete_comes_back`);
+the new item steps aside for it (`ConflictAsideLocal`), as for any
+holder that stays. Before, the new item was listed `name_clash` and
+kept the name, and Hearth's file, waiting for it, never came back
+(`tests::refusals2::s23103_*`).
+
 ## 2026-12-06: Hearth is the source of truth (R55, amended by R56)
 
 The owner's ruling (Maintainer, 2026-12-06): "Hearth is source of truth"
@@ -56,6 +192,38 @@ behind-the-back case, a removal planned before the entry came back,
 rc19 B1, now failing its unlink once instead of the trash call). R52's
 outside, `no_trash` and stop tests run on a mount of kind `external`
 (`Ext`), as R56 has them.
+
+## 2026-12-06: the round's wake lines, each with a scene or gone (the fifteenth review's F4)
+
+- The start's wake of the listings' waiters (`waiters_of_listings`)
+  stays, with scene P7 (`tests::rc20_probes`): after a start, a wait
+  behind a lock (which a start does not plan again) is woken by the
+  change of its way itself, with no stall needed (a test-only count,
+  `Engine::stall_replans`). Without the wake, O1 and O2 after a start
+  each need a stall's replan.
+- The watches of a walk's starts (`wait_on_the_way`) and of the folders
+  on the way down to a listed target (`wait_on_the_way_into`) are taken
+  out. Since the stall's replan (the fourteenth review's F4) every wait
+  they would wake is decided again at the next stall, and their mutants
+  changed no end in the core suite, P1, P7 or the rc20 family at
+  150,000. What they watched is found one stall later; the way walked is
+  still watched.
+- The copy rule's mutant f5-copy-departed-waits (a copy in a departed
+  mount waited for), killed before only by the rc20 family, now has a
+  core test: `known_copy_in_a_departed_mount`, its 13 cases of the
+  search at 150,000, all `Stuck` under the mutant and passing at head.
+
+## 2026-12-06: F5's split only for the person's own move (the fifteenth review's F1)
+
+- The F5 split (a move by the person into a share's folder, the share
+  gone before the move ran) now also asks where the base was: only a
+  node whose base is in its own mount is the person's move. A node whose
+  entry Hearth moved out of the share (its mount home's by feed rule 4,
+  its base still in the share's folder), renamed by the person inside
+  the share, follows Hearth, planned as any item, as for a move across
+  mounts (`base_mount`). Taken for the person's move, the device deleted
+  home's entry and left the only live copy in a folder no longer synced
+  (k = 0 to 6 at 4c757c7). Scene `tests::rc21_leaving`.
 
 ## 2026-12-06: an item only on the device below a departed share's folder is counted in its folder's mount (the rc20 family's last I10 cases)
 

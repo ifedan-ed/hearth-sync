@@ -266,12 +266,27 @@ struct MountHold {
 
 /// A 404 for an entry the engine holds, waiting for the feed to explain
 /// it (sync-api.md 6.6 rules 8 and 9, R22). `held` is every held entry the
-/// refused request named, with the number held then.
+/// refused request named, with its mount and the number held then; a
+/// request may name entries of two mounts (a move from home into a
+/// share), and the one answer is explained when the feed shows any of
+/// them changed. `unread` is the mounts among them whose feed has not yet
+/// been read to its end in a round begun after the 404: the 404 is judged
+/// unexplained only when none is left (the simulator's seed 22899, where
+/// the share's feed, judged alone, could not explain a 404 the home
+/// mount's feed had explained, and the share was resynced without its
+/// base).
 #[derive(Clone, Debug)]
 struct Unexplained {
-    mount: MountId,
     round: u64,
-    held: Vec<(RemoteId, u64)>,
+    held: Vec<(MountId, RemoteId, u64)>,
+    unread: BTreeSet<MountId>,
+}
+
+impl Unexplained {
+    /// Whether the 404 names an entry of this mount.
+    fn names_mount(&self, mount: &MountId) -> bool {
+        self.held.iter().any(|(m, _, _)| m == mount)
+    }
 }
 
 /// The state of a transfer kept only in memory (an upload's is rebuilt
@@ -326,7 +341,8 @@ pub struct Engine<S: Store> {
     /// Items refused for a lock whose end Hearth gave (`details.lock.
     /// until`), with that end on the clock: each is planned once more then
     /// (R46: "once more at a lock's until"), and forgotten. In memory: the
-    /// slow timer still tries them after a restart.
+    /// end is also kept in the listing's time (`problem_write`), so a start
+    /// finds its retry there.
     lock_ends: BTreeMap<NodeId, i64>,
     /// Items whose lock Hearth said ends at a time now reached
     /// (`lock_ends`): their next write goes once, though the slow period
@@ -359,9 +375,11 @@ pub struct Engine<S: Store> {
     /// read again on the slow timer or a hint, so a change inside them
     /// is not lost with the hint (E21). Rebuilt by a start's full scan.
     unread: BTreeMap<NodeId, bool>,
-    /// Files the system refused the engine reading (E22): listed, and
-    /// read again on the slow timer or a read of their folder. Rebuilt
-    /// by a start's full scan, which reads every file with no hash.
+    /// Files the system refused the engine reading (E22), by a hash or by
+    /// an upload's read (E86): listed, and read again on the slow timer
+    /// or a read of their folder. Rebuilt by a start's full scan, which
+    /// reads every file with no hash, and by the plan a start makes of
+    /// every `denied` item (an upload reads its file again).
     refused_reads: BTreeSet<NodeId>,
     /// Steps of a node in a row that the disk refused because another
     /// program holds the item open (3.10's "in use"), for the listing at
@@ -437,6 +455,10 @@ pub struct Engine<S: Store> {
     /// inside a listing is decided again once before anything is listed
     /// `Stuck` (the thirteenth review's search, seed 633689).
     stall_replanned: bool,
+    /// How many stalls planned the waiting nodes again (`list_stuck`), for
+    /// the tests: a wait woken by what changed its way needs none.
+    #[cfg(test)]
+    stall_replans: usize,
     /// The roots of the mounts, each with whether its mount has left,
     /// as the store has them; read once and kept until a batch writes a
     /// mount (`durable`). A read of a folder asks of every folder it
@@ -628,6 +650,8 @@ impl<S: Store> Engine<S> {
             watching: BTreeMap::new(),
             watched_by: BTreeMap::new(),
             stall_replanned: false,
+            #[cfg(test)]
+            stall_replans: 0,
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeMap::new(),
@@ -990,8 +1014,8 @@ impl<S: Store> Engine<S> {
     }
 
     /// Stops syncing a folder (3.13): what is on disk and synced leaves
-    /// the device (a current file on Hearth holds it, so it is removed, as
-    /// R52 has it); nothing is deleted on Hearth.
+    /// the device, by the person's choice and the base, with no hash check
+    /// first (R56); nothing is deleted on Hearth.
     ///
     /// # Errors
     ///
@@ -1110,6 +1134,13 @@ impl<S: Store> Engine<S> {
         self.stall_replanned
     }
 
+    /// How many stalls so far planned the waiting nodes again
+    /// (`list_stuck`), for the tests.
+    #[cfg(test)]
+    pub(crate) fn stall_replans(&self) -> usize {
+        self.stall_replans
+    }
+
     /// The nodes of the ways kept in memory (`watching`, `watched_by`) that
     /// no longer stand for a wait: a watching node gone or no longer
     /// waiting, or a watched node gone. Empty at rest, for the tests.
@@ -1193,6 +1224,39 @@ impl<S: Store> Engine<S> {
         self.swap_refused.remove(&n);
     }
 
+    /// A lock is on an entry: a `locked` listing ends in the batch that
+    /// takes the node's entry out of Hearth's picture (deleted, gone with
+    /// its folder or its mount), so that what the device sends next (an
+    /// edit as a new file, by the rule for an edit meeting a delete) is not
+    /// held for a lock nothing has any more (E87, the simulator's seed
+    /// 22819: the edit waited a whole slow period while the device listed
+    /// its file `locked` at a place nothing locked). A listing written
+    /// after the entry left (a folder made again and refused 423 inside a
+    /// locked folder, the fourteenth review's F7) stays. Not when the
+    /// batch writes a listing for the node itself.
+    fn locks_gone_with_their_entries(&self, batch: &mut Batch) -> EngineResult<()> {
+        let mut ended = Vec::new();
+        for w in batch.iter() {
+            let Write::DelRemote(n) = w else {
+                continue;
+            };
+            let subject = crate::tree::Subject::Node(*n);
+            let relisted = batch
+                .iter()
+                .any(|x| matches!(x, Write::PutProblem(p) if p.subject == subject));
+            if !relisted
+                && self
+                    .store
+                    .problem(&subject)?
+                    .is_some_and(|p| p.kind == crate::tree::ProblemKind::Locked)
+            {
+                ended.push(Write::DelProblem(subject));
+            }
+        }
+        batch.extend(ended);
+        Ok(())
+    }
+
     /// Commits a batch, with the id counters it used, and wakes the nodes
     /// waiting for what it changes: a node marked dirty or removed wakes
     /// those waiting for it; a completed operation wakes those waiting
@@ -1200,6 +1264,7 @@ impl<S: Store> Engine<S> {
     /// change, so a crash cannot lose it.
     fn commit(&mut self, mut batch: Batch) -> EngineResult<()> {
         let mut woken = Vec::new();
+        self.locks_gone_with_their_entries(&mut batch)?;
         let removed: BTreeSet<NodeId> = batch
             .iter()
             .filter_map(|w| match w {
@@ -1485,15 +1550,29 @@ impl<S: Store> Engine<S> {
         now: i64,
     ) -> EngineResult<Write> {
         let old = self.store.problem(&subject)?;
+        let mut last_ns = now;
         if let Subject::Node(n) = &subject {
             self.with_problem.insert(*n);
+            // R46, "once more at a lock's until", across a stop (the
+            // fifteenth review's F3): a lock whose end Hearth named within
+            // a slow period is listed as refused one period before that
+            // end, so its retry, read from the listing (`exec::
+            // slow_retry_due`, `slow_retries_due`), falls due at the end.
+            // A start then wakes for it as the running engine does
+            // (`lock_ends`, memory). An end further off than a period
+            // leaves the slow timer's own retry, which comes first.
+            if kind == ProblemKind::Locked
+                && let Some(until) = self.lock_ends.get(n).filter(|u| **u > now)
+            {
+                last_ns = now.min(until.saturating_sub(secs(self.cfg.problem_retry_s)));
+            }
         }
         Ok(Write::PutProblem(ProblemRow {
             subject,
             kind,
             reason,
             first_ns: old.as_ref().map_or(now, |o| o.first_ns),
-            last_ns: now,
+            last_ns,
             count: old.map_or(1, |o| o.count.saturating_add(1)),
         }))
     }

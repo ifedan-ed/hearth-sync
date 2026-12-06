@@ -12,9 +12,10 @@
 //! - There is no "delete a file" call for a synced place. A file leaves
 //!   its real name only by a rename to one of the engine's temporary
 //!   names, where the engine examines it (I2); from there it is removed
-//!   with `remove_temp` when Hearth keeps its content, or moved into the
-//!   computer's own trash with `move_to_system_trash` where Hearth keeps
-//!   nothing of what leaves (docs/sync.md 3.7, R52). Both calls refuse a
+//!   with `remove_temp`, or, on an outside storage (a mount of kind
+//!   `external` or `remote`) without versions for a replace or without a
+//!   trash for a removal, moved into the computer's own trash with
+//!   `move_to_system_trash` (docs/sync.md 3.7, R56). Both calls refuse a
 //!   path outside the temporary places, so no code of the engine can
 //!   remove a file at a real name.
 //! - Replacing a file is `exchange`: the old file ends up under the temp
