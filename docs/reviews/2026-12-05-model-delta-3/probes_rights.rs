@@ -1050,7 +1050,15 @@ fn unswap_run(unswap: bool) -> Trace {
     if let hearth_sync_model::tree::Kind::File { hash, .. } = &mut c1 {
         *hash = "c1".into();
     }
-    request(&mut t, "Lap", RequestKind::Changes, Outcome::Done);
+    request(
+        &mut t,
+        "Lap",
+        RequestKind::MountRead {
+            mount: "home".into(),
+            last_page: true,
+        },
+        Outcome::Done,
+    );
     engine(&mut t, "Lap", EngineAction::Note("commit".into()), |s| {
         let d = s.devices.get_mut("Lap").expect("Lap");
         let mut synced = (*d.synced).clone();

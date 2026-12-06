@@ -314,6 +314,27 @@ pub fn name_key(volume: Volume, name: &str) -> String {
     }
 }
 
+/// The key under which a device can hold two names as one item at most:
+/// equal where the engine's estimate ([`name_key`]) or the volume itself
+/// ([`volume_key`]) calls the two one name. R4: a `name_clash` is true
+/// "when another item in the same folder ... has the same name under this
+/// volume's rules or under Hearth's"; and a merge that gives two items
+/// names one of these keys joins puts them at one name on the disk. Of
+/// the two keys it is the coarser: on APFS and HFS+ the volume's (NFC and
+/// full case folding, which joins all that simple folding joins, and `ß`
+/// with `ss` and `ẞ` besides: the simulator's M10, measured on real APFS
+/// by the lead); on every other volume the engine's (ext4 keeps bytes as
+/// given; NTFS and FAT join by their upcase table, which simple folding
+/// covers, and keep a composed and a decomposed spelling apart, which
+/// NFC joins).
+#[must_use]
+pub fn one_name_key(volume: Volume, name: &str) -> String {
+    match volume {
+        Volume::Apfs | Volume::HfsPlus => volume_key(volume, name),
+        Volume::Ext4 | Volume::Nfs | Volume::Ntfs | Volume::Fat => name_key(volume, name),
+    }
+}
+
 /// The key a volume itself holds two names as one by: what its file
 /// system does, by the table of sync.md 3.8. It is not [`name_key`]: that
 /// one is the engine's estimate, "never the truth" (3.17, R7), and the
@@ -354,12 +375,17 @@ pub fn volume_key(volume: Volume, name: &str) -> String {
 /// as they are). A letter outside the basic plane is two surrogate units,
 /// which the table maps to themselves: it is never one name with its
 /// capital (the eleventh review's finding 6, the lead: "letters beyond
-/// the BMP are never joined"). Not modelled: letters of the basic plane
-/// that Unicode gave an uppercase after the table a volume was formatted
-/// with (Georgian Mtavruli, Unicode 11; Cherokee small letters, Unicode
-/// 8); the corpus has none.
+/// the BMP are never joined"). Nor are the letters of the basic plane
+/// that Unicode gave an uppercase after the table Windows writes at format
+/// time (the Windows XP table with the Vista and Windows 7 changes, as
+/// ntfs-3g's `ntfs_upcase_table_build` publishes it): Georgian Mkhedruli
+/// (its Mtavruli capitals, Unicode 11) and the Cherokee small letters
+/// (Unicode 8) map to themselves. The lead's ruling on the twelfth
+/// review's note 9: the model follows the volume's table; the engine's
+/// key may join such names, which lists a clash, a permitted outcome
+/// (the listing's truth reads `name_key`).
 fn upcase(c: char) -> char {
-    if c.len_utf16() != 1 {
+    if c.len_utf16() != 1 || newer_than_the_table(c) {
         return c;
     }
     let mut up = c.to_uppercase();
@@ -371,6 +397,14 @@ fn upcase(c: char) -> char {
         (Some(l), None) if l == c && u.len_utf16() == 1 => u,
         _ => c,
     }
+}
+
+/// For [`upcase`]: a lowercase letter whose uppercase Unicode added after
+/// the table an NTFS volume is formatted with: Georgian Mkhedruli
+/// (U+10D0-U+10FA, U+10FD-U+10FF), Cherokee small letters (U+13F8-U+13FD,
+/// U+AB70-U+ABBF).
+fn newer_than_the_table(c: char) -> bool {
+    matches!(c, '\u{10d0}'..='\u{10fa}' | '\u{10fd}'..='\u{10ff}' | '\u{13f8}'..='\u{13fd}' | '\u{ab70}'..='\u{abbf}')
 }
 
 /// The full case folding of one character: the mappings of status C and

@@ -1,0 +1,10 @@
+hearth-sync-scenario 2
+seed 62121
+device "Lap" apfs +3600
+---
+web mkdir "d1"
+web create "d1/x.hearthtmp" c7
+admin e2ee-required on
+"Lap" mkdir "d8"
+"Lap" rename "d1" "d8/d12"
+settle

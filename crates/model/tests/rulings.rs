@@ -563,10 +563,11 @@ fn r52_unseen_edit_then_trash() {
     assert_eq!(disk(s, "f"), Some("c3".into()));
 }
 
-/// R52, outside-delete and outside-replace: "on a mount without `trash`
-/// and `versions`, the web deletes a synced file, then replaces another:
-/// settled, each old content is in the device's trash under its own name
-/// and original place, the new content at the name."
+/// R52, outside-delete and outside-replace, as the owner's ruling of
+/// 2026-12-06 ("Hearth is source of truth") has them: "on a mount without
+/// `trash` and `versions`, the web deletes a synced file, then replaces
+/// another": the device takes Hearth's state; the old contents leave with
+/// nothing kept, the computer's trash among the places they are not put.
 #[test]
 fn r52_outside_delete_and_replace() {
     let t = play_with(
@@ -575,37 +576,28 @@ fn r52_outside_delete_and_replace() {
          web delete \"Team/a\"\nweb edit \"Team/b\" c3\nsettle",
     );
     let s = end(&t);
-    let trash = &s.devices[DEVICE].trash;
-    assert!(
-        trash.contains(&("Team/a".to_string(), "c1".to_string())),
-        "{trash:?}"
-    );
-    assert!(
-        trash.contains(&("Team/b".to_string(), "c2".to_string())),
-        "{trash:?}"
-    );
+    assert_eq!(s.devices[DEVICE].trash, Vec::<(String, String)>::new());
+    assert_eq!(disk(s, "Team/a"), None);
     assert_eq!(disk(s, "Team/b"), Some("c3".into()));
 }
 
 /// R52, behind-the-back-remove: "on the home mount a file is removed on
-/// the backend (`deleted` marker): the device's copy is in the
-/// computer's trash."
+/// the backend (`deleted` marker)". By the owner's ruling the device takes
+/// Hearth's state: its copy leaves, not into the computer's trash.
 #[test]
 fn r52_behind_the_back_remove() {
     let t = play("web create \"f\" c1\nsettle\nadmin backend-delete \"f\"\nsettle");
     let s = end(&t);
-    assert!(
-        s.devices[DEVICE]
-            .trash
-            .contains(&("f".to_string(), "c1".to_string()))
-    );
+    assert_eq!(disk(s, "f"), None);
+    assert_eq!(s.devices[DEVICE].trash, Vec::<(String, String)>::new());
 }
 
 /// R52, behind-the-back-edit (the accepted risk): "on the home mount a
 /// file's content is changed on the backend; the device takes the new
 /// content and the old one leaves it: reported as `outside_change`, not
-/// under I1. The same act on a mount without versions puts the old
-/// content in the device's trash."
+/// under I1." The same act on a mount without versions: the device takes
+/// the new content too, and the old one goes nowhere (the owner's ruling
+/// of 2026-12-06; before it, into the computer's trash).
 #[test]
 fn r52_behind_the_back_edit() {
     let t = play("web create \"f\" c1\nsettle\nadmin backend-edit \"f\" c2\nsettle");
@@ -617,11 +609,8 @@ fn r52_behind_the_back_edit() {
         "web create \"Team/f\" c1\nsettle\nadmin backend-edit \"Team/f\" c2\nsettle",
     );
     let s = end(&t);
-    assert!(
-        s.devices[DEVICE]
-            .trash
-            .contains(&("Team/f".to_string(), "c1".to_string()))
-    );
+    assert_eq!(disk(s, "Team/f"), Some("c2".into()));
+    assert_eq!(s.devices[DEVICE].trash, Vec::<(String, String)>::new());
     assert_eq!(hearth_sync_model::check::outside_changes(&t).len(), 0);
 }
 
@@ -639,56 +628,14 @@ fn r52_trash_outlived() {
     assert!(s.devices[DEVICE].tree.entries.is_empty());
 }
 
-/// R52, no-trash: "an outside mount on a device volume with no trash: a
-/// delete arrives; settled, the file is where it was, listed `no_trash`,
-/// and the other files of the mount are synced; the person's 'Remove'
-/// then removes it and the listing goes. A replace there: the old
-/// content stays, the new one waits, both listed."
+/// R52, no-trash, as the owner's ruling of 2026-12-06 ("Hearth is source
+/// of truth") has it, and the lead's E35 scene (`rulings/r52-no-trash` of
+/// the simulator): a delete and a replace arrive on an outside mount of a
+/// device whose computer has no trash. The device takes Hearth's state as
+/// on any other computer: the deleted file leaves, the replaced one takes
+/// the new content, nothing is listed and the other files sync.
 #[test]
 fn r52_no_trash() {
-    let header = "device \"A\" ext4 +0\nmount \"Team\" trash=no versions=no perms=31 at-start=yes";
-    let ops = "web create \"Team/a\" c1\nweb create \"Team/b\" c2\nsettle\n\
-               fault \"A\" no-trash\nweb delete \"Team/a\"\nweb create \"Team/c\" c4\nsettle";
-    let t = play_with(header, ops);
-    let s = end(&t);
-    assert_eq!(disk(s, "Team/a"), Some("c1".into()));
-    assert_eq!(disk(s, "Team/c"), Some("c4".into()));
-    assert_eq!(
-        s.devices[DEVICE]
-            .listed
-            .get(&ListedAt::Device("Team/a".into()))
-            .map(String::as_str),
-        Some("no_trash")
-    );
-    let removed = play_with(header, &format!("{ops}\nremove \"A\" \"Team/a\"\nsettle"));
-    let s = end(&removed);
-    assert_eq!(disk(s, "Team/a"), None);
-    assert!(s.devices[DEVICE].listed.is_empty());
-    let replaced = play_with(header, &format!("{ops}\nweb edit \"Team/b\" c3\nsettle"));
-    let s = end(&replaced);
-    assert_eq!(disk(s, "Team/b"), Some("c2".into()));
-    assert_eq!(hearth(s, "Team/b"), Some("c3".into()));
-    let listed = &s.devices[DEVICE].listed;
-    assert_eq!(
-        listed
-            .get(&ListedAt::Device("Team/b".into()))
-            .map(String::as_str),
-        Some("no_trash")
-    );
-    // One listing per item (the lead's ruling E35): the device's explains
-    // the new content waiting on Hearth as well.
-    assert_eq!(listed.get(&ListedAt::Hearth("Team/b".into())), None);
-}
-
-/// The lead's ruling E35 on the simulator's scenario
-/// `rulings/r52-no-trash` (crates/sim/scenarios, branch sim-fix): a
-/// delete and a replace arrive on an outside mount of a device without a
-/// trash. Each old file stays, listed `no_trash` once, on the device's
-/// item; the replace's new content waits on Hearth unlisted there; the
-/// other files sync. The person's Remove on each then lets both go, and
-/// nothing is listed. Every checker passes at both settled points.
-#[test]
-fn e35_r52_no_trash_one_listing_per_item() {
     let header = "device \"Lap\" ext4 +0\nmount \"Ext\" trash=no versions=no perms=31 at-start=yes";
     let first = "fault \"Lap\" no-trash\nweb create \"Ext/a.txt\" c1\nweb create \"Ext/b.txt\" c2\n\
                  web create \"Ext/c.txt\" c5\nsettle\nweb delete \"Ext/a.txt\"\n\
@@ -697,38 +644,12 @@ fn e35_r52_no_trash_one_listing_per_item() {
     let s = end(&t);
     let lap = &s.devices["Lap"];
     let on_disk = |p: &str| lap.tree.hash_at(p).cloned();
-    assert_eq!(on_disk("Ext/a.txt"), Some("c1".into()));
-    assert_eq!(on_disk("Ext/b.txt"), Some("c2".into()));
+    assert_eq!(on_disk("Ext/a.txt"), None);
+    assert_eq!(on_disk("Ext/b.txt"), Some("c3".into()));
     assert_eq!(on_disk("Ext/c.txt"), Some("c5".into()));
     assert_eq!(on_disk("Ext/d.txt"), Some("c7".into()));
-    assert_eq!(hearth(s, "Ext/b.txt"), Some("c3".into()));
-    let no_trash: Vec<&ListedAt> = lap
-        .listed
-        .iter()
-        .filter(|(_, why)| *why == "no_trash")
-        .map(|(at, _)| at)
-        .collect();
-    assert_eq!(
-        no_trash,
-        vec![
-            &ListedAt::Device("Ext/a.txt".into()),
-            &ListedAt::Device("Ext/b.txt".into())
-        ]
-    );
-    assert!(lap.trash.iter().all(|(_, h)| h != "c1"));
-    let t = play_with(
-        header,
-        &format!("{first}\nremove \"Lap\" \"Ext/a.txt\"\nremove \"Lap\" \"Ext/b.txt\"\nsettle"),
-    );
-    let lap = &end(&t).devices["Lap"];
-    assert_eq!(lap.tree.hash_at("Ext/a.txt"), None);
-    assert_eq!(lap.tree.hash_at("Ext/b.txt"), Some(&"c3".to_string()));
-    assert!(
-        lap.trash.iter().all(|(_, h)| h != "c1" && h != "c2"),
-        "{:?}",
-        lap.trash
-    );
     assert!(lap.listed.is_empty(), "{:?}", lap.listed);
+    assert_eq!(lap.trash, Vec::<(String, String)>::new());
 }
 
 /// R52, mass-delete-from-web: "the web deletes 60 of a mount's 100

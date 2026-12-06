@@ -32,7 +32,7 @@
 #[allow(dead_code)]
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use common::{Mutant, run};
@@ -183,7 +183,7 @@ fn unheard_after(mut t: Trace, device: &str, from: usize) -> Trace {
             device: d,
             action:
                 EngineAction::Request(Request {
-                    kind: RequestKind::Changes | RequestKind::Tree,
+                    kind: RequestKind::MountRead { .. },
                     ..
                 }),
         } = &step.event
@@ -380,7 +380,7 @@ fn approval_end_heard_restored_by_the_watch() {
                 Event::Engine {
                     device,
                     action: EngineAction::Request(Request {
-                        kind: RequestKind::Changes,
+                        kind: RequestKind::MountRead { .. },
                         ..
                     }),
                 } if device == "A"
@@ -393,8 +393,8 @@ fn approval_end_heard_restored_by_the_watch() {
     // (Asked as the line asks it, by the views before a step.)
     let mut watch = ApprovalWatch::new("A", confirmed);
     watch.catch_up(&t, t.steps.len());
-    assert!(!watch.heard_kept(id, Some("M/f0.txt"), &hash, read));
-    assert!(watch.heard_kept(id, Some("M/f0.txt"), &hash, read + 1));
+    assert!(!watch.heard_kept(id, Some("M/f0.txt"), &hash, &BTreeMap::new(), read));
+    assert!(watch.heard_kept(id, Some("M/f0.txt"), &hash, &BTreeMap::new(), read + 1));
 }
 
 /// A later change of an approved item is not covered (the ruling on an

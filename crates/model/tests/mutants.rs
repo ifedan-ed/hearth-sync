@@ -64,23 +64,22 @@ fn conflict() -> Scenario {
     )
 }
 
-fn no_trash() -> Scenario {
-    scenario(
-        ONE,
-        "mount \"Team\" trash=no versions=no perms=31 at-start=yes",
-        "web create \"Team/a.txt\" c1\nsettle\nweb delete \"Team/a.txt\"\nsettle",
-    )
-}
-
-/// R52, outside-delete: on a mount without trash the device's copy goes
-/// to the computer's trash; one unlinked is reported under I1.
+/// The owner's ruling of 2026-12-06, "Hearth is source of truth": the
+/// web deletes a synced file on a mount without a trash, and the device's
+/// computer has no trash either. The device takes Hearth's state; one that
+/// holds the file, listed `no_trash` (the rule before the ruling), lists
+/// what is not true of the item (I10).
 #[test]
-fn i1_unlinks_where_hearth_keeps_nothing() {
+fn i10_holds_what_hearth_changed() {
     bites(
-        Mutant::UnlinksWhereHearthKeepsNothing,
-        Guarantee::I1,
-        "R52",
-        &no_trash(),
+        Mutant::HoldsWhatHearthChanged,
+        Guarantee::I10,
+        "true of this item",
+        &scenario(
+            ONE,
+            "mount \"Team\" trash=no versions=no perms=31 at-start=yes",
+            "fault \"A\" no-trash\nweb create \"Team/a.txt\" c1\nsettle\nweb delete \"Team/a.txt\"\nsettle",
+        ),
     );
 }
 

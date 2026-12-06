@@ -519,6 +519,83 @@ Not yet done (next):
 6. Clippy with dependencies fails in crates/core on core-fix b0e8897
    (plan_pass.rs:705, `map(..).unwrap_or_default()`): the engine's; the
    simulator's own (`--no-deps`) is clean.
+## 2026-12-06: Hearth is source of truth; span 68000's seeds; the simulator's model-only list (sync-model, branch model-fix, not merged)
+
+Logs in .work/logs8, each with its command as the first line.
+
+- The owner's ruling "Hearth is source of truth" and R55 as he amended
+  it the same day: a Hearth-made replace or removal of the device's
+  synced content is no loss on primary storage, whatever the mount
+  keeps; outside storage (`external`, `remote`) keeps the computer's
+  trash and the `no_trash` hold. I1 (`Removal::changed_on_hearth`,
+  `ServerView::on_outside_storage`), the `no_trash` truth and the
+  stand-in follow it; the mutant `HoldsWhatHearthChanged` replaces
+  `UnlinksWhereHearthKeepsNothing`. tests/source_of_truth.rs: five of
+  its tests fail on a98d893 (r2-old-a98d893.log; the local-edit one, a
+  guard, passes there too). Seed 68361 passes. Tests that pinned the
+  trash on primary storage now pin "follow Hearth"; those about the
+  listing's truth run on outside storage; four companions whose rule is
+  gone were removed (seeds 927, 16900 and 1491's kept, 20574's and the
+  second review's finding 4 moved to outside storage).
+- Seed 69578: a stand-in fault (a share's leave told at its return with
+  no mounts answer). Seed 69736: a checker fault (a content re-lived at
+  a rename back into sync though the file was edited out there). M10: the
+  merge, the stand-in and the clash truth read `one_name_key` (APFS full
+  folding). Seed 22847 (the lead's ruling): a conflict copy takes the
+  device's name. Each test fails on a98d893 (r4-old-review13.log).
+- The simulator's 16 model traces (sim 34e16b6) replayed with the model
+  at a98d893 (sim-old-a98d893.log, 15 red) and here (sim-new-1.log, 11
+  red): 20711 and 22960 (checker faults), 22847 and M10 fixed; the 11
+  left are engine faults by the lead's rulings (docs/model.md, "Seeds of
+  span 68000 and the simulator's model-only list").
+- Open: 23103's allowance on a volume without birth times (NFS).
+
+## 2026-12-05 (late night): the twelfth review answered (sync-model, branch model-fix, not merged)
+
+The review: origin/review-model12 35264b3,
+docs/reviews/2026-12-05-model-delta-5.md. Findings 1 to 3, seeds 62121,
+63648 and 65078, notes 5, 7 and 9 and three of the four unnoticed
+mutants: 31c9bd1 and fa74156 (each probe failed on 35264b3,
+.work/logs6/probes-old.log). Then, from fa74156 (logs in .work/logs7):
+
+- Seed 64928 (a stand-in fault, with a checker false green under it):
+  the web moved a folder Lap holds synced into a folder at a path Lap's
+  disk denies. By R42's point 4, as the ruling on seed 20983 reads it,
+  the folder stays where Lap has it, listed `other_name`, Hearth's place
+  `denied`; the hold pass read a denial only by the disk's paths, so the
+  merge's removal of sixty files stood and paused. Hold by Hearth's place
+  too; `check_kept_out_of_unheld_folders` now reports such a removal
+  (it read only a folder the device refuses by name).
+- Seed 65625 (a fault of the approval's reading, shared by the stand-in
+  and the checker): another device moved sixty files into a share whose
+  folder Lap's person removed. By the ruling of 2026-12-03 they leave
+  Lap, asked about first; after the confirmation the stand-in counted
+  them afresh, pause after pause, because a removal was due only where
+  Hearth no longer had the entry, held another content or had it under
+  an ignored name. An entry in a mount listed `mount_root_missing` has
+  left sync too (`left_sync`, in `approved_loss`, the plan a pause shows
+  and `heard_kept`). The review's shrink of 65625 had dropped the
+  confirmations (the runner rule was its kind), so the test runs a
+  narrowing by hand that keeps them, and both seeds also run whole.
+- Seeds 66895 and 67303 of span 66000 on fe7d7da (a fault of the
+  merge, older than the range): a second spelling (R4) that Hearth keeps
+  under its old name kept both sides' contents as they were; only the
+  name waits, the content syncs through the pair (the ruling on seed
+  3861), and the synced row records it at Hearth's place.
+- Spans (release, MODEL_REQUIRE_CELLS=1) on fe7d7da: 0, 62000, 64000
+  green; 66000 red on 66895 and 67303 (fixed above); 68000 red on 68361
+  (a `no_trash` hold of a synced file Hearth renamed and replaced: the
+  case of the owner's ruling of 2026-12-06, "Hearth is source of truth",
+  not yet built), 69578 (I7, a file deleted offline in a share that left
+  and came back) and 69736 (I1, a copy renamed through `Thumbs.db` and
+  edited offline): all three red the same on fa74156, open. A round on
+  a98d893 is running (.work/spans-a98d893).
+- Mutant `pair-ended-any`: in R42's scene no Hearth listing points back
+  at the device's item, so `pair_ended` is never asked and the review's
+  test could not tell; `a_refused_name_whose_pair_stands_is_held_untouched`
+  (a rename to a name Hearth refuses, the web's delete unheard) fails
+  with the mutant and passes without it.
+
 ## 2026-12-05 (night): the eleventh review answered (sync-model, branch model-fix, not merged)
 
 The review (origin/review-model11 fd6d9bf, docs/reviews/2026-12-05-model-delta-4.md)
