@@ -2667,6 +2667,7 @@ impl Removal<'_> {
             .device(self.device)
             .map(|spec| spec.volume);
         let now = device_places(a, self.device, self.ever);
+        judged.violations.extend(self.unreceived_taken(b, a, &now));
         for h in device_places(b, self.device, self.ever) {
             if now.contains(h) || self.by_program == Some(h) {
                 continue;
@@ -2777,6 +2778,58 @@ impl Removal<'_> {
                 .server
                 .mount_of(row)
                 .is_some_and(|(_, m)| m.trash && !m.versions)
+    }
+
+    /// R55's protected case, file by file: a file Hearth never received
+    /// (no synced row at its path holds its content: a new file, an
+    /// unsent edit) that this step took from its path, or wrote another
+    /// content over, while its bytes went to no new place: not to another
+    /// name on the disk that did not hold them before (a move, a conflict
+    /// copy), not to a temporary name, `recovered/` or the computer's
+    /// trash, not to Hearth. The per-content pass below lets such a step
+    /// pass where the same bytes sit at another of the device's names,
+    /// which Hearth may change next (the thirteenth review's finding 1:
+    /// the person's new copy `g` of `f` taken away, then Hearth's content
+    /// put over `f`; or an unsent edit of `f` equal to the synced `g`
+    /// overwritten, then `g` replaced: the bytes gone with no report).
+    fn unreceived_taken(
+        &self,
+        b: &DeviceView,
+        a: &DeviceView,
+        now: &BTreeSet<&Hash>,
+    ) -> Vec<Violation> {
+        let hearth_after = &self.trace.steps[self.step].after.server.tree;
+        let new_place = |h: &Hash| {
+            a.tree
+                .entries
+                .iter()
+                .any(|(q, k)| k.hash() == Some(h) && b.tree.hash_at(q) != Some(h))
+                || (a.temporary.contains(h) && !b.temporary.contains(h))
+                || (a.recovered.contains(h) && !b.recovered.contains(h))
+                || newly_trashed(a, b).iter().any(|item| item.1 == *h)
+                || hearth_after.holds(h)
+        };
+        b.tree
+            .entries
+            .iter()
+            .filter_map(|(p, k)| {
+                let h = k.hash()?;
+                let still = a.tree.hash_at(p) == Some(h);
+                let synced_here = b.synced.hash_at(&nfc_path(p)) == Some(h);
+                (!still && !synced_here && now.contains(h) && !new_place(h)).then(|| {
+                    violation(
+                        Guarantee::I1,
+                        self.step,
+                        Some(self.device),
+                        Some(p),
+                        format!(
+                            "a file whose content {h} Hearth never received to be taken off the device only to another place (R55)"
+                        ),
+                        "its bytes stay only at a name that held them before".into(),
+                    )
+                })
+            })
+            .collect()
     }
 
     /// Whether the device's file at `q` stands for entry `id`, synced at
@@ -4789,6 +4842,23 @@ fn downloaded_while_hash_unknown(
         .is_some_and(|id| unknown.contains(&id))
 }
 
+/// For [`check_i4_i5`]: counts one download of `device` against its
+/// `corrupt <n>` fault, if one is armed (`to_alter`: downloads left until
+/// the altered one), and whether this download is the one it alters.
+fn downloaded_altered<'a>(to_alter: &mut BTreeMap<&'a str, u32>, device: &'a str) -> bool {
+    match to_alter.get(device).copied() {
+        None => false,
+        Some(left) if left <= 1 => {
+            to_alter.remove(device);
+            true
+        }
+        Some(left) => {
+            to_alter.insert(device, left - 1);
+            false
+        }
+    }
+}
+
 /// I4 and I5 (sync.md 2): "A file is never visible at its real name half
 /// written, on disk or on Hearth"; "a download becomes visible only after
 /// its SHA-256 equals the hash Hearth holds; an upload is committed by
@@ -4806,11 +4876,14 @@ pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
     let mut known: BTreeSet<Hash> = all_contents(&trace.start);
     let unknown_hash = hash_unknown_by_step(trace);
     let mut corrupted: BTreeSet<&str> = BTreeSet::new();
-    // Per device, whether its next download is the one a `corrupt` fault
-    // alters, and the paths (NFC) of the downloads so altered: R19's
-    // excuse covers only the download whose read the fault altered (the
-    // lead's ruling on the twelfth review's finding 2), never another.
-    let mut to_alter: BTreeSet<&str> = BTreeSet::new();
+    // Per device, how many downloads from now the one a `corrupt <n>`
+    // fault alters is ("the n-th download's bytes are altered in flight",
+    // the scenario's definition; the thirteenth review's finding 3: the
+    // first was taken, whatever `n`), and the paths (NFC) of the
+    // downloads so altered: R19's excuse covers only the download whose
+    // read the fault altered (the lead's ruling on the twelfth review's
+    // finding 2), never another.
+    let mut to_alter: BTreeMap<&str, u32> = BTreeMap::new();
     let mut altered_at: BTreeSet<(&str, String)> = BTreeSet::new();
     let mut out = Vec::new();
     for (i, step) in trace.steps.iter().enumerate() {
@@ -4829,10 +4902,10 @@ pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
             }
             Event::Fault {
                 device,
-                fault: FaultOp::Corrupt(_),
+                fault: FaultOp::Corrupt(n),
             } => {
                 corrupted.insert(device);
-                to_alter.insert(device);
+                to_alter.insert(device, (*n).max(1));
             }
             // A program's write into a file under its temporary name is
             // saved by its person (`fault edit-after-rename`).
@@ -4842,8 +4915,8 @@ pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
             } => {
                 known.insert(content.clone());
             }
-            // The first download of a device after its `corrupt` fault is
-            // the one the fault altered.
+            // The n-th download of a device after its `corrupt <n>` fault
+            // is the one the fault altered.
             Event::Engine {
                 device,
                 action:
@@ -4851,7 +4924,7 @@ pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
                         kind: RequestKind::Download { path, .. },
                         ..
                     }),
-            } if to_alter.remove(device.as_str()) => {
+            } if downloaded_altered(&mut to_alter, device) => {
                 altered_at.insert((device.as_str(), nfc_path(path)));
             }
             // A share's content and a restored backup were saved by

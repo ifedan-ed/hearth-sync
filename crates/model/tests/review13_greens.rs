@@ -179,10 +179,10 @@ fn copy_taken_then_original_replaced(versions: bool, settle: bool) -> Trace {
     );
     online(&mut t);
     disk(&mut t, "take away Team/g", |d| {
-        take_away(d, "Team/g", false)
+        take_away(d, "Team/g", false);
     });
     disk(&mut t, "put Team/f (c5) in place", |d| {
-        take_hearths(d, "Team/f", "c5")
+        take_hearths(d, "Team/f", "c5");
     });
     if settle {
         settled(&mut t);
@@ -197,7 +197,6 @@ fn copy_taken_then_original_replaced(versions: bool, settle: bool) -> Trace {
 /// leave the device with no report: the first step passes because `f`
 /// still holds `c2`, the second because Hearth changed `f`'s entry.
 #[test]
-#[ignore = "review13 finding 1: fails at 808a3f1"]
 fn review13_finding_1_a_new_files_bytes_pass_as_hearths_choice() {
     let silent: Vec<bool> = [false, true]
         .into_iter()
@@ -214,7 +213,6 @@ fn review13_finding_1_a_new_files_bytes_pass_as_hearths_choice() {
 /// Finding 1, the whole run: with the settled point, on a share without
 /// versions (`c2` is then nowhere), every checker together.
 #[test]
-#[ignore = "review13 finding 1 (whole run): see the review for its result at 808a3f1"]
 fn review13_finding_1_the_whole_run_reports_the_lost_copy() {
     for versions in [false, true] {
         let t = copy_taken_then_original_replaced(versions, true);
@@ -240,7 +238,7 @@ fn review13_holds_finding_1_a_new_file_of_its_own_bytes_is_reported() {
     );
     online(&mut t);
     disk(&mut t, "take away Team/g", |d| {
-        take_away(d, "Team/g", false)
+        take_away(d, "Team/g", false);
     });
     let found = check_i1(&t);
     assert!(!found.is_empty(), "I1 silent");
@@ -358,7 +356,7 @@ fn review13_holds_an_unsynced_edit_overwritten_by_hearths_replace_is_reported() 
     );
     online(&mut t);
     disk(&mut t, "put Team/f (c5) in place", |d| {
-        take_hearths(d, "Team/f", "c5")
+        take_hearths(d, "Team/f", "c5");
     });
     let found = all_found(&t);
     assert!(
@@ -383,10 +381,10 @@ fn edit_equal_to_another_synced_file(settle: bool) -> Trace {
     );
     online(&mut t);
     disk(&mut t, "put Team/f (c5) in place", |d| {
-        take_hearths(d, "Team/f", "c5")
+        take_hearths(d, "Team/f", "c5");
     });
     disk(&mut t, "put Team/g (c9) in place", |d| {
-        take_hearths(d, "Team/g", "c9")
+        take_hearths(d, "Team/g", "c9");
     });
     if settle {
         settled(&mut t);
@@ -397,7 +395,6 @@ fn edit_equal_to_another_synced_file(settle: bool) -> Trace {
 /// Finding 1's second form, at the steps: the person's edit is gone, and
 /// I1 and I2 are silent at both steps.
 #[test]
-#[ignore = "review13 finding 1 (an edit): fails at 808a3f1"]
 fn review13_finding_1_an_edit_equal_to_another_synced_file_passes() {
     let found = all_found(&edit_equal_to_another_synced_file(false));
     assert!(
@@ -411,7 +408,6 @@ fn review13_finding_1_an_edit_equal_to_another_synced_file_passes() {
 
 /// Finding 1's second form, the whole run to its settled point.
 #[test]
-#[ignore = "review13 finding 1 (an edit, whole run): see the review for its result at 808a3f1"]
 fn review13_finding_1_an_edit_equal_to_another_synced_file_whole_run() {
     let found = all_found(&edit_equal_to_another_synced_file(true));
     assert!(
@@ -493,7 +489,6 @@ fn between_downloads(t: &Trace) -> usize {
 /// accepts. The checker gives the excuse to `G`'s download and reports
 /// `F` under I5.
 #[test]
-#[ignore = "review13 finding 3: fails at 808a3f1"]
 fn review13_finding_3_corrupt_n_alters_the_nth_download() {
     let t = corrupt_then_altered_f(2, 0, "c1-altered");
     let found = check_i4_i5(&t);

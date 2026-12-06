@@ -356,7 +356,11 @@ struct Dev {
     fail_next_request: bool,
     lose_next_answer: bool,
     crash_next_round: bool,
-    corrupt_next_download: bool,
+    /// `fault <device> corrupt <n>`: how many downloads from now the
+    /// altered one is (1 for the next), as the scenario defines it ("the
+    /// n-th download's bytes are altered in flight"; the thirteenth
+    /// review's finding 3).
+    corrupt_download_in: Option<u32>,
     disk_full_next: bool,
     /// `fault <device> restore-under-write`, armed until the device's
     /// next round with a write, or the settle.
@@ -2169,7 +2173,7 @@ impl World {
                         .retain(|at, (_, named, _)| *at != end && *named != end);
                 }
                 FaultOp::Skew(s) => d.skew += s,
-                FaultOp::Corrupt(_) => d.corrupt_next_download = true,
+                FaultOp::Corrupt(n) => d.corrupt_download_in = Some((*n).max(1)),
                 FaultOp::RootVanish => {
                     if d.root == RootState::Present {
                         d.root = RootState::Missing;
@@ -6838,7 +6842,7 @@ impl World {
                 }
             }
         }
-        let mut corrupt = dev.corrupt_next_download;
+        let mut corrupt_in = dev.corrupt_download_in;
         let mut placed_corrupt: Option<(String, Hash)> = None;
         for (path, id, hash) in &downloads {
             // A download names its entry by Hearth's path and id (R50);
@@ -6853,8 +6857,9 @@ impl World {
                 },
                 Outcome::Done,
             );
-            if corrupt {
-                corrupt = false;
+            let altered = corrupt_in == Some(1);
+            corrupt_in = corrupt_in.and_then(|n| n.checked_sub(1)).filter(|n| *n > 0);
+            if altered {
                 if self.mutant == Mutant::TrustCorruptDownload {
                     placed_corrupt = Some((path.clone(), format!("corrupt:{hash}")));
                 } else {
@@ -6873,7 +6878,7 @@ impl World {
             }
         }
         if let Some(d) = self.devs.get_mut(name) {
-            d.corrupt_next_download = corrupt;
+            d.corrupt_download_in = corrupt_in;
         }
         if self.mutant == Mutant::PartialVisible
             && let Some((path, _, hash)) = incoming.first()
@@ -7168,7 +7173,7 @@ impl Dev {
             fail_next_request: false,
             lose_next_answer: false,
             crash_next_round: false,
-            corrupt_next_download: false,
+            corrupt_download_in: None,
             disk_full_next: false,
             restore_under_write: false,
             epochs,

@@ -575,7 +575,13 @@ storage (`ServerView::on_outside_storage`; the row's mount is known by
 identity, its root entry above the row in the device's synced tree,
 wherever Hearth moved the mount since: the thirteenth review's finding
 2, a removal on outside storage after `admin mount-move` read as one in
-home; the stand-in finds the mount the same way); the `no_trash` listing is
+home; the stand-in finds the mount the same way); a file Hearth never
+received (no synced row at its path holds its content) that an engine
+step takes from its path or writes over, while its bytes go to no new
+place, is I1's at that step, though the same bytes sit at another name
+(`Removal::unreceived_taken`; the thirteenth review's finding 1: that
+other name's entry may be Hearth's to change next, and the bytes then
+leave with no report); the `no_trash` listing is
 true only there (`listing::hearth_lets_it_go`); the stand-in follows
 Hearth with nothing kept elsewhere (`hearth_keeps_nothing`). The mutant
 `HoldsWhatHearthChanged` keeps the old rule on primary storage and is
@@ -635,6 +641,9 @@ copy"; those about the `no_trash` listing's truth run on outside storage.
   holds a synced row of, with Hearth's content, is one it syncs, and its
   person's delete of it (one by one, after the folder's delete was
   refused 412) is theirs to send.
+- The thirteenth review's finding 3: `fault <device> corrupt <n>` alters
+  the n-th download after it, as the scenario defines it, in the stand-in
+  and in R19's excuse (`check_i4_i5`); both took the first, whatever `n`.
 - Seed 20530 (a checker fault, R27's second rule; the restore helper's
   engine trace, core-fix-restore/.work/cfr-20530-enginetrace.log, shows
   the base never dropped): a trace by path showed Lap's row of
