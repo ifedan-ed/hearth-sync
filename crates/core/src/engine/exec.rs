@@ -3337,7 +3337,8 @@ impl<S: Store> Engine<S> {
         if op.kind == OpKind::UploadNew
             && op.state == OpState::Planned
             && creation_as_planned(&op, &rec)
-            && let Some(writes) = self.own_creation_found(&op, &rec, rec.local.as_ref(), Kind::File)?
+            && let Some(writes) =
+                self.own_creation_found(&op, &rec, rec.local.as_ref(), Kind::File)?
         {
             return Ok(Outcome::Done(writes));
         }

@@ -119,9 +119,7 @@ fn known_temp_across_a_root_return(seed: u64, k: usize, deleted: bool) {
     e.notify(Event::RemoteHint);
     let waits = |e: &Engine<MemStore>| {
         let obs = e.observe().expect("observable");
-        obs.ops
-            .iter()
-            .any(|o| o.kind == OpKind::Download)
+        obs.ops.iter().any(|o| o.kind == OpKind::Download)
             && obs.problems.iter().any(|p| p.kind == ProblemKind::InUse)
     };
     for _ in 0..BOUND {
