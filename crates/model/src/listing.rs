@@ -3001,7 +3001,9 @@ fn hearth_lets_it_go(id: crate::tree::EntryId, hash: &str, facts: &Facts<'_>) ->
     // truth") the device follows Hearth and keeps nothing, so a hold is
     // true of nothing.
     let row = facts.device.synced.path_of(id).map_or("", String::as_str);
-    let outside = facts.server.on_outside_storage(row, id);
+    let outside = facts
+        .server
+        .on_outside_storage(&facts.device.synced, row, id);
     outside && !still && (!kept || facts.history.reported_deleted.contains(&id) || trashed_blind)
 }
 

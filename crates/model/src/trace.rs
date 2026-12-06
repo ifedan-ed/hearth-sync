@@ -530,22 +530,45 @@ pub enum Outcome {
 }
 
 impl ServerView {
-    /// Whether entry `id`, synced at `row` (a Hearth path, NFC), is on
-    /// outside storage: the mount its row is in, or the mount Hearth has
-    /// the entry in now, is of kind `external` or `remote` (sync-api 4).
-    /// There alone R55 as the owner amended it (2026-12-06) keeps the
-    /// computer's trash: synced content Hearth replaced where the storage
-    /// keeps no versions, or removed where it keeps no trash, goes to the
-    /// computer's trash. Everywhere else ("Hearth is source of truth") the
-    /// device follows Hearth with no copy kept. Either mount being outside
-    /// storage keeps the trash: the safe reading of a move between them.
+    /// Whether entry `id`, synced at `row` (a Hearth path, NFC) of the
+    /// device's synced tree `synced`, is on outside storage: the mount its
+    /// row is in, known by identity (the root entry of a present mount of
+    /// kind `external` or `remote`, sync-api 4, is the row's folder or one
+    /// above it in `synced`, wherever Hearth has moved the mount since:
+    /// the thirteenth review's finding 2, R56 after `admin mount-move`),
+    /// or the mount Hearth has the entry in now. There alone R55 as the
+    /// owner amended it (2026-12-06) keeps the computer's trash: synced
+    /// content Hearth replaced where the storage keeps no versions, or
+    /// removed where it keeps no trash, goes to the computer's trash.
+    /// Everywhere else ("Hearth is source of truth") the device follows
+    /// Hearth with no copy kept. Either mount being outside storage keeps
+    /// the trash: the safe reading of a move between them.
     #[must_use]
-    pub fn on_outside_storage(&self, row: &str, id: EntryId) -> bool {
-        let outside = |path: &str| {
-            self.mount_of(path)
-                .is_some_and(|(_, m)| crate::scenario::is_external_kind(&m.kind))
+    pub fn on_outside_storage(&self, synced: &PathTree, row: &str, id: EntryId) -> bool {
+        let outside_roots: Vec<EntryId> = self
+            .mounts
+            .iter()
+            .filter(|(_, m)| crate::scenario::is_external_kind(&m.kind))
+            .filter_map(|(place, _)| self.tree.id_at(place))
+            .collect();
+        let mut at = row;
+        let by_identity = loop {
+            if synced
+                .id_at(at)
+                .is_some_and(|folder| outside_roots.contains(&folder))
+            {
+                break true;
+            }
+            if at.is_empty() {
+                break false;
+            }
+            at = crate::tree::parent_path(at);
         };
-        outside(row) || self.tree.path_of(id).is_some_and(|p| outside(p))
+        let outside_now = self.tree.path_of(id).is_some_and(|p| {
+            self.mount_of(p)
+                .is_some_and(|(_, m)| crate::scenario::is_external_kind(&m.kind))
+        });
+        by_identity || outside_now
     }
 
     /// The mount a Hearth path is in: the present mount with the longest
