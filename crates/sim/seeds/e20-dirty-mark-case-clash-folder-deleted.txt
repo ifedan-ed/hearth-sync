@@ -1,0 +1,23 @@
+# found: on sim-fix 0c6c53d with core-fix 67ef797 (quick set, seed 27), as E20 in docs/sim-findings.md:
+# the engine stops (a dirty mark on a node it no longer has) reading the feed, after a case clash on APFS and the web's delete of the folder one of the pair was moved into.
+# fixed: passes every judge on core-fix 3082fbc (sim-fix 9236714).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 27
+device "Lap" apfs +19800
+device "Desk" apfs -18000
+---
+web mkdir "d2"
+web mkdir "d3"
+web create "d2/f6.txt" c3
+"Desk" mkdir "d8"
+"Lap" edit "d3/F7.TXT" c6
+web rename "d3" "d8/d3"
+web rename "f9.txt" "f10.txt"
+"Desk" create "d2/Report.pdf" c10
+web create "d2/report.pdf" c11
+settle
+web rename "d2/Report.pdf" "d8/Report.pdf"
+web delete "d8"
+web edit "d2/report.pdf" c21

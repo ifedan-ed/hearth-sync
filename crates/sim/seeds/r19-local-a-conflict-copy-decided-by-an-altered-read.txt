@@ -1,0 +1,38 @@
+# found: on sim-final 2eb85dd (engine core-fix dc9d29f, model-fix 69523f4; quick seed 23208, shrunk), as the lead's ruling R19-local (2026-12-06): Work loses its database and a local read is altered (bitrot 1); the new life's compare of n1.txt, decided by the altered read, keeps both, so a conflict copy holds n1.txt's own content (I9[World]).
+# fixed: excused by the world on the ruling: no bytes are lost, and only a second read could tell (bitrot_copies_excused); a known limit in the owner's report.
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 23208
+device "Lap" apfs +3600
+device "Desk" apfs +46800
+device "Work" nfs +0
+device "Old" ext4 +0
+mount "Team" trash=yes versions=no perms=15 at-start=yes kind=share
+---
+web create "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}" c1
+web create "n1.txt" c2
+web create "n2.txt" c0
+settle
+fault "Desk" offline
+fault "Desk" read-only "n1.txt"
+"Work" copy "n2.txt" "n3.jpg"
+"Work" create "Team/Budget.xlsx" c3
+fault "Lap" crash 3
+web delete "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"
+web edit "n3.jpg" c4
+fault "Old" corrupt-upload 2
+"Lap" mkdir "Team/n4.txt"
+fault "Desk" online
+settle
+fault "Desk" offline
+fault "Work" offline
+"Lap" edit "n3.jpg" c5
+fault "Work" db-deleted
+"Old" mkdir "Team/n5.pdf"
+"Desk" create "Team/n4.txt/n6.md" c6
+fault "Work" bitrot 1
+"Lap" delete "n3.jpg"
+fault "Desk" online
+fault "Work" online
+settle

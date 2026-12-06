@@ -1,0 +1,31 @@
+# R53, swap-locked: a lock under `y` refuses its move. Nothing of the
+# swap stays on Hearth (the first member comes back from the transient
+# name), the device lists the lock, and once the lock is gone the swap is
+# carried through.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "x"
+web mkdir "y"
+web create "x/in-x" c1
+web create "y/in-y" c2
+settle
+admin refuse "y/in-y" locked
+"Lap" rename "x" "t"
+run 0
+"Lap" rename "y" "x"
+run 0
+"Lap" rename "t" "y"
+settle
+expect hearth "x/in-x" file c1
+expect hearth "y/in-y" file c2
+expect device "Lap" "x/in-y" file c2
+expect device "Lap" "y/in-x" file c1
+admin unrefuse "y/in-y"
+wait 3600
+settle
+expect hearth "x/in-y" file c2
+expect hearth "y/in-x" file c1
+expect never-sent "Lap" delete-folder
+expect lists-nothing "Lap"

@@ -1,0 +1,20 @@
+# The simulator's own fault (quick 20833 on 0a9c495, shrunk): Lap makes
+# an empty folder in d2, and Desk's person deletes d2 before Desk has
+# heard of it. F keeps what another side made since the last settled
+# point, an empty folder too (the lead's rule after E45), and so the
+# folder above it. The world's judge allowed the folder made and reported
+# the deleted one, which must stay to hold it. d2 stays with d2/d11 on
+# both devices; every judge passes.
+hearth-sync-scenario 2
+seed 20833
+device "Lap" ntfs +3600
+device "Desk" ext4 +0
+---
+web mkdir "d2"
+settle
+"Lap" mkdir "d2/d11"
+"Desk" delete "d2"
+settle
+expect hearth "d2/d11" folder
+expect device "Desk" "d2/d11" folder
+expect device "Lap" "d2/d11" folder

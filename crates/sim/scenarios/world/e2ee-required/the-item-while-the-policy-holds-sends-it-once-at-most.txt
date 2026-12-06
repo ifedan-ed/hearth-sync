@@ -1,0 +1,25 @@
+# Contract (q), 6.6 rule 10: the policy is lifted and set again before
+# Lap reads the feed, so two `policy` items reach it while the policy
+# holds again. Lap may send the folder once more (one retry per item it
+# reads, or none: "a client may skip it"), is refused again, keeps it
+# listed, and then sends nothing more of it: the next round has no mkdir.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+---
+admin e2ee-required on
+"Lap" mkdir "Secret"
+"Lap" create "Secret/a.txt" c1
+settle
+expect listed "Lap" "Secret" E2eeRequired
+expect hearth "Secret" absent
+admin e2ee-required off
+admin e2ee-required on
+settle
+expect listed "Lap" "Secret" E2eeRequired
+expect hearth "Secret" absent
+"Desk" create "other.txt" c2
+settle
+expect never-sent-in-round "Lap" mkdir
+expect device "Lap" "other.txt" file c2

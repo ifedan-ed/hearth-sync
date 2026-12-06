@@ -1,0 +1,14 @@
+# R26: a session whose finish is refused 409 `exists` (the name was taken
+# meanwhile) is aborted before the device's next request for that path.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+settle
+"Lap" create "big" c11
+run 14
+web create "big" c1
+settle
+expect sent "Lap" upload-abort
+expect hearth-holds c1
+expect hearth-holds c11

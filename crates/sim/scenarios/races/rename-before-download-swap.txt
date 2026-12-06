@@ -1,0 +1,13 @@
+# N35: the person renames the local copy of a file Hearth changed before
+# the download's step. The rename is the person's and must reach Hearth;
+# the new bytes must not land on the old name in place of it.
+hearth-sync-scenario 1
+seed 5
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" race rename 1
+run 0
+web edit "f.txt" c2
+settle

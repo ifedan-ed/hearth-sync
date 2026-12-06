@@ -12,6 +12,15 @@
 //! variant; a create always sends `If-None-Match: *`; a folder move always
 //! sends its `ifSeq`; a folder delete always sends its cursor. I3 is
 //! enforced by the compiler before any test runs.
+//!
+//! Why every write also takes an `Epochs` argument (contract 8.1, feature
+//! `epoch-writes`, changelog (l)): an etag names a state of one entry but
+//! not the past it was seen in, and after a restore from a backup the
+//! server holds old etags again. The epochs the engine applied are the
+//! device's view of whole storages, and the server refuses a write planned
+//! in a past it no longer has. The engine passes them explicitly with each
+//! write, so an implementation keeps no state of its own about them: it
+//! sends what it is given, and nothing when it is given none.
 
 use std::fmt;
 
@@ -34,6 +43,7 @@ pub struct Hello {
 
 impl Hello {
     /// Whether a named feature is offered.
+    #[must_use]
     pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }
@@ -83,6 +93,15 @@ pub struct MountInfo {
     pub path: String,
     /// Rights bits.
     pub perms: u32,
+    /// A key for whoever a write in this mount counts against: equal in
+    /// two mounts exactly when their writes count against the same quota,
+    /// and the same string as a 507's `details.owner`. Compared for
+    /// equality only; never shown, never empty (R35).
+    pub owner: String,
+    /// For showing: a person's display name, or the team folder's,
+    /// library's or storage's name. May change at any time; never compared
+    /// (R35).
+    pub owner_name: String,
     /// Deletes go to the trash.
     pub trash: bool,
     /// Replaced content becomes a version.
@@ -147,6 +166,15 @@ pub enum GoneReason {
 pub enum Change {
     /// An entry in its present state.
     Upsert(Entry),
+    /// The person's effective encryption policy changed (changelog (q),
+    /// feature `policy-events`): in the home mount's feed only; it carries
+    /// no entry.
+    Policy {
+        /// Its number.
+        seq: u64,
+        /// The policy as it stands after the change.
+        e2ee: E2eePolicy,
+    },
     /// A removal marker.
     Gone {
         /// The entry's id.
@@ -156,6 +184,33 @@ pub enum Change {
         /// Why.
         reason: GoneReason,
     },
+}
+
+/// The person's effective encryption policy for the folders they make at
+/// the top of their own files (sync-api.md 6.3, changelog (q)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum E2eePolicy {
+    /// As they choose.
+    Off,
+    /// End to end unless they turn it off.
+    Default,
+    /// A plain folder there is refused 403 `e2ee_required`.
+    Required,
+    /// A value this version does not know.
+    Unknown(String),
+}
+
+impl E2eePolicy {
+    /// From the contract's word.
+    #[must_use]
+    pub fn parse(word: &str) -> E2eePolicy {
+        match word {
+            "off" => E2eePolicy::Off,
+            "default" => E2eePolicy::Default,
+            "required" => E2eePolicy::Required,
+            other => E2eePolicy::Unknown(other.to_owned()),
+        }
+    }
 }
 
 /// The answer of `GET /sync/changes` (sync-api.md 6.3).
@@ -230,10 +285,62 @@ pub struct WaitAnswer {
 pub struct ReadAnswer {
     /// The bytes of the range asked for (or of the whole file).
     pub bytes: Vec<u8>,
-    /// The whole file's size.
+    /// The whole file's size (`X-Hearth-Size`).
     pub total: u64,
     /// The whole file's hash, if known.
     pub hash: Option<Hash>,
+    /// The version the bytes are of (the answer's `ETag`). The request
+    /// names one with `If-Match`, and Hearth answers 412 when it is not
+    /// current; the engine still compares this with the etag it asked
+    /// for, since for a file whose hash Hearth does not know the etag is
+    /// the only mark of which content the bytes are (sync-api.md 7, R19).
+    pub etag: Etag,
+}
+
+/// The restore epochs a write carries in `X-Hearth-Epoch` (sync-api.md
+/// 8.1, feature `epoch-writes`): those of the storages the write's plan
+/// read, as the device last applied them (section 4's `epoch`, 6.8).
+///
+/// Kept sorted and without repeats, so the same plan always gives the same
+/// header. Empty means "send no header": the server does not offer the
+/// feature and this device has never sent it. An implementation sends a
+/// non-empty value as one header line, the epochs separated by commas,
+/// exactly as given; it never adds, drops or remembers one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Epochs(Vec<String>);
+
+impl Epochs {
+    /// No header: the write is sent as before the feature.
+    #[must_use]
+    pub fn none() -> Epochs {
+        Epochs(Vec::new())
+    }
+
+    /// The epochs given, sorted, each once.
+    pub fn of<I: IntoIterator<Item = String>>(epochs: I) -> Epochs {
+        let mut v: Vec<String> = epochs.into_iter().collect();
+        v.sort();
+        v.dedup();
+        Epochs(v)
+    }
+
+    /// Whether no header is sent.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The epochs, sorted.
+    #[must_use]
+    pub fn as_slice(&self) -> &[String] {
+        &self.0
+    }
+
+    /// Whether one epoch is among them.
+    #[must_use]
+    pub fn contains(&self, epoch: &str) -> bool {
+        self.0.iter().any(|e| e == epoch)
+    }
 }
 
 /// The condition of a write to a file (sync-api.md 8.1). There is no way
@@ -369,6 +476,11 @@ pub enum ErrorCode {
     NoPermission,
     /// 403 `mount_root`.
     MountRoot,
+    /// 403 `e2ee_required` (changelog (p)): an organisation's policy
+    /// requires new folders directly in the person's home root to be end
+    /// to end encrypted, and this one would be plain. Retrying does not
+    /// help until the policy changes.
+    E2eeRequired,
     /// 404 `not_found`.
     NotFound,
     /// 404 `upload_gone`.
@@ -402,6 +514,10 @@ pub enum ErrorCode {
     LengthRequired,
     /// 412 `precondition`.
     Precondition,
+    /// 412 `epoch` (8.1, changelog (l)): a storage the write touches is no
+    /// longer in the epoch the device named. Hearth was restored since the
+    /// plan; nothing changed. The client resyncs as after 410 `epoch`.
+    Epoch,
     /// 413 `too_large`.
     TooLarge,
     /// 416 `range`.
@@ -424,8 +540,12 @@ pub enum ErrorCode {
     Throttled,
     /// 500 `error` (and 502, 504 from a proxy).
     ServerError,
-    /// 503 `maintenance`, `draining`, `unavailable`, `scan_unavailable`.
+    /// 503 `maintenance`, `draining`, `unavailable`.
     Unavailable,
+    /// 503 `scan_unavailable`: the virus scanner is down, so Hearth takes
+    /// no upload (14.2: downloads go on). Not a server that is away: the
+    /// upload is listed and tried again by the slow timer (R46).
+    ScanUnavailable,
     /// 507 `quota`.
     Quota,
     /// A code this version does not know, with its status (1.8: acted on
@@ -435,6 +555,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// From the contract's word.
+    #[must_use]
     pub fn parse(code: &str, status: u16) -> ErrorCode {
         match code {
             "bad_request" => ErrorCode::BadRequest,
@@ -447,6 +568,7 @@ impl ErrorCode {
             "account_disabled" => ErrorCode::AccountDisabled,
             "no_permission" => ErrorCode::NoPermission,
             "mount_root" => ErrorCode::MountRoot,
+            "e2ee_required" => ErrorCode::E2eeRequired,
             "not_found" => ErrorCode::NotFound,
             "upload_gone" => ErrorCode::UploadGone,
             "exists" => ErrorCode::Exists,
@@ -463,6 +585,7 @@ impl ErrorCode {
             "page_invalid" => ErrorCode::PageInvalid,
             "length_required" => ErrorCode::LengthRequired,
             "precondition" => ErrorCode::Precondition,
+            "epoch" => ErrorCode::Epoch,
             "too_large" => ErrorCode::TooLarge,
             "range" => ErrorCode::Range,
             "invalid" => ErrorCode::Invalid,
@@ -474,9 +597,8 @@ impl ErrorCode {
             "precondition_required" => ErrorCode::PreconditionRequired,
             "throttled" => ErrorCode::Throttled,
             "error" => ErrorCode::ServerError,
-            "maintenance" | "draining" | "unavailable" | "scan_unavailable" => {
-                ErrorCode::Unavailable
-            }
+            "maintenance" | "draining" | "unavailable" => ErrorCode::Unavailable,
+            "scan_unavailable" => ErrorCode::ScanUnavailable,
             "quota" => ErrorCode::Quota,
             _ if status == 502 || status == 504 => ErrorCode::ServerError,
             other => ErrorCode::Unknown(other.to_owned()),
@@ -497,6 +619,17 @@ pub struct Details {
     pub lock: Option<Lock>,
     /// Missing chunk numbers (409 `upload_incomplete`).
     pub missing: Vec<u64>,
+    /// The mount whose storage is down (503 `unavailable` naming one,
+    /// section 4 and 14.1): that mount's transfers are held back together;
+    /// it is never read as the mount having left (R31).
+    pub mount: Option<MountId>,
+    /// Whose quota a 507 `quota` counts against: the same key as a
+    /// mount's `owner` (14.2, R35).
+    pub owner: Option<String>,
+    /// The condition a 428 `precondition_required` found missing (14.2):
+    /// `"epoch"` when a device that has sent `X-Hearth-Epoch` left it out
+    /// (8.1). The engine decides on this field, never on the message.
+    pub condition: Option<String>,
 }
 
 /// A refusal from Hearth (sync-api.md 1.8).
@@ -530,6 +663,7 @@ pub enum RemoteError {
 
 impl RemoteError {
     /// The refusal's code, when Hearth answered.
+    #[must_use]
     pub fn code(&self) -> Option<&ErrorCode> {
         match self {
             RemoteError::Api(e) => Some(&e.code),
@@ -538,6 +672,7 @@ impl RemoteError {
     }
 
     /// The present entry a refusal carried.
+    #[must_use]
     pub fn entry(&self) -> Option<&Entry> {
         match self {
             RemoteError::Api(e) => e.details.entry.as_ref(),
@@ -566,12 +701,38 @@ pub type RemoteResult<T> = Result<T, RemoteError>;
 /// `RemoteError::InstanceChanged` before giving any body (1.9); must send
 /// `X-Hearth-Sync-Api: 1` on every request but `hello`; and must never
 /// retry a write on their own (the engine decides, from 8.5).
+///
+/// Every write that changes a mount takes `epochs` last (8.1): an
+/// implementation sends `X-Hearth-Epoch` with exactly those when they are
+/// not empty, and no such header when they are. The engine decides when to
+/// send them (hello's `epoch-writes`, and for good once it has sent them).
 pub trait Remote {
     /// `GET /sync/hello`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as
+    /// section 2 and section 14 of the contract list them.
     fn hello(&mut self) -> RemoteResult<Hello>;
     /// `GET /sync/mounts`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as
+    /// section 4 and section 14 of the contract list them.
     fn mounts(&mut self) -> RemoteResult<Mounts>;
     /// `GET /sync/changes`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 6.3
+    /// and section 14 of the contract list them.
     fn changes(
         &mut self,
         mount: &MountId,
@@ -579,6 +740,13 @@ pub trait Remote {
         limit: u32,
     ) -> RemoteResult<ChangesPage>;
     /// `GET /sync/tree`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 6.4
+    /// and section 14 of the contract list them.
     fn tree(
         &mut self,
         mount: &MountId,
@@ -587,16 +755,48 @@ pub trait Remote {
         limit: u32,
     ) -> RemoteResult<TreePage>;
     /// `GET /sync/files/{id}`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 6.5
+    /// and section 14 of the contract list them.
     fn entry(&mut self, id: &RemoteId) -> RemoteResult<EntryInfo>;
     /// `POST /sync/wait`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 6.7
+    /// and section 14 of the contract list them.
     fn wait(
         &mut self,
         cursors: &[(MountId, Cursor)],
         mounts_tag: &str,
         wait_s: u32,
     ) -> RemoteResult<WaitAnswer>;
+    /// `POST /sync/ack` (6.7): how far this device has durably applied
+    /// each mount named, as the cursors given. Advice for Hearth only
+    /// (dropping markers early, "last synced"); answered 204.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 6.7
+    /// and section 14 of the contract list them.
+    fn ack(&mut self, cursors: &[(MountId, Cursor)]) -> RemoteResult<()>;
     /// `GET /sync/files/{id}/content` with `If-Match` and one range
     /// (`offset`, `len`; the whole file when `len` covers it).
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as
+    /// section 7 and section 14 of the contract list them.
     fn read(
         &mut self,
         id: &RemoteId,
@@ -605,6 +805,16 @@ pub trait Remote {
         len: u64,
     ) -> RemoteResult<ReadAnswer>;
     /// `PUT /sync/files?parent=&name=` with `If-None-Match: *`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.1
+    /// and section 14 of the contract list them.
+    // One argument per part of the contract's request (9.1); bundling them
+    // into a struct would only rename them.
+    #[allow(clippy::too_many_arguments)]
     fn create_file(
         &mut self,
         parent: &RemoteId,
@@ -613,8 +823,16 @@ pub trait Remote {
         hash: Hash,
         mtime_us: i64,
         exec: bool,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry>;
     /// `PUT /sync/files/{id}/content` on a condition.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.2
+    /// and section 14 of the contract list them.
     fn replace_content(
         &mut self,
         id: &RemoteId,
@@ -622,39 +840,137 @@ pub trait Remote {
         body: &[u8],
         hash: Hash,
         mtime_us: i64,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry>;
     /// `POST /sync/folders` (create only: its own condition).
-    fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry>;
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.4
+    /// and section 14 of the contract list them.
+    fn make_folder(
+        &mut self,
+        parent: &RemoteId,
+        name: &str,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry>;
     /// `POST /sync/files/{id}/move`.
-    fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry>;
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.5
+    /// and section 14 of the contract list them.
+    fn move_entry(
+        &mut self,
+        id: &RemoteId,
+        req: &MoveRequest,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry>;
     /// `POST /sync/files/{id}/copy` on the source's hash.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.6
+    /// and section 14 of the contract list them.
     fn copy(
         &mut self,
         id: &RemoteId,
         parent: &RemoteId,
         name: &str,
         if_hash: Hash,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry>;
     /// `DELETE /sync/files/{id}` of a file, on its condition; answers the
     /// marker's reason.
-    fn delete_file(&mut self, id: &RemoteId, condition: &FileCondition)
-    -> RemoteResult<GoneReason>;
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.7
+    /// and section 14 of the contract list them.
+    fn delete_file(
+        &mut self,
+        id: &RemoteId,
+        condition: &FileCondition,
+        epochs: &Epochs,
+    ) -> RemoteResult<GoneReason>;
     /// `DELETE /sync/files/{id}` of a folder, on "unchanged since".
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.7
+    /// and section 14 of the contract list them.
     fn delete_folder(
         &mut self,
         id: &RemoteId,
         unchanged_since: &Cursor,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason>;
-    /// `POST /sync/uploads`.
-    fn upload_start(&mut self, start: &UploadStart) -> RemoteResult<UploadSession>;
-    /// `PUT /sync/uploads/{id}/{n}`.
+    /// `POST /sync/uploads`. The epochs are the session's for its life
+    /// (10.1); a start repeated with the same body keeps those of the
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 10.1
+    /// and section 14 of the contract list them.
+    fn upload_start(&mut self, start: &UploadStart, epochs: &Epochs)
+    -> RemoteResult<UploadSession>;
+    /// `PUT /sync/uploads/{id}/{n}` (no epochs: a chunk changes no mount).
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 10.2
+    /// and section 14 of the contract list them.
     fn upload_chunk(&mut self, id: &str, n: u64, body: &[u8], hash: Hash) -> RemoteResult<()>;
     /// `GET /sync/uploads/{id}`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 10.3
+    /// and section 14 of the contract list them.
     fn upload_status(&mut self, id: &str) -> RemoteResult<UploadSession>;
-    /// `POST /sync/uploads/{id}/finish`.
-    fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer>;
-    /// `DELETE /sync/uploads/{id}`.
+    /// `POST /sync/uploads/{id}/finish`, judged against the start's epochs
+    /// and these together (10.5).
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 10.5
+    /// and section 14 of the contract list them.
+    fn upload_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer>;
+    /// `DELETE /sync/uploads/{id}` (no epochs: an abort changes no mount).
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 10.6
+    /// and section 14 of the contract list them.
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()>;
     /// `POST /sync/hashes/have`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as
+    /// section 12 and section 14 of the contract list them.
     fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>>;
 }

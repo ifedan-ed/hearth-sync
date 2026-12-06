@@ -1,0 +1,11 @@
+# testFakeConflict, testEtagChangeFileNotChangedGeneratesNoConflicts: a new etag with the same bytes is no conflict.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "a.txt" c1
+settle
+admin backend-change "a.txt" c1
+admin hash-all
+settle

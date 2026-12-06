@@ -1,0 +1,22 @@
+# The simulator's own fault (quick seed 20720 on c176228): a person's own
+# file at an engine name (`n5.hearthtmp`, the lead's ruling MQ5) sits in a
+# folder the web then deletes. The device keeps the folder, holding just
+# that file, and lists it `kept_for_ignored`: plan 3.14 and R21 part 1 ("on
+# a device such an item is counted among the ignored"). The world's judge
+# of the listing looked for ignored items in the person's view of the
+# disk, which leaves every engine name out, and called the listing untrue.
+hearth-sync-scenario 1
+seed 0
+device "Work" apfs +0
+---
+web mkdir "n1"
+settle
+"Work" mkdir "n4.txt"
+"Work" create "n4.txt/n5.hearthtmp" c3
+"Work" rename "n4.txt" "n1/n7.txt"
+settle
+web delete "n1"
+settle
+expect listed "Work" "n1" KeptForIgnored
+expect device "Work" "n1/n7.txt/n5.hearthtmp" file c3
+expect hearth "n1" absent
