@@ -1,0 +1,14 @@
+# found: on sim-fix with core-fix 9b22b91 and model-fix 7e1afd2 (quick set before the NFS generator, shrunk to 3 ops), as E36 in docs/sim-findings.md:
+# A synced folder moved by the person out of the share Team into home reaches Hearth as a delete of its entry and a new folder, not as a move.
+# detail: delete-folder deleted the folder's entry on Hearth, an item the person moved (it is on the device at "n2.md") and did not delete
+# fixed: passes every judge on core-fix 9bb3836 (merged into sim-fix after 5d04bfa).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 72
+device "Lap" ext4 +3600
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web mkdir "Team/n1.jpg"
+settle
+"Lap" rename "Team/n1.jpg" "n2.md"

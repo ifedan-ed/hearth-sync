@@ -1,0 +1,13 @@
+# testRenameParallelism: deletes never run before renames.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "a" c1
+web create "b" c2
+settle
+"Lap" rename "a" "c"
+"Lap" delete "b"
+"Lap" rename "c" "b"
+settle

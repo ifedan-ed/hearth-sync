@@ -1,0 +1,20 @@
+# The simulator's own fault (quick seeds 20258, 20335 on 2f0eff8, shrunk):
+# the backend retypes f4.txt into a folder while the device's person
+# renames the file to d9. For a while the engine holds two bases at
+# f4.txt, the file's (its entry gone) and the new folder's, and the
+# adapter's synced tree, one row per path, showed only the folder's: the
+# model then took the removal of d9 (into the computer's trash) for the
+# loss of unsynced content (I2; and I1 where the web's retype put it in
+# Hearth's trash). The departed base now keeps its row until it goes.
+hearth-sync-scenario 2
+seed 20335
+device "Desk" ext4 +0
+---
+web mkdir "d1"
+web create "d1/f3.txt" c2
+web create "f4.txt" c3
+web create "f6.txt" c5
+web create "f7.txt" c6
+settle
+admin backend-retype "f4.txt" c7
+"Desk" rename "f4.txt" "d9"

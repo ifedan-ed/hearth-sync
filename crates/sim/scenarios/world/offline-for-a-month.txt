@@ -1,0 +1,21 @@
+# Plan 7.3: a device offline for a simulated month, while everything
+# changes on Hearth and cursors expire.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ext4 +0
+---
+web create "a.txt" c1
+web create "b.txt" c2
+web mkdir "d"
+settle
+fault "Lap" offline
+"Lap" edit "a.txt" c3
+"Lap" create "mine.txt" c4
+web edit "a.txt" c5
+web delete "b.txt"
+web create "d/new.txt" c6
+wait 2700000
+admin cursor-expire
+web rename "d" "e"
+settle

@@ -1,0 +1,13 @@
+# R21, test (e): a web-made x.hearthtmp is listed as an engine name and never
+# downloaded; a device-made one is not listed and never uploaded.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "x.hearthtmp" c1
+"Lap" create "y.hearthtmp" c3
+settle
+expect listed "Lap" "x.hearthtmp" NameNotHoldable
+expect device "Lap" "x.hearthtmp" absent
+expect hearth "y.hearthtmp" absent
+expect device "Lap" "y.hearthtmp" file c3

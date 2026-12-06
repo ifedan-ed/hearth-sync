@@ -1,0 +1,6 @@
+# The chunk crate's test data are copies of the contract's files, and its
+# tests check each copy's sha256 against the contract's: they are read
+# byte for byte, never converted to CRLF on a Windows checkout (the fuzz
+# test failed there with "fuzz.json is no longer the contract's copy").
+# (The model's Unicode data files: crates/model/.gitattributes.)
+crates/chunk/tests/data/** -text

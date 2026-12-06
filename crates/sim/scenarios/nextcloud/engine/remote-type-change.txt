@@ -1,0 +1,13 @@
+# testRemoteTypeChangeExistingLocalMustGetRemoved: file to folder and back on Hearth.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "x" c1
+web mkdir "y"
+web create "y/in" c2
+settle
+web retype "x" c3
+web retype "y" c4
+settle

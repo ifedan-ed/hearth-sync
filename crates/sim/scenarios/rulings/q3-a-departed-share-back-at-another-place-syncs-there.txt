@@ -1,0 +1,29 @@
+# The lead's ruling Q3 (core-fix 8b843f3): a share that left comes back
+# at another place. The share "Team" leaves Lap (its folder stays, listed
+# no_longer_shared); the person adds a file to the old folder; home then
+# gets a "Team" of its own on the web, so the share, back, is placed at
+# "Team (2)" (contract (o)). Lap syncs the share at "Team (2)", leaves its
+# old folder as it was, sends nothing of it anywhere, and home's "Team"
+# waits as a name clash with the old folder.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web create "Team/a.txt" c1
+settle
+admin share-leave "Team"
+settle
+expect listed "Lap" "Team" MountGone
+"Lap" create "Team/mine.txt" c2
+web mkdir "Team"
+web create "Team/home.txt" c3
+admin share-arrive "Team"
+settle
+expect device "Lap" "Team (2)/a.txt" file c1
+expect device "Lap" "Team/mine.txt" file c2
+expect device "Lap" "Team/home.txt" absent
+expect hearth "Team (2)/mine.txt" absent
+expect hearth "Team/mine.txt" absent
+expect hearth "Team/home.txt" file c3
+expect listed "Lap" "Team" MountGone

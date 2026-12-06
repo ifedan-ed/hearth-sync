@@ -1,0 +1,24 @@
+# found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20475, shrunk 99 -> 14 ops), as E67: both devices offline, Desk's person edits d1/f3.txt (c8) and renames it to d1/f6.txt; the web renames d1/f3.txt to d1/f7.txt. Desk creates d1/f6.txt on Hearth as a new file and deletes d1/f7.txt there (412 once, then again); every device ends with d1/f6.txt c8 and no f7.txt, where the plan's table (local both, remote move: C, then upload) puts the edit at Hearth's place d1/f7.txt (the model).
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
+# detail: expected the model's settled outcome: nothing; found file c8
+# status: fixed
+hearth-sync-scenario 2
+seed 20475
+device "Lap" ext4 +3600
+device "Desk" ext4 +46800
+---
+web mkdir "d1"
+web create "d1/f2.txt" c1
+web create "d1/f3.txt" c2
+web create "f4.txt" c3
+web create "d1/f5.txt" c4
+settle
+fault "Lap" offline
+fault "Desk" offline
+web edit "d1/f2.txt" c5
+web create "Report.pdf" c6
+web create "report.pdf" c7
+"Desk" edit "d1/f3.txt" c8
+"Desk" rename "d1/f3.txt" "d1/f6.txt"
+web rename "d1/f3.txt" "d1/f7.txt"

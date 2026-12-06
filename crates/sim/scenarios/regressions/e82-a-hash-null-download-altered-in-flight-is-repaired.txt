@@ -1,0 +1,22 @@
+# E82, the lead's ruling on quick 22798 (2026-12-05): a download of an
+# entry whose hash Hearth does not know (R19: a folder turned into a file
+# behind Hearth's back) is checked by size and etag only, so a byte
+# altered in flight is placed and recorded as synced: the plan's written
+# limit. The world takes it as Hearth's side of the agreement (R27, I4)
+# and, while the hash is unknown, as equal (I8: etag and size stand in).
+# Once Hearth's hashing job knows the hash, the device must hold
+# Hearth's bytes (the repair), judged by I8 at the last settled point.
+hearth-sync-scenario 2
+seed 22798
+device "Lap" ext4 +19800
+device "Work" ext4 +3600
+device "Old" ext4 +46800
+---
+web mkdir "p0"
+settle
+"Old" rename "p0" "n3.md"
+admin backend-retype "n3.md" c2
+fault "Lap" corrupt 1
+settle
+admin hash-all
+settle

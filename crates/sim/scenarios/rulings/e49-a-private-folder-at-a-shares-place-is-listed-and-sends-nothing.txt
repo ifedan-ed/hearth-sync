@@ -1,0 +1,28 @@
+# The lead's ruling on E49 (core-fix 81d155f): a folder becomes a new
+# mount's root only if the device knew it as that mount's folder before,
+# or if it is empty. Here Lap's person makes a private folder "Team" with
+# a file in it while offline, and a share arrives at that very place: the
+# folder is listed mount_place_taken, left as it is, and nothing in it is
+# uploaded, into the share or anywhere (others would see it there).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=no
+---
+settle
+admin share-arrive "Team"
+run 0
+web create "Team/theirs.txt" c2
+run 0
+"Lap" mkdir "Team"
+run 0
+"Lap" create "Team/mine.txt" c1
+settle
+expect listed "Lap" "Team" MountPlaceTaken
+expect device "Lap" "Team/mine.txt" file c1
+expect device "Lap" "Team/theirs.txt" absent
+expect hearth "Team/mine.txt" absent
+expect hearth-holds c2
+expect never-sent "Lap" create
+expect never-sent "Lap" upload-start
+expect never-sent "Lap" copy

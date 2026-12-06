@@ -1,0 +1,37 @@
+# The power is cut at the engine's request 6 of the second settle (fault
+# power-cut-at-request, review 2026-12-01 P8): half the time before
+# Hearth acts, half after, and the death takes what the database had not
+# made durable and what the disk had not flushed. Lap meanwhile downloads,
+# uploads, edits, renames and deletes. Nothing the person made is lost:
+# after the restart every content is where the people put it.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "old.txt" c5
+web create "gone.txt" c6
+"Desk" mkdir "D"
+"Desk" create "D/mine" c7
+settle
+web create "big" c11
+web mkdir "W"
+web create "W/x" c3
+"Lap" create "a" c1
+"Lap" create "b" c2
+"Lap" edit "old.txt" c8
+"Lap" rename "D/mine" "D/ours"
+"Lap" delete "gone.txt"
+fault "Lap" power-cut-at-request 6
+settle
+expect device "Lap" "big" file c11
+expect device "Lap" "W/x" file c3
+expect hearth "a" file c1
+expect hearth "b" file c2
+expect hearth "old.txt" file c8
+expect hearth "D/ours" file c7
+expect hearth "gone.txt" absent
+expect device "Desk" "a" file c1
+expect device "Desk" "old.txt" file c8
+expect device "Desk" "D/ours" file c7
+expect lists-nothing "Lap"

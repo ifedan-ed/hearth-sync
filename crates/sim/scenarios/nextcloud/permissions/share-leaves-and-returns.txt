@@ -1,0 +1,15 @@
+# Permission revoked, share removed while files are in flight; sync-api 4.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+mount "Shared" trash=yes versions=yes perms=31 at-start=yes
+---
+web create "Shared/f" c1
+settle
+"Lap" create "Shared/new" c11
+run 3
+admin share-leave "Shared"
+settle
+admin share-arrive "Shared"
+settle

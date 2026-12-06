@@ -7,5 +7,37 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+[features]
+# The second judge: the reference model's checkers (crates/model), run on
+# the trace of every scenario beside the engine's own guarantee functions.
+# Off until the model's crate is on main; docs/sim.md, "The two judges".
+model = ["dep:hearth-sync-model"]
+
+[dependencies]
+# The engine under test, run unchanged.
+hearth-sync-core = { path = "../core" }
+# The reference model and its checkers (feature `model`).
+hearth-sync-model = { path = "../model", optional = true }
+# Unicode normalisation: the simulated volumes store and compare names in
+# the forms each operating system uses (HFS+ decomposes, APFS compares
+# normalised, NTFS and ext4 keep bytes), and the simulated Hearth refuses
+# names not in NFC. The crate the core already uses: no second copy of
+# the Unicode tables enters the build.
+unicode-normalization = "0.1"
+
+[[bin]]
+name = "hearth-sim"
+path = "src/main.rs"
+
+# The workspace's lints, written out here because a crate either takes
+# the workspace's table or has its own, and this crate adds clippy's
+# pedantic set (AGENTS.md, "How the sync work is done"). An exception is
+# an `#[allow]` at the item with its reason beside it, never here.
+[lints.rust]
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

@@ -1,0 +1,14 @@
+# testRemoteChangeInMovedFolder: an edit on Hearth inside a folder moved locally.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "A"
+web create "A/f.txt" c1
+settle
+fault "Lap" offline
+"Lap" rename "A" "Z"
+web edit "A/f.txt" c2
+fault "Lap" online
+settle

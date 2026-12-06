@@ -1,0 +1,26 @@
+# R52's trash-outlived, and the plan's stated limit (section 2): what
+# Hearth's retention let go is gone. A file deleted on the web reaches the
+# device only after a person emptied Hearth's trash: the device removes its
+# copy, unlinked (the mount has a trash), and nothing of it stays on the
+# device. The content was in what Hearth's own write put into the trash, so
+# I1 holds (the record keeps it whatever the retention did). A file still
+# in the trash goes the same way.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "kept-in-trash.txt" c1
+web create "trash-emptied.txt" c3
+settle
+fault "Lap" offline
+web delete "trash-emptied.txt"
+admin empty-trash
+web delete "kept-in-trash.txt"
+settle
+expect trash c1
+expect no-trash c3
+expect device "Lap" "trash-emptied.txt" absent
+expect device "Lap" "kept-in-trash.txt" absent
+expect not-computer-trash "Lap" c1
+expect not-computer-trash "Lap" c3
+expect engine-folder-clean "Lap"

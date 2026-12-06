@@ -1,0 +1,12 @@
+hearth-sync-scenario 2
+seed 69578
+device "Phone-1" hfsplus -18000
+mount "Team" trash=no versions=no perms=31 at-start=yes kind=share
+---
+web create "Team/n2" c3
+fault "Phone-1" offline
+"Phone-1" delete "Team/n2"
+admin share-leave "Team"
+web mkdir "Team"
+admin share-arrive "Team"
+settle

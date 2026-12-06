@@ -1,0 +1,22 @@
+# The lead's ruling Q2 (core-fix 8b843f3): a mount's place is its exact
+# name. On a case-folding volume (apfs) the person makes "team" with a
+# file, not yet synced, while a share "Team" arrives at "Team" (another
+# name on Hearth, contract (o) section 13). "team" goes up into home;
+# nothing goes into the share; the share waits as a name clash on the
+# device, which cannot hold both.
+hearth-sync-scenario 1
+seed 0
+device "Lap" apfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=no
+---
+web create "home.txt" c5
+settle
+"Lap" mkdir "team"
+"Lap" create "team/mine.txt" c1
+admin share-arrive "Team"
+web create "Team/a.txt" c2
+settle
+expect hearth "team/mine.txt" file c1
+expect hearth "Team/mine.txt" absent
+expect hearth "Team/a.txt" file c2
+expect device "Lap" "team/mine.txt" file c1

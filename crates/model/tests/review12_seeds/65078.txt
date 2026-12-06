@@ -1,0 +1,15 @@
+hearth-sync-scenario 2
+seed 65078
+device "Lap" apfs +46800
+device "Desk" apfs +0
+---
+web mkdir "d9"
+web create "d9/n2" c57
+"Desk" mkdir "d9/d11"
+fault "Lap" offline
+fault "Desk" offline
+web rename "d9/n2" "d9/d11/n2"
+"Lap" rename "d9/d11" "d14"
+"Desk" delete "d9"
+fault "Lap" online
+settle

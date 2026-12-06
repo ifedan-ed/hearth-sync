@@ -1,0 +1,27 @@
+# As root-vanishes-during-a-scan, on an NTFS volume with a deeper tree
+# (review 2026-12-01 P6: a second catcher of the mutant
+# `missing-root-as-empty`, which one scenario alone met). The root goes
+# at the step's sixth disk call, while the engine scans after its watcher
+# overflowed; it must take the root for away, never for folders whose
+# contents were deleted: nothing leaves Hearth, and when the root comes
+# back everything syncs as before.
+hearth-sync-scenario 1
+seed 0
+device "Win" ntfs +0
+---
+web mkdir "p"
+web mkdir "p/q"
+web create "p/q/a.txt" c1
+web create "p/b.txt" c2
+web create "top.txt" c3
+settle
+fault "Win" root-vanish-at 6
+fault "Win" watcher-overflow
+run 40
+fault "Win" root-back
+settle
+expect hearth "p/q/a.txt" file c1
+expect hearth "p/b.txt" file c2
+expect hearth "top.txt" file c3
+expect device "Win" "p/q/a.txt" file c1
+expect never-sent "Win" delete-folder

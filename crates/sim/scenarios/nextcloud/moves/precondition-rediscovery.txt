@@ -1,0 +1,13 @@
+# testUpload412SchedulesRediscovery: a 412 leads to planning again from Hearth's present state.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "f" c1
+settle
+fault "Lap" offline
+"Lap" edit "f" c2
+web edit "f" c3
+fault "Lap" online
+settle

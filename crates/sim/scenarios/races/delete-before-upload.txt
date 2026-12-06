@@ -1,0 +1,13 @@
+# N35: the person deletes a file whose upload is planned, before its
+# step. Nothing of it may stay on Hearth as if it were synced, and
+# nothing else is touched.
+hearth-sync-scenario 1
+seed 9
+device "Lap" ext4 +0
+device "Desk" ext4 +0
+---
+settle
+fault "Lap" race delete 1
+run 0
+"Lap" create "f.txt" c1
+settle

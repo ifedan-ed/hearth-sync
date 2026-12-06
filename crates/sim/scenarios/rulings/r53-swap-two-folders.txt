@@ -1,0 +1,31 @@
+# R53, swap-two-folders: `x/in-x` and `y/in-y` synced; the person swaps
+# the two names on the device (through a third name, at once) and makes
+# `y/new`. Settled, Hearth's `x` holds `in-y` and its `y` holds `in-x` and
+# `new`: three moves and one upload, no delete, nothing listed, and no
+# transient name left on Hearth (R15 as R53 point 7 amends it).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "x"
+web mkdir "y"
+web create "x/in-x" c1
+web create "y/in-y" c2
+settle
+"Lap" rename "x" "t"
+run 0
+"Lap" rename "y" "x"
+run 0
+"Lap" rename "t" "y"
+run 0
+"Lap" create "y/new" c3
+settle
+expect hearth "x/in-y" file c2
+expect hearth "y/in-x" file c1
+expect hearth "y/new" file c3
+expect hearth "t" absent
+expect sent "Lap" move
+expect never-sent "Lap" delete-folder
+expect never-sent "Lap" delete-file
+expect sent "Lap" create
+expect lists-nothing "Lap"

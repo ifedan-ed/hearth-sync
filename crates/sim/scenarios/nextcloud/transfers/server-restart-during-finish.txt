@@ -1,0 +1,11 @@
+# testResumeServerDeletedChunks, sync-api 10.5: a restart during the join.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+"Lap" create "big" c11
+run 12
+admin restart
+settle

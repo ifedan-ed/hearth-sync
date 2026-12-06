@@ -1,0 +1,14 @@
+# N35: a large file edited on the web is downloaded in ranges; the person
+# saves new bytes into the device's copy while the download is under way.
+# The swap must keep the person's bytes as a conflict copy (I2, I9).
+hearth-sync-scenario 1
+seed 14
+device "Lap" ext4 +0
+---
+web create "big.bin" c11
+settle
+fault "Lap" race edit 4
+run 0
+web edit "big.bin" c19
+settle
+expect hearth-holds c90000

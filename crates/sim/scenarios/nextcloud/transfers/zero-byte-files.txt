@@ -1,0 +1,14 @@
+# Known failure class: zero-byte files up, down, edited to and from empty.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+"Lap" create "empty" c0
+web create "empty2" c0
+settle
+"Desk" edit "empty" c1
+web edit "empty2" c0
+settle
+"Lap" edit "empty" c0
+settle

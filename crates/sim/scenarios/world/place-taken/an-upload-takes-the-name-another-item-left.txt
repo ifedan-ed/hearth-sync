@@ -1,0 +1,17 @@
+# The place check from the device's side: the person renames "a" to "b"
+# and makes a new "a" at once. Lap moves the entry on Hearth (a batch
+# about "a"'s place) and uploads the new "a" into that place; the
+# upload's calls wait for the move's batch (I11 at every call), and
+# Hearth ends with both contents where the person put them.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+"Lap" create "a" c1
+settle
+"Lap" rename "a" "b"
+"Lap" create "a" c2
+settle
+expect hearth "a" file c2
+expect hearth "b" file c1
+expect lists-nothing "Lap"

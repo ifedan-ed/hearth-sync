@@ -1,0 +1,13 @@
+# N35: as rename-before-upload, the person moving the new file into
+# another folder before the upload's step.
+hearth-sync-scenario 1
+seed 7
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+"Lap" mkdir "D"
+settle
+fault "Lap" race move 1
+run 0
+"Lap" create "f.txt" c1
+settle

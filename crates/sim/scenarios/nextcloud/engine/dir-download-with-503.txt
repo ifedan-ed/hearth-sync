@@ -1,0 +1,14 @@
+# testDirDownloadWithError: 503s on some requests; each item completes once.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "D"
+web create "D/a" c1
+web create "D/b" c2
+web create "D/c" c3
+fault "Lap" unavailable 2
+fault "Lap" unavailable 4
+fault "Lap" server-error 6
+settle

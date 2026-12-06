@@ -1,0 +1,17 @@
+# Nextcloud: conflict copies of conflict copies while nothing changes.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "f" c1
+settle
+fault "Lap" offline
+fault "Desk" offline
+"Lap" edit "f" c2
+"Desk" edit "f" c3
+web edit "f" c4
+fault "Lap" online
+fault "Desk" online
+settle
+settle

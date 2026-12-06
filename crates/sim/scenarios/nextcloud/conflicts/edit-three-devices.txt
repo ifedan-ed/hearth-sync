@@ -1,0 +1,13 @@
+# The same file edited on three devices at once.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+device "Mac" apfs -18000
+---
+web create "f.txt" c1
+settle
+"Lap" edit "f.txt" c2
+"Desk" edit "f.txt" c3
+"Mac" edit "f.txt" c4
+settle

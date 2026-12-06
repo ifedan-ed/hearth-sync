@@ -1,0 +1,12 @@
+# testLockedFiles (Windows): another program holds a file open.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "f.docx" c1
+settle
+fault "Desk" in-use "f.docx"
+web edit "f.docx" c2
+run 40
+settle

@@ -1,0 +1,16 @@
+# R21, test (a): the device renames synced report.txt to report.tmp. For sync
+# it was deleted there: Hearth's trash holds the entry, Hearth's tree has
+# neither name, the device keeps report.tmp byte for byte, nothing is listed.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "report.txt" c1
+settle
+"Lap" rename "report.txt" "report.tmp"
+settle
+expect trash c1
+expect hearth "report.txt" absent
+expect hearth "report.tmp" absent
+expect device "Lap" "report.tmp" file c1
+expect lists-nothing "Lap"

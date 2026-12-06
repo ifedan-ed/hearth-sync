@@ -5,7 +5,9 @@
 //! end to end and to property-test pieces of the engine.
 
 pub mod fs;
+pub mod probe;
 pub mod remote;
+pub mod watch;
 
 use std::cell::Cell;
 
@@ -16,33 +18,68 @@ use crate::names::VolumeRules;
 use crate::store::Store;
 
 pub use fs::FakeFs;
+pub use probe::kit_volume;
 pub use remote::{FakeRemote, Fault};
+pub use watch::Watched;
 
 /// A clock that moves only when told (or when the runner jumps to a timer).
+/// It keeps a wall clock and, beside it, the machine's elapsed time since
+/// boot and the boot's number, so tests can jump the wall clock without
+/// moving elapsed time, and reboot the machine.
 #[derive(Debug)]
 pub struct FakeClock {
     now: Cell<i64>,
+    monotonic: Cell<u64>,
+    boot: Cell<u64>,
     /// The local offset from UTC it reports, in seconds.
     pub offset_s: i32,
 }
 
 impl FakeClock {
-    /// A clock at a moment.
+    /// A clock at a moment, in the machine's first boot.
+    #[must_use]
     pub fn at(ns: i64) -> FakeClock {
         FakeClock {
             now: Cell::new(ns),
+            monotonic: Cell::new(0),
+            boot: Cell::new(1),
             offset_s: 0,
         }
     }
 
-    /// Moves time on.
+    /// Moves time on: the wall clock and the elapsed time alike.
     pub fn advance(&self, ns: i64) {
         self.now.set(self.now.get().saturating_add(ns));
+        self.monotonic.set(
+            self.monotonic
+                .get()
+                .saturating_add(ns.max(0).unsigned_abs()),
+        );
     }
 
-    /// Sets the time.
+    /// Sets the time, as the runner's jump to a timer: elapsed time moves
+    /// on by the same amount when it is later, and stays when it is
+    /// earlier (a wall clock set back does not take elapsed time back).
     pub fn set(&self, ns: i64) {
+        let ahead = ns.saturating_sub(self.now.get()).max(0).unsigned_abs();
+        self.monotonic
+            .set(self.monotonic.get().saturating_add(ahead));
         self.now.set(ns);
+    }
+
+    /// Sets the wall clock alone, as a person or a time service does:
+    /// elapsed time does not move.
+    pub fn jump_wall(&self, ns: i64) {
+        self.now.set(ns);
+    }
+
+    /// The machine is off for `off_ns` and boots again: the wall clock
+    /// moves on by that much, elapsed time starts again from zero, and the
+    /// boot has a new id.
+    pub fn reboot(&self, off_ns: i64) {
+        self.now.set(self.now.get().saturating_add(off_ns));
+        self.monotonic.set(0);
+        self.boot.set(self.boot.get() + 1);
     }
 }
 
@@ -53,6 +90,14 @@ impl Clock for FakeClock {
 
     fn utc_offset_s(&self, _at_ns: i64) -> i32 {
         self.offset_s
+    }
+
+    fn monotonic_ns(&self) -> u64 {
+        self.monotonic.get()
+    }
+
+    fn boot_id(&self) -> String {
+        format!("boot-{}", self.boot.get())
     }
 }
 
@@ -77,6 +122,8 @@ impl Random for SeededRandom {
 }
 
 impl Scheduler for SeededRandom {
+    // The remainder is below `ready`, a `usize`: the cast loses nothing.
+    #[allow(clippy::cast_possible_truncation)]
     fn pick(&mut self, ready: usize) -> usize {
         (self.next() % ready.max(1) as u64) as usize
     }
@@ -86,8 +133,9 @@ impl Scheduler for SeededRandom {
 pub struct World {
     /// The disk.
     pub fs: FakeFs,
-    /// Hearth.
-    pub remote: FakeRemote,
+    /// Hearth, with the engine's requests watched for refused ones sent
+    /// again unchanged (`Watched::repeated`).
+    pub remote: Watched<FakeRemote>,
     /// Time.
     pub clock: FakeClock,
     /// Randomness.
@@ -98,10 +146,11 @@ pub struct World {
 
 impl World {
     /// A world with an empty disk and an empty Hearth, from a seed.
+    #[must_use]
     pub fn new(seed: u64, rules: VolumeRules) -> World {
         World {
             fs: FakeFs::new(rules),
-            remote: FakeRemote::new(),
+            remote: Watched::new(FakeRemote::new()),
             clock: FakeClock::at(1_795_615_402_000_000_000),
             random: SeededRandom(seed),
             scheduler: SeededRandom(seed ^ 0x5EED),
@@ -110,6 +159,8 @@ impl World {
 
     /// The environment to lend to one call of the engine.
     pub fn env(&mut self) -> Env<'_> {
+        // The watch judges R46's slow retry by the time (watch.rs).
+        self.remote.at(self.clock.now_ns());
         Env {
             fs: &mut self.fs,
             remote: &mut self.remote,
@@ -120,8 +171,9 @@ impl World {
     }
 
     /// Settings for tests: the plan's values, a short device name.
+    #[must_use]
     pub fn config(rules: VolumeRules) -> Config {
-        Config::recommended("Laptop", rules)
+        Config::recommended("Laptop", probe::kit_volume(rules))
     }
 }
 
@@ -142,6 +194,10 @@ pub enum Settled {
 /// Steps an engine until it is idle and Hearth's wait says nothing is new
 /// (or a guard pauses it), jumping the clock to the engine's timers so
 /// retries happen. Bounded by `max_steps`.
+///
+/// # Errors
+///
+/// The engine's own: `Store` when its state database fails.
 pub fn run_to_idle<S: Store>(
     engine: &mut Engine<S>,
     world: &mut World,
@@ -158,10 +214,7 @@ pub fn run_to_idle<S: Store>(
                 engine.wait_remote(&mut world.env(), 0)?;
                 // Did the wait report anything? Step once more to find out.
                 match engine.step(&mut world.env())? {
-                    StepOutcome::Worked => {
-                        idle_rounds = 0;
-                        continue;
-                    }
+                    StepOutcome::Worked => idle_rounds = 0,
                     StepOutcome::Paused(p) => return Ok(Settled::Paused(p)),
                     StepOutcome::Idle { wake_at: w2 } => {
                         let next = w2.or(wake_at);

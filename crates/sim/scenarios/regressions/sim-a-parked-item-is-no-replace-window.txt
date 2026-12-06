@@ -1,0 +1,25 @@
+# The simulator's own fault (quick seed 20387 on 2f0eff8, shrunk): Lap,
+# offline, edits f3.txt while Desk swaps the names of f3.txt and f4.txt.
+# Back online, Lap follows the swap on its disk: f3.txt, holding the
+# unsynced edit, steps aside under its parking name
+# (`.<node>.moving.hearthtmp`, R53 point 8, R15), and Lap makes requests
+# before the item reaches its new place. A parking is a rename of the
+# person's item, not 3.7's replace; the world's R24 (b) judge took it
+# for a replaced file's swap window. R24 (a), (c) and (e) still judge it.
+hearth-sync-scenario 2
+seed 20387
+device "Lap" ntfs +0
+device "Desk" apfs +3600
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "f3.txt" c1
+web create "f4.txt" c2
+settle
+fault "Lap" offline
+"Lap" edit "f3.txt" c6
+"Lap" create "p7" c7
+web create "p8" c8
+"Desk" rename "f3.txt" "swap-c9"
+"Desk" rename "f4.txt" "f3.txt"
+"Desk" rename "swap-c9" "f4.txt"

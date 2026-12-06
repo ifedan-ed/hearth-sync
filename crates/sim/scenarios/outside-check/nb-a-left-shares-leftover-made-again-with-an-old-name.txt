@@ -1,0 +1,31 @@
+# Area (a), limit 4: a share left and the device was told; on a volume
+# without birth times the leftover folder made again with a file under a
+# name the leftover had reads as the leftover. When the share returns at
+# that place the folder is taken up by content: the person's differing
+# file goes in as a conflict copy beside the share's, nothing of the
+# share is deleted.
+hearth-sync-scenario 2
+seed 0
+device "Lap" nfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/a.txt" c1
+web create "Team/b.txt" c2
+web create "Team/c.txt" c3
+settle
+admin share-leave "Team"
+settle
+"Lap" delete "Team"
+run 0
+"Lap" mkdir "Team"
+run 0
+"Lap" create "Team/a.txt" c9
+run 0
+admin share-arrive "Team"
+settle
+expect hearth "Team/a.txt" file c1
+expect hearth "Team/b.txt" file c2
+expect hearth "Team/c.txt" file c3
+expect hearth-holds c9
+expect never-sent "Lap" delete-file
+expect never-sent "Lap" delete-folder

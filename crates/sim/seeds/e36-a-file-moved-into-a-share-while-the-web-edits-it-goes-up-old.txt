@@ -1,0 +1,17 @@
+# found: on sim-fix 7b2a348 (core-fix f7e8e99), quick seed 195, shrunk 30 -> 6 ops, as E36 in docs/sim-findings.md:
+# Offline, Lap moves d1/f4.txt into the share Club (kind share, in the primary store: no trash, no versions) while the web edits it (c3 to c6); the old content c3 is put in Club as a new file and the edit stays at the old place: the move did not reach Hearth as one move by id, which the edit would follow (the lead's ruling; the model's I7).
+# detail: expected content c3 gone: a person replaced or deleted it after seeing it; found it is on Hearth again
+# fixed: passes every judge on core-fix 9bb3836 (merged into sim-fix after 5d04bfa).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 195
+device "Lap" ext4 +46800
+mount "Club" trash=no versions=no perms=31 at-start=yes
+---
+web mkdir "d1"
+web create "d1/f4.txt" c3
+settle
+fault "Lap" offline
+web edit "d1/f4.txt" c6
+"Lap" rename "d1/f4.txt" "Club/Nul.tar.gz"

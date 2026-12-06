@@ -1,0 +1,22 @@
+# Quick seed 22598 on core-fix-hash 0eaf242 (the simulator's own): a
+# folder another device made inside a top folder this device may not
+# write is listed `denied`; the permission comes back at a settle. The
+# host's event names the folder above the top folder, whose read wakes
+# nothing inside it, and the engine makes the folder on its slow look
+# (within one `problem_retry_s`, E39/E47). The run gave that look no
+# time: the listing stood at the next settled point. A lifted denial now
+# lets the settle pass time to it (`Device::permission_back`).
+hearth-sync-scenario 2
+seed 22598
+device "Desk" nfs +0
+device "Work" nfs +0
+---
+web mkdir "top"
+web create "top/p1" c1
+settle
+fault "Desk" read-only "top"
+"Work" mkdir "top/n2"
+run 300
+settle
+web create "g.txt" c3
+settle

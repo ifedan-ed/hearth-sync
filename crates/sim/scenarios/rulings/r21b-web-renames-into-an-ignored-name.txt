@@ -1,0 +1,18 @@
+# R21, test (b): the web renames a synced file to a name the device ignores.
+# For the device it was deleted on Hearth: its report.txt leaves, unlinked
+# (its content is a current file on Hearth, as report.tmp: R52), Hearth has
+# report.tmp, and the device never downloads it.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "report.txt" c1
+settle
+web rename "report.txt" "report.tmp"
+settle
+expect not-computer-trash "Lap" c1
+expect engine-folder-clean "Lap"
+expect device "Lap" "report.txt" absent
+expect device "Lap" "report.tmp" absent
+expect hearth "report.tmp" file c1
+expect lists-nothing "Lap"

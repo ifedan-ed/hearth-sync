@@ -1,0 +1,19 @@
+# found: on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1; quick seed 20883, shrunk), the simulator's own fault:
+# the share "Team (2)" leaves; the share "Team", arriving while the person has a folder "Team", is placed at "Team (2)". Phone-1 lists its folder there MountGone, and the world's judge called that untrue because a mount stood at the place.
+# fixed: the judge ends a departed mount's place only when a mount that left from it is back there (Hearth::is_departed_mount_path).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 20883
+device "Desk" fat +3600
+device "Phone-1" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+mount "Team (2)" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+admin share-leave "Team"
+"Phone-1" delete "f4.txt"
+web rename "Team d6/F5.TXT" "Team d6/f7.txt"
+"Desk" rename "Team d6" "Team d6/Team d6"
+admin share-leave "Team (2)"
+web mkdir "Team"
+admin share-arrive "Team"

@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::PauseReason;
 use crate::ids::{
-    Cursor, Etag, FileId, Hash, HeldId, Kind, MountId, NodeId, OpId, Perms, RemoteId,
+    Cursor, Etag, FileId, Hash, Kind, MountId, NodeId, OpId, Perms, RecoveredId, RemoteId,
 };
 use crate::names::{LocalName, LocalPath, NameKey};
 use crate::store::{Store, StoreResult};
-use crate::tree::{Condition, HeldReason, MountRow, OpKind, ProblemKind, PurgeBasis, Subject};
+use crate::tree::{Condition, MountRow, OpKind, ProblemKind, Subject};
 use crate::view;
 
 /// Where the engine is.
@@ -25,6 +25,8 @@ pub enum Phase {
 }
 
 /// One mount as observed.
+// A mount's own flags (contract 4) and the engine's facts about it.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountView {
     /// Hearth's id.
@@ -45,10 +47,18 @@ pub struct MountView {
     pub selected: bool,
     /// Rights bits.
     pub perms: Perms,
+    /// The name to show for whoever its writes count against (never
+    /// compared: R35).
+    pub owner_name: String,
     /// Deletes go to Hearth's trash.
     pub trash: bool,
     /// Replaced content becomes a version.
     pub versions: bool,
+    /// Hearth said this mount's storage is down (503 `unavailable` naming
+    /// it): its transfers are held back together and nothing of it
+    /// changes on disk until it answers again. The mount has not left
+    /// (R31).
+    pub held_back: bool,
 }
 
 /// Hearth's picture of a node.
@@ -101,6 +111,39 @@ pub struct LocalView {
     pub hash: Option<Hash>,
 }
 
+/// What a synced file's content stands checked by against Hearth's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// Hearth's picture of the entry has a hash: the base's hash is
+    /// compared with it (I5).
+    Hash,
+    /// Hearth has no hash for the entry (`hash: null`, contract 7, R19):
+    /// the device verified the download by size and etag only, and its
+    /// base records the hash the device computed, which Hearth's hash is
+    /// compared with when it comes. The plan's words: "verified by size
+    /// and etag only, and says so" (docs/sync.md 4.5 item 2). Also while
+    /// Hearth's hash, come later for the same etag, is not the base's:
+    /// until the second download is verified (R19, `checked_by`).
+    SizeAndEtagOnly,
+}
+
+/// What a synced file's base stands checked by against Hearth's picture
+/// of the entry (R19). By hash when Hearth has one and, for the base's own
+/// etag, it is the base's hash. Hearth's hash for that same etag that is
+/// not the base's says the bytes the device verified by size and etag
+/// were wrong: the copy is downloaded again, and until that download is
+/// verified it stands checked by size and etag only (it was never checked
+/// by hash; read as `Hash`, the observation claimed a check that failed).
+/// A newer etag on Hearth is a change to come, judged as before by
+/// whether Hearth has a hash for it.
+fn checked_by(s: &crate::tree::SyncedRow, r: &crate::tree::RemoteRow) -> Checked {
+    match r.hash {
+        None => Checked::SizeAndEtagOnly,
+        Some(h) if r.etag == s.remote_etag && s.hash != Some(h) => Checked::SizeAndEtagOnly,
+        Some(_) => Checked::Hash,
+    }
+}
+
 /// The base of a node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncedView {
@@ -118,6 +161,10 @@ pub struct SyncedView {
     pub remote_etag: Option<Etag>,
     /// Local file id then.
     pub local_file_id: FileId,
+    /// For a file on Hearth's picture, what its content stands checked
+    /// by (R19); `None` for a folder, or a file Hearth's picture no longer
+    /// has.
+    pub checked: Option<Checked>,
 }
 
 /// One node as observed.
@@ -162,7 +209,8 @@ pub struct OpView {
     pub state: String,
     /// Tries so far.
     pub attempt: u32,
-    /// Not before (ns).
+    /// Not before (ns, a wall moment on the `Clock` as of the engine's
+    /// latest reading; the engine keeps it on its timeline).
     pub next_try: Option<i64>,
     /// Its remote write's condition.
     pub condition: Option<ConditionView>,
@@ -183,35 +231,25 @@ pub struct ProblemView {
     pub count: u32,
 }
 
-/// One holding-area entry.
+/// One file kept in `.hearthsync/recovered/` (R17, R24 (e), R52).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeldView {
+pub struct RecoveredView {
     /// Its id.
-    pub id: HeldId,
-    /// Where it was.
+    pub id: RecoveredId,
+    /// Where it was found.
     pub original_path: LocalPath,
     /// Where it is.
-    pub held_path: LocalPath,
-    /// Its content.
+    pub path: LocalPath,
+    /// Its content, when it could be read.
     pub hash: Option<Hash>,
     /// Bytes.
     pub size: u64,
-    /// Why.
-    pub reason: HeldReason,
     /// When (ns).
     pub at: i64,
-    /// Why it may be emptied.
-    pub basis: PurgeBasis,
 }
 
-/// Which side of a mount a mass change hits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Side {
-    /// The device.
-    Local,
-    /// Hearth.
-    Remote,
-}
+/// Which side of a mount a mass change hits (a row type of the store).
+pub use crate::tree::Side;
 
 /// One mount and side over the mass-change thresholds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,8 +269,10 @@ pub struct MassChangeItem {
 /// A paused mass change (docs/sync.md 3.11).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MassChangeView {
-    /// Pass this to `Engine::approve_mass_change` to let exactly this plan
-    /// go on.
+    /// Pass this to `Engine::approve_mass_change` to let the items this
+    /// question counted go on; anything planned beyond them is counted
+    /// afresh. It names the counts and their items, so another plan of
+    /// the same size has another token.
     pub token: u64,
     /// What is over the thresholds.
     pub items: Vec<MassChangeItem>,
@@ -251,8 +291,8 @@ pub struct Observation {
     pub ops: Vec<OpView>,
     /// Listed problems.
     pub problems: Vec<ProblemView>,
-    /// The holding area.
-    pub held: Vec<HeldView>,
+    /// What the engine keeps in `.hearthsync/recovered/`.
+    pub recovered: Vec<RecoveredView>,
     /// A paused mass change.
     pub mass_change: Option<MassChangeView>,
     /// Mount roots found missing on disk (their mounts are left alone).
@@ -260,10 +300,15 @@ pub struct Observation {
     /// How many items on disk the ignore rules keep out of sync, as the
     /// last scans found them (R16: shown as a count, never as problems).
     pub ignored: u64,
+    /// The nodes inside a listing by their wait: each waits for a listed
+    /// node, directly or through other waiting nodes, and that listing
+    /// covers it (E10: not listed again, never `Stuck`). Sorted.
+    pub inside_listings: Vec<NodeId>,
 }
 
 impl Observation {
     /// The node with this id.
+    #[must_use]
     pub fn node(&self, n: NodeId) -> Option<&NodeView> {
         self.nodes
             .binary_search_by_key(&n, |v| v.node)
@@ -273,12 +318,19 @@ impl Observation {
 }
 
 /// Reads the snapshot.
+///
+/// # Errors
+///
+/// The store's, from its reads (`Io`, `Corrupt`).
+// The whole snapshot, built field by field in one place.
+#[allow(clippy::too_many_lines)]
 pub fn observe(
     store: &dyn Store,
     phase: Phase,
     absent_roots: &BTreeSet<NodeId>,
     ignore: &crate::ignore::IgnoreRules,
     ignored: u64,
+    held_back: &BTreeSet<MountId>,
 ) -> StoreResult<Observation> {
     let unselected: BTreeSet<NodeId> = store.unselected()?.into_iter().collect();
     let mount_rows = store.mounts()?;
@@ -299,8 +351,10 @@ pub fn observe(
             settled: m.cursor.is_some() && m.listing.is_none() && m.caught_up && !departed,
             selected: m.selected,
             perms: m.perms,
+            owner_name: m.owner_name.clone(),
             trash: m.trash,
             versions: m.versions,
+            held_back: held_back.contains(&m.id),
         })
         .collect();
     let problems_rows = store.problems()?;
@@ -366,6 +420,12 @@ pub fn observe(
                 hash: s.hash,
                 remote_etag: s.remote_etag.clone(),
                 local_file_id: s.local_file_id,
+                checked: match &rec.remote {
+                    Some(r) if s.kind == Kind::File && r.kind == Kind::File => {
+                        Some(checked_by(s, r))
+                    }
+                    _ => None,
+                },
             }),
             local_path: if rec.local.is_some() {
                 view::local_path(store, n)?
@@ -398,18 +458,16 @@ pub fn observe(
             condition: o.condition,
         })
         .collect();
-    let held = store
-        .held()?
+    let recovered = store
+        .recovered()?
         .into_iter()
-        .map(|h| HeldView {
-            id: h.id,
-            original_path: h.original,
-            held_path: h.held,
-            hash: h.hash,
-            size: h.size,
-            reason: h.reason,
-            at: h.at_ns,
-            basis: h.basis,
+        .map(|r| RecoveredView {
+            id: r.id,
+            original_path: r.original,
+            path: r.place,
+            hash: r.hash,
+            size: r.size,
+            at: r.at_ns,
         })
         .collect();
     let mass_change = match &phase {
@@ -422,9 +480,31 @@ pub fn observe(
         nodes,
         ops,
         problems,
-        held,
+        recovered,
         mass_change,
         absent_roots: absent_roots.iter().copied().collect(),
         ignored,
+        inside_listings: waiting_inside_listings(store)?.into_iter().collect(),
     })
+}
+
+/// The waiting nodes covered by a listing: those that wait for a listed
+/// node, and, through them, those that wait for those (E10). The engine's
+/// `list_stuck` lists none of them; the observation shows them
+/// (`Observation::inside_listings`).
+pub(crate) fn waiting_inside_listings(store: &dyn Store) -> StoreResult<BTreeSet<NodeId>> {
+    let mut todo: Vec<NodeId> = store
+        .problems()?
+        .into_iter()
+        .filter_map(|p| p.subject.node())
+        .collect();
+    let mut covered = BTreeSet::new();
+    while let Some(n) = todo.pop() {
+        for w in store.waiters_on(n)? {
+            if covered.insert(w) {
+                todo.push(w);
+            }
+        }
+    }
+    Ok(covered)
 }

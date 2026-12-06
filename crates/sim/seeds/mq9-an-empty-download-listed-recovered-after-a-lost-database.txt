@@ -1,0 +1,18 @@
+# found: on sim-fix with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 23, shrunk 181 -> 8 ops), as MQ9 in docs/sim-findings.md:
+# Desk's disk fills while it downloads; Lap's database is deleted with a download begun (its temp file empty); Lap lists the empty content recovered, bytes that were never anyone's file (the model's I10: recovered only for saved content).
+# fixed: passes every judge on core-fix 70b1f24 (merged into sim-fix with core-fix 07600c4).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 23
+device "Lap" fat +0
+device "Desk" ntfs +46800
+---
+web mkdir "d8"
+web create "d8/m5.txt" c10
+web create "d8/m8.txt" c13
+web create "d8/m9.txt" c14
+web create "d8/m10.txt" c15
+web create "d8/m11.txt" c16
+fault "Desk" disk-full 4
+fault "Lap" db-deleted

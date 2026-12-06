@@ -1,0 +1,10 @@
+# testDiscoveryHiddenFile: dot files sync like any other.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+"Lap" create ".hidden" c1
+"Lap" mkdir ".config"
+"Lap" create ".config/x" c2
+settle

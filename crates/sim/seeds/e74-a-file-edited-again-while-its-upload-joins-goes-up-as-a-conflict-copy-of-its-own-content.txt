@@ -1,0 +1,71 @@
+# found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20671, shrunk 64 acts):
+# Lap's person edits d3/f9.txt (c11), and Lap uploads it in chunks; the finish is answered 202 (joining). The person edits the file again (c12); Lap aborts the session, the abort is answered 503 while Hearth makes c11 visible, and again 204 (the session finished; its file stays, contract 10.6). Lap then takes Hearth's c11, the content it sent itself, for another's change: it keeps c12 as "d3/f9 (conflict Lap, ...).txt" and leaves c11 at d3/f9.txt on Hearth and every device, where the person replaced c11 with c12.
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
+# detail: expected content c11 gone: a person replaced or deleted it after seeing it; found it is on Hearth again
+# status: fixed
+hearth-sync-scenario 2
+seed 20671
+device "Lap" ntfs -18000
+device "Desk" ntfs +46800
+device "Phone-1" ntfs +19800
+---
+web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+web create "d3/f4.txt" c1
+web create "d1/f5.txt" c2
+web create "d3/f6.txt" c3
+web create "d3/f7.txt" c4
+settle
+fault "Lap" offline
+fault "Desk" offline
+fault "Phone-1" offline
+web rename "d1/f5.txt" "d1/f8.txt"
+"Desk" rename "d3/f6.txt" "d3/f9.txt"
+web rename "d3/f7.txt" "d3/F7.TXT"
+fault "Lap" stall 7
+admin restart
+fault "Lap" online
+fault "Desk" online
+fault "Phone-1" online
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+fault "Lap" offline
+fault "Desk" offline
+fault "Phone-1" offline
+"Phone-1" edit "d3/F7.TXT" c5
+"Lap" edit "d1/f8.txt" c6
+web delete "d3/F7.TXT"
+"Phone-1" edit "d3/f9.txt" c7
+fault "Lap" skew -3600
+web create "d2/Stra\u{df}e" c8
+web create "d2/STRA\u{1e9e}E" c9
+web rename "d1" "d3/d10"
+"Lap" delete "d1"
+admin backend-retype "d2/Stra\u{df}e" c10
+fault "Desk" online
+fault "Phone-1" online
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+"Lap" edit "d3/f9.txt" c11
+fault "Lap" stall 1
+"Lap" edit "d3/f9.txt" c12
+"Phone-1" delete "d3/f9.txt"
+"Lap" delete "d3/f4.txt"

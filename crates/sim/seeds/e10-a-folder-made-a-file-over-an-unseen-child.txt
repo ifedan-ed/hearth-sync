@@ -1,0 +1,12 @@
+# found: on sim-fix 2d0aab5 with core-fix 14d1f06 and model-fix 3945bdd (quick set, seed 185, shrunk 43 -> 3 ops), as E10 in docs/sim-findings.md:
+# The web makes d1/f4.txt; Lap's person makes the folder d1 a file before f4.txt has come down; Lap settles listing d1/f4.txt Stuck, which nothing in the world causes (I10).
+# fixed: passes every judge on core-fix a53457b (merged into sim-fix with core-fix 07600c4).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 185
+device "Lap" ext4 +46800
+---
+web mkdir "d1"
+web create "d1/f4.txt" c3
+"Lap" retype "d1" c16

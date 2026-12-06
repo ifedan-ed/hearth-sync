@@ -1,0 +1,14 @@
+# I6: the instance is rebuilt empty while the device is full. The device
+# pauses and asks; confirmed, nothing of the person's is deleted.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "a.txt" c1
+web mkdir "d"
+web create "d/b.txt" c2
+settle
+admin new-instance empty
+run 40
+confirm "Lap"
+settle

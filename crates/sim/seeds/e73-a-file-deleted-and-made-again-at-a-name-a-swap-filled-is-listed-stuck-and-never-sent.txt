@@ -1,0 +1,80 @@
+# found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20701, from the model's generator, shrunk 101 -> 68 acts; every single act taken out makes it pass), as E73: while Lap is offline, Desk swaps two synced files (f8.txt renamed to swap-c7, then f9.txt, c6, renamed to f8.txt); Lap takes the swap in and holds f8.txt c6 at the following settled points. Several periods later, after Hearth's change cursor has expired, Lap's person deletes f8.txt and makes a new f8.txt (c17). Lap lists its f8.txt name_clash ("the name is held on Hearth by an item that cannot sync") and Hearth's f8.txt stuck ("waiting for another item that cannot change"), and neither sends c17 nor brings c6 back (the world's I10; the model's I8, I10 and I7).
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
+# detail: listed Stuck, which is not so: nothing in this world gives that reason
+# status: fixed
+hearth-sync-scenario 2
+seed 20701
+device "Lap" ext4 +46800
+device "Desk" ext4 +3600
+device "Phone-1" ntfs +3600
+mount "Club" trash=no versions=yes perms=31 at-start=yes kind=share
+---
+web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+web create "d2/f4.txt" c1
+web create "d2/f5.txt" c2
+web create "d3/f6.txt" c3
+web create "d1/f7.txt" c4
+web create "f8.txt" c5
+web create "f9.txt" c6
+settle
+fault "Lap" offline
+fault "Desk" offline
+fault "Desk" offline
+"Desk" rename "f8.txt" "swap-c7"
+"Desk" rename "f9.txt" "f8.txt"
+fault "Desk" online
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+web create "Club/f10.txt" c8
+"Phone-1" delete "d2/f5.txt"
+fault "Lap" drop 3
+"Lap" create "d1/f11.txt" c9
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+fault "Phone-1" no-trash
+"Desk" create "f12.txt" c10
+web delete "d2"
+"Desk" rename "d1" "D1"
+"Lap" delete "D1"
+fault "Lap" drop 5
+"Lap" mkdir " "
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+web create "\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}" c15
+"Lap" edit "\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}" c16
+admin cursor-expire
+"Lap" delete "f8.txt"
+"Lap" create "f8.txt" c17

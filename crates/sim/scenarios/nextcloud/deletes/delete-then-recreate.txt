@@ -1,0 +1,13 @@
+# issue1329: a folder deleted and made again with a new file.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "D"
+web create "D/x" c1
+settle
+"Lap" delete "D"
+"Lap" mkdir "D"
+"Lap" create "D/y" c2
+settle

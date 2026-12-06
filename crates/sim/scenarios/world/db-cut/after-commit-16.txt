@@ -1,0 +1,37 @@
+# The power is cut just after the engine's commit 16 of the second settle,
+# before the sync that would make it durable (fault db-cut, sim-fix after
+# 0830900): the database loses a suffix of what it had not made durable,
+# the disk what it had not flushed. Lap meanwhile downloads, uploads,
+# edits, renames and deletes. Nothing the person made is lost: after the
+# restart every content is where the people put it, on both sides.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "old.txt" c5
+web create "gone.txt" c6
+"Desk" mkdir "D"
+"Desk" create "D/mine" c7
+settle
+web create "big" c11
+web mkdir "W"
+web create "W/x" c3
+"Lap" create "a" c1
+"Lap" create "b" c2
+"Lap" edit "old.txt" c8
+"Lap" rename "D/mine" "D/ours"
+"Lap" delete "gone.txt"
+fault "Lap" db-cut 16
+settle
+expect device "Lap" "big" file c11
+expect device "Lap" "W/x" file c3
+expect hearth "a" file c1
+expect hearth "b" file c2
+expect hearth "old.txt" file c8
+expect hearth "D/ours" file c7
+expect hearth "gone.txt" absent
+expect device "Desk" "a" file c1
+expect device "Desk" "old.txt" file c8
+expect device "Desk" "D/ours" file c7
+expect lists-nothing "Lap"

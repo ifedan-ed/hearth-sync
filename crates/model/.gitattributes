@@ -1,0 +1,4 @@
+# The Unicode data files are read byte for byte (name.rs checks the
+# version line ends in a bare newline): never converted to CRLF on a
+# Windows checkout.
+data/** -text

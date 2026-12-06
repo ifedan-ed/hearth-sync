@@ -1,0 +1,11 @@
+# testServerUpdatingMTimeShouldNotCreateConflicts: a time-only change makes no conflict.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "a.txt" c1
+settle
+admin backend-change "a.txt" c1
+"Lap" edit "a.txt" c2
+settle

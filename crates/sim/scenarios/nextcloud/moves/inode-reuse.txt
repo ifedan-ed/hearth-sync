@@ -1,0 +1,10 @@
+# testDuplicateFileId: a freed file id given to a new file is not a move.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+"Lap" create "a" c1
+settle
+"Lap" delete "a"
+"Lap" create "b" c2
+settle

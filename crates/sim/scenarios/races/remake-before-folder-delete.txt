@@ -1,0 +1,14 @@
+# N35: a folder is deleted on the web; the device plans its removal, and
+# the person deletes and makes the folder again before the step (a new
+# folder at the old name). The new folder is the person's.
+hearth-sync-scenario 1
+seed 11
+device "Lap" ext4 +0
+---
+web mkdir "D"
+web create "D/f.txt" c1
+settle
+fault "Lap" race remake 1
+run 0
+web delete "D"
+settle

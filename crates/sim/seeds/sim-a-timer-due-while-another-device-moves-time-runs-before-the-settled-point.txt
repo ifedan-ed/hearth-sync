@@ -1,0 +1,14 @@
+# found: quick seed 24200 on sim-final 94c12d6 (engine dc9d29f), traced by the engine-fresh2 helper to the world's judge; the lead's ruling 2026-12-06: the settle moved time on for Lap's timers past Desk's own slow-timer wake; Desk's retry then ran in the quiet steps (I7). A quiet device whose timer the clock passed runs again before the settled point (Device::wake_at).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 24200
+device "Lap" nfs +46800
+device "Desk" apfs +0
+---
+fault "Lap" crash 21
+"Desk" create "n2.md" c2
+web create "STRASSE" c4
+fault "Lap" deny "n1.txt"
+"Lap" mkdir "n4.txt"
+admin refuse "n2.md" scan_unavailable

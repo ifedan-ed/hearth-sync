@@ -1,0 +1,32 @@
+# testSyncLongPaths: deep nesting created, edited, renamed at the top, deleted.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+"Lap" mkdir "d0"
+"Lap" mkdir "d0/d1"
+"Lap" mkdir "d0/d1/d2"
+"Lap" mkdir "d0/d1/d2/d3"
+"Lap" mkdir "d0/d1/d2/d3/d4"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6/d7"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6/d7/d8"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/d16"
+"Lap" mkdir "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/d16/d17"
+"Lap" create "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/d16/d17/leaf.txt" c1
+settle
+"Lap" edit "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/d16/d17/leaf.txt" c2
+"Desk" rename "d0" "top"
+settle
+web delete "top"
+settle

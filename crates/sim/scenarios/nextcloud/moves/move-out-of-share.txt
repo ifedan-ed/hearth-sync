@@ -1,0 +1,13 @@
+# Moves between mounts: a file moved from the home folder into a share and back.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web create "f" c1
+settle
+"Lap" rename "f" "Team/f"
+settle
+web rename "Team/f" "g"
+settle

@@ -1,0 +1,20 @@
+# The lead's ruling Q1 (core-fix 8b843f3): after the device's database is
+# lost, a share's folder that differs from the share (here a file edited
+# on the device meanwhile) is not adopted: it is listed
+# mount_place_taken, the folder is left as it is, and nothing is sent.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web create "Team/a.txt" c1
+web mkdir "Team/d"
+web create "Team/d/b.txt" c2
+settle
+fault "Lap" db-deleted
+"Lap" edit "Team/d/b.txt" c9
+settle
+expect listed "Lap" "Team" MountPlaceTaken
+expect device "Lap" "Team/d/b.txt" file c9
+expect hearth "Team/a.txt" file c1
+expect hearth "Team/d/b.txt" file c2

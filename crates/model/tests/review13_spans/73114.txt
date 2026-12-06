@@ -1,0 +1,16 @@
+hearth-sync-scenario 2
+seed 73114
+device "Lap" ntfs +46800
+---
+web create "n1" c8
+fault "Lap" offline
+"Lap" mkdir "n2"
+"Lap" create "n2/n3" c15
+"Lap" rename "n1" "n2/n1"
+fault "Lap" deny "n2/n1"
+fault "Lap" online
+fault "Lap" offline
+"Lap" rename "n2/n1" "n2/n4"
+"Lap" rename "n2/n3" "n2/n1"
+"Lap" rename "n2/n4" "n2/n3"
+settle

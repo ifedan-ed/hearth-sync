@@ -1,0 +1,29 @@
+hearth-sync-scenario 2
+seed 63648
+device "Desk" hfsplus +0
+device "Phone-1" ntfs +46800
+---
+"Phone-1" mkdir "d9"
+"Phone-1" mkdir "d9/n2"
+"Phone-1" mkdir "d9/n2/n3"
+"Phone-1" mkdir "d9/n2/n3/n4"
+"Phone-1" mkdir "d9/n2/n3/n4/n5"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7/n8"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7/n8/n9"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7/n8/n9/n10"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17"
+"Phone-1" mkdir "d9/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18"
+"Phone-1" create "d9/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19" c7
+"Phone-1" rename "d9" "d10"
+fault "Desk" deny "d10/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19"
+"Phone-1" delete "d10/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17"
+web rename "d10/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12" "d10/n2/n3/n4/d12"
+settle

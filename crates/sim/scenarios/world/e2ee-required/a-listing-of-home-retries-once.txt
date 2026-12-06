@@ -1,0 +1,22 @@
+# Contract (q), 6.6 rule 10: the single retry also follows a listing of
+# the home mount, since a `policy` item before the listing's cursor is
+# never sent. The policy is lifted and the cursor expires before Lap reads
+# the feed: Lap lists home again, sends the folder once more, and it
+# reaches Hearth and Desk.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+---
+admin e2ee-required on
+"Lap" mkdir "Secret"
+"Lap" create "Secret/a.txt" c1
+settle
+expect listed "Lap" "Secret" E2eeRequired
+expect hearth "Secret" absent
+admin e2ee-required off
+admin cursor-expire
+settle
+expect hearth "Secret/a.txt" file c1
+expect device "Desk" "Secret/a.txt" file c1
+expect lists-nothing "Lap"

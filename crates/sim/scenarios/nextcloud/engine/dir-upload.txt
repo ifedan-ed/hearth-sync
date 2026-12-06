@@ -1,0 +1,12 @@
+# testDirUpload: new local folders with contents.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+"Desk" mkdir "A"
+"Desk" mkdir "A/B"
+"Desk" create "A/B/f.txt" c1
+"Desk" create "A/big.bin" c11
+settle

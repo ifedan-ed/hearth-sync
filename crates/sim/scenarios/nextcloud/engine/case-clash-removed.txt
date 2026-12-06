@@ -1,0 +1,10 @@
+# testServer_caseClash_createConflict_thenRemoveOneRemoteFile: the clash ends when one goes.
+hearth-sync-scenario 1
+seed 0
+device "Desk" ntfs +3600
+---
+web create "A.txt" c1
+web create "a.txt" c2
+settle
+web delete "A.txt"
+settle

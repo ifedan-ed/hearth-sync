@@ -1,0 +1,12 @@
+# Plan 7.3 and I5: the bytes of an upload are altered on the way; Hearth
+# refuses them (hash_mismatch) and the device sends them again.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+settle
+fault "Lap" corrupt-upload 1
+"Lap" create "small.txt" c1
+fault "Lap" corrupt-upload 3
+"Lap" create "big.bin" c11
+settle

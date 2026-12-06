@@ -1,0 +1,15 @@
+# The simulator's own fault (quick seeds 20118 and 20244, generated
+# seeds 7065 and 7157 on 2f0eff8): a device rebooted after a settled
+# point starts its engine again, whose hello and read of the feed are a
+# start-up's (R25 ends at a death). The runner told the model nothing of
+# the reboot, so the model took those requests for a settled engine's
+# and found I7. The reboot is told as the process's end.
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" reboot 60
+settle
+expect device "Lap" "f.txt" file c1

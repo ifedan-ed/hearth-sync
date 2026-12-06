@@ -1,0 +1,15 @@
+# Contract 14.1 and 14.5: 503 maintenance to everything for a while, and one
+# 503 draining; the device waits and goes on.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "a.txt" c1
+settle
+admin maintenance on
+"Lap" create "mine.txt" c2
+web create "never.txt" c3
+run 60
+admin maintenance off
+fault "Lap" draining 2
+settle

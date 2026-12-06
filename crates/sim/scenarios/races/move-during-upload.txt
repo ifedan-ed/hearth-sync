@@ -1,0 +1,15 @@
+# N35: as rename-during-upload, the person moving the file into another
+# folder while its session is open.
+hearth-sync-scenario 1
+seed 13
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+"Lap" mkdir "D"
+settle
+fault "Lap" race move 4
+run 0
+"Lap" create "big.bin" c2
+settle
+expect device "Lap" "big.bin" absent
+expect device "Desk" "D/big.bin" file c2

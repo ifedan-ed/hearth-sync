@@ -1,0 +1,23 @@
+# The pairs real disks measured (GitHub run 47503601807, the lead's table
+# of 2026-12-05), each pair made on Hearth, synced to an APFS device (one
+# name for the first five pairs: a clash to list) and an NTFS device (two
+# names for every pair). Its names also feed the generator's corpus, so
+# fresh ranges make these pairs.
+hearth-sync-scenario 2
+seed 1
+device "Mac" apfs +0
+device "Win" ntfs +0
+---
+web create "Stra\u{df}e.txt" c1
+web create "STRASSE.txt" c2
+web create "\u{1e9e}.md" c3
+web create "ss.md" c4
+web create "\u{17f}.pdf" c5
+web create "s.pdf" c6
+web create "\u{212a}.jpg" c7
+web create "k.jpg" c8
+web create "\u{131}.txt" c9
+web create "I.txt" c10
+web create "\u{130}.md" c11
+web create "i.md" c12
+settle

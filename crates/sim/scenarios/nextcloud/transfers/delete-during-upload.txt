@@ -1,0 +1,11 @@
+# testRemoveStale2: a local delete after a partial upload.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+"Lap" create "big" c11
+run 5
+"Lap" delete "big"
+settle

@@ -7,3 +7,5 @@ core.[0-9]*
 *.core
 core
 !core/
+# Python byte code of tools/mutants.py (once committed by accident).
+__pycache__/

@@ -1,0 +1,20 @@
+# The simulator's own former fault (quick seed 179 on sim-fix 0c6c53d):
+# at a settled point one device moves a folder and another is told only
+# that its network changed. The move reaches Hearth in the same settle,
+# so the second device's wait is answered with news and it reads the
+# feed, which is right; R25 forbids requests only while nothing changes
+# for it. The runner judged that read as a request at a settled point.
+hearth-sync-scenario 1
+seed 179
+device "Lap" apfs -18000
+device "Desk" apfs +19800
+device "Phone-1" ntfs +46800
+---
+web mkdir "d1"
+web create "d1/f6.txt" c5
+settle
+"Phone-1" rename "d1" "f7.txt"
+fault "Lap" network-change
+settle
+expect hearth "f7.txt/f6.txt" file c5
+expect device "Lap" "f7.txt/f6.txt" file c5

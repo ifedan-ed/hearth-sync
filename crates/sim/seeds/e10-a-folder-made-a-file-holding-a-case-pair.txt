@@ -1,0 +1,17 @@
+# found: on sim-fix 2d0aab5 with core-fix 14d1f06 and model-fix 3945bdd (quick set, seed 15, shrunk 34 -> 7 ops), as E10 in docs/sim-findings.md:
+# Desk makes d1/Report.pdf and d1/report.pdf; Phone-1's person makes the folder d1 a file; d1/f4.txt is listed Stuck (I10).
+# fixed: passes every judge on core-fix a53457b (merged into sim-fix with core-fix 07600c4).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 15
+device "Desk" ext4 +3600
+device "Phone-1" apfs +3600
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "Team/f3.txt" c1
+web create "d1/f4.txt" c2
+"Desk" create "d1/Report.pdf" c10
+"Desk" create "d1/report.pdf" c11
+"Phone-1" retype "d1" c12

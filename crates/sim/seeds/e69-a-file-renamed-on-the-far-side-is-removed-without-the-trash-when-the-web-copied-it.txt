@@ -1,0 +1,19 @@
+# found: on c176228 (quick seed 20634, shrunk 30 -> 6 acts):
+# Desk's person allows the remote mount Ext (no trash, no versions); the web makes Ext/n5.md and copies it to Ext/.DS_Store (a name the device ignores), and Desk downloads n5.md. On the far side n5.md is renamed to far2; Hearth's scan reports n5.md deleted and far2 new. Desk takes n5.md off the disk for good: it is not in the computer's trash. Plan R52 (3.17): every removal Hearth reports as deleted, on any mount, and a rename on an outside storage's far side, sends the old copy to the computer's trash. With a different content made at Ext/.DS_Store instead of the copy, the same run puts n5.md's content in the computer's trash; Hearth's equal content at Ext/.DS_Store lies on the same storage, which keeps no versions.
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
+# detail: content sha256:278c19f6eb3b07c9d836c9d5be79fb809ce84fc3355bcdd6b1918f7f27a669e3 of an item on outside storage was taken off the disk and is not in the computer's trash
+# status: fixed
+hearth-sync-scenario 2
+seed 20634
+device "Lap" apfs +19800
+device "Desk" nfs +19800
+device "Work" apfs +46800
+mount "Ext" trash=no versions=no perms=31 at-start=yes kind=remote
+---
+settle
+"Desk" allow-mount "Ext"
+web create "Ext/n5.md" c4
+web copy "Ext/n5.md" "Ext/.DS_Store"
+admin backend-rename "Ext/n5.md" "Ext/far2"
+settle

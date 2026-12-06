@@ -1,0 +1,71 @@
+# The simulator's own fault (quick seed 127, shrunk): a confirm the person
+# said before a device had paused was recorded for the model at once, then
+# answered the pause that came later; the model saw that device remove 51
+# files after its pause with no confirmation since, and found R1 broken.
+# A confirmation is now recorded at each pause it answers. Desk deletes a
+# folder of 51 files and pauses; both are confirmed; Lap pauses when the
+# deletes reach it, and the kept "go on" answers it.
+hearth-sync-scenario 1
+seed 127
+device "Lap" ntfs -18000
+device "Desk" ext4 +46800
+---
+web mkdir "d13"
+web create "d13/m1.txt" c19
+web create "d13/m2.txt" c20
+web create "d13/m3.txt" c21
+web create "d13/m4.txt" c22
+web create "d13/m5.txt" c23
+web create "d13/m14.txt" c32
+web create "d13/m15.txt" c33
+web create "d13/m16.txt" c34
+web create "d13/m17.txt" c35
+web create "d13/m18.txt" c36
+web create "d13/m19.txt" c37
+web create "d13/m20.txt" c38
+web create "d13/m21.txt" c39
+web create "d13/m22.txt" c40
+web create "d13/m23.txt" c41
+web create "d13/m24.txt" c42
+web create "d13/m25.txt" c43
+web create "d13/m26.txt" c44
+web create "d13/m27.txt" c45
+web create "d13/m28.txt" c46
+web create "d13/m29.txt" c47
+web create "d13/m30.txt" c48
+web create "d13/m31.txt" c49
+web create "d13/m32.txt" c50
+web create "d13/m33.txt" c51
+web create "d13/m34.txt" c52
+web create "d13/m35.txt" c53
+web create "d13/m36.txt" c54
+web create "d13/m37.txt" c55
+web create "d13/m38.txt" c56
+web create "d13/m39.txt" c57
+web create "d13/m40.txt" c58
+web create "d13/m41.txt" c59
+web create "d13/m42.txt" c60
+web create "d13/m43.txt" c61
+web create "d13/m44.txt" c62
+web create "d13/m45.txt" c63
+web create "d13/m46.txt" c64
+web create "d13/m47.txt" c65
+web create "d13/m48.txt" c66
+web create "d13/m49.txt" c67
+web create "d13/m50.txt" c68
+web create "d13/m51.txt" c69
+web create "d13/m52.txt" c70
+web create "d13/m53.txt" c71
+web create "d13/m54.txt" c72
+web create "d13/m55.txt" c73
+web create "d13/m56.txt" c74
+web create "d13/m57.txt" c75
+web create "d13/m58.txt" c76
+web create "d13/m59.txt" c77
+settle
+"Desk" delete "d13"
+confirm "Lap"
+confirm "Desk"
+settle
+expect device "Lap" "d13" absent
+expect hearth "d13" absent

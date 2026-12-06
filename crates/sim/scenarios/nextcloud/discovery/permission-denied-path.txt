@@ -1,0 +1,14 @@
+# A folder the device may not read is left alone, listed, and blocks nothing.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "P"
+web create "P/x" c1
+web create "ok" c2
+settle
+fault "Lap" deny "P"
+web edit "P/x" c3
+web edit "ok" c4
+settle

@@ -1,0 +1,26 @@
+# R55/R56 (the owner's ruling of 2026-12-06, "Hearth is source of
+# truth"): on Hearth's own storage the device follows Hearth's replace or
+# removal with no copy in the computer's trash (before: kept there).
+# R52 and the contract's section 17, I1: on a mount without a trash a
+# remote delete is final, so the device that takes the file away puts its
+# copy in the computer's trash, never unlinks it, and keeps nothing in its
+# own folder. Time passing changes nothing of that.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ext4 +0
+mount "Team" trash=no versions=no perms=31 at-start=yes
+---
+web create "Team/f.txt" c1
+settle
+"Desk" delete "Team/f.txt"
+settle
+expect hearth "Team/f.txt" absent
+expect no-trash c1
+expect device "Lap" "Team/f.txt" absent
+expect not-computer-trash "Lap" c1
+expect not-computer-trash "Desk" c1
+expect engine-folder-clean "Lap"
+wait 700000
+settle
+expect not-computer-trash "Lap" c1

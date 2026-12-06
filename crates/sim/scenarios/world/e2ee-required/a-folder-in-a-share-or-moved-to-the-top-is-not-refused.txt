@@ -1,0 +1,24 @@
+# Contract (p): the policy refuses only a folder made directly in home's
+# root through POST /sync/folders. A folder made inside a share's top is
+# made; a folder moved to the top (9.5, a move, not a new folder) is not
+# refused either. Both sync to Desk, and nothing is listed.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web mkdir "Old"
+web mkdir "Old/inner"
+web create "Old/inner/y.txt" c5
+settle
+admin e2ee-required on
+"Lap" mkdir "Team/new"
+"Lap" create "Team/new/t.txt" c6
+"Lap" rename "Old/inner" "inner"
+settle
+expect hearth "Team/new/t.txt" file c6
+expect hearth "inner/y.txt" file c5
+expect device "Desk" "Team/new/t.txt" file c6
+expect device "Desk" "inner/y.txt" file c5
+expect lists-nothing "Lap"

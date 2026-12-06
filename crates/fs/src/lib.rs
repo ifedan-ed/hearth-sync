@@ -14,3 +14,18 @@
 //!
 //! A watcher event is a hint that a folder needs looking at, never a
 //! fact: this crate reports what it then reads from disk.
+//!
+//! What exists here today: `identity`, the reading of one item's kind,
+//! file number, birth time, size and times on Linux, macOS and Windows;
+//! `probe`, the set-up probe of the sync root's volume (docs/sync.md
+//! 3.8), whose facts the engine's rules for names are built from; and the
+//! tests that hold a real disk of each system to what the engine's rules
+//! assume (`tests/real_disk_identity.rs`) and to the facts the probe is
+//! expected to measure there (`tests/real_disk_probe.rs`).
+//! On any other system the crate offers nothing, so no client can be
+//! built there against an unproven reading by mistake.
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod identity;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod probe;

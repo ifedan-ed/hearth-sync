@@ -1,0 +1,23 @@
+# found: on 800be6e (seed 33), as "a folder asked for for ever" (E9). The
+# loop was the simulated server's doing: it gave an entry id out twice
+# after a restore (the review's finding 1; plan 3.17, R22). With ids never
+# given twice by a restore the run settles; kept as the regression test
+# of that.
+# status: fixed
+hearth-sync-scenario 1
+seed 33
+device "Lap" ntfs +19800
+---
+web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+web create "f9.txt" c6
+admin cursor-expire
+settle
+"Lap" delete "f9.txt"
+"Lap" mkdir "f9.txt"
+"Lap" edit "d1/f7.txt" c8
+web edit "d1/f7.txt" c9
+"Lap" mkdir "d2/d10"
+admin restore
+fault "Lap" lose-answer 1

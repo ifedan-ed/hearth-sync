@@ -1,0 +1,29 @@
+# The other side of quick seed 20837 (the lead, 2026-12-04): Desk is told
+# that the share left (a settled point after the leave), and then, with
+# the device offline so that it does not see the new folder while the
+# share is away (seen then, it is an ordinary folder of home and goes
+# up), its person removes the leftover folder and puts a folder of their
+# own there. The share's return is a plain arrival at a taken place: the
+# person's folder is listed mount_place_taken, and a mount_root_missing
+# listing would not be so (nobody removed a present mount's folder).
+hearth-sync-scenario 2
+seed 20837
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=no perms=5 at-start=yes kind=share
+---
+web create "Team/f6.txt" c6
+settle
+admin share-leave "Team"
+settle
+fault "Desk" offline
+"Desk" delete "Team"
+"Desk" mkdir "Team"
+"Desk" create "Team/f8.txt" c7
+admin share-arrive "Team"
+fault "Desk" online
+settle
+expect listed "Desk" "Team" MountPlaceTaken
+expect hearth "Team/f6.txt" file c6
+expect hearth "Team/f8.txt" absent
+expect device "Desk" "Team/f8.txt" file c7
+expect never-sent "Desk" delete-file

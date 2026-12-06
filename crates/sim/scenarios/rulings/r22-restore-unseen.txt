@@ -1,0 +1,27 @@
+# R22 parts 3 and 4 with a restore the guard never finds (contract 6.8: a
+# backup under a minute old restored after a crash, or the machine put back
+# from an image; review N10). The old lineage is served for good: the
+# device's cursor is ahead, an entry it made is answered 404 with no
+# marker, and the next entry made takes an id the device already holds.
+# Nothing is deleted on either side, and every content ends on both.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "old.txt" c1
+settle
+"Lap" create "since.txt" c3
+"Lap" edit "old.txt" c4
+run 60
+admin restore-unseen
+web mkdir "made-with-a-used-id"
+expect hearth-id-reused
+"Lap" edit "since.txt" c5
+settle
+expect hearth-holds c1
+expect hearth-holds c4
+expect hearth-holds c5
+expect device-holds "Lap" c1
+expect device-holds "Lap" c4
+expect device "Lap" "since.txt" file c5
+expect device "Lap" "made-with-a-used-id" folder

@@ -1,0 +1,25 @@
+# Quick seed 20837 of the model's seeds on sim-final d6c6115, shrunk and
+# written out with its settled points; the
+# ruling of 2026-12-02 on a mount's folder deleted on the device, point 2,
+# as the lead read it on this seed: what the person puts at the place of a
+# mount whose folder they removed, a file or a folder, full or empty, is
+# theirs. Desk lists the share mount_root_missing and the new empty folder
+# mount_place_taken, two items at one path; the world's judge took the
+# empty folder for the mount's (E49's rule for a mount that arrives or
+# moves) and called the second listing untrue.
+hearth-sync-scenario 2
+seed 20837
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=no perms=5 at-start=yes kind=share
+---
+web create "Team/f6.txt" c6
+settle
+fault "Desk" offline
+"Desk" delete "Team"
+"Desk" mkdir "Team"
+fault "Desk" online
+settle
+expect listed "Desk" "Team" MountRootMissing
+expect listed "Desk" "Team" MountPlaceTaken
+expect hearth "Team/f6.txt" file c6
+expect never-sent "Desk" delete-file

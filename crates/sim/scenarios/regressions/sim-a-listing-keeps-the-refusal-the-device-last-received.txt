@@ -1,0 +1,22 @@
+# Quick seed 21545 on sim-final 58460fd, shrunk and written out with its
+# settled points; the lead's ruling
+# (2026-12-04): a listing's reason is the refusal the device last received
+# for the item, true until its retry is due (R46). Lap is refused for a
+# lock; Hearth's own reason then changes to the scanner being down, and Lap
+# has not asked again: listed Locked is so. The world asked that the reason
+# stood on Hearth since the last settled point and called it untrue.
+hearth-sync-scenario 2
+seed 21545
+device "Lap" ext4 -18000
+---
+web mkdir "d1"
+admin refuse "d1/f8.txt" locked
+"Lap" create "d1/f8.txt" c7
+settle
+expect listed "Lap" "d1/f8.txt" Locked
+admin refuse "d1/f8.txt" scan_unavailable
+settle
+expect listed "Lap" "d1/f8.txt" Locked
+web create "other.txt" c2
+settle
+expect listed "Lap" "d1/f8.txt" Locked

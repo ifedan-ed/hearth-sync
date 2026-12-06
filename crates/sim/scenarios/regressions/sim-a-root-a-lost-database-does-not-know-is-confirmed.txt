@@ -1,0 +1,9 @@
+# Quick seeds 24253 and 23645 on sim-final 94c12d6 (the simulator's own): another folder takes the root's place, the database is then lost, and the engine sets itself up on that folder; the root comes back, and the engine asks whether it is its root. The host resumed that pause at every turn of the settle (20,000 steps of "paused: root"), and the person's go-on only resumed it too, since the root was there. Now the host resumes once for a root that came back, and the go-on makes a root the engine does not know its root.
+hearth-sync-scenario 2
+seed 24253
+device "Lap" ntfs +0
+---
+fault "Lap" root-replaced
+fault "Lap" db-deleted
+confirm "Lap"
+settle

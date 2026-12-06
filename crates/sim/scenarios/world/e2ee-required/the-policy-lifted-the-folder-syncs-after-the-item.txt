@@ -1,0 +1,26 @@
+# Contract (q), Hearth 30e598d8 (6.3, 6.6 rule 10): the home mount's feed
+# carries a `policy` item whenever the person's effective encryption
+# policy changes, and on it the device sends once again what it holds
+# refused `e2ee_required`. Lap's top folder "Secret" is refused and
+# listed; a round without the item sends no mkdir (nothing retries it on
+# a timer); the policy is lifted, the item comes, and the folder and its
+# file reach Hearth and Desk.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+---
+admin e2ee-required on
+"Lap" mkdir "Secret"
+"Lap" create "Secret/a.txt" c1
+settle
+expect listed "Lap" "Secret" E2eeRequired
+expect hearth "Secret" absent
+"Desk" create "other.txt" c2
+settle
+expect never-sent-in-round "Lap" mkdir
+admin e2ee-required off
+settle
+expect hearth "Secret/a.txt" file c1
+expect device "Desk" "Secret/a.txt" file c1
+expect lists-nothing "Lap"

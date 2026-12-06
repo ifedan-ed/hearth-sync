@@ -1,0 +1,243 @@
+# found: on 2f0eff8 (sim-fix with core-fix 8ba5f29 and model-fix feaf097), quick seed 20119 (the model's generator), not shrunk (the shrinker's candidates end in another cause):
+# Phone-1 pauses for a mass change (60 files under d12 edited on the web, "Local 64 of 70") and is confirmed; it downloads them. In a later round the web renames d12 to d13 and Desk deletes d12 (Desk pauses, is confirmed, and deletes the files on Hearth one by one). Phone-1 then removes 51 of those files from its disk, more than 50 and more than a quarter of the 67 synced, with no pause since that confirmation, though the person changed the place of every one of them after it (both judges: pause[World], 3.11[Model]).
+# fixed: passes every judge on core-fix b0e8897 (merged into sim-fix).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 20119
+device "Lap" ntfs +3600
+device "Desk" ext4 +46800
+device "Phone-1" ext4 +0
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "f3.txt" c1
+web create "d2/f4.txt" c2
+web create "d2/f5.txt" c3
+web create "d1/f6.txt" c4
+web create "d1/f7.txt" c5
+web create "d2/f8.txt" c6
+settle
+fault "Lap" skew -94608000
+fault "Lap" edit-after-rename 1 c7
+fault "Lap" drop 3
+admin empty-trash
+"Phone-1" create "d1/f9.txt" c8
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+fault "Lap" offline
+fault "Desk" offline
+fault "Phone-1" offline
+"Desk" create "d1/Nul.tar.gz" c9
+"Desk" rename "d1" "d10"
+"Lap" delete "d1"
+"Lap" mkdir "trailing "
+fault "Lap" online
+fault "Desk" online
+fault "Phone-1" online
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+fault "Lap" offline
+fault "Desk" offline
+fault "Phone-1" offline
+fault "Desk" crash 1
+web create "d2/f11.txt" c10
+web create "a>b" c11
+web delete "d2/f5.txt"
+web mkdir "d12"
+web create "d12/m0.txt" c12
+web create "d12/m1.txt" c13
+web create "d12/m2.txt" c14
+web create "d12/m3.txt" c15
+web create "d12/m4.txt" c16
+web create "d12/m5.txt" c17
+web create "d12/m6.txt" c18
+web create "d12/m7.txt" c19
+web create "d12/m8.txt" c20
+web create "d12/m9.txt" c21
+web create "d12/m10.txt" c22
+web create "d12/m11.txt" c23
+web create "d12/m12.txt" c24
+web create "d12/m13.txt" c25
+web create "d12/m14.txt" c26
+web create "d12/m15.txt" c27
+web create "d12/m16.txt" c28
+web create "d12/m17.txt" c29
+web create "d12/m18.txt" c30
+web create "d12/m19.txt" c31
+web create "d12/m20.txt" c32
+web create "d12/m21.txt" c33
+web create "d12/m22.txt" c34
+web create "d12/m23.txt" c35
+web create "d12/m24.txt" c36
+web create "d12/m25.txt" c37
+web create "d12/m26.txt" c38
+web create "d12/m27.txt" c39
+web create "d12/m28.txt" c40
+web create "d12/m29.txt" c41
+web create "d12/m30.txt" c42
+web create "d12/m31.txt" c43
+web create "d12/m32.txt" c44
+web create "d12/m33.txt" c45
+web create "d12/m34.txt" c46
+web create "d12/m35.txt" c47
+web create "d12/m36.txt" c48
+web create "d12/m37.txt" c49
+web create "d12/m38.txt" c50
+web create "d12/m39.txt" c51
+web create "d12/m40.txt" c52
+web create "d12/m41.txt" c53
+web create "d12/m42.txt" c54
+web create "d12/m43.txt" c55
+web create "d12/m44.txt" c56
+web create "d12/m45.txt" c57
+web create "d12/m46.txt" c58
+web create "d12/m47.txt" c59
+web create "d12/m48.txt" c60
+web create "d12/m49.txt" c61
+web create "d12/m50.txt" c62
+web create "d12/m51.txt" c63
+web create "d12/m52.txt" c64
+web create "d12/m53.txt" c65
+web create "d12/m54.txt" c66
+web create "d12/m55.txt" c67
+web create "d12/m56.txt" c68
+web create "d12/m57.txt" c69
+web create "d12/m58.txt" c70
+web create "d12/m59.txt" c71
+fault "Desk" online
+fault "Lap" online
+fault "Phone-1" online
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+fault "Phone-1" offline
+web edit "d12/m0.txt" c72
+web edit "d12/m1.txt" c73
+web edit "d12/m2.txt" c74
+web edit "d12/m3.txt" c75
+web edit "d12/m4.txt" c76
+web edit "d12/m5.txt" c77
+web edit "d12/m6.txt" c78
+web edit "d12/m7.txt" c79
+web edit "d12/m8.txt" c80
+web edit "d12/m9.txt" c81
+web edit "d12/m10.txt" c82
+web edit "d12/m11.txt" c83
+web edit "d12/m12.txt" c84
+web edit "d12/m13.txt" c85
+web edit "d12/m14.txt" c86
+web edit "d12/m15.txt" c87
+web edit "d12/m16.txt" c88
+web edit "d12/m17.txt" c89
+web edit "d12/m18.txt" c90
+web edit "d12/m19.txt" c91
+web edit "d12/m20.txt" c92
+web edit "d12/m21.txt" c93
+web edit "d12/m22.txt" c94
+web edit "d12/m23.txt" c95
+web edit "d12/m24.txt" c96
+web edit "d12/m25.txt" c97
+web edit "d12/m26.txt" c98
+web edit "d12/m27.txt" c99
+web edit "d12/m28.txt" c100
+web edit "d12/m29.txt" c101
+web edit "d12/m30.txt" c102
+web edit "d12/m31.txt" c103
+web edit "d12/m32.txt" c104
+web edit "d12/m33.txt" c105
+web edit "d12/m34.txt" c106
+web edit "d12/m35.txt" c107
+web edit "d12/m36.txt" c108
+web edit "d12/m37.txt" c109
+web edit "d12/m38.txt" c110
+web edit "d12/m39.txt" c111
+web edit "d12/m40.txt" c112
+web edit "d12/m41.txt" c113
+web edit "d12/m42.txt" c114
+web edit "d12/m43.txt" c115
+web edit "d12/m44.txt" c116
+web edit "d12/m45.txt" c117
+web edit "d12/m46.txt" c118
+web edit "d12/m47.txt" c119
+web edit "d12/m48.txt" c120
+web edit "d12/m49.txt" c121
+web edit "d12/m50.txt" c122
+web edit "d12/m51.txt" c123
+web edit "d12/m52.txt" c124
+web edit "d12/m53.txt" c125
+web edit "d12/m54.txt" c126
+web edit "d12/m55.txt" c127
+web edit "d12/m56.txt" c128
+web edit "d12/m57.txt" c129
+web edit "d12/m58.txt" c130
+web edit "d12/m59.txt" c131
+fault "Phone-1" online
+"Desk" edit "d12/m6.txt" c132
+"Lap" edit "d12/m58.txt" c133
+web rename "d2" "d12/d2"
+web edit "d12/m48.txt" c134
+"Lap" delete "d12/m17.txt"
+fault "Lap" online
+fault "Desk" online
+fault "Phone-1" online
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+fault "Lap" offline
+fault "Desk" offline
+"Phone-1" rename "d12/m54.txt" "trailing /m54.txt"
+web rename "d12/m28.txt" "trailing /m28.txt"
+"Desk" edit "d12/m0.txt" c135
+web edit "d12/m0.txt" c136
+web rename "d12" "d13"
+"Desk" delete "d12"
+fault "Desk" skew -94608000
+fault "Desk" in-use "trailing /m28.txt"
+"Desk" rename "f3.txt" "trailing /f3.txt"
+admin refuse "trailing /m28.txt" virus
+admin backend-edit "trailing /m28.txt" c137
+fault "Lap" online
+fault "Desk" online
+fault "Desk" in-use-end "trailing /m28.txt"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+

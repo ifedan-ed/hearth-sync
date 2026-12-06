@@ -1,0 +1,15 @@
+# Contract Q6: an entry moved into a folder that is then trashed.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "a"
+web mkdir "b"
+web create "a/f" c1
+settle
+fault "Lap" offline
+web rename "a/f" "b/f"
+web delete "b"
+fault "Lap" online
+settle

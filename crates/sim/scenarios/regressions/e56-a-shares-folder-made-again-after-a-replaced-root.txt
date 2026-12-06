@@ -1,0 +1,31 @@
+# E56 (docs/sim-findings.md), quick seed 20069 on 2f0eff8, shrunk: the
+# read-only share Team is held on both devices. While Lap is offline its
+# sync root is replaced by an empty folder without the marker; its
+# engine dies at its next start, comes back paused for the root, and the
+# person confirms the folder found there as the new root. R5: the folder
+# is then synced as after a lost database, and what is only on Hearth is
+# downloaded, so Lap makes Team again and holds the share (Desk keeps
+# what it made in the read-only share). The world's listing judge takes
+# MountRootMissing as true only where the device's person removed the
+# mount's folder while its history held it (the lead's ruling after
+# E56), never after a confirmed replaced root.
+hearth-sync-scenario 2
+seed 20069
+device "Lap" apfs -18000
+device "Desk" apfs +46800
+mount "Team" trash=no versions=yes perms=1 at-start=yes kind=share
+---
+web mkdir "d2"
+web mkdir "d3"
+fault "Lap" offline
+"Desk" create "Team/f7.txt" c4
+fault "Lap" root-replaced
+fault "Lap" crash 1
+fault "Lap" online
+confirm "Lap"
+settle
+expect device "Lap" "Team" folder
+expect hearth "Team/f7.txt" absent
+expect listed "Desk" "Team/f7.txt" ReadOnly
+expect device "Lap" "d2" folder
+expect lists-nothing "Lap"

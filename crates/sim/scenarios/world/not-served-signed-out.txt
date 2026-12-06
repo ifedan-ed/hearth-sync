@@ -1,0 +1,17 @@
+# Contract 14.1: Hearth answers every request of the device with the refusal
+# for "signed-out". The device stops and changes nothing on disk; served again and
+# connected again by the person, it converges.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ext4 +0
+---
+web create "a.txt" c1
+settle
+fault "Lap" signed-out
+web create "b.txt" c2
+"Lap" create "mine.txt" c3
+run 60
+fault "Lap" served
+confirm "Lap"
+settle

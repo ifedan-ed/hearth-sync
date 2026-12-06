@@ -1,0 +1,22 @@
+# The review of 2026-12-04, F4 (its scene), as the lead ruled it: the
+# person deletes a present share's folder (mount_root_missing); the share
+# leaves and the device is told; the share arrives again. The hold ended
+# with the mount: the return is an arrival, the folder is made again and
+# synced. The world's rule of f400ceb kept the hold through the leave and
+# reported the engine twice.
+hearth-sync-scenario 2
+seed 1
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+web create "Team/f6.txt" c6
+settle
+"Lap" delete "Team"
+settle
+admin share-leave "Team"
+settle
+admin share-arrive "Team"
+settle
+expect device "Lap" "Team/f6.txt" file c6
+expect hearth "Team/f6.txt" file c6
+expect never-sent "Lap" delete-file

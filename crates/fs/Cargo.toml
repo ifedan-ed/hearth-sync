@@ -7,5 +7,31 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+# The answer type the engine reads (`fs::Meta`) and the file id in it.
+hearth-sync-core = { path = "../core" }
+
+# Linux: statx, the one call that says whether a volume keeps a birth
+# time at all (std's metadata cannot tell "none" from an error), and
+# renameat2 with its flags for the probe, through rustix's safe wrappers.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs", "std"] }
+
+# Windows: the 128-bit file id (`FILE_ID_INFO`), which std does not
+# offer on a stable compiler, and `MoveFileExW` without replacing, the
+# rename the probe asks about.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+# macOS: `renameatx_np` with `RENAME_EXCL` and `RENAME_SWAP`, the calls
+# the probe asks whether the volume offers (std has neither); and, for the
+# tests, `statfs`, the name of the file system a test ran on.
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1.1", features = ["fs", "std"] }
+
+[dev-dependencies]
+# Scratch folders for the real-disk tests, made under the build directory.
+tempfile = "3"
+
 [lints]
 workspace = true

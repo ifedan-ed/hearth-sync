@@ -1,0 +1,19 @@
+# testDeleteDirectoryWithNewFile: the new file survives either way round.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "D"
+web create "D/old" c1
+settle
+fault "Lap" offline
+web delete "D"
+"Lap" create "D/new" c2
+fault "Lap" online
+settle
+fault "Desk" offline
+"Desk" delete "D"
+web create "D/new2" c3
+fault "Desk" online
+settle

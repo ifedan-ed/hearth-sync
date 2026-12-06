@@ -1,0 +1,12 @@
+# testLocalMoveDetection: a rename is a move, never a delete and an upload.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "A"
+web mkdir "B"
+web create "A/f.txt" c1
+settle
+"Lap" rename "A/f.txt" "B/g.txt"
+settle

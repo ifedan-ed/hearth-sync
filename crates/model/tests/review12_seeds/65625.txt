@@ -1,0 +1,144 @@
+hearth-sync-scenario 2
+seed 65625
+device "Lap" ntfs +3600
+device "Desk" ntfs +19800
+mount "Club" trash=yes versions=yes perms=5 at-start=yes kind=share
+---
+web mkdir "d12"
+web create "d12/m0.txt" c100
+web create "d12/m1.txt" c101
+web create "d12/m2.txt" c102
+web create "d12/m3.txt" c103
+web create "d12/m4.txt" c104
+web create "d12/m5.txt" c105
+web create "d12/m6.txt" c106
+web create "d12/m7.txt" c107
+web create "d12/m8.txt" c108
+web create "d12/m9.txt" c109
+web create "d12/m10.txt" c110
+web create "d12/m11.txt" c111
+web create "d12/m12.txt" c112
+web create "d12/m13.txt" c113
+web create "d12/m14.txt" c114
+web create "d12/m15.txt" c115
+web create "d12/m16.txt" c116
+web create "d12/m17.txt" c117
+web create "d12/m18.txt" c118
+web create "d12/m19.txt" c119
+web create "d12/m20.txt" c120
+web create "d12/m21.txt" c121
+web create "d12/m22.txt" c122
+web create "d12/m23.txt" c123
+web create "d12/m24.txt" c124
+web create "d12/m25.txt" c125
+web create "d12/m26.txt" c126
+web create "d12/m27.txt" c127
+web create "d12/m28.txt" c128
+web create "d12/m29.txt" c129
+web create "d12/m30.txt" c130
+web create "d12/m31.txt" c131
+web create "d12/m32.txt" c132
+web create "d12/m33.txt" c133
+web create "d12/m34.txt" c134
+web create "d12/m35.txt" c135
+web create "d12/m36.txt" c136
+web create "d12/m37.txt" c137
+web create "d12/m38.txt" c138
+web create "d12/m39.txt" c139
+web create "d12/m40.txt" c140
+web create "d12/m41.txt" c141
+web create "d12/m42.txt" c142
+web create "d12/m43.txt" c143
+web create "d12/m44.txt" c144
+web create "d12/m45.txt" c145
+web create "d12/m46.txt" c146
+web create "d12/m47.txt" c147
+web create "d12/m48.txt" c148
+web create "d12/m49.txt" c149
+web create "d12/m50.txt" c150
+web create "d12/m51.txt" c151
+web create "d12/m52.txt" c152
+web create "d12/m53.txt" c153
+web create "d12/m54.txt" c154
+web create "d12/m55.txt" c155
+web create "d12/m56.txt" c156
+web create "d12/m57.txt" c157
+web create "d12/m58.txt" c158
+web create "d12/m59.txt" c159
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+settle
+"Lap" delete "Club"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+settle
+"Desk" rename "d12" "Club/d15"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+settle

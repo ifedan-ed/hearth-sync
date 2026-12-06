@@ -1,0 +1,13 @@
+# N35: the person saves new bytes into a file whose upload is planned,
+# before its step. Hearth must end with the new bytes (I5: the upload is
+# announced with the hash read from the disk).
+hearth-sync-scenario 1
+seed 8
+device "Lap" ext4 +0
+device "Desk" ext4 +0
+---
+settle
+fault "Lap" race edit 1
+run 0
+"Lap" create "f.txt" c1
+settle

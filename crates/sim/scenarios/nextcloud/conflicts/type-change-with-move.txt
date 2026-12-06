@@ -1,0 +1,15 @@
+# testTypeConflictWithMove.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "d"
+web create "d/f" c1
+settle
+fault "Lap" offline
+"Lap" rename "d/f" "f"
+"Lap" retype "d" c2
+web edit "d/f" c3
+fault "Lap" online
+settle

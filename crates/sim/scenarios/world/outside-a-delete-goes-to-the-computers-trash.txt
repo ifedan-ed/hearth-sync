@@ -1,0 +1,32 @@
+# R52's outside-storage case (plan 3.17): an external storage has neither
+# trash nor versions, so what a delete or a replace made elsewhere takes
+# off the device goes to the computer's own trash: a file the web deletes,
+# a file the web replaces, and a file removed on the storage's far side,
+# which Hearth sees only when it scans (4, `prompt`). The world's judge
+# R52 holds every such removal to the trash, item by item.
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+mount "Ext" kind=external trash=no versions=no perms=31 at-start=yes
+---
+web create "Ext/del.txt" c1
+web create "Ext/rep.txt" c2
+web create "Ext/far.txt" c3
+web create "home.txt" c1
+settle
+"Lap" allow-mount "Ext"
+settle
+web delete "Ext/del.txt"
+web edit "Ext/rep.txt" c4
+admin backend-delete "Ext/far.txt"
+run 60
+expect device "Lap" "Ext/far.txt" file c3
+expect hearth "Ext/far.txt" file c3
+admin scan
+settle
+expect device "Lap" "Ext/del.txt" absent
+expect device "Lap" "Ext/rep.txt" file c4
+expect device "Lap" "Ext/far.txt" absent
+expect computer-trash "Lap" c1
+expect computer-trash "Lap" c2
+expect computer-trash "Lap" c3

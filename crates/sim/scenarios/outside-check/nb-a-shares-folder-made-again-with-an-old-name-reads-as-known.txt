@@ -1,0 +1,24 @@
+# Area (a), limit 2: on a volume without birth times the share's folder
+# made again holding a file under a name the share had reads as the known
+# folder: that file replaces the share's (an edit), the others read as
+# deleted.
+hearth-sync-scenario 2
+seed 0
+device "Lap" nfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/a.txt" c1
+web create "Team/b.txt" c2
+web create "Team/c.txt" c3
+settle
+"Lap" delete "Team"
+run 0
+"Lap" mkdir "Team"
+run 0
+"Lap" create "Team/a.txt" c9
+settle
+expect hearth "Team/a.txt" file c9
+expect hearth "Team/b.txt" absent
+expect hearth "Team/c.txt" absent
+expect device "Lap" "Team/a.txt" file c9
+expect lists-nothing "Lap"

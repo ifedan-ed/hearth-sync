@@ -1,0 +1,12 @@
+hearth-sync-scenario 2
+seed 69736
+device "Lap" ntfs +0
+---
+web create "n1" c2
+"Lap" copy "n1" "n2"
+admin backend-delete "n1"
+fault "Lap" offline
+"Lap" rename "n2" "Thumbs.db"
+"Lap" edit "Thumbs.db" c9
+"Lap" rename "Thumbs.db" "n4"
+settle

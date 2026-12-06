@@ -1,0 +1,24 @@
+# Quick seed 111, shrunk on the mutant `transfer-ignores-places` (review
+# 2026-12-01 P6: its second catcher, independent of the power cuts). On a
+# FAT device, whose names fold case, the person edits d3/README through
+# the spelling d3/readme while the web deletes d3/README and makes a new
+# file at that name. The device's records of the place (the old entry
+# leaving it, the new one arriving) wait in a batch not yet durable when
+# the edit's upload reads the file at that place: a transfer may go ahead
+# of a pending batch only when the batch gives or takes nothing the step
+# names (the durability boundary's rule 2, places included). Every judge
+# passes on the engine as it is.
+hearth-sync-scenario 2
+seed 111
+device "My:PC|with a name over thirty characters" fat +46800
+device "Phone-1" apfs +46800
+---
+web mkdir "d3"
+web create "d3/f4.txt" c1
+web create "f8.txt" c5
+settle
+"Phone-1" create "d3/README" c7
+settle
+"My:PC|with a name over thirty characters" edit "d3/readme" c11
+web delete "d3/README"
+web create "d3/README" c12

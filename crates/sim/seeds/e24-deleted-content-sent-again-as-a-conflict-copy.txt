@@ -1,0 +1,17 @@
+# found: on sim-fix c80e074 with core-fix 3082fbc and model-fix a7fee7d (quick set, seed 93, shrunk 44 -> 8 ops), as E24 in docs/sim-findings.md:
+# Lap's synced d2/f7.txt (c5) is retyped on the web while Lap's root vanishes; after the root is back, Lap sends c5 up again as a conflict copy, a content the web person replaced after seeing it (the model's I7; the world's judges pass).
+# fixed: passes every judge on core-fix 44859f5 (merged into sim-fix with core-fix 07600c4).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 93
+device "Lap" ext4 +46800
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "f6.txt" c4
+web create "d2/f7.txt" c5
+settle
+fault "Lap" online
+web retype "d2/f7.txt" c9
+fault "Lap" root-vanish

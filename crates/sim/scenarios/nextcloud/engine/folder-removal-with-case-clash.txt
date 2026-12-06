@@ -1,0 +1,12 @@
+# testFolderRemovalWithCaseClash.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "F"
+web create "F/x" c1
+web create "F/X" c2
+settle
+web delete "F"
+settle

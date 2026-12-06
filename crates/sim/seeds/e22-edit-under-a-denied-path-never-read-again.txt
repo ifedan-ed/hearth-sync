@@ -1,0 +1,21 @@
+# found: on sim-fix 0c6c53d with core-fix 67ef797 (quick set, seed 125), as E22 in docs/sim-findings.md:
+# a file edited while the engine was denied reading it: once the denial is lifted the engine never reads it again and settles with the old content's picture, listing nothing.
+# outcome: I8[Engine]+I10[Engine]+I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]
+# detail: n4 not converged: local Some("f5.txt") None, remote "f5.txt" Some(sha256:d65045da6e43..), base Some(sha256:d65045da6e43..)
+# status: fixed
+# fixed: passes with every judge on core-fix 2c4572a (E22)
+hearth-sync-scenario 1
+seed 125
+device "Lap" ext4 +0
+device "Desk" ext4 +3600
+device "Phone-1" apfs -18000
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web create "Team/f4.txt" c1
+web create "Team/f5.txt" c2
+settle
+web copy "Team/f5.txt" " "
+fault "Phone-1" deny "Team/f5.txt"
+"Phone-1" mkdir "Team/f6.txt"
+"Phone-1" edit "Team/f5.txt" c5
+settle

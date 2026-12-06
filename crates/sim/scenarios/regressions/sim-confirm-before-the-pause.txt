@@ -1,0 +1,82 @@
+# The simulator's own fault 17c: a confirm written on the line after the act
+# that makes the engine pause came before the engine had paused and was lost.
+# Seed 31 of the first quick set, in small.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "d7"
+web create "d7/m1.txt" c1
+web create "d7/m2.txt" c2
+web create "d7/m3.txt" c3
+web create "d7/m4.txt" c4
+web create "d7/m5.txt" c5
+web create "d7/m6.txt" c6
+web create "d7/m7.txt" c7
+web create "d7/m8.txt" c8
+web create "d7/m9.txt" c9
+web create "d7/m10.txt" c10
+web create "d7/m11.txt" c11
+web create "d7/m12.txt" c12
+web create "d7/m13.txt" c13
+web create "d7/m14.txt" c14
+web create "d7/m15.txt" c15
+web create "d7/m16.txt" c16
+web create "d7/m17.txt" c17
+web create "d7/m18.txt" c18
+web create "d7/m19.txt" c19
+web create "d7/m20.txt" c20
+web create "d7/m21.txt" c21
+web create "d7/m22.txt" c22
+web create "d7/m23.txt" c23
+web create "d7/m24.txt" c24
+web create "d7/m25.txt" c25
+web create "d7/m26.txt" c26
+web create "d7/m27.txt" c27
+web create "d7/m28.txt" c28
+web create "d7/m29.txt" c29
+web create "d7/m30.txt" c30
+web create "d7/m31.txt" c31
+web create "d7/m32.txt" c32
+web create "d7/m33.txt" c33
+web create "d7/m34.txt" c34
+web create "d7/m35.txt" c35
+web create "d7/m36.txt" c36
+web create "d7/m37.txt" c37
+web create "d7/m38.txt" c38
+web create "d7/m39.txt" c39
+web create "d7/m40.txt" c40
+web create "d7/m41.txt" c41
+web create "d7/m42.txt" c42
+web create "d7/m43.txt" c43
+web create "d7/m44.txt" c44
+web create "d7/m45.txt" c45
+web create "d7/m46.txt" c46
+web create "d7/m47.txt" c47
+web create "d7/m48.txt" c48
+web create "d7/m49.txt" c49
+web create "d7/m50.txt" c50
+web create "d7/m51.txt" c51
+web create "d7/m52.txt" c52
+web create "d7/m53.txt" c53
+web create "d7/m54.txt" c54
+web create "d7/m55.txt" c55
+web create "d7/m56.txt" c56
+web create "d7/m57.txt" c57
+web create "d7/m58.txt" c58
+web create "d7/m59.txt" c59
+web create "d7/m60.txt" c60
+web create "d7/m61.txt" c61
+web create "d7/m62.txt" c62
+web create "d7/m63.txt" c63
+web create "d7/m64.txt" c64
+web create "d7/m65.txt" c65
+web create "d7/m66.txt" c66
+web create "d7/m67.txt" c67
+web create "d7/m68.txt" c68
+web create "d7/m69.txt" c69
+web create "d7/m70.txt" c70
+settle
+"Lap" delete "d7"
+confirm "Lap"
+settle

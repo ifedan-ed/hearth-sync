@@ -1,0 +1,14 @@
+# Quick seed 21264 on sim-final 58460fd, shrunk. R14: the engine's names are
+# told as the volume compares names, so on a volume that folds case a
+# person's N5.HEARTHTMP is an engine name and is never synced. The world's
+# comparison of the trees knew the suffix by its bytes only and reported the
+# folder as on the device, not on Hearth.
+hearth-sync-scenario 2
+seed 21264
+device "Lap" apfs -18000
+mount "Team" trash=yes versions=yes perms=7 at-start=yes kind=share
+---
+web mkdir "Team/n1"
+settle
+"Lap" rename "Team/n1" "Team/n5.hearthtmp"
+"Lap" rename "Team/n5.hearthtmp" "Team/N5.HEARTHTMP"

@@ -1,0 +1,19 @@
+# The simulator's own fault (quick seeds 7015, 20139, 20383 on 2f0eff8):
+# another program writes into a file while the engine holds it under its
+# temporary name during a download's swap (`fault edit-after-rename`).
+# The engine puts the download in place and keeps the program's content
+# as a conflict copy in that one step, and the adapter recorded the step
+# as one disk change: the model found two visible changes in one step
+# ("runner rule"). The step is now recorded in two, split at the
+# program's write (`SimDisk::take_moment`).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" edit-after-rename 1 c2
+web edit "f.txt" c3
+settle
+expect hearth "f.txt" file c3
+expect device "Lap" "f.txt" file c3

@@ -1,0 +1,24 @@
+# E33: a folder the engine makes must last a power cut like any other
+# change it records as synced (3.7's flush of the folder a name arrives in).
+# The web makes an empty folder `e`; the device makes it, and its mount's
+# folder `Team` at its first sync, and records both as synced. The root's
+# disk is then cut off (a power cut for it) and comes back. A folder whose
+# making was never flushed into its parent is gone: the engine reads the
+# missing `e` as the person's delete and deletes it on Hearth, and lists
+# the missing `Team` as its mount's folder missing for good. Neither
+# person deleted anything: both folders must be on the device and on
+# Hearth after the settle.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web mkdir "e"
+settle
+fault "Lap" root-vanish
+fault "Lap" root-back
+settle
+expect device "Lap" "e" folder
+expect hearth "e" folder
+expect device "Lap" "Team" folder
+expect lists-nothing "Lap"

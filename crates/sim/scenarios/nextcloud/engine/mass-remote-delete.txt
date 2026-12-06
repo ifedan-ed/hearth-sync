@@ -1,0 +1,73 @@
+# testRemoveAllFilesWithoutNextcloudCmd, testAllFilesDeletedKeep: a mass delete on Hearth pauses until confirmed.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "M"
+web create "M/f0.txt" c100
+web create "M/f1.txt" c101
+web create "M/f2.txt" c102
+web create "M/f3.txt" c103
+web create "M/f4.txt" c104
+web create "M/f5.txt" c105
+web create "M/f6.txt" c106
+web create "M/f7.txt" c107
+web create "M/f8.txt" c108
+web create "M/f9.txt" c109
+web create "M/f10.txt" c110
+web create "M/f11.txt" c111
+web create "M/f12.txt" c112
+web create "M/f13.txt" c113
+web create "M/f14.txt" c114
+web create "M/f15.txt" c115
+web create "M/f16.txt" c116
+web create "M/f17.txt" c117
+web create "M/f18.txt" c118
+web create "M/f19.txt" c119
+web create "M/f20.txt" c120
+web create "M/f21.txt" c121
+web create "M/f22.txt" c122
+web create "M/f23.txt" c123
+web create "M/f24.txt" c124
+web create "M/f25.txt" c125
+web create "M/f26.txt" c126
+web create "M/f27.txt" c127
+web create "M/f28.txt" c128
+web create "M/f29.txt" c129
+web create "M/f30.txt" c130
+web create "M/f31.txt" c131
+web create "M/f32.txt" c132
+web create "M/f33.txt" c133
+web create "M/f34.txt" c134
+web create "M/f35.txt" c135
+web create "M/f36.txt" c136
+web create "M/f37.txt" c137
+web create "M/f38.txt" c138
+web create "M/f39.txt" c139
+web create "M/f40.txt" c140
+web create "M/f41.txt" c141
+web create "M/f42.txt" c142
+web create "M/f43.txt" c143
+web create "M/f44.txt" c144
+web create "M/f45.txt" c145
+web create "M/f46.txt" c146
+web create "M/f47.txt" c147
+web create "M/f48.txt" c148
+web create "M/f49.txt" c149
+web create "M/f50.txt" c150
+web create "M/f51.txt" c151
+web create "M/f52.txt" c152
+web create "M/f53.txt" c153
+web create "M/f54.txt" c154
+web create "M/f55.txt" c155
+web create "M/f56.txt" c156
+web create "M/f57.txt" c157
+web create "M/f58.txt" c158
+web create "M/f59.txt" c159
+settle
+web delete "M"
+run 300
+confirm "Lap"
+confirm "Desk"
+settle

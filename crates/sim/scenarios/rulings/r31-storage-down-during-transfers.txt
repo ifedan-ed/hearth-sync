@@ -1,0 +1,21 @@
+# R31: a share's storage is down during transfers. The mount stays listed:
+# the device lists nothing as no longer shared, the other mount converges, and
+# the share converges when the storage is back.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web create "Team/a" c11
+web create "mine" c1
+admin storage-down "Team"
+"Lap" create "Team/up" c3
+run 300
+expect device "Lap" "mine" file c1
+expect device "Lap" "Team" folder
+expect device "Lap" "Team/up" file c3
+admin storage-up "Team"
+settle
+expect device "Lap" "Team/a" file c11
+expect hearth "Team/up" file c3
+expect lists-nothing "Lap"

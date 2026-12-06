@@ -1,0 +1,9 @@
+# testFileUpload (chunking): a file larger than one request goes in a session.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+"Lap" create "big" c11
+settle

@@ -1,0 +1,15 @@
+# found: on sim-fix bcdeee8 (core-fix 9bb3836), from quick seed 172, written by hand, as E46 in docs/sim-findings.md:
+# Hearth renames the folder Thumbs.db (an ignored name) to Shown: the file in it never comes down to the device and nothing is listed.
+# fixed: passes every judge with core-fix 95c2e73 (the engine) and model-fix 0211a43 (MR-E46) merged into sim-fix.
+# outcome: pass
+# detail: expected the model's settled outcome: nothing; found a folder
+# status: fixed
+hearth-sync-scenario 1
+seed 172
+device "Work" ext4 +19800
+---
+web mkdir "Thumbs.db"
+web create "Thumbs.db/Report.pdf" c1
+settle
+web rename "Thumbs.db" "Shown"
+settle

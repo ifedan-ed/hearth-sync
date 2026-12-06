@@ -1,0 +1,17 @@
+# Contract 6.10: gone trashed, then an upsert of the same id; a folder comes
+# back with list.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" apfs +0
+---
+web mkdir "d"
+web create "d/a.txt" c1
+web create "single.txt" c2
+settle
+web delete "d"
+web delete "single.txt"
+settle
+web restore "d"
+web restore "single.txt"
+settle

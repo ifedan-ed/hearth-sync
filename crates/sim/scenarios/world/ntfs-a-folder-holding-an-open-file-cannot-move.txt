@@ -1,0 +1,22 @@
+# The engine's NTFS ruling (core-fix 1c82f71) and the model's trace for it
+# (model-fix 7c9d85e): NTFS refuses to move a folder while a file below it
+# is open without delete sharing. The web renames the synced folder d
+# while a program on Win holds d/f.txt open: Win's move of the folder is
+# refused in_use and waits; once the program closes the file, the folder
+# moves and the device converges on Hearth's tree, nothing lost.
+hearth-sync-scenario 1
+seed 0
+device "Win" ntfs +0
+---
+web mkdir "d"
+web create "d/f.txt" c1
+web create "d/g.txt" c2
+settle
+fault "Win" in-use "d/f.txt"
+web rename "d" "e"
+run 30
+fault "Win" in-use-end "d/f.txt"
+settle
+expect device "Win" "e/f.txt" file c1
+expect device "Win" "e/g.txt" file c2
+expect device "Win" "d" absent

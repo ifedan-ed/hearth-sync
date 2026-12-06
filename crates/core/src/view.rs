@@ -21,8 +21,35 @@ pub struct Place {
     pub name: String,
 }
 
+/// The first node of `set` met going up the local tree from `start`
+/// (itself included): where an item missing, not yet confirmed, stands on
+/// the way to a node's place on disk. The planner and the executor both
+/// ask it, so neither acts on a place the disk may no longer have.
+///
+/// # Errors
+///
+/// The store's, from its reads (`Io`, `Corrupt`).
+pub fn local_ancestor_in(
+    store: &dyn Store,
+    start: NodeId,
+    set: &BTreeSet<NodeId>,
+) -> StoreResult<Option<NodeId>> {
+    let mut cur = Some(start);
+    while let Some(c) = cur {
+        if set.contains(&c) {
+            return Ok(Some(c));
+        }
+        cur = store.node(c)?.and_then(|r| r.local).and_then(|l| l.parent);
+    }
+    Ok(None)
+}
+
 /// The node of the folder at a path of text components under the sync
 /// root, by the local tree, if every component is held locally.
+///
+/// # Errors
+///
+/// The store's, from its reads (`Io`, `Corrupt`).
 pub fn local_node_at(
     store: &dyn Store,
     root: NodeId,
@@ -40,6 +67,7 @@ pub fn local_node_at(
 }
 
 /// The local place of a node, from its local picture.
+#[must_use]
 pub fn local_place(rec: &NodeRecord) -> Option<Place> {
     let l = rec.local.as_ref()?;
     Some(Place {
@@ -49,6 +77,7 @@ pub fn local_place(rec: &NodeRecord) -> Option<Place> {
 }
 
 /// The base's place of a node.
+#[must_use]
 pub fn base_place(rec: &NodeRecord) -> Option<Place> {
     let s = rec.synced.as_ref()?;
     Some(Place {
@@ -61,6 +90,10 @@ pub fn base_place(rec: &NodeRecord) -> Option<Place> {
 /// parent, and its name. A mount's root sits where the mount's path says
 /// (its last part is the name the person sees). None when the parent is
 /// not known yet, or the mount's folder above is not on disk yet.
+///
+/// # Errors
+///
+/// The store's, from its reads (`Io`, `Corrupt`).
 pub fn remote_place(
     store: &dyn Store,
     mounts: &BTreeMap<MountId, MountRow>,
@@ -71,33 +104,34 @@ pub fn remote_place(
     let Some(r) = rec.remote.as_ref() else {
         return Ok(None);
     };
-    match &r.parent {
-        Some(p) => Ok(store.node_by_remote(p)?.map(|pn| Place {
+    if let Some(p) = &r.parent {
+        Ok(store.node_by_remote(p)?.map(|pn| Place {
             parent: Some(pn),
             name: r.name.clone(),
-        })),
-        None => {
-            let Some(m) = mounts.get(&r.mount) else {
-                return Ok(None);
-            };
-            match m.local_path.split_last() {
-                None => Ok(Some(Place {
-                    parent: None,
-                    name: String::new(),
-                })),
-                Some((last, above)) => {
-                    Ok(local_node_at(store, root, above, rules)?.map(|pn| Place {
-                        parent: Some(pn),
-                        name: to_nfc(last),
-                    }))
-                }
-            }
+        }))
+    } else {
+        let Some(m) = mounts.get(&r.mount) else {
+            return Ok(None);
+        };
+        match m.local_path.split_last() {
+            None => Ok(Some(Place {
+                parent: None,
+                name: String::new(),
+            })),
+            Some((last, above)) => Ok(local_node_at(store, root, above, rules)?.map(|pn| Place {
+                parent: Some(pn),
+                name: to_nfc(last),
+            })),
         }
     }
 }
 
 /// The path of a node under the sync root, by its local picture's parents.
 /// None if the node or a folder above has no local picture.
+///
+/// # Errors
+///
+/// The store's, from its reads (`Io`, `Corrupt`).
 pub fn local_path(store: &dyn Store, node: NodeId) -> StoreResult<Option<LocalPath>> {
     let mut parts: Vec<LocalName> = Vec::new();
     let mut cur = Some(node);
@@ -126,6 +160,10 @@ pub fn local_path(store: &dyn Store, node: NodeId) -> StoreResult<Option<LocalPa
 /// The path, as text components, where Hearth has a node under the sync
 /// root (the mount's path, then the names below its root). None while a
 /// parent is unknown.
+///
+/// # Errors
+///
+/// The store's, from its reads (`Io`, `Corrupt`).
 pub fn remote_path(
     store: &dyn Store,
     mounts: &BTreeMap<MountId, MountRow>,
@@ -142,23 +180,20 @@ pub fn remote_path(
         let Some(r) = rec.remote else {
             return Ok(None);
         };
-        match r.parent {
-            Some(p) => {
-                parts.push(r.name.clone());
-                cur = match store.node_by_remote(&p)? {
-                    Some(pn) => store.node(pn)?,
-                    None => return Ok(None),
-                };
+        if let Some(p) = r.parent {
+            parts.push(r.name.clone());
+            cur = match store.node_by_remote(&p)? {
+                Some(pn) => store.node(pn)?,
+                None => return Ok(None),
+            };
+        } else {
+            let Some(m) = mounts.get(&r.mount) else {
+                return Ok(None);
+            };
+            for c in m.local_path.iter().rev() {
+                parts.push(c.clone());
             }
-            None => {
-                let Some(m) = mounts.get(&r.mount) else {
-                    return Ok(None);
-                };
-                for c in m.local_path.iter().rev() {
-                    parts.push(c.clone());
-                }
-                break;
-            }
+            break;
         }
     }
     parts.reverse();
@@ -180,10 +215,19 @@ pub enum Exclusion {
     /// It is below the top of an end-to-end encrypted folder, which this
     /// version does not sync into (sync-api.md 15.2).
     E2ee,
+    /// It is below the folder of a mount that has left (R6), by one of its
+    /// pictures' parents: shut out like an unselected folder when Hearth
+    /// does not hold it, planned as any item when Hearth does (the
+    /// planner's answer only; `exclusion` here does not give it).
+    Departed,
 }
 
 /// Whether a node is out of sync by selection or encryption, by either
 /// side's parents.
+///
+/// # Errors
+///
+/// The store's, from its reads (`Io`, `Corrupt`).
 pub fn exclusion(
     store: &dyn Store,
     unselected: &BTreeSet<NodeId>,
@@ -222,6 +266,10 @@ pub fn exclusion(
 
 /// Whether Hearth's item is matched by the ignore rules at its path
 /// (ignored items are never downloaded: 3.14).
+///
+/// # Errors
+///
+/// The store's, from its reads (`Io`, `Corrupt`).
 pub fn remote_ignored(
     store: &dyn Store,
     mounts: &BTreeMap<MountId, MountRow>,

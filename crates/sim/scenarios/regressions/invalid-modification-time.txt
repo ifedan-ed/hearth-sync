@@ -1,0 +1,16 @@
+# Nextcloud: the invalid modification time breakage. Mtimes at zero, decades ahead and a year back never block or loop.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+"Lap" create "a" c1
+"Lap" create "b" c2
+"Lap" create "c" c3
+settle
+"Lap" touch "a" zero
+"Lap" touch "b" future
+"Lap" touch "c" past
+settle
+"Desk" edit "a" c4
+settle

@@ -1,0 +1,31 @@
+# The lead's ruling of 2026-12-02 (docs/model-needs.md, `mount_root_missing`):
+# the person deletes the folder of a share synced on Lap. Nothing is sent
+# (sync-api 5.2: a mount's root is never deleted, 403 `mount_root`), nothing
+# in the share is deleted on Hearth, nothing of it is downloaded back, and
+# Lap lists the mount MountRootMissing at its place on Hearth; when Hearth
+# moves the mount, the listing follows it there and nothing comes back.
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=no versions=no perms=31 at-start=yes kind=share
+---
+web create "Team/f1.txt" c1
+web mkdir "Team/d"
+web create "Team/d/f2.txt" c2
+settle
+"Lap" delete "Team"
+settle
+expect never-sent "Lap" delete-folder
+expect never-sent "Lap" delete-file
+expect hearth "Team/f1.txt" file c1
+expect hearth "Team/d/f2.txt" file c2
+expect device "Lap" "Team" absent
+expect listed "Lap" "Team" MountRootMissing
+admin mount-move "Team" "Moved"
+web create "Moved/f3.txt" c3
+settle
+expect hearth "Moved/f1.txt" file c1
+expect hearth "Moved/f3.txt" file c3
+expect device "Lap" "Moved" absent
+expect device "Lap" "Team" absent
+expect listed "Lap" "Moved" MountRootMissing
