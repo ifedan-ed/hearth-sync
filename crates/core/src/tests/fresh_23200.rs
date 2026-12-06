@@ -11,17 +11,32 @@
 //!   power cut then kept the removal and lost the rows, which still named
 //!   the file the next start would resume from.
 //!
+//! - Seeds 24188 and 23408: a process that dies after the person
+//!   confirmed a new instance and before its first mounts answer starts
+//!   again over a store with no mount rows and its nodes under their
+//!   mounts' ids, as E49 makes it on purpose. The engine was right; the
+//!   consistency check's "every node of a mount the store has" was not,
+//!   for that window (the lead's ruling of 2026-12-06).
+//! - Seed 23415: a share's folder removed on the device, the person's own
+//!   folder made at its place, and Hearth deletes a file of the share:
+//!   its node keeps only its base, inside the listed share's folder. The
+//!   engine keeps the base (R55: a put-back of the folder takes Hearth's
+//!   deletion by it); I8's coverage did not look up the base (the lead's
+//!   ruling of 2026-12-06).
+//!
 //! Every world here has the witness of the store's durability on its disk
 //! and Hearth (`setup`, `new_store`): the witness fails a run whose call
 //! goes ahead of a batch it depends on.
 
 use super::*;
-use crate::engine::{Event, StepOutcome};
+use crate::engine::{Event, PauseReason, StepOutcome};
 use crate::env::Clock;
 use crate::names::LocalPath;
-use crate::store::Store;
+use crate::ids::{MountId, NodeId};
+use crate::store::{Store, Write};
+use crate::testkit::{FakeRemote, Settled, Watched, run_to_idle};
 use crate::testkit::Fault;
-use crate::tree::{OpKind, OpState};
+use crate::tree::{OpKind, OpState, ProblemKind};
 
 /// Seeds 23805 (an upload with a session) and 23589 (a small file's
 /// replace): the write of an edited file was refused once for a moment
@@ -99,4 +114,157 @@ fn fresh_23805_a_resync_from_a_transfer_step_clears_another_downloads_temp_after
         }
         assert!(met > 0, "the scene was never met for {first}");
     }
+}
+
+/// Seeds 24188 and 23408: a new instance (the same files, the same mount
+/// ids) is confirmed, and the process dies before the new instance's first
+/// mounts answer. The store is E49's window: no mount row, every node under
+/// its mount's id. It is consistent, and the start over it converges and
+/// loses nothing. Before the ruling the check named every node: "its
+/// mount home is not in the store".
+#[test]
+fn fresh_24188_a_crash_between_a_confirmed_new_instance_and_its_mounts_answer() {
+    let (mut w, e) = synced(
+        24_188,
+        VolumeRules::LINUX,
+        &[(&["a.txt"], b"a"), (&["d", "b.txt"], b"b")],
+    );
+    w.fs.write(&["local-only.txt"], b"mine");
+    let mut rebuilt = FakeRemote::new();
+    rebuilt.client_write(&["a.txt"], b"a");
+    rebuilt.client_write(&["d", "b.txt"], b"b");
+    w.remote = Watched::new(rebuilt);
+    w.remote.instance = "instance-2".into();
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    assert!(
+        matches!(r, Settled::Paused(PauseReason::InstanceChanged { .. })),
+        "{r:?}"
+    );
+    e.confirm_new_instance().expect("no store failure");
+    // The crash: the next start finds what is durable (the confirm is).
+    let store = e.into_store();
+    assert!(store.mounts().expect("readable").is_empty(), "E49's window");
+    let c = check_consistency(&store).expect("readable");
+    assert!(c.is_empty(), "I11 in E49's window: {c:#?}");
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"a", b"b", b"mine"]);
+}
+
+/// The twin: with mounts in the store, a node under a mount it does not
+/// have is still named. Only E49's window, no mount at all, waits.
+#[test]
+fn fresh_24188_twin_a_node_of_a_mount_not_held_is_named_while_mounts_are_there() {
+    let (_, e) = synced(24_189, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    let mut store = e.into_store();
+    let orphan = store
+        .all_nodes()
+        .expect("readable")
+        .into_iter()
+        .find(|n| *n != NodeId(0))
+        .expect("a node");
+    store
+        .apply(vec![Write::PutNode(orphan, MountId("gone".into()))])
+        .expect("applied");
+    let c = check_consistency(&store).expect("readable");
+    assert!(
+        c.iter().any(|x| x.contains("its mount gone is not in the store")),
+        "{c:#?}"
+    );
+}
+
+/// The share `Team` synced with `p2` and `p3`.
+fn synced_team(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::MACOS);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "p2"], b"p2");
+    w.remote.client_write(&["Team", "p3"], b"p3");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// Seed 23415: the person removes the share's folder and makes a folder
+/// of their own at its place; Hearth deletes `Team/p3`; in every order the
+/// engine hears of it. Both listings stand, `p3`'s node keeps its base
+/// alone, inside the listed share's folder, and I8 holds. Before the
+/// ruling I8 named it: "not converged: local false, remote false, base
+/// true".
+#[test]
+fn fresh_23415_a_file_hearth_deletes_in_a_removed_shares_folder_is_covered_by_its_listing() {
+    for order in 0..3u8 {
+        let (mut w, mut e) = synced_team(23_415 + u64::from(order));
+        match order {
+            0 => {
+                w.remote.client_delete(&["Team", "p3"]);
+                w.fs.remove(&["Team"]);
+                w.fs.mkdir_all(&["Team"]);
+            }
+            1 => {
+                w.fs.remove(&["Team"]);
+                w.fs.mkdir_all(&["Team"]);
+                e.notify(Event::FolderChanged(LocalPath::root()));
+                settle(&mut w, &mut e);
+                w.remote.client_delete(&["Team", "p3"]);
+            }
+            _ => {
+                w.fs.remove(&["Team"]);
+                w.fs.mkdir_all(&["Team"]);
+                w.remote.client_delete(&["Team", "p3"]);
+                e.notify(Event::RemoteHint);
+                settle(&mut w, &mut e);
+            }
+        }
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        let obs = e.observe().expect("observable");
+        let listed: Vec<_> = obs.problems.iter().map(|p| (p.kind, p.path.clone())).collect();
+        assert_eq!(
+            listed,
+            vec![
+                (ProblemKind::MountRootMissing, "Team".to_owned()),
+                (ProblemKind::MountPlaceTaken, "Team".to_owned()),
+            ],
+            "order {order}"
+        );
+        assert!(
+            obs.nodes
+                .iter()
+                .any(|n| n.local.is_none() && n.remote.is_none() && n.synced.is_some()),
+            "order {order}: the base of p3 is kept (R55)"
+        );
+        let v = guarantees::i8_converged(&obs);
+        assert!(v.is_empty(), "order {order}: I8: {v:#?}");
+        assert!(w.remote.read_path(&["Team", "p2"]).is_some(), "order {order}");
+        assert_nothing_lost(&w, &[b"p2"]);
+    }
+}
+
+/// The twin: a node with its base alone whose base is in no listed folder
+/// is not converged, and I8 says so, a listing elsewhere notwithstanding.
+#[test]
+fn fresh_23415_twin_a_base_alone_outside_any_listed_folder_fails_i8() {
+    let (mut w, mut e) = synced(23_418, VolumeRules::LINUX, &[(&["d", "f.txt"], b"f"), (&["e", "g.txt"], b"g")]);
+    w.fs.denied.push(LocalPath::from_strs(&["e"]));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["e"])));
+    settle(&mut w, &mut e);
+    let mut obs = e.observe().expect("observable");
+    assert!(!obs.problems.is_empty(), "a listing elsewhere: {:?}", obs.problems);
+    let f = obs
+        .nodes
+        .iter_mut()
+        .find(|n| n.local.as_ref().is_some_and(|l| l.name.as_str() == Some("f.txt")))
+        .expect("f.txt");
+    f.local = None;
+    f.remote = None;
+    let node = f.node;
+    let v = guarantees::i8_converged(&obs);
+    assert!(
+        v.iter().any(|x| x.detail.starts_with(&format!("{node} not converged"))),
+        "{v:#?}"
+    );
 }
