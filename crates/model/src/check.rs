@@ -2781,8 +2781,8 @@ impl Removal<'_> {
     }
 
     /// R55's protected case, file by file: a file Hearth never received
-    /// (no synced row at its path holds its content: a new file, an
-    /// unsent edit) that this step took from its path, or wrote another
+    /// (no synced row at its path, nor the row it stood for when its
+    /// person moved it, holds its content: a new file, an unsent edit) that this step took from its path, or wrote another
     /// content over, while its bytes went to no new place: not to another
     /// name on the disk that did not hold them before (a move, a conflict
     /// copy), not to a temporary name, `recovered/` or the computer's
@@ -2815,7 +2815,17 @@ impl Removal<'_> {
             .filter_map(|(p, k)| {
                 let h = k.hash()?;
                 let still = a.tree.hash_at(p) == Some(h);
-                let synced_here = b.synced.hash_at(&nfc_path(p)) == Some(h);
+                // Hearth received it: the synced row at its path holds
+                // it, or the row the file stood for when its person moved
+                // it (a rename not yet sent, of the file or a folder above
+                // it: span 0's seed 1553, Desk's `D2` renamed to `d20`
+                // offline and deleted on the web).
+                let synced_here = b.synced.hash_at(&nfc_path(p)) == Some(h)
+                    || self
+                        .history
+                        .rows_when_moved(self.device, p)
+                        .iter()
+                        .any(|(_, held)| held == h);
                 (!still && !synced_here && now.contains(h) && !new_place(h)).then(|| {
                     violation(
                         Guarantee::I1,
@@ -2875,6 +2885,14 @@ impl Removal<'_> {
     /// as before. A content Hearth never received (a local edit, a new
     /// file) has no such row and is judged as before: kept by a conflict
     /// copy or put back (I2).
+    ///
+    /// The device's file may already have left its name for the engine's
+    /// temporary place in an earlier step, the removal then cut by a
+    /// crash and finished after the restart (the simulator's
+    /// `races/crash-to-computer-trash-*`, M12): it stands for the entry by
+    /// the names it was taken from when it entered that place
+    /// ([`Self::taken_into_temporary`]), since its name may hold the
+    /// person's new file by then.
     fn changed_on_hearth(
         &self,
         h: &Hash,
@@ -2885,17 +2903,57 @@ impl Removal<'_> {
     ) -> Option<EntryId> {
         let listings = Listings::of(a);
         let hearth = &before.server.tree;
+        let taken_from = self.taken_into_temporary(h);
         entries.iter().find_map(|(id, row)| {
             let place = hearth.path_of(*id);
             let still = place.is_some_and(|p| hearth.hash_at(p) == Some(h));
             let standing = paths
                 .iter()
+                .copied()
+                .chain(taken_from.iter().copied())
                 .any(|q| self.file_of_entry(*id, row, q, &listings, place));
             let outside = before
                 .device(self.device)
                 .is_some_and(|b| before.server.on_outside_storage(&b.synced, row, *id));
             (!still && standing && !outside).then_some(*id)
         })
+    }
+
+    /// The names on this device that content `h` was taken from in the
+    /// step at which it last entered the engine's temporary place, when
+    /// it is there before this step; empty otherwise. A file the engine
+    /// moved to its temporary name (3.7 step 4) is still the file of the
+    /// entry it was moved for: the name it left tells which, whatever
+    /// the person put at that name since (a crash between the move and
+    /// the end of the removal, M12).
+    fn taken_into_temporary(&self, h: &Hash) -> Vec<&String> {
+        let held = |s: &Snapshot| {
+            s.device(self.device)
+                .is_some_and(|d| d.temporary.contains(h))
+        };
+        if !held(self.trace.before(self.step)) {
+            return Vec::new();
+        }
+        // The latest step before this one at which `h` entered the
+        // temporary place; the names it left on the disk in that step.
+        (0..self.step)
+            .rev()
+            .find(|&j| held(&self.trace.steps[j].after) && !held(self.trace.before(j)))
+            .and_then(|j| {
+                let (b, a) = (
+                    self.trace.before(j).device(self.device)?,
+                    self.trace.steps[j].after.device(self.device)?,
+                );
+                Some(
+                    b.tree
+                        .entries
+                        .iter()
+                        .filter(|(p, k)| k.hash() == Some(h) && a.tree.hash_at(p) != Some(h))
+                        .map(|(p, _)| p)
+                        .collect(),
+                )
+            })
+            .unwrap_or_default()
     }
 
     /// The entry whose backend act R52 (R54) accepts this removal for: on a

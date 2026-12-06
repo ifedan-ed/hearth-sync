@@ -384,6 +384,78 @@ fn source_of_truth_a_web_delete_lets_the_copy_go_whatever_hearth_kept() {
     clean(&deleted_on_the_web(2), Guarantee::I1);
 }
 
+/// M12 (the simulator's `races/crash-to-computer-trash-*`): Hearth
+/// deletes `Team/f`; the engine moves the device's file to its temporary
+/// name to remove it, the process dies, the person makes a new file at
+/// the name, and the engine, restarted, removes the temporary copy. On a
+/// share of the primary storage the synced content goes by the owner's
+/// ruling of 2026-12-06 (R56: a `deleted` report follows Hearth with no
+/// trash copy), as it would have without the crash; on outside storage
+/// (`external`, no trash or versions) it needs the computer's trash, and
+/// a content Hearth never received (`edited`) is a loss either way.
+fn removal_finished_after_a_crash(kind: &'static str, edited: bool) -> Trace {
+    let content = if edited { "c3" } else { "c1" };
+    let start = World {
+        hearth: vec![("Team", "", 10), ("Team/f", "c1", 1)],
+        disk: vec![("Team", ""), ("Team/f", content)],
+        synced: vec![("Team", "", 10), ("Team/f", "c1", 1)],
+        team: Some((false, false)),
+        team_kind: Some(kind),
+        ..World::default()
+    };
+    let deleted = World {
+        hearth: vec![("Team", "", 10)],
+        ..start.clone()
+    };
+    let moved = World {
+        disk: vec![("Team", "")],
+        temporary: vec![content],
+        ..deleted.clone()
+    };
+    let remade = World {
+        disk: vec![("Team", ""), ("Team/f", "c90")],
+        ..moved.clone()
+    };
+    let finished = World {
+        temporary: Vec::new(),
+        synced: vec![("Team", "", 10)],
+        ..remade.clone()
+    };
+    trace(
+        &start,
+        vec![
+            (web_delete("Team/f"), deleted),
+            (disk_step("to its temporary name"), moved.clone()),
+            (fault(FaultOp::Crash(1)), moved),
+            (
+                Event::Person {
+                    side: Side::Device(DEVICE.into()),
+                    act: Act::Create {
+                        path: "Team/f".into(),
+                        content: "c90".into(),
+                    },
+                    applied: true,
+                },
+                remade,
+            ),
+            (disk_step("temporary removed"), finished),
+        ],
+    )
+}
+
+#[test]
+fn m12_a_removal_cut_by_a_crash_follows_hearth_on_primary_storage() {
+    clean(
+        &removal_finished_after_a_crash("share", false),
+        Guarantee::I1,
+    );
+    for (kind, edited) in [("external", false), ("share", true), ("external", true)] {
+        let lost = found(&removal_finished_after_a_crash(kind, edited), Guarantee::I1);
+        assert_eq!(lost.len(), 2, "{kind} edited={edited}: {lost:#?}");
+        assert!(lost[0].expected.contains("R52"), "{lost:#?}");
+    }
+}
+
 /// R52's accepted risk (behind-the-back-edit): on a mount with versions,
 /// the content a backend act replaced, taken away by the download of the
 /// content that act wrote, is reported apart, counted, and is no
