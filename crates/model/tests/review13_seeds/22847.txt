@@ -1,0 +1,11 @@
+hearth-sync-scenario 2
+seed 22847
+device "Lap" fat +3600
+---
+web create "f4.txt" c1
+settle
+fault "Lap" offline
+"Lap" edit "f4.txt" c5
+web rename "f4.txt" "COM\u{b9}"
+web edit "COM\u{b9}" c11
+settle

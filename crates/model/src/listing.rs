@@ -30,7 +30,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::name::{Volume, device_refuses, hearth_refuses_local, name_key};
+use crate::name::{Volume, device_refuses, hearth_refuses_local, one_name_key};
 use crate::reconcile::perms;
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
 use crate::trace::{DeviceView, Event, ListedAt, RequestKind, RootState, ServerView, Snapshot};
@@ -111,6 +111,9 @@ pub enum Reason<'a> {
     /// `no_trash`: sync would take the item away where Hearth keeps
     /// nothing of it, and the computer has no trash for that place: it
     /// stays, listed, with the one control "Remove" (sync.md 3.7, R52).
+    /// Since the owner's rulings of 2026-12-06 ("Hearth is source of
+    /// truth", R55 amended) only on outside storage (`external`,
+    /// `remote`): elsewhere the device follows Hearth and keeps nothing.
     NoTrash,
     /// `swap_interrupted`: an item of this device's swap of names that
     /// Hearth still has under the swap's transient name, because going
@@ -2965,8 +2968,8 @@ fn rows_at_or_below(synced: &PathTree, top: &str) -> Vec<(String, EntryId, Hash)
 }
 
 /// Whether Hearth no longer has entry `id` with `hash` and kept nothing
-/// of `hash` for it: what makes the computer's trash the place a device's
-/// copy must go to (R52).
+/// of `hash` for it, on outside storage: what makes the computer's trash
+/// the place a device's copy must go to (R52; R55 as amended 2026-12-06).
 fn hearth_lets_it_go(id: crate::tree::EntryId, hash: &str, facts: &Facts<'_>) -> bool {
     let still = facts
         .server
@@ -2993,7 +2996,13 @@ fn hearth_lets_it_go(id: crate::tree::EntryId, hash: &str, facts: &Facts<'_>) ->
             .entries
             .values()
             .any(|k| k.hash().is_some_and(|h| h == hash));
-    !still && (!kept || facts.history.reported_deleted.contains(&id) || trashed_blind)
+    // R55 as the owner amended it (2026-12-06): only outside storage
+    // keeps the computer's trash; everywhere else ("Hearth is source of
+    // truth") the device follows Hearth and keeps nothing, so a hold is
+    // true of nothing.
+    let row = facts.device.synced.path_of(id).map_or("", String::as_str);
+    let outside = facts.server.on_outside_storage(row, id);
+    outside && !still && (!kept || facts.history.reported_deleted.contains(&id) || trashed_blind)
 }
 
 /// The lead's ruling of 2026-11-29 (`mount_place_taken`), with its
@@ -3388,8 +3397,10 @@ fn hearth_listing_is_true(
 
 /// R4: a `name_clash` listing is true "when another item in the same
 /// folder, on this device or on Hearth, has the same name under this
-/// volume's rules or under Hearth's (NFC, exact case)". The volume's key
-/// covers both (it is NFC, folded where the volume folds).
+/// volume's rules or under Hearth's (NFC, exact case)". Read by
+/// [`one_name_key`], which joins what either the volume or the engine's
+/// estimate joins (the simulator's M10: on APFS `Straße` and `STRASSE`
+/// are one name, which the engine's simple folding keeps apart).
 ///
 /// For a device item, "another item" is another entry of the device's
 /// folder, or an entry of Hearth's folder other than the one the device
@@ -3397,10 +3408,10 @@ fn hearth_listing_is_true(
 /// own copy on Hearth is not a clash, or every synced file could be
 /// listed so.
 fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> bool {
-    let key = name_key(facts.volume, base_name(path));
+    let key = one_name_key(facts.volume, base_name(path));
     let folder = parent_path(path);
     let on_device = facts.device.tree.entries.keys().any(|q| {
-        q != path && parent_path(q) == folder && name_key(facts.volume, base_name(q)) == key
+        q != path && parent_path(q) == folder && one_name_key(facts.volume, base_name(q)) == key
     });
     let own = all.to_hearth(path);
     let hearth_folder = parent_path(&own);
@@ -3422,7 +3433,9 @@ fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> boo
         q == own && own_id.is_some() && facts.server.tree.id_at(q) == own_id && !paired_elsewhere(q)
     };
     let on_hearth = facts.server.tree.entries.keys().any(|q| {
-        !is_own(q) && parent_path(q) == hearth_folder && name_key(facts.volume, base_name(q)) == key
+        !is_own(q)
+            && parent_path(q) == hearth_folder
+            && one_name_key(facts.volume, base_name(q)) == key
     });
     on_device || on_hearth
 }
@@ -3443,7 +3456,7 @@ fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> boo
 /// that delete reached Hearth). Not while the root is away: a missing
 /// root is no person's delete (I6).
 fn hearth_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> bool {
-    let key = name_key(facts.volume, base_name(path));
+    let key = one_name_key(facts.volume, base_name(path));
     let folder = parent_path(path);
     let taken_off_the_disk = |q: &str| {
         facts.device.root == RootState::Present
@@ -3462,13 +3475,13 @@ fn hearth_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> boo
     let on_hearth = facts.server.tree.entries.keys().any(|q| {
         q != path
             && parent_path(q) == folder
-            && name_key(facts.volume, base_name(q)) == key
+            && one_name_key(facts.volume, base_name(q)) == key
             && !taken_off_the_disk(q)
     });
     let on_device = facts.device.tree.entries.keys().any(|q| {
         let stands_for = all.to_hearth(q);
         all.to_hearth(parent_path(q)) == folder
-            && name_key(facts.volume, base_name(q)) == key
+            && one_name_key(facts.volume, base_name(q)) == key
             && (stands_for != path || all.explains_device(q))
     });
     on_hearth || on_device
