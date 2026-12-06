@@ -496,6 +496,24 @@ fn sim_23211_a_file_read_before_its_path_was_denied_was_observed() {
     );
 }
 
+/// R4 (review 14's finding 3, the control for 73114's rule): a synced
+/// file `f`, Hearth's entry of it at its own name, listed `name_clash`
+/// on the device. No other item in its folder has its name; the only
+/// entry under that name in the folder it wants on Hearth is its own,
+/// which is no clash, so the listing is untrue.
+#[test]
+fn r4_a_files_own_entry_at_its_name_is_no_clash() {
+    let listed = World {
+        listed: vec![(ListedAt::Device("f".into()), "name_clash")],
+        ..synced_f()
+    };
+    let t = trace(
+        &synced_f(),
+        vec![(commit(), listed.clone()), (Event::Settled, listed)],
+    );
+    one(&t, Guarantee::I10, "true of this item");
+}
+
 /// R52's accepted risk (behind-the-back-edit): on a mount with versions,
 /// the content a backend act replaced, taken away by the download of the
 /// content that act wrote, is reported apart, counted, and is no

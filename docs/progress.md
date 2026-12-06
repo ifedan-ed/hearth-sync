@@ -2,6 +2,33 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-06: M12, review 13's red seeds, the simulator's 23211, review 14's findings (sync-model, branch model-fix-m12)
+
+Logs in .work/m12, each with its command as the first line.
+
+- M12 (the simulator's 36 `races/crash-to-computer-trash-*`): a removal
+  Hearth called for, cut by a crash with the file in the engine's
+  temporary place and finished after the restart, follows Hearth on
+  primary storage (R56). `m12_*` fails on baaa04f.
+- Seeds 72537 (a restore resyncs as after a lost database: an unread
+  file the person deletes is no act on Hearth's entry) and 73114
+  (`name_clash` is true where the item waits to go, R4): checker faults;
+  tests/review13_spans.rs fails on baaa04f.
+- Span 0's 1553 and the simulator's 23049, and r13b's 72554: R55's
+  file-by-file pass reads a file Hearth received by the row it stood for
+  when its person moved it (109037c; r13b's 3865388 is the same rule,
+  only its 72554 probe kept).
+- The simulator's 23211: a file the disk let the engine read since its
+  base was last lost was observed; a later deny does not make the row
+  untrue (`sim_23211_*` fails on 2d883bb). 23371 is the engine's (the
+  lead's ruling): the model stays.
+- Review 14 (origin/review-model14): finding 1, the file-by-file pass
+  follows a file through the temporary place
+  (`review14_finding_*` fails on 7580c43); finding 2, its control kills
+  `moved-row-any-content` (mut-moved-row-any-content.log); finding 3,
+  `waits_to_move` dropped as redundant, `r4_a_files_own_entry_at_its_name_is_no_clash`
+  kills `clash-own-id-any` (mut-clash-own-id-any.log).
+
 ## 2026-12-06: the thirteenth review's NTFS letters, outside storage generated, mutants, 23103 on NFS (sync-model, branch model-fix-r13b, not merged)
 
 The review: origin/review-model13, docs/reviews/2026-12-06-model-delta-6.md.
