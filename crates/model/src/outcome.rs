@@ -153,14 +153,15 @@ fn kept_for_return(
 /// rename of it, and the write there was an edit of `c4`). A synced
 /// content Hearth's entry no longer holds was replaced or deleted
 /// before, by whoever made the engine move the file, and is retired by
-/// that act; nothing more is retired for it.
+/// that act; nothing more is retired for it. With the content, the
+/// file's path (NFC).
 fn replaced_by_program(
     before: &Snapshot,
     after: &Snapshot,
     device: &str,
     content: &Hash,
     volume: Option<crate::name::Volume>,
-) -> Option<Hash> {
+) -> Option<(String, Hash)> {
     let (b, a) = (before.device(device)?, after.device(device)?);
     match crate::check::disk_losses(&b.tree, &a.tree).as_slice() {
         [(path, h)] if h != content && !a.temporary.contains(h) => {
@@ -178,7 +179,7 @@ fn replaced_by_program(
                     volume.is_none_or(|v| !crate::check::outside_sync(&before.server.tree, p, v))
                 })
                 .is_some_and(|p| before.server.tree.hash_at(p) == Some(h));
-            (unsent || hearth_has_it).then(|| h.clone())
+            (unsent || hearth_has_it).then(|| (row, h.clone()))
         }
         _ => None,
     }
@@ -1676,9 +1677,26 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             if shown {
                 *live.entry(content.clone()).or_insert(0) += 1;
                 let volume = trace.scenario.device(device).map(|spec| spec.volume);
-                if let Some(old) = replaced_by_program(before, &step.after, device, content, volume)
+                if let Some((path, old)) =
+                    replaced_by_program(before, &step.after, device, content, volume)
                 {
                     retire(&mut live, &old);
+                    // An edit as any other: where the rights refuse it on
+                    // Hearth, Hearth keeps the old version (3.5
+                    // Permissions; the simulator's seed 23985: Desk's
+                    // program wrote into a read-only team's file, and
+                    // Hearth's `c1` stayed beside Lap's copy of it).
+                    let entries = before
+                        .device(device)
+                        .and_then(|b| b.synced.id_at(&path))
+                        .into_iter()
+                        .collect();
+                    unsent.entry(device.clone()).or_default().files.push((
+                        old,
+                        path,
+                        perms::UPDATE,
+                        entries,
+                    ));
                 }
             }
             !shown
@@ -3611,6 +3629,21 @@ fn compare_exact(
     let after = &trace.steps[i].after;
     let mut out = Vec::new();
     let mut next_id = w.next_id;
+    // Two names the engine's key joins and a device's volume keeps apart
+    // (NTFS and FAT, whose upcase table leaves `ß`, `ẞ`, final sigma or
+    // the Kelvin sign as they are) have two permitted outcomes: both on
+    // that disk, as the volume can hold them, or one listed `name_clash`
+    // by the engine's key (the lead's ruling on the twelfth review's
+    // note 9). Such a window is not exact (the simulator's seeds 24119,
+    // 24239, 24311, 23711), whichever device met the two names.
+    if after.devices.iter().any(|(name, dv)| {
+        trace
+            .scenario
+            .device(name)
+            .is_some_and(|spec| keys_disagree(spec.volume, &[&after.server.tree, &dv.tree]))
+    }) {
+        return None;
+    }
     let changed = w.changed.iter().next();
     let (server, device_outcomes): (IdTree, BTreeMap<String, Settled>) = match changed {
         Some(d) => {
@@ -3623,6 +3656,13 @@ fn compare_exact(
             if mount_folder_replaced(&w.base, local, after) {
                 return None;
             }
+            // Two names the engine's key joins and the volume keeps apart
+            // (NTFS and FAT, whose upcase table leaves `ß`, `ẞ`, final
+            // sigma or the Kelvin sign as they are) have two permitted
+            // outcomes: both on the disk, as the volume can hold them, or
+            // one listed `name_clash` by the engine's key (the lead's ruling
+            // on the twelfth review's note 9). Such a window is not exact
+            // (the simulator's seeds 24119, 24239, 24311, 23711).
             match reconcile(&w.base, local, &w.remote, &ctx, next_id) {
                 // Acts synced one by one meet a name Hearth or the volume
                 // refuses or clashes as they come: which of two clashing
@@ -3943,6 +3983,37 @@ fn entries_misplaced(w: &Window, server: &IdTree, after: &Snapshot, i: usize) ->
         }
     }
     out
+}
+
+/// Whether two names in one folder of `trees` are one name by the
+/// engine's key ([`name_key`]) and two by the volume's own
+/// ([`crate::name::volume_key`], on the names as the disk keeps them):
+/// where the engine's estimate joins more than the volume does.
+///
+/// Only the case of NTFS and FAT counts, and only for two names that
+/// differ in NFC: two spellings of one name in NFC are R4's own case, with
+/// one ruled outcome.
+fn keys_disagree(volume: crate::name::Volume, trees: &[&PathTree]) -> bool {
+    use crate::name::Volume;
+    if !matches!(volume, Volume::Ntfs | Volume::Fat) {
+        return false;
+    }
+    // Per (folder in NFC, engine's key): each name as (NFC, volume's key).
+    let mut by_engine: BTreeMap<(String, String), BTreeSet<(String, String)>> = BTreeMap::new();
+    for tree in trees {
+        for path in tree.entries.keys() {
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+            by_engine
+                .entry((nfc_path(folder), name_key(volume, name)))
+                .or_default()
+                .insert((crate::name::nfc(name), crate::name::volume_key(volume, name)));
+        }
+    }
+    by_engine.values().any(|names| {
+        names
+            .iter()
+            .any(|a| names.iter().any(|b| a.0 != b.0 && a.1 != b.1))
+    })
 }
 
 /// The differences between an expected and an observed tree, as
