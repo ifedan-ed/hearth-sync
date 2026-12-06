@@ -7670,6 +7670,33 @@ mod tests {
         assert_eq!(found(&w), 0, "denied again");
     }
 
+    /// R19-local is narrow (the lead, 2026-12-06): a conflict copy of
+    /// identical content that no altered read decided is still I9's. The
+    /// world is fed the engine's outcome (the copy beside its original)
+    /// with no `bitrot` fault, then with one on another content, then on
+    /// this one: only the last excuses it.
+    #[test]
+    fn a_copy_of_identical_content_no_altered_read_decided_is_still_i9() {
+        let copy = "d/f (conflict Lap, 2026-11-25 14.03.23).txt";
+        let both = tree(&[("d/f.txt", b"same"), (copy, b"same")]);
+        let i9 = |bitrot: &BTreeSet<Hash>| {
+            bitrot_copies_excused(i9_conflict_copies(&both, &BTreeSet::new()), &both, bitrot)
+                .into_iter()
+                .map(|x| x.guarantee)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(i9(&BTreeSet::new()), ["I9"], "no read altered");
+        assert_eq!(
+            i9(&[Hash::of(b"other")].into()),
+            ["I9"],
+            "another content's read"
+        );
+        assert!(
+            i9(&[Hash::of(b"same")].into()).is_empty(),
+            "this content's read"
+        );
+    }
+
     /// The lead on races/place-mount-file (2026-12-04): a file of the
     /// person's at a present mount's place is listed `mount_place_taken`;
     /// with nothing there the listing is not so.
