@@ -4006,7 +4006,10 @@ fn keys_disagree(volume: crate::name::Volume, trees: &[&PathTree]) -> bool {
             by_engine
                 .entry((nfc_path(folder), name_key(volume, name)))
                 .or_default()
-                .insert((crate::name::nfc(name), crate::name::volume_key(volume, name)));
+                .insert((
+                    crate::name::nfc(name),
+                    crate::name::volume_key(volume, name),
+                ));
         }
     }
     by_engine.values().any(|names| {

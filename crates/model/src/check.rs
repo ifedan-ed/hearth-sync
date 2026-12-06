@@ -4978,6 +4978,43 @@ fn downloaded_altered<'a>(to_alter: &mut BTreeMap<&'a str, u32>, device: &'a str
     }
 }
 
+/// The contents a person's rename at step `i` brought into a device's
+/// tree from the engine's own places (a name of the engine's, such as its
+/// folder `.hearthsync`, which the tree does not show): the engine wrote
+/// them whole there, and the person's move makes them no less whole (the
+/// lead's ruling on the simulator's seed 23547: the engine's folder
+/// renamed to `d8/d10`, its marker now at `d8/d10/root`). A content an
+/// engine step itself shows at a real name is judged as before.
+fn moved_out_of_the_engines_places(trace: &Trace, i: usize) -> Vec<Hash> {
+    let Event::Person {
+        side: Side::Device(device),
+        act: Act::Rename { from, to },
+        applied: true,
+    } = &trace.steps[i].event
+    else {
+        return Vec::new();
+    };
+    let Some(volume) = trace.scenario.device(device).map(|spec| spec.volume) else {
+        return Vec::new();
+    };
+    if !engine_named(from, volume) {
+        return Vec::new();
+    }
+    let to = nfc_path(to);
+    trace.steps[i]
+        .after
+        .device(device)
+        .map(|d| {
+            d.tree
+                .entries
+                .iter()
+                .filter(|(p, _)| is_within(&nfc_path(p), &to))
+                .filter_map(|(_, k)| k.hash().cloned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// I4 and I5 (sync.md 2): "A file is never visible at its real name half
 /// written, on disk or on Hearth"; "a download becomes visible only after
 /// its SHA-256 equals the hash Hearth holds; an upload is committed by
@@ -5018,6 +5055,7 @@ pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
                     side,
                     trace.before(i),
                 ));
+                known.extend(moved_out_of_the_engines_places(trace, i));
             }
             Event::Fault {
                 device,

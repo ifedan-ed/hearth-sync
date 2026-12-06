@@ -22,6 +22,17 @@ Logs in .work/m12, each with its command as the first line.
   base was last lost was observed; a later deny does not make the row
   untrue (`sim_23211_*` fails on 2d883bb). 23371 is the engine's (the
   lead's ruling): the model stays.
+- Span 68000's 69077 (stand-in): a folder refused `e2ee_required` waits
+  as `name_clash` once another device's item has its name.
+- The simulator's fresh seeds on engine 539b9ac (.work/m12/u1-replay-*.log):
+  23427 (a lost database ends R6's watch), 23985 (a program's write is an
+  edit the rights may refuse), 24119/24239/24311/23711 (names the
+  engine's key joins and NTFS/FAT keeps apart: two permitted outcomes,
+  the window inexact), 23547 (I4: what the person moves out of the
+  engine's places is whole; `sim_23547_*` with its twin). 24062, 23595
+  and 23863 posted as engine questions.
+- Review 14's last mutants: `seen-restore-kept` and `seen-person-kept`
+  killed by their controls (mut-seen-*.log).
 - Review 14 (origin/review-model14): finding 1, the file-by-file pass
   follows a file through the temporary place
   (`review14_finding_*` fails on 7580c43); finding 2, its control kills
