@@ -2305,7 +2305,9 @@ fn there_when(f: &StepFacts<'_>, i: usize, at: &str) -> BTreeSet<Hash> {
 
 /// R52 for storage outside the primary store (plan 3.17: "outside
 /// storages mounted into Hearth, which have neither versions nor trash:
-/// files deleted or replaced there go to the computer's own Trash"): an
+/// files deleted or replaced there go to the computer's own Trash"; R56:
+/// one with versions or a trash keeps them itself, and the device follows
+/// Hearth there): an
 /// item the engine takes off the disk that was last at a real name inside
 /// an `external` or `remote` mount is in the computer's trash, by the
 /// item's own content, whether a delete or a replace took it, unless the
@@ -2330,7 +2332,19 @@ fn outside_removals_trashed(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Fo
             if !w.outside_items.contains(&id) || after.contains_key(&id) {
                 continue;
             }
-            if !trashed.contains(&x.hash) && !w.removed_by_choice.contains(&x.hash) {
+            // R56 (2026-12-06): an outside storage with versions or a trash
+            // keeps what it replaces or removes itself; there the device
+            // follows Hearth, and I1 judges the content by Hearth's copy.
+            let path = x.path.display();
+            let kept_by_its_mount =
+                f.hearth.contains(&x.hash)
+                    && f.hearth_now.state.mounts.iter().any(|m| {
+                        m.is_outside() && (m.versions || m.trash) && within(&path, &m.path)
+                    });
+            if !trashed.contains(&x.hash)
+                && !w.removed_by_choice.contains(&x.hash)
+                && !kept_by_its_mount
+            {
                 out.push(found(
                     "R52",
                     Some(x.path.display()),
