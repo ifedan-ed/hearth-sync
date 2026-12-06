@@ -2,6 +2,23 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-06: a 404 across two mounts; a refused case-only rename (branch core-fix-refusals, from core-fix c11e9a4)
+
+Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).
+
+- Seed 22899: one 404 naming entries of two mounts (a move from home
+  into a team folder) is one answer. It is explained when the feed shows
+  any named entry changed, and judged unexplained only once every named
+  mount's feed was read to its end; before, the team folder's part was
+  judged alone, the team folder resynced without its base, and a delete
+  the person made there, not yet sent, was undone.
+- Seed 22981: a case-only rename's recovery on a volume where both
+  spellings are one name asks the folder for the exact spelling; a first
+  rename refused `in_use` keeps the old row, is listed `in_use`, and is
+  done when the use ends.
+- Scenes: `tests::rereads_and_case_renames`. Seeds 23103 and 22949 went to
+  branch core-fix-refusals2.
+
 ## 2026-12-06: R55 and R56, Hearth is the source of truth (branch core-fix)
 
 Built against the contract at Hearth abeeb383 (contract (u), the

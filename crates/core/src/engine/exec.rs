@@ -1946,6 +1946,25 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// Whether the disk holds `path`'s last name spelled exactly so, byte
+    /// for byte, in its folder. A volume that takes case or form for one
+    /// name answers a `stat` of either spelling with the same item, so
+    /// that alone cannot tell a case-only rename made from one not made.
+    fn spelled_as_on_disk(
+        &mut self,
+        env: &mut Env<'_>,
+        path: &LocalPath,
+    ) -> EngineResult<FsResult<bool>> {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(Ok(true));
+        };
+        Ok(self
+            .outside(env)?
+            .fs
+            .list_dir(&dir)
+            .map(|entries| entries.iter().any(|e| &e.name == name)))
+    }
+
     /// The same question for an item the engine's own rename has moved
     /// and whose record a stop cut off (a local move finished after a
     /// crash): the rename moved the change time, so a file is known by
@@ -4244,13 +4263,24 @@ impl<S: Store> Engine<S> {
                     Err(e) => fail(Fail::fs(&e).rescan(op.target_parent)),
                 };
             }
+            // Found at the target and spelled as the target: where the
+            // volume takes both spellings of a case-only rename for one
+            // name, the item still at its old spelling (the first rename
+            // was refused, an item in use) is found at the target too,
+            // and is not the rename made (the simulator's seed 22981: it
+            // was recorded at the new spelling, listed nothing, and never
+            // renamed). It is then renamed below, from where it is.
             if let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
                 && self.is_the_pictured_item_after_its_rename(env, &l, &to, &m)?
             {
-                // The second rename was made before the crash; the
-                // picture `finish` writes says what is known of the
-                // item's content now.
-                return finish(self, env);
+                match self.spelled_as_on_disk(env, &to)? {
+                    // The second rename was made before the crash; the
+                    // picture `finish` writes says what is known of the
+                    // item's content now.
+                    Ok(true) => return finish(self, env),
+                    Ok(false) => {}
+                    Err(e) => return fail(Fail::fs(&e)),
+                }
             }
         }
         // The rename was made and a crash cut it off from its record: the
