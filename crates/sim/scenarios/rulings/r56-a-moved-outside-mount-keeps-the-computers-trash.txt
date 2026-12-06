@@ -1,0 +1,23 @@
+# R56 (2026-12-06) decides by the mount's kind, whatever its path: an
+# external mount without a trash is moved by the operator (its path
+# changes, its identity stays), then the web deletes a synced file in it.
+# The device follows the move and keeps the deleted file in the
+# computer's trash. The world knows the mount by its entries, not by the
+# path it had (the model's thirteenth review found the model reading it
+# by path).
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+mount "Ext" trash=no versions=no perms=31 at-start=yes kind=external
+---
+settle
+"Lap" allow-mount "Ext"
+web create "Ext/a.txt" c1
+settle
+admin mount-move "Ext" "Moved"
+settle
+web delete "Moved/a.txt"
+settle
+expect hearth "Moved/a.txt" absent
+expect device "Lap" "Moved/a.txt" absent
+expect computer-trash "Lap" c1

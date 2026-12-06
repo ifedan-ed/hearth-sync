@@ -1,0 +1,18 @@
+# found: on sim-fix 7b2a348 (core-fix f7e8e99), quick seed 137, shrunk 51 -> 7 ops, as E39 in docs/sim-findings.md:
+# The disk denies Desk d1/f4.txt, so its download is listed denied; the settle gives the permission back and the watcher reports d1 changed, yet Desk keeps the listing and never downloads the file (I10, I8).
+# detail: listed Denied, which is not so: the disk denied nothing there
+# fixed: passes every judge on core-fix 9bb3836 (merged into sim-fix after 5d04bfa).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 1
+seed 137
+device "My:PC|with a name over thirty characters" ext4 +0
+device "Desk" ntfs +0
+---
+web mkdir "d1"
+web create "d1/f4.txt" c1
+fault "Desk" deny "d1/f4.txt"
+confirm "My:PC|with a name over thirty characters"
+confirm "Desk"
+settle
+web create "d3/Report.pdf" c5

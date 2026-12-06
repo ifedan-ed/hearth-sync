@@ -1,0 +1,29 @@
+# R53, rotate-three: three synced files, their names rotated on the device
+# at once. Settled, each entry keeps its content under the name the device
+# gave it, by moves alone (no upload, no delete), and no transient name is
+# left on Hearth.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "a.txt" c1
+web create "b.txt" c2
+web create "c.txt" c3
+settle
+"Lap" rename "a.txt" "t.txt"
+run 0
+"Lap" rename "c.txt" "a.txt"
+run 0
+"Lap" rename "b.txt" "c.txt"
+run 0
+"Lap" rename "t.txt" "b.txt"
+settle
+expect hearth "a.txt" file c3
+expect hearth "b.txt" file c1
+expect hearth "c.txt" file c2
+expect hearth "t.txt" absent
+expect sent "Lap" move
+expect never-sent "Lap" create
+expect never-sent "Lap" replace
+expect never-sent "Lap" delete-file
+expect lists-nothing "Lap"

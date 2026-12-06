@@ -1,0 +1,141 @@
+# The simulator's final set (docs/sim.md, "Running"), by hand on the head
+# under review:
+#
+# - `set`: formatting and lints of the simulator, its tests (the named
+#   corpus against its list, the seed archive, the judges' own tests, 12
+#   seeds twice), then in one process the named scenarios, the quick set
+#   (seeds 0 to 199), the range 20400 to 20799, a fresh range, 50 seeds
+#   twice (I13) and the archive. Every step runs whatever the ones before
+#   found. What the runs print, the lists they would expect and the fresh
+#   range's failing seeds (shrunk, as scenario files) are kept as an
+#   artifact.
+# - the mutation check (tools/mutants.py), shared out: `baseline` runs the
+#   unmutated engine twice (it must be NOT CAUGHT) and keeps the baseline;
+#   `mutant` runs one mutant a runner against it. A mutant's job fails
+#   unless it is CAUGHT AS MEANT.
+#
+# Started by hand (on the default branch only: that is where a workflow
+# can be started by hand), or by a branch named `sim-run-<commit>`: a run
+# copy of the head under review. A run copy reaches the public build copy
+# only by the coordinator's filtered mirror route (AGENTS.md, "The public
+# build copy"); it is never pushed there as it is, and helpers push
+# nothing there. A push has no inputs, so the three settings then take
+# the same defaults, written once below. On a run copy `github.sha` is
+# the copy's commit, not the head it copies: the copy's commit message
+# names that head, and the saved fresh seeds carry the copy's commit.
+#
+# The compiler is the one rust-toolchain.toml pins (rustup reads it); core
+# dumps are off in every step that runs the engine.
+name: sim-final
+
+on:
+  push:
+    branches: ["sim-run-*"]
+  workflow_dispatch:
+    inputs:
+      fresh_first:
+        description: first seed of the fresh range (one this branch never ran)
+        default: "20800"
+      fresh_count:
+        description: seeds in the fresh range (400 or more for a readiness claim)
+        default: "400"
+      mutant_seeds:
+        description: generated seeds each hunt of the mutation check adds to the named scenarios
+        default: "100"
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  # The run's three settings: the inputs when started by hand, else (a
+  # push carries none) the defaults the inputs have.
+  FRESH_FIRST: ${{ inputs.fresh_first || '20800' }}
+  FRESH_COUNT: ${{ inputs.fresh_count || '400' }}
+  MUTANT_SEEDS: ${{ inputs.mutant_seeds || '100' }}
+
+jobs:
+  set:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup show active-toolchain
+      - name: Formatting of the simulator
+        run: cargo fmt -p hearth-sync-sim --check
+      - name: Lints of the simulator with the model
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p hearth-sync-sim --features model --all-targets --no-deps --locked -- -D warnings
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: |
+          ulimit -c 0
+          mkdir -p out
+          set -o pipefail
+          cargo test --release --locked -p hearth-sync-sim --features model 2>&1 | tee out/tests.log
+      # One process for the six sets (`hearth-sim series`). The lists each
+      # run would expect are written beside its output, so a difference
+      # from the committed list can be read line by line; the fresh range
+      # has no list: each of its failures is shrunk, printed and saved.
+      - name: Named, quick, the range 20400, the fresh range, determinism, the archive
+        if: ${{ !cancelled() }}
+        run: |
+          ulimit -c 0
+          mkdir -p out/fresh-seeds
+          set -o pipefail
+          cargo run -q --release --locked -p hearth-sync-sim --features model -- series \
+            named --model --expect crates/sim/scenarios/known-failures.txt --write-expected out/named-expected.txt \
+            then quick --model --shrink 0 --expect crates/sim/quick-expected.txt --write-expected out/quick-expected.txt \
+            then quick --model --first 20400 --count 400 --shrink 0 --expect crates/sim/quick-expected-20400.txt --write-expected out/quick-expected-20400.txt \
+            then quick --model --first "$FRESH_FIRST" --count "$FRESH_COUNT" --shrink 300 --print-shrunk --archive out/fresh-seeds --commit "${{ github.sha }}" --write-expected out/fresh-expected.txt \
+            then determinism --count 50 --model \
+            then archive --model \
+            2>&1 | tee out/series.log
+      - name: Keep what the runs printed and found
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-final-set
+          path: out/
+
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    outputs:
+      mutants: ${{ steps.list.outputs.mutants }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: echo "mutants=$(tools/mutants.py --list)" >> "$GITHUB_OUTPUT"
+      # Plain cargo in each scratch copy, one build folder for both runs.
+      - name: The unmutated engine, twice
+        env:
+          MUTANT_CARGO: cargo
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/build
+        run: |
+          ulimit -c 0
+          tools/mutants.py --baseline-to baseline.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutants-baseline
+          path: baseline.txt
+
+  mutant:
+    needs: baseline
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.baseline.outputs.mutants) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mutants-baseline
+      - name: ${{ matrix.name }}
+        env:
+          MUTANT_CARGO: cargo
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/build
+        run: |
+          ulimit -c 0
+          tools/mutants.py --baseline-from baseline.txt "${{ matrix.name }}"

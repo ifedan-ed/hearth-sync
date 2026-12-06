@@ -1,0 +1,16 @@
+# found: on sim-fix bcdeee8 (core-fix 9bb3836), quick seed 103, shrunk, as E45 in docs/sim-findings.md:
+# The person renames the folder d1 into an ignored name (a delete, R21) while the web renames a file inside it: d1 stays on Hearth.
+# fixed: passes every judge on core-fix 95c2e73 (merged into sim-fix after f6def25).
+# outcome: pass
+# detail: on Hearth after this device's person deleted the folder "d1", unchanged by any other side since (plan 3.5, F; R8)
+# status: fixed
+hearth-sync-scenario 1
+seed 103
+device "Lap" fat +0
+---
+web mkdir "d1"
+web create "d1/f6.txt" c4
+settle
+fault "Lap" offline
+web rename "d1/f6.txt" "d1/f8.txt"
+"Lap" rename "d1" "~$lock.docx"

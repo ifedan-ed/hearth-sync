@@ -1,0 +1,81 @@
+# Area (a), limit 1 over R1's line: 60 files of the share made again empty
+# on a volume without birth times read as 60 removals: the engine asks
+# first, and only the person's go-on lets them go.
+hearth-sync-scenario 2
+seed 0
+device "Lap" nfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/f0.txt" c1
+web create "Team/f1.txt" c2
+web create "Team/f2.txt" c3
+web create "Team/f3.txt" c4
+web create "Team/f4.txt" c5
+web create "Team/f5.txt" c6
+web create "Team/f6.txt" c7
+web create "Team/f7.txt" c8
+web create "Team/f8.txt" c9
+web create "Team/f9.txt" c10
+web create "Team/f10.txt" c11
+web create "Team/f11.txt" c12
+web create "Team/f12.txt" c13
+web create "Team/f13.txt" c14
+web create "Team/f14.txt" c15
+web create "Team/f15.txt" c16
+web create "Team/f16.txt" c17
+web create "Team/f17.txt" c18
+web create "Team/f18.txt" c19
+web create "Team/f19.txt" c20
+web create "Team/f20.txt" c21
+web create "Team/f21.txt" c22
+web create "Team/f22.txt" c23
+web create "Team/f23.txt" c24
+web create "Team/f24.txt" c25
+web create "Team/f25.txt" c26
+web create "Team/f26.txt" c27
+web create "Team/f27.txt" c28
+web create "Team/f28.txt" c29
+web create "Team/f29.txt" c30
+web create "Team/f30.txt" c31
+web create "Team/f31.txt" c32
+web create "Team/f32.txt" c33
+web create "Team/f33.txt" c34
+web create "Team/f34.txt" c35
+web create "Team/f35.txt" c36
+web create "Team/f36.txt" c37
+web create "Team/f37.txt" c38
+web create "Team/f38.txt" c39
+web create "Team/f39.txt" c40
+web create "Team/f40.txt" c41
+web create "Team/f41.txt" c42
+web create "Team/f42.txt" c43
+web create "Team/f43.txt" c44
+web create "Team/f44.txt" c45
+web create "Team/f45.txt" c46
+web create "Team/f46.txt" c47
+web create "Team/f47.txt" c48
+web create "Team/f48.txt" c49
+web create "Team/f49.txt" c50
+web create "Team/f50.txt" c51
+web create "Team/f51.txt" c52
+web create "Team/f52.txt" c53
+web create "Team/f53.txt" c54
+web create "Team/f54.txt" c55
+web create "Team/f55.txt" c56
+web create "Team/f56.txt" c57
+web create "Team/f57.txt" c58
+web create "Team/f58.txt" c59
+web create "Team/f59.txt" c60
+settle
+"Lap" delete "Team"
+run 0
+"Lap" mkdir "Team"
+run 300
+expect paused "Lap" mass_change
+expect hearth "Team/f0.txt" file c1
+expect never-sent "Lap" delete-file
+confirm "Lap"
+settle
+expect hearth "Team/f0.txt" absent
+expect hearth "Team/f59.txt" absent
+expect trash c60

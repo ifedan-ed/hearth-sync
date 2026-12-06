@@ -1,0 +1,14 @@
+# testSyncFolderNewDeleteConflictExpectDeletion (here: the new local file survives, re-created on Hearth).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "F"
+web create "F/old" c1
+settle
+fault "Lap" offline
+"Lap" create "F/new" c2
+web delete "F"
+fault "Lap" online
+settle

@@ -1,0 +1,23 @@
+# As a-download-takes-the-name-another-item-left (the grouped flush's
+# place check), with the power cut just after the engine's commit 6 of
+# the second settle, before its sync (fault db-cut): what the cut takes
+# is only work done again, and every content ends where the people put it.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "a" c1
+web mkdir "d"
+web create "d/x" c3
+settle
+web rename "a" "b"
+web create "a" c2
+web rename "d/x" "d/y"
+web create "d/x" c4
+fault "Lap" db-cut 6
+settle
+expect device "Lap" "a" file c2
+expect device "Lap" "b" file c1
+expect device "Lap" "d/x" file c4
+expect device "Lap" "d/y" file c3
+expect lists-nothing "Lap"

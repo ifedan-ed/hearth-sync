@@ -1,0 +1,14 @@
+# testRenameCaseOnly: on each kind of volume.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+device "Mac" apfs -18000
+device "Old" apfs +0
+---
+web create "readme.md" c1
+web mkdir "dir"
+settle
+"Desk" rename "readme.md" "README.md"
+"Mac" rename "dir" "Dir"
+settle

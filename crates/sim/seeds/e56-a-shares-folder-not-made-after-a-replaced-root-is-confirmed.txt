@@ -1,0 +1,18 @@
+# found: on 2f0eff8 (seed 20069, the quick set, shrunk): the share Team (read-only) is synced on both devices. While the first device is offline its sync root is replaced by an empty folder without the marker; its engine dies at its next start (a store fault), comes back paused for the root, and the person confirms the folder found there as the new root (plan 3.17 R5: synced as after a lost database, what is only on Hearth is downloaded). The device then makes home's folders again but not Team: it lists Team "the folder of this mount is missing on disk; nothing is changed" (MountRootMissing) for good, and never holds the share. The world found nothing until its MountRootMissing judge was tightened (the lead's ruling after E56); now the world and the model both find I8 and I10.
+# fixed: passes every judge on core-fix b0e8897 (merged into sim-fix).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 20069
+device "My:PC|with a name over thirty characters" apfs -18000
+device "Desk" apfs +46800
+mount "Team" trash=no versions=yes perms=1 at-start=yes kind=share
+---
+web mkdir "d2"
+web mkdir "d3"
+fault "My:PC|with a name over thirty characters" offline
+"Desk" create "Team/f7.txt" c4
+fault "My:PC|with a name over thirty characters" root-replaced
+fault "My:PC|with a name over thirty characters" crash 1
+fault "My:PC|with a name over thirty characters" online
+confirm "My:PC|with a name over thirty characters"

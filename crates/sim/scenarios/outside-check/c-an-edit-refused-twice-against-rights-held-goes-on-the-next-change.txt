@@ -1,0 +1,24 @@
+# Area (c), the second 403: Hearth refuses the edit of a file in a share
+# whose rights the device holds and that the mounts read confirms (a
+# server that contradicts itself). The edit is refused twice, listed
+# read_only, and not retried by a timer; once Hearth takes writes again
+# the person's next save goes up.
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/f.txt" c1
+settle
+admin refuse "Team/f.txt" forbidden
+"Lap" edit "Team/f.txt" c2
+settle
+expect hearth "Team/f.txt" file c1
+admin unrefuse "Team/f.txt"
+wait 7300
+settle
+expect hearth "Team/f.txt" file c1
+"Lap" edit "Team/f.txt" c3
+settle
+expect hearth "Team/f.txt" file c3
+expect lists-nothing "Lap"

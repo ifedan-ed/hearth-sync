@@ -1,0 +1,21 @@
+# The simulator's own fault (quick 129 on 0a9c495, shrunk; the lead's
+# ruling of 2026-12-04): "A restore of Hearth ends Hearth's history, not
+# what the device knows of its own person's acts: a mount listed
+# mount_root_missing because the person removed its folder stays so
+# through a restore, and its folder is not made again." The world's
+# judge forgot the person's removal at the restore and called the listing
+# untrue. The person deletes the team folder's folder; Hearth is
+# restored; the listing stands and the folder stays away.
+hearth-sync-scenario 2
+seed 129
+device "Lap" apfs -18000
+mount "Team" trash=yes versions=yes perms=5 at-start=yes kind=team
+---
+fault "Lap" offline
+"Lap" delete "Team"
+settle
+expect listed "Lap" "Team" MountRootMissing
+admin restore
+settle
+expect listed "Lap" "Team" MountRootMissing
+expect device "Lap" "Team" absent

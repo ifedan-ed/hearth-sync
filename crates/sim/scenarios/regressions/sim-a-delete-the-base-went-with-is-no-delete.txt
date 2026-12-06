@@ -1,0 +1,42 @@
+# The simulator's own fault (quick seeds 20025, 20049, 20149, 20299, 20333
+# on 2f0eff8): a person deletes a folder, and before the delete reaches
+# Hearth the base it stood on goes: the device's database is deleted, a
+# replaced root is confirmed as the root (R5), or Hearth is restored. The
+# engine then pairs the disk with Hearth without a base (I12, R22), which
+# deletes nothing, so the folder comes back to the device. The world's
+# rule for a folder's delete (plan 3.5, F) still counted the person's
+# delete and called the folder on Hearth a fault. Each device here is
+# offline when its person deletes, so the delete is never sent.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" apfs +0
+---
+web mkdir "a"
+web create "a/f1.txt" c1
+web mkdir "b"
+web create "b/f2.txt" c2
+web mkdir "c"
+web create "c/f3.txt" c3
+settle
+fault "Lap" offline
+fault "Desk" offline
+"Lap" delete "a"
+fault "Lap" db-deleted
+"Desk" delete "b"
+fault "Desk" root-replaced
+fault "Lap" online
+fault "Desk" online
+confirm "Desk"
+settle
+fault "Lap" offline
+"Lap" delete "c"
+admin restore
+fault "Lap" online
+settle
+expect hearth "a/f1.txt" file c1
+expect device "Lap" "a/f1.txt" file c1
+expect hearth "b/f2.txt" file c2
+expect device "Desk" "b/f2.txt" file c2
+expect hearth "c/f3.txt" file c3
+expect device "Lap" "c/f3.txt" file c3

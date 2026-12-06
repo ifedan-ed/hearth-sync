@@ -1,0 +1,15 @@
+# found: on sim-fix with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 101, shrunk 35 -> 4 ops), as E31 in docs/sim-findings.md:
+# The web moves the one file of the read-only share Team into home; Lap pauses for a mass change counting Team/f4.txt 51 times in a mount of one file (R1 counts files).
+# outcome: pause[World]
+# detail: paused for a mass change counting 51 files of a mount that has 1: ["Team/f4.txt", "Team/f4.txt", "Team/f4.txt", "Team/f4.txt", "Team/f4.txt", "Team/f4.txt", "Team/f4.txt", "Team/f4.txt", "Team/f4.txt", "Team/f4.txt"]
+# status: fixed
+# fixed: passes with every judge on core-fix 14d1f06 (E23)
+hearth-sync-scenario 1
+seed 101
+device "Lap" ext4 -18000
+mount "Team" trash=no versions=yes perms=1 at-start=yes
+---
+web mkdir "d1"
+web create "Team/f4.txt" c3
+web edit "Team/f4.txt" c19
+web rename "Team/f4.txt" "d1/f10.txt"
