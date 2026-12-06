@@ -1942,18 +1942,7 @@ impl Gen {
                     fault: Fault::WatcherOverflow,
                 });
                 self.ops.push(Op::Run(self.rng.small(0, 20)));
-                // The person's "go on" for the root found again: an engine
-                // whose database went meanwhile set itself up on the empty
-                // folder and asks whether the root that came back is its
-                // root (quick 23645, 24253 on 94c12d6: no one answered).
-                // Kept for the next pause; one that never comes takes
-                // nothing.
-                self.ops.push(Op::Fault {
-                    device: d.clone(),
-                    fault: Fault::RootBack,
-                });
-                self.ops.push(Op::Confirm { device: d.clone() });
-                return;
+                Fault::RootBack
             }
             21 => Fault::DbDeleted,
             22 => Fault::DiskFull(n),

@@ -1,0 +1,11 @@
+# found: quick seed 23649 on sim-final 94c12d6 (engine dc9d29f), traced by the engine-fresh2 helper to the world's judge; the lead's ruling 2026-12-06: a person's folder at the place of an outside mount Hearth asks about and the person never allowed is listed not_selected (E54), not mount_place_taken (I10). mount_places_kept leaves out mounts not allowed here.
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 23649
+device "Desk" ntfs -18000
+mount "Ext" trash=yes versions=no perms=31 at-start=yes kind=external
+---
+"Desk" mkdir "p0"
+"Desk" create "p0/f13.txt" c130
+admin mount-move "Ext" "p0"

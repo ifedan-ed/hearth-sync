@@ -1135,6 +1135,20 @@ impl SimDisk {
         self.lookup(path).map(u128::from)
     }
 
+    /// The item at a path as the world knows it: its number and the
+    /// moment it was made, which together name one item even where the
+    /// volume hands a freed number out again (quick 24236: a download
+    /// took the number of the file the person had moved away). Kept for
+    /// every volume, also one that reports no birth times.
+    #[must_use]
+    pub fn item_identity(&self, path: &LocalPath) -> Option<(u128, i64)> {
+        let ino = self.lookup(path)?;
+        self.cur
+            .inodes
+            .get(&ino)
+            .map(|n| (u128::from(ino), n.birth_ns))
+    }
+
     /// Whether anything is at a path (as the volume compares names).
     #[must_use]
     pub fn exists(&self, path: &LocalPath) -> bool {

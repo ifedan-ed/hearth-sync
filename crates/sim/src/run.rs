@@ -380,6 +380,17 @@ struct Device {
     /// plugging it in) and a pause for it has not been resumed since: the
     /// host resumes the engine once for it (`host_fixes`).
     root_came_back: bool,
+    /// The device's database was lost and no settled point came since: a
+    /// root pause with the root present is then the engine's question
+    /// whether the folder there is its root (`answer_pause`).
+    database_lost: bool,
+    /// When this device's engine asked to be woken, on its own clock, as
+    /// it last went quiet: a timer further off than the retry horizon. If
+    /// the world's clock passes it while another device's timers move
+    /// time on, the device runs again before the settled point (quick
+    /// 24200: Desk's slow-timer retry fell in the two hours Lap's timers
+    /// took, and ran in the quiet steps after the settled point).
+    wake_at: Option<i64>,
     /// How many pauses the standing `confirm` has answered.
     answered: u32,
     /// The kinds of pause (`pause_word`) the standing `confirm` has
@@ -466,7 +477,7 @@ struct Device {
     /// settled point, by the item's file id: (where it was, where the
     /// person put it). The latest move of an item stands; a person's
     /// delete at or above where it went drops it (`undone_moves`).
-    person_moves: BTreeMap<u128, (LocalPath, LocalPath)>,
+    person_moves: BTreeMap<u128, (LocalPath, LocalPath, i64)>,
     /// Since the last settled point somebody other than this device's
     /// person may have moved its items on Hearth (a web act other than a
     /// create, edit or new folder; an operator's act; another device's
@@ -767,6 +778,8 @@ impl<'r> World<'r> {
                     missed_until: None,
                     confirm_pending: false,
                     root_came_back: false,
+                    database_lost: false,
+                    wake_at: None,
                     answered_kinds: BTreeSet::new(),
                     answered: 0,
                     quiet_watch: 0,
@@ -1052,6 +1065,7 @@ impl<'r> World<'r> {
                         }
                         _ => {
                             dev.quiet = true;
+                            dev.wake_at = wake_at;
                             "quiet".to_owned()
                         }
                     }
@@ -2202,6 +2216,7 @@ impl<'r> World<'r> {
     fn lose_database(&mut self, d: usize) {
         self.report.crashes += 1;
         let dev = &mut self.devices[d];
+        dev.database_lost = true;
         dev.engine = None;
         let mut store = SimStore::new(MemStore::new(), dev.dead.clone());
         // The disk and the link share the watch: it watches the new store.
@@ -3084,14 +3099,14 @@ impl<'r> World<'r> {
         match act {
             Act::Rename { from, to } => {
                 let (from, to) = (lp(from), lp(to));
-                if let Some(id) = dev.disk.item_id(&to) {
-                    dev.person_moves.insert(id, (from, to));
+                if let Some((id, birth)) = dev.disk.item_identity(&to) {
+                    dev.person_moves.insert(id, (from, to, birth));
                 }
             }
             Act::Delete { path } | Act::Retype { path, .. } => {
                 let gone = lp(path);
                 dev.person_moves
-                    .retain(|_, (_, to)| !to.0.starts_with(&gone.0));
+                    .retain(|_, (_, to, _)| !to.0.starts_with(&gone.0));
             }
             _ => {}
         }
@@ -3214,11 +3229,14 @@ impl<'r> World<'r> {
                 .is_some_and(|r| r & judge::FULL_RIGHTS != judge::FULL_RIGHTS)
         };
         let mut out = Vec::new();
-        for (id, (from, to)) in moves {
+        for (id, (from, to, birth)) in moves {
             if same_name(&from, &to) || lacks_a_right(&from) || lacks_a_right(&to) {
                 continue;
             }
-            if dev.disk.item_id(&from) == Some(id) && dev.disk.item_id(&to) != Some(id) {
+            // The same item, by number and birth: a freed number handed to
+            // a new file at the old place is another item.
+            let item = Some((id, birth));
+            if dev.disk.item_identity(&from) == item && dev.disk.item_identity(&to) != item {
                 out.push(found(
                     "I8",
                     format!(
@@ -3806,12 +3824,12 @@ impl<'r> World<'r> {
             // R5, and also a root that is there but that the engine does
             // not know (a database lost while another folder stood in its
             // place, the root then back: quick 24253 on 94c12d6): the
-            // person's "go on" makes it the root.
+            // person's "go on" makes it the root. Only after a lost
+            // database: a present root's pause otherwise is one that came
+            // back, and the go-on resumes it (quick 0-199 on 1a7a40b).
             Some(PauseReason::RootUnavailable)
-                if matches!(
-                    dev.disk.root_state(),
-                    RootState::Replaced | RootState::Present
-                ) =>
+                if dev.disk.root_state() == RootState::Replaced
+                    || (dev.disk.root_state() == RootState::Present && dev.database_lost) =>
             {
                 if dev.disk.root_state() == RootState::Replaced {
                     dev.disk.root_accept();
@@ -3965,6 +3983,15 @@ impl<'r> World<'r> {
                 return;
             }
             self.host_fixes();
+            // A quiet device whose own timer the world's clock has passed
+            // runs again (`Device::wake_at`).
+            for dev in &mut self.devices {
+                if dev.quiet && dev.wake_at.is_some_and(|t| t <= dev.clock.now_ns()) {
+                    dev.quiet = false;
+                    dev.waited = false;
+                    dev.wake_at = None;
+                }
+            }
             let busy = self.devices.iter().any(|d| d.paused.is_none() && !d.quiet);
             if !busy {
                 break;
@@ -4032,6 +4059,7 @@ impl<'r> World<'r> {
         }
         for dev in &mut self.devices {
             dev.confirm_pending = false;
+            dev.database_lost = false;
             dev.answered = 0;
             dev.answered_kinds.clear();
             dev.missed_until = None;
@@ -4111,13 +4139,14 @@ impl<'r> World<'r> {
                 dev.disk.faults.full = false;
                 dev.quiet = false;
             }
-            // Only a root that came back is a reason to go on, once:
+            // A root pause with the root present: the host goes on, but after
+            // a lost database only once for a root that came back:
             // a root pause that stands with the root present (a replaced
             // root a lost database cannot vouch for) is the person's to
             // answer, and resuming it at every turn spun the engine for
             // good (quick 23645, 24253 on 94c12d6: 20,000 steps of
             // "paused: root").
-            if dev.root_came_back
+            if (dev.root_came_back || !dev.database_lost)
                 && matches!(dev.paused, Some(PauseReason::RootUnavailable))
                 && let Some(e) = dev.engine.as_mut()
             {
