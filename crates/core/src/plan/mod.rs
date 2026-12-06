@@ -443,6 +443,10 @@ enum Filtered {
     Ignored,
     /// One of the engine's own names (R14), which no list switches off.
     EngineName,
+    /// Below a folder whose name is one of the engine's own: that
+    /// folder's one listing covers it (R14, R21; the lead's ruling on the
+    /// simulator's seed 24062).
+    InsideEngineName,
 }
 
 impl<'a> Planner<'a> {
@@ -947,7 +951,7 @@ impl<'a> Planner<'a> {
                 return self.split_remote(&rec);
             }
             return Ok(match why {
-                Filtered::Ignored => Decision::Clean,
+                Filtered::Ignored | Filtered::InsideEngineName => Decision::Clean,
                 // Somebody's file on Hearth that will not arrive here:
                 // said, not hidden (R14, R21 part 1).
                 Filtered::EngineName => Decision::Problem(
@@ -1208,10 +1212,21 @@ impl<'a> Planner<'a> {
         let Some(pn) = self.store.node_by_remote(p)? else {
             return Ok(None);
         };
+        let parts = self.folder_remote_path(pn)?;
+        // A folder above with one of the engine's names is listed once,
+        // as itself; what is below it is not listed again (seed 24062:
+        // `n2.hearthtmp/n3.hearthtmp` was listed beside `n2.hearthtmp`).
+        if parts.as_ref().is_some_and(|p| {
+            p.iter()
+                .enumerate()
+                .any(|(i, part)| self.engine_names.matches(part, i == 0))
+        }) {
+            return Ok(Some(Filtered::InsideEngineName));
+        }
         if self.engine_names.matches(&r.name, pn == self.root) {
             return Ok(Some(Filtered::EngineName));
         }
-        let Some(mut parts) = self.folder_remote_path(pn)? else {
+        let Some(mut parts) = parts else {
             return Ok(None);
         };
         parts.push(r.name.clone());
@@ -2696,6 +2711,19 @@ impl<'a> Planner<'a> {
     /// (R6), and the bytes stay on the device there (I1); the delete waits
     /// for nothing (the lead's ruling on the fourteenth review's F5: the
     /// content left this mount, a removal here).
+    ///
+    /// Only where one of the two mounts is external or remote storage, the
+    /// one case `split_local` makes such a copy. Between two mounts of the
+    /// primary store a move is one move by id, and the scan keeps the node;
+    /// a copy there is a file the scan could not follow: one whose name a
+    /// file moved in had taken in a folder read first (the scan's
+    /// fallback, "found there as new"). Its delete has no bytes to guard
+    /// (the primary store keeps them in its trash, and the copy keeps them
+    /// on the device), and waited for, it closed a circle when the two
+    /// files traded places across the mounts: the copy waited for the
+    /// other file to leave its name on Hearth, that file for the deleted
+    /// one to leave its own, and all three were listed `Stuck`
+    /// (`props::regression_two_files_trade_places_across_mounts`).
     fn moved_copy_not_sent(&self, rec: &NodeRecord) -> StoreResult<Option<NodeId>> {
         let Some(s) = &rec.synced else {
             return Ok(None);
@@ -2703,6 +2731,11 @@ impl<'a> Planner<'a> {
         if rec.local.is_some() || s.kind != Kind::File {
             return Ok(None);
         }
+        let outside = |m: &MountId| {
+            self.mounts
+                .get(m)
+                .is_some_and(|m| matches!(m.kind, MountKind::External | MountKind::Remote))
+        };
         for c in self.store.nodes_by_file_id(s.local_file_id)? {
             if c == rec.node {
                 continue;
@@ -2710,6 +2743,7 @@ impl<'a> Planner<'a> {
             if let Some(crec) = self.store.node(c)?
                 && crec.synced.is_none()
                 && crec.mount != rec.mount
+                && (outside(&rec.mount) || outside(&crec.mount))
                 && !self.mounts.get(&crec.mount).is_some_and(MountRow::has_left)
                 // Nor a copy in a folder of another mount inside the
                 // departed mount's folder: never sent either (seed 220727,
@@ -3097,9 +3131,16 @@ impl<'a> Planner<'a> {
         // to let it go), never on a start, a rescan or a rename at the top
         // of home, which the policy refuses alike. Moved below the top, it
         // is no longer what the policy covers, and goes. The listing stays
-        // as it is (Hearth's words).
+        // as it is (Hearth's words), unless the folder now bears a name
+        // Hearth refuses: that refusal wins, and is what is listed
+        // (`check_remote_target`; the lead's ruling on seed 23595, renamed
+        // to `.htaccess` after its making was refused for the policy).
         if self.problems.get(&rec.node) == Some(&ProblemKind::E2eeRequired)
             && place.parent == Some(self.root)
+            && rec
+                .local
+                .as_ref()
+                .is_none_or(|l| remote_refusal(&l.name, self.name_bytes_max).is_none())
         {
             return Ok(Decision::NotReady);
         }

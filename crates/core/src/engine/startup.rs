@@ -667,11 +667,18 @@ impl<S: Store> Engine<S> {
                 // after the folder was seen missing (`folder_known_here`).
                 // Without it, a start took a share's folder made again
                 // empty for the share's, emptied, and deleted its files on
-                // Hearth. Only while the folder has a base: one whose
-                // base was dropped (a replaced root confirmed, a lost
-                // database) is a folder of Hearth's to make again (E56).
+                // Hearth. Whatever the folder's base: a restore of Hearth
+                // drops the base with the rest of what the device held of
+                // the mount (6.8), but not the device's knowledge that the
+                // person removed its folder, which the running engine
+                // keeps (the ruling of 2026-12-02, point 1; the
+                // simulator's seed 24037: kept by the running engine, gone
+                // after a start, the mount no longer listed). What ends
+                // the hold takes the listing with it: a replaced root
+                // confirmed (`confirm_replaced_root`, E56), a lost
+                // database.
                 if p.kind == crate::tree::ProblemKind::MountRootMissing
-                    && self.store.node(n)?.is_some_and(|r| r.synced.is_some())
+                    && self.store.node(n)?.is_some()
                 {
                     self.absent_roots.insert(n);
                 }
@@ -689,7 +696,7 @@ impl<S: Store> Engine<S> {
         // counted the ones already turned back alone, under the line, and
         // carried them out before the rest were turned back and the
         // question came (the tenth review's F1, its approvals' half).
-        self.turn_back_overtaken_approvals(env)?;
+        let _ = self.turn_back_overtaken_approvals(env)?;
         // Files in the temp folder that no operation names are taken in
         // once the mounts are known (`adopt_orphan_temps`).
         self.orphan_temps_pending = true;

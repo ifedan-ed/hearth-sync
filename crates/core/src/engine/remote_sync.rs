@@ -366,7 +366,7 @@ impl<S: Store> Engine<S> {
                     changed_storages.insert(info.storage.clone());
                     m.storage.clone_from(&info.storage);
                     m.root_remote = info.root.clone();
-                    self.resync_untrusted(env, &mut m, &mut batch)?;
+                    self.resync_after_restore(env, &mut m, &mut batch)?;
                     m
                 }
                 Some(m) => {
@@ -411,7 +411,7 @@ impl<S: Store> Engine<S> {
             } else if same && row.epoch != info.epoch {
                 // Hearth was restored (6.8, R22 part 2). A listing under
                 // way starts again, as a resync without the base.
-                self.resync_untrusted(env, &mut row, &mut batch)?;
+                self.resync_after_restore(env, &mut row, &mut batch)?;
             }
             let rights_changed = row.perms.0 != info.perms;
             let path_changed = row.local_path != path;
@@ -864,10 +864,13 @@ impl<S: Store> Engine<S> {
                 op.state = OpState::Aborting;
                 op.next_try_ns = None;
                 batch.push(Write::PutOp(op));
-            } else if !Self::downloaded_temp_cleared(self.outside(env)?, &op) {
+            } else if !Self::downloaded_temp_cleared(self.outside_for_another(env)?, &op) {
                 // Not yet swapped in: its temp file holds only bytes Hearth
                 // has, and the operation stays until its removal is
-                // durable (E29).
+                // durable (E29). The removal is made for this operation,
+                // not for the step under way (a resync started by a
+                // refusal of another file's write): everything committed
+                // is durable first, its own rows among them.
                 let mut op = op;
                 op.state = OpState::Aborting;
                 op.next_try_ns = None;
@@ -899,6 +902,25 @@ impl<S: Store> Engine<S> {
         // `unexpl-drop-keeps`).
         self.unexplained.retain(|u| !u.names_mount(&m.id));
         Ok(())
+    }
+
+    /// `resync_untrusted` for a mount whose server past is not the one the
+    /// device holds (a restore's new epoch, `ahead` or `invalid`, a write
+    /// refused 412 `epoch`, an answer that cannot be true, the home mount
+    /// under another storage): the mass-change guard of the mount is void
+    /// with its bases (`Engine::void_mass_guard_of`; R22 part 2, the
+    /// lead's ruling on seed 23863), and the next plan counts afresh from
+    /// the listing. Not for a share that comes back (R6): its counts
+    /// follow the rules of a departure (docs/core-design.md, the guard's
+    /// point 6).
+    pub(super) fn resync_after_restore(
+        &mut self,
+        env: &mut Env<'_>,
+        m: &mut MountRow,
+        batch: &mut Vec<Write>,
+    ) -> EngineResult<()> {
+        self.void_mass_guard_of(&m.id, batch);
+        self.resync_untrusted(env, m, batch)
     }
 
     /// Starts the resync of one mount as after a lost state database
@@ -945,7 +967,7 @@ impl<S: Store> Engine<S> {
             if !mounts.contains(&m.id) || m.has_left() {
                 continue;
             }
-            self.resync_untrusted(env, &mut m, &mut batch)?;
+            self.resync_after_restore(env, &mut m, &mut batch)?;
             self.wake.insert(m.id.clone());
             batch.push(Write::PutMount(m));
         }
@@ -968,7 +990,7 @@ impl<S: Store> Engine<S> {
         }
         let mut m2 = m.clone();
         let mut batch = Vec::new();
-        self.resync_untrusted(env, &mut m2, &mut batch)?;
+        self.resync_after_restore(env, &mut m2, &mut batch)?;
         epoch.clone_into(&mut m2.epoch);
         self.wake.insert(m2.id.clone());
         batch.push(Write::PutMount(m2));
@@ -1277,7 +1299,7 @@ impl<S: Store> Engine<S> {
                         generation,
                     });
                 } else {
-                    self.resync_untrusted(env, &mut m2, &mut batch)?;
+                    self.resync_after_restore(env, &mut m2, &mut batch)?;
                 }
                 batch.push(Write::PutMount(m2));
                 self.commit(batch)?;

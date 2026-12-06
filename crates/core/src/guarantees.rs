@@ -404,7 +404,8 @@ pub fn i9_conflict_copies(obs: &Observation, copies: &[ConflictRow]) -> Vec<Viol
     out
 }
 
-/// The nodes inside a listed folder: below it on the device or on Hearth.
+/// The nodes inside a listed folder: below it on the device or on Hearth,
+/// or, for a node with neither picture, below it by its base.
 /// Such a node cannot converge while its folder cannot (Hearth refuses the
 /// folder's name, the device cannot hold it), and the folder's listing
 /// covers it: a runner need not list it again (docs/model-needs.md,
@@ -470,6 +471,27 @@ fn inside_listed(obs: &Observation, listed: &BTreeSet<NodeId>) -> BTreeSet<NodeI
                 .get(&p)
                 .and_then(|v| v.remote.as_ref())
                 .and_then(|r| r.parent.as_ref());
+        }
+        // A node with neither a local nor a remote picture (both sides
+        // took it away while its folder is held) has one place: its
+        // base's. Up the bases, it is inside a listed folder as much as a
+        // node below it on either side (the simulator's seed 23415, the
+        // lead's ruling of 2026-12-06: a file Hearth deletes in a share
+        // whose folder the person removed keeps its base, which a put-back
+        // of the folder needs to take Hearth's deletion, R55).
+        if n.local.is_none() && n.remote.is_none() {
+            let mut up = n.synced.as_ref().and_then(|s| s.parent);
+            for _ in 0..nodes.len() {
+                let Some(p) = up else { break };
+                if listed.contains(&p) {
+                    inside.insert(n.node);
+                    break;
+                }
+                up = nodes
+                    .get(&p)
+                    .and_then(|v| v.synced.as_ref())
+                    .and_then(|s| s.parent);
+            }
         }
     }
     inside
