@@ -2,6 +2,28 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-06: E86 (the simulator's M7), a denied listing after the denial ended (branch core-fix-m7, from core-fix c11e9a4)
+
+Built against the contract at Hearth abeeb383 (the `CONTRACT` pin).
+
+- An upload's `denied` is a refused read (E22): the file is read again on
+  the slow timer, and a read that succeeds ends the listing (the deny-end
+  ruling, R46). Before, it was taken for a write's, and the slow look
+  planned the item again without reading it: the listing stood for good
+  over an unsent edit.
+- A folder kept for a listed item (R44, `holds_listed`) that waits loses
+  that listing, as a name clash does, so the item listed only against it
+  (Hearth's file at its name) is decided again.
+- Scenes `tests::e86_denial_ended` (both fail on c11e9a4). core 1032
+  pass; properties at 20,000 cases (seed 5150) pass; rc20 at 150,000: 0
+  failures; clippy and fmt clean.
+- The simulator's scene now has no finding of the world or the model; its
+  own `expect hearth "n1.md" file c6` fails: the device's edit makes its
+  folder again at n1.md and Hearth's file steps aside as a conflict copy,
+  as the model's trace of seed 20530 does too. Which is meant is the
+  lead's to rule (the scene's line or the engine).
+- Next: the engine author merges it into core-fix.
+
 ## 2026-12-06: R55 and R56, Hearth is the source of truth (branch core-fix)
 
 Built against the contract at Hearth abeeb383 (contract (u), the
