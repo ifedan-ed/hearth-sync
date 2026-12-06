@@ -2239,8 +2239,14 @@ fn copy_before_delete_across_the_edge(f: &StepFacts<'_>, out: &mut Vec<Found>) {
         }
         let at_nfc: String = at.nfc().collect();
         let there = there_when(f, i, &at_nfc);
+        // What the copy owes is the person's file as the device still
+        // holds it: a content the person replaced on the device after the
+        // move (an edit of the moved file) is theirs to let go, and the
+        // copy carries the new one (quick 23340: moved, then edited, then
+        // the old content deleted from its old place).
+        let held: BTreeSet<Hash> = f.after.iter().map(|x| x.hash).collect();
         for r in &l.removed {
-            if !there.contains(&r.hash) {
+            if !there.contains(&r.hash) && held.contains(&r.hash) {
                 out.push(found(
                     "edge",
                     Some(r.path.clone()),
