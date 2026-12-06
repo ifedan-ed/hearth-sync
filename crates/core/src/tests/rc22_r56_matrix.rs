@@ -1,12 +1,13 @@
 //! Taken into the branch from review 16 (origin/review-core22, docs/reviews/2026-12-06-core-fixes-16-r56.rs), its F1.
 //! Review core-fixes-16 (rc22) scenes for R55 and R56 at c11e9a4.
 //!
-//! (1) The trash decision as a whole matrix: every mount kind, every
-//! `versions`/`trash` pair, a replace, a removal Hearth reports `trashed`
-//! or `deleted` (the web's delete and a delete behind Hearth's back). The
-//! computer's trash holds the old content exactly when the mount is an
-//! outside storage (`external`, `remote`) and, for a replace, keeps no
-//! versions, or for a removal keeps no trash.
+//! (1) Every mount kind, every `versions`/`trash` pair, a replace, a
+//! removal Hearth reports `trashed` or `deleted` (the web's delete and a
+//! delete behind Hearth's back): the device follows Hearth and keeps no
+//! copy, in the computer's trash or anywhere else (R55 on every mount;
+//! docs/decisions.md, 2026-12-06: outside storage is synced like any
+//! folder). Rewritten from `rc22_trash_decision_matrix`, which held R56's
+//! exception for `external` and `remote`.
 //!
 //! (2) and (5) An edit the device had and Hearth never received meets a
 //! Hearth replace, a delete, a move, a share leaving and the person's
@@ -46,10 +47,6 @@ fn world(
     (w, e, at)
 }
 
-fn trash_holds(w: &World, bytes: &[u8]) -> usize {
-    w.fs.trash.iter().filter(|t| t.bytes == bytes).count()
-}
-
 fn on_device(w: &World, bytes: &[u8]) -> bool {
     let h = Hash::of(bytes);
     w.fs.files().iter().any(|f| f.hash == h)
@@ -62,8 +59,10 @@ enum Change {
     BackendDelete,
 }
 
+/// The matrix of (1): on every kind of mount, whatever it keeps, the old
+/// content leaves the device and nothing goes to the computer's trash.
 #[test]
-fn rc22_trash_decision_matrix() {
+fn rc22_every_mount_follows_hearth_with_no_copy() {
     let mut seed = 22_000;
     let mut bad = Vec::new();
     for kind in KINDS {
@@ -80,19 +79,12 @@ fn rc22_trash_decision_matrix() {
                     e.notify(Event::RemoteHint);
                     settle(&mut w, &mut e);
                     assert_converged(&w, &e);
-                    let outside = matches!(*kind, "external" | "remote");
-                    let want = match ch {
-                        Change::Replace => outside && !versions,
-                        _ => outside && !trash,
-                    };
-                    let got = trash_holds(&w, b"old");
-                    let still = on_device(&w, b"old");
-                    let line = format!(
-                        "{kind} versions={versions} trash={trash} {ch:?}: trash={got} on_device={still} want_trash={want}"
-                    );
-                    println!("{line}");
-                    if got != usize::from(want) || still || w.fs.trash.len() != usize::from(want) {
-                        bad.push(line);
+                    if on_device(&w, b"old") || !w.fs.trash.is_empty() {
+                        bad.push(format!(
+                            "{kind} versions={versions} trash={trash} {ch:?}: trash={} on_device={}",
+                            w.fs.trash.len(),
+                            on_device(&w, b"old")
+                        ));
                     }
                 }
             }
@@ -278,32 +270,4 @@ fn rc22_unsent_edit_survives_a_stop_at_every_call() {
 #[test]
 fn rc22_unsent_edit_survives_a_lost_database_at_every_call() {
     crash_every_call(true);
-}
-
-/// The E85 shape on an outside storage: `Ext` (external, no versions, no
-/// trash) holds `f.txt` synced as `old`; the far side replaces it and the
-/// web moves it into home before the device hears either. Where the old
-/// content ends up is printed: Hearth keeps it nowhere (no versions on
-/// `Ext`), so only the computer's trash could.
-#[test]
-fn rc22_outside_replace_then_moved_home_reports_where_the_old_content_went() {
-    for (i, by_id) in [true, false].into_iter().enumerate() {
-        let (mut w, mut e, at) = world(22_900 + i as u64, "external", false, false);
-        w.remote.client_write(&at, b"new");
-        if by_id {
-            w.remote.client_move(&at, &["f.txt"]);
-        } else {
-            w.remote.client_write(&["f.txt"], b"new");
-            w.remote.client_delete(&at);
-        }
-        e.notify(Event::RemoteHint);
-        settle(&mut w, &mut e);
-        assert_converged(&w, &e);
-        println!(
-            "rc22 E85-outside by_id={by_id}: old in trash={} on device={} on hearth={}",
-            trash_holds(&w, b"old"),
-            on_device(&w, b"old"),
-            w.remote.all_hashes().contains(&Hash::of(b"old"))
-        );
-    }
 }

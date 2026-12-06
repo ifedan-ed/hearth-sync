@@ -25,13 +25,9 @@
 //! - What a removal takes away is only ever the synced content: anything
 //!   else goes back to its name, or beside it as a conflict copy (I2). The
 //!   synced content is removed: Hearth is the source of truth (R55, the
-//!   owner's ruling of 2026-12-06). Only on an outside storage (`external`
-//!   or `remote`) without versions (a replace) or without a trash (a
-//!   removal) is it moved to the computer's trash instead
-//!   (`Fs::move_to_system_trash`, as the journalled state `Trashing`);
-//!   where the computer has none, it goes back to its name and is listed
-//!   `no_trash` (R52). The engine never removes such a file for good
-//!   unless the person chose Remove.
+//!   owner's ruling of 2026-12-06), on outside storage as everywhere
+//!   else (docs/decisions.md, 2026-12-06: outside storage is synced like
+//!   any folder, as Nextcloud's client does once the person allowed it).
 //! - An upload whose session was started never leaves the journal before
 //!   the session is aborted on Hearth, unless it succeeded (R26).
 //! - A write that may have reached Hearth with its answer lost (tried
@@ -153,23 +149,6 @@ struct Fail {
     /// the device holds allow the write, the mounts are read again
     /// (`Engine::refused_against_held_rights`).
     no_permission: bool,
-    /// Writes that go in the one batch that takes a `Replan` out of the
-    /// journal: the marks of the mass-change guard a turned-back
-    /// operation ends (`Engine::turn_back`), so that no stop can fall
-    /// between the operation's going back and its marks' ending (the
-    /// tenth review's F1, the eleventh's N4).
-    also: Vec<Write>,
-}
-
-/// Whether a counted operation has begun its change, for the mass-change
-/// guard: a download from its swap, any other kind after its first step.
-/// One that has begun finishes the change it was counted or approved for
-/// (point 5); one that has not can go back to the plan.
-pub(super) fn begun_for_mass(op: &OpRow) -> bool {
-    match op.kind {
-        OpKind::Download => op.state >= OpState::Swapping,
-        _ => op.state != OpState::Planned,
-    }
 }
 
 impl Fail {
@@ -187,7 +166,6 @@ impl Fail {
             lock_until_us: None,
             in_use: false,
             no_permission: false,
-            also: Vec::new(),
         }
     }
 
@@ -624,31 +602,18 @@ impl<S: Store> Engine<S> {
     /// the batch that records what it changed (`w`), and its node is
     /// planned again. A transfer that verified ends the count of failed
     /// ones; a request that went through ends a refusal's hold.
-    fn op_done(&mut self, op: &OpRow, w: Batch, clock: &dyn crate::env::Clock) -> EngineResult<()> {
+    fn op_done(&mut self, op: &OpRow, w: Batch) -> EngineResult<()> {
         // A transfer that verified ends the count of failed ones;
         // a request that went through ends a refusal's hold.
         self.mismatches.remove(&op.node);
         self.refused.remove(&op.node);
         self.in_use.remove(&op.node);
-        // The change a mass-change approval carried is carried out for
-        // every node the operation covers: its next change counts afresh
-        // (E59). That is its own node and each member of a circle
-        // (`nodes_in_flight`). The files a folder's delete on Hearth was
-        // counted by are forgotten in its result, and lose their items
-        // with their nodes (`Write::DelNode`: review 2026-12-04, finding
-        // 2; the folder's node alone left the files' items approved).
-        // (No operation of a circle is of a kind counted for a mass
-        // change today, so the members add nothing yet and a test cannot
-        // tell their removal from the node's alone; the one call gives
-        // both, and holds when a counted kind joins a circle.)
-        let covered = self.nodes_in_flight(std::slice::from_ref(op))?;
+        // A removal the person let go on is done: the answer speaks for
+        // nothing later of the node.
+        self.mass_agreed.remove(&op.node);
         // Taken before the batch is committed: the node's place as it was.
         let freed = self.name_freed_for_a_waiting_spelling(op, &w)?;
         let mut b = vec![Write::DelOp(op.id)];
-        // A counted change carried out: its count's quiet day starts again
-        // from here (the lead's ruling on the seventh review's F1).
-        b.extend(self.carried_out_for_a_count(op, clock)?);
-        b.extend(covered.into_iter().map(Write::DelApprovedMassCounted));
         let gone = w
             .iter()
             .any(|x| matches!(x, Write::DelNode(n) if *n == op.node));
@@ -777,146 +742,8 @@ impl<S: Store> Engine<S> {
         {
             return Ok(());
         }
-        // MQ12: an approved change goes only as the question showed it.
-        // Its entry, contents or places changed since (Hearth moved a
-        // folder above it, say), it is a new decision: planned again and
-        // counted afresh, before anything of it is done (the simulator's
-        // seed 20619: the answer's downloads, journaled, then ran into a
-        // folder Hearth had moved). Every other operation the same news
-        // overtook goes back with it (`turn_back_overtaken_approvals`).
-        // A counted item heard in another mount since it was counted (the
-        // lead's ruling on the R1 property's case e2) is overtaken the same
-        // way: it leaves the old count and is counted afresh where it is.
-        if !self.overtaken_marks(&op)?.is_empty() {
-            let _ = self.turn_back_overtaken_approvals(env)?;
-            return Ok(());
-        }
-        // The same sweep before the first counted change a pass journaled
-        // takes its first step, once per pass and only while an approval
-        // carries anything: what overtook the approved operations still in
-        // the journal is counted with it. Left to the approved operations'
-        // own steps, a pass cut at the operations budget journaled the
-        // removals of the few files with no operation, under the line, and
-        // the first went before the turned-back rest made the count ask
-        // (`tests::rc12_probes::rc12_c3_...`, at 539b9ac with eight or
-        // nine steps between the answer and the removals).
-        if self.sweep_before_counted
-            && op.state == OpState::Planned
-            && super::plan_pass::mass_side(op.kind).is_some()
-        {
-            self.sweep_before_counted = false;
-            if self.an_approval_carries_anything()? && self.turn_back_overtaken_approvals(env)? {
-                return Ok(());
-            }
-        }
         let outcome = self.run_op_kind(env, &op)?;
         self.after_outcome(env, &op, outcome)
-    }
-
-    /// The mass-change guard's point 5 (docs/core-design.md): every
-    /// operation in the journal that has not begun and whose approved
-    /// change is no longer as the question showed it
-    /// (`approvals_no_longer_as_shown`) loses that approval, and every one
-    /// whose counted item has left the mount it was counted in
-    /// (`counted_in_a_mount_left`) leaves that count, and goes back
-    /// to the plan, all of them at once, so that the next pass counts
-    /// what overtook them together and asks before the first of it runs.
-    /// Turned back one at a time, at each one's own step, each was
-    /// planned again alone, counted as the count's next item and carried
-    /// out: the question came at the 51st with 21 to 39 already removed
-    /// (the sixth review, F5).
-    ///
-    /// Called at the step of the first such operation found, and once at
-    /// every start (`start_recover`: a stop in the middle of this loop
-    /// leaves some turned back and the rest in the journal): news that
-    /// overtakes an approval reaches the plan pass, which plans nothing of
-    /// a node in the journal, and the first step after it finds the
-    /// first one. One still leaving the journal afterwards (a download's
-    /// temp file being cleared) holds the passes back until it has left
-    /// (`turned_back_still_leaving`).
-    ///
-    /// True when it turned any back.
-    pub(super) fn turn_back_overtaken_approvals(
-        &mut self,
-        env: &mut Env<'_>,
-    ) -> EngineResult<bool> {
-        // The sweep acts for other operations than the step's own (a
-        // download it turns back clears its own temp file): the step's
-        // footprint covers none of their calls, so the step ends here
-        // and each goes by the plain rule (seeds 23805 and 23589 met the
-        // same in a resync; the step returns once the sweep is done).
-        self.end_step();
-        let mut any = false;
-        for op in self.store.ops()? {
-            if self.turned_back.contains(&op.id) {
-                continue;
-            }
-            let ends = self.overtaken_marks(&op)?;
-            if ends.is_empty() {
-                continue;
-            }
-            // The operation goes back and its marks end in one batch
-            // (`turn_back`): two commits left a window. Ending the marks
-            // first left, after a stop, an operation in the journal in no
-            // count, carried out with no question (the tenth review, F1);
-            // going back first left the old mark standing in the count the
-            // item had left, a false number (the eleventh review, N4).
-            self.turn_back(env, op, ends)?;
-            any = true;
-        }
-        Ok(any)
-    }
-
-    /// Whether an approval carries any item, in any count
-    /// (`Write::ApproveMassItem`): only then can news have overtaken one.
-    fn an_approval_carries_anything(&self) -> EngineResult<bool> {
-        for row in self.store.mass_counts()? {
-            if !self
-                .store
-                .mass_approved_nodes(&row.mount, row.side)?
-                .is_empty()
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// Turns an operation that has not begun back to the plan, for the
-    /// mass-change guard (point 5): its node is planned again and counted
-    /// afresh; one still leaving the journal (a download's temp file being
-    /// cleared) holds the passes back (`turned_back_still_leaving`).
-    ///
-    /// `ends` are written in the same batch as the operation's leaving the
-    /// journal (`Fail::also`): the marks its going back ends.
-    pub(super) fn turn_back(
-        &mut self,
-        env: &mut Env<'_>,
-        op: OpRow,
-        ends: Vec<Write>,
-    ) -> EngineResult<()> {
-        let id = op.id;
-        let mut f = Fail::replan();
-        f.also = ends;
-        self.fail_op(env, op, f)?;
-        if self.store.op(id)?.is_some() {
-            self.turned_back.insert(id);
-        }
-        Ok(())
-    }
-
-    /// Whether an operation turned back by `turn_back_overtaken_approvals`
-    /// is still leaving the journal: until it has, no pass plans, so that
-    /// the change that overtook it is counted with the others it overtook.
-    pub(super) fn turned_back_still_leaving(&mut self) -> EngineResult<bool> {
-        let mut leaving = false;
-        for id in std::mem::take(&mut self.turned_back) {
-            if self.store.op(id)?.is_some() {
-                self.turned_back.insert(id);
-                leaving = true;
-            }
-        }
-        Ok(leaving)
     }
 
     /// The step of `op` by its kind.
@@ -949,7 +776,7 @@ impl<S: Store> Engine<S> {
     ) -> EngineResult<()> {
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
-            Outcome::Done(w) => self.op_done(op, w, env.clock)?,
+            Outcome::Done(w) => self.op_done(op, w)?,
             Outcome::Listed(w, kind, why) => {
                 self.runtime.remove(&op.id);
                 let mut b = vec![Write::DelOp(op.id)];
@@ -1084,8 +911,7 @@ impl<S: Store> Engine<S> {
         self.count_in_use(&op, &mut f);
         // R24 (c): from its swap until it is done an operation does not
         // leave the journal while anything is under its temporary name
-        // (also in R52's `Trashing` and `Restoring`: review 2026-11-29,
-        // finding 7). If
+        // (review 2026-11-29, finding 7). If
         // that name cannot be cleared now, the operation stays and is
         // tried again, listed so the person sees what sync waits for.
         let window = if super::startup::may_hold_under_temp(&op)
@@ -1377,7 +1203,6 @@ impl<S: Store> Engine<S> {
                     b.push(Write::DelOp(op.id));
                     b.push(Write::MarkDirty(op.node));
                 }
-                b.extend(std::mem::take(&mut f.also));
                 if f.rehash
                     && let Some(mut l) = self.store.node(op.node)?.and_then(|r| r.local)
                 {
@@ -1640,7 +1465,7 @@ impl<S: Store> Engine<S> {
             }
             self.aborts_answered.remove(&op.id);
             if let Outcome::Done(w) = self.own_write_settled(&op, &rec, rec.local.as_ref())? {
-                return self.op_done(&op, w, env.clock);
+                return self.op_done(&op, w);
             }
         }
         self.leave_after_giving_up(env, &op)
@@ -2599,11 +2424,8 @@ impl<S: Store> Engine<S> {
         match op.state {
             // R24: from the swap on, the check of what it replaced runs
             // whatever Hearth's picture has become since; only before the
-            // swap does a change there send the plan back. So do the steps
-            // that take the examined old file away, or undo the replace.
+            // swap does a change there send the plan back.
             OpState::Swapping | OpState::Swapped => return self.download_in_window(env, op, &rec),
-            OpState::Trashing => return self.download_to_trash(env, op, &rec),
-            OpState::Restoring => return self.download_unswap(env, &op, &rec),
             _ => {}
         }
         let Some(r) = rec.remote.clone() else {
@@ -2832,9 +2654,11 @@ impl<S: Store> Engine<S> {
             }
             OpState::Verified => self.download_swap(env, op, &rec),
             OpState::Swapping | OpState::Swapped => self.download_in_window(env, op, &rec),
-            OpState::Trashing => self.download_to_trash(env, op, &rec),
-            OpState::Restoring => self.download_unswap(env, &op, &rec),
-            OpState::Finishing | OpState::Aborting | OpState::Interrupted => fail(Fail::replan()),
+            OpState::Finishing
+            | OpState::Aborting
+            | OpState::Interrupted
+            | OpState::Trashing
+            | OpState::Restoring => fail(Fail::replan()),
         }
     }
 
@@ -3254,7 +3078,7 @@ impl<S: Store> Engine<S> {
                     || (old_hash.is_some()
                         && rec.synced.as_ref().is_some_and(|s| s.hash == old_hash));
                 if !keep_beside && (is_synced || old_hash == new_hash) {
-                    return self.download_take_away(env, op, rec, old_hash, old_hash == new_hash);
+                    return self.download_take_away(env, &op, rec);
                 }
                 let Some(parent) = l.parent else {
                     return fail(Fail::replan());
@@ -3354,192 +3178,29 @@ impl<S: Store> Engine<S> {
 
     /// The replaced file, examined and found to be the synced content (or
     /// the very content that replaced it), is taken away (3.7, R55): it is
-    /// removed, as Hearth is the source of truth, except where an outside
-    /// storage without versions replaced it (`computer_trash_keeps_a_replace`):
-    /// there it is moved to the computer's trash (`Trashing`), unless the
-    /// replacement is identical (nothing is lost) or the person chose
-    /// Remove of a `no_trash` listing for this very content (`taken`). The person's Remove leaves the store in the batch
-    /// that uses it or finds it was for another content. The swap was made
-    /// durable before it was recorded (`download_swap`).
+    /// removed, as Hearth is the source of truth, on every mount (outside
+    /// storage follows Hearth like any folder: docs/decisions.md,
+    /// 2026-12-06). The swap was made durable before it was recorded
+    /// (`download_swap`).
     fn download_take_away(
-        &mut self,
-        env: &mut Env<'_>,
-        mut op: OpRow,
-        rec: &NodeRecord,
-        taken: Option<Hash>,
-        identical: bool,
-    ) -> EngineResult<Outcome> {
-        let temp = layout::temp_for(op.id);
-        let (Some(l), Some(target), Some(mount)) =
-            (rec.local.clone(), self.path(op.node)?, self.mount_of(rec)?)
-        else {
-            return fail(Fail::replan());
-        };
-        // The swap is durable already: it was flushed before it was
-        // recorded `Swapped`, and nothing reaches this step before that.
-        let (approved, approval) = self.removal_approval(op.node, taken)?;
-        if !Self::computer_trash_keeps_a_replace(&mount) || identical || approved {
-            if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
-                return fail(Fail::fs(&e));
-            }
-            return match self.download_done_writes(env, &op, rec, &l, &target)? {
-                Ok(mut w) => {
-                    w.extend(approval);
-                    Ok(Outcome::Done(w))
-                }
-                Err(e) => fail(Fail::fs(&e)),
-            };
-        }
-        op.state = OpState::Trashing;
-        let mut b = vec![Write::PutOp(op.clone())];
-        b.extend(approval);
-        self.commit(b)?;
-        self.download_to_trash(env, op, rec)
-    }
-
-    /// A replace on an outside storage without versions: the replaced,
-    /// synced file goes from the temporary name to the computer's trash, recorded at
-    /// the target's place. After a crash, one no longer under the
-    /// temporary name went there. Where the computer has no trash for it,
-    /// the replace is undone (`download_unswap`) and the item listed.
-    fn download_to_trash(
-        &mut self,
-        env: &mut Env<'_>,
-        mut op: OpRow,
-        rec: &NodeRecord,
-    ) -> EngineResult<Outcome> {
-        let temp = layout::temp_for(op.id);
-        let (Some(l), Some(target), Some(t)) = (
-            rec.local.clone(),
-            self.path(op.node)?,
-            self.store.transfer(op.id)?,
-        ) else {
-            return fail(Fail::replan());
-        };
-        match self.outside(env)?.fs.stat(&temp) {
-            Ok(Some(m)) if Some(m.file_id) != t.new_file_id => {}
-            Ok(_) => {
-                // Gone to the trash before a stop (the downloaded file is
-                // at the target since the swap).
-                return match self.download_done_writes(env, &op, rec, &l, &target)? {
-                    Ok(w) => Ok(Outcome::Done(w)),
-                    Err(e) => fail(Fail::fs(&e)),
-                };
-            }
-            Err(e) => return fail(Fail::fs(&e)),
-        }
-        match self.outside(env)?.fs.move_to_system_trash(&temp, &target) {
-            Ok(_place) => match self.download_done_writes(env, &op, rec, &l, &target)? {
-                Ok(w) => Ok(Outcome::Done(w)),
-                Err(e) => fail(Fail::fs(&e)),
-            },
-            Err(e) => match Self::trash_refused(&e) {
-                None => fail(Fail::fs(&e)),
-                Some(listing) => {
-                    self.after_abort.insert(op.id, listing);
-                    op.state = OpState::Restoring;
-                    self.commit(vec![Write::PutOp(op.clone())])?;
-                    self.download_unswap(env, &op, rec)
-                }
-            },
-        }
-    }
-
-    /// The computer's trash refused a replace's old file: the swap is
-    /// undone, so the old file is at its name again, untouched, and the
-    /// downloaded file is dropped from the temporary name, to be fetched
-    /// again (3.7: "the new content is not put in place"). The file ids say
-    /// after a stop whether the swap back was made.
-    fn download_unswap(
         &mut self,
         env: &mut Env<'_>,
         op: &OpRow,
         rec: &NodeRecord,
     ) -> EngineResult<Outcome> {
         let temp = layout::temp_for(op.id);
-        let (Some(l), Some(target), Some(t)) = (
-            rec.local.clone(),
-            self.path(op.node)?,
-            self.store.transfer(op.id)?,
-        ) else {
+        let (Some(l), Some(target)) = (rec.local.clone(), self.path(op.node)?) else {
             return fail(Fail::replan());
         };
-        let id_at = |env: &mut Env<'_>, p: &LocalPath| env.fs.stat(p).map(|m| m.map(|m| m.file_id));
-        self.make_durable()?;
-        let at_target = match id_at(env, &target) {
-            Ok(x) => x,
-            Err(e) => return fail(Fail::fs(&e)),
-        };
-        let at_temp = match id_at(env, &temp) {
-            Ok(x) => x,
-            Err(e) => return fail(Fail::fs(&e)),
-        };
-        let swapped = at_target.is_some() && at_target == t.new_file_id;
-        if swapped && at_temp.is_none() {
-            // The old file is no longer under the temporary name: it left
-            // by the trash after all, and the new file stays.
-            return match self.download_done_writes(env, op, rec, &l, &target)? {
-                Ok(w) => Ok(Outcome::Done(w)),
-                Err(e) => fail(Fail::fs(&e)),
-            };
-        }
-        if !swapped && at_temp.is_some() && at_temp != t.new_file_id {
-            // The target no longer holds the download (the person saved
-            // over it or removed it since the swap), and the old file is
-            // still under the temporary name: it is put back as a removal's
-            // is, at its name when that is free, else beside it as a
-            // conflict copy, and never left there (review 2026-11-29,
-            // finding 1; I2).
-            return self.delete_put_back(env, op, &l, &target, l.hash);
-        }
-        if swapped && let Err(e) = self.outside(env)?.fs.exchange(&temp, &target) {
+        // The swap is durable already: it was flushed before it was
+        // recorded `Swapped`, and nothing reaches this step before that.
+        if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
             return fail(Fail::fs(&e));
         }
-        if let Err(e) = flush_rename(self.outside(env)?, &temp, &target) {
-            return fail(Fail::fs(&e));
+        match self.download_done_writes(env, op, rec, &l, &target)? {
+            Ok(w) => Ok(Outcome::Done(w)),
+            Err(e) => fail(Fail::fs(&e)),
         }
-        self.make_durable()?;
-        let holds_download = match id_at(env, &temp) {
-            Ok(x) => x.is_some() && x == t.new_file_id,
-            Err(e) => return fail(Fail::fs(&e)),
-        };
-        if holds_download && let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
-            return fail(Fail::fs(&e));
-        }
-        // The old file is at its name with its content; the swaps moved its
-        // change time, which its picture follows, so the scan sees nothing.
-        // Only the old file itself, unchanged, is recorded so: a file the
-        // person put at the name since is read by the scanner instead.
-        // The same window as in `downloaded_pictures` (limit 8 of
-        // docs/core-design.md, "A folder's identity"): a save of the
-        // same size with the old modification time put back, into the
-        // old file while it was off its name or just after, keeps the
-        // old hash here, since the swaps moved the change time and it
-        // cannot tell. Nothing closes it; the cost is the same (not
-        // sent until the file changes again, never lost: R24's
-        // comparison by content before any replace or removal).
-        let mut b = Vec::new();
-        let unchanged = self
-            .outside(env)?
-            .fs
-            .stat(&target)
-            .ok()
-            .flatten()
-            .is_some_and(|m| {
-                m.file_id == l.file_id && m.size == l.size && m.mtime_ns == l.mtime_ns
-            });
-        if unchanged
-            && let Ok(fresh) =
-                self.fresh_local(env, op.node, l.parent, &l.name, &target, Kind::File, l.hash)
-        {
-            b.push(Write::PutLocal(fresh));
-        } else if let Some(p) = l.parent {
-            self.scan_queue.entry(p).or_insert(false);
-        }
-        if let Some((kind, why)) = self.after_abort.remove(&op.id) {
-            return Ok(Outcome::Listed(b, kind, why));
-        }
-        Ok(Outcome::Done(b))
     }
 
     fn op_mkdir_local(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {
@@ -4896,12 +4557,7 @@ impl<S: Store> Engine<S> {
     ///    the removal.
     /// 3. The synced content is taken away: removed (R55: Hearth is the
     ///    source of truth, whatever the marker's reason, and when the
-    ///    person stopped syncing the folder), except on an outside storage
-    ///    without a trash, where it is moved to the computer's trash
-    ///    (`Trashing`). The person's Remove of a `no_trash` listing removes
-    ///    it for good (`Engine::remove_without_trash`).
-    /// 4. Where the computer has no trash for it, the file goes back to its
-    ///    name (`Restoring`) and is listed `no_trash`; nothing is removed.
+    ///    person stopped syncing the folder), on every kind of mount.
     fn op_delete_local(&mut self, env: &mut Env<'_>, mut op: OpRow) -> EngineResult<Outcome> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
@@ -4944,9 +4600,7 @@ impl<S: Store> Engine<S> {
                     Err(e) => fail(Fail::fs(&e)),
                 }
             }
-            OpState::Swapped => self.delete_examine(env, op, &rec, &l, &path),
-            OpState::Trashing => self.delete_to_trash(env, op, &rec, &l, &path),
-            OpState::Restoring => self.delete_put_back(env, &op, &l, &path, None),
+            OpState::Swapped => self.delete_examine(env, &op, &rec, &l, &path),
             _ => fail(Fail::replan()),
         }
     }
@@ -5009,7 +4663,7 @@ impl<S: Store> Engine<S> {
             Ok(()) => {
                 op.state = OpState::Swapped;
                 self.commit(vec![Write::PutOp(op.clone())])?;
-                self.delete_examine(env, op, rec, l, path)
+                self.delete_examine(env, &op, rec, l, path)
             }
             Err(FsError::Exists) => {
                 // An earlier life's file under this number (see `Swapping`).
@@ -5034,7 +4688,7 @@ impl<S: Store> Engine<S> {
     fn delete_examine(
         &mut self,
         env: &mut Env<'_>,
-        mut op: OpRow,
+        op: &OpRow,
         rec: &NodeRecord,
         l: &LocalRow,
         path: &LocalPath,
@@ -5045,7 +4699,7 @@ impl<S: Store> Engine<S> {
         };
         if t.aside.is_some() {
             // A put back begun before a stop: finish it.
-            return self.delete_put_back(env, &op, l, path, None);
+            return self.delete_put_back(env, op, l, path, None);
         }
         let om = match self.outside(env)?.fs.stat(&temp) {
             Ok(Some(m)) => m,
@@ -5072,10 +4726,10 @@ impl<S: Store> Engine<S> {
             }
         };
         let is_synced = content.is_some() && content == synced_hash;
-        if !is_synced || !Self::delete_as_planned(&op, rec) {
+        if !is_synced || !Self::delete_as_planned(op, rec) {
             // An edit arrived, or Hearth's side changed: nothing is taken
             // away. The file goes back and the node is planned again.
-            return self.delete_put_back(env, &op, l, path, if is_synced { content } else { None });
+            return self.delete_put_back(env, op, l, path, if is_synced { content } else { None });
         }
         // The rename is durable in both folders before the file goes
         // further (E28): a power cut must not put it back at its name after
@@ -5083,132 +4737,12 @@ impl<S: Store> Engine<S> {
         if let Err(e) = flush_rename(self.outside(env)?, path, &temp) {
             return fail(Fail::fs(&e));
         }
-        let (approved, approval) = self.removal_approval(op.node, content)?;
-        // A node whose mount row is gone (its nodes passed elsewhere, or a
-        // new Hearth instance) has no outside storage to keep anything
-        // for: it follows Hearth, as every mount but an outside one does.
-        let to_trash = !approved
-            && self
-                .mount_of(rec)?
-                .is_some_and(|m| Self::computer_trash_keeps_a_removal(&m));
-        if !to_trash {
-            if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
-                return fail(Fail::fs(&e));
-            }
-            let mut b = self.delete_done_writes(env, op.node, rec, l, path)?;
-            if rec.remote.is_some() {
-                // With the node, `DelNode` takes the approval too.
-                b.extend(approval);
-            }
-            return Ok(Outcome::Done(b));
+        if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
+            return fail(Fail::fs(&e));
         }
-        op.state = OpState::Trashing;
-        let mut b = vec![Write::PutOp(op.clone())];
-        b.extend(approval);
-        self.commit(b)?;
-        self.delete_to_trash(env, op, rec, l, path)
-    }
-
-    /// Whether the computer's trash keeps the synced content a replace
-    /// takes (R55 as amended by the owner, 2026-12-06): only on an outside
-    /// storage (a mount of kind `external` or `remote`, contract section 4)
-    /// that keeps no versions. Everywhere else Hearth is the source of
-    /// truth: home, shares, team folders and libraries follow Hearth with
-    /// no copy, whatever their `versions` say (E85, the simulator's seed
-    /// 23185, is such a case).
-    fn computer_trash_keeps_a_replace(mount: &crate::tree::MountRow) -> bool {
-        Self::outside_storage(mount) && !mount.versions
-    }
-
-    /// Whether the computer's trash keeps the synced content a removal
-    /// takes: only on an outside storage that keeps no trash (R55 as
-    /// amended). A removal on any other mount, and one on an outside
-    /// storage that has a trash, is taken off the disk with no copy.
-    fn computer_trash_keeps_a_removal(mount: &crate::tree::MountRow) -> bool {
-        Self::outside_storage(mount) && !mount.trash
-    }
-
-    /// An outside storage: a mount of kind `external` or `remote`
-    /// (contract section 4), whose files live beyond Hearth's own storage.
-    fn outside_storage(mount: &crate::tree::MountRow) -> bool {
-        matches!(
-            mount.kind,
-            crate::tree::MountKind::External | crate::tree::MountKind::Remote
-        )
-    }
-
-    /// Whether the person chose Remove (3.7, R52) for exactly the content a
-    /// removal or a replace of the node is about to take away, and the
-    /// write that removes the person's Remove from the store when there is
-    /// one: it is used now, or it was for a content that has changed since
-    /// (that one is asked about again). Read from the store, so the
-    /// person's decision outlives a restart.
-    fn removal_approval(
-        &self,
-        node: NodeId,
-        taken: Option<Hash>,
-    ) -> EngineResult<(bool, Option<Write>)> {
-        let Some(h) = self.store.removal_approval(node)? else {
-            return Ok((false, None));
-        };
-        Ok((taken == Some(h), Some(Write::DelRemovalApproval(node))))
-    }
-
-    /// Step 3 of a removal, where Hearth keeps nothing of it: the examined
-    /// file goes to the computer's trash. After a crash, a file no longer
-    /// under the temporary name went there.
-    fn delete_to_trash(
-        &mut self,
-        env: &mut Env<'_>,
-        mut op: OpRow,
-        rec: &NodeRecord,
-        l: &LocalRow,
-        path: &LocalPath,
-    ) -> EngineResult<Outcome> {
-        let temp = layout::temp_for(op.id);
-        match self.outside(env)?.fs.stat(&temp) {
-            Ok(Some(_)) => {}
-            // It went to the trash before a stop cut the step off from
-            // its record.
-            Ok(None) => {
-                return Ok(Outcome::Done(
-                    self.delete_done_writes(env, op.node, rec, l, path)?,
-                ));
-            }
-            Err(e) => return fail(Fail::fs(&e)),
-        }
-        match self.outside(env)?.fs.move_to_system_trash(&temp, path) {
-            Ok(_place) => Ok(Outcome::Done(
-                self.delete_done_writes(env, op.node, rec, l, path)?,
-            )),
-            Err(e) => match Self::trash_refused(&e) {
-                None => fail(Fail::fs(&e)),
-                Some(listing) => {
-                    // Nothing is removed: the file goes back to its name and
-                    // is listed (3.7, I10).
-                    self.after_abort.insert(op.id, listing);
-                    op.state = OpState::Restoring;
-                    self.commit(vec![Write::PutOp(op.clone())])?;
-                    self.delete_put_back(env, &op, l, path, l.hash)
-                }
-            },
-        }
-    }
-
-    /// What a refusal of the computer's trash means: `None` for a failure
-    /// to try again (the step stays, with the backoff), or the listing for
-    /// a refusal that a retry would meet again (no trash for this place,
-    /// the system's access rules): the step is undone and the item listed.
-    fn trash_refused(e: &FsError) -> Option<(ProblemKind, String)> {
-        match classify_fs(e) {
-            Failure::Retry { .. } | Failure::Stop(_) => None,
-            Failure::WaitForChange(kind, why) => Some((kind, why)),
-            // (The disk never answers `Resync`: that is a write's 412.)
-            Failure::Replan | Failure::Resync => Some((
-                ProblemKind::NoTrash,
-                "the computer's trash refused this file".into(),
-            )),
-        }
+        Ok(Outcome::Done(
+            self.delete_done_writes(env, op.node, rec, l, path)?,
+        ))
     }
 
     /// Puts a file a removal took under its temporary name back at its
@@ -5219,10 +4753,8 @@ impl<S: Store> Engine<S> {
     /// synced one (its local picture is then brought up to date, so the
     /// scan sees no change); `None` for an edit, which the scan reads.
     ///
-    /// The outcome: from the trash's refusal (`Restoring`), the node is
-    /// listed with the refusal's reason (after a restart that forgot it,
-    /// planned again); otherwise it is planned again from the three
-    /// pictures (row B for an edit, the new plan for a changed Hearth).
+    /// The outcome: the node is planned again from the three pictures
+    /// (row B for an edit, the new plan for a changed Hearth).
     fn delete_put_back(
         &mut self,
         env: &mut Env<'_>,
@@ -5297,16 +4829,6 @@ impl<S: Store> Engine<S> {
             b.push(Write::PutLocal(fresh));
         } else if let Some(p) = l.parent {
             self.scan_queue.entry(p).or_insert(false);
-        }
-        // The refusal that turned the step back is listed only when the file
-        // is back at its own name: beside it, as a conflict copy, it waits
-        // for nothing, and the file now at the name is planned anew.
-        let reason = self.after_abort.remove(&op.id);
-        if op.state == OpState::Restoring
-            && &place == path
-            && let Some((kind, why)) = reason
-        {
-            return Ok(Outcome::Listed(b, kind, why));
         }
         Ok(Outcome::Done(b))
     }

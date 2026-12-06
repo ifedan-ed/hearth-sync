@@ -689,14 +689,6 @@ impl<S: Store> Engine<S> {
         }
         batch.extend(self.waiters_of_listings()?);
         self.commit(batch)?;
-        // Point 5 after a stop: the operations a stop left in the journal
-        // whose counted items news had overtaken (an approval no longer as
-        // shown, a mount left) go back together now, before any pass.
-        // Left to their own steps, the pass that comes first planned and
-        // counted the ones already turned back alone, under the line, and
-        // carried them out before the rest were turned back and the
-        // question came (the tenth review's F1, its approvals' half).
-        let _ = self.turn_back_overtaken_approvals(env)?;
         // Files in the temp folder that no operation names are taken in
         // once the mounts are known (`adopt_orphan_temps`).
         self.orphan_temps_pending = true;

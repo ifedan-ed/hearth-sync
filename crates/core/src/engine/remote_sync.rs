@@ -643,9 +643,6 @@ impl<S: Store> Engine<S> {
         now: i64,
         batch: &mut Vec<Write>,
     ) -> EngineResult<()> {
-        // Read before its operations are dropped (below): which of the
-        // counts' changes are not carried out.
-        batch.extend(self.counts_of_a_departed_mount(&m.id)?);
         self.drop_held_of_mount(env, m, batch)?;
         if let Some(home) = rehome {
             for n in self.store.mount_nodes(&m.id)? {
@@ -919,7 +916,7 @@ impl<S: Store> Engine<S> {
         m: &mut MountRow,
         batch: &mut Vec<Write>,
     ) -> EngineResult<()> {
-        self.void_mass_guard_of(&m.id, batch);
+        self.void_mass_question();
         self.resync_untrusted(env, m, batch)
     }
 

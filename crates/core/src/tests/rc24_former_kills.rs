@@ -23,7 +23,7 @@
 //! clean decision at the node's next plan dropped the note as well.
 
 use super::*;
-use crate::engine::{Event, PauseReason, StepOutcome};
+use crate::engine::{Event, StepOutcome};
 use crate::names::LocalPath;
 use crate::testkit::Fault;
 use crate::tree::ProblemKind;
@@ -235,62 +235,6 @@ fn w1_the_folder_that_stays_wakes_the_file_with_no_stall() {
         assert_eq!(mine.len(), 1, "{:?}", conflict_copies(&w));
         assert_converged(&w, &e);
     }
-}
-
-/// Mutant RC-P1 (an approved item is taken as carried whatever its print
-/// now): seed 20619 with an operations budget of 20. The device asks
-/// about 51 replaces in `d11` (80 files), the person approves, and
-/// Hearth moves `d11` into `d9` before the device acts on the answer.
-/// The answer's pass is cut at 20 operations: its plan holds approved
-/// items whose print changed since the question, changes no count holds,
-/// so the rest of the plan is counted ahead and the device asks again,
-/// naming the 51, before any is replaced. Taken as carried, the cut pass
-/// counted only its own 20, under the line, and journaled them, pass
-/// after pass: 31 files were replaced before the second question.
-#[test]
-fn rc_p1_a_cut_pass_counts_ahead_for_approved_items_whose_print_changed() {
-    let names: Vec<String> = (0..80).map(|i| format!("m{i}.txt")).collect();
-    let mut cfg = World::config(VolumeRules::LINUX);
-    cfg.max_ops_in_flight = 20;
-    let mut w = World::new(48_975, VolumeRules::LINUX);
-    let store = new_store(&mut w);
-    let mut e = Engine::new(store, cfg).expect("valid settings");
-    w.remote.client_mkdir(&["d9"]);
-    for n in &names {
-        w.remote.client_write(&["d11", n.as_str()], n.as_bytes());
-    }
-    settle(&mut w, &mut e);
-    assert_converged(&w, &e);
-    for n in &names[0..51] {
-        w.remote
-            .client_write(&["d11", n.as_str()], format!("{n} edited").as_bytes());
-    }
-    e.notify(Event::RemoteHint);
-    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    let Settled::Paused(PauseReason::MassChange(v)) = r else {
-        panic!("R1: no question: {r:?}");
-    };
-    assert_eq!(v.items[0].count, 51, "{v:?}");
-    w.remote.client_move(&["d11"], &["d9", "d11"]);
-    e.notify(Event::RemoteHint);
-    e.approve_mass_change(v.token);
-    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    let replaced = names[0..51]
-        .iter()
-        .filter(|n| {
-            [&["d11", n.as_str()][..], &["d9", "d11", n.as_str()][..]]
-                .iter()
-                .any(|p| w.fs.read_file(p).as_deref() == Some(format!("{n} edited").as_bytes()))
-        })
-        .count();
-    let Settled::Paused(PauseReason::MassChange(again)) = r else {
-        panic!("no second question: {r:?}; replaced {replaced}");
-    };
-    assert_eq!(replaced, 0, "replaced before the second question");
-    assert_eq!(again.items[0].count, 51, "{again:?}");
-    e.approve_mass_change(again.token);
-    settle(&mut w, &mut e);
-    assert_converged(&w, &e);
 }
 
 /// A device that synced the share `Team` (every right) with `f.txt`.

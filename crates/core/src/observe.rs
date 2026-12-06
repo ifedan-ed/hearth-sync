@@ -248,20 +248,18 @@ pub struct RecoveredView {
     pub at: i64,
 }
 
-/// Which side of a mount a mass change hits (a row type of the store).
+/// Which side of a mount a mass removal is on.
 pub use crate::tree::Side;
 
-/// One mount and side over the mass-change thresholds.
+/// The files of one mount and side that a mass removal would take.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MassChangeItem {
     /// The mount.
     pub mount: MountId,
     /// The side.
     pub side: Side,
-    /// Files the plan would delete or overwrite there.
+    /// Files the plan would remove there.
     pub count: u64,
-    /// Items the mount has.
-    pub total: u64,
     /// The first few paths, for the person.
     pub examples: Vec<String>,
 }
@@ -269,12 +267,17 @@ pub struct MassChangeItem {
 /// A paused mass change (docs/sync.md 3.11).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MassChangeView {
-    /// Pass this to `Engine::approve_mass_change` to let the items this
-    /// question counted go on; anything planned beyond them is counted
-    /// afresh. It names the counts and their items, so another plan of
-    /// the same size has another token.
+    /// Pass this to `Engine::approve_mass_change` to let the removals this
+    /// question showed go on, or to `Engine::keep_mass_change` to keep the
+    /// files; anything the plan removes beyond them is counted afresh. It
+    /// names the removals, so another plan of the same size has another
+    /// token.
     pub token: u64,
-    /// What is over the thresholds.
+    /// Files already removed, or on their way, since the engine last
+    /// rested or was last answered: counted with those below.
+    pub removed_before: u64,
+    /// The files it would remove now, by mount and side; with
+    /// `removed_before` they are over `Config::mass_change_count`.
     pub items: Vec<MassChangeItem>,
 }
 

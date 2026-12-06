@@ -394,18 +394,18 @@ fn fresh_23547_the_engines_folder_moved_into_the_tree_pauses_then_is_the_persons
     );
 }
 
-/// Seed 23863: sixty files of `big` removed on the web; the device asks;
+/// Seed 23863: a hundred and ten files of `big` removed on the web; the device asks;
 /// Hearth is restored with them (their entries back, new epochs); the
 /// person answers "go on". Nothing is removed from the device: Hearth is
 /// read again before the answer is carried out, the restore resyncs the
-/// mount, and the answer has nothing left to approve. Before, the sixty
+/// mount, and the answer has nothing left to approve. Before, the files
 /// were removed from the device on the old picture, Hearth holding them.
 #[test]
 fn fresh_23863_an_answer_given_after_a_restore_removes_nothing() {
     let (mut w, mut e) = setup(23_863, VolumeRules::LINUX);
-    for i in 0..60 {
+    for i in 0..110 {
         w.remote.client_write(
-            &["big", &format!("b{i:02}.txt")],
+            &["big", &format!("b{i:03}.txt")],
             format!("b{i}").as_bytes(),
         );
     }
@@ -417,12 +417,13 @@ fn fresh_23863_an_answer_given_after_a_restore_removes_nothing() {
     let big = w.remote.id_at(&["big"]).expect("on Hearth");
     w.remote.client_delete(&["big"]);
     e.notify(Event::RemoteHint);
-    let v = super::e54_e61::run_to_question(&mut w, &mut e).expect("60 of 80 files: R1 asks");
+    let v =
+        super::e54_e61::run_to_question(&mut w, &mut e).expect("110 files removed: the question");
     w.remote.client_restore(&big);
     w.remote.new_epoch("restored");
     let from = w.remote.log.len();
     e.approve_mass_change(v.token);
-    // Never fewer than the eighty on the device, at any step: brought back
+    // Never fewer than the hundred and thirty on the device, at any step: brought back
     // afterwards, the files were still removed in between (as before).
     let mut idle = 0;
     for _ in 0..BOUND {
@@ -437,12 +438,12 @@ fn fresh_23863_an_answer_given_after_a_restore_removes_nothing() {
         }
         assert_eq!(
             w.fs.user_files().len(),
-            80,
+            130,
             "nothing removed from the device"
         );
     }
     settle(&mut w, &mut e);
-    assert_eq!(w.remote.files().len(), 80, "{:?}", &w.remote.log[from..]);
+    assert_eq!(w.remote.files().len(), 130, "{:?}", &w.remote.log[from..]);
     assert_converged(&w, &e);
 }
 
