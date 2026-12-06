@@ -1,0 +1,15 @@
+hearth-sync-scenario 2
+seed 1553
+device "Lap" ext4 +46800
+device "Desk" ext4 +0
+---
+web mkdir "d2"
+web create "n2" c4
+"Lap" copy "n2" "n3"
+web rename "n3" "d2/n4"
+"Desk" rename "d2" "D2"
+fault "Desk" offline
+web edit "n2" c18
+"Desk" rename "D2" "d20"
+web delete "D2"
+settle

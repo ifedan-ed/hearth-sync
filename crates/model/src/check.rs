@@ -2781,8 +2781,8 @@ impl Removal<'_> {
     }
 
     /// R55's protected case, file by file: a file Hearth never received
-    /// (no synced row at its path holds its content: a new file, an
-    /// unsent edit) that this step took from its path, or wrote another
+    /// (no synced row at its path, nor the row it stood for when its
+    /// person moved it, holds its content: a new file, an unsent edit) that this step took from its path, or wrote another
     /// content over, while its bytes went to no new place: not to another
     /// name on the disk that did not hold them before (a move, a conflict
     /// copy), not to a temporary name, `recovered/` or the computer's
@@ -2815,7 +2815,17 @@ impl Removal<'_> {
             .filter_map(|(p, k)| {
                 let h = k.hash()?;
                 let still = a.tree.hash_at(p) == Some(h);
-                let synced_here = b.synced.hash_at(&nfc_path(p)) == Some(h);
+                // Hearth received it: the synced row at its path holds
+                // it, or the row the file stood for when its person moved
+                // it (a rename not yet sent, of the file or a folder above
+                // it: span 0's seed 1553, Desk's `D2` renamed to `d20`
+                // offline and deleted on the web).
+                let synced_here = b.synced.hash_at(&nfc_path(p)) == Some(h)
+                    || self
+                        .history
+                        .rows_when_moved(self.device, p)
+                        .iter()
+                        .any(|(_, held)| held == h);
                 (!still && !synced_here && now.contains(h) && !new_place(h)).then(|| {
                     violation(
                         Guarantee::I1,

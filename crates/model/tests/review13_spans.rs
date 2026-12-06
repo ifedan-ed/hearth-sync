@@ -53,3 +53,15 @@ fn review13_seed_72537() {
 fn review13_seed_73114() {
     assert_eq!(found(include_str!("review13_spans/73114.txt")), "");
 }
+
+/// Span 0's seed 1553 at baaa04f (I1, "a file whose content c4 Hearth
+/// never received ..."). A checker fault, from finding 1's file-by-file
+/// pass. Desk, offline, renames the synced folder `D2` (holding `n4`,
+/// `c4`, also at Desk's `n2`) to `d20`; the web deletes `D2`; Desk takes
+/// `d20` away, R56. `d20/n4` is the synced `D2/n4` moved by its person,
+/// which Hearth received; the pass read "received" by the row at the
+/// file's present path only.
+#[test]
+fn span0_seed_1553() {
+    assert_eq!(found(include_str!("review13_spans/1553.txt")), "");
+}
