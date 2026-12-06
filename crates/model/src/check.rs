@@ -5001,18 +5001,14 @@ fn moved_out_of_the_engines_places(trace: &Trace, i: usize) -> Vec<Hash> {
         return Vec::new();
     }
     let to = nfc_path(to);
-    trace.steps[i]
-        .after
-        .device(device)
-        .map(|d| {
-            d.tree
-                .entries
-                .iter()
-                .filter(|(p, _)| is_within(&nfc_path(p), &to))
-                .filter_map(|(_, k)| k.hash().cloned())
-                .collect()
-        })
-        .unwrap_or_default()
+    trace.steps[i].after.device(device).map_or_default(|d| {
+        d.tree
+            .entries
+            .iter()
+            .filter(|(p, _)| is_within(&nfc_path(p), &to))
+            .filter_map(|(_, k)| k.hash().cloned())
+            .collect()
+    })
 }
 
 /// I4 and I5 (sync.md 2): "A file is never visible at its real name half
