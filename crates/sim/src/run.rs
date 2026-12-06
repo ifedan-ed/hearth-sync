@@ -4148,15 +4148,19 @@ impl<'r> World<'r> {
             if dev.disk.faults.full {
                 dev.disk.faults.full = false;
                 dev.quiet = false;
+                // Space freed may end a root pause (a lost database whose
+                // new life could not write its marker on the full disk:
+                // quick 24129, 24171 on f647cb8).
+                dev.root_came_back = true;
             }
-            // A root pause with the root present: the host goes on, but after
-            // a lost database only once for a root that came back:
-            // a root pause that stands with the root present (a replaced
-            // root a lost database cannot vouch for) is the person's to
-            // answer, and resuming it at every turn spun the engine for
-            // good (quick 23645, 24253 on 94c12d6: 20,000 steps of
-            // "paused: root").
-            if (dev.root_came_back || !dev.database_lost)
+            // A root pause: the host goes on once after it fixed something
+            // (the root back, space freed), never at every turn: a root
+            // pause that stands with nothing fixed (a marker moved away:
+            // quick 23547 on f647cb8; a replaced root a lost database
+            // cannot vouch for) is the person's to answer, and resuming it
+            // at every turn spun the engine for good (quick 23645, 24253
+            // on 94c12d6: 20,000 steps of "paused: root").
+            if dev.root_came_back
                 && matches!(dev.paused, Some(PauseReason::RootUnavailable))
                 && let Some(e) = dev.engine.as_mut()
             {
