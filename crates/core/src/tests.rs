@@ -25,6 +25,7 @@ mod e87_lock_gone;
 mod faults;
 mod guards;
 mod heard_creations_and_known_temps;
+mod heard_folder_creations;
 mod held_folders;
 mod in_use;
 mod key_rebuild;

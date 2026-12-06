@@ -4214,6 +4214,23 @@ impl<S: Store> Engine<S> {
         let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
         };
+        // 3.5's creation row, heard before the making is sent (the
+        // folder twin of seed 23187): since the plan, the feed brought
+        // Hearth's folder of the same name, which no node of the device
+        // holds. The two are one folder, made by nobody; sent, the making
+        // was refused 409 `exists` and the folder planned again. Only for
+        // the folder at its planned place: one moved since is planned
+        // again (below, at its next try, or by the plan).
+        let at_target = l.parent == op.target_parent
+            && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name));
+        if op.attempt == 0
+            && at_target
+            && let Some(mut writes) = self.own_creation_found(op, &rec, Some(&l), Kind::Folder)?
+        {
+            // What is in Hearth's folder is planned against the device's.
+            writes.push(Write::MarkDirty(op.node));
+            return Ok(Outcome::Done(writes));
+        }
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };

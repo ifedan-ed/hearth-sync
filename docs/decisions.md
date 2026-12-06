@@ -2,6 +2,21 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-06: a folder making heard on Hearth before it is sent is merged (23187's folder twin)
+
+Seed 23187's fix (core-fix-restore2) adopts a file whose equal Hearth's
+feed brought before its creation was sent; the lead asked whether a
+folder has the same gap. It had: four folders made on the device, made
+on Hearth by another device while their makings waited, were each sent
+after the feed had brought Hearth's folders (`make_folder` refused 409
+`exists`, the folder planned again). Now the making's step, at its first
+try and for the folder at its planned place, adopts Hearth's folder of
+the name that no node of the device holds (`own_creation_found`, as the
+retry of a lost answer already did, E84) and plans the node again so
+what is in Hearth's folder meets the device's. Scene
+`tests::heard_folder_creations`, failing first on caa2fee
+(.work/zr-heardfolder.log), passing after (.work/zr-heardfolder-after.log).
+
 ## 2026-12-06: a lock's `until` outlives a stop (the fifteenth review's F3)
 
 R46: "once more at a lock's until". The end Hearth names for a lock was
