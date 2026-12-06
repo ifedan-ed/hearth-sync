@@ -430,6 +430,10 @@ pub struct Link {
     /// so the altered bytes may be placed: an accepted gap, repaired once
     /// Hearth's hash for that etag is known.
     unverified: Vec<Hash>,
+    /// What a `restore-under-write` took out of Hearth since the runner
+    /// last asked (`take_restore_took`), each with whether it was on
+    /// outside storage.
+    restore_took: Vec<(Hash, bool)>,
     sessions: BTreeSet<String>,
     /// Each upload session's target, from its start: what a later request
     /// on the session writes at, for the durability boundary.
@@ -510,6 +514,7 @@ impl Link {
             log: Vec::new(),
             fired: Vec::new(),
             unverified: Vec::new(),
+            restore_took: Vec::new(),
             sessions: BTreeSet::new(),
             cut_fired: false,
             session_targets: BTreeMap::new(),
@@ -673,6 +678,12 @@ impl Link {
             }
             _ => None,
         }
+    }
+
+    /// What a restore under a write took from Hearth since the last call
+    /// (`restore_took`).
+    pub fn take_restore_took(&mut self) -> Vec<(Hash, bool)> {
+        std::mem::take(&mut self.restore_took)
     }
 
     /// The altered contents of hash-null downloads since the last call
@@ -982,8 +993,19 @@ impl Link {
             return;
         }
         self.faults.restore_under_write = false;
+        let (before, outside) = {
+            let h = self.hearth.borrow();
+            (h.all_hashes(), h.outside_hashes())
+        };
         if self.hearth.borrow_mut().restore() {
             self.fired.push("restore-under-write");
+            // What the restore took out of Hearth's files, versions and
+            // trash is Hearth's own change (R55/R56; the lead's ruling on
+            // quick 23805), with what it took from outside storage.
+            let after = self.hearth.borrow().all_hashes();
+            for h in before.difference(&after) {
+                self.restore_took.push((*h, outside.contains(h)));
+            }
             self.log
                 .push(Logged::restore_under_write(self.hearth.borrow().picture()));
         }
