@@ -1,0 +1,37 @@
+# The systemd user unit of the headless client (Hearth's
+# docs/plans/sync-real-folders.md, phase 2). Install for one person:
+#
+#   install -D -m 0644 hearth-sync.service ~/.config/systemd/user/hearth-sync.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now hearth-sync
+#   loginctl enable-linger "$USER"     # to keep syncing while logged out
+#
+# The device must be connected first (hearth-sync connect ...). Another
+# home: copy the unit as hearth-sync@.service and add `--home %h/.local/
+# share/hearth-sync-%i` to ExecStart.
+[Unit]
+Description=Hearth sync (headless client)
+Documentation=https://docs.hearthsuite.cloud
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/hearth-sync run
+# The first SIGTERM stops between two steps; a second ends at once. The
+# engine's recovery covers a kill, so a stop that hangs is ended.
+KillSignal=SIGTERM
+TimeoutStopSec=120
+Restart=on-failure
+RestartSec=30
+# A failure of the state database twice within a minute ends `run` with
+# its words in the journal; restarting it at once would only repeat them.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+LimitCORE=0
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=default.target

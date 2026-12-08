@@ -404,4 +404,8 @@ impl<R: HostRemote> HostRemote for TracedRemote<R> {
     fn failing(&self) -> bool {
         self.inner.failing()
     }
+
+    fn set_limits(&mut self, upload: Option<u64>, download: Option<u64>) {
+        self.inner.set_limits(upload, download);
+    }
 }

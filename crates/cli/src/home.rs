@@ -52,6 +52,14 @@ pub(crate) struct Settings {
     pub(crate) exclude_pending: Vec<String>,
     /// The person paused syncing; kept across restarts.
     pub(crate) paused: bool,
+    /// The upload limit, KiB a second; none: no limit. A settings file
+    /// without it has none (`serde(default)`: no limit is what the
+    /// absence means, not a guess).
+    #[serde(default)]
+    pub(crate) upload_kib: Option<u64>,
+    /// The download limit, KiB a second; none: no limit.
+    #[serde(default)]
+    pub(crate) download_kib: Option<u64>,
 }
 
 /// One home folder.
@@ -317,6 +325,8 @@ mod tests {
             username: "ada".into(),
             exclude_pending: vec!["Photos/Raw".into()],
             paused: true,
+            upload_kib: None,
+            download_kib: None,
         }
     }
 

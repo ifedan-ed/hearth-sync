@@ -116,6 +116,9 @@ impl<S: Store> Engine<S> {
             mass_shown: _,
             // Nodes removed in this run stay counted when they are gone.
             run_removals: _,
+            // The run's one answer: ends at rest, or with a mount's past
+            // through `void_mass_question`.
+            mass_run_let_go: _,
             mass_answered: _,
             next_rescan_ns: _,
             next_problem_retry_ns: _,

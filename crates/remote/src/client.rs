@@ -46,6 +46,7 @@ use ureq::Agent;
 use ureq::http::Method;
 
 use crate::http::{self, Call, Origin, Raw};
+use crate::pace::Pace;
 use crate::token::{StoredToken, TokenStore, TokenStoreError, is_sync_token};
 use crate::wire::{self, WireResult};
 
@@ -178,6 +179,10 @@ pub struct HttpRemote<T: TokenStore> {
     /// says "later".
     failing: bool,
     now_s: Box<dyn Fn() -> i64 + Send>,
+    /// The upload limit (`set_limits`): file content sent.
+    up: Pace,
+    /// The download limit: file content received.
+    down: Pace,
 }
 
 impl<T: TokenStore> std::fmt::Debug for HttpRemote<T> {
@@ -218,7 +223,23 @@ impl<T: TokenStore> HttpRemote<T> {
             wait_grace: WAIT_GRACE,
             failing: false,
             now_s: Box::new(system_now_s),
+            up: Pace::default(),
+            down: Pace::default(),
         })
+    }
+
+    /// The bandwidth limits, bytes a second, each or none (the client's
+    /// settings; `pace`): the next request that moves file content waits
+    /// as long as the content moved before it takes at its limit.
+    pub fn set_limits(&mut self, upload: Option<u64>, download: Option<u64>) {
+        self.up.set(upload);
+        self.down.set(download);
+    }
+
+    /// The limits in force, bytes a second (upload, download).
+    #[must_use]
+    pub fn limits(&self) -> (Option<u64>, Option<u64>) {
+        (self.up.limit(), self.down.limit())
     }
 
     /// The same with another clock, for tests of the rotation.
@@ -305,7 +326,28 @@ impl<T: TokenStore> HttpRemote<T> {
     fn send(&mut self, call: Call<'_>, statuses: &[u16]) -> RemoteResult<Raw> {
         self.rotate_if_due();
         let call = call.token(&self.token.token);
-        let result = http::execute(&self.agent, &self.origin, &call)
+        // The bandwidth limits: a request that moves file content waits
+        // its turn, and counts what it moved when it is done (`pace`).
+        let sent = call.content_sent();
+        let reads = call.reads_content();
+        let wait = if sent > 0 {
+            self.up.wait_at(Instant::now())
+        } else if reads {
+            self.down.wait_at(Instant::now())
+        } else {
+            Duration::ZERO
+        };
+        if !wait.is_zero() {
+            std::thread::sleep(wait);
+        }
+        let result = http::execute(&self.agent, &self.origin, &call);
+        if sent > 0 {
+            self.up.moved(sent, Instant::now());
+        }
+        if reads && let Ok(raw) = &result {
+            self.down.moved(raw.body.len() as u64, Instant::now());
+        }
+        let result = result
             .map_err(RemoteError::Lost)
             .and_then(|raw| http::judge(raw, self.instance.as_deref()))
             .and_then(|raw| http::expect(raw, statuses));

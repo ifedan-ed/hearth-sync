@@ -303,6 +303,21 @@ impl Call<'static> {
 }
 
 impl<'a> Call<'a> {
+    /// The bytes of file content this request sends (its body when that
+    /// is file content): what the upload limit paces.
+    pub(crate) fn content_sent(&self) -> u64 {
+        match &self.payload {
+            Payload::Bytes(b) => b.len() as u64,
+            Payload::Json(_) | Payload::None | Payload::Empty => 0,
+        }
+    }
+
+    /// Whether the answer is file content (a read of a file or a range):
+    /// what the download limit paces.
+    pub(crate) fn reads_content(&self) -> bool {
+        self.answer_limit > JSON_LIMIT
+    }
+
     pub(crate) fn query(mut self, key: &'static str, value: &str) -> Call<'a> {
         self.query.push((key, value.to_owned()));
         self
@@ -394,6 +409,11 @@ impl Raw {
     }
 }
 
+/// The size of file content from which a request asks the server's word
+/// before it sends the body (`Expect: 100-continue`, `execute`): below
+/// it, the wait for the word costs more than a refused body.
+const EXPECT_CONTINUE_FROM: usize = 1 << 20;
+
 /// The HTTP client every request goes through.
 ///
 /// The certificates trusted are the ones built into the HTTP library's
@@ -430,6 +450,16 @@ pub(crate) fn execute(agent: &Agent, origin: &Origin, call: &Call<'_>) -> Result
         headers.push(("Authorization", format!("Bearer {t}")));
     }
     headers.extend(call.headers.iter().map(|(n, v)| (*n, v.clone())));
+    // A file's content of some size waits for the server's word before it
+    // is sent (`Expect: 100-continue`): a write Hearth refuses on its
+    // condition before reading the body (8.2) is then read as that
+    // refusal, which the engine plans from, never as a connection the
+    // server closed under a body still being sent (a lost answer, one
+    // request more to settle it, 8.5). A server that says nothing within
+    // the library's wait (a second) is sent the body all the same.
+    if matches!(call.payload, Payload::Bytes(b) if b.len() >= EXPECT_CONTINUE_FROM) {
+        headers.push(("Expect", "100-continue".to_owned()));
+    }
 
     // The two builder types (with and without a body) share no trait, so
     // the common settings are applied by this macro to either.

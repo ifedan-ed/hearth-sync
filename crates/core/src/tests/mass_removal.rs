@@ -360,10 +360,11 @@ fn an_unsent_edit_on_outside_storage_survives_a_removal_there() {
 /// with what the new question showed, so the first question's removals
 /// not yet journalled were asked about again, and each answer undid the
 /// other (the device asked 1,206 and 250 in turn for minutes). An answer
-/// adds to what earlier answers let go; both questions' removals are
-/// carried out with no third question.
+/// adds to what earlier answers let go, and since the coordinator's
+/// ruling of 2026-12-08 it carries the rest of the run: one question a
+/// run, as Nextcloud's client asks.
 #[test]
-fn a_second_answer_keeps_what_the_first_let_go() {
+fn one_answer_carries_the_rest_of_the_run() {
     let (mut w, mut e) = many(7020, 400, 10);
     for i in 0..=LINE {
         w.remote.client_delete(&[name(i).as_str()]);
@@ -380,21 +381,19 @@ fn a_second_answer_keeps_what_the_first_let_go() {
         }
     }
     assert!(w.fs.user_files().len() > 400 - LINE - 1, "all done already");
+    // The person removes more files on the device while the run goes on:
+    // read before the engine rests, they are the same run's.
     for i in 200..=200 + LINE {
-        w.remote.client_delete(&[name(i).as_str()]);
+        w.fs.remove(&[name(i).as_str()]);
     }
-    let mut questions = 1;
-    loop {
-        match run_to_idle(&mut e, &mut w, BOUND).expect("no store failure") {
-            Settled::Paused(PauseReason::MassChange(v)) => {
-                questions += 1;
-                assert!(questions <= 2, "asked again about what was let go: {v:?}");
-                e.approve_mass_change(v.token);
-            }
-            Settled::Idle { .. } => break,
-            other => panic!("{other:?}"),
-        }
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    // One question a run: the second removal, made while the first one's
+    // run goes on, is carried by the same answer.
+    match run_to_idle(&mut e, &mut w, BOUND).expect("no store failure") {
+        Settled::Idle { .. } => {}
+        other => panic!("asked again in the run that was let go on: {other:?}"),
     }
     assert_converged(&w, &e);
     assert_eq!(w.fs.user_files().len(), 400 - 2 * (LINE + 1));
+    assert_eq!(w.remote.files().len(), 400 - 2 * (LINE + 1));
 }

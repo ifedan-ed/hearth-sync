@@ -187,11 +187,17 @@ pub(crate) trait HostRemote: Remote + Any {
     /// "later". Shown only while the engine is still starting: once it
     /// runs, the outcome of its wait says the same more exactly.
     fn failing(&self) -> bool;
+    /// Sets the bandwidth limits, bytes a second (`HttpRemote::set_limits`).
+    fn set_limits(&mut self, upload: Option<u64>, download: Option<u64>);
 }
 
 impl HostRemote for HttpRemote<FileTokenStore> {
     fn failing(&self) -> bool {
         HttpRemote::failing(self)
+    }
+
+    fn set_limits(&mut self, upload: Option<u64>, download: Option<u64>) {
+        HttpRemote::set_limits(self, upload, download);
     }
 }
 
@@ -672,6 +678,7 @@ impl<S: Store> Host<S> {
             last_wait: WaitSeen::None,
             fresh_started_at: None,
         };
+        host.apply_limits();
         host.start_engine(false)
             .map_err(|e| CliError::new(host.fault_words(e)))?;
         host.restart_watcher();
@@ -913,6 +920,14 @@ impl<S: Store> Host<S> {
         }
     }
 
+    /// Hands the settings' bandwidth limits to the HTTP client, in bytes a
+    /// second: at the start and whenever the person sets them.
+    fn apply_limits(&mut self) {
+        let bytes = |kib: Option<u64>| kib.map(|k| k.saturating_mul(1024));
+        self.remote
+            .set_limits(bytes(self.settings.upload_kib), bytes(self.settings.download_kib));
+    }
+
     /// The words of a fault, for an error that ends `run`.
     fn fault_words(&self, fault: Fault) -> String {
         match fault {
@@ -1104,6 +1119,27 @@ impl<S: Store> Host<S> {
                 self.save_settings(|s| s.paused = true)?;
                 log("paused");
                 done("paused")
+            }
+            Request::Limits { upload, download } => {
+                self.save_settings(|s| {
+                    if let Some(u) = upload {
+                        s.upload_kib = *u;
+                    }
+                    if let Some(d) = download {
+                        s.download_kib = *d;
+                    }
+                })?;
+                self.apply_limits();
+                let shown = |l: Option<u64>| l.map_or_else(|| "no limit".to_owned(), |k| format!("{k} KiB/s"));
+                let text = format!(
+                    "upload: {}; download: {}",
+                    shown(self.settings.upload_kib),
+                    shown(self.settings.download_kib)
+                );
+                if upload.is_some() || download.is_some() {
+                    log(&format!("limits set: {text}"));
+                }
+                done(&text)
             }
             Request::Resume => {
                 self.save_settings(|s| s.paused = false)?;

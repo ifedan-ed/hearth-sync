@@ -156,6 +156,8 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
             .filter(|p| !p.is_empty())
             .collect(),
         paused: false,
+        upload_kib: None,
+        download_kib: None,
     })?;
     println!(
         "Connected as {} ({}). {} will be synced with their files.",

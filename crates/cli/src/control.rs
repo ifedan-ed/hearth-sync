@@ -40,6 +40,14 @@ pub(crate) enum Request {
     Status,
     /// Stop syncing until `Resume`.
     Pause,
+    /// Set the bandwidth limits, KiB a second (`Some(None)`: no limit;
+    /// `None`: left as it is), and answer what is in force.
+    Limits {
+        /// The upload limit.
+        upload: Option<Option<u64>>,
+        /// The download limit.
+        download: Option<Option<u64>>,
+    },
     /// Sync again; also "try again" after a stop whose cause was fixed.
     Resume,
     /// The folders that can be chosen, with their state.

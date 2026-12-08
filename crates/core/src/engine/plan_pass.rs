@@ -15,7 +15,10 @@
 //! - An answer lets exactly the removals its question showed go on, each
 //!   once (`Engine::mass_agreed`): it ends when the removal is done, when
 //!   the plan decides otherwise for the item, when the engine rests, and
-//!   with the mount's past (`Engine::void_mass_question`).
+//!   with the mount's past (`Engine::void_mass_question`). "Go on" also
+//!   carries the rest of the run: no second question until the engine
+//!   rests (`Engine::mass_run_let_go`; one question a run, as Nextcloud's
+//!   client asks).
 //! - No operation that removes or replaces anything on either side, or
 //!   moves anything on Hearth, is journalled unless the root marker and
 //!   the volume were found to be the ones set up in the same pass (I6).
@@ -487,6 +490,7 @@ impl<S: Store> Engine<S> {
             // speaks for nothing later.
             self.mass_agreed.clear();
             self.run_removals.clear();
+            self.mass_run_let_go = false;
             let now = self.timeline.now(env.clock);
             return self.list_stuck(env, now);
         }
@@ -966,7 +970,10 @@ impl<S: Store> Engine<S> {
             .count();
         let before = u64::try_from(self.run_removals.len()).unwrap_or(u64::MAX);
         let total = before.saturating_add(u64::try_from(fresh).unwrap_or(u64::MAX));
-        if total <= self.cfg.mass_change_count {
+        // One question a run: once the person let a removal go on, the
+        // run's later removals, cut into passes or found later in it, are
+        // carried by that answer until the engine rests.
+        if total <= self.cfg.mass_change_count || self.mass_run_let_go {
             return Ok((counted, None));
         }
         // The token names exactly the removals shown, so an answer never

@@ -195,11 +195,12 @@ instead. The client never sees your password. `run` syncs until stopped.
 | `status [--json]` | What it is doing; what is not synced and why; conflict copies |
 | `folders`, `folders exclude PATH`, `folders include PATH` | Chooses what is synced; a folder that is only on this device stays where it is |
 | `pause`, `resume` | Stops and starts syncing; kept across restarts |
-| `approve` | Lets a large removal that waits for you go on |
+| `approve` | Lets a large removal that waits for you go on; the rest of that run's removals are carried by the same answer |
 | `keep` | Keeps the files a large removal that waits for you would take: they are put back |
 | `confirm-instance` | Says a changed server is the right one |
 | `confirm-root` | Says the folder now at the synced folder's place is to be synced instead of the one that was set up |
 | `stop` | Ends the running client |
+| `limits [--upload KIB\|off] [--download KIB\|off]` | Shows or sets the bandwidth limits |
 | `disconnect [--forget]` | Removes the device from Hearth and forgets it here; the folder stays |
 
 The token is kept in a file only you can read, in the client's own
@@ -211,6 +212,15 @@ volume is measured at every start (how it treats case, Unicode forms and
 long names); if the folder turns up on another kind of volume, the
 client stops and says what changed. Stop the client
 before unmounting the disk the folder is on. See `docs/client.md`.
+
+`hearth-sync limits --upload 2048 --download off` sets the bandwidth
+limits in KiB a second (`off`: none; without arguments it shows them);
+they are kept across restarts.
+
+To run it as a service of your user, install
+`crates/cli/systemd/hearth-sync.service` as the file says: it starts at
+login (or at boot with lingering), restarts after a failure, and its
+words go to the journal (`journalctl --user -u hearth-sync`).
 
 For finding the cause of a fault, `HEARTH_SYNC_TRACE=FILE hearth-sync
 run` appends to FILE one line for every change the client makes to the

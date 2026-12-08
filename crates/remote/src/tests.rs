@@ -1483,13 +1483,12 @@ fn r28_a_wait_across_a_rotation_is_asked_anew_with_the_new_token() {
 }
 
 /// The contract's 8.2 lets the server refuse a write whose condition
-/// already fails without reading the body, and close. A client that is
-/// still sending may then meet a broken connection before it reads the
-/// refusal. Whichever of the two this client sees, it must be one of
-/// them, soon, and the request must not be sent again: a refusal the
-/// engine plans from, or a lost answer the engine asks about (8.5).
+/// already fails without reading the body, and close. The client asks
+/// the server's word before a large body (`Expect: 100-continue`), so
+/// it reads the refusal, soon, without sending the body, and the request
+/// is not sent again (phase 2: before, a lost answer was as likely).
 #[test]
-fn an_early_refusal_of_a_large_body_is_a_refusal_or_a_lost_answer() {
+fn an_early_refusal_of_a_large_body_is_the_refusal() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = Origin::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
     let connections = Arc::new(Mutex::new(0u32));
@@ -1499,12 +1498,15 @@ fn an_early_refusal_of_a_large_body_is_a_refusal_or_a_lost_answer() {
             *count.lock().unwrap() += 1;
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             // The headers only; the body is never read.
+            let mut expect = false;
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim_end().is_empty() {
                     break;
                 }
+                expect |= line.to_ascii_lowercase().starts_with("expect: 100-continue");
             }
+            assert!(expect, "a large body asks the server's word first");
             let body = r#"{"status":412,"code":"precondition","message":"changed","details":{"failed":"ifMatch"}}"#;
             let mut stream = stream;
             let _ = write!(
@@ -1545,14 +1547,6 @@ fn an_early_refusal_of_a_large_body_is_a_refusal_or_a_lost_answer() {
         "{:?}",
         started.elapsed()
     );
-    match &e {
-        RemoteError::Lost(_) => {
-            eprintln!("an early refusal of a 16 MiB body was seen as: lost ({e})");
-        }
-        other => {
-            assert_eq!(other.code(), Some(&ErrorCode::Precondition));
-            eprintln!("an early refusal of a 16 MiB body was seen as: the refusal");
-        }
-    }
+    assert_eq!(e.code(), Some(&ErrorCode::Precondition), "{e}");
     assert_eq!(*connections.lock().unwrap(), 1, "sent once");
 }

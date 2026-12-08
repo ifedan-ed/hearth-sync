@@ -40,6 +40,7 @@
 mod client;
 mod grant;
 mod http;
+mod pace;
 mod token;
 #[cfg(unix)]
 mod token_file;

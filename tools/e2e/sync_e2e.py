@@ -906,6 +906,41 @@ class Run:
         log("bulk: passed: %d files (%.2f GiB) hashed on both devices after a restart, each equal "
             "to what the script wrote; %.0f s in all" % (len(want), size / (1 << 30), time.time() - t0))
 
+    def peak_memory(self, device):
+        """The client process's peak resident memory, in MiB (VmHWM)."""
+        with open("/proc/%d/status" % device.proc.pid) as f:
+            for line in f:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) // 1024
+        return -1
+
+    def stage_scale(self, a, b):
+        """The budgets of docs/sync.md 7.9 at `--scale-files` files: the
+        first sync up from a and down to b, each client's peak memory, and
+        a restart of both (the rescan of every file) until both are up to
+        date again. Small generated files in folders of a hundred, so the
+        time is the engine's and not the network's."""
+        n = self.args.scale_files
+        log("scale: %d files up from a, down to b" % n)
+        t0 = time.time()
+        for i in range(n):
+            rel = os.path.join("scale", "f%04d" % (i // 100), "s%06d.dat" % i)
+            self.write(a, rel, size=self.rng.randrange(0, 2048), in_place=True)
+        written = time.time() - t0
+        snap = self.settle([a, b], timeout=self.args.bulk_settle_timeout)
+        first = time.time() - t0 - written
+        mem = (self.peak_memory(a), self.peak_memory(b))
+        log("scale: %d files written in %.0f s; both up to date and equal %.0f s later; "
+            "peak memory a %d MiB, b %d MiB" % (len(snap[0]), written, first, mem[0], mem[1]))
+        t1 = time.time()
+        for d in (a, b):
+            d.stop()
+            d.start()
+        self.settle([a, b], timeout=self.args.bulk_settle_timeout)
+        log("scale: restart of both, rescan of %d files, up to date again after %.0f s; "
+            "peak memory a %d MiB, b %d MiB; passed" % (
+                len(snap[0]), time.time() - t1, self.peak_memory(a), self.peak_memory(b)))
+
     def stage_basic(self, a, b):
         n = self.args.files
         log("basic: %d files up from a, down to b" % n)
@@ -1226,6 +1261,8 @@ class Run:
             self.settle([a, b])
             if "bulk" in stages:
                 self.stage_bulk(a, b, relay)
+            if "scale" in stages:
+                self.stage_scale(a, b)
             if "basic" in stages:
                 self.stage_basic(a, b)
             if "conflict" in stages:
@@ -1298,7 +1335,7 @@ def main():
     p.add_argument("--work", required=True,
                    help="a folder on disk; the script makes a folder of its own in it and removes only that")
     p.add_argument("--stage", action="append", default=[],
-                   choices=["all", "bulk", "basic", "conflict", "large", "kill", "network", "diskfull",
+                   choices=["all", "bulk", "scale", "basic", "conflict", "large", "kill", "network", "diskfull",
                             "clock"])
     p.add_argument("--files", type=int, default=3000, help="files in the basic stage")
     p.add_argument("--seed", type=int, default=1)
@@ -1309,6 +1346,7 @@ def main():
     p.add_argument("--cuts", type=int, default=20)
     p.add_argument("--settle-timeout", type=int, default=900)
     p.add_argument("--bulk-gib", type=int, default=5, help="the bulk stage's size in GiB")
+    p.add_argument("--scale-files", type=int, default=200000, help="files in the scale stage")
     p.add_argument("--bulk-kills", type=int, default=3,
                    help="kills of a in the bulk stage's transfers (and half as many of b)")
     p.add_argument("--bulk-cuts", type=int, default=3, help="cuts of a's line in the bulk stage")

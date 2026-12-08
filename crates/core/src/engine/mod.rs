@@ -588,6 +588,12 @@ pub struct Engine<S: Store> {
     /// when the engine rests, and with its node or its mount's past. In
     /// memory: after a start the question is asked again.
     mass_agreed: BTreeMap<NodeId, OpKind>,
+    /// The person let a mass removal go on in this run: the rest of the
+    /// run's removals, however the passes cut them, are carried by that
+    /// one answer, and no second question is asked until the engine rests
+    /// (as Nextcloud's client asks once per sync run). Ends at rest, with
+    /// "keep", and with a mount's past (`void_mass_question`).
+    mass_run_let_go: bool,
     /// The files the planning passes journalled for removal since the
     /// engine last rested or the person last answered a mass-removal
     /// question, those an answer let go on left out: the run's part of
@@ -703,6 +709,7 @@ impl<S: Store> Engine<S> {
             mass_agreed: BTreeMap::new(),
             mass_answered: false,
             run_removals: BTreeSet::new(),
+            mass_run_let_go: false,
             next_rescan_ns: None,
             next_problem_retry_ns: None,
             next_slow_retry_ns: None,
@@ -889,6 +896,7 @@ impl<S: Store> Engine<S> {
     /// voids the answer (`void_mass_question`, R22 part 2).
     pub fn approve_mass_change(&mut self, token: u64) {
         if let Some(question) = self.answered_question(token) {
+            self.mass_run_let_go = true;
             // Added to what earlier answers let go, never in place of it:
             // their removals may still be on their way, cut into passes by
             // the journal's budget (the end-to-end run of 2026-12-08: two
@@ -952,6 +960,7 @@ impl<S: Store> Engine<S> {
         self.mass_shown = None;
         self.mass_agreed.clear();
         self.run_removals.clear();
+        self.mass_run_let_go = false;
         if matches!(self.pause, Some(PauseReason::MassChange(_))) {
             self.pause = None;
         }

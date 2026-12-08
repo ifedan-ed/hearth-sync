@@ -29,6 +29,8 @@ thread_local! {
     static LOOKS: Cell<u32> = const { Cell::new(0) };
     /// How often the fake disk's volume was probed.
     static PROBES: Cell<u32> = const { Cell::new(0) };
+    /// The bandwidth limits last handed to the fake Hearth.
+    static LIMITS: Cell<(Option<u64>, Option<u64>)> = const { Cell::new((None, None)) };
     /// What the probe finds when set: other facts than the fake disk's
     /// own (a folder moved to another kind of volume).
     static PROBED_FACTS: RefCell<Option<VolumeFacts>> = const { RefCell::new(None) };
@@ -50,6 +52,10 @@ impl HostDisk for FakeFs {
 impl HostRemote for FakeRemote {
     fn failing(&self) -> bool {
         FAILING.get()
+    }
+
+    fn set_limits(&mut self, upload: Option<u64>, download: Option<u64>) {
+        LIMITS.set((upload, download));
     }
 }
 
@@ -162,6 +168,8 @@ fn settings(root: &Path) -> Settings {
         username: "Maintainer".into(),
         exclude_pending: Vec::new(),
         paused: false,
+        upload_kib: None,
+        download_kib: None,
     }
 }
 
@@ -231,6 +239,7 @@ impl Rig {
 
     fn with(fs: FakeFs, remote: FakeRemote, change: impl FnOnce(&mut Settings)) -> Rig {
         FAILING.set(false);
+        LIMITS.set((None, None));
         LOOKS.set(0);
         PROBES.set(0);
         PROBED_FACTS.set(None);
@@ -1279,4 +1288,28 @@ fn note_34_what_a_pending_choice_costs_at_each_step() {
          ({:?} a folder), the device's side {device:?} a look",
         hearth / u32::try_from(SIBLINGS).unwrap()
     );
+}
+
+/// Phase 2's bandwidth limits: set by the person, saved before they act,
+/// handed to the HTTP client in bytes a second at once and at every
+/// start, and `off` takes one away.
+#[test]
+fn the_bandwidth_limits_are_saved_and_handed_on() {
+    let mut rig = Rig::new();
+    assert_eq!(LIMITS.get(), (None, None), "none at the start");
+    let said = text(rig.ask(&Request::Limits {
+        upload: Some(Some(512)),
+        download: Some(Some(2048)),
+    }));
+    assert_eq!(said, "upload: 512 KiB/s; download: 2048 KiB/s");
+    assert_eq!(LIMITS.get(), (Some(512 * 1024), Some(2048 * 1024)));
+    let saved = rig.home.load().unwrap();
+    assert_eq!((saved.upload_kib, saved.download_kib), (Some(512), Some(2048)));
+    // One taken away, the other left as it is.
+    let said = text(rig.ask(&Request::Limits {
+        upload: Some(None),
+        download: None,
+    }));
+    assert_eq!(said, "upload: no limit; download: 2048 KiB/s");
+    assert_eq!(LIMITS.get(), (None, Some(2048 * 1024)));
 }

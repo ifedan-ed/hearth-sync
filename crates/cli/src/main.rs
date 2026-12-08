@@ -101,6 +101,16 @@ enum Command {
     },
     /// Stop syncing until `resume`. Kept across restarts.
     Pause,
+    /// Show or set the bandwidth limits, in KiB a second (`off` for none).
+    /// Kept across restarts.
+    Limits {
+        /// The upload limit: a number of KiB a second, or `off`.
+        #[arg(long)]
+        upload: Option<String>,
+        /// The download limit: a number of KiB a second, or `off`.
+        #[arg(long)]
+        download: Option<String>,
+    },
     /// Sync again after a pause, or try again after a stop whose cause
     /// you fixed.
     Resume,
@@ -220,12 +230,32 @@ mod linux {
                 choice: Some(FolderChoice::Include { path }),
             } => said(ask(&home, &Request::Include { path })?),
             Command::Pause => said(ask(&home, &Request::Pause)?),
+            Command::Limits { upload, download } => said(ask(
+                &home,
+                &Request::Limits {
+                    upload: upload.as_deref().map(limit_of).transpose()?,
+                    download: download.as_deref().map(limit_of).transpose()?,
+                },
+            )?),
             Command::Resume => said(ask(&home, &Request::Resume)?),
             Command::Approve => said(ask(&home, &Request::ApproveMassChange)?),
             Command::Keep => said(ask(&home, &Request::KeepMassChange)?),
             Command::ConfirmInstance => said(ask(&home, &Request::ConfirmInstance)?),
             Command::ConfirmRoot => said(ask(&home, &Request::ConfirmRoot)?),
             Command::Stop => said(ask(&home, &Request::Stop)?),
+        }
+    }
+
+    /// A limit as typed: `off` for none, else whole KiB a second (above 0).
+    fn limit_of(text: &str) -> Result<Option<u64>, CliError> {
+        match text {
+            "off" => Ok(None),
+            n => match n.parse::<u64>() {
+                Ok(v) if v > 0 => Ok(Some(v)),
+                _ => Err(CliError::new(format!(
+                    "a limit is a whole number of KiB a second, or off; not '{n}'"
+                ))),
+            },
         }
     }
 
@@ -252,3 +282,4 @@ mod linux {
         }
     }
 }
+
