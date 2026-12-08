@@ -51,6 +51,7 @@ Stages (`--stage`, several allowed):
 
 | Stage | What it does |
 | --- | --- |
+| `bulk` | Several GiB of generated files (`--bulk-gib`, 5 by default), half written on each device, synced both ways at once while each device is killed (SIGKILL) and the first one's line is cut in the middle of transfers; then creates, edits, renames, moves and deletes on both sides with a large file replaced on each, a kill and a cut again; a restart; and at the end every file on both devices hashed again and compared with what the script wrote. Needs `--relay`; not part of `all` |
 | `basic` | A few thousand generated files up from one device and down to the other; edits, renames, folder moves, deletes in both directions |
 | `conflict` | The same file changed on both devices while both are paused: both versions must survive, one as a conflict copy |
 | `large` | A large file's upload killed (SIGKILL) in the middle, then resumed |

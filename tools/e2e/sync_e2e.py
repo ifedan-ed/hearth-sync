@@ -50,14 +50,12 @@ class Unnoticed(Exception):
 
 def content(ident, size):
     """The bytes of generated content number `ident`: reproducible, and
-    different for every ident."""
-    out = bytearray()
-    block = hashlib.sha256(b"hearth-e2e:%d" % ident).digest()
-    counter = 0
-    while len(out) < size:
-        out += hashlib.sha256(block + counter.to_bytes(8, "big")).digest()
-        counter += 1
-    return bytes(out[:size])
+    different for every ident (the generator is seeded with a hash of the
+    ident; its bytes do not repeat within a file, so no part of one file
+    is another's). Made by the standard library's generator in C, so the
+    gigabytes of the bulk stage take seconds, not hours."""
+    seed = int.from_bytes(hashlib.sha256(b"hearth-e2e:%d" % ident).digest(), "big")
+    return random.Random(seed).randbytes(size)
 
 
 def sha(data):
@@ -305,6 +303,7 @@ class Relay:
         self.down_until = 0.0
         self.stall_until = 0.0
         self.upstream_bytes = 0
+        self.downstream_bytes = 0
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self):
@@ -339,9 +338,11 @@ class Relay:
                 while time.time() < self.stall_until:
                     time.sleep(0.05)
                 dst.sendall(data)
-                if upstream:
-                    with self.lock:
+                with self.lock:
+                    if upstream:
                         self.upstream_bytes += len(data)
+                    else:
+                        self.downstream_bytes += len(data)
         except OSError:
             pass
         finally:
@@ -785,6 +786,126 @@ class Run:
 
     # -- stages --
 
+    def bulk_tree(self, device, top, total):
+        """About `total` bytes of new files under `top`, written on one
+        device: half in three large files, a third in files of 4 to 40
+        MiB, the rest in small files across nested folders. Returns the
+        large files' paths (edited later in the stage)."""
+        folders = [top]
+        for _ in range(60):
+            parent = self.rng.choice(folders)
+            if parent.count(os.sep) - top.count(os.sep) < 4:
+                folders.append(os.path.join(parent, self.name()))
+        for f in folders:
+            self.mkdir(device, f)
+        large = []
+        for i in range(3):
+            path = os.path.join(top, "large-%d.bin" % i)
+            self.write(device, path, size=total // 6, in_place=False)
+            large.append(path)
+        left = total // 3
+        while left > 0:
+            size = min(left, self.rng.randrange(4 << 20, 40 << 20))
+            self.write(device, os.path.join(self.rng.choice(folders), self.name() + ".bin"),
+                       size=size, in_place=False)
+            left -= size
+        left = total - total // 2 - total // 3
+        while left > 0:
+            size = min(left, self.rng.randrange(0, 256 << 10))
+            self.write(device, os.path.join(self.rng.choice(folders), self.name() + ".dat"), size=size)
+            left -= max(size, 1)
+        return large
+
+    def transfer_faults(self, a, b, relay, kills, cuts, until):
+        """While transfers run: kill -9 of a and of b, and cuts of a's line
+        (the relay), spread over the transfer, each only while the device
+        has an operation in flight, so each one lands in the middle of a
+        transfer. Checks between them that what each device only receives
+        is whole. Ends when every fault was made, or at `until`."""
+        plan = ["kill-a"] * kills + ["kill-b"] * (kills // 2) + ["cut"] * cuts
+        self.rng.shuffle(plan)
+        done = {"kill-a": 0, "kill-b": 0, "cut": 0}
+        for fault in plan:
+            device = b if fault == "kill-b" else a
+            deadline = time.time() + 600
+            while time.time() < deadline and time.time() < until:
+                s = device.status()
+                if s and s["in_flight"] > 0:
+                    break
+                time.sleep(0.5)
+            else:
+                log("bulk: %s found nothing in flight; the transfers are done" % device.name)
+                break
+            time.sleep(self.rng.uniform(1.0, 8.0))
+            if fault == "cut":
+                relay.cut(self.rng.uniform(3, 15))
+            else:
+                device.kill()
+                time.sleep(self.rng.uniform(0.5, 3.0))
+                device.start()
+            done[fault] += 1
+            log("bulk: %s in the middle of a transfer (%s)" % (fault, done))
+            self.check_received(a, ["bulk-a"])
+            self.check_received(b, ["bulk-b"])
+        return done
+
+    def stage_bulk(self, a, b, relay):
+        total = self.args.bulk_gib << 30
+        log("bulk: %d GiB of new files, half written on a and half on b, synced both ways"
+            % self.args.bulk_gib)
+        t0 = time.time()
+        up0 = relay.upstream_bytes
+        down0 = relay.downstream_bytes
+        large_a = self.bulk_tree(a, "bulk-a", total // 2)
+        large_b = self.bulk_tree(b, "bulk-b", total - total // 2)
+        log("bulk: written in %.0f s (%d files); faults while it moves" % (
+            time.time() - t0, len(self.expected.files)))
+        timeout = self.args.bulk_settle_timeout
+        done = self.transfer_faults(a, b, relay, self.args.bulk_kills, self.args.bulk_cuts,
+                                    t0 + timeout)
+        if done["kill-a"] == 0 or done["cut"] == 0:
+            raise Failure("bulk: the transfers ended before a kill and a cut could land in them: %s" % done)
+        snap = self.settle([a, b], timeout=timeout)
+        took = time.time() - t0
+        size = sum(os.path.getsize(os.path.join(a.root, p)) for p in snap[0])
+        log("bulk: %d files, %d folders, %.2f GiB equal by SHA-256 on both devices after %.0f s "
+            "(%s; a sent %.2f GiB and received %.2f GiB through the relay)" % (
+                len(snap[0]), len(snap[1]), size / (1 << 30), took, done,
+                (relay.upstream_bytes - up0) / (1 << 30), (relay.downstream_bytes - down0) / (1 << 30)))
+        log("bulk: creates, edits, renames, moves and deletes on both sides, a large file "
+            "replaced on each, with a kill and a cut in the middle")
+        t1 = time.time()
+        self.write(a, large_a[0], size=(total // 6) + 12345, in_place=False)
+        self.write(b, large_b[0], size=(total // 6) - 12345, in_place=False)
+        self.rename(a, large_a[1], os.path.join("bulk-a", "renamed-large.bin"))
+        self.remove(b, large_b[2])
+        for _ in range(4):
+            self.churn(a, "bulk-a", 60)
+            self.churn(b, "bulk-b", 60)
+        files, folders = self.expected.under("bulk-a")
+        movable = [f for f in folders[1:] if f.count(os.sep) == 1]
+        if movable:
+            self.rename(a, movable[0], os.path.join("bulk-a", self.name() + "-moved"))
+        self.transfer_faults(a, b, relay, 1, 1, t1 + timeout)
+        self.settle([a, b], timeout=timeout)
+        log("bulk: after the changes, both equal to the script's record (%.0f s)" % (time.time() - t1))
+        for d in (a, b):
+            d.stop()
+            d.start()
+        snap = self.settle([a, b], timeout=timeout)
+        # The last word, file by file: every file on each device hashed
+        # again and compared with what the script wrote at that path.
+        want = self.expected.tree()[0]
+        for d in (a, b):
+            for p, digest in want.items():
+                got = file_sha(os.path.join(d.root, p))
+                if got != digest:
+                    raise Failure("bulk: %s holds %s with %s, the script wrote %s" % (
+                        d.name, p, got[:12], digest[:12]))
+        size = sum(os.path.getsize(os.path.join(a.root, p)) for p in snap[0])
+        log("bulk: passed: %d files (%.2f GiB) hashed on both devices after a restart, each equal "
+            "to what the script wrote; %.0f s in all" % (len(want), size / (1 << 30), time.time() - t0))
+
     def stage_basic(self, a, b):
         n = self.args.files
         log("basic: %d files up from a, down to b" % n)
@@ -1092,8 +1213,8 @@ class Run:
                     raise Failure("--relay needs a plain http://host:port address (a throwaway server)")
                 relay = Relay(m.group(1), int(m.group(2)))
                 url_a = "http://127.0.0.1:%d" % relay.port
-            if "network" in stages and not relay:
-                raise Failure("the network stage needs --relay")
+            if ("network" in stages or "bulk" in stages) and not relay:
+                raise Failure("the network and bulk stages need --relay")
             a = self.device("a", url=url_a)
             b = self.device("b")
             a.connect(self.web)
@@ -1103,6 +1224,8 @@ class Run:
             # Nothing was written yet: both folders must be empty, or the
             # account is not the one made for this run.
             self.settle([a, b])
+            if "bulk" in stages:
+                self.stage_bulk(a, b, relay)
             if "basic" in stages:
                 self.stage_basic(a, b)
             if "conflict" in stages:
@@ -1175,7 +1298,8 @@ def main():
     p.add_argument("--work", required=True,
                    help="a folder on disk; the script makes a folder of its own in it and removes only that")
     p.add_argument("--stage", action="append", default=[],
-                   choices=["all", "basic", "conflict", "large", "kill", "network", "diskfull", "clock"])
+                   choices=["all", "bulk", "basic", "conflict", "large", "kill", "network", "diskfull",
+                            "clock"])
     p.add_argument("--files", type=int, default=3000, help="files in the basic stage")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--large-mib", type=int, default=192, help="the large file's size")
@@ -1184,6 +1308,11 @@ def main():
     p.add_argument("--kills", type=int, default=20)
     p.add_argument("--cuts", type=int, default=20)
     p.add_argument("--settle-timeout", type=int, default=900)
+    p.add_argument("--bulk-gib", type=int, default=5, help="the bulk stage's size in GiB")
+    p.add_argument("--bulk-kills", type=int, default=3,
+                   help="kills of a in the bulk stage's transfers (and half as many of b)")
+    p.add_argument("--bulk-cuts", type=int, default=3, help="cuts of a's line in the bulk stage")
+    p.add_argument("--bulk-settle-timeout", type=int, default=4 * 3600)
     p.add_argument("--relay", action="store_true",
                    help="put device a behind the script's relay (plain http servers only)")
     p.add_argument("--small-volume",
