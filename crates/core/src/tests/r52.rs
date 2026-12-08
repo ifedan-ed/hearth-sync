@@ -22,14 +22,6 @@ fn engine_files(w: &World) -> Vec<String> {
         .collect()
 }
 
-/// The computer's trash, as (original path, bytes).
-fn trashed(w: &World) -> Vec<(String, Vec<u8>)> {
-    w.fs.trash
-        .iter()
-        .map(|t| (t.original.display(), t.bytes.clone()))
-        .collect()
-}
-
 /// A world with an outside storage `Ext` (a mount of kind `external`):
 /// no versions, no trash, holding `files` (paths below `Ext`).
 fn outside(seed: u64, files: &[(&[&str], &[u8])]) -> (World, Engine<MemStore>) {
@@ -58,7 +50,6 @@ fn r52_replace_synced_keeps_no_copy_on_the_device() {
     assert_converged(&w, &e);
     assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"new"[..]));
     assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
-    assert!(w.fs.trash.is_empty(), "Hearth keeps the old content");
     assert!(w.remote.keeps(&crate::ids::Hash::of(b"old")), "a version");
     assert_nothing_lost(&w, &[b"old", b"new"]);
 }
@@ -73,7 +64,6 @@ fn r52_a_delete_on_the_web_keeps_no_copy_on_the_device() {
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["a.txt"]));
     assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
-    assert!(w.fs.trash.is_empty(), "Hearth's trash has it");
     assert_nothing_lost(&w, &[b"a"]);
 }
 
@@ -98,7 +88,6 @@ fn r52_an_edit_that_lands_during_a_delete_goes_back_and_up() {
         w.remote.read_path(&["a.txt"]).as_deref(),
         Some(&b"edited meanwhile"[..])
     );
-    assert_empty(&w.fs.trash);
     assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
     assert_nothing_lost(&w, &[b"synced", b"edited meanwhile"]);
 }
@@ -124,7 +113,6 @@ fn r52_an_edit_that_lands_during_a_replace_is_kept_as_a_conflict_copy() {
         copies.values().next().map(Vec::as_slice),
         Some(&b"edited meanwhile"[..])
     );
-    assert_empty(&w.fs.trash);
     assert_nothing_lost(&w, &[b"synced", b"from the web", b"edited meanwhile"]);
 }
 
@@ -138,7 +126,6 @@ fn r52_a_removal_behind_hearths_back_takes_hearths_state() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["a.txt"]));
-    assert_eq!(trashed(&w), Vec::new());
 }
 
 /// The scene of a removal or a replace with the engine stopped after every
@@ -195,7 +182,6 @@ fn crash_at_every_call(trash: bool, replace: bool) {
             "stop at call {k}: {:?}",
             engine_files(&w)
         );
-        assert_eq!(trashed(&w), Vec::new(), "stop at call {k}");
         if trash {
             assert_nothing_lost(&w, &[b"old"]);
         }
@@ -348,7 +334,6 @@ fn e34_a_file_renamed_into_an_ignored_name_is_not_trashed() {
     e.notify(crate::engine::Event::RemoteHint);
     settle(&mut w, &mut e);
     assert!(!w.fs.exists(&["a.txt"]));
-    assert!(w.fs.trash.is_empty(), "{:?}", trashed(&w));
     assert_eq!(
         w.remote.read_path(&[".DS_Store"]).as_deref(),
         Some(&b"a"[..])

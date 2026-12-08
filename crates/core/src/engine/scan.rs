@@ -403,22 +403,31 @@ impl<S: Store> Engine<S> {
     /// file sent up again as another: the same bytes, without the entry's
     /// versions, links and id.
     ///
-    /// Read only when the folder has more bases than pictures (some item
-    /// of it is not at its place): the common read of a folder costs two
-    /// counts and nothing more.
+    /// Only the items with a base here and no picture here are looked at:
+    /// the common read of a folder costs the two lists of its children
+    /// and nothing more. (Before, the look was skipped whenever the folder
+    /// had as many pictures as bases, so an item that left its name in a
+    /// folder that gained a new item meanwhile was not found: the review
+    /// of the engine's simplification, note 6.)
     fn left_their_names(
         &self,
         dir: NodeId,
     ) -> EngineResult<BTreeMap<crate::names::NameKey, (NodeId, Kind)>> {
         let mut left = BTreeMap::new();
-        let based = self.store.synced_children(dir)?;
-        if based.len() <= self.store.local_children(dir)?.len() {
+        let here: BTreeSet<NodeId> = self.store.local_children(dir)?.into_iter().collect();
+        let gone: Vec<NodeId> = self
+            .store
+            .synced_children(dir)?
+            .into_iter()
+            .filter(|n| !here.contains(n))
+            .collect();
+        if gone.is_empty() {
             return Ok(left);
         }
         let Some(mount) = self.store.node(dir)?.map(|r| r.mount) else {
             return Ok(left);
         };
-        for n in based {
+        for n in gone {
             let Some(rec) = self.store.node(n)? else {
                 continue;
             };
@@ -630,7 +639,7 @@ impl<S: Store> Engine<S> {
             .map(|e| &e.name)
             .collect();
         let mut listed_by_path_before = BTreeSet::new();
-        for p in self.store.problems()? {
+        for p in self.store.path_problems()? {
             let Subject::Path(pp) = &p.subject else {
                 continue;
             };
@@ -1070,7 +1079,7 @@ impl<S: Store> Engine<S> {
         // looks at the place first (`wake_denied_writes`). A mount's own
         // folder is no child of any entry: its write acts in the folder its
         // path puts it in, so a read of that folder wakes it too (E81).
-        if !self.store.problems()?.is_empty() {
+        if self.store.any_problem()? {
             let mut here = self.store.local_children(dir)?;
             if let Some(folder) = self.store.node(dir)?.and_then(|r| r.remote) {
                 here.extend(self.store.remote_children(&folder.id)?);

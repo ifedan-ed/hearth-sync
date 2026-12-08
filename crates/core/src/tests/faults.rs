@@ -151,7 +151,7 @@ fn a_folder_trashed_and_restored_between_two_reads_is_listed() {
     assert_eq!(w.fs.read_file(&["d", "a.txt"]).as_deref(), Some(&b"a"[..]));
     assert_eq!(w.fs.read_file(&["d", "b.txt"]).as_deref(), Some(&b"b"[..]));
     assert!(
-        e.observe().expect("ok").recovered.is_empty() && w.fs.trash.is_empty(),
+        e.observe().expect("ok").recovered.is_empty(),
         "nothing left the disk"
     );
 }
@@ -185,7 +185,7 @@ fn a_folder_moved_out_and_back_between_two_reads_is_listed() {
     assert_converged(&w, &e);
     assert_eq!(w.fs.read_file(&["d", "a.txt"]).as_deref(), Some(&b"a"[..]));
     assert!(
-        e.observe().expect("ok").recovered.is_empty() && w.fs.trash.is_empty(),
+        e.observe().expect("ok").recovered.is_empty(),
         "nothing left the disk"
     );
 }
@@ -373,7 +373,7 @@ fn a_restore_between_two_pages_of_a_listing_removes_nothing() {
     assert_eq!(w.fs.read_file(&["e.txt"]).as_deref(), Some(&b"e"[..]));
     assert_eq!(w.remote.read_path(&["e.txt"]).as_deref(), Some(&b"e"[..]));
     assert!(
-        e.observe().expect("ok").recovered.is_empty() && w.fs.trash.is_empty(),
+        e.observe().expect("ok").recovered.is_empty(),
         "nothing left the disk"
     );
     assert_converged(&w, &e);
@@ -717,7 +717,6 @@ fn a_removal_planned_before_the_entry_came_back_is_planned_again() {
     // was replaced on Hearth's own storage, by someone's choice, and is not
     // kept in the computer's trash; nothing rests on a record that it was
     // "a current file".
-    assert_empty(&w.fs.trash);
     assert_nothing_lost(&w, &[b"new content"]);
 }
 
@@ -2704,7 +2703,6 @@ fn f17_a_target_on_another_volume_is_listed_and_left_untouched() {
         .map(|p| p.path.clone())
         .collect();
     assert_eq!(listed.len(), 2, "{:?}", obs.problems);
-    assert_empty(&w.fs.trash);
     let engine_left: Vec<_> =
         w.fs.files()
             .into_iter()
@@ -2921,7 +2919,6 @@ fn note_31_an_entry_changed_during_a_retention_listing_keeps_its_node() {
         Some(&b"b, edited on the web"[..])
     );
     assert_empty(&conflict_copies(&w));
-    assert!(w.fs.trash.is_empty(), "nothing removed here");
 }
 
 /// Review note 34: the fake Hearth pages a listing by id, as 6.4 says

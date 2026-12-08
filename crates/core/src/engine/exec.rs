@@ -2639,11 +2639,9 @@ impl<S: Store> Engine<S> {
             }
             OpState::Verified => self.download_swap(env, op, &rec),
             OpState::Swapping | OpState::Swapped => self.download_in_window(env, op, &rec),
-            OpState::Finishing
-            | OpState::Aborting
-            | OpState::Interrupted
-            | OpState::Trashing
-            | OpState::Restoring => fail(Fail::replan()),
+            OpState::Finishing | OpState::Aborting | OpState::Interrupted | OpState::Restoring => {
+                fail(Fail::replan())
+            }
         }
     }
 
@@ -4191,6 +4189,23 @@ impl<S: Store> Engine<S> {
             writes.push(Write::MarkDirty(op.node));
             return Ok(Outcome::Done(writes));
         }
+        // A look at the folder before it is made on Hearth: the pictures
+        // may not show yet that the person moved it since the plan (a read
+        // of its old folder not yet made). Made at the place it left, it
+        // stood on Hearth where the device no longer had it, and one moved
+        // into a folder held out of sync (`mount_place_taken`) stayed there
+        // for good (the simulator's seed 23466, the folder's half). Gone
+        // from its place, or another item there, it is planned again once
+        // the folder it was in is read.
+        let here = match self.path(op.node)? {
+            Some(path) => self.outside(env)?.fs.stat(&path),
+            None => Ok(None),
+        };
+        match here {
+            Ok(Some(m)) if m.kind == crate::fs::EntryKind::Folder && m.file_id == l.file_id => {}
+            Ok(_) => return fail(Fail::replan().rescan(l.parent)),
+            Err(e) => return fail(Fail::fs(&e).rescan(l.parent)),
+        }
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
@@ -4429,6 +4444,28 @@ impl<S: Store> Engine<S> {
                 &name,
                 r.etag.clone(),
             )));
+        }
+        // A look at the item before its move is sent: the pictures may not
+        // show yet what the person did since the plan. Moved on Hearth to
+        // where the device no longer has it, a folder the person had
+        // removed meanwhile (with everything in it) came back to every
+        // device empty: the move was a change made on Hearth after the
+        // removal, which Hearth's side then kept (the kill stage of the
+        // end-to-end runs, 2026-12-08: a move journalled before a kill and
+        // sent by the next life, a minute after the removal). Not at its
+        // place, or another item there, it is planned again once the
+        // folder it was in is read.
+        let Some(l) = rec.local.clone() else {
+            return fail(Fail::replan());
+        };
+        let here = match self.path(op.node)? {
+            Some(path) => self.outside(env)?.fs.stat(&path),
+            None => Ok(None),
+        };
+        match here {
+            Ok(Some(m)) if m.file_id == l.file_id => {}
+            Ok(_) => return fail(Fail::replan().rescan(l.parent)),
+            Err(e) => return fail(Fail::fs(&e).rescan(l.parent)),
         }
         let req = MoveRequest {
             parent,

@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 19;
+pub(crate) const CURRENT: i64 = 20;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -445,6 +445,21 @@ fn to_v13(conn: &Connection) -> StoreResult<()> {
     step(conn, 12, 13, add)
 }
 
+/// Whether the database has a table of this name. The steps of the old
+/// mass-change guard's tables (versions 14 to 18) look first: a database
+/// of version 20 marked as an older version, which a test makes and a
+/// half-finished step never does, has none of them, and the step is then
+/// its version number alone (version 20 drops them anyway).
+fn has_table(conn: &Connection, name: &str) -> StoreResult<bool> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .map_err(sql_err)
+}
+
 /// Version 14 (the simulator's E59): on a mass-change count's item,
 /// whether the person's approval of the count carries it (then a write
 /// per count; per item since version 15), and the kind of operation it
@@ -455,6 +470,9 @@ fn to_v13(conn: &Connection) -> StoreResult<()> {
 /// 12, the step looks for each column first. The index finds the items an
 /// approval carried for a node, read in the batch of every operation done.
 fn to_v14(conn: &Connection) -> StoreResult<()> {
+    if !has_table(conn, "mass_counted")? {
+        return step(conn, 13, 14, "");
+    }
     let has = |column: &str| -> StoreResult<bool> {
         conn.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('mass_counted') WHERE name = ?1",
@@ -491,6 +509,9 @@ fn to_v14(conn: &Connection) -> StoreResult<()> {
 /// and counts afresh at its next plan: in doubt, the guard asks. As
 /// versions 12 and 14, the step looks for the column first.
 fn to_v15(conn: &Connection) -> StoreResult<()> {
+    if !has_table(conn, "mass_counted")? {
+        return step(conn, 14, 15, "");
+    }
     let has: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('mass_counted') WHERE name = 'shown'",
@@ -514,6 +535,9 @@ fn to_v15(conn: &Connection) -> StoreResult<()> {
 /// column goes, and with it every number an earlier version kept. As
 /// versions 12, 14 and 15, the step looks for the column first.
 fn to_v16(conn: &Connection) -> StoreResult<()> {
+    if !has_table(conn, "mass_count")? {
+        return step(conn, 15, 16, "");
+    }
     let has: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('mass_count') WHERE name = 'total'",
@@ -547,6 +571,9 @@ const V17: &str = "";
 /// and stays as it was counted. As versions 12, 14 to 16, the step looks
 /// for the column first.
 fn to_v18(conn: &Connection) -> StoreResult<()> {
+    if !has_table(conn, "mass_counted")? {
+        return step(conn, 17, 18, "");
+    }
     let has: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('mass_counted') WHERE name = 'place'",
@@ -590,6 +617,51 @@ fn to_v19(conn: &Connection) -> StoreResult<()> {
         ""
     };
     step(conn, 18, 19, add)
+}
+
+/// Version 20 (the engine's simplification of 2026-12-06,
+/// docs/decisions.md): the old mass-change guard and the computer's
+/// trash are gone from the engine, and with them their rows and codes.
+///
+/// - The guard's tables (`mass_count`, `mass_counted`), the person's
+///   Remove of an item listed `no_trash` (`removal_approval`) and an
+///   operation's count (`op.counted_in`) are dropped: nothing reads them.
+/// - The operation state "on its way into the computer's trash" (code 7)
+///   is taken out: an operation found in it waits with the examined,
+///   synced content under its temporary name, which is what `Swapped`
+///   (4) means, so it becomes `Swapped` and its step examines the file
+///   again and removes it (the content is the synced one, I1). The two
+///   states after it move down by one, as `OpState::ALL` now lists them.
+/// - The listing kind `no_trash` (code 20) is taken out: such a listing
+///   is dropped and the kinds after it move down by one, as
+///   `ProblemKind::ALL` now lists them. Where one was dropped, every node
+///   is planned again once (a dirty mark), so the item it held back is
+///   decided by today's rules rather than left unplanned.
+///
+/// As versions 12 and 14 to 19, the step looks for each table and column
+/// first, so a database a test marked as an older version without undoing
+/// this one migrates the same.
+fn to_v20(conn: &Connection) -> StoreResult<()> {
+    let has = |sql: &str| -> StoreResult<bool> {
+        conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+            .map(|n| n > 0)
+            .map_err(sql_err)
+    };
+    let mut statements = String::from(
+        "INSERT OR IGNORE INTO dirty(node, waits_on) SELECT id, NULL FROM node \
+           WHERE EXISTS (SELECT 1 FROM problem WHERE kind = 20); \
+         DELETE FROM problem WHERE kind = 20; \
+         UPDATE problem SET kind = kind - 1 WHERE kind > 20; \
+         UPDATE op SET state = 4 WHERE state = 7; \
+         UPDATE op SET state = state - 1 WHERE state > 7; \
+         DROP TABLE IF EXISTS mass_counted; \
+         DROP TABLE IF EXISTS mass_count; \
+         DROP TABLE IF EXISTS removal_approval;",
+    );
+    if has("SELECT COUNT(*) FROM pragma_table_info('op') WHERE name = 'counted_in'")? {
+        statements.push_str(" ALTER TABLE op DROP COLUMN counted_in;");
+    }
+    step(conn, 19, 20, &statements)
 }
 
 /// Brings the database to the current schema, one version at a time.
@@ -641,6 +713,9 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     }
     if version < 19 {
         to_v19(conn)?;
+    }
+    if version < 20 {
+        to_v20(conn)?;
     }
     Ok(())
 }

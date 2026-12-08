@@ -27,7 +27,15 @@
 //!   item was decided again and none came out otherwise than the store
 //!   records it (`decided_otherwise_at_rest`): a wait or a listing that
 //!   outlived its reason is found there, whatever changed it, so no wake
-//!   of another item has to be placed where that change is made.
+//!   of another item has to be placed where that change is made. The
+//!   check runs whenever nothing can run now: nothing to plan, nothing
+//!   missing, and no operation of the journal due (one that waits for its
+//!   retry, a mount held back for days, does not hold the check back: the
+//!   review of the simplification, finding 2).
+//! - The rest check wakes an item at most once until the engine rests or
+//!   does other work than planning (`rest_woken`): should the check and the pass ever disagree about an
+//!   item, the pass's answer stands and the engine still comes to rest
+//!   (the same review, note 4), instead of waking it for ever.
 
 use std::cell::Cell;
 use std::collections::btree_map::Entry;
@@ -190,6 +198,8 @@ impl<S: Store> Engine<S> {
         self.settle_lost_database_mounts()?;
         let ops = self.store.ops()?;
         let in_flight = self.nodes_in_flight(&ops)?;
+        // The same, kept for the rest check (the planner takes `in_flight`).
+        let in_flight_now = in_flight.clone();
         let echoes = self.possible_own_echoes(&ops)?;
         // The names on disk that operations in flight are about to take.
         let mut claimed = BTreeMap::new();
@@ -243,8 +253,12 @@ impl<S: Store> Engine<S> {
         // The engine would rest: nothing to plan, nothing in the journal,
         // no item missing whose removal is not yet confirmed (the scanner
         // finds it or confirms it gone, and that wakes what waits for it).
-        let at_rest =
-            ops.is_empty() && self.missing.is_empty() && self.store.dirty(None, 1)?.is_empty();
+        let nothing_to_plan = self.missing.is_empty() && self.store.dirty(None, 1)?.is_empty();
+        let at_rest = ops.is_empty() && nothing_to_plan;
+        // Nothing can run now: the journal holds only operations that wait
+        // for their retry. The rest check runs then too (finding 2).
+        let due_at = self.timeline.now(env.clock);
+        let quiet = nothing_to_plan && ops.iter().all(|o| !o.runnable_at(due_at));
         let mut rest_wakes: Vec<NodeId> = Vec::new();
         {
             let mut planner = Planner::new(
@@ -271,16 +285,33 @@ impl<S: Store> Engine<S> {
             planner
                 .clash_not_decided
                 .clone_from(&self.clash_not_decided);
-            if at_rest && !self.rest_checked {
-                let waiting = self.store.waiting(usize::MAX)?;
+            if quiet && !self.rest_checked {
+                // An item an operation of the journal acts on is that
+                // operation's until it ends (its outcome decides it again):
+                // asked here, the planner answers "busy", which is no
+                // answer about its wait or its listing (a download waiting
+                // for its retry lost its listing so: seed 21045's scene).
+                let waiting: Vec<NodeId> = self
+                    .store
+                    .waiting(usize::MAX)?
+                    .into_iter()
+                    .filter(|n| !in_flight_now.contains(n))
+                    .collect();
+                let listed_now: BTreeMap<NodeId, ProblemKind> = listed
+                    .iter()
+                    .filter(|(n, _)| !in_flight_now.contains(n))
+                    .map(|(n, k)| (*n, *k))
+                    .collect();
                 rest_wakes = Self::decided_otherwise_at_rest(
                     &self.store,
                     &planner,
                     &waiting,
-                    &listed,
+                    &listed_now,
                     &self.plan_listed,
                     &mounts,
                 )?;
+                // Once each until the engine rests (note 4).
+                rest_wakes.retain(|n| self.rest_woken.insert(*n));
             }
             let mut after = None;
             'pages: loop {
@@ -438,15 +469,19 @@ impl<S: Store> Engine<S> {
             }
             self.blocked_on.extend(planner.take_blockers());
         }
-        if at_rest {
+        if quiet {
             // Nothing was planned (nothing is dirty). Items decided
             // otherwise than the store records them are planned by the
-            // next pass; with none, the engine rests.
+            // next pass; with none, the engine rests (or, with operations
+            // waiting for their retry, waits for them).
             if !rest_wakes.is_empty() {
                 self.commit(rest_wakes.into_iter().map(Write::MarkDirty).collect())?;
                 return Ok(true);
             }
             self.rest_checked = true;
+            self.rest_woken.clear();
+        }
+        if at_rest {
             // At rest the run's count of removals ends, and an answer to
             // the mass-removal question has let go what it showed and
             // speaks for nothing later.
@@ -522,7 +557,6 @@ impl<S: Store> Engine<S> {
                 target_name: op.target_name,
                 expect_hash: op.expect_hash,
                 created_ns: now,
-                counted_in: None,
             }));
             for mut m in op.swap {
                 m.op = id;

@@ -49,22 +49,21 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use hearth_sync_core::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
+use hearth_sync_core::ids::{FileId, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use hearth_sync_core::tree::{
-    ConflictRow, FolderListRow, MassCountRow, MassItem, MountRow, NodeRecord, OpKind, OpRow,
-    OpState, ProblemRow, RecoveredRow, Side, Subject, SwapMemberRow, TransferRow,
+    ConflictRow, FolderListRow, MountRow, NodeRecord, OpKind, OpRow, OpState, ProblemRow,
+    RecoveredRow, Subject, SwapMemberRow, TransferRow,
 };
 
 use codec::{
-    CONFLICT_COLS, FOLDER_LIST_COLS, LOCAL_COLS, MASS_COUNT_COLS, MOUNT_COLS, OP_COLS,
-    PROBLEM_COLS, RECOVERED_COLS, REMOTE_COLS, SWAP_COLS, SYNCED_COLS, TRANSFER_COLS, hash_of, int,
-    mass_item, node_subject, print_column, put_conflict, put_folder_list, put_local,
-    put_mass_count, put_mount, put_op, put_problem, put_recovered, put_remote, put_swap_member,
-    put_synced, put_transfer, read_conflict, read_folder_list, read_local, read_mass_count,
+    CONFLICT_COLS, FOLDER_LIST_COLS, LOCAL_COLS, MOUNT_COLS, OP_COLS, PROBLEM_COLS, RECOVERED_COLS,
+    REMOTE_COLS, SWAP_COLS, SYNCED_COLS, TRANSFER_COLS, int, node_subject, put_conflict,
+    put_folder_list, put_local, put_mount, put_op, put_problem, put_recovered, put_remote,
+    put_swap_member, put_synced, put_transfer, read_conflict, read_folder_list, read_local,
     read_mount, read_op, read_problem, read_recovered, read_remote, read_swap_member, read_synced,
-    read_transfer, side_code, subject_cols, uint, volume_col,
+    read_transfer, subject_cols, uint, volume_col,
 };
 
 /// How many prepared statements the connection keeps: more than the store
@@ -287,12 +286,6 @@ impl SqliteStore {
                     "DELETE FROM synced WHERE node = ?1",
                     "DELETE FROM dirty WHERE node = ?1",
                     "DELETE FROM unselected WHERE node = ?1",
-                    "DELETE FROM removal_approval WHERE node = ?1",
-                    // The items an approval carried for it: there is no
-                    // change of a forgotten node left to carry out. The
-                    // count's own items stay (its denominator counts the
-                    // files that left since the counting began).
-                    "DELETE FROM mass_counted WHERE node = ?1 AND approved = 1",
                     "DELETE FROM node WHERE id = ?1",
                 ] {
                     Self::exec(tx, sql, [id])?;
@@ -412,59 +405,6 @@ impl SqliteStore {
                 "DELETE FROM folder_list WHERE mount = ?1 AND folder = ?2",
                 params![m.0, f.0],
             ),
-            Write::PutMassCount(c) => put_mass_count(tx, c),
-            Write::DelMassCount(m, side) => {
-                Self::exec(
-                    tx,
-                    "DELETE FROM mass_counted WHERE mount = ?1 AND side = ?2",
-                    params![m.0, side_code(*side)],
-                )?;
-                Self::exec(
-                    tx,
-                    "DELETE FROM mass_count WHERE mount = ?1 AND side = ?2",
-                    params![m.0, side_code(*side)],
-                )
-            }
-            // A new item, or a new change of one an approval carried; an
-            // item counted since the approval stays as it was.
-            Write::PutMassCounted(m, side, n, kind, place) => Self::exec(
-                tx,
-                "INSERT INTO mass_counted(mount, side, node, approved, kind, shown, place) \
-                 VALUES (?1, ?2, ?3, 0, ?4, NULL, ?5) \
-                 ON CONFLICT(mount, side, node) DO UPDATE SET approved = 0, kind = ?4, \
-                 shown = NULL, place = ?5 WHERE approved = 1",
-                params![
-                    m.0,
-                    side_code(*side),
-                    int(n.0, "id")?,
-                    i64::from(kind.code()),
-                    place
-                ],
-            ),
-            Write::DelMassCounted(m, side, n) => Self::exec(
-                tx,
-                "DELETE FROM mass_counted WHERE mount = ?1 AND side = ?2 AND node = ?3",
-                params![m.0, side_code(*side), int(n.0, "id")?],
-            ),
-            Write::ApproveMassItem(m, side, n, kind, shown) => Self::exec(
-                tx,
-                "INSERT INTO mass_counted(mount, side, node, approved, kind, shown) \
-                 VALUES (?1, ?2, ?3, 1, ?4, ?5) \
-                 ON CONFLICT(mount, side, node) DO UPDATE SET approved = 1, kind = ?4, \
-                 shown = ?5",
-                params![
-                    m.0,
-                    side_code(*side),
-                    int(n.0, "id")?,
-                    i64::from(kind.code()),
-                    print_column(*shown)
-                ],
-            ),
-            Write::DelApprovedMassCounted(n) => Self::exec(
-                tx,
-                "DELETE FROM mass_counted WHERE node = ?1 AND approved = 1",
-                params![int(n.0, "id")?],
-            ),
             Write::PutSwapMember(m) => {
                 if !Self::exists(tx, "SELECT 1 FROM op WHERE id = ?1", [int(m.op.0, "id")?])? {
                     return constraint(format!("swap member of missing {}", m.op));
@@ -474,21 +414,6 @@ impl SqliteStore {
                 }
                 put_swap_member(tx, m)
             }
-            Write::PutRemovalApproval(n, h) => {
-                if Self::need_node(tx, *n).is_err() {
-                    return constraint(format!("removal approval of missing {n}"));
-                }
-                Self::exec(
-                    tx,
-                    "INSERT OR REPLACE INTO removal_approval(node, hash) VALUES (?1, ?2)",
-                    params![int(n.0, "id")?, h.0.to_vec()],
-                )
-            }
-            Write::DelRemovalApproval(n) => Self::exec(
-                tx,
-                "DELETE FROM removal_approval WHERE node = ?1",
-                [int(n.0, "id")?],
-            ),
         }
     }
 }
@@ -611,15 +536,6 @@ impl Store for SqliteStore {
             "SELECT id FROM node WHERE mount = ?1 ORDER BY id",
             [&mount.0],
         )
-    }
-
-    fn count_nodes(&self, mount: &MountId) -> StoreResult<u64> {
-        self.conn
-            .prepare_cached("SELECT count(*) FROM node WHERE mount = ?1")
-            .map_err(sql_err)?
-            .query_row([&mount.0], |r| r.get::<_, i64>(0))
-            .map_err(sql_err)
-            .and_then(|c| uint(c, "count"))
     }
 
     fn all_nodes(&self) -> StoreResult<Vec<NodeId>> {
@@ -749,6 +665,33 @@ impl Store for SqliteStore {
             .transpose()
     }
 
+    fn path_problems(&self) -> StoreResult<Vec<ProblemRow>> {
+        // The primary key begins with the subject's kind: 1 is a path
+        // (`subject_cols`), read by the key's range alone.
+        let mut st = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {PROBLEM_COLS} FROM problem WHERE subject_kind = 1"
+            ))
+            .map_err(sql_err)?;
+        let rows = st.query_map([], read_problem).map_err(sql_err)?;
+        let mut v: Vec<ProblemRow> = Vec::new();
+        for r in rows {
+            v.push(r.map_err(sql_err)??);
+        }
+        v.sort_by(|a, b| a.subject.cmp(&b.subject));
+        Ok(v)
+    }
+
+    fn any_problem(&self) -> StoreResult<bool> {
+        self.conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM problem)")
+            .map_err(sql_err)?
+            .query_row([], |r| r.get::<_, i64>(0))
+            .map(|n| n != 0)
+            .map_err(sql_err)
+    }
+
     fn problems(&self) -> StoreResult<Vec<ProblemRow>> {
         let mut st = self
             .conn
@@ -870,103 +813,6 @@ impl Store for SqliteStore {
         Ok(v)
     }
 
-    fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>> {
-        let mut st = self
-            .conn
-            .prepare_cached(&format!(
-                "SELECT {MASS_COUNT_COLS} FROM mass_count ORDER BY mount, side"
-            ))
-            .map_err(sql_err)?;
-        let rows = st.query_map([], read_mass_count).map_err(sql_err)?;
-        let mut v = Vec::new();
-        for r in rows {
-            v.push(r.map_err(sql_err)??);
-        }
-        Ok(v)
-    }
-
-    fn mass_counted(
-        &self,
-        mount: &MountId,
-        side: Side,
-        node: NodeId,
-    ) -> StoreResult<Option<MassItem>> {
-        let row = self
-            .conn
-            .prepare_cached(
-                "SELECT approved, kind, shown, place FROM mass_counted \
-                 WHERE mount = ?1 AND side = ?2 AND node = ?3",
-            )
-            .map_err(sql_err)?
-            .query_row(params![mount.0, side_code(side), int(node.0, "id")?], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                ))
-            })
-            .optional()
-            .map_err(sql_err)?;
-        row.map(|(a, k, p, at)| mass_item(a, k, p, at)).transpose()
-    }
-
-    fn mass_counted_at(
-        &self,
-        mount: &MountId,
-        side: Side,
-        place: &str,
-    ) -> StoreResult<Option<NodeId>> {
-        let node: Option<i64> = self
-            .conn
-            .prepare_cached(
-                "SELECT node FROM mass_counted \
-                 WHERE mount = ?1 AND side = ?2 AND place = ?3 AND approved = 0 \
-                 ORDER BY node LIMIT 1",
-            )
-            .map_err(sql_err)?
-            .query_row(params![mount.0, side_code(side), place], |r| r.get(0))
-            .optional()
-            .map_err(sql_err)?;
-        node.map(|n| uint(n, "node id").map(NodeId)).transpose()
-    }
-
-    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
-        let mut st = self
-            .conn
-            .prepare_cached(
-                "SELECT node FROM mass_counted WHERE mount = ?1 AND side = ?2 AND approved = 0 \
-                 ORDER BY node",
-            )
-            .map_err(sql_err)?;
-        let rows = st
-            .query_map(params![mount.0, side_code(side)], |r| r.get::<_, i64>(0))
-            .map_err(sql_err)?;
-        let mut v = Vec::new();
-        for r in rows {
-            v.push(NodeId(uint(r.map_err(sql_err)?, "node id")?));
-        }
-        Ok(v)
-    }
-
-    fn mass_approved_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
-        let mut st = self
-            .conn
-            .prepare_cached(
-                "SELECT node FROM mass_counted WHERE mount = ?1 AND side = ?2 AND approved = 1 \
-                 ORDER BY node",
-            )
-            .map_err(sql_err)?;
-        let rows = st
-            .query_map(params![mount.0, side_code(side)], |r| r.get::<_, i64>(0))
-            .map_err(sql_err)?;
-        let mut v = Vec::new();
-        for r in rows {
-            v.push(NodeId(uint(r.map_err(sql_err)?, "node id")?));
-        }
-        Ok(v)
-    }
-
     fn ops_of_node(&self, node: NodeId) -> StoreResult<Vec<OpRow>> {
         self.op_rows(
             &format!("SELECT {OP_COLS} FROM op INDEXED BY op_node WHERE node = ?1 ORDER BY id"),
@@ -1017,17 +863,6 @@ impl Store for SqliteStore {
             v.push(r.map_err(sql_err)??);
         }
         Ok(v)
-    }
-
-    fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>> {
-        let b: Option<Vec<u8>> = self
-            .conn
-            .prepare_cached("SELECT hash FROM removal_approval WHERE node = ?1")
-            .map_err(sql_err)?
-            .query_row([int(node.0, "id")?], |r| r.get(0))
-            .optional()
-            .map_err(sql_err)?;
-        hash_of(b)
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {

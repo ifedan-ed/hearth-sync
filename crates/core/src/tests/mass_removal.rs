@@ -328,7 +328,6 @@ fn outside_storage_follows_hearth_with_no_copy_on_the_device() {
         w.fs.read_file(&["Ext", "b.txt"]).as_deref(),
         Some(&b"new"[..])
     );
-    assert!(w.fs.trash.is_empty(), "no copy in the computer's trash");
     assert!(!w.fs.files().iter().any(|f| f.hash == Hash::of(b"old")));
 }
 
@@ -352,4 +351,50 @@ fn an_unsent_edit_on_outside_storage_survives_a_removal_there() {
         w.fs.files().iter().any(|f| f.hash == Hash::of(b"my edit")),
         "the edit left the device"
     );
+}
+
+/// The bulk stage of the end-to-end run (2026-12-08): a second question
+/// asked while the removals of an answered one are still being carried
+/// out in passes (a journal smaller than the change), answered too, took
+/// the first answer away: "go on" replaced what the person had let go
+/// with what the new question showed, so the first question's removals
+/// not yet journalled were asked about again, and each answer undid the
+/// other (the device asked 1,206 and 250 in turn for minutes). An answer
+/// adds to what earlier answers let go; both questions' removals are
+/// carried out with no third question.
+#[test]
+fn a_second_answer_keeps_what_the_first_let_go() {
+    let (mut w, mut e) = many(7020, 400, 10);
+    for i in 0..=LINE {
+        w.remote.client_delete(&[name(i).as_str()]);
+    }
+    let first = asked(&mut w, &mut e);
+    e.approve_mass_change(first.token);
+    // Some of the first removals are carried out, not all (ten a pass).
+    let mut steps = 0;
+    while w.fs.user_files().len() > 400 - 20 {
+        steps += 1;
+        assert!(steps < BOUND, "the first removals never began");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    assert!(w.fs.user_files().len() > 400 - LINE - 1, "all done already");
+    for i in 200..=200 + LINE {
+        w.remote.client_delete(&[name(i).as_str()]);
+    }
+    let mut questions = 1;
+    loop {
+        match run_to_idle(&mut e, &mut w, BOUND).expect("no store failure") {
+            Settled::Paused(PauseReason::MassChange(v)) => {
+                questions += 1;
+                assert!(questions <= 2, "asked again about what was let go: {v:?}");
+                e.approve_mass_change(v.token);
+            }
+            Settled::Idle { .. } => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.user_files().len(), 400 - 2 * (LINE + 1));
 }

@@ -210,14 +210,6 @@ fn with_a_copy(seed: u64, trash: bool, versions: bool) -> (World, Engine<MemStor
     (w, e)
 }
 
-/// The computer's trash, as (original path, bytes).
-fn in_computers_trash(w: &World) -> Vec<(String, Vec<u8>)> {
-    w.fs.trash
-        .iter()
-        .map(|t| (t.original.display(), t.bytes.clone()))
-        .collect()
-}
-
 /// E69 (the simulator's quick seed 20634, R52): a removal Hearth reports
 /// `deleted` (a rename on an outside storage's far side; here a removal
 /// behind Hearth's back on the home mount), a delete on a home mount
@@ -232,7 +224,6 @@ fn e69_a_deleted_removal_takes_hearths_state() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["a.txt"]));
-    assert_empty(&in_computers_trash(&w));
 }
 
 /// The same for a delete on a home mount without a trash.
@@ -243,7 +234,6 @@ fn e69_a_delete_on_a_mount_without_trash_takes_hearths_state() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["a.txt"]));
-    assert_empty(&in_computers_trash(&w));
 }
 
 /// The same for a replace on a home mount without versions.
@@ -254,7 +244,6 @@ fn e69_a_replace_on_a_mount_without_versions_takes_hearths_state() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"c9"[..]));
-    assert_empty(&in_computers_trash(&w));
 }
 
 /// A `trashed` removal on a mount with a trash and no versions, whose
@@ -267,7 +256,6 @@ fn e69_a_trashed_removal_whose_content_a_copy_holds_is_still_removed() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["a.txt"]));
-    assert_empty(&in_computers_trash(&w));
 }
 
 // ----- E64: a listing follows its item's place -----

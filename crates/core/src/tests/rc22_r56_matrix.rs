@@ -79,10 +79,9 @@ fn rc22_every_mount_follows_hearth_with_no_copy() {
                     e.notify(Event::RemoteHint);
                     settle(&mut w, &mut e);
                     assert_converged(&w, &e);
-                    if on_device(&w, b"old") || !w.fs.trash.is_empty() {
+                    if on_device(&w, b"old") {
                         bad.push(format!(
-                            "{kind} versions={versions} trash={trash} {ch:?}: trash={} on_device={}",
-                            w.fs.trash.len(),
+                            "{kind} versions={versions} trash={trash} {ch:?}: on_device={}",
                             on_device(&w, b"old")
                         ));
                     }
@@ -197,9 +196,8 @@ fn rc22_unsent_edit_survives_every_hearth_change() {
         settle(&mut w, &mut e);
         if !mine_kept(&w) {
             bad.push(format!(
-                "{kind} flags={flags} {meet:?} seen={seen}: {:?} trash={:?}",
-                w.fs.user_files(),
-                w.fs.trash.len()
+                "{kind} flags={flags} {meet:?} seen={seen}: {:?}",
+                w.fs.user_files()
             ));
         }
     }
@@ -251,9 +249,8 @@ fn crash_every_call(lose_db: bool) {
             }
             if !mine_kept(&w) {
                 bad.push(format!(
-                    "{kind} flags={flags} {meet:?} seen={seen} stop at call {k}/{total}: {:?} trash={}",
-                    w.fs.user_files(),
-                    w.fs.trash.len()
+                    "{kind} flags={flags} {meet:?} seen={seen} stop at call {k}/{total}: {:?}",
+                    w.fs.user_files()
                 ));
             }
         }

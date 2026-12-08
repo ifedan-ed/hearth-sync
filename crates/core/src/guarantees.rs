@@ -52,24 +52,17 @@ pub struct WorldHashes {
     pub device: BTreeSet<Hash>,
     /// On Hearth: current files, versions and trash.
     pub hearth: BTreeSet<Hash>,
-    /// In the computer's own trash, where the engine puts what leaves the
-    /// device when Hearth keeps nothing of it (3.7, R52).
-    pub computer_trash: BTreeSet<Hash>,
 }
 
 /// I1: every saved content still exists somewhere it may be (the device,
-/// Hearth's files, versions or trash, the computer's trash). A moment's
+/// Hearth's files, versions or trash). A moment's
 /// check: which of Hearth's versions or trash a removal may count on is
 /// the model's, which keeps the history (R52).
 #[must_use]
 pub fn i1_saved_bytes_present(saved: &BTreeSet<Hash>, world: &WorldHashes) -> Vec<Violation> {
     saved
         .iter()
-        .filter(|h| {
-            !world.device.contains(h)
-                && !world.hearth.contains(h)
-                && !world.computer_trash.contains(h)
-        })
+        .filter(|h| !world.device.contains(h) && !world.hearth.contains(h))
         .map(|h| v("I1", format!("saved content {h} exists nowhere")))
         .collect()
 }

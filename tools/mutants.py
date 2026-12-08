@@ -111,8 +111,8 @@ MUTANTS = {
     "drop-conflict-copy": (
         "a replaced local file that differs from the base is taken away, not kept as a conflict copy",
         ["I2", "I9"],
-        [(EXEC, "                if is_synced || old_hash == new_hash {\n                    return self.download_take_away(",
-                "                if true || is_synced || old_hash == new_hash {\n                    return self.download_take_away(")],
+        [(EXEC, "                if !keep_beside && (is_synced || old_hash == new_hash) {\n                    return self.download_take_away(",
+                "                if true || !keep_beside && (is_synced || old_hash == new_hash) {\n                    return self.download_take_away(")],
     ),
     "missing-root-as-empty": (
         "a sync root that cannot be listed is read as a folder whose contents were deleted, and the settle of missing items does not look at the root first",
@@ -182,20 +182,14 @@ MUTANTS = {
     "local-delete-unchecked": (
         "a local removal takes the file under its temporary name away without comparing it with the synced content (review N35, 3.7 step 5)",
         ["I1", "I2"],
-        [(EXEC, "        let is_synced = content.is_some() && content == synced_hash;\n        if !is_synced || !Self::delete_as_planned(&op, rec) {",
-                "        let is_synced = content.is_some() && content == synced_hash;\n        if !Self::delete_as_planned(&op, rec) {")],
-    ),
-    "unlink-instead-of-trash": (
-        "a delete where Hearth keeps nothing unlinks the file instead of moving it to the computer's trash (R52)",
-        ["I1"],
-        [(EXEC, "        if kept {\n            if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {",
-                "        if true || kept {\n            if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {")],
+        [(EXEC, "        let is_synced = content.is_some() && content == synced_hash;\n        if !is_synced || !Self::delete_as_planned(op, rec) {",
+                "        let is_synced = content.is_some() && content == synced_hash;\n        if !Self::delete_as_planned(op, rec) {")],
     ),
     "keep-a-copy": (
         "a delete keeps what it takes away in the engine's folder (the retired holding area) instead of removing it (R52)",
         ["R52"],
-        [(EXEC, "        if kept {\n            if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {",
-                "        if kept {\n            let _ = self.outside(env)?.fs.mkdir(&crate::fs::layout::old_held_dir());\n            let kept = crate::fs::layout::old_held_dir().join(&crate::names::LocalName(op.id.0.to_string().into_bytes()));\n            if let Err(e) = self.outside(env)?.fs.rename_noreplace(&temp, &kept) {")],
+        [(EXEC, "        if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {\n            return fail(Fail::fs(&e));\n        }\n        Ok(Outcome::Done(\n            self.delete_done_writes(",
+                "        let _ = self.outside(env)?.fs.mkdir(&crate::fs::layout::old_held_dir());\n        let kept = crate::fs::layout::old_held_dir().join(&crate::names::LocalName(op.id.0.to_string().into_bytes()));\n        if let Err(e) = self.outside(env)?.fs.rename_noreplace(&temp, &kept) {\n            return fail(Fail::fs(&e));\n        }\n        Ok(Outcome::Done(\n            self.delete_done_writes(")],
     ),
     "base-at-current-place": (
         "a new file's base after its upload is the local row's present place, not the place sent"
@@ -263,8 +257,8 @@ MUTANTS = {
         " mutant, 2026-12-01 P5: the condition on its place taken out)",
         ["I8", "I10"],
         [("crates/core/src/plan/mod.rs",
-          "        if self.problems.get(&rec.node) == Some(&ProblemKind::E2eeRequired)\n            && place.parent == Some(self.root)\n        {",
-          "        if self.problems.get(&rec.node) == Some(&ProblemKind::E2eeRequired) {")],
+          "        if self.problems.get(&rec.node) == Some(&ProblemKind::E2eeRequired)\n            && place.parent == Some(self.root)\n            && rec",
+          "        if self.problems.get(&rec.node) == Some(&ProblemKind::E2eeRequired)\n            && rec")],
     ),
     "r-locked-listed-as-e2ee": (
         "a 423 locked is listed e2ee_required, so never retried (the review's mutant, 2026-12-01 P5)",
@@ -295,61 +289,13 @@ MUTANTS = {
          (PLAN, "            return Ok(if n == mount.root_node {\n                Decision::Problem(\n                    ProblemKind::MountRootMissing,\n                    \"the folder of this mount is missing on disk; nothing is changed\".into(),\n                )\n            } else {",
                 "            return Ok(if n == mount.root_node {\n                Decision::Clean\n            } else {")],
     ),
-    "pause-names-every-count": (
-        "a mass-change pause names every count the device holds, also one under the thresholds, and its approval restarts it (R1W, MR2; the delta review of 2026-12-04, B3)",
-        ["pause"],
-        [(PLAN_PASS, "                asked: Vec::new(),\n            });\n        }\n        let asked = items",
-                     "                asked: Vec::new(),\n            });\n        }\n"
-                     "        for (key, r) in &stored {\n"
-                     "            if !ended.contains(key)\n"
-                     "                && r.count > 0\n"
-                     "                && !items.iter().any(|i| i.mount == r.mount && i.side == r.side)\n"
-                     "            {\n"
-                     "                items.push(MassChangeItem {\n"
-                     "                    mount: r.mount.clone(),\n"
-                     "                    side: r.side,\n"
-                     "                    count: r.count,\n"
-                     "                    total: r.total.unwrap_or(r.count * 4),\n"
-                     "                    examples: r.examples.clone(),\n"
-                     "                });\n"
-                     "                if !rows.iter().any(|x| x.mount == r.mount && x.side == r.side) {\n"
-                     "                    rows.push(r.clone());\n"
-                     "                }\n"
-                     "            }\n"
-                     "        }\n"
-                     "        let asked = items")],
-    ),
     "clash-parked-as-a-pair": (
         "of two items at one name each is listed name_clash for the other, the holder too, and neither syncs (plan 3.8, R42; the lead's rule on quick 20556; the review of 2026-12-04, F5)",
         ["I10"],
         [(PLAN, "        if self.cannot_sync(o, rec.node) {\n            // Its holder cannot move (it is listed): this one cannot either.\n            return Ok(self.clash(\n                rec.node,\n                o,\n                format!(",
                 "        if true {\n            // Its holder cannot move (it is listed): this one cannot either.\n            return Ok(self.clash(\n                rec.node,\n                o,\n                format!("),
-         (PLAN, "            if self\n                .problems\n                .get(&o)\n                .is_some_and(|k| !k.retried_by_slow_timer())\n                && self.cannot_sync(o, rec.node)\n            {\n                return Ok(self.clash(",
+         (PLAN, "            if self\n                .problems\n                .get(&o)\n                .is_some_and(|k| !k.retried_by_slow_timer())\n                && self.cannot_sync(o, rec.node)\n                && !self.refused_delete_comes_back(&orec)\n            {\n                return Ok(self.clash(",
                 "            if true {\n                return Ok(self.clash(")],
-    ),
-    "pause-names-raised": (
-        "as pause-names-every-count, with the named count raised to just over the thresholds (51 of 51): an engine whose stored count is wrong, which only the world's own count refuses (the review of 2026-12-04, F2)",
-        ["pause"],
-        [(PLAN_PASS, "                asked: Vec::new(),\n            });\n        }\n        let asked = items",
-                     "                asked: Vec::new(),\n            });\n        }\n"
-                     "        for (key, r) in &stored {\n"
-                     "            if !ended.contains(key)\n"
-                     "                && r.count > 0\n"
-                     "                && !items.iter().any(|i| i.mount == r.mount && i.side == r.side)\n"
-                     "            {\n"
-                     "                items.push(MassChangeItem {\n"
-                     "                    mount: r.mount.clone(),\n"
-                     "                    side: r.side,\n"
-                     "                    count: r.count.max(51),\n"
-                     "                    total: r.count.max(51),\n"
-                     "                    examples: r.examples.clone(),\n"
-                     "                });\n"
-                     "                if !rows.iter().any(|x| x.mount == r.mount && x.side == r.side) {\n"
-                     "                    rows.push(r.clone());\n"
-                     "                }\n"
-                     "            }\n"
-                     "        }\n"
-                     "        let asked = items")],
     ),
     "no-mounts-read-after-403": (
         "a write refused 403 for rights the device holds does not have the mounts read again: the item stays listed read_only with the rights back (docs/decisions.md 2026-12-05; the world's read_only rule for the final set)",
@@ -370,13 +316,13 @@ MUTANTS = {
     "nb-old-name-not-known": (
         "limits 2 and 4 gone: a share's folder (or a left share's leftover) made again holding a file under a name it had is not read as the known folder",
         ["expect"],
-        [(SCAN, "if is_known_child(&known, &x.meta) || has_known_name(&known, x, &self.cfg.volume) {",
-                "if is_known_child(&known, &x.meta) {")],
+        [(SCAN, "            if is_known_child(&known, &x.meta)\n                || (!seen_missing && has_known_name(&known, x, &self.cfg.volume))\n            {",
+                "            if is_known_child(&known, &x.meta) {")],
     ),
     "nb-empty-share-not-known": (
         "limit 5 gone: a share synced empty, its folder made again with files, is not read as the share's folder",
         ["expect"],
-        [(SCAN, "        if known.is_empty() {\n            return Ok(true);\n        }",
+        [(SCAN, "        if known.is_empty() {\n            return Ok(!seen_missing);\n        }",
                 "        if known.is_empty() {\n            return Ok(false);\n        }")],
     ),
     "d-remade-by-number": (
@@ -415,15 +361,9 @@ REQUIRED = {
     # `races/<upload|download>-<kind>-<n>-then-scan`, any one of them).
     # R53: the scenario of the plan's swap-two-folders test.
     "transient-base": ["rulings/r53-swap-two-folders"],
-    # The delta review of 2026-12-04, B3: its scene, where a count under
-    # the thresholds stands in another mount when a pause is due.
-    "pause-names-every-count": ["rulings/r1-a-pause-names-only-what-crossed"],
-    # The reviewer's scene: the share's count confirmed once, then named
-    # again under the thresholds beside home's crossing.
     # The person puts a file at the name Hearth's rename is arriving at: two
     # items at one name, which the mutant lists for each other.
     "clash-parked-as-a-pair": ["races/place-rename-file"],
-    "pause-names-raised": ["rulings/r1-a-confirmed-window-is-not-named-again-under-the-thresholds"],
     # The ruling's own scenario: the person deletes a share's folder.
     "mount-root-missing-made-again": ["rulings/mount-root-missing-a-deleted-shares-folder-is-never-sent"],
     "mount-root-missing-unlisted": ["rulings/mount-root-missing-a-deleted-shares-folder-is-never-sent"],

@@ -3558,10 +3558,12 @@ impl<'r> World<'r> {
             Fault::Served => dev.link.faults.refused = None,
             Fault::RestoreUnderWrite => dev.link.faults.restore_under_write = true,
             Fault::DbDeleted => self.lose_database(d),
-            // No trash for the root's volume, or for a place, from now on
-            // (R52; `settle` does not bring it back).
-            Fault::NoTrash => self.devices[d].disk.no_trash_on_volume(),
-            Fault::NoTrashBelow(path) => self.devices[d].disk.no_trash_below(&lp(path)),
+            // The world's "no trash for the root's volume, or for a place"
+            // (R52 as first ruled): the engine has no call that reaches the
+            // computer's trash since 2026-12-06, so nothing on the disk
+            // changes; the words stay for the archived seeds that hold
+            // them and for the model, which is told of them (`model.rs`).
+            Fault::NoTrash | Fault::NoTrashBelow(_) => {}
             Fault::Race(kind, n, order) => {
                 let content = race_content(self.races_armed);
                 self.races_armed += 1;

@@ -552,7 +552,6 @@ impl<S: Store> Engine<S> {
                     | OpState::Verified
                     | OpState::Swapping
                     | OpState::Swapped
-                    | OpState::Trashing
                     | OpState::Restoring,
                 ) => true,
                 // An upload session is asked for its status and resumed.
@@ -964,22 +963,21 @@ pub(super) enum Window {
 /// Whether an operation is between its swap and its check: a download, or
 /// a removal from the disk, from `Swapping` on, until what is under its
 /// temporary name has been examined (3.7, steps 4 and 5; R24). A file so
-/// held may be the person's unsynced edit. Not `Trashing` or `Restoring`:
-/// what waits then was examined and is the synced content.
+/// held may be the person's unsynced edit. Not `Restoring`: what waits
+/// then was examined, and goes back.
 pub(super) fn is_in_window(op: &crate::tree::OpRow) -> bool {
     matches!(op.kind, OpKind::Download | OpKind::DeleteLocal) && WINDOW_STATES.contains(&op.state)
 }
 
 /// Whether an operation may hold something under its temporary name that
-/// is not its own download: R24's window, and R52's trash step and its
-/// undoing (`Trashing`, `Restoring`), where the examined old file waits
-/// there. Such an operation never leaves the journal before that name is
+/// is not its own download: R24's window, and a step's undoing
+/// (`Restoring`), where the examined old file waits there. Such an operation never leaves the journal before that name is
 /// clear (review 2026-11-29, finding 7).
 pub(super) fn may_hold_under_temp(op: &crate::tree::OpRow) -> bool {
     matches!(op.kind, OpKind::Download | OpKind::DeleteLocal)
         && matches!(
             op.state,
-            OpState::Swapping | OpState::Swapped | OpState::Trashing | OpState::Restoring
+            OpState::Swapping | OpState::Swapped | OpState::Restoring
         )
 }
 
@@ -995,7 +993,7 @@ pub(super) fn begun_on_disk(op: &crate::tree::OpRow) -> bool {
     match op.kind {
         OpKind::Download => matches!(
             op.state,
-            OpState::Swapping | OpState::Swapped | OpState::Trashing | OpState::Restoring
+            OpState::Swapping | OpState::Swapped | OpState::Restoring
         ),
         OpKind::DeleteLocal => op.state != OpState::Planned,
         OpKind::MoveLocal => op.state == OpState::Transferring,

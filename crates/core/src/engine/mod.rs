@@ -474,6 +474,12 @@ pub struct Engine<S: Store> {
     /// store records it (`plan_pass`, `decided_otherwise_at_rest`): only
     /// then does the engine rest. Any step that works ends it.
     rest_checked: bool,
+    /// The items the rest check woke since the engine last rested or did
+    /// work other than planning: each is woken once in that time, so a
+    /// check and a pass that disagree about an item cannot keep the engine
+    /// from resting (`plan_pass`). Emptied at every rest and by any other
+    /// work (`worked_otherwise`).
+    rest_woken: BTreeSet<NodeId>,
     /// The roots of the mounts, each with whether its mount has left,
     /// as the store has them; read once and kept until a batch writes a
     /// mount (`durable`). A read of a folder asks of every folder it
@@ -676,6 +682,7 @@ impl<S: Store> Engine<S> {
             blocked_on: BTreeMap::new(),
             plan_listed: BTreeSet::new(),
             rest_checked: false,
+            rest_woken: BTreeSet::new(),
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeMap::new(),
@@ -788,6 +795,15 @@ impl<S: Store> Engine<S> {
     }
 
     /// One step of the running engine: the first kind of work found.
+    /// What `run` answers for work other than a planning pass: the
+    /// engine moved on, so an item the rest check woke may be woken again
+    /// at the next rest (`rest_woken`; the review of the simplification,
+    /// note 4). Always true.
+    fn worked_otherwise(&mut self) -> bool {
+        self.rest_woken.clear();
+        true
+    }
+
     fn run(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         let now = self.timeline.now(env.clock);
         // R24 (b): a replaced file waiting for its check is examined before
@@ -797,7 +813,7 @@ impl<S: Store> Engine<S> {
         match self.window(now)? {
             startup::Window::Due(op) => {
                 self.run_op(env, op)?;
-                return Ok(true);
+                return Ok(self.worked_otherwise());
             }
             startup::Window::Waiting => return Ok(false),
             startup::Window::Clear => {}
@@ -807,7 +823,7 @@ impl<S: Store> Engine<S> {
         if self.mass_answered {
             self.mass_answered = false;
             self.read_before_the_answer()?;
-            return Ok(true);
+            return Ok(self.worked_otherwise());
         }
         self.fire_timers(now, env)?;
         if self.next_space_check_ns.is_some_and(|t| t <= now) {
@@ -815,24 +831,24 @@ impl<S: Store> Engine<S> {
         }
         let remote_ready = self.remote_retry_at.is_none_or(|t| t <= now);
         if remote_ready && self.remote_work(env)? {
-            return Ok(true);
+            return Ok(self.worked_otherwise());
         }
         if self.resolve_departed()? {
-            return Ok(true);
+            return Ok(self.worked_otherwise());
         }
         if self.orphan_temps_pending
             && self.root.is_some()
             && self.orphan_retry_ns.is_none_or(|t| t <= now)
         {
             self.adopt_orphan_temps(env)?;
-            return Ok(true);
+            return Ok(self.worked_otherwise());
         }
         if self.root.is_some() && self.scan_work(env)? {
-            return Ok(true);
+            return Ok(self.worked_otherwise());
         }
         if self.root.is_some() && !self.stray_moving.is_empty() {
             self.recover_stray_moving(env)?;
-            return Ok(true);
+            return Ok(self.worked_otherwise());
         }
         if self.ready_to_plan()? && self.plan_pass(env)? {
             return Ok(true);
@@ -841,7 +857,7 @@ impl<S: Store> Engine<S> {
             return Ok(false);
         }
         if self.op_work(env, now)? {
-            return Ok(true);
+            return Ok(self.worked_otherwise());
         }
         Ok(false)
     }
@@ -873,7 +889,11 @@ impl<S: Store> Engine<S> {
     /// voids the answer (`void_mass_question`, R22 part 2).
     pub fn approve_mass_change(&mut self, token: u64) {
         if let Some(question) = self.answered_question(token) {
-            self.mass_agreed = question.removals;
+            // Added to what earlier answers let go, never in place of it:
+            // their removals may still be on their way, cut into passes by
+            // the journal's budget (the end-to-end run of 2026-12-08: two
+            // answers that replaced each other asked for ever).
+            self.mass_agreed.extend(question.removals);
         }
     }
 

@@ -18,10 +18,9 @@ use hearth_sync_core::ids::{
 use hearth_sync_core::names::{LocalName, LocalPath, NameKey};
 use hearth_sync_core::store::{StoreError, StoreResult};
 use hearth_sync_core::tree::{
-    Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MassCountRow,
-    MassItem, MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, QuietStamp,
-    RecoveredRow, RemoteRow, RowSource, Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow,
-    TransferRow,
+    Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MountKind,
+    MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, RecoveredRow, RemoteRow, RowSource,
+    Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
 };
 
 use crate::sql_err;
@@ -62,43 +61,6 @@ pub(crate) fn uint(v: i64, what: &str) -> StoreResult<u64> {
 /// of the type's range is a row this engine did not write.
 fn small<T: TryFrom<i64>>(v: i64, what: &str) -> StoreResult<T> {
     T::try_from(v).map_err(|_| corrupt(what))
-}
-
-/// A mass-change item's row (`MassItem`): whether an approval carries it,
-/// the kind of operation it was counted for (none in a row from before
-/// schema 14), and its print as shown (none before schema 15, or without
-/// an approval; the column holds the print's 64 bits as SQLite's signed
-/// integer, `print_of_column`).
-pub(crate) fn mass_item(
-    approved: i64,
-    kind: Option<i64>,
-    shown: Option<i64>,
-    place: Option<String>,
-) -> StoreResult<MassItem> {
-    let kind = match kind {
-        None => None,
-        Some(k) => {
-            Some(OpKind::from_code(small(k, "kind code")?).ok_or_else(|| corrupt("op kind"))?)
-        }
-    };
-    Ok(MassItem {
-        kind,
-        approved: approved != 0,
-        shown: shown.map(print_of_column),
-        place,
-    })
-}
-
-/// A print (`MassItem::shown`) as SQLite's signed 64-bit integer: the same
-/// 64 bits, read back by `print_of_column`. A print is only compared for
-/// equality, so its sign means nothing.
-pub(crate) fn print_column(print: u64) -> i64 {
-    i64::from_le_bytes(print.to_le_bytes())
-}
-
-/// The print a column holds (`print_column`).
-pub(crate) fn print_of_column(v: i64) -> u64 {
-    u64::from_le_bytes(v.to_le_bytes())
 }
 
 fn kind_code(k: Kind) -> i64 {
@@ -542,7 +504,7 @@ pub(crate) fn read_synced(r: &Row<'_>) -> rusqlite::Result<StoreResult<SyncedRow
 // ----- op and transfer -----
 
 /// The columns read for an operation.
-pub(crate) const OP_COLS: &str = "id, kind, node, state, attempt, next_try_ns, cond_kind, cond_text, cond_hash, cond_seq, target_parent, target_name, expect_hash, created_ns, counted_in";
+pub(crate) const OP_COLS: &str = "id, kind, node, state, attempt, next_try_ns, cond_kind, cond_text, cond_hash, cond_seq, target_parent, target_name, expect_hash, created_ns";
 
 /// A condition's columns: its kind, its text, its hash, its sequence number.
 type CondCols = (Option<i64>, Option<String>, Option<Vec<u8>>, Option<i64>);
@@ -589,7 +551,7 @@ fn cond_of(
 pub(crate) fn put_op(tx: &Transaction<'_>, o: &OpRow) -> StoreResult<()> {
     let (ck, ct, ch, cs) = cond_cols(o.condition.as_ref())?;
     tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO op({OP_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+        "INSERT OR REPLACE INTO op({OP_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
     ))
     .map_err(sql_err)?
     .execute(params![
@@ -607,7 +569,6 @@ pub(crate) fn put_op(tx: &Transaction<'_>, o: &OpRow) -> StoreResult<()> {
         o.target_name,
         hash_bytes(o.expect_hash.as_ref()),
         o.created_ns,
-        o.counted_in.as_ref().map(|m| m.0.as_str()),
     ])
     .map_err(sql_err)
     .map(|_| ())
@@ -626,7 +587,6 @@ pub(crate) fn read_op(r: &Row<'_>) -> rusqlite::Result<StoreResult<OpRow>> {
     let tn: Option<String> = r.get(11)?;
     let eh = hash_of(r.get(12)?);
     let created: i64 = r.get(13)?;
-    let counted_in: Option<String> = r.get(14)?;
     Ok((|| {
         Ok(OpRow {
             id: OpId(uint(id, "id")?),
@@ -641,7 +601,6 @@ pub(crate) fn read_op(r: &Row<'_>) -> rusqlite::Result<StoreResult<OpRow>> {
             target_name: tn,
             expect_hash: eh?,
             created_ns: created,
-            counted_in: counted_in.map(MountId),
         })
     })())
 }
@@ -950,117 +909,4 @@ pub(crate) fn read_folder_list(r: &Row<'_>) -> rusqlite::Result<StoreResult<Fold
         folder: RemoteId(folder),
         page,
     }))
-}
-
-// ----- mass_count -----
-
-/// The columns read for a mass-change count.
-pub(crate) const MASS_COUNT_COLS: &str =
-    "mount, side, count, examples, quiet_boot, quiet_mono, quiet_ns, quiet_wall";
-
-/// The stable code of a side.
-pub(crate) fn side_code(s: Side) -> i64 {
-    match s {
-        Side::Local => 0,
-        Side::Remote => 1,
-    }
-}
-
-fn side_of(c: i64) -> StoreResult<Side> {
-    match c {
-        0 => Ok(Side::Local),
-        1 => Ok(Side::Remote),
-        _ => Err(corrupt("side")),
-    }
-}
-
-/// A list of texts as one value: each one's length in four big-endian
-/// bytes, then its bytes. Any text, an empty one included, comes back as
-/// it went in.
-fn texts_bytes(texts: &[String]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for t in texts {
-        // Example paths are short; a text over 4 GiB cannot be shown.
-        let len = u32::try_from(t.len()).unwrap_or(u32::MAX);
-        out.extend_from_slice(&len.to_be_bytes());
-        out.extend_from_slice(&t.as_bytes()[..len as usize]);
-    }
-    out
-}
-
-fn texts_of(b: &[u8]) -> StoreResult<Vec<String>> {
-    let mut out = Vec::new();
-    let mut rest = b;
-    while !rest.is_empty() {
-        let (len, tail) = rest
-            .split_at_checked(4)
-            .ok_or_else(|| corrupt("examples"))?;
-        let len = u32::from_be_bytes(len.try_into().map_err(|_| corrupt("examples"))?) as usize;
-        let (text, tail) = tail
-            .split_at_checked(len)
-            .ok_or_else(|| corrupt("examples"))?;
-        out.push(String::from_utf8(text.to_vec()).map_err(|_| corrupt("examples"))?);
-        rest = tail;
-    }
-    Ok(out)
-}
-
-/// Writes a mass-change count.
-pub(crate) fn put_mass_count(tx: &Transaction<'_>, c: &MassCountRow) -> StoreResult<()> {
-    tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO mass_count({MASS_COUNT_COLS}) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
-    ))
-    .map_err(sql_err)?
-    .execute(params![
-        c.mount.0,
-        side_code(c.side),
-        int(c.count, "count")?,
-        texts_bytes(&c.examples),
-        c.quiet.as_ref().map(|q| q.boot_id.clone()),
-        c.quiet
-            .as_ref()
-            .map(|q| int(q.monotonic_ns, "monotonic ns"))
-            .transpose()?,
-        c.quiet
-            .as_ref()
-            .map(|q| int(q.quiet_ns, "quiet ns"))
-            .transpose()?,
-        c.quiet.as_ref().map(|q| q.wall_ns),
-    ])
-    .map_err(sql_err)
-    .map(|_| ())
-}
-
-/// Reads a mass-change count.
-pub(crate) fn read_mass_count(r: &Row<'_>) -> rusqlite::Result<StoreResult<MassCountRow>> {
-    let mount: String = r.get(0)?;
-    let side: i64 = r.get(1)?;
-    let count: i64 = r.get(2)?;
-    let examples: Vec<u8> = r.get(3)?;
-    let boot: Option<String> = r.get(4)?;
-    let mono: Option<i64> = r.get(5)?;
-    let quiet_ns: Option<i64> = r.get(6)?;
-    let wall: Option<i64> = r.get(7)?;
-    Ok((|| {
-        // All four or none: a reading in part is a corrupt row, never
-        // filled in with a guess.
-        let quiet = match (boot, mono, quiet_ns, wall) {
-            (Some(boot_id), Some(m), Some(q), Some(wall_ns)) => Some(QuietStamp {
-                boot_id,
-                monotonic_ns: uint(m, "m")?,
-                quiet_ns: uint(q, "q")?,
-                wall_ns,
-            }),
-            (None, None, None, None) => None,
-            _ => return Err(corrupt("quiet reading")),
-        };
-        Ok(MassCountRow {
-            mount: MountId(mount),
-            side: side_of(side)?,
-            count: uint(count, "count")?,
-            examples: texts_of(&examples)?,
-            quiet,
-        })
-    })())
 }

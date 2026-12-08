@@ -18,7 +18,7 @@
 //!   never a guess.
 //! - The file number is the whole number the system has: device and inode
 //!   on Linux and macOS, the volume serial number and the 128-bit file id
-//!   on Windows (the 64-bit index is not unique on ReFS).
+//!   on Windows (the 64-bit index is not unique on `ReFS`).
 //!
 //! What this does not do, because it needs the sync root: an item on
 //! another device than the root, or the root of a mount, is `Special` to
@@ -51,10 +51,13 @@ fn ns(sec: i64, nsec: i64) -> i64 {
 /// A link's target as text, for the problem list; empty when it cannot be
 /// read (the link went away since the look).
 fn link_target(path: &Path) -> String {
-    std::fs::read_link(path)
-        .map(|t| t.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    std::fs::read_link(path).map_or_else(|_| String::new(), |t| t.to_string_lossy().into_owned())
 }
+
+/// The one conversion of a Linux statx answer into `Meta`, for
+/// `LinuxFs` (`linux`), which looks relative to its held folders.
+#[cfg(target_os = "linux")]
+pub(crate) use imp::{STATX_FIELDS, from_statx};
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -63,7 +66,7 @@ mod imp {
 
     use hearth_sync_core::fs::{EntryKind, Meta};
     use hearth_sync_core::ids::FileId;
-    use rustix::fs::{AtFlags, CWD, FileType, StatxFlags};
+    use rustix::fs::{AtFlags, CWD, FileType, Statx, StatxFlags};
     use rustix::io::Errno;
 
     use super::{link_target, ns};
@@ -78,21 +81,35 @@ mod imp {
             CWD,
             path,
             AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT,
-            StatxFlags::BASIC_STATS | StatxFlags::BTIME,
+            STATX_FIELDS,
         ) {
             Ok(st) => st,
             Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let mode = u32::from(st.stx_mode);
-        let kind = match FileType::from_raw_mode(mode) {
+        let kind = match FileType::from_raw_mode(u32::from(st.stx_mode)) {
             FileType::RegularFile => EntryKind::File,
             FileType::Directory => EntryKind::Folder,
             FileType::Symlink => EntryKind::Symlink(link_target(path)),
             _ => EntryKind::Special,
         };
+        Ok(Some(from_statx(&st, kind)))
+    }
+
+    /// The statx fields `from_statx` reads: asked for by every look of
+    /// this crate on Linux (`read` here, `LinuxFs`'s `stat` and
+    /// `list_dir`), so all build their `Meta` from the same answer.
+    pub(crate) const STATX_FIELDS: StatxFlags = StatxFlags::BASIC_STATS.union(StatxFlags::BTIME);
+
+    /// The engine's `Meta` of one statx answer (asked with
+    /// `STATX_FIELDS`), with the kind the caller decided (`LinuxFs` makes
+    /// an item on another device `Special`, which this reading cannot
+    /// know). The one conversion of a Linux answer into what the engine
+    /// knows an item by (the module's invariants).
+    pub(crate) fn from_statx(st: &Statx, kind: EntryKind) -> Meta {
+        let mode = u32::from(st.stx_mode);
         let has_birth = StatxFlags::from_bits_retain(st.stx_mask).contains(StatxFlags::BTIME);
-        Ok(Some(Meta {
+        Meta {
             size: if kind == EntryKind::File {
                 st.stx_size
             } else {
@@ -108,7 +125,7 @@ mod imp {
             // The owner's execute bit is the one Hearth keeps (3.9).
             exec: mode & 0o100 != 0,
             birth_ns: has_birth.then(|| ns(st.stx_btime.tv_sec, i64::from(st.stx_btime.tv_nsec))),
-        }))
+        }
     }
 }
 

@@ -275,7 +275,6 @@ fn unselecting_a_folder_takes_it_off_the_disk_keeping_no_copy() {
         "nothing deleted on Hearth"
     );
     // R52: a current file on Hearth holds it, so the device keeps nothing.
-    assert_empty(&w.fs.trash);
     assert!(!w.fs.files().iter().any(|f| f.hash == Hash::of(b"x")));
     assert_nothing_lost(&w, &[b"x"]);
     e.reselect(big).expect("ok");
@@ -309,7 +308,6 @@ fn finding_9_unselecting_takes_the_synced_copy_off_without_a_live_check() {
     w.remote.client_write(&["big", "x"], b"y");
     settle(&mut w, &mut e);
     assert!(!w.fs.exists(&["big", "x"]));
-    assert_empty(&w.fs.trash);
     assert_eq!(
         w.remote.log.iter().filter(|r| r.contains("hashes")).count(),
         0,

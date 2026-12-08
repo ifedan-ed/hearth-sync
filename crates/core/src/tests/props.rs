@@ -278,7 +278,6 @@ fn mixed_case(
     let world = guarantees::WorldHashes {
         device: w.fs.files().into_iter().map(|f| f.hash).collect(),
         hearth: w.remote.all_hashes(),
-        computer_trash: w.fs.trash_hashes(),
     };
     let saved: BTreeSet<Hash> = saved.iter().map(|b| Hash::of(b)).collect();
     let v = guarantees::i1_saved_bytes_present(&saved, &world);
@@ -500,7 +499,6 @@ fn check_every_step(
     let world = guarantees::WorldHashes {
         device: disk.iter().map(|f| f.hash).collect(),
         hearth: hearth.clone(),
-        computer_trash: w.fs.trash_hashes(),
     };
     let v = guarantees::i1_saved_bytes_present(&saved, &world);
     prop_assert!(v.is_empty(), "I1: {:?}", v);
@@ -677,7 +675,6 @@ fn check_settled(
     let world = guarantees::WorldHashes {
         device: w.fs.files().into_iter().map(|f| f.hash).collect(),
         hearth: w.remote.all_hashes(),
-        computer_trash: w.fs.trash_hashes(),
     };
     let saved: BTreeSet<Hash> = saved.iter().map(|b| Hash::of(b)).collect();
     let v = guarantees::i1_saved_bytes_present(&saved, &world);

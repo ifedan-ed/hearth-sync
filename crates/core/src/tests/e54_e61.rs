@@ -15,14 +15,6 @@ use super::*;
 use crate::engine::Event;
 use crate::store::Store;
 
-/// The computer's trash, as (original path, bytes).
-fn trashed(w: &World) -> Vec<(String, Vec<u8>)> {
-    w.fs.trash
-        .iter()
-        .map(|t| (t.original.display(), t.bytes.clone()))
-        .collect()
-}
-
 /// A synced device whose home mount keeps a trash and no versions, with
 /// `files` synced.
 fn trash_no_versions(seed: u64, files: &[(&[&str], &[u8])]) -> (World, Engine<MemStore>) {
@@ -53,7 +45,6 @@ fn e61_a_trashed_file_on_a_mount_without_versions_is_removed() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["n1"]));
-    assert_eq!(trashed(&w), Vec::new());
     assert_nothing_lost(&w, &[b"c7"]);
 }
 
@@ -66,7 +57,6 @@ fn e61_a_plain_trash_on_a_mount_without_versions_is_removed() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["n1"]));
-    assert_eq!(trashed(&w), Vec::new());
     assert_nothing_lost(&w, &[b"c2"]);
 }
 
@@ -79,7 +69,6 @@ fn e61_a_trashed_file_whose_content_a_current_file_holds_is_removed() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["n1"]));
-    assert_empty(&w.fs.trash);
     assert_nothing_lost(&w, &[b"c2"]);
 }
 
@@ -93,7 +82,6 @@ fn e61_a_replaced_then_trashed_file_on_a_mount_with_versions_is_removed() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["n1"]));
-    assert_empty(&w.fs.trash);
     assert_nothing_lost(&w, &[b"c2", b"c7"]);
 }
 

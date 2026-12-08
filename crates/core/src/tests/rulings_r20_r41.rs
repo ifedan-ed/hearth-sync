@@ -100,7 +100,6 @@ fn r21_a_rename_on_hearth_to_an_ignored_name_takes_the_file_off_the_device() {
     // holds the content (R21 part 2), so the copy is unlinked, not sent to
     // the computer's trash (E34).
     assert!(!kept_by_the_engine(&w, b"report"));
-    assert!(w.fs.trash.is_empty(), "{:?}", w.fs.trash);
     assert_eq!(kinds(&e), vec![]);
 }
 
@@ -281,7 +280,7 @@ fn r21_a_rule_added_drops_the_node_and_touches_neither_side() {
         "{busy:?}"
     );
     let o = obs(&e);
-    assert!(o.recovered.is_empty() && w.fs.trash.is_empty());
+    assert_empty(&o.recovered);
     assert!(
         o.nodes
             .iter()
@@ -337,7 +336,7 @@ fn r22_a_changed_epoch_resyncs_the_mount_without_its_base() {
     assert_eq!(copies.len(), 1, "{:?}", copies.keys());
     assert!(copies.values().any(|b| b == b"edited after the backup"));
     assert!(
-        obs(&e).recovered.is_empty() && w.fs.trash.is_empty(),
+        obs(&e).recovered.is_empty(),
         "nothing went to the holding area"
     );
 }
@@ -374,7 +373,7 @@ fn r48_restore_then_news() {
         w.remote.files().get("f.txt").map(Vec::as_slice),
         Some(&b"edited after the backup"[..])
     );
-    assert!(obs(&e).recovered.is_empty() && w.fs.trash.is_empty());
+    assert_empty(&obs(&e).recovered);
 }
 
 /// R22 part 2: what the device held of the mount is dropped when the
@@ -439,7 +438,6 @@ fn r22_a_changed_epoch_voids_the_recorded_proofs() {
     run(&mut w, &mut e);
     assert_converged(&w, &e);
     assert_eq!(local_names(&w), vec!["b.txt".to_owned()]);
-    assert_empty(&w.fs.trash);
 }
 
 /// R22 part 3 (impossible-answer, and the simulator's E9): Hearth answers
@@ -577,7 +575,7 @@ fn r22_an_entry_of_another_kind_than_held_is_not_applied() {
     let before = w.remote.log.len();
     run(&mut w, &mut e);
     assert!(count(&w, before, "tree") >= 1, "the mount is resynced");
-    assert!(obs(&e).recovered.is_empty() && w.fs.trash.is_empty());
+    assert_empty(&obs(&e).recovered);
     assert!(
         w.fs.user_files().values().any(|b| b == b"a file"),
         "the device's file is still at a real name: {:?}",
@@ -615,7 +613,7 @@ fn r22_a_404_the_feed_does_not_explain_deletes_nothing() {
         w.remote.read_path(&["a.txt"]).as_deref(),
         Some(&b"edited here"[..])
     );
-    assert!(obs(&e).recovered.is_empty() && w.fs.trash.is_empty());
+    assert_empty(&obs(&e).recovered);
     assert_converged(&w, &e);
 }
 
@@ -724,7 +722,7 @@ fn r22_a_mount_with_another_root_under_a_held_id_is_another_mount() {
         "{:#?}",
         o.problems
     );
-    assert!(o.recovered.is_empty() && w.fs.trash.is_empty());
+    assert_empty(&o.recovered);
 }
 
 /// R22 part 5 for the home mount: under another root it is synced with
@@ -737,7 +735,7 @@ fn r22_the_home_mount_under_another_root_is_resynced_by_content() {
     run(&mut w, &mut e);
     assert_eq!(w.remote.read_path(&["a.txt"]).as_deref(), Some(&b"a"[..]));
     assert_eq!(w.remote.read_path(&["b.txt"]).as_deref(), Some(&b"b"[..]));
-    assert!(obs(&e).recovered.is_empty() && w.fs.trash.is_empty());
+    assert_empty(&obs(&e).recovered);
     assert_eq!(local_names(&w).len(), 2);
 }
 
@@ -1685,7 +1683,6 @@ fn r37_trashed_and_deleted_removals_are_both_taken() {
     w.remote.backend_delete(&["gone.txt"]);
     run(&mut w, &mut e);
     assert_empty(&local_names(&w));
-    assert_empty(&w.fs.trash);
     assert!(!kept_by_the_engine(&w, b"trashed"));
     assert!(!kept_by_the_engine(&w, b"removed behind"));
     assert_nothing_lost(&w, &[b"trashed"]);
@@ -1710,7 +1707,6 @@ fn r37_a_restored_entry_is_held_again_and_no_longer_in_the_trash() {
         vec!["a.txt".to_owned()],
         "not taken off the disk"
     );
-    assert_empty(&w.fs.trash);
     assert_converged(&w, &e);
     // Trashed, restored, then removed behind Hearth's back: taken off the
     // disk, nothing in the computer's trash.
@@ -1719,7 +1715,6 @@ fn r37_a_restored_entry_is_held_again_and_no_longer_in_the_trash() {
     w.remote.backend_delete(&["a.txt"]);
     run(&mut w, &mut e);
     assert_empty(&local_names(&w));
-    assert_empty(&w.fs.trash);
 }
 
 // ----- the simulator's engine findings -----
@@ -1832,7 +1827,7 @@ fn e6_a_share_that_leaves_and_returns_is_synced_again() {
         w.fs.read_file(&["Team", "new"]).as_deref(),
         Some(&b"made here"[..])
     );
-    assert!(o.recovered.is_empty() && w.fs.trash.is_empty());
+    assert_empty(&o.recovered);
     // The listing survives the slow timer's retry and a restart.
     w.clock.advance(3601 * 1_000_000_000);
     settle(&mut w, &mut e);
@@ -2115,7 +2110,7 @@ fn regression_a_hint_in_one_of_two_folders_that_swapped_names_is_not_lost() {
     );
     assert_eq!(count(&w, before, "move"), 3, "aside, across, back");
     assert!(obs(&e).problems.is_empty(), "{:?}", obs(&e).problems);
-    assert!(obs(&e).recovered.is_empty() && w.fs.trash.is_empty());
+    assert_empty(&obs(&e).recovered);
 }
 
 // ----- R27: what a refusal's entry may be used for -----

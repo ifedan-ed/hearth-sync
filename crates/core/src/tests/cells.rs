@@ -165,7 +165,6 @@ fn file_none_delete_removes_locally_keeping_no_copy() {
             .filter(|f| f.hash == Hash::of(BASE))
             .collect();
     assert!(kept.is_empty(), "{kept:?}");
-    assert_empty(&w.fs.trash);
     assert!(w.remote.keeps(&Hash::of(BASE)));
 }
 

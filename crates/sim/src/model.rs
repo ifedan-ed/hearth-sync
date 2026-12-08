@@ -1659,7 +1659,6 @@ fn listing_code(
         // device's person deleted or made a file.
         ProblemKind::MountRootMissing => "mount_root_missing".into(),
         ProblemKind::Recovered => "recovered".into(),
-        ProblemKind::NoTrash => "no_trash".into(),
         ProblemKind::SwapInterrupted => "swap_interrupted".into(),
         ProblemKind::HashMismatch => "transient:hash_mismatch".into(),
         ProblemKind::StillChanging => "transient:still_changing".into(),

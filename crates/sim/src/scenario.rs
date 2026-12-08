@@ -480,13 +480,14 @@ pub enum Fault {
     /// sim: another volume with the same files answers at the root's
     /// path, until `root-back`.
     VolumeChanged,
-    /// The computer has no trash for the root from now on, for the rest
-    /// of the run (`settle` does not bring it back; R52). The model's
-    /// word.
+    /// The computer has no trash for the root from now on (R52 as first
+    /// ruled). The engine no longer reaches the computer's trash
+    /// (docs/decisions.md, 2026-12-06), so the simulated disk is not
+    /// changed by it; the word stays for the archived seeds that hold it
+    /// and is told to the model, whose word it is.
     NoTrash,
-    /// sim: the computer has no trash for anything at or below this path
-    /// from now on, for the rest of the run (R52's switch per place: a
-    /// folder on a drive whose Recycle Bin is off, say).
+    /// sim: as `NoTrash`, for anything at or below this path. Changes
+    /// nothing on the simulated disk; kept for the archived seeds.
     NoTrashBelow(String),
     /// sim: the process is killed at the n-th disk call and the state
     /// database is lost before it starts again (the double fault of the

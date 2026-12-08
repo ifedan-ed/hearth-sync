@@ -2,6 +2,63 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-08: the Linux client on today's engine (phase 1 of Hearth's docs/plans/sync-real-folders.md)
+
+- The client follows the engine's simplification as it is: no layer of
+  its own comes back for what the engine dropped. No holding area
+  (`remove_held` is gone with `.hearthsync/held`'s writes), no
+  computer's trash (`Fs::move_to_system_trash`, `TrashPlace`,
+  `FsError::NoTrash` are gone from the core with the call), and a mass
+  removal is asked about once, as Nextcloud's client does: `approve`
+  lets it go, `keep` (new) puts the files back
+  (`Engine::keep_mass_change`).
+- The volume: the client's own probe and the settings' copy of the
+  rules are gone. The engine keeps the facts with its state and compares
+  them at every start (docs/core-design.md, "The volume probe"); the
+  host probes with `hearth_sync_fs::probe::probe` before every engine it
+  makes. The probe writes, so it runs only for a folder known to be the
+  root (the marker is the database's, a first start, or the person's
+  `confirm-root`). Where the folder is not known to be the root, the
+  host makes no engine at all and looks again every minute: an engine
+  needs facts, and facts measured in a folder that may not be ours are
+  neither wanted nor safe to write for. A stop for the root or for a
+  changed volume is ended by a new engine with a new probe, never by
+  `resume()` of the old one, which holds the old facts.
+- `LinuxFs` builds `Meta` with `identity::from_statx`, the one
+  conversion the real-disk tests hold to the engine's assumptions, so
+  birth times are read where the volume keeps them.
+- HTTP: every write carries `X-Hearth-Epoch` exactly as the engine gives
+  it (one line, comma separated), and nothing when it gives none; an
+  epoch not in the contract's form is never sent. `ack` is sent as the
+  engine asks. A `policy` item of the feed is read (contract (q)); a
+  change of a kind this version does not know still makes the page
+  unreadable.
+- The store's schema 20 drops what the old guard and the trash kept
+  (`mass_count`, `mass_counted`, `removal_approval`, `op.counted_in`)
+  and moves the stored codes after the two retired ones down by one. An
+  operation found on its way to the trash becomes `Swapped`: its step
+  examines the synced content again and removes it, which is what
+  today's rules do with it.
+- The rest check (review of the simplification, finding 2) runs
+  whenever nothing can run now, an operation waiting for its retry
+  included; the planner keeps the names such an operation takes while it
+  checks (`drop_claims`). The run's count of removals still ends only at
+  a true rest (an empty journal), so a removal that backs off is still
+  counted with what follows. Note 4: each item is woken by the check at
+  most once until the engine rests or does other work (`rest_woken`).
+  Note 6: an item that left its name is looked for by the set of bases
+  without a picture, not by comparing two counts. Note 8: `move_own`
+  takes only `.hearthsync/tmp`, the old holding area and moving names.
+  Note 9: a folder's read asks the store for listings by path only, and
+  whether anything is listed, by those two reads.
+- An answer to the mass-removal question adds to what earlier answers
+  let go, never replaces it (found by the bulk stage: two answered
+  questions whose removals were still cut into passes undid each other
+  and were asked for ever). A folder's making on Hearth looks at the
+  folder on the disk first, as a delete on Hearth does since the
+  simplification (seed 23466: a folder moved before its making was made
+  at the place it left).
+
 ## 2026-12-06: the owner report's engine known issues after the simplification
 
 The eight engine items of the owner's report of 2026-12-06, each as it
@@ -5505,6 +5562,115 @@ or hours) is still one count and still asked about.
 - Superseded on 2026-11-28 by R53's journalled operation (above): the
   transient place is no longer recorded as a base.
 
+## 2026-11-27: after the review of the real clients
+
+The review is docs/reviews/2026-11-27-client.md; what was done about
+each finding is docs/reviews/2026-11-27-client-answers.md.
+
+- The root is a held descriptor, not a remembered number. `LinuxFs`
+  keeps the root folder open for its whole life and compares what the
+  path leads to with it on every call; an inode number cannot be given
+  out again while it is open, so a folder removed and made again is
+  another folder. The price: the system refuses to unmount the root's
+  volume while the client runs, and the kernel sends no "deleted" event
+  for a folder that is held open, so the watcher looks at the root
+  every five seconds itself.
+- Only two things adopt the folder at the root's path: writing the
+  marker, and `LinuxFs::look_again`, which the host calls only with
+  `Engine::resume()` after a `RootUnavailable` stop. The engine's
+  start-up guard (marker and volume against the database) then decides.
+  The host never decides whether a folder is the root.
+- The watcher reaches folders beneath the root's descriptor like
+  `LinuxFs`, and watches each through its open descriptor
+  (`/proc/self/fd/N`). It needs `/proc`; in exchange no name outside
+  the root is ever read through a link swapped into the tree.
+- After lost events the watches are placed before `Overflow` is told,
+  and existing watches stay where they are while the tree is walked.
+- The watcher ends by telling `Stopped`; the host starts a new one and
+  has everything scanned, also at every resume after the root was
+  unavailable. A host without a watcher says so in `status` and does
+  not say "up to date".
+- A key the contract always writes must be in the answer even when its
+  value may be null. Checked against the server's JSON types on
+  2026-11-27: none of these keys is written with `omitempty`, so
+  nothing had to stay lenient.
+- Time limits come from what is expected: two minutes for any JSON
+  body, the length's time for file content. An open wait is taken up
+  again only until its own time and 15 seconds are over.
+- A second SIGINT or SIGTERM ends the process at once. The first stops
+  between two steps as before; a step that hangs no longer holds the
+  stop, and a kill inside a step is what the engine's recovery is for.
+- `status` shows "Hearth cannot be reached or refuses" from the outcome
+  of the engine's wait. While the engine is still starting (it has not
+  reached Hearth once), its wait is not asked, so there the HTTP
+  client's own word is shown (`HttpRemote::failing`, kept for this one
+  use): without it a client started with no network would say
+  "starting" for ever.
+- One fresh start after a failure of the state database; a second
+  failure within a minute ends `run`. "In a row" is measured in time,
+  not in steps: a database that fails every write must not make the
+  loop spin through fresh starts, and one that hiccups twice in a long
+  first sync should not end it.
+- A folder to leave out is looked for on both sides. One that is only
+  on the device is unselected at once and stays where it is.
+- `disconnect` removes the state database first and the settings last;
+  `connect` removes a database it finds without settings.
+- The home must be mode 0700 and the caller's own, or `connect` and
+  `run` refuse. The database and the socket are made 0600.
+- The volume's probe writes, so `run` probes only a folder whose marker
+  is the database's (or on the first start after `connect`). The host
+  reads the marker for that; it concludes nothing else from it.
+- Approval in the browser: kept as built against the contract's
+  changelog (i). The page a server names is opened only if it is an
+  address of the origin signed in to, compared as scheme, host and
+  port; otherwise `connect` refuses and names `--code`.
+- The end-to-end script holds every device to the tree its own actions
+  must give, and approves a mass change only up to the number of files
+  it removed or overwrote itself.
+
+## 2026-11-27: the real clients (crates/fs, crates/remote, crates/cli)
+
+- HTTP: `ureq` 3 with rustls, blocking, HTTP/1.1 with keep-alive. The
+  core's `Remote` is synchronous and the engine runs one operation step
+  at a time, so an async runtime would be carried for nothing. No gzip
+  feature (file contents are never compressed on this API), no redirect
+  followed, no proxy read from the environment, no request repeated by
+  the client. Looked at again when transfers run side by side (HTTP/2,
+  several chunks at once).
+- An answer without `X-Hearth-Instance` is a lost answer, never a
+  refusal: only Hearth's own answers may make the engine conclude
+  something (a proxy's 404 is not "the file is gone").
+- Plain HTTP is accepted for a loopback address only. That is how the
+  tests reach a server on the same machine; there is no switch that
+  allows it anywhere else.
+- The wait is ended early by answering what the server answers when the
+  time runs out, and the request left open is taken up again by the
+  next wait with the same cursors. The engine needs no notion of an
+  interrupted request, and an idle device still holds one request.
+- The token: the HTTP crate rotates it itself behind `TokenStore`,
+  which must store durably before the new token is first used. The
+  headless client's store is a file of mode 0600, chosen explicitly
+  with `--token-store file`; the system secret stores come with the
+  desktop clients. Only one process works in a home (a lock), because
+  two programs with one token look like a copied token after a
+  rotation.
+- Linux file system calls go through `rustix`'s safe wrappers
+  (`openat2`, `renameat2`, `statx`, inotify): crates/fs has no `unsafe`
+  of its own. Every path is resolved beneath the root's descriptor
+  without following links or crossing mounts.
+- The volume's id for the root guard is the file system's id
+  (`f_fsid`), not the device number, which changes when a disk comes
+  back under another number. A file system whose id changes between
+  mounts stops the client at the root guard (`confirm-root` goes on):
+  the safe direction.
+- The command line is one loop on one thread that owns the engine; the
+  watcher, signals and commands reach it through one channel. Commands
+  reach a running client over a Unix socket in its home.
+- One home is one synced folder and one device. Several folders are
+  several homes, not a list inside one client: each has its own
+  database, token and lock, and nothing is shared that could mix them.
+- The client's settings are a JSON file, read and written with the
+  serde the HTTP crate already needs; no further format.
 ## 2026-11-27: the engine follows R20 to R41 and contract (f), (g)
 
 - Ignored names are filtered where each picture is made, with no new

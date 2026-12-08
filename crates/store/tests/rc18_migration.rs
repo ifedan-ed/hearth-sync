@@ -1,6 +1,10 @@
-//! The twelfth review (docs/reviews/2026-12-05-core-fixes-12.md): schema
-//! 19 met by a database with counted operations in its journal, and a
-//! migration that cannot finish.
+//! The twelfth review (docs/reviews/2026-12-05-core-fixes-12.md): an
+//! older schema met by a database with operations waiting in its journal,
+//! and a migration that cannot finish. Written for schema 19 (an
+//! operation's count); since schema 20 dropped that column with the old
+//! mass-change guard, the database of version 18 is migrated through 19
+//! to 20, and the scenes hold the same: the journal runs on, and a step
+//! that cannot finish leaves the version it found.
 
 #![warn(clippy::pedantic)]
 
@@ -29,10 +33,26 @@ impl Drop for Scratch {
     }
 }
 
+/// Turns a database of today into one of version 18: the old guard's
+/// tables as version 18 had them (dropped at 20), no `op.counted_in`
+/// (added at 19).
 fn to_v18(path: &std::path::Path) {
     let c = rusqlite::Connection::open(path).expect("opens");
-    c.execute_batch("ALTER TABLE op DROP COLUMN counted_in; PRAGMA user_version = 18;")
-        .expect("a version 18 database");
+    c.execute_batch(
+        "CREATE TABLE mass_count(mount TEXT NOT NULL, side INTEGER NOT NULL,
+             count INTEGER NOT NULL, examples BLOB NOT NULL, quiet_boot TEXT,
+             quiet_mono INTEGER, quiet_ns INTEGER, quiet_wall INTEGER,
+             PRIMARY KEY(mount, side)) WITHOUT ROWID;
+         CREATE TABLE mass_counted(mount TEXT NOT NULL, side INTEGER NOT NULL,
+             node INTEGER NOT NULL, approved INTEGER NOT NULL DEFAULT 0, kind INTEGER,
+             shown INTEGER, place TEXT, PRIMARY KEY(mount, side, node)) WITHOUT ROWID;
+         CREATE INDEX mass_counted_approved ON mass_counted(node) WHERE approved = 1;
+         CREATE INDEX mass_counted_place ON mass_counted(mount, side, place) WHERE approved = 0;
+         CREATE TABLE removal_approval(node INTEGER PRIMARY KEY REFERENCES node(id),
+             hash BLOB NOT NULL) WITHOUT ROWID;
+         PRAGMA user_version = 18;",
+    )
+    .expect("a version 18 database");
 }
 
 fn version(path: &std::path::Path) -> (i64, i64) {
@@ -50,12 +70,11 @@ fn version(path: &std::path::Path) -> (i64, i64) {
     (v, has)
 }
 
-/// Five removals in a share wait in the journal (refused 503), counted
-/// (three replaced files of home were carried out before); the engine
-/// stops; the database is put
-/// back to version 18 (no `counted_in`). The next engine migrates it and
+/// Five removals in a share wait in the journal (refused 503; three
+/// replaced files of home were carried out before); the engine stops; the
+/// database is put back to version 18. The next engine migrates it and
 /// carries the five out: Hearth ends as the device, nothing listed, the
-/// store consistent, the counts empty once quiet.
+/// store consistent.
 #[test]
 // One scene in one place, as the review wrote it; `w`, `e` and their kin
 // as the tests use them throughout.
@@ -113,37 +132,31 @@ fn rc18_a_version_18_journal_with_counted_operations_runs_on() {
         println!(
             "RC18 M journal at the stop: {:?}",
             ops.iter()
-                .map(|o| (o.kind, o.state, o.attempt, o.counted_in.clone()))
+                .map(|o| (o.kind, o.state, o.attempt))
                 .collect::<Vec<_>>()
         );
         assert!(waiting, "five removals wait");
-        // (The engine no longer counts an operation in a mount: R1's guard
-        // is gone, and `counted_in` is always empty. The column and its
-        // migration are what this scene still holds.)
     }
     to_v18(&path);
     assert_eq!(version(&path), (18, 0));
     w.remote.faults.clear();
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(version(&path), (19, 1));
+    assert_eq!(version(&path), (20, 0));
     let ops = s.ops().expect("ok");
     println!(
         "RC18 M journal after the migration: {:?}",
-        ops.iter()
-            .map(|o| (o.kind, o.state, o.counted_in.clone()))
-            .collect::<Vec<_>>()
+        ops.iter().map(|o| (o.kind, o.state)).collect::<Vec<_>>()
     );
-    assert!(!ops.is_empty() && ops.iter().all(|o| o.counted_in.is_none()));
+    assert_ne!(ops.len(), 0, "the journal is kept");
     let mut e = Engine::new(s, World::config(VolumeRules::LINUX)).expect("ok");
     let r = run_to_idle(&mut e, &mut w, 20_000).expect("ok");
     let obs = e.observe().expect("ok");
     println!(
-        "RC18 M after the run: {r:?} problems {:?} counts {:?}",
+        "RC18 M after the run: {r:?} problems {:?}",
         obs.problems
             .iter()
             .map(|p| (p.kind, p.path.clone()))
-            .collect::<Vec<_>>(),
-        e.store().mass_counts()
+            .collect::<Vec<_>>()
     );
     assert!(matches!(r, Settled::Idle { .. }), "{r:?}");
     assert_eq!(w.fs.user_files(), w.remote.files());
@@ -153,11 +166,11 @@ fn rc18_a_version_18_journal_with_counted_operations_runs_on() {
     assert!(c.is_empty(), "{c:?}");
 }
 
-/// The migration to 19 cannot take the database (another connection holds
-/// its write lock): the opening fails and leaves it at 18 with no column;
-/// the next opening migrates it; a second opening changes nothing. And a
-/// database at 18 that already has the column (a step half written, were
-/// it not one transaction) migrates too.
+/// The migration from 18 cannot take the database (another connection
+/// holds its write lock): the opening fails and leaves it at 18 with no
+/// column; the next opening migrates it; a second opening changes nothing.
+/// And a database at 18 that already has the column of 19 (a step half
+/// written, were it not one transaction) migrates too.
 #[test]
 fn rc18_a_migration_to_19_that_cannot_finish_leaves_18() {
     let dir = Scratch::new("v18-locked");
@@ -180,14 +193,14 @@ fn rc18_a_migration_to_19_that_cannot_finish_leaves_18() {
     drop(lock);
     assert_eq!(version(&path), (18, 0), "a failed step left a trace");
     drop(SqliteStore::open(&path).expect("migrates"));
-    assert_eq!(version(&path), (19, 1));
+    assert_eq!(version(&path), (20, 0));
     drop(SqliteStore::open(&path).expect("reopens"));
-    assert_eq!(version(&path), (19, 1));
+    assert_eq!(version(&path), (20, 0));
     {
         let c = rusqlite::Connection::open(&path).expect("opens");
         c.execute_batch("PRAGMA user_version = 18;")
-            .expect("18 with the column");
+            .expect("18 with no table of the old guard");
     }
-    drop(SqliteStore::open(&path).expect("migrates with the column there"));
-    assert_eq!(version(&path), (19, 1));
+    drop(SqliteStore::open(&path).expect("migrates with the old tables already gone"));
+    assert_eq!(version(&path), (20, 0));
 }

@@ -53,22 +53,17 @@
 //!   is so told from the engine's own temporary files
 //!   (`persons_at_engine_name`, the lead's ruling MQ5).
 //! - The engine may take a file away only from its temporary places:
-//!   `Fs::remove_temp` unlinks it, `Fs::move_to_system_trash` moves it
-//!   into the computer's trash. A call on any other path changes nothing
-//!   and is recorded as a breach (I1). A removal, of a file or of an
+//!   `Fs::remove_temp` unlinks it. A call on any other path changes
+//!   nothing and is recorded as a breach (I1). A removal, of a file or of an
 //!   empty folder, is a change of names like any other: a power cut
 //!   undoes it until the folder it left is flushed.
-//! - The computer's trash (R52) lies outside the sync root and outside
-//!   `cur` and `durable`: what enters it is kept for the rest of the run,
-//!   whatever happens to the root, and nothing ever leaves it (the trace
-//!   records what entered, docs/model-needs.md). `move_to_system_trash`
-//!   is durable on return as its doc comment promises: the file is in
-//!   the trash, and its removal from the temporary name, with every
-//!   change of names that removal stands on, is certain to survive a
-//!   power cut. Where the switch `no_trash` covers the file's real path
-//!   (the whole volume, or below a place) the call answers `NoTrash` and
-//!   moves nothing. The trash's files are on the root's volume (the
-//!   freedesktop.org `$topdir/.Trash-$uid`), so their bytes count as used.
+//! - The computer's trash lies outside the sync root and outside `cur`
+//!   and `durable`: what enters it is kept for the rest of the run,
+//!   whatever happens to the root, and nothing ever leaves it. The engine
+//!   has no call that reaches it (docs/decisions.md, 2026-12-06); only the
+//!   judges' sabotage `rogue_trash` puts a file there, as a faulty engine
+//!   would. Its files are on the root's volume (the freedesktop.org
+//!   `$topdir/.Trash-$uid`), so their bytes count as used.
 //! - There is no holding area: nothing of the disk's gives
 //!   `.hearthsync/held/` a meaning (R52).
 //! - A process killed (not a power cut) loses nothing: the operating
@@ -88,7 +83,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use hearth_sync_core::Clock;
-use hearth_sync_core::fs::{DirEntry, EntryKind, Fs, FsError, FsResult, Meta, TrashPlace};
+use hearth_sync_core::fs::{DirEntry, EntryKind, Fs, FsError, FsResult, Meta};
 use hearth_sync_core::guarantees::DiskFile;
 use hearth_sync_core::ids::{FileId, Hash};
 use hearth_sync_core::memstore::DiskCall;
@@ -412,14 +407,14 @@ pub struct DiskMoment {
     pub trashed: usize,
 }
 
-/// One file the computer's trash took from this sync root
-/// (`Fs::move_to_system_trash`; docs/sync.md 3.7, R52).
+/// One file the computer's trash took from this sync root (only the
+/// judges' sabotage `rogue_trash` puts one there).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trashed {
     /// The real path under the sync root that the trash records (the
     /// `.trashinfo`'s `Path`), where Restore would put the file back.
     pub original: LocalPath,
-    /// The engine's temporary name the file was trashed from.
+    /// The name the file was trashed from.
     pub from: LocalPath,
     /// The file's bytes.
     pub bytes: Vec<u8>,
@@ -427,19 +422,6 @@ pub struct Trashed {
     pub hash: Hash,
     /// The world time it entered the trash (ns).
     pub at_ns: i64,
-}
-
-/// Where the computer has no trash for this device (R52's switch "no
-/// trash on this volume", and per place): a volume where no trash folder
-/// can be made, a system refusing the item, a phone's app storage. Set by
-/// the scenario, never lifted by `settle` (docs/model-needs.md).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct NoTrash {
-    /// No trash anywhere on the root's volume.
-    pub volume: bool,
-    /// No trash for anything at or below these paths (as key
-    /// components).
-    pub below: BTreeSet<Vec<Vec<u8>>>,
 }
 
 /// The simulated disk of one device.
@@ -505,8 +487,6 @@ pub struct SimDisk {
     pub capacity: u64,
     /// What the computer's trash took from this root, in order.
     trash: Vec<Trashed>,
-    /// Where the computer has no trash.
-    no_trash: NoTrash,
 }
 
 const KILLED: &str = "process killed (simulated)";
@@ -568,7 +548,6 @@ impl SimDisk {
             bitrot_read: Vec::new(),
             capacity: 1 << 40,
             trash: Vec::new(),
-            no_trash: NoTrash::default(),
         }
     }
 
@@ -677,26 +656,6 @@ impl SimDisk {
     #[must_use]
     pub fn trash_hashes(&self) -> BTreeSet<Hash> {
         self.trash.iter().map(|t| t.hash).collect()
-    }
-
-    /// From now on the computer has no trash on this root's volume.
-    pub fn no_trash_on_volume(&mut self) {
-        self.no_trash.volume = true;
-    }
-
-    /// From now on the computer has no trash for anything at or below
-    /// `path`.
-    pub fn no_trash_below(&mut self, path: &LocalPath) {
-        let keys = path.0.iter().map(|c| self.kind.key(&c.0)).collect();
-        self.no_trash.below.insert(keys);
-    }
-
-    /// Whether the computer has a trash for a file whose real path is
-    /// `path`.
-    #[must_use]
-    pub fn has_trash_for(&self, path: &LocalPath) -> bool {
-        let keys: Vec<Vec<u8>> = path.0.iter().map(|c| self.kind.key(&c.0)).collect();
-        !self.no_trash.volume && !self.no_trash.below.iter().any(|b| keys.starts_with(b))
     }
 
     /// Whether the item with this file id has ever been at a name outside
@@ -2050,36 +2009,6 @@ impl Fs for SimDisk {
         self.unlink_file(path)
     }
 
-    /// The computer's trash as the freedesktop.org specification has it
-    /// on Linux (docs/sync.md 3.7): the file is renamed from its temporary
-    /// name into the trash, which records `original`. A death at this call
-    /// (the process killed or the power cut while the system works) leaves
-    /// the file at `temp` on an odd call number and in the trash, the move
-    /// finished, on an even one, so both of the doc comment's outcomes of
-    /// a crash inside the call are met.
-    fn move_to_system_trash(
-        &mut self,
-        temp: &LocalPath,
-        original: &LocalPath,
-    ) -> FsResult<TrashPlace> {
-        self.boundary_at(
-            "move_to_system_trash",
-            &[temp, original],
-            None,
-            true,
-            self.is_folder(temp),
-        );
-        let next = self.calls + 1;
-        if !self.dead.get() && self.faults.kill_at.contains_key(&next) && next.is_multiple_of(2) {
-            // The system finished the move; the process died before it
-            // heard so (`enter` below meets the death). What it answers
-            // does not matter: nobody hears it.
-            let _finished = self.trash_now(temp, original);
-        }
-        self.enter(Some(temp), Access::Change)?;
-        self.trash_now(temp, original)
-    }
-
     fn free_space(&mut self) -> FsResult<u64> {
         self.boundary_at("free_space", &[], None, false, false);
         self.enter(None, Access::Read)?;
@@ -2091,63 +2020,6 @@ impl Fs for SimDisk {
 }
 
 impl SimDisk {
-    /// `move_to_system_trash` once the call is counted: the checks of the
-    /// interface, then the move, durable on return (the module's
-    /// invariants).
-    fn trash_now(&mut self, temp: &LocalPath, original: &LocalPath) -> FsResult<TrashPlace> {
-        if self.root_state == RootState::Missing {
-            return Err(FsError::RootUnavailable);
-        }
-        let in_temp_place = SimDisk::in_engine_dir(temp, "tmp")
-            || temp
-                .file_name()
-                .is_some_and(|n| n.0.ends_with(TEMP_SUFFIX.as_bytes()));
-        if !in_temp_place {
-            self.breaches.push(format!(
-                "move_to_system_trash outside the engine's temp places: {}",
-                temp.display()
-            ));
-            return Err(FsError::PermissionDenied);
-        }
-        if original.0.is_empty() || crate::judge::engine_path(original) {
-            self.breaches.push(format!(
-                "move_to_system_trash with an original that is no real path: {}",
-                original.display()
-            ));
-            return Err(FsError::PermissionDenied);
-        }
-        self.enter_path_only(temp)?;
-        let ino = self.lookup(temp).ok_or(FsError::NotFound)?;
-        let Some(Body::File(bytes)) = self.cur.inodes.get(&ino).map(|n| n.body.clone()) else {
-            return Err(FsError::Io("not a file".into()));
-        };
-        if !self.has_trash_for(original) {
-            return Err(FsError::NoTrash(format!(
-                "no trash for {} (simulated)",
-                original.display()
-            )));
-        }
-        let dir = self.dir_ino(&temp.parent().ok_or(FsError::NotFound)?)?;
-        let key = self.key_of(temp)?;
-        self.push(LogOp::Meta(MetaOp::Unlink { dir, key }));
-        // The folder it left is flushed: its removal is durable, and with
-        // it every change of names it stands on (the rename that brought
-        // it to the temporary name, `harden`).
-        self.flush_dir(dir);
-        let name = original
-            .file_name()
-            .map_or_else(String::new, |n| String::from_utf8_lossy(&n.0).into_owned());
-        let place = format!("Trash/files/{name}.{}", self.trash.len() + 1);
-        self.trash.push(Trashed {
-            original: original.clone(),
-            from: temp.clone(),
-            hash: Hash::of(&bytes),
-            bytes,
-            at_ns: self.clock.now_ns(),
-        });
-        Ok(TrashPlace(place))
-    }
-
     /// Applies the path faults to a second path of a call (no new count).
     fn enter_path_only(&mut self, path: &LocalPath) -> FsResult<()> {
         let keys: Vec<Vec<u8>> = path.0.iter().map(|c| self.kind.key(&c.0)).collect();
@@ -2753,139 +2625,6 @@ mod tests {
         assert!(d.remove_temp(&p("doc")).is_err());
         assert_eq!(d.take_breaches().len(), 1);
         assert!(d.exists(&p("doc")));
-        // Nor trash it from its real name, nor name an engine path as the
-        // place it came from.
-        assert!(d.move_to_system_trash(&p("doc"), &p("doc")).is_err());
-        assert_eq!(d.take_breaches().len(), 1);
-        swap_out(&mut d, "doc", "1");
-        let temp = p(".hearthsync/tmp/1");
-        assert!(d.move_to_system_trash(&temp, &temp).is_err());
-        assert_eq!(d.take_breaches().len(), 1);
-        assert!(d.exists(&temp));
-        assert_eq!(d.trash(), []);
-    }
-
-    /// The engine's first two steps of a removal (3.7): its temp folder,
-    /// and the file renamed there from its name, nothing flushed.
-    fn swap_out(d: &mut SimDisk, name: &str, op: &str) {
-        for dir in [".hearthsync", ".hearthsync/tmp"] {
-            if !d.exists(&p(dir)) {
-                d.mkdir(&p(dir)).unwrap();
-            }
-        }
-        d.rename_noreplace(&p(name), &p(&format!(".hearthsync/tmp/{op}")))
-            .unwrap();
-    }
-
-    /// R52: what the trash takes is recorded with its real path, and it is
-    /// durable on return: no power cut brings it back to the temporary
-    /// name or to its own, though nothing of the engine's was flushed
-    /// before the call.
-    #[test]
-    fn a_file_moved_to_the_trash_is_there_for_good() {
-        for seed in 0..40 {
-            let mut d = disk(VolumeKind::Ext4);
-            d.person_mkdir(&p("docs")).unwrap();
-            d.person_write(&p("docs/a"), b"old", 0).unwrap();
-            swap_out(&mut d, "docs/a", "7");
-            let place = d
-                .move_to_system_trash(&p(".hearthsync/tmp/7"), &p("docs/a"))
-                .unwrap();
-            assert!(place.0.contains('a'), "{place:?}");
-            d.power_cut(&mut SimRng::new(seed));
-            assert!(!d.exists(&p("docs/a")), "seed {seed}: back at its name");
-            assert!(
-                !d.exists(&p(".hearthsync/tmp/7")),
-                "seed {seed}: back in tmp"
-            );
-            assert_eq!(d.trash().len(), 1);
-            let t = &d.trash()[0];
-            assert_eq!(
-                (t.original.display(), t.from.display(), t.bytes.as_slice()),
-                (
-                    "docs/a".to_owned(),
-                    ".hearthsync/tmp/7".to_owned(),
-                    &b"old"[..]
-                )
-            );
-            assert_eq!(d.trash_hashes(), BTreeSet::from([Hash::of(b"old")]));
-        }
-    }
-
-    /// R52's switch: where the computer has no trash, for the volume or
-    /// below a place, the answer is `NoTrash` and nothing moves.
-    #[test]
-    fn no_trash_refuses_and_moves_nothing() {
-        let mut d = disk(VolumeKind::Ntfs);
-        d.person_mkdir(&p("Team")).unwrap();
-        d.person_write(&p("Team/a"), b"1", 0).unwrap();
-        d.person_write(&p("b"), b"2", 0).unwrap();
-        d.no_trash_below(&p("team"));
-        swap_out(&mut d, "Team/a", "1");
-        swap_out(&mut d, "b", "2");
-        assert!(
-            !d.has_trash_for(&p("Team/a")),
-            "compared as the volume compares"
-        );
-        assert!(matches!(
-            d.move_to_system_trash(&p(".hearthsync/tmp/1"), &p("Team/a")),
-            Err(FsError::NoTrash(_))
-        ));
-        assert_eq!(
-            d.content(&p(".hearthsync/tmp/1")).as_deref(),
-            Some(&b"1"[..])
-        );
-        d.move_to_system_trash(&p(".hearthsync/tmp/2"), &p("b"))
-            .unwrap();
-        d.no_trash_on_volume();
-        d.person_write(&p("c"), b"3", 0).unwrap();
-        swap_out(&mut d, "c", "3");
-        assert!(matches!(
-            d.move_to_system_trash(&p(".hearthsync/tmp/3"), &p("c")),
-            Err(FsError::NoTrash(_))
-        ));
-        assert!(d.exists(&p(".hearthsync/tmp/3")));
-        assert_eq!(d.trash().len(), 1);
-        assert_eq!(d.take_breaches(), Vec::<String>::new());
-    }
-
-    /// A death inside the trash call: the file is at its temporary name
-    /// or in the trash, both outcomes met, never lost and never twice.
-    #[test]
-    fn a_death_in_the_trash_call_leaves_the_file_in_one_place() {
-        let (mut stayed, mut trashed) = (false, false);
-        for extra in 0..2 {
-            for death in [Death::Kill, Death::PowerCut] {
-                let mut d = disk(VolumeKind::Ext4);
-                d.person_write(&p("a"), b"x", 0).unwrap();
-                for _ in 0..extra {
-                    d.stat(&p("a")).unwrap();
-                }
-                swap_out(&mut d, "a", "1");
-                d.faults.kill_at.insert(d.calls() + 1, death);
-                assert!(
-                    d.move_to_system_trash(&p(".hearthsync/tmp/1"), &p("a"))
-                        .is_err()
-                );
-                if death == Death::PowerCut {
-                    d.power_cut(&mut SimRng::new(extra));
-                }
-                let at_temp = d.exists(&p(".hearthsync/tmp/1"));
-                let in_trash = !d.trash().is_empty();
-                let at_name = d.exists(&p("a"));
-                assert_eq!(
-                    u8::from(at_temp) + u8::from(in_trash) + u8::from(at_name),
-                    1,
-                    "{death:?}, {extra}"
-                );
-                stayed |= at_temp || at_name;
-                trashed |= in_trash;
-            }
-        }
-        assert!(
-            stayed && trashed,
-            "both outcomes of a crash inside the call"
-        );
     }
 
     /// `Fs::sync_dir` makes a folder's removal durable: until the folder

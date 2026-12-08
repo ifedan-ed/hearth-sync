@@ -1,0 +1,319 @@
+# The real clients: file system, HTTP, command line
+
+How the engine reaches a real disk and a real Hearth, and the first
+client built on it. The engine itself is docs/core-design.md; what it
+shows of itself is docs/observation.md.
+
+    hearth-sync (crates/cli)
+        one loop, one thread: owns the engine and steps it
+          |            |              |
+      crates/fs    crates/remote   crates/store
+      the disk     Hearth, HTTP    state (SQLite)
+
+## crates/fs: the disk (Linux)
+
+`LinuxFs` is the core's `Fs` on a real folder; `Watcher` hands out
+hints from inotify. Beside them, for every system: `identity`, the one
+reading of an item's metadata the engine's `Meta` is built from (LinuxFs
+uses the same conversion of one `statx`), and `probe`, the set-up probe
+of the root's volume (docs/core-design.md, "The volume probe").
+
+What it keeps:
+
+- No path leads outside the sync root. The root is opened once and held
+  open. Every folder below it is resolved from that descriptor with
+  `openat2` and "beneath, no symbolic links, no magic links, no other
+  file system"; a file is opened by its name with the same flags, and
+  every other act (create, rename, remove, stat) names an entry in its
+  folder and follows nothing. A link or a mount put into the folder
+  makes the kernel refuse the path. The watcher reaches folders the same
+  way and watches them through their open descriptors.
+- Two things no kernel flag closes. A folder's descriptor is held from
+  its resolution to the act; if the person moves that very folder out of
+  the root in that instant, the act lands in it where it now is. And a
+  file is looked at before it is opened, so that a device node or FIFO
+  is not opened; one swapped in between the look and the open is opened
+  without blocking and refused by a second look, never read or written.
+- The root is one folder, held open. An inode number is not given out
+  again while a descriptor of it is open, so "the path leads to the
+  folder held, and it is still linked" is true of the root alone:
+  another folder at the path, a folder removed and made again, an empty
+  mount point or nothing answer `RootUnavailable` to every call, and an
+  unplugged disk or a replaced folder is never read as "everything was
+  deleted" (I6). Two things make what stands at the path the root:
+  writing the marker (set-up, or the person's `confirm-root`), and
+  `LinuxFs::look_again`, which the host calls only together with
+  `Engine::resume()` after such a stop; the engine's start-up guard then
+  compares the marker and the volume with its database.
+- Because the root is held open, the system refuses to unmount its
+  volume while the client runs ("target is busy"). Stop the client
+  first. A disk that is pulled, or unmounted by force, is the case
+  above.
+- A root that is itself a mount point (a disk mounted as the synced
+  folder) is a folder like any other. Mount points and anything on
+  another file system inside the root are reported as special.
+- A synced file is never unlinked by this crate's own choice.
+  `remove_temp` removes only the engine's own temporary names (a folder
+  among them only when empty) and refuses any other path without
+  touching it; `remove_empty_dir` removes only an empty folder. There is
+  no holding area and no computer's trash (R52; docs/decisions.md,
+  2026-12-06).
+- Putting a file in place is one `renameat2`: `RENAME_NOREPLACE` for a
+  new name (it fails if the name was taken meanwhile), `RENAME_EXCHANGE`
+  to replace (the replaced file is then under the temporary name, to be
+  examined). A volume without them is refused at set-up by the probe,
+  with the reason; a kernel without `openat2` (Linux 5.6) fails the
+  first call with words that say so. A rename across two file systems
+  (a volume mounted inside the root) is `CrossVolume`, never a copy.
+- `may_write_in` reads a folder's access rules with `access(2)`'s
+  `W_OK | X_OK` on the folder's own descriptor (named through
+  `/proc/self/fd`): nothing is written to find out.
+- Symbolic links are reported as links with their target and never
+  followed; sockets, FIFOs and devices are reported as special. The
+  engine lists and skips them.
+- Names are bytes. A name that is not UTF-8 is listed as it is; a name
+  longer than the volume holds is refused as such, never cut. A path is
+  walked in pieces below the system's limit for one path, so an item is
+  reached however deep it lies.
+- On files, the modification time is set, and the execute bits: with
+  "executable", execute is given wherever the mode has read (as `chmod
+  +x` does for the usual modes); without, all three execute bits are
+  cleared. Hearth keeps one bit, read from the owner's. New files and
+  folders get the system's default mode.
+- The volume's id is the file system's own (`f_fsid`). ext4 and btrfs
+  derive it from the volume's UUID; xfs and some others from the device
+  number, so there a disk that comes back under another number is
+  another volume to the engine, which stops and waits for the person.
+
+The probe is the crate's `probe::probe(root)` (docs/core-design.md, "The
+volume probe"): a scratch folder `.volume-probe.hearthtmp` at the root,
+the questions asked in it, removed after. The host probes before every
+engine it starts and hands the facts to the engine, which keeps them
+with its state and stops (`VolumeChanged`) when a later start measures
+others. The answers are those of the root folder; a folder deeper in the
+tree that was given a case rule of its own (ext4 and f2fs allow that) is
+not seen.
+
+The watcher keeps one inotify watch per folder and maps each watch to
+its folder through its parent, so a renamed folder goes on reporting
+under its new path. A hint is told after a quiet half second (at most
+five seconds after the first event). What it tells besides:
+
+- `Overflow` (events were lost): told after the tree was walked again
+  and every folder is watched, so that the scan it asks for and the
+  hints that follow leave no gap.
+- `Limit`, once: the system's limit of watches is reached. `Unwatched`,
+  once for each folder (the first 1,000): a folder that cannot be
+  watched for another reason. Such folders are found by the periodic
+  scan.
+- `Stopped`, as the last thing: the root's path no longer leads to the
+  folder watched, or the system failed the watcher. A move of the root
+  is told by the kernel at once. A removal is not (a folder held open
+  gets no "deleted" event), nor a lazy unmount or a rename further up
+  the path, so the watcher looks at the root every five seconds.
+
+A hint is never a fact: the engine reads the folder. The watcher needs
+`/proc` mounted (a folder that is already open is watched through
+`/proc/self/fd`).
+
+## crates/remote: Hearth over HTTP
+
+`HttpRemote` is the core's `Remote`: one method, one request of the
+contract. `SignIn` is the device grant. `TokenStore` is where the
+device's token lives; `FileTokenStore` is the file form of it.
+
+- A request is sent once. Nothing is repeated here and no redirect is
+  followed; what to do about a lost answer is the engine's decision.
+- An answer counts only if it carries `X-Hearth-Instance`. Another
+  instance than the one hello named is told before the body is looked
+  at; an answer without the header (a proxy's page, a captive portal)
+  is a lost answer and never a refusal the engine would act on.
+- Every id, etag, cursor and hash in an answer is checked against the
+  contract's written form before it is passed on, and again before it
+  goes into a header or an address. An answer with a field of the wrong
+  kind is a lost answer as a whole, and so is one that lacks a key the
+  contract always writes, also where the value may be null (an entry's
+  `parent`, `size`, `etag`, `hash`, `perms`, `crypt`; a listing's `page`
+  and `rootSize`; `lock` and a lock's `until`; an upload's `chunks`): a
+  missing key is never read as null. A refusal keeps its code when the
+  facts beside it cannot be read; the facts are then dropped, all of
+  them.
+- A range of a file is passed on only if the answer says it is the
+  range asked for, of the version asked for, uncompressed.
+- Every part of a request has its own time limit, from what is
+  expected: 30 seconds to connect, the operation's time for the answer
+  to begin, two minutes for a JSON body whatever its size, and for file
+  content a minute and the time its length takes at 16 KiB a second.
+- The token goes to the origin given at sign-in only, over HTTPS (plain
+  HTTP is accepted for a loopback address, for tests). It is rotated
+  when the server's period is over, in the order that survives a crash:
+  the answer, the durable store, then the first use. A rotation that
+  fails changes nothing and is tried again an hour later; after a store
+  that failed part way, the token in use is stored again before the
+  server is asked for another. A period of 0 days means no rotation.
+  Nothing that holds a token, the grant's verifier or an answer's body
+  can be printed with `{:?}`.
+- `wait` can be ended early (`WaitGate::interrupt`) when there is local
+  news. It then answers "nothing new", and the request left open is
+  taken up again by the next wait with the same cursors, so an idle
+  device still holds one open request. An open request is taken up only
+  while its answer can still be on its way (the seconds it asked for and
+  15 more); after that it is given up, the wait answers "no answer", and
+  the engine backs off and asks anew.
+- A device is connected by approval in the browser where the server
+  offers it (the feature `grant-browser`), else by a typed code; a
+  server without the feature gets exactly the request of the contract
+  before it. The page of a browser approval is accepted only if it is
+  an address of the server signed in to (the same scheme, host and
+  port), since it is handed to a program on the person's machine.
+- `X-Hearth-Device` is not sent: the contract (1.3) asks for it with a
+  session or an app password, and this client signs in with a sync
+  token only.
+
+The transport is blocking HTTP/1.1 with keep-alive (docs/decisions.md).
+
+## crates/cli: `hearth-sync`
+
+    hearth-sync connect https://hearth.example ~/Hearth --token-store file
+    hearth-sync run
+    hearth-sync status [--json]
+    hearth-sync folders
+    hearth-sync folders exclude Photos/Raw
+    hearth-sync folders include Photos/Raw
+    hearth-sync pause | resume
+    hearth-sync approve | confirm-instance | confirm-root
+    hearth-sync stop
+    hearth-sync disconnect [--forget]
+
+`--home FOLDER` on any command names the client's own folder (default
+`~/.local/share/hearth-sync`): the settings, the device's token, the
+state database, a lock and the control socket. One home is one synced
+folder and one device; a second folder is a second home. The home must
+be yours alone (mode 0700, owned by you), or `connect` and `run` refuse
+it; the files in it are made 0600.
+
+- `connect` starts a device grant and waits for you. Where the server
+  offers it, Hearth's page is opened in this machine's browser and you
+  press Allow there; with `--code` (or on a server without that), the
+  page's address and a code to type there are printed, for a machine
+  without a browser. Hearth never gives the client a password. A page
+  that was not answered in time is not used again: run `connect` once
+  more. The token is kept in a file only its owner can read, and only
+  because `--token-store file` says so. `--exclude PATH` (repeatable)
+  names folders not to sync from the start.
+- `run` syncs in the foreground until Ctrl-C, SIGTERM or `stop`. Run it
+  under the service manager to keep it running. It takes the home's
+  lock: two clients never work in one home. A first Ctrl-C or SIGTERM
+  stops it between two steps; a second ends the process at once, which
+  the engine's recovery covers like any kill.
+- `status` says what the client is doing and lists everything that is
+  not synced with the reason, the conflict copies made, and a large
+  removal that waits for `approve` or `keep` (as Nextcloud's client asks:
+  `approve` lets it go, `keep` puts the files back). "Up to date" is said only when
+  nothing is known to the contrary: no change was handed to the engine
+  since its last step, that step found nothing to do, nothing is in
+  flight, every chosen mount is settled, Hearth answered the last wait,
+  and the folder is being watched. It is "as of the last look": a
+  change younger than the watcher's quiet half second is not known yet.
+  When Hearth cannot be reached or answers "later", it says so.
+- `folders` chooses what is synced. A path is looked for on Hearth's
+  listing and on this device. What was synced of a folder Hearth has
+  leaves this device and stays on Hearth; nothing is deleted on Hearth. A folder
+  that is only on this device stays where it is and is not sent. A path
+  that is on neither side yet is remembered, and the folder is left out
+  as soon as either side has it, before anything of it is fetched or
+  sent.
+- `pause` stops all syncing until `resume` and is kept across restarts.
+  `resume` also tries again after a stop whose cause was fixed.
+- `confirm-root` is for one case: the folder that was set up is gone
+  for good and the folder now at its place is to be synced instead, as
+  a new one, compared with Hearth by content. A folder that is only
+  away for a while (a disk not plugged in) needs nothing: it is looked
+  for again every minute.
+- `disconnect` asks Hearth to remove the device and forgets it here:
+  the state database first, the token, the settings last. The synced
+  folder is not touched.
+
+How the loop works (crates/cli/src/host.rs): one thread owns the
+engine, the database, the disk and the HTTP client. The watcher, the
+signal handler and the control socket only put news into one channel
+and then end the open wait. The loop takes all news, steps the engine
+once, and repeats; when the engine has nothing to do it holds Hearth's
+wait until the engine's next timer, a change on Hearth or news. A stop
+or a command is acted on between two steps, never inside one. An idle
+turn lasts at least a second unless news arrives.
+
+What the loop does about failures:
+
+- The state database fails: one fresh start (the engine dropped, the
+  store opened again, a new engine built, as after a crash). A second
+  failure within a minute ends `run` with the reason.
+- The watcher stops, or cannot be started: a new one is started (tried
+  again every minute), the engine is told to scan everything, and
+  `status` says that the folder is not watched for as long as it is not.
+- Every engine is made with the facts of a probe of that moment
+  (docs/core-design.md: "the host probes before every `Engine::new`").
+  The probe writes into the root, so it runs only when the folder is
+  known to be the root: the marker there is the database's, or it is the
+  first start after `connect`, or the person confirms the folder there
+  (`confirm-root`). Where it is not known (a disk not plugged in, a
+  folder replaced), nothing is written and there is no engine: `status`
+  says the folder is missing, and every minute the host looks again.
+- The engine stops because its root is missing or replaced, or because
+  the volume answers otherwise than when it was set up: every minute
+  (and at `resume`) the host starts a new engine with a new probe, if
+  the folder is known to be the root; the new engine's start-up guard
+  decides, and a new watcher is started. A folder moved back to its
+  disk goes on by itself.
+
+What a choice that waits costs. A path that is on neither side yet is
+looked up after every step that worked, until it resolves. The look on
+the device's side is one indexed read for each name of the path (8 µs
+measured). The look on Hearth's side reads one row for every entry
+Hearth lists directly in the folders along the path, since the store
+has no lookup of Hearth's entries by name: 11 µs an entry, measured in
+a release build on the build machine beside 5,000 entries (55 ms a
+look). For a folder of a few dozen entries that is well under a
+millisecond a step; a path mistyped beside many thousands of entries
+slows a long first sync noticeably, and `status` lists the paths that
+wait ("not synced once they appear") so that one can be taken back with
+`folders include`. The measurement is the test
+`note_34_what_a_pending_choice_costs_at_each_step`.
+
+The loop is driven in tests with the core's test kit (a fake disk, a
+fake Hearth, a clock that moves only when the loop sleeps) on the real
+state database: crates/cli/src/host/tests.rs.
+
+## Not built
+
+- macOS and Windows.
+- Mirroring a read-only share as read-only modes on disk.
+- Noticing a network change (the client finds a dead connection by its
+  time-outs).
+- The system's secret store for the token (the plan's 4.6): the file is
+  the one place, chosen with `--token-store file`. An app password read
+  from a file is not offered either: this client signs in by the device
+  grant only.
+- A setting for an operator's own certificate authority: the trusted
+  roots are the ones built into the HTTP library's TLS, so a Hearth
+  behind a certificate of a private authority cannot be reached.
+- Of the plan's 6.1: checking the database, listing conflicts as a
+  command of its own (they are part of `status`), the diagnostic
+  bundle, and adding a folder to a home (one home is one folder).
+- A case rule set on a single folder below the root (the probe answers
+  for the root).
+- `Expect: 100-continue`: a large body that Hearth refuses early (a 412
+  before the body is read) reaches the client as a lost answer, not as
+  the refusal; the engine then asks again and gets the refusal (8.5).
+  Correct, one request more than needed.
+- Tests of: the watch limit, a real unmount, a mount put over a single
+  file's name, an xfs or btrfs volume, a case-folding volume, and
+  anything over TLS.
+
+## Trying it end to end
+
+tools/e2e runs the built program against a real Hearth with two devices
+and generated files, with kills, cut connections, a full disk and wrong
+clocks (tools/e2e/README.md). The script keeps the tree its own actions
+must give and holds every device to it. docs/progress.md has the runs
+made.

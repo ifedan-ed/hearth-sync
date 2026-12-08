@@ -923,7 +923,7 @@ fn review_a_restore_before_any_page_of_a_listing_removes_nothing() {
             "{pages}"
         );
         assert!(
-            e.observe().expect("ok").recovered.is_empty() && w.fs.trash.is_empty(),
+            e.observe().expect("ok").recovered.is_empty(),
             "{pages}: nothing left the disk"
         );
         assert_converged(&w, &e);

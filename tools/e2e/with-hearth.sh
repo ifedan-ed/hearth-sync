@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# tools/e2e/with-hearth.sh HEARTH_CHECKOUT WORK -- COMMAND...
+# tools/e2e/with-hearth.sh --build HEARTH_CHECKOUT PROGRAM
+#
+# Runs COMMAND against a throwaway Hearth server: built from the committed
+# HEAD of the Hearth checkout given, on its own Postgres and Valkey
+# containers, with one account made for the run. Everything it made is
+# removed when COMMAND ends: the two containers (by their exact names),
+# the server process and its folder.
+#
+# The second form only builds the server program, to PROGRAM, and notes
+# the commit it was built from in PROGRAM.commit. With
+# HEARTH_E2E_PREBUILT=PROGRAM a run uses that program instead of building
+# one (several runs in a row then build once). A program built from
+# another commit than the checkout's HEAD is refused.
+#
+# COMMAND sees:
+#   HEARTH_E2E_URL            the server's address (http://localhost:PORT)
+#   HEARTH_E2E_USER           the account's username
+#   HEARTH_E2E_PASSWORD_FILE  a file holding its password
+#   HEARTH_E2E_SERVER         the server program (for `hearth user ...`)
+#
+# WORK must be on a disk, not a memory file system: the server keeps the
+# uploaded files there.
+set -euo pipefail
+export GOTOOLCHAIN=auto
+
+# Builds the server from the checkout's committed state into $2/hearth;
+# the sources are left in $2/src.
+build_server() {
+  local checkout=$1 into=$2
+  mkdir -p "$into/src"
+  # The committed state, not whatever is being edited in the checkout.
+  git -C "$checkout" archive HEAD | tar -x -C "$into/src"
+  # The server will not start without its web app, which is built, not
+  # committed: the checkout's own build is taken (any build will do here).
+  [ -f "$checkout/internal/web/dist/index.html" ] || {
+    echo "the web app is not built in $checkout (npm run build in web/)" >&2; exit 1; }
+  cp -a "$checkout/internal/web/dist/." "$into/src/internal/web/dist/"
+  local build=(go build -o "$into/hearth" ./cmd/hearth)
+  if [ -x /usr/local/bin/loadwait ] && [ "${NO_LOADWAIT:-}" != 1 ]; then
+    build=(/usr/local/bin/loadwait "${build[@]}")
+  fi
+  (cd "$into/src" && "${build[@]}")
+}
+
+if [ "${1:-}" = --build ]; then
+  [ "$#" -eq 3 ] || { sed -n '2,24p' "$0"; exit 2; }
+  checkout=$(cd "$2" && pwd)
+  scratch=$(mktemp -d "$(dirname "$3")/hearth-build.XXXXXX")
+  trap 'rm -rf "$scratch"' EXIT
+  build_server "$checkout" "$scratch"
+  mv "$scratch/hearth" "$3"
+  git -C "$checkout" rev-parse HEAD > "$3.commit"
+  exit 0
+fi
+
+[ "$#" -ge 4 ] && [ "$3" = -- ] || { sed -n '2,24p' "$0"; exit 2; }
+checkout=$(cd "$1" && pwd)
+mkdir -p "$2"
+work=$(cd "$2" && pwd)/hearth.$$
+shift 3
+
+pg=hs-e2e-pg-$$ kv=hs-e2e-kv-$$
+pid=
+cleanup() {
+  [ -n "$pid" ] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null
+  docker rm -f "$pg" "$kv" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+if [ -n "${HEARTH_E2E_PREBUILT:-}" ]; then
+  built_from=$(cat "$HEARTH_E2E_PREBUILT.commit")
+  [ "$built_from" = "$(git -C "$checkout" rev-parse HEAD)" ] || {
+    echo "$HEARTH_E2E_PREBUILT was built from $built_from, not from the HEAD of $checkout" >&2; exit 1; }
+  mkdir -p "$work/src/deploy/postgres"
+  git -C "$checkout" show HEAD:deploy/postgres/postgresql.conf > "$work/src/deploy/postgres/postgresql.conf"
+  cp "$HEARTH_E2E_PREBUILT" "$work/hearth"
+else
+  build_server "$checkout" "$work"
+fi
+
+pass=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
+docker run -d --name "$pg" -e POSTGRES_PASSWORD="$pass" -e POSTGRES_DB=hearth -p 127.0.0.1::5432 \
+  --tmpfs /var/lib/postgresql --shm-size 256m \
+  -v "$work/src/deploy/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro" \
+  postgres:18.6-alpine postgres -c config_file=/etc/postgresql/postgresql.conf \
+  -c shared_buffers=128MB >/dev/null
+docker run -d --name "$kv" -p 127.0.0.1::6379 valkey/valkey:9.1.2-alpine >/dev/null
+pgport=$(docker port "$pg" 5432/tcp | head -1 | sed 's/.*://')
+kvport=$(docker port "$kv" 6379/tcp | head -1 | sed 's/.*://')
+until docker exec "$pg" pg_isready -q -U postgres -d hearth 2>/dev/null; do sleep 0.5; done
+# The image restarts Postgres once while it sets itself up.
+sleep 2
+until docker exec "$pg" pg_isready -q -U postgres -d hearth 2>/dev/null; do sleep 0.5; done
+
+port=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$work/master.key"
+export PUBLIC_URL="http://localhost:$port" LISTEN="127.0.0.1:$port"
+export DATABASE_URL="postgres://postgres:$pass@127.0.0.1:$pgport/hearth?sslmode=disable"
+export VALKEY_URL="redis://127.0.0.1:$kvport/0"
+export MASTER_KEY_FILE="$work/master.key" STORAGE=local STORAGE_DIR="$work/files"
+export SYNC_LINEAGE_DIR="$work/lineage" LOG_LEVEL=warn
+"$work/hearth" serve > "$work/server.log" 2>&1 &
+pid=$!
+until curl -fsS "http://localhost:$port/healthz" >/dev/null 2>&1; do
+  kill -0 "$pid" 2>/dev/null || { cat "$work/server.log" >&2; exit 1; }
+  sleep 0.2
+done
+head -c 18 /dev/urandom | base64 | tr -d '/+=' > "$work/password"
+"$work/hearth" user create --username synce2e --display-name "Sync end to end" < "$work/password" >/dev/null
+
+export HEARTH_E2E_URL="http://localhost:$port" HEARTH_E2E_USER=synce2e
+export HEARTH_E2E_PASSWORD_FILE="$work/password" HEARTH_E2E_SERVER="$work/hearth"
+status=0
+"$@" || status=$?
+if [ "$status" != 0 ]; then
+  echo "--- the server's log (last lines) ---" >&2
+  tail -40 "$work/server.log" >&2
+fi
+exit "$status"

@@ -198,14 +198,6 @@ impl Touch {
             | Write::ClearDirty(_)
             | Write::PutFolderList(_)
             | Write::DelFolderList(..)
-            | Write::PutMassCount(_)
-            | Write::DelMassCount(..)
-            | Write::PutMassCounted(..)
-            | Write::DelMassCounted(..)
-            // The mass-change approval of the items counted (E59): lost,
-            // the engine asks the person again, which loses nothing.
-            | Write::ApproveMassItem(..)
-            | Write::DelApprovedMassCounted(_)
             | Write::PutProblem(_)
             | Write::DelProblem(_)
             // Id counters, in the batch whose rows use their ids.
@@ -250,17 +242,14 @@ impl Touch {
                     t.entries.push(old.root_remote.clone());
                 }
             }
-            // A node's rows: its pictures, its node, its selection, the
-            // person's Remove of it.
+            // A node's rows: its pictures, its node, its selection.
             Write::PutNode(n, _)
             | Write::DelNode(n)
             | Write::DelRemote(n)
             | Write::DelLocal(n)
             | Write::DelSynced(n)
             | Write::Unselect(n)
-            | Write::Reselect(n)
-            | Write::PutRemovalApproval(n, _)
-            | Write::DelRemovalApproval(n) => t.add_node(store, *n),
+            | Write::Reselect(n) => t.add_node(store, *n),
             Write::PutRemote(r) => {
                 t.add_node(store, r.node);
                 t.entries.push(r.id.clone());

@@ -7,11 +7,12 @@ servers, and the phone app with its file providers.
 
 Status: early. The core (the engine's state machine, planner and
 executor), its state database and the reference model with its checkers
-exist. The core is tested against a fake disk and a fake Hearth; the
-simulator that runs it against the model is being built. Of the real file
-system there is so far only the reading of one item's identity, with tests
-that hold real disks to what the engine assumes of it; there is no HTTP
-code yet, so it does not sync real folders yet.
+exist, with a simulator that runs the whole engine against a simulated
+disk, network and Hearth, and a first client for Linux: the real file
+system, Hearth's API over HTTP and the `hearth-sync` command. It is
+under test and is not ready for files that matter: it has synced
+generated files only, and must not be given anything without a backup
+until the checks of the plan are passed.
 
 ## What it is built to do
 
@@ -99,22 +100,35 @@ kept with the server. `CONTRACT` names the version this code implements.
 - `crates/model`: the reference model and one checker per guarantee,
   with a seeded scenario generator, a plain-text scenario format and a
   shrinker (see Checking it). It depends on no other crate here.
-- `crates/fs`: the reading of one item's kind, file number, birth time,
-  size and times on Linux, macOS and Windows; the set-up probe of the
-  sync root's volume (`probe::probe(root)`), whose facts a host hands to
-  the engine (`Config::volume`) and from which the engine's rules for
-  names are built; and tests that hold a real disk on each system to
-  what the engine assumes of it and to the facts the probe is expected
-  to measure there (a second time, on Linux, on a volume without birth
-  times and on a full volume: set `HEARTH_FS_NOBIRTH_DIR` and
-  `HEARTH_FS_FULL_DIR` to folders on such volumes and run
-  `cargo test -p hearth-sync-fs --tests -- --ignored`). Nothing else of
-  the file system yet.
+- `crates/fs`: the real file system. On Linux (`linux`): every path is
+  resolved beneath the sync root without following a link or crossing a
+  mount; the root folder is held open, so a folder removed and made
+  again is never taken for it; files are put in place by one atomic
+  rename that never replaces unseen; inotify gives hints of what
+  changed, and says when it cannot. On Linux, macOS and Windows: the
+  reading of one item's kind, file number, birth time, size and times
+  (`identity`), and the set-up probe of the sync root's volume
+  (`probe::probe(root)`), whose facts a host hands to the engine
+  (`Config::volume`) and from which the engine's rules for names are
+  built; with tests that hold a real disk on each system to what the
+  engine assumes of it and to the facts the probe is expected to measure
+  there (a second time, on Linux, on a volume without birth times and on
+  a full volume: set `HEARTH_FS_NOBIRTH_DIR` and `HEARTH_FS_FULL_DIR` to
+  folders on such volumes and run `cargo test -p hearth-sync-fs --tests
+  -- --ignored`).
+- `crates/remote`: Hearth's sync API over HTTP: every request of the
+  contract with its condition, answers checked before they are passed
+  on (a missing key is never read as null), the device's sign-in in the
+  browser or by a typed code, and its token with rotation.
+- `crates/cli`: `hearth-sync`, the client for servers (see Using it).
+- `crates/ffi` and `crates/desktop` are placeholders so far.
+- `docs/client.md`: how the three fit together and what each keeps.
+- `tools/e2e`: runs of the built program against a real Hearth with two
+  devices, with kills, cut connections, a full disk and wrong clocks,
+  each device held to the exact tree the script's own writes must give.
 - `docs/model.md`: the model's rules, the checkers, the scenario format,
   the seed archive, open findings.
 - `docs/model-needs.md`: what a runner must observe for the checkers.
-- `crates/remote`, `crates/cli`, `crates/ffi` and `crates/desktop` are
-  placeholders so far.
 - `crates/sim`: the whole engine run against a simulated disk (each
   operating system's name rules, file ids, what a power cut keeps and
   loses, the computer's own trash and a switch for a volume or a folder
@@ -159,6 +173,50 @@ kept with the server. `CONTRACT` names the version this code implements.
 - `docs/decisions.md` and `docs/progress.md`: choices made and why; what
   was done last and what is next.
 - `docs/sim.md`, `docs/sim-findings.md`: the simulator, and what it found.
+
+## Using it
+
+Linux only so far. The folder to sync must exist; the client keeps its
+own files (settings, the device's token, its state) in
+`~/.local/share/hearth-sync`, or in the folder `--home` names.
+
+    hearth-sync connect https://hearth.example ~/Hearth --token-store file
+    hearth-sync run
+
+`connect` opens a page of your Hearth in this machine's browser, where
+you sign in and press Allow; on a machine without a browser, `connect
+--code` prints the page's address and a short code to type there
+instead. The client never sees your password. `run` syncs until stopped.
+
+| Command | What it does |
+| --- | --- |
+| `connect SERVER FOLDER --token-store file` | Connects this device (`--name` for its name, `--code` to approve with a typed code, `--exclude PATH` for folders not to sync) |
+| `run` | Syncs in the foreground until Ctrl-C or `stop` (a second Ctrl-C ends it at once) |
+| `status [--json]` | What it is doing; what is not synced and why; conflict copies |
+| `folders`, `folders exclude PATH`, `folders include PATH` | Chooses what is synced; a folder that is only on this device stays where it is |
+| `pause`, `resume` | Stops and starts syncing; kept across restarts |
+| `approve` | Lets a large removal that waits for you go on |
+| `keep` | Keeps the files a large removal that waits for you would take: they are put back |
+| `confirm-instance` | Says a changed server is the right one |
+| `confirm-root` | Says the folder now at the synced folder's place is to be synced instead of the one that was set up |
+| `stop` | Ends the running client |
+| `disconnect [--forget]` | Removes the device from Hearth and forgets it here; the folder stays |
+
+The token is kept in a file only you can read, in the client's own
+folder, which must be yours alone (mode 0700). Symbolic links and
+special files are not synced and are listed by `status`. If the synced
+folder goes away (a disk not plugged in), nothing is deleted anywhere:
+the client waits and looks for it again every minute. The folder's
+volume is measured at every start (how it treats case, Unicode forms and
+long names); if the folder turns up on another kind of volume, the
+client stops and says what changed. Stop the client
+before unmounting the disk the folder is on. See `docs/client.md`.
+
+For finding the cause of a fault, `HEARTH_SYNC_TRACE=FILE hearth-sync
+run` appends to FILE one line for every change the client makes to the
+folder, every request to Hearth with its answer, and every hint of the
+folder watcher. It holds names and the shapes of answers, never file
+contents; it is off unless the variable is set.
 
 ## Checking it
 

@@ -2,6 +2,110 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-08: phase 1, the Linux client on today's engine (branch client-phase1)
+
+Phase 1 of Hearth's docs/plans/sync-real-folders.md: `client-int` (with
+`kill-trace` and the disk-full stage, i.e. `kill-int`) brought onto main
+7bb5832, adapted to the simplified engine and the contract pin abeeb38
+(api 1, the features Hearth's live hello announces), the
+simplification's leftovers cleared, and the proof run on the bench machine.
+Nothing of the engine's simplification is undone or added back: no
+holding area, no computer's trash, the mass removal asked once.
+
+Done:
+
+- Merge (57da79d): crates/fs keeps main's `identity` and `probe` beside
+  the Linux module; the client's own probe is gone.
+- Leftovers (837bba5, 8cf5eaa): `Fs::move_to_system_trash`,
+  `TrashPlace`, `FsError::NoTrash`, `OpState::Trashing`,
+  `ProblemKind::NoTrash`, the store's mass counts, items and removal
+  approvals, `OpRow::counted_in`, `Store::count_nodes`; schema 20 drops
+  them (migration tests for every version that had them, and for the
+  codes moved). tools/mutants.py: the removed guard's and trash's
+  mutants dropped, the drifted ones repointed (each replacement found
+  exactly once; the mutation check itself not run). The review of the
+  simplification: finding 2 (the rest check runs while operations wait
+  for their retry, leaving their items to them), notes 4, 6, 8, 9
+  (docs/decisions.md, 2026-12-08).
+- The client (f026437, 1f71937): epochs on every write, `ack`, the
+  feed's policy items, a 428's condition, the read's etag;
+  `may_write_in`; `Meta` from `identity::from_statx` (birth times); the
+  host probes before every engine and only for a folder known to be the
+  root, with no engine (and a look every minute) while it is not; a stop
+  for the root or a changed volume ends with a new engine; `keep` beside
+  `approve`; the boot clock and boot id.
+- Found by the real runs and fixed in the engine, each with its
+  regression (crates/core/src/tests): an answer to the mass-removal
+  question replaced the earlier one (two questions asked in turn for
+  ever on the bulk stage's device b: `a_second_answer_keeps_what_the_
+  first_let_go`); a folder's making and a move on Hearth now look at the
+  item on the disk first (seed 23466's folder half; the kill stage's
+  folder that came back empty after its removal:
+  `a_new_folder_moved_before_its_making_is_made_where_it_is`,
+  `a_folder_removed_after_its_rename_was_journalled_is_not_moved_on_hearth`).
+- tools/e2e: the `bulk` stage (README), content made by the C generator.
+
+The proof, on the bench machine (6 cores, shared with other jobs), against a
+throwaway Hearth built from Hearth's origin/main a51338f19 with its own
+Postgres and Valkey containers (tools/e2e/with-hearth.sh), device `a`
+behind the script's relay:
+
+- bulk (the proof, on the head be5c3d2): 6,907 generated files, 103
+  folders, 5.00 GiB, half written on each device at once (three large
+  files of 853 MiB a side, files of 4 to 40 MiB, small files in nested
+  folders, a quarter of the names awkward), while device a was killed
+  three times, b once and a's line cut three times, each in the middle
+  of a transfer: both devices equal to the script's record by SHA-256
+  after 1,124 s; a sent 2.50 GiB and received 2.51 GiB through the relay
+  (killed and cut transfers resumed, not sent again). Then creates,
+  edits, renames, moves and deletes on both sides, a large file replaced
+  on each, one more kill and cut: equal again after 474 s (five
+  mass-removal questions, each for removals the script made, approved).
+  Both devices restarted; every one of the 5,575 files (5.07 GiB)
+  hashed again on both devices and equal to what the script wrote; 1,718
+  s in all. The same stage passed on 8cf5eaa (1,427 s).
+- The other stages on the head: basic, conflict, large (a 192 MiB
+  upload killed after 64 MiB, 128 MiB sent after), kill (20 kills; the
+  2026-11-27 failure gone, after the fix below), network (20 cuts and
+  holds): all passed. Kill and network again with another seed
+  (98 files under the kill stage): passed.
+- Found on the way and fixed (above): the first bulk run (8cf5eaa's
+  binary before the mass-answer fix) asked 1,206 and 250 in turn for
+  minutes; the kill stage on 8cf5eaa twice left an empty folder the
+  person had removed (moved on Hearth after its removal).
+
+Tests on the head (the bench machine, release): core 1,024, store 20 + 3
+migration files, fs 29 (+ the real-disk identity 16 and probe 5), remote
+68, cli 42; clippy (workspace, all targets, the model) clean; fmt.
+Simulator: on the head, the named set (every scenario as the
+lists expect), the archive, determinism and the judges' tests all pass;
+quick 0 to 199: none failing; seed 23466 (shrunk) passes; the fresh range
+31000 to 31399: six failing (31061 I10 by the world, a folder at a
+mount's place not listed; 31071 I8, a person's move undone; 31091 I9, a
+conflict copy equal to its file; 31159 by the model alone; 31239 I8 by
+the engine; 31385 I10 and I8 on a deep path), each failing the same on
+main 7bb5832 (run there): not caused here, not shrunk or classed yet.
+
+Open, for phase 2 and the engine's list:
+
+- Seed 23547: fails by the model alone (`scenario[Run]`: the device is
+  paused at the settled point because the person moved `.hearthsync`
+  away, and the scenario confirms nothing). The engine's stop is I6's
+  rule; the model's runner rule is the question (the model's author's).
+- The six fresh-range seeds above, to shrink, archive and class.
+- The mutation check was not run (tools/mutants.py is consistent: every
+  replacement found once); the e2e diskfull and clock stages and the
+  three `--sabotage` runs were not run on the head; no second helper
+  reviewed the merge (the brief said no helpers): AGENTS.md's review
+  rule is not met for this merge.
+- A mass-removal question can be asked several times in one run while
+  its removals are cut into passes (each answer is kept now, so it
+  ends).
+- Phase 2 (Hearth's plan): block transfer in the engine, resume of large
+  files in both directions, the bandwidth limits, the budgets at 200,000
+  files, the systemd unit and `status` over the socket (it exists),
+  `Expect: 100-continue` for an early refusal of a large body.
+
 ## 2026-12-06 (evening): the engine's simplification (branch engine-simplify, the engine's author)
 
 The owner's decision on the design review of 2026-12-06
