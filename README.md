@@ -195,7 +195,8 @@ instead. The client never sees your password. `run` syncs until stopped.
 | `status [--json]` | What it is doing; what is not synced and why; conflict copies |
 | `folders`, `folders exclude PATH`, `folders include PATH` | Chooses what is synced; a folder that is only on this device stays where it is |
 | `pause`, `resume` | Stops and starts syncing; kept across restarts |
-| `approve` | Lets a large removal or overwrite that waits for you go on |
+| `approve` | Lets a large removal that waits for you go on |
+| `keep` | Keeps the files a large removal that waits for you would take: they are put back |
 | `confirm-instance` | Says a changed server is the right one |
 | `confirm-root` | Says the folder now at the synced folder's place is to be synced instead of the one that was set up |
 | `stop` | Ends the running client |
@@ -205,7 +206,10 @@ The token is kept in a file only you can read, in the client's own
 folder, which must be yours alone (mode 0700). Symbolic links and
 special files are not synced and are listed by `status`. If the synced
 folder goes away (a disk not plugged in), nothing is deleted anywhere:
-the client waits and looks for it again every minute. Stop the client
+the client waits and looks for it again every minute. The folder's
+volume is measured at every start (how it treats case, Unicode forms and
+long names); if the folder turns up on another kind of volume, the
+client stops and says what changed. Stop the client
 before unmounting the disk the folder is on. See `docs/client.md`.
 
 For finding the cause of a fault, `HEARTH_SYNC_TRACE=FILE hearth-sync

@@ -2,6 +2,63 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-08: the Linux client on today's engine (phase 1 of Hearth's docs/plans/sync-real-folders.md)
+
+- The client follows the engine's simplification as it is: no layer of
+  its own comes back for what the engine dropped. No holding area
+  (`remove_held` is gone with `.hearthsync/held`'s writes), no
+  computer's trash (`Fs::move_to_system_trash`, `TrashPlace`,
+  `FsError::NoTrash` are gone from the core with the call), and a mass
+  removal is asked about once, as Nextcloud's client does: `approve`
+  lets it go, `keep` (new) puts the files back
+  (`Engine::keep_mass_change`).
+- The volume: the client's own probe and the settings' copy of the
+  rules are gone. The engine keeps the facts with its state and compares
+  them at every start (docs/core-design.md, "The volume probe"); the
+  host probes with `hearth_sync_fs::probe::probe` before every engine it
+  makes. The probe writes, so it runs only for a folder known to be the
+  root (the marker is the database's, a first start, or the person's
+  `confirm-root`). Where the folder is not known to be the root, the
+  host makes no engine at all and looks again every minute: an engine
+  needs facts, and facts measured in a folder that may not be ours are
+  neither wanted nor safe to write for. A stop for the root or for a
+  changed volume is ended by a new engine with a new probe, never by
+  `resume()` of the old one, which holds the old facts.
+- `LinuxFs` builds `Meta` with `identity::from_statx`, the one
+  conversion the real-disk tests hold to the engine's assumptions, so
+  birth times are read where the volume keeps them.
+- HTTP: every write carries `X-Hearth-Epoch` exactly as the engine gives
+  it (one line, comma separated), and nothing when it gives none; an
+  epoch not in the contract's form is never sent. `ack` is sent as the
+  engine asks. A `policy` item of the feed is read (contract (q)); a
+  change of a kind this version does not know still makes the page
+  unreadable.
+- The store's schema 20 drops what the old guard and the trash kept
+  (`mass_count`, `mass_counted`, `removal_approval`, `op.counted_in`)
+  and moves the stored codes after the two retired ones down by one. An
+  operation found on its way to the trash becomes `Swapped`: its step
+  examines the synced content again and removes it, which is what
+  today's rules do with it.
+- The rest check (review of the simplification, finding 2) runs
+  whenever nothing can run now, an operation waiting for its retry
+  included; the planner keeps the names such an operation takes while it
+  checks (`drop_claims`). The run's count of removals still ends only at
+  a true rest (an empty journal), so a removal that backs off is still
+  counted with what follows. Note 4: each item is woken by the check at
+  most once until the engine rests or does other work (`rest_woken`).
+  Note 6: an item that left its name is looked for by the set of bases
+  without a picture, not by comparing two counts. Note 8: `move_own`
+  takes only `.hearthsync/tmp`, the old holding area and moving names.
+  Note 9: a folder's read asks the store for listings by path only, and
+  whether anything is listed, by those two reads.
+- An answer to the mass-removal question adds to what earlier answers
+  let go, never replaces it (found by the bulk stage: two answered
+  questions whose removals were still cut into passes undid each other
+  and were asked for ever). A folder's making on Hearth looks at the
+  folder on the disk first, as a delete on Hearth does since the
+  simplification (seed 23466: a folder moved before its making was made
+  at the place it left).
+
 ## 2026-12-06: the owner report's engine known issues after the simplification
 
 The eight engine items of the owner's report of 2026-12-06, each as it
