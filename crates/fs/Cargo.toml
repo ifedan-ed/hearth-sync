@@ -8,14 +8,17 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The answer type the engine reads (`fs::Meta`) and the file id in it.
+# The `Fs` interface, paths, names, the answer type the engine reads
+# (`fs::Meta`) and the volume questions this crate answers.
 hearth-sync-core = { path = "../core" }
 
-# Linux: statx, the one call that says whether a volume keeps a birth
-# time at all (std's metadata cannot tell "none" from an error), and
-# renameat2 with its flags for the probe, through rustix's safe wrappers.
+# Linux: the system calls the engine needs that std does not offer
+# (openat2 with RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS, renameat2 with
+# RENAME_EXCHANGE and RENAME_NOREPLACE, statx, the one call that says
+# whether a volume keeps a birth time at all, and inotify), through
+# rustix's safe wrappers, so the Linux code needs no `unsafe` of its own.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["fs", "std"] }
+rustix = { version = "1.1", features = ["fs", "event", "std"] }
 
 # Windows: the 128-bit file id (`FILE_ID_INFO`), which std does not
 # offer on a stable compiler, and `MoveFileExW` without replacing, the
@@ -30,7 +33,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 rustix = { version = "1.1", features = ["fs", "std"] }
 
 [dev-dependencies]
-# Scratch folders for the real-disk tests, made under the build directory.
+# Scratch folders for the tests, made under the build directory.
 tempfile = "3"
 
 [lints]

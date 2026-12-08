@@ -7,6 +7,37 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# The headless client runs on Linux first: the file system crate has no
+# other system yet. On other systems the program builds and says so.
+[dependencies]
+# The command line: sub-commands, their help and their errors.
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# The settings file, the control socket's messages and `status --json`.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The engine, its state database, the real disk and the real Hearth.
+hearth-sync-core = { path = "../core" }
+hearth-sync-store = { path = "../store" }
+hearth-sync-fs = { path = "../fs" }
+hearth-sync-remote = { path = "../remote" }
+# SIGTERM and SIGINT as messages to the host's loop: a stop between two
+# steps, never in the middle of one.
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+# The local time zone's offset, for the names of conflict copies.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Randomness for the root marker and the backoff's jitter.
+getrandom = "0.3"
+# Who runs the program, to check that the client's own folder is theirs.
+rustix = { version = "1.1", features = ["process"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The core's fake disk, fake Hearth and clock, to drive the host's loop.
+hearth-sync-core = { path = "../core", features = ["testkit"] }
+# Scratch folders for the tests, made under the build directory.
+tempfile = "3"
+
 [lints]
 workspace = true
 
