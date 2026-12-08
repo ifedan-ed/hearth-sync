@@ -439,15 +439,18 @@ impl Fs for LinuxFs {
         // The folder itself, resolved as every folder is (no link, no
         // other file system); then the system's own access rules on it,
         // ACLs and a read-only mount included, as `access(2)` with
-        // `W_OK | X_OK` reads them: a folder's descriptor opened `O_PATH`
-        // is asked with `AT_EMPTY_PATH` (faccessat2, Linux 5.8). Nothing
+        // `W_OK | X_OK` reads them. The kernel takes no `AT_EMPTY_PATH`
+        // for this call (EINVAL, measured), so the folder is named by its
+        // open descriptor's entry in `/proc/self/fd`, which leads to that
+        // very folder and no other (as the watcher names folders). Nothing
         // is written to find out.
         let fd = Self::open_dir(root, &dir.0, OFlags::PATH)?;
+        let by_fd = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&fd));
         match rustix::fs::accessat(
-            &fd,
-            "",
+            rustix::fs::CWD,
+            by_fd.as_str(),
             Access::WRITE_OK | Access::EXEC_OK,
-            AtFlags::EMPTY_PATH | AtFlags::EACCESS,
+            AtFlags::EACCESS,
         ) {
             Ok(()) => Ok(true),
             Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => Ok(false),

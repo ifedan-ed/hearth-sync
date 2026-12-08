@@ -12,9 +12,11 @@ shows of itself is docs/observation.md.
 
 ## crates/fs: the disk (Linux)
 
-`LinuxFs` is the core's `Fs` on a real folder; `probe` reads what the
-volume does with names and whether it can hold a sync root; `Watcher`
-hands out hints from inotify.
+`LinuxFs` is the core's `Fs` on a real folder; `Watcher` hands out
+hints from inotify. Beside them, for every system: `identity`, the one
+reading of an item's metadata the engine's `Meta` is built from (LinuxFs
+uses the same conversion of one `statx`), and `probe`, the set-up probe
+of the root's volume (docs/core-design.md, "The volume probe").
 
 What it keeps:
 
@@ -50,17 +52,22 @@ What it keeps:
 - A root that is itself a mount point (a disk mounted as the synced
   folder) is a folder like any other. Mount points and anything on
   another file system inside the root are reported as special.
-- A synced file is never unlinked. `remove_temp` removes only the
-  engine's own temporary names (a folder among them only when empty)
-  and `remove_held` only what is below the holding area: the entry named
-  and everything below it, since whole folders are held, with one open
-  folder at a time however deep the tree. Both refuse any other path
-  without touching it.
+- A synced file is never unlinked by this crate's own choice.
+  `remove_temp` removes only the engine's own temporary names (a folder
+  among them only when empty) and refuses any other path without
+  touching it; `remove_empty_dir` removes only an empty folder. There is
+  no holding area and no computer's trash (R52; docs/decisions.md,
+  2026-12-06).
 - Putting a file in place is one `renameat2`: `RENAME_NOREPLACE` for a
   new name (it fails if the name was taken meanwhile), `RENAME_EXCHANGE`
   to replace (the replaced file is then under the temporary name, to be
-  examined). A volume without them is refused at set-up, with the
-  reason; so is a kernel without `openat2` (Linux 5.6).
+  examined). A volume without them is refused at set-up by the probe,
+  with the reason; a kernel without `openat2` (Linux 5.6) fails the
+  first call with words that say so. A rename across two file systems
+  (a volume mounted inside the root) is `CrossVolume`, never a copy.
+- `may_write_in` reads a folder's access rules with `access(2)`'s
+  `W_OK | X_OK` on the folder's own descriptor (named through
+  `/proc/self/fd`): nothing is written to find out.
 - Symbolic links are reported as links with their target and never
   followed; sockets, FIFOs and devices are reported as special. The
   engine lists and skips them.
@@ -78,13 +85,14 @@ What it keeps:
   number, so there a disk that comes back under another number is
   another volume to the engine, which stops and waits for the person.
 
-The probe makes a folder of its own at the root
-(`.<pid>-<n>.probe.hearthtmp`), tries the calls in it and removes it. It
-finds whether `a` finds `A`, whether a trailing dot survives, the
-longest name, and the two renames. A probe folder left by a probe that
-was killed is removed by the next one. The answers are those of the
-root folder; a folder deeper in the tree that was given a case rule of
-its own (ext4 and f2fs allow that) is not seen.
+The probe is the crate's `probe::probe(root)` (docs/core-design.md, "The
+volume probe"): a scratch folder `.volume-probe.hearthtmp` at the root,
+the questions asked in it, removed after. The host probes before every
+engine it starts and hands the facts to the engine, which keeps them
+with its state and stops (`VolumeChanged`) when a later start measures
+others. The answers are those of the root folder; a folder deeper in the
+tree that was given a case rule of its own (ext4 and f2fs allow that) is
+not seen.
 
 The watcher keeps one inotify watch per folder and maps each watch to
 its folder through its parent, so a renamed folder goes on reporting
@@ -200,7 +208,8 @@ it; the files in it are made 0600.
   the engine's recovery covers like any kill.
 - `status` says what the client is doing and lists everything that is
   not synced with the reason, the conflict copies made, and a large
-  removal that waits for `approve`. "Up to date" is said only when
+  removal that waits for `approve` or `keep` (as Nextcloud's client asks:
+  `approve` lets it go, `keep` puts the files back). "Up to date" is said only when
   nothing is known to the contrary: no change was handed to the engine
   since its last step, that step found nothing to do, nothing is in
   flight, every chosen mount is settled, Hearth answered the last wait,
@@ -208,8 +217,8 @@ it; the files in it are made 0600.
   change younger than the watcher's quiet half second is not known yet.
   When Hearth cannot be reached or answers "later", it says so.
 - `folders` chooses what is synced. A path is looked for on Hearth's
-  listing and on this device. A folder Hearth has leaves this device
-  through the holding area, and nothing is deleted on Hearth. A folder
+  listing and on this device. What was synced of a folder Hearth has
+  leaves this device and stays on Hearth; nothing is deleted on Hearth. A folder
   that is only on this device stays where it is and is not sent. A path
   that is on neither side yet is remembered, and the folder is left out
   as soon as either side has it, before anything of it is fetched or
@@ -242,14 +251,20 @@ What the loop does about failures:
 - The watcher stops, or cannot be started: a new one is started (tried
   again every minute), the engine is told to scan everything, and
   `status` says that the folder is not watched for as long as it is not.
-- The synced folder is not there: the engine stops; every minute the
-  disk looks again, the engine checks the marker and the volume, and a
-  new watcher is started.
-- The volume's probe writes into the root, so at a start it runs only
-  when the folder is known to be the root (the marker there is the
-  database's, or it is the first start after `connect`); where it is
-  not, nothing is written, the engine stops for the person, and the
-  probe runs when it is resumed.
+- Every engine is made with the facts of a probe of that moment
+  (docs/core-design.md: "the host probes before every `Engine::new`").
+  The probe writes into the root, so it runs only when the folder is
+  known to be the root: the marker there is the database's, or it is the
+  first start after `connect`, or the person confirms the folder there
+  (`confirm-root`). Where it is not known (a disk not plugged in, a
+  folder replaced), nothing is written and there is no engine: `status`
+  says the folder is missing, and every minute the host looks again.
+- The engine stops because its root is missing or replaced, or because
+  the volume answers otherwise than when it was set up: every minute
+  (and at `resume`) the host starts a new engine with a new probe, if
+  the folder is known to be the root; the new engine's start-up guard
+  decides, and a new watcher is started. A folder moved back to its
+  disk goes on by itself.
 
 What a choice that waits costs. A path that is on neither side yet is
 looked up after every step that worked, until it resolves. The look on
@@ -287,6 +302,10 @@ state database: crates/cli/src/host/tests.rs.
   bundle, and adding a folder to a home (one home is one folder).
 - A case rule set on a single folder below the root (the probe answers
   for the root).
+- `Expect: 100-continue`: a large body that Hearth refuses early (a 412
+  before the body is read) reaches the client as a lost answer, not as
+  the refusal; the engine then asks again and gets the refusal (8.5).
+  Correct, one request more than needed.
 - Tests of: the watch limit, a real unmount, a mount put over a single
   file's name, an xfs or btrfs volume, a case-folding volume, and
   anything over TLS.
