@@ -445,6 +445,21 @@ fn to_v13(conn: &Connection) -> StoreResult<()> {
     step(conn, 12, 13, add)
 }
 
+/// Whether the database has a table of this name. The steps of the old
+/// mass-change guard's tables (versions 14 to 18) look first: a database
+/// of version 20 marked as an older version, which a test makes and a
+/// half-finished step never does, has none of them, and the step is then
+/// its version number alone (version 20 drops them anyway).
+fn has_table(conn: &Connection, name: &str) -> StoreResult<bool> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .map_err(sql_err)
+}
+
 /// Version 14 (the simulator's E59): on a mass-change count's item,
 /// whether the person's approval of the count carries it (then a write
 /// per count; per item since version 15), and the kind of operation it
@@ -455,6 +470,9 @@ fn to_v13(conn: &Connection) -> StoreResult<()> {
 /// 12, the step looks for each column first. The index finds the items an
 /// approval carried for a node, read in the batch of every operation done.
 fn to_v14(conn: &Connection) -> StoreResult<()> {
+    if !has_table(conn, "mass_counted")? {
+        return step(conn, 13, 14, "");
+    }
     let has = |column: &str| -> StoreResult<bool> {
         conn.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('mass_counted') WHERE name = ?1",
@@ -491,6 +509,9 @@ fn to_v14(conn: &Connection) -> StoreResult<()> {
 /// and counts afresh at its next plan: in doubt, the guard asks. As
 /// versions 12 and 14, the step looks for the column first.
 fn to_v15(conn: &Connection) -> StoreResult<()> {
+    if !has_table(conn, "mass_counted")? {
+        return step(conn, 14, 15, "");
+    }
     let has: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('mass_counted') WHERE name = 'shown'",
@@ -514,6 +535,9 @@ fn to_v15(conn: &Connection) -> StoreResult<()> {
 /// column goes, and with it every number an earlier version kept. As
 /// versions 12, 14 and 15, the step looks for the column first.
 fn to_v16(conn: &Connection) -> StoreResult<()> {
+    if !has_table(conn, "mass_count")? {
+        return step(conn, 15, 16, "");
+    }
     let has: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('mass_count') WHERE name = 'total'",
@@ -547,6 +571,9 @@ const V17: &str = "";
 /// and stays as it was counted. As versions 12, 14 to 16, the step looks
 /// for the column first.
 fn to_v18(conn: &Connection) -> StoreResult<()> {
+    if !has_table(conn, "mass_counted")? {
+        return step(conn, 17, 18, "");
+    }
     let has: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('mass_counted') WHERE name = 'place'",

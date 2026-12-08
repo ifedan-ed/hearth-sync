@@ -663,7 +663,9 @@ impl<'a> Planner<'a> {
     /// the name it is about to take (finding 2: the check runs with such
     /// operations in the journal).
     pub fn drop_claims(&self) {
-        self.claimed.borrow_mut().clone_from(&self.claimed_in_flight);
+        self.claimed
+            .borrow_mut()
+            .clone_from(&self.claimed_in_flight);
     }
 
     /// Takes a name on disk for a node, unless another node is already

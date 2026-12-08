@@ -198,6 +198,8 @@ impl<S: Store> Engine<S> {
         self.settle_lost_database_mounts()?;
         let ops = self.store.ops()?;
         let in_flight = self.nodes_in_flight(&ops)?;
+        // The same, kept for the rest check (the planner takes `in_flight`).
+        let in_flight_now = in_flight.clone();
         let echoes = self.possible_own_echoes(&ops)?;
         // The names on disk that operations in flight are about to take.
         let mut claimed = BTreeMap::new();
@@ -284,12 +286,27 @@ impl<S: Store> Engine<S> {
                 .clash_not_decided
                 .clone_from(&self.clash_not_decided);
             if quiet && !self.rest_checked {
-                let waiting = self.store.waiting(usize::MAX)?;
+                // An item an operation of the journal acts on is that
+                // operation's until it ends (its outcome decides it again):
+                // asked here, the planner answers "busy", which is no
+                // answer about its wait or its listing (a download waiting
+                // for its retry lost its listing so: seed 21045's scene).
+                let waiting: Vec<NodeId> = self
+                    .store
+                    .waiting(usize::MAX)?
+                    .into_iter()
+                    .filter(|n| !in_flight_now.contains(n))
+                    .collect();
+                let listed_now: BTreeMap<NodeId, ProblemKind> = listed
+                    .iter()
+                    .filter(|(n, _)| !in_flight_now.contains(n))
+                    .map(|(n, k)| (*n, *k))
+                    .collect();
                 rest_wakes = Self::decided_otherwise_at_rest(
                     &self.store,
                     &planner,
                     &waiting,
-                    &listed,
+                    &listed_now,
                     &self.plan_listed,
                     &mounts,
                 )?;

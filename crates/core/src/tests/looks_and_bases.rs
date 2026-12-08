@@ -207,9 +207,12 @@ fn a_new_folder_moved_before_its_making_is_made_where_it_is() {
             e.wait_remote(&mut w.env(), 0).expect("ok");
         }
     }
-    // The person moves it; the watcher says nothing.
+    // The person moves it; the watcher says nothing until the step has
+    // run, and then that it lost events (a scan of everything).
     w.fs.rename(&["n3"], &["d", "n3"]);
     let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    e.notify(Event::WatcherOverflow);
     settle(&mut w, &mut e);
     let asked = &w.remote.log[from..];
     assert_eq!(
@@ -220,5 +223,109 @@ fn a_new_folder_moved_before_its_making_is_made_where_it_is() {
     assert!(!asked.iter().any(|r| r.starts_with("move")), "{asked:?}");
     assert!(w.remote.id_at(&["d", "n3"]).is_some());
     assert!(w.remote.id_at(&["n3"]).is_none());
+    assert_converged(&w, &e);
+}
+
+/// The kill stage of the end-to-end runs (2026-12-08, the stages run on
+/// the bench machine): a new folder made on Hearth, a file's creation in it sent
+/// and its answer lost to a kill, and the person meanwhile moves the
+/// folder into folders just made. The next life must carry the folder's
+/// move to Hearth: the folder is the same item at its new place, never
+/// left on Hearth at the place it left (it was, and came back to the
+/// devices as an empty folder nobody had).
+#[test]
+fn a_new_folder_moved_into_new_folders_across_a_kill_is_moved_on_hearth() {
+    let (mut w, mut e) = synced(7106, VolumeRules::LINUX, &[(&["k", "a.txt"], b"a")]);
+    w.fs.mkdir_all(&["k", "f"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "k",
+    ])));
+    let mut steps = 0;
+    while w.remote.id_at(&["k", "f"]).is_none() {
+        steps += 1;
+        assert!(steps < BOUND, "the folder was never made");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    w.fs.write(&["k", "f", "in.dat"], b"inside");
+    w.remote
+        .faults
+        .push_back(crate::testkit::Fault::LoseAnswerTo("create_file".into()));
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "k", "f",
+    ])));
+    let mut steps = 0;
+    while !w.remote.log.iter().any(|r| r == "create_file") {
+        steps += 1;
+        assert!(steps < BOUND, "the file's creation was never sent");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    // The person moves the folder into folders just made; then the
+    // process is killed (the store keeps every batch).
+    w.fs.mkdir_all(&["k", "n1", "n2"]);
+    w.fs.rename(&["k", "f"], &["k", "n1", "n2", "g"]);
+    let store = e.into_store();
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert!(
+        w.remote.id_at(&["k", "f"]).is_none(),
+        "left at the place it left"
+    );
+    assert!(!w.fs.exists(&["k", "f"]), "came back to the device");
+    assert_eq!(
+        w.remote
+            .read_path(&["k", "n1", "n2", "g", "in.dat"])
+            .as_deref(),
+        Some(&b"inside"[..])
+    );
+    assert_converged(&w, &e);
+}
+
+/// The kill stage of the end-to-end runs (2026-12-08, twice): a folder's
+/// rename journalled, the person then removes the folder with everything
+/// in it, and the process is killed before the move is sent. The next
+/// life looks before it sends the move: the folder is gone, so nothing
+/// is moved on Hearth and the folder's removal goes there. Moved first,
+/// the folder was a change made on Hearth after the removal, and came
+/// back to every device empty.
+#[test]
+fn a_folder_removed_after_its_rename_was_journalled_is_not_moved_on_hearth() {
+    let (mut w, mut e) = synced(
+        7107,
+        VolumeRules::LINUX,
+        &[(&["k", "f", "a.txt"], b"a"), (&["k", "keep.txt"], b"k")],
+    );
+    w.fs.rename(&["k", "f"], &["k", "g"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "k",
+    ])));
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("readable")
+        .iter()
+        .any(|o| o.kind == crate::tree::OpKind::MoveRemote)
+    {
+        steps += 1;
+        assert!(steps < BOUND, "the move was never planned");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    // Removed with everything in it, no news of it; then a kill.
+    w.fs.remove(&["k", "g"]);
+    let store = e.into_store();
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    let asked = &w.remote.log[from..];
+    assert!(!asked.iter().any(|r| r == "move"), "{asked:?}");
+    assert!(w.remote.id_at(&["k", "f"]).is_none(), "{asked:?}");
+    assert!(w.remote.id_at(&["k", "g"]).is_none(), "{asked:?}");
+    assert!(!w.fs.exists(&["k", "g"]) && !w.fs.exists(&["k", "f"]));
     assert_converged(&w, &e);
 }

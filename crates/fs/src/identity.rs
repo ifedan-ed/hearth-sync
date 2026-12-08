@@ -18,7 +18,7 @@
 //!   never a guess.
 //! - The file number is the whole number the system has: device and inode
 //!   on Linux and macOS, the volume serial number and the 128-bit file id
-//!   on Windows (the 64-bit index is not unique on ReFS).
+//!   on Windows (the 64-bit index is not unique on `ReFS`).
 //!
 //! What this does not do, because it needs the sync root: an item on
 //! another device than the root, or the root of a mount, is `Special` to
@@ -51,9 +51,7 @@ fn ns(sec: i64, nsec: i64) -> i64 {
 /// A link's target as text, for the problem list; empty when it cannot be
 /// read (the link went away since the look).
 fn link_target(path: &Path) -> String {
-    std::fs::read_link(path)
-        .map(|t| t.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    std::fs::read_link(path).map_or_else(|_| String::new(), |t| t.to_string_lossy().into_owned())
 }
 
 /// The one conversion of a Linux statx answer into `Meta`, for

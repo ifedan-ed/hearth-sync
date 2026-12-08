@@ -137,10 +137,15 @@ impl<D: Fs> Fs for TracedDisk<D> {
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.inner.sync_dir(path)
     }
+    // The trace passes the engine's own call on to the disk, which is where
+    // its look was made (clippy.toml forbids the call elsewhere).
+    #[allow(clippy::disallowed_methods)]
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
         let r = self.inner.rename_noreplace(from, to);
         self.note(&format!("rename {from:?} -> {to:?}"), r)
     }
+    // As `rename_noreplace`: the engine's own call, passed on.
+    #[allow(clippy::disallowed_methods)]
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
         let r = self.inner.exchange(a, b);
         self.note(&format!("exchange {a:?} <-> {b:?}"), r)

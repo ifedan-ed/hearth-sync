@@ -147,7 +147,7 @@ fn rc18_a_version_18_journal_with_counted_operations_runs_on() {
         "RC18 M journal after the migration: {:?}",
         ops.iter().map(|o| (o.kind, o.state)).collect::<Vec<_>>()
     );
-    assert!(!ops.is_empty());
+    assert_ne!(ops.len(), 0, "the journal is kept");
     let mut e = Engine::new(s, World::config(VolumeRules::LINUX)).expect("ok");
     let r = run_to_idle(&mut e, &mut w, 20_000).expect("ok");
     let obs = e.observe().expect("ok");

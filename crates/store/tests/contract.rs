@@ -7,6 +7,8 @@
 // 15). It moves into the workspace's lint table once every crate is clean.
 #![warn(clippy::pedantic)]
 
+use std::fmt::Write as _;
+
 use hearth_sync_core::engine::Engine;
 use hearth_sync_core::ids::{MountId, NodeId};
 use hearth_sync_core::names::VolumeRules;
@@ -317,6 +319,8 @@ fn has_counted_in(path: &std::path::Path) -> bool {
 /// current schema with every other row kept and the guard's tables and
 /// column gone (version 20). A second opening changes nothing.
 #[test]
+// One table of versions and the one loop over it, kept together.
+#[allow(clippy::too_many_lines)]
 fn every_version_with_the_old_guards_rows_migrates_with_them_gone() {
     use hearth_sync_core::ids::OpId;
     use hearth_sync_core::tree::{OpRow, OpState};
@@ -478,21 +482,23 @@ fn a_version_19_database_migrates_with_the_trash_codes_gone() {
         // Operations in the old states 7 (to the computer's trash), 8
         // (restoring) and 9 (interrupted); listings of the old kinds 19
         // (no space), 20 (no trash) and 21 (another volume), each by node.
+        // (Writing into a String cannot fail.)
         let mut sql = String::new();
         for (id, state) in [(1, 7), (2, 8), (3, 9), (4, 4)] {
-            sql.push_str(&format!(
+            let _ = write!(
+                sql,
                 "INSERT INTO op(id, kind, node, state, attempt, created_ns) VALUES ({id}, 4, {id}, {state}, 0, 1);"
-            ));
+            );
         }
         for (node, kind) in [(1_u64, 19), (2, 20), (3, 21)] {
-            let subject: String = node
-                .to_be_bytes()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            sql.push_str(&format!(
+            let subject = node.to_be_bytes().iter().fold(String::new(), |mut hex, b| {
+                let _ = write!(hex, "{b:02x}");
+                hex
+            });
+            let _ = write!(
+                sql,
                 "INSERT INTO problem VALUES (0, x'{subject}', {kind}, 'r', 1, 1, 1);"
-            ));
+            );
         }
         c.execute_batch(&format!(
             "{sql} DELETE FROM dirty; PRAGMA user_version = 19;"

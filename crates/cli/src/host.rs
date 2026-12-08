@@ -216,8 +216,7 @@ impl SystemClock {
     fn new() -> SystemClock {
         SystemClock {
             boot_id: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-                .map(|s| s.trim().to_owned())
-                .unwrap_or_default(),
+                .map_or_else(|_| String::new(), |s| s.trim().to_owned()),
         }
     }
 }
@@ -937,12 +936,11 @@ impl<S: Store> Host<S> {
         let home_dir = self.home.dir().display().to_string();
         let failing = |more: &str| {
             CliError::new(format!(
-                "the state database in {} keeps failing ({more}). Syncing has stopped; nothing \
+                "the state database in {home_dir} keeps failing ({more}). Syncing has stopped; nothing \
                  in the synced folder or on Hearth was changed by this. Check the disk that \
                  holds it (space, rights, errors). The database is only a cache: if it is \
                  damaged, `hearth-sync disconnect --forget` and connecting again builds a new \
-                 one, comparing everything by content.",
-                home_dir
+                 one, comparing everything by content."
             ))
         };
         if again {

@@ -1,8 +1,13 @@
 //! Tests of the Linux file system on a real folder: each call, the root
 //! guard, the refusals that keep the engine inside the root, and the
 //! watcher. (The volume probe has its own real-disk test,
-//! tests/real_disk_probe.rs.) They run on whatever file system the build directory is on
-//! (ext4, xfs or btrfs on the build machines and CI).
+//! `tests/real_disk_probe.rs`.) They run on whatever file system the build
+//! directory is on (ext4, xfs or btrfs on the build machines and CI).
+//!
+//! These tests call the disk's two moving calls themselves: they are the
+//! calls under test (clippy.toml forbids them in the engine outside its
+//! looks, not in the layer that implements them).
+#![allow(clippy::disallowed_methods)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
