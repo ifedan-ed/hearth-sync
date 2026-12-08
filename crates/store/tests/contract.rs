@@ -84,7 +84,7 @@ fn a_file_database_survives_reopening() {
     let path = dir.0.join("state.db");
     {
         let mut s = SqliteStore::open(&path).expect("opens");
-        assert_eq!(s.schema_version().expect("ok"), 20);
+        assert_eq!(s.schema_version().expect("ok"), 21);
         s.apply(vec![Write::PutMeta(MetaKey::InstanceId, "x".into())])
             .expect("applies");
     }
@@ -138,7 +138,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
         .expect("a version 1 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 20);
+    assert_eq!(s.schema_version().expect("ok"), 21);
     let mounts = s.mounts().expect("ok");
     assert_eq!(mounts.len(), 1);
     assert_eq!(mounts[0].owner, "");
@@ -181,7 +181,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
     // A second opening changes nothing.
     drop(s);
     let s = SqliteStore::open(&path).expect("reopens");
-    assert_eq!(s.schema_version().expect("ok"), 20);
+    assert_eq!(s.schema_version().expect("ok"), 21);
 }
 
 /// A database of schema version 6 (no `SwapRemote` yet: the step aside
@@ -223,7 +223,7 @@ fn a_version_6_database_migrates_with_no_swap_members() {
             .expect("a version 6 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 20);
+    assert_eq!(s.schema_version().expect("ok"), 21);
     assert_eq!(s.ops().expect("ok"), vec![op]);
     assert_eq!(
         s.swap_members(OpId(3)).expect("ok"),
@@ -435,7 +435,7 @@ fn every_version_with_the_old_guards_rows_migrates_with_them_gone() {
         for opening in ["migrates", "reopens"] {
             let s =
                 SqliteStore::open(&path).unwrap_or_else(|e| panic!("{version} {opening}: {e:?}"));
-            assert_eq!(s.schema_version().expect("ok"), 20, "{version} {opening}");
+            assert_eq!(s.schema_version().expect("ok"), 21, "{version} {opening}");
             assert_eq!(
                 conformance::dump(&s),
                 kept,
@@ -506,7 +506,7 @@ fn a_version_19_database_migrates_with_the_trash_codes_gone() {
         .expect("a version 19 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 20);
+    assert_eq!(s.schema_version().expect("ok"), 21);
     let states: Vec<_> = s
         .ops()
         .expect("ok")
@@ -603,7 +603,7 @@ fn a_version_8_database_migrates_with_its_birth_times_unread() {
             .expect("a version 8 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 20);
+    assert_eq!(s.schema_version().expect("ok"), 21);
     let read = |s: &SqliteStore| s.node(NodeId(1)).expect("ok").and_then(|r| r.local);
     assert_eq!(read(&s), Some(row(None)));
     s.apply(vec![Write::PutLocal(row(Some(1_795_000_000_000_000_000)))])
@@ -652,7 +652,7 @@ fn a_version_10_database_migrates_with_its_rows_and_new_indexes() {
         current
     };
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 20);
+    assert_eq!(s.schema_version().expect("ok"), 21);
     let c = rusqlite::Connection::open(&path).expect("opens");
     assert_eq!(index_names(&c), before, "the indexes of a new database");
     assert_eq!(conformance::dump(&s), rows, "every row kept");
@@ -691,7 +691,7 @@ fn a_version_11_database_migrates_with_its_remote_pictures_from_the_feed() {
             .expect("a version 11 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 20);
+    assert_eq!(s.schema_version().expect("ok"), 21);
     let pictures = |s: &SqliteStore| -> Vec<_> {
         s.all_nodes()
             .expect("ok")
@@ -739,7 +739,7 @@ fn a_version_12_database_migrates_with_its_bases_unmarked() {
             .expect("a version 12 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 20);
+    assert_eq!(s.schema_version().expect("ok"), 21);
     assert_eq!(conformance::dump(&s), rows, "every row kept, unmarked");
     let mut base = s
         .all_nodes()
@@ -782,7 +782,7 @@ fn a_version_9_database_migrates_with_its_session_tag() {
                 .expect("a version 9 database");
         }
         let s = SqliteStore::open(&path).expect("migrates");
-        assert_eq!(s.schema_version().expect("ok"), 20);
+        assert_eq!(s.schema_version().expect("ok"), 21);
         assert_eq!(
             s.meta(MetaKey::SessionTag).expect("ok").as_deref(),
             marker.map(|_| "0123456789abcdef"),
@@ -844,7 +844,7 @@ fn a_version_15_database_migrates_and_its_next_start_records_the_volume_facts() 
             .expect("a version 15 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 20);
+    assert_eq!(s.schema_version().expect("ok"), 21);
     assert_eq!(s.meta(MetaKey::VolumeFacts).expect("ok"), None);
     let mut e = Engine::new(s, World::config(VolumeRules::LINUX)).expect("ok");
     w.remote.client_write(&["b.txt"], b"b");
@@ -860,9 +860,71 @@ fn a_version_15_database_migrates_and_its_next_start_records_the_volume_facts() 
         )
     );
     drop(e);
-    assert!(rusqlite_set_version(&path, 21));
+    assert!(rusqlite_set_version(&path, 22));
     assert!(
         matches!(SqliteStore::open(&path), Err(StoreError::Corrupt(_))),
         "a database of a newer schema is refused"
     );
+}
+
+/// Version 21 (phase 2): a version 20 database, without the transfer's
+/// `blocks` column, migrates with its transfer kept as a whole-file one;
+/// a block transfer written after is read back as one.
+#[test]
+fn a_version_20_transfer_migrates_as_a_whole_file_one() {
+    use hearth_sync_core::ids::OpId;
+    use hearth_sync_core::tree::{OpRow, OpState, TransferRow};
+    let dir = Scratch::new("migrate-20-21");
+    let path = dir.0.join("state.db");
+    let op = |id: u64| OpRow {
+        id: OpId(id),
+        kind: OpKind::Upload,
+        node: NodeId(1),
+        state: OpState::Transferring,
+        attempt: 0,
+        next_try_ns: None,
+        condition: None,
+        target_parent: None,
+        target_name: None,
+        expect_hash: None,
+        created_ns: 1,
+    };
+    let transfer = |id: u64, blocks: bool| TransferRow {
+        op: OpId(id),
+        temp: None,
+        upload_id: Some(format!("u1-{id}")),
+        total: 9 << 20,
+        chunk_size: 0,
+        done: 0,
+        expect_etag: None,
+        new_file_id: None,
+        aside: None,
+        blocks,
+    };
+    {
+        let mut s = SqliteStore::open(&path).expect("opens");
+        s.apply(vec![
+            Write::PutNode(NodeId(1), MountId("home".into())),
+            Write::PutOp(op(1)),
+            Write::PutTransfer(transfer(1, false)),
+        ])
+        .expect("applies");
+    }
+    {
+        let c = rusqlite::Connection::open(&path).expect("opens");
+        c.execute_batch("ALTER TABLE transfer DROP COLUMN blocks; PRAGMA user_version = 20;")
+            .expect("a version 20 database");
+    }
+    let mut s = SqliteStore::open(&path).expect("migrates");
+    assert_eq!(s.schema_version().expect("ok"), 21);
+    assert_eq!(
+        s.transfer(OpId(1)).expect("reads"),
+        Some(transfer(1, false))
+    );
+    s.apply(vec![
+        Write::PutOp(op(2)),
+        Write::PutTransfer(transfer(2, true)),
+    ])
+    .expect("applies");
+    assert_eq!(s.transfer(OpId(2)).expect("reads"), Some(transfer(2, true)));
 }

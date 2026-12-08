@@ -407,9 +407,10 @@ pub fn i9_conflict_copies(obs: &Observation, copies: &[ConflictRow]) -> Vec<Viol
 /// root that is on Hearth only and waits at the place of a listed folder
 /// of the person's (the held-folder ruling: that folder's one listing
 /// covers everything waiting on it, the mount's root and what is below it
-/// included). Nothing else is covered by a place: Hearth's file at the
-/// place of a listed file of the device's is a download owed, and unlisted
-/// (E66).
+/// included), and a new item of the device's at the place on Hearth a
+/// listed item still holds (seed 31239). Nothing else is covered by a
+/// place: Hearth's file at the place of a listed file of the device's is
+/// a download owed, and unlisted (E66).
 fn listed_nodes(obs: &Observation) -> BTreeSet<NodeId> {
     let mut listed: BTreeSet<NodeId> = obs.problems.iter().filter_map(|p| p.node).collect();
     let paths: BTreeSet<&str> = obs.problems.iter().map(|p| p.path.as_str()).collect();
@@ -421,6 +422,38 @@ fn listed_nodes(obs: &Observation) -> BTreeSet<NodeId> {
                 .as_ref()
                 .is_some_and(|p| paths.contains(p.join("/").as_str()))
         {
+            listed.insert(n.node);
+        }
+    }
+    // A new item of the device's at the place a listed item still holds
+    // on Hearth (its removal there refused: locked, no right): Hearth's
+    // name is the listed item's until that changes, so the new one waits
+    // on it, and the one listing names the place (the simulator's seed
+    // 31239: a file replaced by another while Hearth's is locked).
+    let remote_ids: BTreeMap<NodeId, &RemoteId> = obs
+        .nodes
+        .iter()
+        .filter_map(|n| n.remote.as_ref().map(|r| (n.node, &r.id)))
+        .collect();
+    let holders: Vec<&NodeView> = obs
+        .nodes
+        .iter()
+        .filter(|n| listed.contains(&n.node) && n.local.is_none())
+        .collect();
+    for n in &obs.nodes {
+        let (Some(l), None, None) = (&n.local, &n.remote, &n.synced) else {
+            continue;
+        };
+        let name = l.name.as_str().map(to_nfc);
+        let held = holders.iter().any(|h| {
+            h.mount == n.mount
+                && h.remote.as_ref().is_some_and(|r| {
+                    name.as_deref() == Some(r.name.as_str())
+                        && r.parent.is_some()
+                        && l.parent.and_then(|p| remote_ids.get(&p).copied()) == r.parent.as_ref()
+                })
+        });
+        if held {
             listed.insert(n.node);
         }
     }

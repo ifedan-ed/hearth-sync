@@ -19,6 +19,7 @@
 #   HEARTH_E2E_USER           the account's username
 #   HEARTH_E2E_PASSWORD_FILE  a file holding its password
 #   HEARTH_E2E_SERVER         the server program (for `hearth user ...`)
+#   HEARTH_E2E_FILES          the server's file store (plain files on disk)
 #
 # WORK must be on a disk, not a memory file system: the server keeps the
 # uploaded files there.
@@ -113,6 +114,7 @@ head -c 18 /dev/urandom | base64 | tr -d '/+=' > "$work/password"
 
 export HEARTH_E2E_URL="http://localhost:$port" HEARTH_E2E_USER=synce2e
 export HEARTH_E2E_PASSWORD_FILE="$work/password" HEARTH_E2E_SERVER="$work/hearth"
+export HEARTH_E2E_FILES="$work/files"
 status=0
 "$@" || status=$?
 if [ "$status" != 0 ]; then

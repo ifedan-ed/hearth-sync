@@ -32,8 +32,9 @@ use std::fmt;
 
 use hearth_sync_core::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    Change, ChangesPage, Details, E2eePolicy, Entry, EntryInfo, FinishAnswer, GoneReason, HaveHash,
-    Hello, Limits, Lock, MountInfo, Mounts, TreePage, UploadSession, UploadState, WaitAnswer,
+    BlocksLimits, BlocksSession, Change, ChangesPage, Details, E2eePolicy, Entry, EntryInfo,
+    FinishAnswer, GoneReason, HaveHash, Hello, Limits, Lock, ManifestAnswer, MountInfo, Mounts,
+    TreePage, UploadSession, UploadState, WaitAnswer,
 };
 use serde::Deserialize;
 
@@ -253,6 +254,12 @@ struct WLimits {
     /// How often the token is rotated (3.4). A server that does not name
     /// it asks for no rotation.
     token_rotate_days: Option<u32>,
+    /// Block transfer's limits (21.2): named only by a server that offers
+    /// the feature.
+    blocks_chunker: Option<String>,
+    blocks_min_file: Option<u64>,
+    blocks_chunks_max: Option<usize>,
+    blocks_sources_max: Option<usize>,
 }
 
 /// What hello says: the core's part, and the one limit this crate keeps
@@ -270,6 +277,27 @@ impl WHello {
             return bad("not an instance id", &self.instance_id);
         }
         let l = self.limits;
+        // Block transfer only where the feature is listed, the chunker is
+        // the one this client speaks, and the limits allow any file
+        // (21.2: a client that does not implement the chunker does not
+        // use the feature; limits of 0 would let no file through).
+        let blocks = match (
+            self.features.iter().any(|f| f == "blocks"),
+            l.blocks_chunker.as_deref(),
+            l.blocks_min_file,
+            l.blocks_chunks_max,
+        ) {
+            (true, Some(hearth_sync_chunk::cdc1::NAME), Some(min_file), Some(chunks_max))
+                if min_file > 0 && chunks_max > 0 =>
+            {
+                Some(BlocksLimits {
+                    min_file,
+                    chunks_max,
+                    sources_max: l.blocks_sources_max.unwrap_or(0),
+                })
+            }
+            _ => None,
+        };
         Ok(HelloRead {
             hello: Hello {
                 instance_id: self.instance_id,
@@ -287,6 +315,7 @@ impl WHello {
                     name_bytes_max: l.name_bytes_max,
                     hashes_max: l.hashes_max,
                     gone_days: l.gone_days,
+                    blocks,
                 },
             },
             token_rotate_days: l.token_rotate_days,
@@ -629,6 +658,95 @@ impl WUploadAnswer {
     }
 }
 
+/// `{"upload": {...}}` of a block session (21.5, 21.7).
+#[derive(Debug, Deserialize)]
+pub(crate) struct WBlocksAnswer {
+    upload: WBlocksUpload,
+}
+
+#[derive(Debug, Deserialize)]
+struct WBlocksUpload {
+    id: String,
+    state: String,
+    #[serde(default)]
+    need: Vec<u64>,
+    entry: Option<WEntry>,
+}
+
+impl WBlocksAnswer {
+    /// The core's block session, which must be the one asked for.
+    pub(crate) fn read(self, id: &str) -> WireResult<BlocksSession> {
+        let u = self.upload;
+        if u.id != id {
+            return bad("another upload than the one asked for", &u.id);
+        }
+        let state = match u.state.as_str() {
+            "open" => UploadState::Open,
+            "finishing" => UploadState::Finishing,
+            "finished" => match u.entry {
+                Some(e) => UploadState::Finished(e.read()?),
+                None => return bad("a finished upload without its entry", &u.id),
+            },
+            other => return bad("not an upload state", other),
+        };
+        let mut need = u.need;
+        need.sort_unstable();
+        need.dedup();
+        Ok(BlocksSession {
+            id: u.id,
+            state,
+            need,
+        })
+    }
+}
+
+/// The answer of `GET /sync/files/{id}/manifest` (21.8): the manifest
+/// (200) or `{"state": "computing"}` (202). The manifest is taken as sent;
+/// the engine checks it (step 0).
+#[derive(Debug, Deserialize)]
+pub(crate) struct WManifestAnswer {
+    id: Option<String>,
+    etag: Option<String>,
+    manifest: Option<WManifest>,
+    state: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WManifest {
+    chunker: String,
+    size: u64,
+    hash: String,
+    hashes: Vec<String>,
+    sizes: Vec<u64>,
+}
+
+impl WManifestAnswer {
+    /// The core's answer; `status` is the HTTP status.
+    pub(crate) fn read(self, status: u16) -> WireResult<ManifestAnswer> {
+        match (
+            status,
+            self.id,
+            self.etag,
+            self.manifest,
+            self.state.as_deref(),
+        ) {
+            (200, Some(id), Some(etag), Some(m), _) => Ok(ManifestAnswer::Ready {
+                id: remote_id(&id)?,
+                etag: Etag(etag),
+                manifest: hearth_sync_chunk::ManifestParts {
+                    chunker: m.chunker,
+                    size: m.size,
+                    hash: m.hash,
+                    hashes: m.hashes,
+                    sizes: m.sizes,
+                },
+            }),
+            (202, _, _, None, Some("computing")) => Ok(ManifestAnswer::Computing),
+            _ => bad("not a manifest answer for status", &status.to_string()),
+        }
+    }
+}
+
 /// The body of a finish's answer: the entry (200, 201) or the state (202).
 #[derive(Debug, Deserialize)]
 pub(crate) struct WFinish {
@@ -704,6 +822,9 @@ struct WDetails {
     lock: Option<WLock>,
     #[serde(default)]
     missing: Vec<u64>,
+    /// The chunks a block finish still needs (409 `blocks_missing`, 21.7).
+    #[serde(default)]
+    need: Vec<u64>,
     /// The mount whose storage is down (503 `unavailable`, R31).
     mount: Option<String>,
     /// Whose quota is full (507 `quota`, 14.2).
@@ -726,7 +847,11 @@ impl WProblem {
             failed: d.failed,
             reason: d.reason,
             lock: d.lock.map(WLock::read),
-            missing: d.missing,
+            missing: if d.missing.is_empty() {
+                d.need
+            } else {
+                d.missing
+            },
             mount: d.mount.as_deref().map(mount_id).transpose()?,
             owner: d.owner,
             condition: d.condition,

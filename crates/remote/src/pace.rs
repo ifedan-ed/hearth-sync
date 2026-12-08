@@ -59,7 +59,9 @@ impl Pace {
         if bytes == 0 {
             return;
         }
-        let takes = Duration::from_secs_f64(bytes as f64 / limit as f64);
+        // In whole nanoseconds, so no float rounds a large count.
+        let ns = u128::from(bytes) * 1_000_000_000 / u128::from(limit);
+        let takes = Duration::from_nanos(u64::try_from(ns).unwrap_or(u64::MAX));
         let from = self.free_at.map_or(now, |t| t.max(now));
         self.free_at = Some(from + takes);
     }
@@ -81,13 +83,19 @@ mod tests {
         p.set(Some(1 << 20));
         p.moved(4 << 20, t0);
         let w = p.wait_at(t0);
-        assert!(w >= Duration::from_millis(3990) && w <= Duration::from_millis(4010), "{w:?}");
+        assert!(
+            w >= Duration::from_millis(3990) && w <= Duration::from_millis(4010),
+            "{w:?}"
+        );
         // A minute later: no credit, the next moves are paced from then.
         let later = t0 + Duration::from_secs(60);
         assert_eq!(p.wait_at(later), Duration::ZERO);
         p.moved(1 << 20, later);
         let w = p.wait_at(later);
-        assert!(w >= Duration::from_millis(990) && w <= Duration::from_millis(1010), "{w:?}");
+        assert!(
+            w >= Duration::from_millis(990) && w <= Duration::from_millis(1010),
+            "{w:?}"
+        );
         p.set(None);
         assert_eq!(p.wait_at(later), Duration::ZERO);
     }

@@ -2,6 +2,60 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-08: Linux at full size (phase 2 of Hearth's docs/plans/sync-real-folders.md)
+
+- One mass-removal question a run (the coordinator, 2026-12-08). "Go
+  on" carries every removal of the run it was given in, however the
+  journal's passes cut them, until the engine rests
+  (`Engine::mass_run_let_go`, cleared at rest with `run_removals`).
+  Removals read before the rest are the same run's; after it, a new run
+  may be asked about again. Nextcloud's client asks the same way.
+- Block transfer (contract 21) in the engine, `engine/exec/blocks.rs`.
+  Upload: the file is cut while it is read, one `range_size` piece a
+  step, and the cut's whole-file hash must be the scan's (10.4); only the
+  chunks Hearth names are sent, each read and hashed again as it goes.
+  The manifest lives in memory only: after a restart the file is cut
+  again and Hearth's status says what it still needs (the transfer row
+  says the session is a block one: schema 21's `transfer.blocks`).
+  Download: only for a file the device holds an earlier version of
+  (21.8: "for a file it holds no earlier version of, it does not ask at
+  all"); Hearth's manifest is checked by step 0, the old version is cut,
+  and each chunk is taken from it only when its bytes, read at that
+  moment, hash as the manifest says; the rest come as ranges, neighbours
+  joined up to `range_size`. Everything is written in order into the
+  download's temporary file, so `done`, the resume and the whole-file
+  check before the swap are those of a ranged download. Every refusal of
+  the feature's own (`blocks_unsupported`, `manifest_invalid`, two
+  `blocks_missing`, a finish's `hash_mismatch`, a manifest not to be
+  used, a fetched chunk wrong twice) sends the file whole and lists
+  nothing. No `sources`: only the target's mount is looked in.
+- The simulated Hearth offers blocks with `blocksMinFile` at its
+  one-request limit (16 KiB), so its larger contents (one in eight) move
+  by blocks; each is one chunk under `cdc1`. A block session there is an
+  upload session with a manifest, so every judge of sessions reads it.
+- Bandwidth limits pace whole requests (crates/remote `pace`): a request
+  that moves file content waits as long as the content moved before it
+  takes at the limit; a quiet time earns no credit. One setting each
+  (`upload_kib`, `download_kib`; `hearth-sync limits`); none means none.
+  429 and 503 are the engine's backoff with `Retry-After` as before.
+- `Expect: 100-continue` on file bodies of 1 MiB or more: an early 412
+  is read as that refusal, never as a lost answer (the test that allowed
+  either now asks for the refusal).
+- A status costs no read of every node (`Engine::summary`, the store's
+  `synced_counts`): at 200,000 files the full observation took seconds
+  of SQLite reads, and a status asked every two seconds (the end-to-end
+  script, a desktop app) starved the engine for over half an hour before
+  it had read its own folder. The full observation stays for the
+  folders list and the checks.
+- The systemd user unit is `crates/cli/systemd/hearth-sync.service`.
+- The 50 GiB proof runs device b in a container on the bench machine (its own
+  processes, mounts and network-facing line through its own relay; the
+  same disk and kernel). A kill of b's container is the reboot of its
+  machine; the page cache survives it, so it is not a power cut of the
+  disk. The large generated files are a quarter random so the bench machine's
+  compressing btrfs holds the three copies; every byte still moves,
+  is hashed and is cut.
+
 ## 2026-12-08: the Linux client on today's engine (phase 1 of Hearth's docs/plans/sync-real-folders.md)
 
 - The client follows the engine's simplification as it is: no layer of

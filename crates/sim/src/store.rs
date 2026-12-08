@@ -325,6 +325,9 @@ impl Store for SimStore {
     fn all_nodes(&self) -> StoreResult<Vec<NodeId>> {
         self.inner.all_nodes()
     }
+    fn synced_counts(&self) -> StoreResult<(u64, u64)> {
+        self.inner.synced_counts()
+    }
     fn ops(&self) -> StoreResult<Vec<OpRow>> {
         self.inner.ops()
     }

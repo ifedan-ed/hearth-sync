@@ -1715,7 +1715,7 @@ fn item_place(f: &StepFacts<'_>, l: &Logged) -> Option<String> {
 /// refusal, no create, copy or upload start for that path until the
 /// device has read Hearth (the feed, a listing or the entry).
 fn planned_again_after_exists(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
-    const NEW_FILE: [&str; 3] = ["create", "copy", "upload-start"];
+    const NEW_FILE: [&str; 4] = ["create", "copy", "upload-start", "blocks-start"];
     for l in f.requests {
         if matches!(l.name, "changes" | "tree" | "entry") {
             w.exists_refused.clear();
@@ -1866,7 +1866,8 @@ fn abort_after_a_refused_finish(w: &mut Witness, f: &StepFacts<'_>, out: &mut Ve
         if let Some(s) = &l.session
             && w.refused_finishes.contains_key(s)
         {
-            if l.name == "upload-abort" {
+            // A block session's abort is the same (21.7: one namespace).
+            if l.name == "upload-abort" || l.name == "blocks-abort" {
                 w.refused_finishes.remove(s);
             }
         } else if l.session.is_some() || l.write.is_some() {
@@ -1888,12 +1889,16 @@ fn abort_after_a_refused_finish(w: &mut Witness, f: &StepFacts<'_>, out: &mut Ve
                 ));
             }
         }
-        if l.name == "upload-finish"
+        // A block finish's `blocks_missing` is its `upload_incomplete`:
+        // the session stays open and the device sends what was named
+        // (21.7), so it is not a refusal for the target.
+        if (l.name == "upload-finish" || l.name == "blocks-finish")
             && let (Some(s), Outcome::Refused(status, code)) = (&l.session, &l.outcome)
             && (matches!(status, 412)
                 || (matches!(status, 404 | 409)
                     && code != "UploadGone"
-                    && code != "UploadIncomplete"))
+                    && code != "UploadIncomplete"
+                    && code != "BlocksMissing"))
         {
             w.refused_finishes.insert(s.clone(), l.path.clone());
         }

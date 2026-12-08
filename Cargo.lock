@@ -413,6 +413,7 @@ dependencies = [
 name = "hearth-sync-core"
 version = "0.0.0"
 dependencies = [
+ "hearth-sync-chunk",
  "proptest",
  "sha2",
  "unicode-normalization",
@@ -449,6 +450,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
+ "hearth-sync-chunk",
  "hearth-sync-core",
  "serde",
  "serde_json",
@@ -460,6 +462,7 @@ dependencies = [
 name = "hearth-sync-sim"
 version = "0.0.0"
 dependencies = [
+ "hearth-sync-chunk",
  "hearth-sync-core",
  "hearth-sync-model",
  "unicode-normalization",

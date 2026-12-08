@@ -444,6 +444,14 @@ pub trait Store {
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn all_nodes(&self) -> StoreResult<Vec<NodeId>>;
+    /// How many synced files and synced folders there are (a status's
+    /// counts: one query, not a read of every node; phase 2's budget at
+    /// 200,000 files).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read.
+    fn synced_counts(&self) -> StoreResult<(u64, u64)>;
     /// Every operation in flight.
     ///
     /// # Errors

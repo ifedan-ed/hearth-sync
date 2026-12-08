@@ -1504,7 +1504,9 @@ fn an_early_refusal_of_a_large_body_is_the_refusal() {
                 if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim_end().is_empty() {
                     break;
                 }
-                expect |= line.to_ascii_lowercase().starts_with("expect: 100-continue");
+                expect |= line
+                    .to_ascii_lowercase()
+                    .starts_with("expect: 100-continue");
             }
             assert!(expect, "a large body asks the server's word first");
             let body = r#"{"status":412,"code":"precondition","message":"changed","details":{"failed":"ifMatch"}}"#;
@@ -1549,4 +1551,162 @@ fn an_early_refusal_of_a_large_body_is_the_refusal() {
     );
     assert_eq!(e.code(), Some(&ErrorCode::Precondition), "{e}");
     assert_eq!(*connections.lock().unwrap(), 1, "sent once");
+}
+
+/// Block transfer (21): a hello that offers it with the chunker this
+/// client speaks gives its limits; another chunker, a missing limit or a
+/// server without the feature gives none.
+#[test]
+fn hello_offers_blocks_only_with_cdc1_and_its_limits() {
+    let body = |features: &str, extra: &str| {
+        format!(
+            r#"{{"instanceId":"{INSTANCE}","name":"Hearth","api":{{"min":1,"max":1}},
+            "features":[{features}],
+            "limits":{{"pageMax":1000,"waitMax":55,"bodyMax":52428800,"chunkMin":1048576,
+            "chunkMax":52428800,"chunksMax":10000,"uploadTtl":86400,"nameBytesMax":250,
+            "hashesMax":1000,"goneDays":90{extra}}},"time":1}}"#
+        )
+    };
+    let limits = r#","blocksChunker":"cdc1","blocksMinFile":8388609,"blocksChunksMax":100000,"blocksSourcesMax":8"#;
+    let cases = [
+        (r#""feed","blocks""#, limits.to_owned(), true),
+        (r#""feed""#, limits.to_owned(), false),
+        (r#""feed","blocks""#, limits.replace("cdc1", "cdc2"), false),
+        (
+            r#""feed","blocks""#,
+            limits.replace(r#","blocksMinFile":8388609"#, ""),
+            false,
+        ),
+    ];
+    for (features, extra, offered) in cases {
+        let text = body(features, &extra);
+        let server = Server::start(move |_| Reply::json(200, &text));
+        let hello = server.remote().hello().unwrap();
+        let expected = offered.then_some(hearth_sync_core::remote::BlocksLimits {
+            min_file: 8_388_609,
+            chunks_max: 100_000,
+            sources_max: 8,
+        });
+        assert_eq!(hello.limits.blocks, expected, "{features} {extra}");
+    }
+}
+
+/// A block upload (21.5, 21.7): the start carries the manifest and the
+/// condition, each chunk goes to its index with its hash, the status and
+/// the finish are the session's own, and a `blocks_missing` refusal
+/// names the chunks still needed.
+#[test]
+fn a_block_upload_carries_its_manifest_and_sends_chunks_by_index() {
+    let server = Server::start(|s| {
+        let path = s.target.as_str();
+        let open = |need: &str| {
+            format!(
+                r#"{{"upload":{{"id":"u_12345678","state":"open","kind":"blocks","need":{need},"expires":1}}}}"#
+            )
+        };
+        match (s.method.as_str(), path) {
+            ("POST", "/api/v1/sync/blocks/uploads") => Reply::json(201, &open("[0]")),
+            ("PUT", _) => Reply::json(200, r#"{"chunk":{"index":0,"size":4,"hash":"x"}}"#),
+            ("GET", _) => Reply::json(200, &open("[]")),
+            ("POST", _) => Reply::json(
+                409,
+                r#"{"status":409,"code":"blocks_missing","message":"m","details":{"need":[0]}}"#,
+            ),
+            _ => Reply::json(204, ""),
+        }
+    });
+    let mut r = server.remote();
+    let mut cut = hearth_sync_chunk::Chunker::new();
+    cut.update(b"test");
+    let manifest = hearth_sync_chunk::Manifest::build(
+        cut.finish(),
+        hearth_sync_chunk::Limits {
+            min_file: 1,
+            chunks_max: 10,
+        },
+    )
+    .unwrap();
+    let start = hearth_sync_core::remote::BlocksStart {
+        id: "u_12345678".into(),
+        target: UploadTarget::Replace {
+            file: RemoteId("812".into()),
+            condition: FileCondition::IfMatch(Etag("e1".into())),
+        },
+        manifest,
+        mtime_us: 5,
+        exec: false,
+    };
+    let session = r.blocks_start(&start, &Epochs::none()).unwrap();
+    assert_eq!(session.need, vec![0]);
+    r.blocks_chunk("u_12345678", 0, b"test", hash()).unwrap();
+    assert_eq!(
+        r.blocks_status("u_12345678").unwrap().need,
+        Vec::<u64>::new()
+    );
+    let e = r.blocks_finish("u_12345678", &Epochs::none()).unwrap_err();
+    assert_eq!(e.code(), Some(&ErrorCode::BlocksMissing));
+    let RemoteError::Api(a) = &e else {
+        panic!("{e}")
+    };
+    assert_eq!(a.details.missing, vec![0]);
+    r.blocks_abort("u_12345678").unwrap();
+    let seen = server.seen();
+    assert_eq!(
+        seen[0].json(),
+        serde_json::json!({"id":"u_12345678","target":{"file":"812"},"mtime":5,"exec":false,
+            "ifMatch":"e1","manifest":{"chunker":"cdc1","size":4,"hash":HASH,
+            "hashes":[HASH],"sizes":[4]}})
+    );
+    assert_eq!(
+        seen[1].target,
+        "/api/v1/sync/blocks/uploads/u_12345678/chunks/0"
+    );
+    assert_eq!(seen[1].header("x-hearth-hash"), Some(HASH));
+    assert_eq!(seen[2].target, "/api/v1/sync/blocks/uploads/u_12345678");
+    assert_eq!(
+        seen[3].target,
+        "/api/v1/sync/blocks/uploads/u_12345678/finish"
+    );
+    assert_eq!(seen[4].method, "DELETE");
+    assert_eq!(seen[4].target, "/api/v1/sync/blocks/uploads/u_12345678");
+}
+
+/// A manifest is asked for one version (`If-Match`) and given as sent
+/// (the engine checks it, 21.8 step 0); 202 is "not cut yet", and
+/// `blocks_unsupported` its own code.
+#[test]
+fn a_manifest_is_asked_for_one_version() {
+    let server = Server::start(|s| match s.header("if-match") {
+        Some("\"e1\"") => Reply::json(
+            200,
+            &format!(
+                r#"{{"id":"812","etag":"e1","manifest":{{"chunker":"cdc1","size":4,"hash":"{HASH}","hashes":["{HASH}"],"sizes":[4]}}}}"#
+            ),
+        ),
+        Some("\"e2\"") => Reply::json(202, r#"{"state":"computing"}"#).header("Retry-After", "5"),
+        _ => Reply::json(
+            409,
+            r#"{"status":409,"code":"blocks_unsupported","message":"m","details":{"reason":"small"}}"#,
+        ),
+    });
+    let mut r = server.remote();
+    let id = RemoteId("812".into());
+    match r.manifest(&id, &Etag("e1".into())).unwrap() {
+        hearth_sync_core::remote::ManifestAnswer::Ready {
+            id: got,
+            etag,
+            manifest,
+        } => {
+            assert_eq!((got, etag), (id.clone(), Etag("e1".into())));
+            assert_eq!((manifest.size, manifest.sizes), (4, vec![4]));
+        }
+        other @ hearth_sync_core::remote::ManifestAnswer::Computing => panic!("{other:?}"),
+    }
+    assert_eq!(
+        r.manifest(&id, &Etag("e2".into())).unwrap(),
+        hearth_sync_core::remote::ManifestAnswer::Computing
+    );
+    let e = r.manifest(&id, &Etag("e3".into())).unwrap_err();
+    assert_eq!(e.code(), Some(&ErrorCode::BlocksUnsupported));
+    assert_eq!(server.to("/api/v1/sync/files/812/manifest").len(), 3);
 }

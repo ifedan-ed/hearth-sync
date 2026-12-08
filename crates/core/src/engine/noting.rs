@@ -22,9 +22,9 @@
 
 use crate::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use crate::remote::{
-    ChangesPage, Entry, EntryInfo, Epochs, FileCondition, FinishAnswer, GoneReason, HaveHash,
-    Hello, Mounts, MoveRequest, ReadAnswer, Remote, RemoteResult, TreePage, UploadSession,
-    UploadStart, WaitAnswer,
+    BlocksSession, BlocksStart, ChangesPage, Entry, EntryInfo, Epochs, FileCondition, FinishAnswer,
+    GoneReason, HaveHash, Hello, ManifestAnswer, Mounts, MoveRequest, ReadAnswer, Remote,
+    RemoteResult, TreePage, UploadSession, UploadStart, WaitAnswer,
 };
 
 /// Hearth for one step, noting refused writes.
@@ -227,5 +227,38 @@ impl Remote for Noting<'_> {
 
     fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>> {
         self.inner.hashes_have(mount, hashes)
+    }
+
+    // Block transfer (21): the start and the finish are noted as the
+    // whole-file session's are (each may make the file); a chunk, a
+    // status, an abort and a manifest change no mount.
+    fn blocks_start(
+        &mut self,
+        start: &BlocksStart,
+        epochs: &Epochs,
+    ) -> RemoteResult<BlocksSession> {
+        let a = self.inner.blocks_start(start, epochs);
+        self.note(a)
+    }
+
+    fn blocks_chunk(&mut self, id: &str, index: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
+        self.inner.blocks_chunk(id, index, body, hash)
+    }
+
+    fn blocks_status(&mut self, id: &str) -> RemoteResult<BlocksSession> {
+        self.inner.blocks_status(id)
+    }
+
+    fn blocks_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
+        let a = self.inner.blocks_finish(id, epochs);
+        self.note(a)
+    }
+
+    fn blocks_abort(&mut self, id: &str) -> RemoteResult<()> {
+        self.inner.blocks_abort(id)
+    }
+
+    fn manifest(&mut self, id: &RemoteId, etag: &Etag) -> RemoteResult<ManifestAnswer> {
+        self.inner.manifest(id, etag)
     }
 }

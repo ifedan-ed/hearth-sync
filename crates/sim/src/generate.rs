@@ -144,6 +144,7 @@ pub fn names_scenarios() -> Vec<(String, Scenario)> {
             // Every name is tried on every volume: one the volume or
             // Hearth cannot hold is refused to the person too.
             acts_may_fail: true,
+            blocks: false,
         },
     ));
     for v in VolumeKind::SYNCED {
@@ -171,6 +172,7 @@ pub fn names_scenarios() -> Vec<(String, Scenario)> {
                 mounts: Vec::new(),
                 ops,
                 acts_may_fail: true,
+                blocks: false,
             },
         ));
     }
@@ -1550,6 +1552,10 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         mounts,
         ops: g.ops,
         acts_may_fail: false,
+        // Half the generated runs have Hearth offer block transfer. Drawn
+        // from a stream of its own, so a seed's acts are what they were
+        // before the choice existed.
+        blocks: SimRng::split(seed, "generate:blocks").chance(50),
     }
 }
 

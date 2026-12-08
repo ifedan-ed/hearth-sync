@@ -542,6 +542,18 @@ impl Store for SqliteStore {
         self.ids("SELECT id FROM node ORDER BY id", [])
     }
 
+    fn synced_counts(&self) -> StoreResult<(u64, u64)> {
+        let (files, folders): (i64, i64) = self
+            .conn
+            .prepare_cached(
+                "SELECT COALESCE(SUM(is_dir = 0), 0), COALESCE(SUM(is_dir <> 0), 0) FROM synced",
+            )
+            .map_err(sql_err)?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql_err)?;
+        Ok((uint(files, "count")?, uint(folders, "count")?))
+    }
+
     fn ops(&self) -> StoreResult<Vec<OpRow>> {
         self.op_rows(&format!("SELECT {OP_COLS} FROM op ORDER BY id"), [])
     }

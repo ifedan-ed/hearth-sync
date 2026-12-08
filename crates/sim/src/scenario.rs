@@ -805,6 +805,10 @@ pub struct Scenario {
     /// Every other named scenario must carry out each act it names
     /// (`RunConfig::require_acts`, review N25).
     pub acts_may_fail: bool,
+    /// Hearth offers block transfer (contract 21; the header's `hearth
+    /// blocks`). Off in every scenario written before it existed, so each
+    /// replays as it did.
+    pub blocks: bool,
 }
 
 /// Quotes a name: printable ASCII as is, `\\`, `\"`, everything else as
@@ -901,6 +905,9 @@ impl Scenario {
         let mut out = String::new();
         let _ = writeln!(out, "{HEADER}");
         let _ = writeln!(out, "seed {}", self.seed);
+        if self.blocks {
+            let _ = writeln!(out, "hearth blocks");
+        }
         for d in &self.devices {
             let _ = writeln!(
                 out,
@@ -943,6 +950,7 @@ impl Scenario {
             mounts: Vec::new(),
             ops: Vec::new(),
             acts_may_fail: false,
+            blocks: false,
         };
         let mut lines = text
             .lines()
@@ -979,6 +987,7 @@ impl Scenario {
                             .ok_or_else(|| at(format!("unknown volume {vol:?}")))?,
                         utc_offset: utc_offset(off).map_err(at)?,
                     }),
+                    ["hearth", "blocks"] => sc.blocks = true,
                     ["mount", path, rest @ ..] => {
                         sc.mounts
                             .push(parse_mount(path, rest, version).map_err(at)?);

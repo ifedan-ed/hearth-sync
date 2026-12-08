@@ -28,10 +28,10 @@ use std::fmt::Write as _;
 
 use crate::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use crate::remote::{
-    ApiError, Change, ChangesPage, Details, Entry, EntryInfo, Epochs, ErrorCode, FileCondition,
-    FinishAnswer, GoneReason, HaveHash, Hello, Limits, MountInfo, Mounts, MoveCondition,
-    MoveRequest, ReadAnswer, Remote, RemoteError, RemoteResult, TreePage, UploadSession,
-    UploadStart, UploadState, UploadTarget, WaitAnswer,
+    ApiError, BlocksSession, BlocksStart, Change, ChangesPage, Details, Entry, EntryInfo, Epochs,
+    ErrorCode, FileCondition, FinishAnswer, GoneReason, HaveHash, Hello, Limits, ManifestAnswer,
+    MountInfo, Mounts, MoveCondition, MoveRequest, ReadAnswer, Remote, RemoteError, RemoteResult,
+    TreePage, UploadSession, UploadStart, UploadState, UploadTarget, WaitAnswer,
 };
 
 #[derive(Clone, Debug)]
@@ -54,6 +54,15 @@ struct Session {
     /// The epochs the start carried: judged again at every finish (10.5).
     epochs: Epochs,
     chunks: BTreeMap<u64, Vec<u8>>,
+    finished: Option<Entry>,
+}
+
+/// A block session (21.5): its start and the chunks received, by index.
+#[derive(Clone, Debug)]
+struct BlockSession {
+    start: BlocksStart,
+    epochs: Epochs,
+    received: BTreeMap<u64, Vec<u8>>,
     finished: Option<Entry>,
 }
 
@@ -166,6 +175,11 @@ pub struct FakeRemote {
     next_id: u64,
     next_etag: u64,
     uploads: BTreeMap<String, Session>,
+    /// The open block sessions (21.5); one namespace with `uploads`.
+    block_uploads: BTreeMap<String, BlockSession>,
+    /// Block uploads' chunks received, for tests of what block transfer
+    /// saves (21).
+    pub blocks_sent: u64,
     /// The versions Hearth keeps of each entry, by the entry's id, oldest
     /// first. They are the entry's: they go to the trash with it, come
     /// back with its restore, and leave with it when it is removed for
@@ -276,6 +290,8 @@ impl FakeRemote {
             next_id: 100,
             next_etag: 1,
             uploads: BTreeMap::new(),
+            block_uploads: BTreeMap::new(),
+            blocks_sent: 0,
             versions: BTreeMap::new(),
             faults: VecDeque::new(),
             locked: BTreeMap::new(),
@@ -297,6 +313,7 @@ impl FakeRemote {
                 name_bytes_max: 250,
                 hashes_max: 1000,
                 gone_days: 90,
+                blocks: None,
             },
             e2ee_required: false,
             omit_home: false,
@@ -658,7 +675,12 @@ impl FakeRemote {
 
     /// The entries and place an upload session writes at.
     fn session_target(&self, id: &str) -> (Vec<RemoteId>, Vec<(RemoteId, String)>) {
-        match self.uploads.get(id).map(|x| &x.start.target) {
+        let target = self
+            .uploads
+            .get(id)
+            .map(|x| &x.start.target)
+            .or_else(|| self.block_uploads.get(id).map(|x| &x.start.target));
+        match target {
             Some(UploadTarget::Create { parent, name }) => {
                 (Vec::new(), vec![(parent.clone(), name.clone())])
             }
@@ -1527,7 +1549,30 @@ impl FakeRemote {
         }
         // A refused finish leaves the session open (10.5's table, R26):
         // nothing below removes it.
-        let entry = match &sess.start.target {
+        let entry = s.commit_upload(
+            &sess.start.target,
+            &body,
+            sess.start.mtime_us,
+            sess.start.exec,
+        )?;
+        if let Some(x) = s.uploads.get_mut(id) {
+            x.finished = Some(entry.clone());
+        }
+        Ok(FinishAnswer::Done(entry))
+    }
+
+    /// The one commit of an upload, whole or by blocks (8.2; 21.7 step
+    /// 2): the target's conditions, rights, storage and quota, then the
+    /// file made or its content replaced.
+    fn commit_upload(
+        &mut self,
+        target: &UploadTarget,
+        body: &[u8],
+        mtime_us: i64,
+        exec: bool,
+    ) -> RemoteResult<Entry> {
+        let s = self;
+        let entry = match target {
             UploadTarget::Create { parent, name } => {
                 let p = Self::parse_id(parent).ok_or_else(not_found)?;
                 s.check_folder(p)?;
@@ -1536,27 +1581,67 @@ impl FakeRemote {
                 }
                 s.check_up(p)?;
                 s.check_quota(p)?;
-                s.create(
-                    p,
-                    name,
-                    Kind::File,
-                    &body,
-                    sess.start.mtime_us,
-                    sess.start.exec,
-                )?
+                s.create(p, name, Kind::File, body, mtime_us, exec)?
             }
             UploadTarget::Replace { file, condition } => {
                 let i = Self::parse_id(file).ok_or_else(not_found)?;
                 s.check_file_condition(i, condition)?;
                 s.check_up(i)?;
                 s.check_quota(i)?;
-                s.set_content(i, &body, sess.start.mtime_us)
+                s.set_content(i, body, mtime_us)
             }
         };
-        if let Some(x) = s.uploads.get_mut(id) {
-            x.finished = Some(entry.clone());
+        Ok(entry)
+    }
+
+    /// The mount a block session's target is in.
+    fn target_mount(&self, target: &UploadTarget) -> Option<usize> {
+        let id = match target {
+            UploadTarget::Create { parent, .. } => parent,
+            UploadTarget::Replace { file, .. } => file,
+        };
+        Self::parse_id(id).and_then(|i| self.mount_of(i))
+    }
+
+    /// The bytes of each chunk hash found in the current files of a mount
+    /// (21.6: the target's mount only; no other source is named).
+    fn chunks_in_mount(&self, mount: Option<usize>) -> BTreeMap<Hash, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let Some(m) = mount else { return out };
+        for e in self.entries.values() {
+            if e.kind != Kind::File || !self.alive(e.id) || self.mount_of(e.id) != Some(m) {
+                continue;
+            }
+            let mut c = hearth_sync_chunk::Chunker::new();
+            c.update(&e.content);
+            for ch in c.finish().chunks {
+                let (Ok(a), Ok(b)) = (
+                    usize::try_from(ch.offset),
+                    usize::try_from(ch.offset + ch.size),
+                ) else {
+                    continue;
+                };
+                out.entry(Hash(*ch.hash.as_bytes()))
+                    .or_insert_with(|| e.content[a..b].to_vec());
+            }
         }
-        Ok(FinishAnswer::Done(entry))
+        out
+    }
+
+    /// The indexes a block session still needs (21.5: the first index of
+    /// each hash neither received nor found in the target's mount).
+    fn block_need(&self, sess: &BlockSession) -> Vec<u64> {
+        let found = self.chunks_in_mount(self.target_mount(&sess.start.target));
+        let received: BTreeSet<Hash> = sess.received.values().map(|b| Hash::of(b)).collect();
+        let mut seen = BTreeSet::new();
+        let mut need = Vec::new();
+        for (i, c) in (0u64..).zip(sess.start.manifest.chunks()) {
+            let h = Hash(*c.hash.as_bytes());
+            if seen.insert(h) && !received.contains(&h) && !found.contains_key(&h) {
+                need.push(i);
+            }
+        }
+        need
     }
 
     /// Removes a file on the backend behind Hearth's back: it is not in
@@ -1794,6 +1879,7 @@ impl Remote for FakeRemote {
                 .map(|s| (*s).to_owned())
                 .chain(self.epoch_writes.then(|| "epoch-writes".to_owned()))
                 .chain(std::iter::once("policy-events".to_owned()))
+                .chain(self.limits.blocks.map(|_| "blocks".to_owned()))
                 .collect(),
             limits: self.limits.clone(),
         })
@@ -2433,6 +2519,249 @@ impl Remote for FakeRemote {
             // forgotten, the file it made stays (10.6).
             s.uploads.remove(id);
             Ok(())
+        })
+    }
+
+    fn blocks_start(
+        &mut self,
+        start: &BlocksStart,
+        epochs: &Epochs,
+    ) -> RemoteResult<BlocksSession> {
+        match &start.target {
+            UploadTarget::Create { parent, name } => {
+                self.check_call("blocks_start", &[], &[(parent, name)], None, true);
+            }
+            UploadTarget::Replace { file, .. } => {
+                self.check_call("blocks_start", &[file], &[], None, true);
+            }
+        }
+        self.guarded("blocks_start", |s| {
+            s.judge_epochs("blocks_start", epochs)?;
+            let Some(limits) = s.limits.blocks else {
+                return Err(api(404, "not_found", Details::default()));
+            };
+            if s.uploads.contains_key(&start.id) {
+                return Err(api(409, "upload_mismatch", Details::default()));
+            }
+            if let Some(x) = s.block_uploads.get(&start.id) {
+                if x.start != *start {
+                    return Err(api(409, "upload_mismatch", Details::default()));
+                }
+                let x = x.clone();
+                return Ok(BlocksSession {
+                    id: start.id.clone(),
+                    state: UploadState::Open,
+                    need: s.block_need(&x),
+                });
+            }
+            if start.manifest.size() < limits.min_file {
+                return Err(api(
+                    422,
+                    "manifest_invalid",
+                    Details {
+                        reason: Some("small".into()),
+                        ..Details::default()
+                    },
+                ));
+            }
+            match &start.target {
+                UploadTarget::Create { parent, name } => {
+                    let p = Self::parse_id(parent).ok_or_else(not_found)?;
+                    s.check_folder(p)?;
+                    if let Some(o) = s.name_holder(p, name) {
+                        return Err(api(409, "exists", s.details_entry(o)));
+                    }
+                    s.check_up(p)?;
+                    s.check_quota(p)?;
+                }
+                UploadTarget::Replace { file, condition } => {
+                    let i = Self::parse_id(file).ok_or_else(not_found)?;
+                    s.check_file_condition(i, condition)?;
+                    s.check_up(i)?;
+                    s.check_quota(i)?;
+                }
+            }
+            let sess = BlockSession {
+                start: start.clone(),
+                epochs: epochs.clone(),
+                received: BTreeMap::new(),
+                finished: None,
+            };
+            let need = s.block_need(&sess);
+            s.block_uploads.insert(start.id.clone(), sess);
+            Ok(BlocksSession {
+                id: start.id.clone(),
+                state: UploadState::Open,
+                need,
+            })
+        })
+    }
+
+    fn blocks_chunk(&mut self, id: &str, index: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
+        self.check_session_call("blocks_chunk", id);
+        self.guarded("blocks_chunk", |s| {
+            let body = &s.arrived(body);
+            let sess = s
+                .block_uploads
+                .get_mut(id)
+                .ok_or_else(|| api(404, "upload_gone", Details::default()))?;
+            if sess.finished.is_some() {
+                return Err(api(409, "upload_finished", Details::default()));
+            }
+            let c = usize::try_from(index)
+                .ok()
+                .and_then(|i| sess.start.manifest.chunks().get(i))
+                .ok_or_else(|| api(422, "chunk_range", Details::default()))?;
+            if body.len() as u64 != c.size || hash != Hash(*c.hash.as_bytes()) {
+                return Err(api(422, "chunk_size", Details::default()));
+            }
+            if Hash::of(body) != hash {
+                return Err(api(422, "hash_mismatch", Details::default()));
+            }
+            sess.received.insert(index, body.clone());
+            s.blocks_sent += 1;
+            Ok(())
+        })
+    }
+
+    fn blocks_status(&mut self, id: &str) -> RemoteResult<BlocksSession> {
+        self.check_call("blocks_status", &[], &[], None, false);
+        if let Some(Err(e)) = self.fault("blocks_status") {
+            return Err(e);
+        }
+        let sess = self
+            .block_uploads
+            .get(id)
+            .cloned()
+            .ok_or_else(|| api(404, "upload_gone", Details::default()))?;
+        Ok(BlocksSession {
+            id: id.to_owned(),
+            state: match &sess.finished {
+                Some(e) => UploadState::Finished(e.clone()),
+                None => UploadState::Open,
+            },
+            need: if sess.finished.is_some() {
+                Vec::new()
+            } else {
+                self.block_need(&sess)
+            },
+        })
+    }
+
+    fn blocks_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
+        self.check_session_call("blocks_finish", id);
+        self.guarded("blocks_finish", |s| {
+            s.judge_epochs("blocks_finish", epochs)?;
+            let sess = s
+                .block_uploads
+                .get(id)
+                .cloned()
+                .ok_or_else(|| api(404, "upload_gone", Details::default()))?;
+            let present: BTreeSet<String> =
+                s.mounts.iter().map(|m| s.epoch_of(&m.storage)).collect();
+            if !sess.epochs.as_slice().iter().all(|e| present.contains(e)) {
+                return Err(api(412, "epoch", Details::default()));
+            }
+            if let Some(e) = sess.finished {
+                return Ok(FinishAnswer::Done(e));
+            }
+            // The target's condition first: a write that cannot pass has
+            // nothing to send (21.7).
+            if let UploadTarget::Replace { file, condition } = &sess.start.target {
+                let i = Self::parse_id(file).ok_or_else(not_found)?;
+                s.check_file_condition(i, condition)?;
+            }
+            // Built in manifest order from what was received or is found
+            // in the target's mount now (21.7 step 1).
+            let found = s.chunks_in_mount(s.target_mount(&sess.start.target));
+            let by_hash: BTreeMap<Hash, &Vec<u8>> =
+                sess.received.values().map(|b| (Hash::of(b), b)).collect();
+            let mut body = Vec::new();
+            let mut need = Vec::new();
+            let mut seen = BTreeSet::new();
+            for (i, c) in (0u64..).zip(sess.start.manifest.chunks()) {
+                let h = Hash(*c.hash.as_bytes());
+                match by_hash.get(&h).copied().or_else(|| found.get(&h)) {
+                    Some(b) => body.extend_from_slice(b),
+                    None => {
+                        if seen.insert(h) {
+                            need.push(i);
+                        }
+                    }
+                }
+            }
+            if !need.is_empty() {
+                return Err(api(
+                    409,
+                    "blocks_missing",
+                    Details {
+                        missing: need,
+                        ..Details::default()
+                    },
+                ));
+            }
+            if Hash::of(&body) != Hash(*sess.start.manifest.hash().as_bytes()) {
+                return Err(api(422, "hash_mismatch", Details::default()));
+            }
+            let entry = s.commit_upload(
+                &sess.start.target,
+                &body,
+                sess.start.mtime_us,
+                sess.start.exec,
+            )?;
+            if let Some(x) = s.block_uploads.get_mut(id) {
+                x.finished = Some(entry.clone());
+            }
+            Ok(FinishAnswer::Done(entry))
+        })
+    }
+
+    fn blocks_abort(&mut self, id: &str) -> RemoteResult<()> {
+        self.check_session_call("blocks_abort", id);
+        self.guarded("blocks_abort", |s| {
+            s.block_uploads.remove(id);
+            Ok(())
+        })
+    }
+
+    fn manifest(&mut self, id: &RemoteId, etag: &Etag) -> RemoteResult<ManifestAnswer> {
+        self.check_call("manifest", &[id], &[], Some(id), false);
+        if let Some(Err(e)) = self.fault("manifest") {
+            return Err(e);
+        }
+        let Some(limits) = self.limits.blocks else {
+            return Err(not_found());
+        };
+        let i = Self::parse_id(id).ok_or_else(not_found)?;
+        self.check_file_condition(i, &FileCondition::IfMatch(etag.clone()))?;
+        let e = &self.entries[&i];
+        let unsupported = |reason: &str| {
+            api(
+                409,
+                "blocks_unsupported",
+                Details {
+                    reason: Some(reason.into()),
+                    ..Details::default()
+                },
+            )
+        };
+        if e.hash.is_none() {
+            return Err(unsupported("hash_unknown"));
+        }
+        let mut c = hearth_sync_chunk::Chunker::new();
+        c.update(&e.content);
+        let manifest = hearth_sync_chunk::Manifest::build(c.finish(), limits.manifest_limits())
+            .map_err(|err| {
+                unsupported(if err.reason() == Some("small") {
+                    "small"
+                } else {
+                    "large"
+                })
+            })?;
+        Ok(ManifestAnswer::Ready {
+            id: id.clone(),
+            etag: Etag(format!("t{}", e.etag)),
+            manifest: manifest.to_parts(),
         })
     }
 

@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 # The `Remote` interface and the typed answers this crate fills.
 hearth-sync-core = { path = "../core" }
+# The manifest of block transfer (contract 21) as the core takes it.
+hearth-sync-chunk = { path = "../chunk" }
 # The HTTP client: blocking, like the core's interfaces, with rustls for
 # TLS. No gzip feature: file contents are never compressed on this API
 # (sync-api.md 1.1), and without the feature the client never offers it.

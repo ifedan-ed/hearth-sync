@@ -308,6 +308,7 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
             id: u128::MAX,
         }),
         aside: Some(LocalPath(vec![LocalName(vec![0xff])])),
+        blocks: true,
     }));
     b.push(Write::PutProblem(ProblemRow {
         subject: Subject::Node(NodeId(3)),
@@ -484,6 +485,7 @@ pub fn constraints_refuse_whole_batches<S: Store>(make: &dyn Fn() -> S) {
         expect_etag: None,
         new_file_id: None,
         aside: None,
+        blocks: false,
     };
     assert!(s.apply(vec![Write::PutTransfer(t)]).is_err());
     // A node removed while an operation acts on it, or while it has
@@ -732,6 +734,7 @@ fn random_write(rng: &mut Rng) -> Write {
                     expect_etag: None,
                     new_file_id: None,
                     aside: None,
+                    blocks: false,
                 }),
                 1 | 2 => Write::PutProblem(ProblemRow {
                     subject,
@@ -870,6 +873,7 @@ fn random_journal(rng: &mut Rng) -> (Vec<Write>, u64) {
                 expect_etag: None,
                 new_file_id: None,
                 aside: None,
+                blocks: false,
             }));
         }
     }

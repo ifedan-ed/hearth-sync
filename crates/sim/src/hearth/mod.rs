@@ -128,8 +128,22 @@ pub fn sim_limits() -> Limits {
         name_bytes_max: 250,
         hashes_max: 1000,
         gone_days: 90,
+        blocks: None,
     }
 }
+
+/// Block transfer as the simulated Hearth offers it when the scenario
+/// says so (`Hearth::blocks`, 21.2). The smallest
+/// file by blocks is the one-request limit (`body_max`), so the larger
+/// contents (one in eight, 20 to 50 KB) go by blocks; each is one chunk
+/// under `cdc1` (whose smallest is 512 KiB), which is enough to exercise
+/// every request and refusal of the feature.
+pub const SIM_BLOCKS: hearth_sync_core::remote::BlocksLimits =
+    hearth_sync_core::remote::BlocksLimits {
+        min_file: 16 << 10,
+        chunks_max: 100_000,
+        sources_max: 8,
+    };
 
 /// One request of the sync API, as data: so the network can lose, repeat
 /// or replay it, and so every request is logged the same way.
@@ -270,6 +284,35 @@ pub enum Request {
     UploadFinish(String),
     /// `DELETE /sync/uploads/{id}`.
     UploadAbort(String),
+    /// `POST /sync/blocks/uploads` (21.5): the session's start as a
+    /// whole-file one would have it (size and hash the manifest's, no
+    /// chunk size), and the manifest.
+    BlocksStart(UploadStart, hearth_sync_chunk::Manifest),
+    /// `PUT /sync/blocks/uploads/{id}/chunks/{index}` (21.7): `n` is the
+    /// chunk's index in the manifest, from 0.
+    BlocksChunk {
+        /// The session.
+        id: String,
+        /// The chunk's index.
+        n: u64,
+        /// Its bytes.
+        body: Vec<u8>,
+        /// Its hash.
+        hash: Hash,
+    },
+    /// `GET /sync/blocks/uploads/{id}`.
+    BlocksStatus(String),
+    /// `POST /sync/blocks/uploads/{id}/finish`.
+    BlocksFinish(String),
+    /// `DELETE /sync/blocks/uploads/{id}`.
+    BlocksAbort(String),
+    /// `GET /sync/files/{id}/manifest` (21.8).
+    Manifest {
+        /// The file.
+        id: RemoteId,
+        /// `If-Match`.
+        etag: hearth_sync_core::ids::Etag,
+    },
     /// `POST /sync/hashes/have`.
     HashesHave {
         /// The mount.
@@ -294,6 +337,7 @@ impl Request {
                 | Request::DeleteFile { .. }
                 | Request::DeleteFolder { .. }
                 | Request::UploadFinish(_)
+                | Request::BlocksFinish(_)
         )
     }
 
@@ -303,7 +347,8 @@ impl Request {
         match self {
             Request::CreateFile { body, .. }
             | Request::Replace { body, .. }
-            | Request::UploadChunk { body, .. } => Some(body),
+            | Request::UploadChunk { body, .. }
+            | Request::BlocksChunk { body, .. } => Some(body),
             _ => None,
         }
     }
@@ -315,7 +360,8 @@ impl Request {
         match self {
             Request::CreateFile { body, hash, .. }
             | Request::Replace { body, hash, .. }
-            | Request::UploadChunk { body, hash, .. } => Some((body, *hash)),
+            | Request::UploadChunk { body, hash, .. }
+            | Request::BlocksChunk { body, hash, .. } => Some((body, *hash)),
             _ => None,
         }
     }
@@ -327,7 +373,8 @@ impl Request {
         let mut altered = self.clone();
         let (Request::CreateFile { body, .. }
         | Request::Replace { body, .. }
-        | Request::UploadChunk { body, .. }) = &mut altered
+        | Request::UploadChunk { body, .. }
+        | Request::BlocksChunk { body, .. }) = &mut altered
         else {
             return None;
         };
@@ -359,6 +406,12 @@ impl Request {
             Request::UploadStatus(_) => "upload-status",
             Request::UploadFinish(_) => "upload-finish",
             Request::UploadAbort(_) => "upload-abort",
+            Request::BlocksStart(..) => "blocks-start",
+            Request::BlocksChunk { .. } => "blocks-chunk",
+            Request::BlocksStatus(_) => "blocks-status",
+            Request::BlocksFinish(_) => "blocks-finish",
+            Request::BlocksAbort(_) => "blocks-abort",
+            Request::Manifest { .. } => "manifest",
             Request::HashesHave { .. } => "hashes-have",
         }
     }
@@ -393,6 +446,10 @@ pub enum Answer {
     Finish(hearth_sync_core::remote::FinishAnswer),
     /// the hash check.
     Have(Vec<hearth_sync_core::remote::HaveHash>),
+    /// a block session (21.5, 21.7).
+    Blocks(hearth_sync_core::remote::BlocksSession),
+    /// a manifest (21.8).
+    Manifest(hearth_sync_core::remote::ManifestAnswer),
 }
 
 /// One stored entry (sync-api.md 5), with what the server keeps beside it.
@@ -588,6 +645,9 @@ pub struct Hearth {
     /// The `pageMax` this Hearth announces and holds requests to, chosen
     /// by the seed from `PAGE_MAX_CHOICES`.
     pub page_max: u32,
+    /// Whether this Hearth offers block transfer (the scenario's `hearth
+    /// blocks`; off by default).
+    pub blocks: bool,
     /// Refused paths in the person's tree.
     refused: BTreeMap<String, Refusal>,
     /// Every refusal that stood at some moment since the last settled
@@ -834,6 +894,7 @@ impl Hearth {
             time,
             rng,
             page_max: page_max_for(seed),
+            blocks: false,
             refused: BTreeMap::new(),
             refused_since: BTreeSet::new(),
             revoked: BTreeMap::new(),
@@ -919,7 +980,7 @@ impl Hearth {
         // An abort of a session whose join is making its file visible
         // meets that join instead of finding it done (10.6).
         let aborting = match req {
-            Request::UploadAbort(id) => Some(id.as_str()),
+            Request::UploadAbort(id) | Request::BlocksAbort(id) => Some(id.as_str()),
             _ => None,
         };
         self.joins_go_on(aborting);
@@ -930,8 +991,10 @@ impl Hearth {
         // judgment at once is also the one in the critical section.
         let named = self.epochs_at_once(caller, req)?;
         let new_session = match req {
-            Request::UploadStart(s) => self.session_start(&s.id).is_none(),
-            Request::UploadFinish(id) => {
+            Request::UploadStart(s) | Request::BlocksStart(s, _) => {
+                self.session_start(&s.id).is_none()
+            }
+            Request::UploadFinish(id) | Request::BlocksFinish(id) => {
                 self.finish_carries(id, named.clone());
                 false
             }
@@ -940,7 +1003,7 @@ impl Hearth {
         let answer = self.dispatch(req);
         if new_session
             && answer.is_ok()
-            && let Request::UploadStart(s) = req
+            && let Request::UploadStart(s) | Request::BlocksStart(s, _) = req
         {
             self.start_carried(&s.id, named);
         }
@@ -1020,6 +1083,15 @@ impl Hearth {
             Request::UploadStatus(id) => self.upload_status(id).map(Answer::Session),
             Request::UploadFinish(id) => self.upload_finish(id).map(Answer::Finish),
             Request::UploadAbort(id) => self.upload_abort(id).map(|()| Answer::Unit),
+            Request::BlocksStart(s, m) => self.blocks_start(s, m).map(Answer::Blocks),
+            Request::BlocksChunk { id, n, body, hash } => self
+                .blocks_chunk(id, *n, body, *hash)
+                .map(|()| Answer::Unit),
+            Request::BlocksStatus(id) => self.blocks_status(id).map(Answer::Blocks),
+            Request::BlocksFinish(id) => self.blocks_finish(id).map(Answer::Finish),
+            // One namespace with the whole-file sessions (21.7).
+            Request::BlocksAbort(id) => self.upload_abort(id).map(|()| Answer::Unit),
+            Request::Manifest { id, etag } => self.manifest(id, etag).map(Answer::Manifest),
             Request::HashesHave { mount, hashes } => {
                 self.hashes_have(mount, hashes).map(Answer::Have)
             }
@@ -1045,9 +1117,11 @@ impl Hearth {
             ]
             .iter()
             .map(|s| (*s).to_owned())
+            .chain(self.blocks.then(|| "blocks".to_owned()))
             .collect(),
             limits: Limits {
                 page_max: self.page_max,
+                blocks: self.blocks.then_some(SIM_BLOCKS),
                 ..sim_limits()
             },
         }
@@ -2091,7 +2165,9 @@ impl Hearth {
             hearth_sync_core::remote::UploadTarget::Replace { file, .. } => of_entry(file),
         };
         let storages: Vec<Option<String>> = match req {
-            Request::Read { id, .. } | Request::Replace { id, .. } => vec![of_entry(id)],
+            Request::Read { id, .. }
+            | Request::Replace { id, .. }
+            | Request::Manifest { id, .. } => vec![of_entry(id)],
             Request::CreateFile { parent, .. } => vec![of_entry(parent)],
             Request::Copy { id, parent, .. } => vec![of_entry(id), of_entry(parent)],
             Request::UploadStart(s) => match &s.target {
@@ -2102,7 +2178,18 @@ impl Hearth {
                     vec![of_entry(file)]
                 }
             },
-            Request::UploadChunk { id, .. } | Request::UploadFinish(id) => vec![of_session(id)],
+            Request::BlocksStart(s, _) => match &s.target {
+                hearth_sync_core::remote::UploadTarget::Create { parent, .. } => {
+                    vec![of_entry(parent)]
+                }
+                hearth_sync_core::remote::UploadTarget::Replace { file, .. } => {
+                    vec![of_entry(file)]
+                }
+            },
+            Request::UploadChunk { id, .. }
+            | Request::UploadFinish(id)
+            | Request::BlocksChunk { id, .. }
+            | Request::BlocksFinish(id) => vec![of_session(id)],
             _ => Vec::new(),
         };
         storages

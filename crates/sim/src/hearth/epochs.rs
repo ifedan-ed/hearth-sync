@@ -95,7 +95,7 @@ impl Request {
     /// Whether the request is a write that takes an epoch (8.1's list).
     #[must_use]
     pub fn takes_epoch(&self) -> bool {
-        self.is_write() || matches!(self, Request::UploadStart(_))
+        self.is_write() || matches!(self, Request::UploadStart(_) | Request::BlocksStart(..))
     }
 }
 

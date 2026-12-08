@@ -16,6 +16,9 @@ model = ["dep:hearth-sync-model"]
 [dependencies]
 # The engine under test, run unchanged.
 hearth-sync-core = { path = "../core" }
+# The chunker and manifest of block transfer (contract 21), for the
+# simulated Hearth's side of it.
+hearth-sync-chunk = { path = "../chunk" }
 # The reference model and its checkers (feature `model`).
 hearth-sync-model = { path = "../model", optional = true }
 # Unicode normalisation: the simulated volumes store and compare names in

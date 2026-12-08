@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 20;
+pub(crate) const CURRENT: i64 = 21;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -664,6 +664,29 @@ fn to_v20(conn: &Connection) -> StoreResult<()> {
     step(conn, 19, 20, &statements)
 }
 
+/// Version 21 (phase 2, block transfer): a transfer says whether its
+/// upload session is a block session (contract 21.5), so that a status,
+/// a finish or an abort after a restart goes to that session's own
+/// address. Every transfer written before is a whole-file one. The
+/// column is added only where it is missing: the migration tests make
+/// an older version from a database of today by steps backwards that
+/// need not know of it.
+fn to_v21(conn: &Connection) -> StoreResult<()> {
+    let has: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('transfer') WHERE name = 'blocks'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    let statements = if has > 0 {
+        ""
+    } else {
+        "ALTER TABLE transfer ADD COLUMN blocks INTEGER NOT NULL DEFAULT 0;"
+    };
+    step(conn, 20, 21, statements)
+}
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -716,6 +739,9 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     }
     if version < 20 {
         to_v20(conn)?;
+    }
+    if version < 21 {
+        to_v21(conn)?;
     }
     Ok(())
 }

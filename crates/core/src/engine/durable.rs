@@ -684,6 +684,7 @@ mod tests {
             expect_etag: None,
             new_file_id: None,
             aside: aside.map(|a| crate::names::LocalPath::from_strs(&["d", a])),
+            blocks: false,
         };
         let mut w = crate::testkit::World::new(1, VolumeRules::LINUX);
         for (pending, flushes) in [

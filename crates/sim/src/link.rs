@@ -70,10 +70,10 @@ use hearth_sync_core::guarantees::{Violation, i3_condition_seen};
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use hearth_sync_core::memstore::HearthCall;
 use hearth_sync_core::remote::{
-    ApiError, Change, ChangesPage, Details, Entry, EntryInfo, Epochs, ErrorCode, FileCondition,
-    FinishAnswer, GoneReason, HaveHash, Hello, Mounts, MoveCondition, MoveRequest, ReadAnswer,
-    Remote, RemoteError, RemoteResult, TreePage, UploadSession, UploadStart, UploadTarget,
-    WaitAnswer,
+    ApiError, BlocksSession, BlocksStart, Change, ChangesPage, Details, Entry, EntryInfo, Epochs,
+    ErrorCode, FileCondition, FinishAnswer, GoneReason, HaveHash, Hello, ManifestAnswer, Mounts,
+    MoveCondition, MoveRequest, ReadAnswer, Remote, RemoteError, RemoteResult, TreePage,
+    UploadSession, UploadStart, UploadTarget, WaitAnswer,
 };
 use hearth_sync_core::tree::Condition;
 
@@ -779,7 +779,7 @@ impl Link {
             Request::DeleteFolder { id, cursor } => {
                 (Some(id.clone()), Condition::UnchangedSince(cursor.clone()))
             }
-            Request::UploadStart(s) => match &s.target {
+            Request::UploadStart(s) | Request::BlocksStart(s, _) => match &s.target {
                 UploadTarget::Replace { file, condition } => {
                     (Some(file.clone()), file_cond(condition))
                 }
@@ -832,7 +832,9 @@ impl Link {
             UploadTarget::Replace { file, .. } => path_of(file),
         };
         match req {
-            Request::Read { id, etag, .. } => (path_of(id), h.etag_hash(&etag.0), None, None, None),
+            Request::Read { id, etag, .. } | Request::Manifest { id, etag } => {
+                (path_of(id), h.etag_hash(&etag.0), None, None, None)
+            }
             Request::CreateFile {
                 parent, name, hash, ..
             } => {
@@ -916,8 +918,10 @@ impl Link {
             }
             // A finish of a session already finished only repeats the
             // remembered answer (10.5): it writes nothing.
-            Request::UploadFinish(id) if h.session_finished(id) => (None, None, None, None, None),
-            Request::UploadFinish(id) => match h.session_start(id) {
+            Request::UploadFinish(id) | Request::BlocksFinish(id) if h.session_finished(id) => {
+                (None, None, None, None, None)
+            }
+            Request::UploadFinish(id) | Request::BlocksFinish(id) => match h.session_start(id) {
                 Some(UploadStart {
                     target: UploadTarget::Create { parent, name },
                     hash,
@@ -953,10 +957,15 @@ impl Link {
             // The other requests of a session: the path it writes, so a
             // reader of the log, and the judge of R26, can tell which
             // file a session is for.
-            Request::UploadStart(s) => (target_path(&s.target), None, None, None, None),
+            Request::UploadStart(s) | Request::BlocksStart(s, _) => {
+                (target_path(&s.target), None, None, None, None)
+            }
             Request::UploadChunk { id, .. }
+            | Request::BlocksChunk { id, .. }
             | Request::UploadStatus(id)
-            | Request::UploadAbort(id) => {
+            | Request::BlocksStatus(id)
+            | Request::UploadAbort(id)
+            | Request::BlocksAbort(id) => {
                 let p = h.session_start(id).and_then(|s| target_path(&s.target));
                 (p, None, None, None, None)
             }
@@ -1033,7 +1042,7 @@ impl Link {
     /// its start; one on a session never started names nothing, and so
     /// waits for everything, as `ack` does.
     fn check_boundary(&mut self, req: &Request) {
-        if let Request::UploadStart(s) = req {
+        if let Request::UploadStart(s) | Request::BlocksStart(s, _) = req {
             self.session_targets.insert(s.id.clone(), s.target.clone());
         }
         let none = || (Vec::new(), Vec::new());
@@ -1055,7 +1064,9 @@ impl Link {
             | Request::HashesHave { .. } => (none(), false, None),
             Request::Entry(id) => (one(id), false, None),
             Request::Ack(_) => (none(), true, None),
-            Request::Read { id, .. } => (one(id), false, Some(id.clone())),
+            Request::Read { id, .. } | Request::Manifest { id, .. } => {
+                (one(id), false, Some(id.clone()))
+            }
             Request::CreateFile { parent, name, .. } | Request::MakeFolder { parent, name } => {
                 (at(parent, name), true, None)
             }
@@ -1077,21 +1088,28 @@ impl Link {
                 true,
                 None,
             ),
-            Request::UploadStart(s) => (session(&s.id), true, None),
+            Request::UploadStart(s) | Request::BlocksStart(s, _) => (session(&s.id), true, None),
             Request::UploadChunk { id, .. }
+            | Request::BlocksChunk { id, .. }
             | Request::UploadFinish(id)
-            | Request::UploadAbort(id) => (session(id), true, None),
-            Request::UploadStatus(id) => (session(id), false, None),
+            | Request::BlocksFinish(id)
+            | Request::UploadAbort(id)
+            | Request::BlocksAbort(id) => (session(id), true, None),
+            Request::UploadStatus(id) | Request::BlocksStatus(id) => (session(id), false, None),
         };
         // The world's judge (`boundary.rs`) takes the entries named
         // directly, the sessions, and whether the request is an
         // acknowledgement or names a session never seen to start.
         let (sessions, unknown): (Vec<String>, bool) = match req {
-            Request::UploadStart(s) => (vec![s.id.clone()], false),
+            Request::UploadStart(s) | Request::BlocksStart(s, _) => (vec![s.id.clone()], false),
             Request::UploadChunk { id, .. }
+            | Request::BlocksChunk { id, .. }
             | Request::UploadFinish(id)
+            | Request::BlocksFinish(id)
             | Request::UploadAbort(id)
-            | Request::UploadStatus(id) => {
+            | Request::BlocksAbort(id)
+            | Request::UploadStatus(id)
+            | Request::BlocksStatus(id) => {
                 (vec![id.clone()], !self.session_targets.contains_key(id))
             }
             _ => (Vec::new(), false),
@@ -1140,7 +1158,7 @@ impl Link {
         if req.body().is_some() {
             self.uploads += 1;
         }
-        if let Request::UploadStart(s) = req {
+        if let Request::UploadStart(s) | Request::BlocksStart(s, _) = req {
             self.sessions.insert(s.id.clone());
         }
         self.restore_under_write_if_armed(req);
@@ -1216,7 +1234,7 @@ impl Link {
         // request, when the session was not finished yet
         // (`rulings/r26-refused-finish-is-aborted` on core-fix 14d1f06:
         // the conflict copy was recorded as made twice).
-        let joined_here = matches!(req, Request::UploadFinish(id)
+        let joined_here = matches!(req, Request::UploadFinish(id) | Request::BlocksFinish(id)
             if joins.iter().any(|j| j.session == *id));
         log.left_for_good = self.hearth.borrow_mut().take_gone_for_good();
         log.outcome = match (&r, fate) {
@@ -1294,18 +1312,23 @@ impl Link {
         };
         match req {
             Request::Read { id, .. }
+            | Request::Manifest { id, .. }
             | Request::Replace { id, .. }
             | Request::Move { id, .. }
             | Request::DeleteFile { id, .. }
             | Request::DeleteFolder { id, .. } => Some(id.0.clone()),
-            Request::UploadStart(s) => match &s.target {
+            Request::UploadStart(s) | Request::BlocksStart(s, _) => match &s.target {
                 UploadTarget::Replace { file, .. } => Some(file.0.clone()),
                 UploadTarget::Create { .. } => None,
             },
             Request::UploadChunk { id, .. }
+            | Request::BlocksChunk { id, .. }
             | Request::UploadStatus(id)
+            | Request::BlocksStatus(id)
             | Request::UploadFinish(id)
-            | Request::UploadAbort(id) => replaced(id),
+            | Request::BlocksFinish(id)
+            | Request::UploadAbort(id)
+            | Request::BlocksAbort(id) => replaced(id),
             _ => None,
         }
     }
@@ -1315,7 +1338,7 @@ impl Link {
     fn written_entry(&self, req: &Request) -> Option<String> {
         match req {
             Request::Replace { id, .. } | Request::DeleteFile { id, .. } => Some(id.0.clone()),
-            Request::UploadFinish(session) => {
+            Request::UploadFinish(session) | Request::BlocksFinish(session) => {
                 match &self.hearth.borrow().session_start(session)?.target {
                     UploadTarget::Replace { file, .. } => Some(file.0.clone()),
                     UploadTarget::Create { .. } => None,
@@ -1795,16 +1818,80 @@ impl Remote for Link {
             Answer::Have
         )
     }
+
+    fn blocks_start(
+        &mut self,
+        start: &BlocksStart,
+        epochs: &Epochs,
+    ) -> RemoteResult<BlocksSession> {
+        // The session's start as a whole-file one would have it (the size
+        // and hash the manifest's), so every judge of sessions reads it.
+        let whole = UploadStart {
+            id: start.id.clone(),
+            target: start.target.clone(),
+            size: start.manifest.size(),
+            hash: Hash(*start.manifest.hash().as_bytes()),
+            chunk_size: 0,
+            mtime_us: start.mtime_us,
+            exec: start.exec,
+        };
+        expect!(
+            self.send_write(&Request::BlocksStart(whole, start.manifest.clone()), epochs),
+            Answer::Blocks
+        )
+    }
+
+    fn blocks_chunk(&mut self, id: &str, index: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
+        self.send(&Request::BlocksChunk {
+            id: id.to_owned(),
+            n: index,
+            body: body.to_vec(),
+            hash,
+        })
+        .map(|_| ())
+    }
+
+    fn blocks_status(&mut self, id: &str) -> RemoteResult<BlocksSession> {
+        expect!(
+            self.send(&Request::BlocksStatus(id.to_owned())),
+            Answer::Blocks
+        )
+    }
+
+    fn blocks_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
+        expect!(
+            self.send_write(&Request::BlocksFinish(id.to_owned()), epochs),
+            Answer::Finish
+        )
+    }
+
+    fn blocks_abort(&mut self, id: &str) -> RemoteResult<()> {
+        self.send(&Request::BlocksAbort(id.to_owned())).map(|_| ())
+    }
+
+    fn manifest(&mut self, id: &RemoteId, etag: &Etag) -> RemoteResult<ManifestAnswer> {
+        expect!(
+            self.send(&Request::Manifest {
+                id: id.clone(),
+                etag: etag.clone(),
+            }),
+            Answer::Manifest
+        )
+    }
 }
 
 /// The upload session a request belongs to, if any.
 fn session_of(req: &Request) -> Option<String> {
     match req {
-        Request::UploadStart(s) => Some(s.id.clone()),
+        Request::UploadStart(s) | Request::BlocksStart(s, _) => Some(s.id.clone()),
         Request::UploadChunk { id, .. }
+        | Request::BlocksChunk { id, .. }
         | Request::UploadStatus(id)
+        | Request::BlocksStatus(id)
         | Request::UploadFinish(id)
-        | Request::UploadAbort(id) => Some(id.clone()),
+        | Request::BlocksFinish(id)
+        | Request::UploadAbort(id)
+        | Request::BlocksAbort(id) => Some(id.clone()),
         _ => None,
     }
 }

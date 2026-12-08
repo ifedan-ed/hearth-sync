@@ -444,6 +444,53 @@ impl<R: Remote> Remote for Watched<R> {
     fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>> {
         self.inner.hashes_have(mount, hashes)
     }
+
+    fn blocks_start(
+        &mut self,
+        start: &crate::remote::BlocksStart,
+        epochs: &Epochs,
+    ) -> RemoteResult<crate::remote::BlocksSession> {
+        let target = match &start.target {
+            UploadTarget::Create { parent, .. } => parent.clone(),
+            UploadTarget::Replace { file, .. } => file.clone(),
+        };
+        self.sent(
+            format!(
+                "blocks_start {} {:?} {:?} {epochs:?}",
+                start.id,
+                start.target,
+                start.manifest.hash()
+            ),
+            &[&target],
+            |r| r.blocks_start(start, epochs),
+        )
+    }
+
+    fn blocks_chunk(&mut self, id: &str, index: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
+        self.inner.blocks_chunk(id, index, body, hash)
+    }
+
+    fn blocks_status(&mut self, id: &str) -> RemoteResult<crate::remote::BlocksSession> {
+        self.inner.blocks_status(id)
+    }
+
+    fn blocks_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
+        self.sent(format!("blocks_finish {id:?} {epochs:?}"), &[], |r| {
+            r.blocks_finish(id, epochs)
+        })
+    }
+
+    fn blocks_abort(&mut self, id: &str) -> RemoteResult<()> {
+        self.inner.blocks_abort(id)
+    }
+
+    fn manifest(
+        &mut self,
+        id: &RemoteId,
+        etag: &Etag,
+    ) -> RemoteResult<crate::remote::ManifestAnswer> {
+        self.inner.manifest(id, etag)
+    }
 }
 
 #[cfg(test)]

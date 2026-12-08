@@ -72,6 +72,32 @@ pub struct Limits {
     pub hashes_max: usize,
     /// Days removal markers are kept.
     pub gone_days: u32,
+    /// Block transfer's limits (21.2): present only when hello lists the
+    /// feature `blocks` with the chunker `cdc1` and limits above 0; else
+    /// the feature is not used (every file goes whole).
+    pub blocks: Option<BlocksLimits>,
+}
+
+/// Block transfer's limits (sync-api.md 21.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlocksLimits {
+    /// `blocksMinFile`: smaller files go whole.
+    pub min_file: u64,
+    /// `blocksChunksMax`: the most chunks of a manifest.
+    pub chunks_max: usize,
+    /// `blocksSourcesMax`: the most other mounts a start may name.
+    pub sources_max: usize,
+}
+
+impl BlocksLimits {
+    /// The chunk crate's form of the limits a manifest is checked by.
+    #[must_use]
+    pub fn manifest_limits(&self) -> hearth_sync_chunk::manifest::Limits {
+        hearth_sync_chunk::manifest::Limits {
+            min_file: self.min_file,
+            chunks_max: self.chunks_max,
+        }
+    }
 }
 
 /// One mount as `GET /sync/mounts` lists it (sync-api.md 4).
@@ -433,6 +459,51 @@ pub struct UploadSession {
     pub chunks: Vec<u64>,
 }
 
+/// The body of `POST /sync/blocks/uploads` (sync-api.md 21.5): a
+/// session like 10.1's, with the manifest in place of the size, hash and
+/// chunk size. No `sources`: only the target's mount is looked in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlocksStart {
+    /// The session id (one namespace with 10.1's).
+    pub id: String,
+    /// What it writes.
+    pub target: UploadTarget,
+    /// The file's manifest, cut by this device.
+    pub manifest: hearth_sync_chunk::manifest::Manifest,
+    /// Modification time, microseconds.
+    pub mtime_us: i64,
+    /// The execute bit.
+    pub exec: bool,
+}
+
+/// A block session as its start and status describe it (21.5, 21.7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlocksSession {
+    /// The session id.
+    pub id: String,
+    /// Its state.
+    pub state: UploadState,
+    /// The indexes (from 0, ascending) of the chunks still wanted.
+    pub need: Vec<u64>,
+}
+
+/// The answer of `GET /sync/files/{id}/manifest` (21.8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ManifestAnswer {
+    /// 200: the manifest as sent, not yet checked (the engine checks it
+    /// against its limits and the feed's entry, 21.8 step 0).
+    Ready {
+        /// The id answered for.
+        id: RemoteId,
+        /// The version answered for.
+        etag: Etag,
+        /// The manifest.
+        manifest: hearth_sync_chunk::manifest::ManifestParts,
+    },
+    /// 202: not cut yet.
+    Computing,
+}
+
 /// The answer of a finish (sync-api.md 10.5).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FinishAnswer {
@@ -530,6 +601,13 @@ pub enum ErrorCode {
     HashMismatch,
     /// 422 `chunk_range` or `chunk_size`.
     Chunk,
+    /// 409 `blocks_unsupported` (21.5, 21.8): the file goes whole.
+    BlocksUnsupported,
+    /// 422 `manifest_invalid` (21.5): the file goes whole.
+    ManifestInvalid,
+    /// 409 `blocks_missing` (21.7): `details.missing` names the chunks
+    /// to send before the finish is asked again.
+    BlocksMissing,
     /// 422 `infected`.
     Infected,
     /// 423 `locked`.
@@ -592,6 +670,9 @@ impl ErrorCode {
             "name_refused" => ErrorCode::NameRefused,
             "hash_mismatch" => ErrorCode::HashMismatch,
             "chunk_range" | "chunk_size" => ErrorCode::Chunk,
+            "blocks_unsupported" => ErrorCode::BlocksUnsupported,
+            "manifest_invalid" => ErrorCode::ManifestInvalid,
+            "blocks_missing" => ErrorCode::BlocksMissing,
             "infected" => ErrorCode::Infected,
             "locked" => ErrorCode::Locked,
             "precondition_required" => ErrorCode::PreconditionRequired,
@@ -617,7 +698,9 @@ pub struct Details {
     pub reason: Option<String>,
     /// The lock in the way (423).
     pub lock: Option<Lock>,
-    /// Missing chunk numbers (409 `upload_incomplete`).
+    /// Missing chunk numbers (409 `upload_incomplete`), or the chunk
+    /// indexes a block finish still needs (409 `blocks_missing`'s
+    /// `need`, 21.7).
     pub missing: Vec<u64>,
     /// The mount whose storage is down (503 `unavailable` naming one,
     /// section 4 and 14.1): that mount's transfers are held back together;
@@ -973,4 +1056,43 @@ pub trait Remote {
     /// than the one connected to (1.9); `Api` with Hearth's refusal, as
     /// section 12 and section 14 of the contract list them.
     fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>>;
+    /// `POST /sync/blocks/uploads` (21.5). Called only when hello offers
+    /// `blocks` (`Limits::blocks`).
+    ///
+    /// # Errors
+    ///
+    /// As `upload_start`, and 409 `blocks_unsupported`, 422
+    /// `manifest_invalid` (21.5).
+    fn blocks_start(&mut self, start: &BlocksStart, epochs: &Epochs)
+    -> RemoteResult<BlocksSession>;
+    /// `PUT /sync/blocks/uploads/{id}/chunks/{index}` (21.7).
+    ///
+    /// # Errors
+    ///
+    /// As `upload_chunk`.
+    fn blocks_chunk(&mut self, id: &str, index: u64, body: &[u8], hash: Hash) -> RemoteResult<()>;
+    /// `GET /sync/blocks/uploads/{id}` (21.7).
+    ///
+    /// # Errors
+    ///
+    /// As `upload_status`.
+    fn blocks_status(&mut self, id: &str) -> RemoteResult<BlocksSession>;
+    /// `POST /sync/blocks/uploads/{id}/finish` (21.7).
+    ///
+    /// # Errors
+    ///
+    /// As `upload_finish`, and 409 `blocks_missing`, 422 `hash_mismatch`.
+    fn blocks_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer>;
+    /// `DELETE /sync/blocks/uploads/{id}` (21.7).
+    ///
+    /// # Errors
+    ///
+    /// As `upload_abort`.
+    fn blocks_abort(&mut self, id: &str) -> RemoteResult<()>;
+    /// `GET /sync/files/{id}/manifest` with `If-Match` (21.8).
+    ///
+    /// # Errors
+    ///
+    /// As `read`, and 409 `blocks_unsupported`.
+    fn manifest(&mut self, id: &RemoteId, etag: &Etag) -> RemoteResult<ManifestAnswer>;
 }

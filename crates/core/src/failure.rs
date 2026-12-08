@@ -158,7 +158,13 @@ pub fn classify_remote(e: &RemoteError) -> Failure {
         | ErrorCode::TooLarge
         | ErrorCode::Range
         | ErrorCode::CursorExpired
-        | ErrorCode::PageInvalid => Failure::Replan,
+        | ErrorCode::PageInvalid
+        // Block transfer's own refusals (21.5, 21.7): the executor falls
+        // back to the whole file at once; met anywhere else, the item is
+        // planned again, which sends it whole.
+        | ErrorCode::BlocksUnsupported
+        | ErrorCode::ManifestInvalid
+        | ErrorCode::BlocksMissing => Failure::Replan,
         ErrorCode::Epoch => Failure::Resync,
         // A request this client got wrong: a bug. List it, never loop.
         ErrorCode::BadRequest

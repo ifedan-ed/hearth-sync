@@ -606,13 +606,12 @@ pub(crate) fn read_op(r: &Row<'_>) -> rusqlite::Result<StoreResult<OpRow>> {
 }
 
 /// The columns read for a transfer.
-pub(crate) const TRANSFER_COLS: &str =
-    "op, temp, upload_id, total, chunk_size, done, expect_etag, new_volume, new_file_id, aside";
+pub(crate) const TRANSFER_COLS: &str = "op, temp, upload_id, total, chunk_size, done, expect_etag, new_volume, new_file_id, aside, blocks";
 
 /// Writes a transfer.
 pub(crate) fn put_transfer(tx: &Transaction<'_>, t: &TransferRow) -> StoreResult<()> {
     tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO transfer({TRANSFER_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+        "INSERT OR REPLACE INTO transfer({TRANSFER_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
     ))
     .map_err(sql_err)?
     .execute(params![
@@ -626,6 +625,7 @@ pub(crate) fn put_transfer(tx: &Transaction<'_>, t: &TransferRow) -> StoreResult
         t.new_file_id.map(|f| volume_col(f.volume)),
         t.new_file_id.map(fid_bytes),
         t.aside.as_ref().map(LocalPath::encode),
+        t.blocks,
     ])
     .map_err(sql_err)
     .map(|_| ())
@@ -643,6 +643,7 @@ pub(crate) fn read_transfer(r: &Row<'_>) -> rusqlite::Result<StoreResult<Transfe
     let nv: Option<i64> = r.get(7)?;
     let nf: Option<Vec<u8>> = r.get(8)?;
     let aside: Option<Vec<u8>> = r.get(9)?;
+    let blocks: bool = r.get(10)?;
     Ok((|| {
         let new_file_id = match (nv, nf) {
             (Some(v), Some(f)) => Some(fid_of(v, f)?),
@@ -658,6 +659,7 @@ pub(crate) fn read_transfer(r: &Row<'_>) -> rusqlite::Result<StoreResult<Transfe
             expect_etag: etag.map(Etag),
             new_file_id,
             aside: aside.map(|a| LocalPath::decode(&a)),
+            blocks,
         })
     })())
 }

@@ -62,6 +62,40 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+# A block of streamed content (`stream_content`): large enough that the
+# generator's per-call cost is small, small enough to hold.
+STREAM_BLOCK = 4 << 20
+
+
+def stream_content(ident, size, compressible):
+    """The bytes of generated content number `ident`, `size` long, in
+    blocks: for files too large to hold (the big stage's 20 GiB). With
+    `compressible`, each MiB is a quarter of random bytes and three
+    quarters of a 4 KiB random pattern repeated: every byte still moves
+    over the wire, is hashed and is cut by the chunker, but a compressing
+    file system (the bench machine's btrfs, zstd) stores about a third of it, so
+    the three copies of a 50 GiB folder fit its disk. The pattern is not
+    one repeat for the whole file: each MiB draws its own."""
+    seed = int.from_bytes(hashlib.sha256(b"hearth-e2e-stream:%d" % ident).digest(), "big")
+    gen = random.Random(seed)
+    left = size
+    while left > 0:
+        n = min(STREAM_BLOCK, left)
+        if not compressible:
+            yield gen.randbytes(n)
+        else:
+            out = bytearray()
+            while len(out) < n:
+                m = min(1 << 20, n - len(out))
+                head = min(256 << 10, m)
+                out += gen.randbytes(head)
+                if m > head:
+                    pattern = gen.randbytes(4096)
+                    out += (pattern * ((m - head) // 4096 + 1))[: m - head]
+            yield bytes(out)
+        left -= n
+
+
 def file_sha(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -90,6 +124,17 @@ class Written:
 
     def knows(self, digest):
         return digest in self.by_hash
+
+    def new_streamed(self, size, compressible):
+        """A new content too large to hold: its number and the blocks
+        that make it (`stream_content`)."""
+        ident = self.next_ident
+        self.next_ident += 1
+        return ident, stream_content(ident, size, compressible)
+
+    def note(self, digest, what):
+        """A content the script made by other means (an edit in place)."""
+        self.by_hash[digest] = what
 
 
 def nfc(path):
@@ -472,6 +517,145 @@ class Device:
             self.cmd("disconnect", check=False)
 
 
+class DockerDevice(Device):
+    """A device on a second machine: a container of its own (its own
+    processes, mounts and file system view; its folder and home are bind
+    mounts at the same paths, so the script's paths hold in both), on the
+    host's network to reach Hearth or its relay. The container's first
+    process stands for the machine: `kill` kills the container and starts
+    it again, every process gone between two instructions, as a reboot
+    or a cut of power takes them (one kernel, so the page cache stays:
+    not a power cut of the disk). Runs as the script's own user, so the
+    script can change the folder as a person would."""
+
+    def __init__(self, name, binary, work, url, image, env=None):
+        super().__init__(name, binary, work, url, env)
+        self.image = image
+        self.container = "hearth-e2e-%s-%d" % (name, os.getpid())
+        os.makedirs(self.home, exist_ok=True)
+        self.log_path = os.path.join(self.home, "run.log")
+        self.reboots = 0
+
+    def docker(self, *args, check=True, timeout=330, **kw):
+        r = subprocess.run(["sudo", "-n", "docker", *args], capture_output=True, text=True,
+                           timeout=timeout, **kw)
+        if check and r.returncode != 0:
+            raise Failure("%s: docker %s failed: %s" % (self.name, args[0], r.stderr.strip()))
+        return r
+
+    def machine_up(self):
+        """Starts the machine (the container), once, or again after a
+        kill."""
+        r = self.docker("inspect", "-f", "{{.State.Running}}", self.container, check=False)
+        if r.returncode == 0 and r.stdout.strip() == "true":
+            return
+        if r.returncode == 0:
+            self.docker("start", self.container)
+            return
+        if not os.path.isdir(self.root):
+            os.mkdir(self.root)
+        mounts = []
+        for path, ro in ((self.root, ""), (self.home, ""), (self.binary, ":ro")):
+            mounts += ["-v", "%s:%s%s" % (path, path, ro)]
+        self.docker("run", "-d", "--name", self.container, "--network", "host",
+                    "--user", "%d:%d" % (os.getuid(), os.getgid()), "-e", "HOME=/tmp",
+                    *mounts, "--entrypoint", "sleep", self.image, "infinity")
+
+    def exec_args(self, *args, interactive=False, detach=False):
+        """`docker exec` of a command in the machine, with the client's
+        trace setting passed on."""
+        env = []
+        for k in ("HEARTH_SYNC_TRACE",):
+            if k in self.env:
+                env += ["-e", "%s=%s" % (k, self.env[k])]
+        flags = (["-i"] if interactive else []) + (["-d"] if detach else [])
+        return ["sudo", "-n", "docker", "exec", *flags, *env, self.container, *args]
+
+    def cmd(self, *args, check=True, timeout=330):
+        r = subprocess.run(self.exec_args(self.binary, "--home", self.home, *args),
+                           capture_output=True, text=True, timeout=timeout)
+        if check and r.returncode != 0:
+            raise Failure("%s: hearth-sync %s failed: %s" % (self.name, " ".join(args), r.stderr.strip()))
+        return r
+
+    def connect(self, web, root=None, env=None):
+        self.machine_up()
+        p = subprocess.Popen(
+            self.exec_args(self.binary, "--home", self.home, "connect", self.url, self.root,
+                           "--name", "e2e-" + self.name, "--token-store", "file", "--code"),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        seen, verify, code = [], None, None
+        for line in p.stdout:
+            seen.append(line)
+            s = line.strip()
+            if s.startswith("http"):
+                verify = s
+            elif verify and code is None and re.fullmatch(r"[A-Z0-9]{4}-[A-Z0-9]{4}", s):
+                code = s
+                web.approve(verify, code)
+        if p.wait(timeout=120) != 0:
+            raise Failure("%s: connect failed:\n%s" % (self.name, "".join(seen)))
+
+    def pids(self):
+        """The client's processes in the machine."""
+        r = subprocess.run(self.exec_args(
+            "sh", "-c", "for p in /proc/[0-9]*; do [ \"$(cat $p/comm 2>/dev/null)\" = hearth-sync ] "
+            "&& echo ${p#/proc/}; done"), capture_output=True, text=True, timeout=60)
+        return [int(x) for x in r.stdout.split()]
+
+    def start(self):
+        self.starts += 1
+        self.machine_up()
+        subprocess.run(self.exec_args(
+            "sh", "-c", "exec %s --home %s run >> %s 2>&1" % (self.binary, self.home, self.log_path),
+            detach=True), check=True, timeout=60)
+        deadline = time.time() + 60
+        sock = os.path.join(self.home, "control.sock")
+        while time.time() < deadline:
+            if os.path.exists(sock):
+                s = self.status()
+                if s is not None:
+                    if not s.get("watching"):
+                        raise Failure("%s does not watch its folder; see %s" % (self.name, self.log_path))
+                    return
+            time.sleep(0.5)
+        raise Failure("%s: run did not come up; see %s" % (self.name, self.log_path))
+
+    def kill(self):
+        """The machine goes down at once and comes back: every process
+        killed (SIGKILL to the container), the container started again."""
+        self.docker("kill", "-s", "KILL", self.container, check=False)
+        self.docker("start", self.container)
+        self.reboots += 1
+
+    def stop(self):
+        pids = self.pids()
+        if not pids:
+            return
+        subprocess.run(self.exec_args("kill", "-TERM", *map(str, pids)), timeout=60)
+        deadline = time.time() + 120
+        while self.pids():
+            if time.time() > deadline:
+                self.kill()
+                raise Failure("%s: did not stop on SIGTERM" % self.name)
+            time.sleep(0.5)
+
+    def peak_memory(self):
+        pids = self.pids()
+        if not pids:
+            return -1
+        r = subprocess.run(self.exec_args("cat", "/proc/%d/status" % pids[0]),
+                           capture_output=True, text=True, timeout=60)
+        for line in r.stdout.splitlines():
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) // 1024
+        return -1
+
+    def remove_machine(self):
+        self.docker("rm", "-f", self.container, check=False)
+
+
 # ----- the run -----------------------------------------------------------
 
 NASTY = [
@@ -524,12 +708,19 @@ class Run:
         with self.acts_lock:
             self.acts.write("%s %s %s %s\n" % (stamp, device.name, what, " -> ".join(paths)))
 
-    def device(self, name, url=None, env=None):
+    def device(self, name, url=None, env=None, image=None):
         if self.args.trace:
             # The client's own trace (crates/cli/src/trace.rs), one file per
-            # device beside its log.
-            env = dict(env or {}, HEARTH_SYNC_TRACE=os.path.join(self.work, name + ".trace"))
-        d = Device(name, os.path.abspath(self.args.bin), self.work, url or self.args.url, env)
+            # device beside its log (in its home on another machine, the
+            # one folder of the script's it sees besides its own).
+            where = os.path.join(self.work, name + "-home") if image else self.work
+            os.makedirs(where, exist_ok=True)
+            env = dict(env or {}, HEARTH_SYNC_TRACE=os.path.join(where, name + ".trace"))
+        if image:
+            d = DockerDevice(name, os.path.abspath(self.args.bin), self.work, url or self.args.url,
+                             image, env)
+        else:
+            d = Device(name, os.path.abspath(self.args.bin), self.work, url or self.args.url, env)
         self.devices.append(d)
         return d
 
@@ -816,7 +1007,8 @@ class Run:
             left -= max(size, 1)
         return large
 
-    def transfer_faults(self, a, b, relay, kills, cuts, until):
+    def transfer_faults(self, a, b, relay, kills, cuts, until, own=(("bulk-a",), ("bulk-b",)),
+                        check=True, relays=None):
         """While transfers run: kill -9 of a and of b, and cuts of a's line
         (the relay), spread over the transfer, each only while the device
         has an operation in flight, so each one lands in the middle of a
@@ -838,15 +1030,16 @@ class Run:
                 break
             time.sleep(self.rng.uniform(1.0, 8.0))
             if fault == "cut":
-                relay.cut(self.rng.uniform(3, 15))
+                self.rng.choice(relays or [relay]).cut(self.rng.uniform(3, 15))
             else:
                 device.kill()
                 time.sleep(self.rng.uniform(0.5, 3.0))
                 device.start()
             done[fault] += 1
-            log("bulk: %s in the middle of a transfer (%s)" % (fault, done))
-            self.check_received(a, ["bulk-a"])
-            self.check_received(b, ["bulk-b"])
+            log("faults: %s in the middle of a transfer (%s)" % (fault, done))
+            if check:
+                self.check_received(a, list(own[0]))
+                self.check_received(b, list(own[1]))
         return done
 
     def stage_bulk(self, a, b, relay):
@@ -905,6 +1098,294 @@ class Run:
         size = sum(os.path.getsize(os.path.join(a.root, p)) for p in snap[0])
         log("bulk: passed: %d files (%.2f GiB) hashed on both devices after a restart, each equal "
             "to what the script wrote; %.0f s in all" % (len(want), size / (1 << 30), time.time() - t0))
+
+    # -- the soak (docs/sync.md 7.10) --
+
+    def health(self, device):
+        """One device's resident memory (MiB), open file handles and state
+        database size (bytes), for the soak's record."""
+        db = 0
+        for base, _, names in os.walk(device.home):
+            for n in names:
+                if n.startswith("state.db"):
+                    db += os.path.getsize(os.path.join(base, n))
+        if isinstance(device, DockerDevice):
+            pids = device.pids()
+            if not pids:
+                return (-1, -1, db)
+            r = subprocess.run(device.exec_args(
+                "sh", "-c", "grep VmRSS /proc/%d/status; ls /proc/%d/fd | wc -l" % (pids[0], pids[0])),
+                capture_output=True, text=True, timeout=60)
+            lines = r.stdout.split("\n")
+            rss = int(lines[0].split()[1]) // 1024 if lines and lines[0].startswith("VmRSS") else -1
+            fds = int(lines[1]) if len(lines) > 1 and lines[1].strip().isdigit() else -1
+            return (rss, fds, db)
+        pid = device.proc.pid
+        rss = -1
+        with open("/proc/%d/status" % pid) as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    rss = int(line.split()[1]) // 1024
+        return (rss, len(os.listdir("/proc/%d/fd" % pid)), db)
+
+    def stage_soak(self, a, b, relay_a, relay_b):
+        """Continuous random changes on both devices (b on a second machine
+        with --peer-image) for `--soak-hours`, with cuts of either line,
+        kills of a and reboots of b at random; every `--soak-period`
+        seconds both settle and are compared with the script's record, and
+        each device's memory, file handles and database size are written
+        to soak.csv in the run's folder. Any violation ends the soak
+        (docs/sync.md 7.10)."""
+        end = time.time() + self.args.soak_hours * 3600
+        period = self.args.soak_period
+        csv = open(os.path.join(self.work, "soak.csv"), "a", buffering=1)
+        csv.write("time,round,a_rss_mib,a_fds,a_db_bytes,b_rss_mib,b_fds,b_db_bytes,faults\n")
+        self.mkdir(a, "soak-a")
+        self.mkdir(b, "soak-b")
+        log("soak: %.0f hours of changes on both machines, compared every %d s" % (
+            self.args.soak_hours, period))
+        rounds = 0
+        while time.time() < end:
+            t = time.time()
+            faults = []
+            while time.time() < min(t + period, end):
+                self.churn(a, "soak-a", self.rng.randrange(1, 20))
+                self.churn(b, "soak-b", self.rng.randrange(1, 20))
+                r = self.rng.random()
+                if r < 0.04:
+                    self.rng.choice([relay_a, relay_b]).cut(self.rng.uniform(3, 60))
+                    faults.append("cut")
+                elif r < 0.06:
+                    a.kill()
+                    time.sleep(self.rng.uniform(0.5, 3))
+                    a.start()
+                    faults.append("kill-a")
+                elif r < 0.08:
+                    b.kill()
+                    time.sleep(self.rng.uniform(0.5, 3))
+                    b.start()
+                    faults.append("reboot-b")
+                time.sleep(self.rng.uniform(5, 60))
+            self.settle([a, b], timeout=self.args.settle_timeout)
+            rounds += 1
+            ha, hb = self.health(a), self.health(b)
+            csv.write("%s,%d,%d,%d,%d,%d,%d,%d,%s\n" % (
+                time.strftime("%Y-%m-%dT%H:%M:%S"), rounds, *ha, *hb, "+".join(faults) or "-"))
+            log("soak: round %d equal to the script's record (%d files); a %s, b %s; faults %s" % (
+                rounds, len(self.expected.files), ha, hb, faults or "none"))
+        log("soak: passed: %d rounds over %.0f hours" % (rounds, self.args.soak_hours))
+
+    # -- the big stage: phase 2's proof (Hearth's
+    #    docs/plans/sync-real-folders.md) --
+
+    def put_streamed(self, device, rel, size):
+        """A new file too large to hold, written in blocks beside its
+        place and renamed over it; recorded as `write` records it."""
+        path = os.path.join(device.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = os.path.join(self.work, "staging-big")
+        h = hashlib.sha256()
+        ident, blocks = self.written.new_streamed(size, self.args.compressible)
+        with open(tmp, "wb") as f:
+            for block in blocks:
+                h.update(block)
+                f.write(block)
+        digest = h.hexdigest()
+        self.written.note(digest, (ident, size))
+        os.replace(tmp, path)
+        self.act(device, "write %s" % digest[:12], rel)
+        self.expected.wrote(rel, digest)
+        return digest
+
+    def edit_inside(self, device, rel, offset, length):
+        """`length` new bytes written over a file at `offset`, in place,
+        as a program that edits part of a large file does."""
+        path = os.path.join(device.root, rel)
+        data = self.written.new(length)
+        with open(path, "r+b") as f:
+            f.seek(offset)
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        digest = file_sha(path)
+        self.written.note(digest, ("edit", rel))
+        self.act(device, "edit %d bytes at %d, now %s" % (length, offset, digest[:12]), rel)
+        self.expected.wrote(rel, digest)
+        return digest
+
+    def trace_mark(self, device):
+        path = device.env.get("HEARTH_SYNC_TRACE")
+        return os.path.getsize(path) if path and os.path.exists(path) else 0
+
+    def trace_calls(self, device, start):
+        """The Hearth requests in a device's trace from byte `start`: how
+        many of each, and the file bytes moved by chunks and reads."""
+        counts, moved = {}, {}
+        with open(device.env["HEARTH_SYNC_TRACE"], "rb") as f:
+            f.seek(start)
+            for raw in f:
+                parts = raw.decode("utf-8", "replace").split(" ", 3)
+                if len(parts) < 3 or parts[1] != "hearth" or parts[2] == "send":
+                    continue
+                name = parts[2]
+                counts[name] = counts.get(name, 0) + 1
+                m = re.search(r" \+(\d+)", parts[3] if len(parts) > 3 else "")
+                if m and name in ("blocks_chunk", "upload_chunk", "read"):
+                    moved[name] = moved.get(name, 0) + int(m.group(1))
+        return counts, moved
+
+    WRITES = ("create_file", "replace_content", "make_folder", "move", "copy", "delete_file",
+              "delete_folder", "upload_start", "upload_chunk", "upload_finish", "blocks_start",
+              "blocks_chunk", "blocks_finish")
+
+    def stage_big(self, a, b, relay_a, relay_b):
+        """Phase 2's proof: a generated folder of `--big-gib` GiB (by
+        default 200,000 small files, media files of 4 to 40 MiB, and files
+        of 4, 5, 10 and 20 GiB at 50 GiB) written on a, synced up and down
+        to b on a second machine (a container), with kills of a, reboots
+        of b's machine and cuts of both lines in the middle of transfers;
+        then a 10 GiB folder renamed on a, which must cost one request and
+        no transfer; then 1 MiB changed inside the 4 GiB file on b, which
+        must move a few chunks up and down, not the file; then new files
+        on b, with faults, the other way; every file hashed on both
+        devices against what the script wrote, and on Hearth's storage."""
+        total = self.args.big_gib << 30
+        scale = total / (50 << 30)
+        large = [("l4", int((4 << 30) * scale)), ("l5", int((5 << 30) * scale)),
+                 ("l10", int((10 << 30) * scale)), ("l20", int((20 << 30) * scale))]
+        smalls = self.args.big_small_files
+        log("big: %d GiB on a (%d small files, media, files of %s), up and down to b on another "
+            "machine" % (self.args.big_gib, smalls, ", ".join("%.1f GiB" % (n / (1 << 30)) for _, n in large)))
+        t0 = time.time()
+        self.mkdir(a, "big")
+        for i in range(smalls):
+            if i % 100 == 0:
+                self.mkdir(a, os.path.join("big", "small", "d%04d" % (i // 100)))
+            rel = os.path.join("big", "small", "d%04d" % (i // 100), "s%06d.dat" % i)
+            self.write(a, rel, size=self.rng.randrange(0, 16 << 10), in_place=True)
+        for folder, size in large:
+            self.put_streamed(a, os.path.join("big", folder, "large-%s.bin" % folder[1:]), size)
+        media_left = total - sum(n for _, n in large) - smalls * (8 << 10)
+        k = 0
+        while media_left > 0:
+            size = min(media_left, self.rng.randrange(4 << 20, 40 << 20))
+            k += 1
+            self.put_streamed(a, os.path.join("big", "media", "m%04d.bin" % k), size)
+            media_left -= size
+        log("big: written in %.0f s (%d files)" % (time.time() - t0, len(self.expected.files)))
+        timeout = self.args.bulk_settle_timeout
+        done = self.transfer_faults(a, b, relay_a, self.args.bulk_kills, self.args.bulk_cuts,
+                                    t0 + timeout, own=(("big",), ()), check=False,
+                                    relays=[relay_a, relay_b])
+        snap = self.settle([a, b], timeout=timeout)
+        size = sum(os.path.getsize(os.path.join(a.root, p)) for p in snap[0])
+        log("big: %d files, %.2f GiB equal by SHA-256 on both machines and to the script's record "
+            "after %.0f s (%s; %d reboots of b; a sent %.2f GiB, b received %.2f GiB)" % (
+                len(snap[0]), size / (1 << 30), time.time() - t0, done, getattr(b, "reboots", 0),
+                relay_a.upstream_bytes / (1 << 30), relay_b.downstream_bytes / (1 << 30)))
+        self.big_progress("50 GB both machines equal", snap)
+
+        # A 10 GiB folder renamed: one request, no transfer.
+        marks = [self.trace_mark(d) for d in (a, b)]
+        bytes0 = (relay_a.upstream_bytes, relay_b.downstream_bytes)
+        t1 = time.time()
+        self.rename(a, os.path.join("big", "l10"), os.path.join("big", "l10-renamed"))
+        self.settle([a, b], timeout=timeout)
+        (ca, _), (cb, mb) = (self.trace_calls(a, marks[0]), self.trace_calls(b, marks[1]))
+        writes_a = {n: c for n, c in ca.items() if n in self.WRITES}
+        writes_b = {n: c for n, c in cb.items() if n in self.WRITES}
+        sent = relay_a.upstream_bytes - bytes0[0]
+        got = relay_b.downstream_bytes - bytes0[1]
+        log("big: the 10 GiB folder renamed in %.0f s: a's writes %s, b's writes %s, b's reads %s; "
+            "%d bytes up from a, %d bytes down to b" % (time.time() - t1, writes_a, writes_b,
+                                                        cb.get("read", 0), sent, got))
+        if writes_a != {"move": 1} or writes_b or cb.get("read", 0) or cb.get("manifest", 0):
+            raise Failure("big: a folder rename cost more than one request: a %s, b %s %s"
+                          % (writes_a, writes_b, mb))
+        if sent > (4 << 20) or got > (4 << 20):
+            raise Failure("big: a folder rename moved file bytes: %d up, %d down" % (sent, got))
+
+        # 1 MiB changed inside the 4 GiB file, on b: a few chunks up, a
+        # few ranges down.
+        marks = [self.trace_mark(d) for d in (a, b)]
+        bytes0 = (relay_b.upstream_bytes, relay_a.downstream_bytes)
+        t2 = time.time()
+        big4 = os.path.join("big", "l4", "large-4.bin")
+        self.edit_inside(b, big4, large[0][1] // 2, 1 << 20)
+        self.settle([a, b], timeout=timeout)
+        (ca, ma), (cb, mb) = (self.trace_calls(a, marks[0]), self.trace_calls(b, marks[1]))
+        up = relay_b.upstream_bytes - bytes0[0]
+        down = relay_a.downstream_bytes - bytes0[1]
+        log("big: 1 MiB changed inside the %.1f GiB file in %.0f s: b sent %d chunks (%d bytes; "
+            "%d on the line), a asked %d manifest and %d ranges (%d bytes; %d on the line)" % (
+                large[0][1] / (1 << 30), time.time() - t2, cb.get("blocks_chunk", 0),
+                mb.get("blocks_chunk", 0), up, ca.get("manifest", 0), ca.get("read", 0),
+                ma.get("read", 0), down))
+        if not 1 <= cb.get("blocks_chunk", 0) <= 4 or cb.get("upload_chunk", 0):
+            raise Failure("big: the change went up as %s, not a few chunks" % cb)
+        if ca.get("manifest", 0) != 1 or ma.get("read", 0) > 4 * (8 << 20):
+            raise Failure("big: the change came down as %s %s, not a few ranges" % (ca, ma))
+        if up > 40 << 20 or down > 48 << 20:
+            raise Failure("big: the change moved %d bytes up and %d down" % (up, down))
+
+        # The other way, with faults: new files written on b.
+        t3 = time.time()
+        self.mkdir(b, "big-b")
+        left = total // 20
+        k = 0
+        while left > 0:
+            size = min(left, self.rng.randrange(4 << 20, 400 << 20))
+            k += 1
+            self.put_streamed(b, os.path.join("big-b", "b%04d.bin" % k), size)
+            left -= size
+        done = self.transfer_faults(a, b, relay_a, 2, 2, t3 + timeout, own=((), ("big-b",)),
+                                    check=False, relays=[relay_a, relay_b])
+        self.settle([a, b], timeout=timeout)
+        log("big: %.1f GiB the other way (b to a) with %s, equal in %.0f s" % (
+            (total // 20) / (1 << 30), done, time.time() - t3))
+
+        # The last word: both restarted, every file hashed on both, and
+        # Hearth's own copy of every file.
+        for d in (a, b):
+            d.stop()
+            d.start()
+        snap = self.settle([a, b], timeout=timeout)
+        self.check_hearth_storage(snap[0])
+        size = sum(os.path.getsize(os.path.join(a.root, p)) for p in snap[0])
+        log("big: passed: %d files (%.2f GiB) equal on both machines, on Hearth and to the "
+            "script's record; %.0f s in all; peak memory a %d MiB, b %d MiB" % (
+                len(snap[0]), size / (1 << 30), time.time() - t0,
+                self.peak_memory(a), b.peak_memory() if isinstance(b, DockerDevice) else -1))
+
+    def big_progress(self, what, snap):
+        """A line for the coordinator's report, in the run's log."""
+        log("big: milestone: %s (%d files)" % (what, len(snap[0])))
+
+    def check_hearth_storage(self, files):
+        """Every file's bytes in Hearth's storage (`--hearth-files`: the
+        folder of the account's files on the server's disk) hash as the
+        script wrote them."""
+        store = self.args.hearth_files
+        if not store:
+            log("big: Hearth's storage not checked (no --hearth-files)")
+            return
+        # The account's own folder in the store: the one that holds the
+        # stage's top folder as the devices do (a few levels down).
+        root = None
+        for base, dirs, _ in os.walk(store):
+            if os.path.isdir(os.path.join(base, "big", "media")):
+                root = base
+                break
+            if base.count(os.sep) - store.count(os.sep) >= 4:
+                dirs.clear()
+        if root is None:
+            raise Failure("big: no folder of the account's files found in %s" % store)
+        for p, digest in files.items():
+            got = file_sha(os.path.join(root, p))
+            if got != digest:
+                raise Failure("big: Hearth's storage holds %s with %s, the script wrote %s"
+                              % (p, got[:12], digest[:12]))
+        log("big: Hearth's storage holds all %d files, each with the bytes the script wrote" % len(files))
 
     def peak_memory(self, device):
         """The client process's peak resident memory, in MiB (VmHWM)."""
@@ -1163,7 +1644,11 @@ class Run:
             if s and s["problems"]:
                 listed = s
                 break
-            if s and s["state"] == "up_to_date" and s["in_flight"] == 0:
+            # Up to date with nothing listed is a fault only once a has sent
+            # everything: before that, Hearth does not hold the files yet.
+            sa = a.status()
+            a_done = sa and sa["state"] == "up_to_date" and sa["in_flight"] == 0
+            if a_done and s and s["state"] == "up_to_date" and s["in_flight"] == 0:
                 raise Failure("c says it is up to date with more than fits on its volume")
             time.sleep(2)
         if not listed:
@@ -1248,10 +1733,16 @@ class Run:
                     raise Failure("--relay needs a plain http://host:port address (a throwaway server)")
                 relay = Relay(m.group(1), int(m.group(2)))
                 url_a = "http://127.0.0.1:%d" % relay.port
-            if ("network" in stages or "bulk" in stages) and not relay:
-                raise Failure("the network and bulk stages need --relay")
+            if stages & {"network", "bulk", "big", "soak"} and not relay:
+                raise Failure("the network, bulk, big and soak stages need --relay")
+            relay_b = None
+            url_b = None
+            if "big" in stages or "soak" in stages:
+                # b's own line, to cut and to count what it moves.
+                relay_b = Relay(relay.target[0], relay.target[1])
+                url_b = "http://127.0.0.1:%d" % relay_b.port
             a = self.device("a", url=url_a)
-            b = self.device("b")
+            b = self.device("b", url=url_b, image=args.peer_image)
             a.connect(self.web)
             b.connect(self.web)
             a.start()
@@ -1263,6 +1754,10 @@ class Run:
                 self.stage_bulk(a, b, relay)
             if "scale" in stages:
                 self.stage_scale(a, b)
+            if "big" in stages:
+                self.stage_big(a, b, relay, relay_b)
+            if "soak" in stages:
+                self.stage_soak(a, b, relay, relay_b)
             if "basic" in stages:
                 self.stage_basic(a, b)
             if "conflict" in stages:
@@ -1312,6 +1807,8 @@ class Run:
                         d.disconnect()
                 except Exception as e:
                     log("clean-up of %s: %s" % (d.name, e))
+                if isinstance(d, DockerDevice):
+                    d.remove_machine()
             if keep:
                 log("left in place: %s" % self.work)
             else:
@@ -1335,7 +1832,7 @@ def main():
     p.add_argument("--work", required=True,
                    help="a folder on disk; the script makes a folder of its own in it and removes only that")
     p.add_argument("--stage", action="append", default=[],
-                   choices=["all", "bulk", "scale", "basic", "conflict", "large", "kill", "network", "diskfull",
+                   choices=["all", "bulk", "scale", "big", "soak", "basic", "conflict", "large", "kill", "network", "diskfull",
                             "clock"])
     p.add_argument("--files", type=int, default=3000, help="files in the basic stage")
     p.add_argument("--seed", type=int, default=1)
@@ -1347,6 +1844,19 @@ def main():
     p.add_argument("--settle-timeout", type=int, default=900)
     p.add_argument("--bulk-gib", type=int, default=5, help="the bulk stage's size in GiB")
     p.add_argument("--scale-files", type=int, default=200000, help="files in the scale stage")
+    p.add_argument("--big-gib", type=int, default=50, help="the big stage's size in GiB")
+    p.add_argument("--soak-hours", type=float, default=168, help="the soak's length")
+    p.add_argument("--soak-period", type=int, default=3600,
+                   help="seconds of changes between two comparisons in the soak")
+    p.add_argument("--big-small-files", type=int, default=200000, help="small files in the big stage")
+    p.add_argument("--compressible", action="store_true",
+                   help="large generated files a quarter random (see stream_content), to fit a "
+                        "compressing disk")
+    p.add_argument("--peer-image",
+                   help="run device b on a second machine: a container of this image (sudo docker)")
+    p.add_argument("--hearth-files", default=os.environ.get("HEARTH_E2E_FILES"),
+                   help="Hearth's file store on its disk, to hash the account's files in the big "
+                        "stage (with-hearth.sh sets HEARTH_E2E_FILES)")
     p.add_argument("--bulk-kills", type=int, default=3,
                    help="kills of a in the bulk stage's transfers (and half as many of b)")
     p.add_argument("--bulk-cuts", type=int, default=3, help="cuts of a's line in the bulk stage")

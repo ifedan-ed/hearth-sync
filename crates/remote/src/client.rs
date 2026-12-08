@@ -36,9 +36,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    ChangesPage, Entry, EntryInfo, Epochs, FileCondition, FinishAnswer, GoneReason, HaveHash,
-    Hello, Mounts, MoveCondition, MoveRequest, ReadAnswer, Remote, RemoteError, RemoteResult,
-    TreePage, UploadSession, UploadStart, UploadTarget, WaitAnswer,
+    BlocksSession, BlocksStart, ChangesPage, Entry, EntryInfo, Epochs, FileCondition, FinishAnswer,
+    GoneReason, HaveHash, Hello, ManifestAnswer, Mounts, MoveCondition, MoveRequest, ReadAnswer,
+    Remote, RemoteError, RemoteResult, TreePage, UploadSession, UploadStart, UploadTarget,
+    WaitAnswer,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -509,6 +510,19 @@ fn upload_path(id: &str, rest: &str) -> RemoteResult<String> {
     Ok(format!("{API}/uploads/{id}{rest}"))
 }
 
+/// The address of a block session (21.5): one namespace of ids with the
+/// whole-file sessions'.
+fn blocks_path(id: &str, rest: &str) -> RemoteResult<String> {
+    if !wire::is_upload_id(id) {
+        return Err(faulty("not an upload id"));
+    }
+    Ok(format!("{API}/blocks/uploads/{id}{rest}"))
+}
+
+/// The longest manifest answer read (21.4: 100,000 chunks are about
+/// 9 MB of JSON).
+const MANIFEST_LIMIT: u64 = 16 << 20;
+
 /// A request this client will not build because an argument cannot be
 /// right. Nothing was sent.
 fn faulty(why: &str) -> RemoteError {
@@ -970,6 +984,86 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         let call = Call::new(Method::POST, format!("{API}/hashes/have"))
             .json(&json!({ "mount": mount.as_str(), "hashes": list }));
         self.ask(call, &[200], wire::WHave::read)
+    }
+
+    fn blocks_start(
+        &mut self,
+        start: &BlocksStart,
+        epochs: &Epochs,
+    ) -> RemoteResult<BlocksSession> {
+        blocks_path(&start.id, "")?;
+        let m = start.manifest.to_parts();
+        let mut body = json!({
+            "id": start.id,
+            "manifest": {
+                "chunker": m.chunker,
+                "size": m.size,
+                "hash": m.hash,
+                "hashes": m.hashes,
+                "sizes": m.sizes,
+            },
+            "mtime": start.mtime_us,
+            "exec": start.exec,
+        });
+        match &start.target {
+            UploadTarget::Create { parent, name } => {
+                body["target"] = json!({ "parent": parent.as_str(), "name": name });
+                body["ifNoneMatch"] = json!("*");
+            }
+            UploadTarget::Replace { file, condition } => {
+                body["target"] = json!({ "file": file.as_str() });
+                let (field, value) = Self::condition_field(condition);
+                body[field] = value;
+            }
+        }
+        // Hearth looks for each chunk in the target's mount when it
+        // starts (21.6): for a large file that may take a while.
+        let call = Call::new(Method::POST, format!("{API}/blocks/uploads"))
+            .json(&body)
+            .answer_within(SLOW_ANSWER);
+        let call = Self::with_epochs(call, epochs)?;
+        self.ask(call, &[200, 201], |a: wire::WBlocksAnswer| {
+            a.read(&start.id)
+        })
+    }
+
+    fn blocks_chunk(&mut self, id: &str, index: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
+        let call = Call::new(Method::PUT, blocks_path(id, &format!("/chunks/{index}"))?)
+            .header("X-Hearth-Hash", hash.to_string())
+            .bytes(body);
+        self.send(call, &[200]).map(drop)
+    }
+
+    fn blocks_status(&mut self, id: &str) -> RemoteResult<BlocksSession> {
+        let call = Call::new(Method::GET, blocks_path(id, "")?).answer_within(SLOW_ANSWER);
+        self.ask(call, &[200], |a: wire::WBlocksAnswer| a.read(id))
+    }
+
+    fn blocks_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
+        let call = Call::new(Method::POST, blocks_path(id, "/finish")?)
+            .empty()
+            .answer_within(SLOW_ANSWER);
+        let call = Self::with_epochs(call, epochs)?;
+        let raw = self.send(call, &[200, 201, 202])?;
+        let retry = raw.retry_after_s().unwrap_or(FINISH_RETRY_S);
+        wire::parse::<wire::WFinish>(&raw.body)
+            .and_then(|f| f.read(raw.status, retry))
+            .map_err(|e| http::unreadable(&e))
+    }
+
+    fn blocks_abort(&mut self, id: &str) -> RemoteResult<()> {
+        let call = Call::new(Method::DELETE, blocks_path(id, "")?).answer_within(SLOW_ANSWER);
+        self.send(call, &[204]).map(drop)
+    }
+
+    fn manifest(&mut self, id: &RemoteId, etag: &Etag) -> RemoteResult<ManifestAnswer> {
+        let call = Call::new(Method::GET, entry_path(id, "/manifest")?)
+            .header("If-Match", quoted(etag)?)
+            .content_answer(MANIFEST_LIMIT);
+        let raw = self.send(call, &[200, 202])?;
+        wire::parse::<wire::WManifestAnswer>(&raw.body)
+            .and_then(|a| a.read(raw.status))
+            .map_err(|e| http::unreadable(&e))
     }
 }
 

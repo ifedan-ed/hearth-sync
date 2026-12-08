@@ -57,7 +57,6 @@ use hearth_sync_core::engine::{Engine, EngineError, Event, PauseReason, StepOutc
 use hearth_sync_core::env::{Clock, Env, FirstReady, Random};
 use hearth_sync_core::fs::Fs;
 use hearth_sync_core::ids::{Kind, MountId, NodeId};
-use hearth_sync_core::names::LocalPath;
 use hearth_sync_core::observe::{Observation, Phase, Side};
 use hearth_sync_core::remote::Remote;
 use hearth_sync_core::store::{MetaKey, Store, StoreError};
@@ -69,7 +68,7 @@ use hearth_sync_fs::probe::probe;
 use hearth_sync_remote::{FileTokenStore, HttpRemote, Origin, WaitGate, user_agent};
 use hearth_sync_store::SqliteStore;
 
-use crate::control::{self, Asked, Reply, Request};
+use crate::control::{self, Asked, LimitChange, Reply, Request};
 use crate::error::{CliError, CliResult, context};
 use crate::home::{Home, Settings, check_apart};
 use crate::status::{FolderLine, MassChangeLine, MountLine, ProblemLine, State, StatusReport};
@@ -924,8 +923,10 @@ impl<S: Store> Host<S> {
     /// second: at the start and whenever the person sets them.
     fn apply_limits(&mut self) {
         let bytes = |kib: Option<u64>| kib.map(|k| k.saturating_mul(1024));
-        self.remote
-            .set_limits(bytes(self.settings.upload_kib), bytes(self.settings.download_kib));
+        self.remote.set_limits(
+            bytes(self.settings.upload_kib),
+            bytes(self.settings.download_kib),
+        );
     }
 
     /// The words of a fault, for an error that ends `run`.
@@ -1121,22 +1122,25 @@ impl<S: Store> Host<S> {
                 done("paused")
             }
             Request::Limits { upload, download } => {
+                let set = |limit: &mut Option<u64>, change: LimitChange| match change {
+                    LimitChange::Keep => {}
+                    LimitChange::Off => *limit = None,
+                    LimitChange::To(kib) => *limit = Some(kib),
+                };
                 self.save_settings(|s| {
-                    if let Some(u) = upload {
-                        s.upload_kib = *u;
-                    }
-                    if let Some(d) = download {
-                        s.download_kib = *d;
-                    }
+                    set(&mut s.upload_kib, *upload);
+                    set(&mut s.download_kib, *download);
                 })?;
                 self.apply_limits();
-                let shown = |l: Option<u64>| l.map_or_else(|| "no limit".to_owned(), |k| format!("{k} KiB/s"));
+                let shown = |l: Option<u64>| {
+                    l.map_or_else(|| "no limit".to_owned(), |k| format!("{k} KiB/s"))
+                };
                 let text = format!(
                     "upload: {}; download: {}",
                     shown(self.settings.upload_kib),
                     shown(self.settings.download_kib)
                 );
-                if upload.is_some() || download.is_some() {
+                if *upload != LimitChange::Keep || *download != LimitChange::Keep {
                     log(&format!("limits set: {text}"));
                 }
                 done(&text)
@@ -1157,7 +1161,7 @@ impl<S: Store> Host<S> {
             Request::Exclude { path } => self.exclude(path),
             Request::Include { path } => self.include(path),
             Request::ApproveMassChange => {
-                let observed = self.observe()?;
+                let observed = self.summary()?;
                 match observed.mass_change {
                     Some(m) => {
                         self.engine_mut()?.approve_mass_change(m.token);
@@ -1169,7 +1173,7 @@ impl<S: Store> Host<S> {
                 }
             }
             Request::KeepMassChange => {
-                let observed = self.observe()?;
+                let observed = self.summary()?;
                 match observed.mass_change {
                     Some(m) => {
                         self.engine_mut()?.keep_mass_change(m.token)?;
@@ -1211,7 +1215,7 @@ impl<S: Store> Host<S> {
         // A new engine pauses at its guard within its first steps; a few
         // are taken until it has said whether the folder is the root.
         for _ in 0..CONFIRM_STEPS {
-            if !matches!(self.observe()?.phase, Phase::Starting) {
+            if !matches!(self.summary()?.phase, Phase::Starting) {
                 break;
             }
             if let StepOutcome::Paused(reason) = self.step()? {
@@ -1219,7 +1223,7 @@ impl<S: Store> Host<S> {
                 break;
             }
         }
-        if !stopped_for_root(&self.observe()?) {
+        if !stopped_for_root(&self.summary()?) {
             return done(
                 "the client has not stopped over the synced folder; there is nothing to confirm",
             );
@@ -1235,7 +1239,7 @@ impl<S: Store> Host<S> {
             scheduler: &mut FirstReady,
         };
         engine.confirm_replaced_root(&mut env)?;
-        if stopped_for_root(&self.observe()?) {
+        if stopped_for_root(&self.summary()?) {
             return Err(Fault::Refused(CliError::new(
                 "the folder could not be confirmed: nothing is at the synced folder's place, or \
                  it cannot be written",
@@ -1261,9 +1265,17 @@ impl<S: Store> Host<S> {
         Ok(())
     }
 
-    /// The engine's observation.
+    /// The engine's observation, every node's pictures included (the
+    /// folders to choose from).
     fn observe(&self) -> Result<Observation, Fault> {
         Ok(self.engine()?.observe()?)
+    }
+
+    /// The engine's observation without the nodes (`Engine::summary`):
+    /// what the status and the other frequent questions need, at a cost
+    /// that does not grow with the number of files.
+    fn summary(&self) -> Result<Observation, Fault> {
+        Ok(self.engine()?.summary()?)
     }
 
     /// What the client is doing, from one observation and the host's own
@@ -1302,24 +1314,16 @@ impl<S: Store> Host<S> {
         if self.engine.is_none() {
             return Ok(self.report_without_engine());
         }
-        let o = self.observe()?;
+        let o = self.summary()?;
         let (state, stopped) = self.state(&o);
-        let count = |kind: Kind| {
-            o.nodes
-                .iter()
-                .filter(|n| n.synced.as_ref().is_some_and(|s| s.kind == kind))
-                .count() as u64
-        };
-        let conflicts = self
-            .engine()?
-            .conflict_copies()?
-            .into_iter()
-            .map(|c| {
-                o.node(c.copy)
-                    .and_then(|n| n.local_path.as_ref())
-                    .map_or(c.name, LocalPath::display)
-            })
-            .collect();
+        let (files, folders) = self.engine()?.synced_counts()?;
+        let engine = self.engine()?;
+        let mut conflicts = Vec::new();
+        for c in engine.conflict_copies()? {
+            let path =
+                hearth_sync_core::view::local_path(engine.store(), c.copy).map_err(Fault::Store)?;
+            conflicts.push(path.map_or(c.name, |p| p.display()));
+        }
         Ok(StatusReport {
             state,
             stopped,
@@ -1328,9 +1332,9 @@ impl<S: Store> Host<S> {
             root: self.settings.root.display().to_string(),
             device: self.settings.device_name.clone(),
             user: self.settings.username.clone(),
-            files: count(Kind::File),
+            files,
             // The mounts' own roots are not folders the person made.
-            folders: count(Kind::Folder).saturating_sub(o.mounts.len() as u64),
+            folders: folders.saturating_sub(o.mounts.len() as u64),
             in_flight: o.ops.len() as u64,
             mounts: o
                 .mounts

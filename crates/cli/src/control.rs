@@ -32,6 +32,18 @@ use crate::status::{FolderLine, StatusReport};
 /// line.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// What a `limits` request does to one bandwidth limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LimitChange {
+    /// Left as it is.
+    Keep,
+    /// No limit.
+    Off,
+    /// This many KiB a second (above 0).
+    To(u64),
+}
+
 /// What a command asks of the running client.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case")]
@@ -40,13 +52,12 @@ pub(crate) enum Request {
     Status,
     /// Stop syncing until `Resume`.
     Pause,
-    /// Set the bandwidth limits, KiB a second (`Some(None)`: no limit;
-    /// `None`: left as it is), and answer what is in force.
+    /// Set the bandwidth limits, and answer what is in force.
     Limits {
         /// The upload limit.
-        upload: Option<Option<u64>>,
+        upload: LimitChange,
         /// The download limit.
-        download: Option<Option<u64>>,
+        download: LimitChange,
     },
     /// Sync again; also "try again" after a stop whose cause was fixed.
     Resume,

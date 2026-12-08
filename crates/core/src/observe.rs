@@ -334,6 +334,7 @@ pub fn observe(
     ignore: &crate::ignore::IgnoreRules,
     ignored: u64,
     held_back: &BTreeSet<MountId>,
+    with_nodes: bool,
 ) -> StoreResult<Observation> {
     let unselected: BTreeSet<NodeId> = store.unselected()?.into_iter().collect();
     let mount_rows = store.mounts()?;
@@ -386,7 +387,15 @@ pub fn observe(
         });
     }
     let mut nodes = Vec::new();
-    for n in store.all_nodes()? {
+    // Every node's pictures, only when asked: a read of each node and of
+    // its paths, which at 200,000 files is seconds, not what a status
+    // may cost (`Engine::summary`).
+    let all = if with_nodes {
+        store.all_nodes()?
+    } else {
+        Vec::new()
+    };
+    for n in all {
         let Some(rec) = store.node(n)? else { continue };
         nodes.push(NodeView {
             node: n,

@@ -174,7 +174,7 @@ mod linux {
 
     use super::{Cli, Command, FolderChoice};
     use crate::connect::{self, ConnectArgs};
-    use crate::control::{self, Reply, Request};
+    use crate::control::{self, LimitChange, Reply, Request};
     use crate::error::{CliError, CliResult};
     use crate::home::Home;
     use crate::{host, status};
@@ -233,8 +233,10 @@ mod linux {
             Command::Limits { upload, download } => said(ask(
                 &home,
                 &Request::Limits {
-                    upload: upload.as_deref().map(limit_of).transpose()?,
-                    download: download.as_deref().map(limit_of).transpose()?,
+                    upload: upload.as_deref().map_or(Ok(LimitChange::Keep), limit_of)?,
+                    download: download
+                        .as_deref()
+                        .map_or(Ok(LimitChange::Keep), limit_of)?,
                 },
             )?),
             Command::Resume => said(ask(&home, &Request::Resume)?),
@@ -247,11 +249,11 @@ mod linux {
     }
 
     /// A limit as typed: `off` for none, else whole KiB a second (above 0).
-    fn limit_of(text: &str) -> Result<Option<u64>, CliError> {
+    fn limit_of(text: &str) -> Result<LimitChange, CliError> {
         match text {
-            "off" => Ok(None),
+            "off" => Ok(LimitChange::Off),
             n => match n.parse::<u64>() {
-                Ok(v) if v > 0 => Ok(Some(v)),
+                Ok(v) if v > 0 => Ok(LimitChange::To(v)),
                 _ => Err(CliError::new(format!(
                     "a limit is a whole number of KiB a second, or off; not '{n}'"
                 ))),
@@ -282,4 +284,3 @@ mod linux {
         }
     }
 }
-

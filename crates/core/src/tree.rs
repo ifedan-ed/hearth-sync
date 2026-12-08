@@ -743,6 +743,9 @@ pub struct TransferRow {
     /// removal put back, its own name), written before the rename so
     /// recovery can find it.
     pub aside: Option<LocalPath>,
+    /// The upload session is a block session (contract 21.5): its status,
+    /// finish and abort have their own addresses.
+    pub blocks: bool,
 }
 
 /// What kind of problem keeps an item from syncing (I10).

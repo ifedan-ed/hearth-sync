@@ -822,6 +822,17 @@ impl Store for MemStore {
         Ok(self.nodes.keys().copied().collect())
     }
 
+    fn synced_counts(&self) -> StoreResult<(u64, u64)> {
+        let mut counts = (0, 0);
+        for s in self.nodes.values().filter_map(|r| r.synced.as_ref()) {
+            match s.kind {
+                Kind::File => counts.0 += 1,
+                Kind::Folder => counts.1 += 1,
+            }
+        }
+        Ok(counts)
+    }
+
     fn ops(&self) -> StoreResult<Vec<OpRow>> {
         Ok(self.ops.values().cloned().collect())
     }

@@ -17,7 +17,7 @@ use hearth_sync_core::testkit::{
     FakeClock, FakeFs, FakeRemote, Fault as RemoteFault, SeededRandom,
 };
 
-use hearth_sync_core::names::VolumeRules;
+use hearth_sync_core::names::{LocalPath, VolumeRules};
 use hearth_sync_core::volume::VolumeFacts;
 
 use super::*;
@@ -1298,17 +1298,20 @@ fn the_bandwidth_limits_are_saved_and_handed_on() {
     let mut rig = Rig::new();
     assert_eq!(LIMITS.get(), (None, None), "none at the start");
     let said = text(rig.ask(&Request::Limits {
-        upload: Some(Some(512)),
-        download: Some(Some(2048)),
+        upload: LimitChange::To(512),
+        download: LimitChange::To(2048),
     }));
     assert_eq!(said, "upload: 512 KiB/s; download: 2048 KiB/s");
     assert_eq!(LIMITS.get(), (Some(512 * 1024), Some(2048 * 1024)));
     let saved = rig.home.load().unwrap();
-    assert_eq!((saved.upload_kib, saved.download_kib), (Some(512), Some(2048)));
+    assert_eq!(
+        (saved.upload_kib, saved.download_kib),
+        (Some(512), Some(2048))
+    );
     // One taken away, the other left as it is.
     let said = text(rig.ask(&Request::Limits {
-        upload: Some(None),
-        download: None,
+        upload: LimitChange::Off,
+        download: LimitChange::Keep,
     }));
     assert_eq!(said, "upload: no limit; download: 2048 KiB/s");
     assert_eq!(LIMITS.get(), (None, Some(2048 * 1024)));

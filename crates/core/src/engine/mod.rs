@@ -312,6 +312,15 @@ struct OpRuntime {
     /// against it, so the base is a content seen twice, once from Hearth
     /// and once from the disk (3.6), never one read of the disk alone.
     received: Option<(u64, crate::ids::ContentHasher)>,
+    /// Block transfer of this operation (contract 21, `exec::blocks`):
+    /// the cut, the manifest and what is still to move. Kept in memory
+    /// only: after a restart the file is cut again and Hearth's status
+    /// says what it still needs (21.7).
+    blocks: Option<Box<exec::blocks::BlockRun>>,
+    /// Block transfer was given up for this operation in this run (21.5:
+    /// `blocks_unsupported`, `manifest_invalid`, `blocks_missing` twice,
+    /// a manifest that fails its check): the file goes whole.
+    whole: bool,
 }
 
 /// One sync root's engine.
@@ -1201,6 +1210,35 @@ impl<S: Store> Engine<S> {
     ///
     /// `Store` when the state database fails; its last committed state stands.
     pub fn observe(&self) -> EngineResult<Observation> {
+        self.observed(true)
+    }
+
+    /// The observation without the nodes (`nodes` is empty): the phase,
+    /// the mounts, the operations, the listings, the recovered items and
+    /// a waiting mass change. What a status screen asks for, often: its
+    /// cost does not grow with the number of files beyond the listed ones
+    /// (phase 2's budget at 200,000 files). Counts of synced items come
+    /// from `synced_counts`.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database cannot be read.
+    pub fn summary(&self) -> EngineResult<Observation> {
+        self.observed(false)
+    }
+
+    /// How many synced files and synced folders there are (mount roots
+    /// among the folders).
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database cannot be read.
+    pub fn synced_counts(&self) -> EngineResult<(u64, u64)> {
+        Ok(self.store.synced_counts()?)
+    }
+
+    /// `observe` with or without the nodes.
+    fn observed(&self, with_nodes: bool) -> EngineResult<Observation> {
         let mut o = crate::observe::observe(
             &self.store,
             self.phase(),
@@ -1208,6 +1246,7 @@ impl<S: Store> Engine<S> {
             &self.ignore,
             self.ignored.values().sum(),
             &self.mount_holds.keys().cloned().collect(),
+            with_nodes,
         )?;
         // An operation's next try is kept on the timeline; a status
         // screen reads a wall moment.

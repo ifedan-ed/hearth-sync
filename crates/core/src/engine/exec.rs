@@ -84,6 +84,7 @@ use crate::tree::{
 use crate::view;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) mod blocks;
 pub(super) mod looks;
 mod swap;
 pub(super) use swap::SwapRefusal;
@@ -1402,9 +1403,17 @@ impl<S: Store> Engine<S> {
     /// through the feed like anyone's write.
     fn step_abort(&mut self, env: &mut Env<'_>, mut op: OpRow) -> EngineResult<()> {
         let session = self.session_id(&op)?;
-        if self.aborts_answered.contains(&op.id) {
+        // A block session is aborted at its own address (21.7).
+        let blocks = self.store.transfer(op.id)?.is_some_and(|t| t.blocks);
+        let aborted = if self.aborts_answered.contains(&op.id) {
             // Answered already: only the feed round is awaited (below).
-        } else if let Err(e) = self.outside(env)?.remote.upload_abort(&session) {
+            Ok(())
+        } else if blocks {
+            self.outside(env)?.remote.blocks_abort(&session)
+        } else {
+            self.outside(env)?.remote.upload_abort(&session)
+        };
+        if let Err(e) = aborted {
             match classify_remote(&e) {
                 Failure::Retry { after_s } => {
                     op.attempt = op.attempt.saturating_add(1);
@@ -2467,6 +2476,7 @@ impl<S: Store> Engine<S> {
                     expect_etag: Some(etag),
                     new_file_id: None,
                     aside: None,
+                    blocks: false,
                 };
                 Ok(Outcome::Continue(vec![
                     Write::PutOp(op),
@@ -2504,6 +2514,14 @@ impl<S: Store> Engine<S> {
                     }
                     t.done = 0;
                     return Ok(Outcome::Continue(vec![Write::PutTransfer(t)]));
+                }
+                // Block transfer (21.8): chunks the device already holds
+                // are taken from its earlier version, the rest fetched.
+                if t.done < t.total
+                    && let Some(outcome) =
+                        self.blocks_download(env, &op, &rec, &r, &etag, &mut t, &temp)?
+                {
+                    return Ok(outcome);
                 }
                 if t.done < t.total {
                     let len = t.chunk_size.min(t.total - t.done);
@@ -3334,9 +3352,22 @@ impl<S: Store> Engine<S> {
                 && let Some(expect) = op.expect_hash
             {
                 let session = self.session_id(&op)?;
-                match self.outside(env)?.remote.upload_status(&session) {
+                // A block session has its own status (21.7).
+                let blocks = self.store.transfer(op.id)?.is_some_and(|t| t.blocks);
+                let status = if blocks {
+                    self.outside(env)?
+                        .remote
+                        .blocks_status(&session)
+                        .map(|s| s.state)
+                } else {
+                    self.outside(env)?
+                        .remote
+                        .upload_status(&session)
+                        .map(|s| s.state)
+                };
+                match status {
                     Ok(st) => {
-                        if let UploadState::Finished(entry) = st.state {
+                        if let UploadState::Finished(entry) = st {
                             return self.upload_answered(
                                 &op,
                                 &rec,
@@ -3384,26 +3415,25 @@ impl<S: Store> Engine<S> {
             return self.upload_small(env, &op, &rec, &l, &path, expect);
         }
         let session = self.session_id(&op)?;
+        // Block transfer (contract 21, `blocks`): a file within its limits
+        // goes by blocks unless this run gave them up; a session started
+        // by blocks goes on by blocks (its transfer row says so).
+        let by_blocks = match op.state {
+            OpState::Planned => self.blocks_limits_for(l.size).is_some() && !self.goes_whole(&op),
+            OpState::Transferring | OpState::Finishing => {
+                self.store.transfer(op.id)?.is_some_and(|t| t.blocks)
+            }
+            _ => false,
+        };
+        if by_blocks {
+            let limits = self.blocks_limits_for(l.size);
+            return self.blocks_upload(env, op, &rec, &l, &path, expect, &session, limits);
+        }
         match op.state {
             OpState::Planned => {
                 let chunk = self.chunk_size(l.size);
-                let target = if op.kind == OpKind::UploadNew {
-                    let (Some(parent), Some(name)) =
-                        (self.remote_id(op.target_parent)?, op.target_name.clone())
-                    else {
-                        return fail(Fail::replan());
-                    };
-                    UploadTarget::Create { parent, name }
-                } else {
-                    let (Some(r), Some(cond)) =
-                        (&rec.remote, file_condition(op.condition.as_ref()))
-                    else {
-                        return fail(Fail::replan());
-                    };
-                    UploadTarget::Replace {
-                        file: r.id.clone(),
-                        condition: cond,
-                    }
+                let Some(target) = self.upload_target(&op, &rec)? else {
+                    return fail(Fail::replan());
                 };
                 let start = UploadStart {
                     id: session.clone(),
@@ -3427,6 +3457,8 @@ impl<S: Store> Engine<S> {
                                 hasher: Some(crate::ids::ContentHasher::new()),
                                 next_chunk: 1,
                                 stored: s.chunks.into_iter().collect(),
+                                blocks: None,
+                                whole: false,
                             },
                         );
                         op.state = OpState::Transferring;
@@ -3440,6 +3472,7 @@ impl<S: Store> Engine<S> {
                             expect_etag: rec.remote.as_ref().and_then(|r| r.etag.clone()),
                             new_file_id: None,
                             aside: None,
+                            blocks: false,
                         };
                         Ok(Outcome::Continue(vec![
                             Write::PutOp(op),
@@ -3482,6 +3515,8 @@ impl<S: Store> Engine<S> {
                                         hasher: Some(crate::ids::ContentHasher::new()),
                                         next_chunk: 1,
                                         stored: s.chunks.into_iter().collect(),
+                                        blocks: None,
+                                        whole: false,
                                     },
                                 );
                             }
@@ -4090,6 +4125,29 @@ impl<S: Store> Engine<S> {
     /// a retry after a crash, or the abort after a replaced root (R26),
     /// finds its own session (10.1). Within 10.1's 8 to 64 characters of
     /// `[A-Za-z0-9_-]`: `u`, 16 hex digits, `-`, a decimal `u64`.
+    /// What an upload session writes: a new file in its planned folder
+    /// under its planned name, or the node's entry on its condition. None
+    /// when the plan no longer has what it needs (planned again).
+    fn upload_target(&self, op: &OpRow, rec: &NodeRecord) -> EngineResult<Option<UploadTarget>> {
+        if op.kind == OpKind::UploadNew {
+            let (Some(parent), Some(name)) =
+                (self.remote_id(op.target_parent)?, op.target_name.clone())
+            else {
+                return Ok(None);
+            };
+            Ok(Some(UploadTarget::Create { parent, name }))
+        } else {
+            let (Some(r), Some(condition)) = (&rec.remote, file_condition(op.condition.as_ref()))
+            else {
+                return Ok(None);
+            };
+            Ok(Some(UploadTarget::Replace {
+                file: r.id.clone(),
+                condition,
+            }))
+        }
+    }
+
     fn session_id(&self, op: &OpRow) -> EngineResult<String> {
         // Written by the first start (`start_root`) before any operation
         // runs, and never removed: a store without it is not ours.
@@ -4380,6 +4438,7 @@ impl<S: Store> Engine<S> {
                 expect_etag: None,
                 new_file_id: None,
                 aside: Some(beside.clone()),
+                blocks: false,
             };
             self.commit(vec![Write::PutOp(op.clone()), Write::PutTransfer(t)])?;
             if let Err(e) = looks::rename_looked(self.outside(env)?.fs, looked, &beside) {
@@ -4687,6 +4746,7 @@ impl<S: Store> Engine<S> {
             expect_etag: None,
             new_file_id: None,
             aside: None,
+            blocks: false,
         };
         self.commit(vec![Write::PutOp(op.clone()), Write::PutTransfer(t)])?;
         match looks::rename_looked(self.outside(env)?.fs, looked, &temp) {

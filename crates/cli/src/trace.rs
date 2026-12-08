@@ -29,9 +29,9 @@ use hearth_sync_core::fs::{DirEntry, Fs, FsResult, Meta};
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use hearth_sync_core::names::LocalPath;
 use hearth_sync_core::remote::{
-    ChangesPage, Entry, EntryInfo, Epochs, FileCondition, FinishAnswer, GoneReason, HaveHash,
-    Hello, Mounts, MoveRequest, ReadAnswer, Remote, RemoteResult, TreePage, UploadSession,
-    UploadStart, WaitAnswer,
+    BlocksSession, BlocksStart, ChangesPage, Entry, EntryInfo, Epochs, FileCondition, FinishAnswer,
+    GoneReason, HaveHash, Hello, ManifestAnswer, Mounts, MoveRequest, ReadAnswer, Remote,
+    RemoteResult, TreePage, UploadSession, UploadStart, WaitAnswer,
 };
 use hearth_sync_core::volume::VolumeFacts;
 
@@ -397,6 +397,58 @@ impl<R: Remote> Remote for TracedRemote<R> {
     fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>> {
         let r = self.inner.hashes_have(mount, hashes);
         self.note(&format!("hashes_have {mount:?} {}", hashes.len()), r)
+    }
+    fn blocks_start(
+        &mut self,
+        start: &BlocksStart,
+        epochs: &Epochs,
+    ) -> RemoteResult<BlocksSession> {
+        // The manifest by its size and count only: its hashes would fill
+        // the trace.
+        let call = format!(
+            "blocks_start {} {:?} {} bytes in {} chunks {epochs:?}",
+            start.id,
+            start.target,
+            start.manifest.size(),
+            start.manifest.chunks().len()
+        );
+        self.sending(&call);
+        let r = self.inner.blocks_start(start, epochs);
+        let shown = r.as_ref().map(|s| s.need.len()).map_err(Clone::clone);
+        let _ = self.note(&format!("{call} -> need"), shown);
+        r
+    }
+    fn blocks_chunk(&mut self, id: &str, index: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
+        let r = self.inner.blocks_chunk(id, index, body, hash);
+        self.note(&format!("blocks_chunk {id} {index} +{}", body.len()), r)
+    }
+    fn blocks_status(&mut self, id: &str) -> RemoteResult<BlocksSession> {
+        let r = self.inner.blocks_status(id);
+        self.note(&format!("blocks_status {id}"), r)
+    }
+    fn blocks_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
+        let call = format!("blocks_finish {id} {epochs:?}");
+        self.sending(&call);
+        let r = self.inner.blocks_finish(id, epochs);
+        self.note(&call, r)
+    }
+    fn blocks_abort(&mut self, id: &str) -> RemoteResult<()> {
+        let call = format!("blocks_abort {id}");
+        self.sending(&call);
+        let r = self.inner.blocks_abort(id);
+        self.note(&call, r)
+    }
+    fn manifest(&mut self, id: &RemoteId, etag: &Etag) -> RemoteResult<ManifestAnswer> {
+        let r = self.inner.manifest(id, etag);
+        let shown = r.as_ref().map(|a| match a {
+            ManifestAnswer::Ready { manifest, .. } => manifest.sizes.len(),
+            ManifestAnswer::Computing => 0,
+        });
+        let _ = self.note(
+            &format!("manifest {id:?} {etag:?} -> chunks"),
+            shown.map_err(Clone::clone),
+        );
+        r
     }
 }
 

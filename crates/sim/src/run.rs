@@ -721,6 +721,7 @@ impl<'r> World<'r> {
     fn new(sc: &Scenario, cfg: &RunConfig, recorder: &'r mut dyn Recorder) -> World<'r> {
         let time = WorldTime::new();
         let hearth = Rc::new(RefCell::new(Hearth::new(time.clone(), sc.seed, &sc.mounts)));
+        hearth.borrow_mut().blocks = sc.blocks;
         let devices = (7000u64..)
             .zip(&sc.devices)
             .map(|(volume_id, spec)| {
