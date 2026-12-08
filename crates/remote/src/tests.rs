@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    ErrorCode, FileCondition, FinishAnswer, GoneReason, MoveCondition, MoveRequest, Remote,
+    Epochs, ErrorCode, FileCondition, FinishAnswer, GoneReason, MoveCondition, MoveRequest, Remote,
     RemoteError, UploadStart, UploadTarget,
 };
 use sha2::Digest;
@@ -286,6 +286,7 @@ fn a_create_carries_its_condition_hash_time_and_bit() {
             hash(),
             5,
             true,
+            &Epochs::none(),
         )
         .unwrap();
     assert_eq!(e.id, RemoteId("812".into()));
@@ -299,6 +300,85 @@ fn a_create_carries_its_condition_hash_time_and_bit() {
     assert_eq!(s.header("content-length"), Some("4"));
     assert_eq!(s.header("content-type"), Some("application/octet-stream"));
     assert_eq!(s.body, b"test");
+}
+
+/// Contract 8.1 (feature `epoch-writes`): every write that changes a
+/// mount carries exactly the epochs it is given in one `X-Hearth-Epoch`
+/// line, and none when it is given none; a chunk takes none; an epoch not
+/// in the contract's form is never sent.
+#[test]
+fn every_write_carries_exactly_the_epochs_it_is_given() {
+    let server = Server::start(|s| match (s.method.as_str(), s.target.as_str()) {
+        ("DELETE", _) => Reply::json(200, r#"{"gone":{"id":"812","seq":10,"reason":"trashed"}}"#),
+        ("POST", "/api/v1/sync/folders") | ("PUT", "/api/v1/sync/files?parent=77&name=a") => {
+            Reply::json(201, &entry_body("812", "e2"))
+        }
+        ("POST", t) if t.ends_with("/copy") => Reply::json(201, &entry_body("813", "e3")),
+        _ => Reply::json(200, &entry_body("812", "e2")),
+    });
+    let mut r = server.remote();
+    let two = Epochs::of(["e_91aa03c5d2f0".to_owned(), "e_4f0c2a9d1b7e".to_owned()]);
+    let one = Epochs::of(["e_4f0c2a9d1b7e".to_owned()]);
+    let id = RemoteId("812".into());
+    let home = RemoteId("77".into());
+    r.create_file(&home, "a", b"t", hash(), 5, false, &one)
+        .unwrap();
+    r.replace_content(&id, &FileCondition::IfHash(hash()), b"t", hash(), 6, &one)
+        .unwrap();
+    r.make_folder(&home, "d", &one).unwrap();
+    r.move_entry(
+        &id,
+        &MoveRequest {
+            parent: home.clone(),
+            name: "b".into(),
+            condition: MoveCondition::File(FileCondition::IfHash(hash())),
+        },
+        &two,
+    )
+    .unwrap();
+    r.copy(&id, &home, "c", hash(), &two).unwrap();
+    r.delete_file(&id, &FileCondition::IfHash(hash()), &one)
+        .unwrap();
+    r.delete_folder(&home, &Cursor("c1.abc".into()), &Epochs::none())
+        .unwrap();
+    let headers: Vec<Option<String>> = server
+        .seen()
+        .iter()
+        .map(|s| s.header("x-hearth-epoch").map(str::to_owned))
+        .collect();
+    let (o, t) = (
+        Some("e_4f0c2a9d1b7e".to_owned()),
+        Some("e_4f0c2a9d1b7e, e_91aa03c5d2f0".to_owned()),
+    );
+    assert_eq!(
+        headers,
+        vec![o.clone(), o.clone(), o.clone(), t.clone(), t, o, None]
+    );
+    let bad = Epochs::of(["e 1".to_owned()]);
+    let before = server.seen().len();
+    assert!(r.make_folder(&home, "d", &bad).is_err());
+    assert_eq!(server.seen().len(), before, "not sent");
+}
+
+/// Contract 6.7: `POST /sync/ack` names each mount's cursor and takes 204.
+#[test]
+fn an_ack_names_each_mounts_cursor() {
+    let server = Server::start(|_| Reply::json(204, ""));
+    let mut r = server.remote();
+    r.ack(&[
+        (MountId("home".into()), Cursor("c1.aG9tZQ".into())),
+        (MountId("share:7".into()), Cursor("c1.c2hhcmU".into())),
+    ])
+    .unwrap();
+    let s = &server.seen()[0];
+    assert_eq!(
+        (s.method.as_str(), s.target.as_str()),
+        ("POST", "/api/v1/sync/ack")
+    );
+    assert_eq!(
+        s.json(),
+        serde_json::json!({"cursors": {"home": "c1.aG9tZQ", "share:7": "c1.c2hhcmU"}})
+    );
 }
 
 #[test]
@@ -315,16 +395,32 @@ fn a_replace_and_a_delete_carry_the_condition_they_were_given() {
         b"test",
         hash(),
         6,
+        &Epochs::none(),
     )
     .unwrap();
-    r.replace_content(&id, &FileCondition::IfHash(hash()), b"test", hash(), 6)
-        .unwrap();
+    r.replace_content(
+        &id,
+        &FileCondition::IfHash(hash()),
+        b"test",
+        hash(),
+        6,
+        &Epochs::none(),
+    )
+    .unwrap();
     let gone = r
-        .delete_file(&id, &FileCondition::IfMatch(Etag("e2".into())))
+        .delete_file(
+            &id,
+            &FileCondition::IfMatch(Etag("e2".into())),
+            &Epochs::none(),
+        )
         .unwrap();
     assert_eq!(gone, GoneReason::Trashed);
-    r.delete_folder(&RemoteId("77".into()), &Cursor("c1.abc".into()))
-        .unwrap();
+    r.delete_folder(
+        &RemoteId("77".into()),
+        &Cursor("c1.abc".into()),
+        &Epochs::none(),
+    )
+    .unwrap();
     let seen = server.seen();
     assert_eq!(seen[0].target, "/api/v1/sync/files/812/content");
     assert_eq!(seen[0].header("if-match"), Some("\"e1\""));
@@ -357,6 +453,7 @@ fn a_move_names_its_condition_in_the_body() {
                 name: "b.txt".into(),
                 condition,
             },
+            &Epochs::none(),
         )
         .unwrap();
     }
@@ -408,12 +505,12 @@ fn an_upload_session_is_started_sent_and_finished() {
         mtime_us: 5,
         exec: false,
     };
-    let session = r.upload_start(&start).unwrap();
+    let session = r.upload_start(&start, &Epochs::none()).unwrap();
     assert_eq!(session.chunks, Vec::<u64>::new());
     r.upload_chunk("u_12345678", 1, b"test", hash()).unwrap();
     assert_eq!(r.upload_status("u_12345678").unwrap().chunks, vec![1]);
     assert_eq!(
-        r.upload_finish("u_12345678").unwrap(),
+        r.upload_finish("u_12345678", &Epochs::none()).unwrap(),
         FinishAnswer::Finishing(3)
     );
     r.upload_abort("u_12345678").unwrap();
@@ -442,18 +539,21 @@ fn a_new_file_by_session_says_create_only() {
         )
     });
     let mut r = server.remote();
-    r.upload_start(&UploadStart {
-        id: "u_12345678".into(),
-        target: UploadTarget::Create {
-            parent: RemoteId("77".into()),
-            name: "big.bin".into(),
+    r.upload_start(
+        &UploadStart {
+            id: "u_12345678".into(),
+            target: UploadTarget::Create {
+                parent: RemoteId("77".into()),
+                name: "big.bin".into(),
+            },
+            size: 4,
+            hash: hash(),
+            chunk_size: 1_048_576,
+            mtime_us: 5,
+            exec: true,
         },
-        size: 4,
-        hash: hash(),
-        chunk_size: 1_048_576,
-        mtime_us: 5,
-        exec: true,
-    })
+        &Epochs::none(),
+    )
     .unwrap();
     let body = server.seen()[0].json();
     assert_eq!(body["ifNoneMatch"], "*");
@@ -535,6 +635,7 @@ fn a_refusal_becomes_its_code_with_the_present_entry() {
             b"test",
             hash(),
             6,
+            &Epochs::none(),
         )
         .unwrap_err();
     assert_eq!(e.code(), Some(&ErrorCode::Precondition));
@@ -1194,11 +1295,15 @@ fn note_28_an_etag_not_in_its_written_form_is_not_sent() {
             &FileCondition::IfMatch(odd.clone()),
             b"test",
             hash(),
-            6
+            6,
+            &Epochs::none()
         )
         .is_err()
     );
-    assert!(r.delete_file(&id, &FileCondition::IfMatch(odd)).is_err());
+    assert!(
+        r.delete_file(&id, &FileCondition::IfMatch(odd), &Epochs::none())
+            .is_err()
+    );
     assert!(server.seen().is_empty());
 }
 
@@ -1265,7 +1370,15 @@ fn a_gateways_failure_of_a_write_is_the_server_failing() {
     });
     let mut r = server.remote();
     let e = r
-        .create_file(&RemoteId("77".into()), "a.txt", b"test", hash(), 5, false)
+        .create_file(
+            &RemoteId("77".into()),
+            "a.txt",
+            b"test",
+            hash(),
+            5,
+            false,
+            &Epochs::none(),
+        )
         .unwrap_err();
     assert_eq!(e.code(), Some(&ErrorCode::ServerError));
     let RemoteError::Api(a) = e else {
@@ -1424,6 +1537,7 @@ fn an_early_refusal_of_a_large_body_is_a_refusal_or_a_lost_answer() {
             &body,
             hash(),
             6,
+            &Epochs::none(),
         )
         .unwrap_err();
     assert!(

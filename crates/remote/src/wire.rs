@@ -32,8 +32,8 @@ use std::fmt;
 
 use hearth_sync_core::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    Change, ChangesPage, Details, Entry, EntryInfo, FinishAnswer, GoneReason, HaveHash, Hello,
-    Limits, Lock, MountInfo, Mounts, TreePage, UploadSession, UploadState, WaitAnswer,
+    Change, ChangesPage, Details, E2eePolicy, Entry, EntryInfo, FinishAnswer, GoneReason, HaveHash,
+    Hello, Limits, Lock, MountInfo, Mounts, TreePage, UploadSession, UploadState, WaitAnswer,
 };
 use serde::Deserialize;
 
@@ -383,11 +383,21 @@ pub(crate) struct WChanges {
     mounts_tag: String,
 }
 
-/// One change: exactly one of the two keys.
+/// One change: exactly one of the three keys.
 #[derive(Debug, Deserialize)]
 struct WChange {
     upsert: Option<WEntry>,
     gone: Option<WGone>,
+    /// The person's encryption policy changed (feature `policy-events`,
+    /// changelog (q)): in the home mount's feed only.
+    policy: Option<WPolicy>,
+}
+
+/// `{"policy": {"seq": n, "e2ee": "..."}}` (6.3).
+#[derive(Debug, Deserialize)]
+struct WPolicy {
+    seq: u64,
+    e2ee: String,
 }
 
 /// A removal marker (6.3), also the answer of a delete (9.7).
@@ -429,15 +439,21 @@ impl WChanges {
     pub(crate) fn read(self) -> WireResult<ChangesPage> {
         let mut changes = Vec::with_capacity(self.changes.len());
         for c in self.changes {
-            changes.push(match (c.upsert, c.gone) {
-                (Some(e), None) => Change::Upsert(e.read()?),
-                (None, Some(g)) => {
+            changes.push(match (c.upsert, c.gone, c.policy) {
+                (Some(e), None, None) => Change::Upsert(e.read()?),
+                (None, Some(g), None) => {
                     let (id, seq, reason) = g.read()?;
                     Change::Gone { id, seq, reason }
                 }
+                // The policy's words are the core's to judge: one this
+                // version does not know is `E2eePolicy::Unknown`, kept.
+                (None, None, Some(p)) => Change::Policy {
+                    seq: p.seq,
+                    e2ee: E2eePolicy::parse(&p.e2ee),
+                },
                 // A change of a kind this version does not know cannot be
                 // skipped: the cursor after it would claim it was applied.
-                _ => return bad("a change that is neither upsert nor gone", ""),
+                _ => return bad("a change that is not one upsert, gone or policy", ""),
             });
         }
         Ok(ChangesPage {
@@ -692,6 +708,9 @@ struct WDetails {
     mount: Option<String>,
     /// Whose quota is full (507 `quota`, 14.2).
     owner: Option<String>,
+    /// The condition a 428 `precondition_required` found missing (14.2):
+    /// `"epoch"` for a write that left out `X-Hearth-Epoch` (8.1).
+    condition: Option<String>,
 }
 
 impl WProblem {
@@ -710,6 +729,7 @@ impl WProblem {
             missing: d.missing,
             mount: d.mount.as_deref().map(mount_id).transpose()?,
             owner: d.owner,
+            condition: d.condition,
         })
     }
 }
@@ -843,6 +863,47 @@ mod tests {
     fn a_file_without_an_etag_is_refused() {
         let body = FILE.replace("\"5d0a1c3e9b7f2a44\"", "null");
         assert!(parse::<WEntry>(body.as_bytes()).unwrap().read().is_err());
+    }
+
+    /// Contract (q): a policy item in the home mount's feed is read with
+    /// its number and its word; a word this version does not know is kept
+    /// as such for the core to judge, never dropped; a change with two
+    /// kinds at once is unreadable.
+    #[test]
+    fn a_policy_change_is_read_with_its_number_and_word() {
+        let body = br#"{"epoch":"e","changes":[{"policy":{"seq":4714,"e2ee":"required"}},
+            {"policy":{"seq":4715,"e2ee":"strictest"}}],"cursor":"c1.x","more":false,
+            "mountsTag":"m"}"#;
+        let page = parse::<WChanges>(body).unwrap().read().unwrap();
+        assert_eq!(
+            page.changes,
+            vec![
+                Change::Policy {
+                    seq: 4714,
+                    e2ee: E2eePolicy::Required
+                },
+                Change::Policy {
+                    seq: 4715,
+                    e2ee: E2eePolicy::Unknown("strictest".into())
+                },
+            ]
+        );
+        let both = br#"{"epoch":"e","changes":[{"policy":{"seq":1,"e2ee":"off"},
+            "gone":{"id":"1","seq":1,"reason":"trashed"}}],"cursor":"c1.x","more":false,
+            "mountsTag":"m"}"#;
+        assert!(parse::<WChanges>(both).unwrap().read().is_err());
+    }
+
+    /// A 428's details name the condition that was missing (14.2): the
+    /// core decides on it, never on the message.
+    #[test]
+    fn a_refusals_missing_condition_is_read() {
+        let p: WProblem = parse(
+            br#"{"status":428,"code":"precondition_required","message":"m",
+                "details":{"condition":"epoch"}}"#,
+        )
+        .unwrap();
+        assert_eq!(p.details().unwrap().condition.as_deref(), Some("epoch"));
     }
 
     #[test]

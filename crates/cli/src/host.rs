@@ -39,7 +39,13 @@
 //!   new one is started and the engine is told to scan everything.
 //! - Nothing is written into the synced folder by the host before the
 //!   folder is known to be the root that was set up: the volume's probe
-//!   (which writes) runs only when the marker there is the database's.
+//!   (which writes a scratch folder of the engine's) runs only when the
+//!   marker there is the database's, on a first start (the folder
+//!   `connect` was given), or when the person confirms the folder there
+//!   (`confirm-root`). Every engine is made with the facts of a probe of
+//!   that moment (docs/core-design.md, "The volume probe"); while the
+//!   folder at the root's path is not known to be the root there is no
+//!   engine, and the host looks again every minute.
 
 use std::any::Any;
 use std::collections::{BTreeSet, VecDeque};
@@ -51,19 +57,21 @@ use hearth_sync_core::engine::{Engine, EngineError, Event, PauseReason, StepOutc
 use hearth_sync_core::env::{Clock, Env, FirstReady, Random};
 use hearth_sync_core::fs::Fs;
 use hearth_sync_core::ids::{Kind, MountId, NodeId};
-use hearth_sync_core::names::{LocalPath, VolumeRules};
+use hearth_sync_core::names::LocalPath;
 use hearth_sync_core::observe::{Observation, Phase, Side};
 use hearth_sync_core::remote::Remote;
 use hearth_sync_core::store::{MetaKey, Store, StoreError};
 use hearth_sync_core::view::local_node_at;
+use hearth_sync_core::volume::{Volume, VolumeFacts, changed_message};
 use hearth_sync_fs::linux::watch::Timing;
-use hearth_sync_fs::linux::{LinuxFs, WatchEvent, Watcher, probe};
+use hearth_sync_fs::linux::{LinuxFs, WatchEvent, Watcher};
+use hearth_sync_fs::probe::probe;
 use hearth_sync_remote::{FileTokenStore, HttpRemote, Origin, WaitGate, user_agent};
 use hearth_sync_store::SqliteStore;
 
 use crate::control::{self, Asked, Reply, Request};
 use crate::error::{CliError, CliResult, context};
-use crate::home::{Home, Settings, VolumeSettings, check_apart};
+use crate::home::{Home, Settings, check_apart};
 use crate::status::{FolderLine, MassChangeLine, MountLine, ProblemLine, State, StatusReport};
 
 /// The shortest an idle turn of the loop lasts when no news arrived.
@@ -156,10 +164,10 @@ pub(crate) trait HostDisk: Fs + Any {
     /// (`LinuxFs::look_again`). Called only together with
     /// `Engine::resume()` after a `RootUnavailable` stop.
     fn look_again(&mut self);
-    /// Probes the root's volume. This writes a folder of its own into the
-    /// root and removes it, so it is called only for a folder known to be
-    /// the root (`Host::check_volume`).
-    fn probe(&mut self) -> Result<VolumeRules, String>;
+    /// Probes the root's volume (docs/sync.md 3.8). This writes a scratch
+    /// folder of the engine's into the root and removes it, so it is
+    /// called only for a folder known to be the root (`Host::start_engine`).
+    fn probe(&mut self) -> Result<VolumeFacts, String>;
 }
 
 impl HostDisk for LinuxFs {
@@ -167,10 +175,8 @@ impl HostDisk for LinuxFs {
         LinuxFs::look_again(self);
     }
 
-    fn probe(&mut self) -> Result<VolumeRules, String> {
-        probe(self.root())
-            .map(|p| p.rules)
-            .map_err(|e| e.to_string())
+    fn probe(&mut self) -> Result<VolumeFacts, String> {
+        probe(self.root()).map_err(|e| e.to_string())
     }
 }
 
@@ -197,10 +203,40 @@ impl Watching for Watcher {}
 /// Starts a watcher whose hints go into the loop's news.
 pub(crate) type StartWatcher = Box<dyn FnMut() -> CliResult<Box<dyn Watching>>>;
 
-/// The system's clock and time zone.
-struct SystemClock;
+/// The system's clock and time zone, the boot clock and this boot's id.
+struct SystemClock {
+    /// `/proc/sys/kernel/random/boot_id`, read once at the start (the
+    /// engine asks several times a step); empty where it cannot be read,
+    /// which the engine takes as "cannot tell" (`Clock::boot_id`).
+    boot_id: String,
+}
+
+impl SystemClock {
+    /// The clock, with this boot's id read now.
+    fn new() -> SystemClock {
+        SystemClock {
+            boot_id: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default(),
+        }
+    }
+}
 
 impl Clock for SystemClock {
+    fn monotonic_ns(&self) -> u64 {
+        // CLOCK_BOOTTIME: never set by anyone, never goes back, and counts
+        // time asleep (`Clock::monotonic_ns`).
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+        u64::try_from(t.tv_sec)
+            .unwrap_or(0)
+            .saturating_mul(1_000_000_000)
+            .saturating_add(u64::try_from(t.tv_nsec).unwrap_or(0))
+    }
+
+    fn boot_id(&self) -> String {
+        self.boot_id.clone()
+    }
+
     fn now_ns(&self) -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -236,30 +272,23 @@ impl Random for SystemRandom {
     }
 }
 
-/// The volume's rules as the settings keep them.
-pub(crate) fn volume_settings(rules: &VolumeRules) -> VolumeSettings {
-    VolumeSettings {
-        case_insensitive: rules.case_insensitive,
-        windows_names: rules.windows_names,
-        max_name_bytes: rules.max_name_bytes,
-    }
+/// Probes a folder's volume at set-up (docs/sync.md 3.8), and refuses a
+/// volume the engine cannot sync on, naming the fact.
+pub(crate) fn probe_root(root: &std::path::Path) -> CliResult<Volume> {
+    let facts = probe(root)
+        .map_err(|e| CliError::new(format!("{} cannot be a synced folder: {e}", root.display())))?;
+    volume_of(root, facts)
 }
 
-/// The rules the engine is given, from what the settings keep.
-fn volume_rules(volume: &VolumeSettings) -> VolumeRules {
-    VolumeRules {
-        case_insensitive: volume.case_insensitive,
-        windows_names: volume.windows_names,
-        max_name_bytes: volume.max_name_bytes,
-        max_name_utf16: None,
-    }
-}
-
-/// Probes a folder's volume at set-up (docs/sync.md 3.8).
-pub(crate) fn probe_root(root: &std::path::Path) -> CliResult<VolumeRules> {
-    probe(root)
-        .map(|p| p.rules)
-        .map_err(|e| CliError::new(format!("{} cannot be a synced folder: {e}", root.display())))
+/// The engine's volume from a probe's facts, or the words for one the
+/// engine's rules cannot describe.
+fn volume_of(root: &std::path::Path, facts: VolumeFacts) -> CliResult<Volume> {
+    Volume::from_facts(facts).map_err(|e| {
+        CliError::new(format!(
+            "{} is on a volume this client cannot sync on ({e})",
+            root.display()
+        ))
+    })
 }
 
 /// A line of the client's log (standard error, for the terminal or the
@@ -284,9 +313,7 @@ fn stop_words(reason: &PauseReason) -> String {
             "the server now answers as another Hearth ({now}, was {was}). Nothing was changed. \
              If that is your Hearth: hearth-sync confirm-instance"
         ),
-        PauseReason::MassChange(_) => {
-            "a large number of files would be removed or overwritten; see below".into()
-        }
+        PauseReason::MassChange(_) => "a large number of files would be removed; see below".into(),
         PauseReason::SignedOut(m) => format!(
             "this device is no longer connected ({m}). Nothing was changed on disk. Connect \
              again: hearth-sync disconnect, then hearth-sync connect"
@@ -296,6 +323,22 @@ fn stop_words(reason: &PauseReason) -> String {
             "this Hearth speaks no version of the sync API this client speaks; update one of them"
                 .into()
         }
+        PauseReason::Forbidden(m) => format!(
+            "Hearth does not let this account sync ({m}). Nothing was changed. Connect this \
+             device with an account of your own: hearth-sync disconnect, then hearth-sync connect"
+        ),
+        PauseReason::TempFolderUnreadable(m) => format!(
+            "the engine's own folder .hearthsync/tmp in the synced folder cannot be read ({m}). \
+             Nothing is synced until it can: what it holds may be a file of yours. Fix its \
+             rights, then: hearth-sync resume"
+        ),
+        PauseReason::VolumeChanged(changes) => format!(
+            "the synced folder is on another kind of volume than when it was set up: {}. \
+             Nothing was changed. If the folder is moved back, syncing goes on by itself (it \
+             is looked at again every minute). Only if you mean to sync it where it is now, as \
+             a new folder compared with Hearth by content: hearth-sync confirm-root",
+            changed_message(changes)
+        ),
     }
 }
 
@@ -372,6 +415,28 @@ impl From<EngineError> for Fault {
     }
 }
 
+/// How many steps `confirm-root` gives a new engine to reach its start-up
+/// guard: the guard is its first act, so a handful is plenty; a start
+/// that is still not done after them is not one that stopped for its root.
+const CONFIRM_STEPS: usize = 16;
+
+/// Whether a stop is one a new engine with a new probe may end by itself:
+/// the root's folder gone or replaced, or on another volume than when it
+/// was set up. The facts are given to an engine once, at its making, so
+/// only a new engine can see the folder as it is now.
+fn needs_new_engine(reason: &PauseReason) -> bool {
+    matches!(
+        reason,
+        PauseReason::RootUnavailable | PauseReason::VolumeChanged(_)
+    )
+}
+
+/// Whether the engine stopped over its root, the stops `confirm-root`
+/// answers.
+fn stopped_for_root(o: &Observation) -> bool {
+    matches!(&o.phase, Phase::Paused(r) if needs_new_engine(r))
+}
+
 /// How long to sleep after a wait, given what it came to: the time to the
 /// engine's own timer (`timer`), the time to the moment Hearth may be
 /// asked again, and what is left of the floor. None: only news can change
@@ -429,9 +494,9 @@ pub(crate) struct Parts<S: Store> {
 pub(crate) struct Host<S: Store> {
     home: Home,
     settings: Settings,
-    config: Config,
-    /// The engine. None only inside `fresh_start`, between the failed
-    /// engine's end and the next one's making.
+    /// The engine. None while the folder at the root's path is not known
+    /// to be the root (the host looks again every minute, and the person
+    /// may confirm the folder there), and inside `start_engine`.
     engine: Option<Engine<S>>,
     open_store: Box<dyn FnMut() -> CliResult<S>>,
     disk: Box<dyn HostDisk>,
@@ -460,8 +525,6 @@ pub(crate) struct Host<S: Store> {
     /// When the last fresh start after a database failure was made (on
     /// the inbox's clock).
     fresh_started_at: Option<Duration>,
-    /// Whether the volume was probed and found as it was set up.
-    volume_checked: bool,
 }
 
 /// Runs the client in the foreground until it is stopped.
@@ -518,7 +581,7 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
         }),
         disk,
         remote,
-        clock: Box::new(SystemClock),
+        clock: Box::new(SystemClock::new()),
         random: Box::new(SystemRandom),
         inbox: Box::new(ChannelInbox {
             news,
@@ -576,28 +639,23 @@ fn start_signals(tx: &Sender<News>, gate: &WaitGate) -> CliResult<()> {
         .map_err(context("cannot start the signal thread"))
 }
 
-/// The words when the engine is absent (inside a fresh start that failed).
+/// The words for a command that needs the engine while there is none:
+/// the folder at the root's path is not known to be the root.
 fn no_engine() -> CliError {
-    CliError::new("the engine is not running")
+    CliError::new(
+        "nothing is synced now: the synced folder is missing or is not the folder that was \
+         set up (see hearth-sync status)",
+    )
 }
 
 impl<S: Store> Host<S> {
-    /// A host from its parts: opens the store, builds the engine, checks
-    /// the volume where the folder is known to be the root, and starts
-    /// the watcher.
-    pub(crate) fn new(mut parts: Parts<S>) -> CliResult<Host<S>> {
-        let config = Config::recommended(
-            &parts.settings.device_name,
-            volume_rules(&parts.settings.volume),
-        );
-        let store = (parts.open_store)()?;
-        let engine =
-            Engine::new(store, config.clone()).map_err(context("the engine's settings"))?;
+    /// A host from its parts: starts the engine where the folder is known
+    /// to be the root (`start_engine`), and the watcher.
+    pub(crate) fn new(parts: Parts<S>) -> CliResult<Host<S>> {
         let mut host = Host {
             home: parts.home,
             settings: parts.settings,
-            config,
-            engine: Some(engine),
+            engine: None,
             open_store: parts.open_store,
             disk: parts.disk,
             remote: parts.remote,
@@ -614,9 +672,8 @@ impl<S: Store> Host<S> {
             news_since_step: false,
             last_wait: WaitSeen::None,
             fresh_started_at: None,
-            volume_checked: false,
         };
-        host.check_volume()
+        host.start_engine(false)
             .map_err(|e| CliError::new(host.fault_words(e)))?;
         host.restart_watcher();
         Ok(host)
@@ -647,6 +704,15 @@ impl<S: Store> Host<S> {
         if self.settings.paused {
             // Not stepped at all; only news is waited for.
             return Ok(self.sleep(None) == Slept::Closed);
+        }
+        if self.engine.is_none() {
+            // Waiting for the root: looked for again every minute.
+            match self.sleep(Some(STOPPED_RETRY)) {
+                Slept::Closed => return Ok(true),
+                Slept::News => {}
+                Slept::TimedOut => self.restart_engine()?,
+            }
+            return Ok(false);
         }
         let outcome = match self.step() {
             Ok(outcome) => outcome,
@@ -687,14 +753,14 @@ impl<S: Store> Host<S> {
                     self.logged_stop = Some(reason.clone());
                 }
                 self.stopped = Some(reason.clone());
-                // Only a missing root is looked for again by the host. A
-                // full disk is no stop at all: the engine lists the
-                // downloads that do not fit (`NoSpace`) and goes on with
-                // everything else (I10).
-                if self.sleep(Some(STOPPED_RETRY)) == Slept::TimedOut
-                    && reason == PauseReason::RootUnavailable
-                {
-                    self.resume_root()?;
+                // A missing root, and a root on another volume, are looked
+                // at again by the host: a new engine with a new probe
+                // (docs/core-design.md, "The volume probe"). A full disk is
+                // no stop at all: the engine lists the downloads that do
+                // not fit (`NoSpace`) and goes on with everything else
+                // (I10).
+                if self.sleep(Some(STOPPED_RETRY)) == Slept::TimedOut && needs_new_engine(&reason) {
+                    self.restart_engine()?;
                 }
             }
         }
@@ -776,56 +842,76 @@ impl<S: Store> Host<S> {
         self.notify(Event::WatcherOverflow);
     }
 
-    /// Tries again after the engine stopped because its root was not
-    /// there: the disk looks at the root's path anew, the engine's
-    /// start-up guard decides whether what stands there is the root, and
-    /// a new watcher is started.
-    fn resume_root(&mut self) -> CliResult<()> {
-        self.disk.look_again();
-        self.check_volume()
-            .map_err(|e| CliError::new(self.fault_words(e)))?;
-        self.engine_mut()?.resume();
-        self.stopped = None;
-        self.restart_watcher();
-        Ok(())
-    }
-
-    /// Probes the root's volume and holds it against what was set up
-    /// (docs/sync.md 3.8), once, and only when the folder at the root is
-    /// known to be ours: the probe writes into it. "Ours" is what the
-    /// engine's own guard asks: the marker there is the database's. On a
-    /// first start (no marker in the database yet) the folder is the one
-    /// `connect` was given and the engine is about to write its marker
-    /// into. Where the marker is missing or another, nothing is written
-    /// and nothing is concluded: the engine stops for the person, and
-    /// this runs again when it is resumed.
-    fn check_volume(&mut self) -> Result<(), Fault> {
-        if self.volume_checked {
-            return Ok(());
-        }
-        let expected = self.engine()?.store().meta(MetaKey::RootMarker)?;
-        let ours = match expected {
-            None => true,
-            Some(marker) => self.disk.read_marker().ok().flatten() == Some(marker),
-        };
+    /// Starts an engine for the folder at the root's path, if that folder
+    /// is known to be the root, with the facts of a probe of its volume
+    /// made now (docs/core-design.md, "The volume probe": every engine is
+    /// made with the facts of its start). Known to be the root: the marker
+    /// there is the database's; or the database has none yet (the first
+    /// start, in the folder `connect` was given); or the person said so
+    /// (`deliberate`: `confirm-root`). Otherwise nothing is written into
+    /// the folder, there is no engine, and `turn` looks again every
+    /// minute. True when an engine runs.
+    ///
+    /// Where the folder at the root's path may have changed since the disk
+    /// last looked (a restart after a stop, the person's confirmation), the
+    /// caller tells the disk to look anew first (`HostDisk::look_again`);
+    /// the engine's start-up guard then compares marker, volume and facts
+    /// with its database.
+    fn start_engine(&mut self, deliberate: bool) -> Result<bool, Fault> {
+        self.engine = None;
+        let store = (self.open_store)().map_err(Fault::Fatal)?;
+        let ours = deliberate
+            || match store.meta(MetaKey::RootMarker)? {
+                // The first start: the folder `connect` was given, if a
+                // folder stands at its path.
+                None => self.disk.read_marker().is_ok(),
+                Some(marker) => self.disk.read_marker().ok().flatten() == Some(marker),
+            };
         if !ours {
-            return Ok(());
+            self.stopped = Some(PauseReason::RootUnavailable);
+            if self.logged_stop != self.stopped {
+                log(&format!(
+                    "stopped: {}",
+                    stop_words(&PauseReason::RootUnavailable)
+                ));
+                self.logged_stop.clone_from(&self.stopped);
+            }
+            return Ok(false);
         }
-        let root = self.settings.root.display().to_string();
-        let rules = self.disk.probe().map_err(|e| {
+        let root = self.settings.root.clone();
+        let facts = self.disk.probe().map_err(|e| {
             Fault::Fatal(CliError::new(format!(
-                "{root} cannot be a synced folder: {e}"
+                "{} cannot be a synced folder: {e}",
+                root.display()
             )))
         })?;
-        if volume_settings(&rules) != self.settings.volume {
-            return Err(Fault::Fatal(CliError::new(format!(
-                "{root} is on another kind of volume than when it was set up (it treats names \
-                 differently). Nothing was changed. If the folder was moved on purpose, \
-                 disconnect and connect again."
-            ))));
+        let volume = volume_of(&root, facts).map_err(Fault::Fatal)?;
+        let config = Config::recommended(&self.settings.device_name, volume);
+        self.engine = Some(Engine::new(store, config)?);
+        self.stopped = None;
+        self.idle = false;
+        self.last_wait = WaitSeen::None;
+        // A new engine starts as every engine does: it checks the root,
+        // recovers its journal and scans everything.
+        self.news_since_step = true;
+        Ok(true)
+    }
+
+    /// Starts a new engine in place of a stopped one or of none (the
+    /// root's disk back, a folder moved back to its volume), and a new
+    /// watcher: the host was not watching the folder that is there now.
+    fn restart_engine(&mut self) -> CliResult<()> {
+        self.disk.look_again();
+        match self.start_engine(false) {
+            Ok(true) => {
+                log("the synced folder is there again; starting");
+                self.restart_watcher();
+                Ok(())
+            }
+            Ok(false) => Ok(()),
+            Err(Fault::Store(e)) => self.fresh_start(&e),
+            Err(e) => Err(CliError::new(self.fault_words(e))),
         }
-        self.volume_checked = true;
-        Ok(())
     }
 
     /// The words of a fault, for an error that ends `run`.
@@ -848,6 +934,7 @@ impl<S: Store> Host<S> {
         let again = self
             .fresh_started_at
             .is_some_and(|t| now.saturating_sub(t) < FRESH_START_APART);
+        let home_dir = self.home.dir().display().to_string();
         let failing = |more: &str| {
             CliError::new(format!(
                 "the state database in {} keeps failing ({more}). Syncing has stopped; nothing \
@@ -855,7 +942,7 @@ impl<S: Store> Host<S> {
                  holds it (space, rights, errors). The database is only a cache: if it is \
                  damaged, `hearth-sync disconnect --forget` and connecting again builds a new \
                  one, comparing everything by content.",
-                self.home.dir().display()
+                home_dir
             ))
         };
         if again {
@@ -865,22 +952,17 @@ impl<S: Store> Host<S> {
             "the state database failed ({why}); starting afresh from its last committed state"
         ));
         self.fresh_started_at = Some(now);
-        // The failed engine and its store end before the store is opened
-        // again.
-        self.engine = None;
-        let store = (self.open_store)().map_err(|e| failing(&e.to_string()))?;
-        let engine =
-            Engine::new(store, self.config.clone()).map_err(|e| failing(&e.to_string()))?;
-        self.engine = Some(engine);
-        self.idle = false;
-        self.stopped = None;
         self.logged_stop = None;
-        self.last_wait = WaitSeen::None;
-        // The new engine starts as every engine does: it checks the root,
-        // recovers its journal and scans everything. What the old one had
-        // been told and not yet read is covered by that scan.
-        self.news_since_step = true;
-        Ok(())
+        // The failed engine and its store end before the store is opened
+        // again (`start_engine` drops it first). The new engine starts as
+        // every engine does: it checks the root, recovers its journal and
+        // scans everything; what the old one had been told and not yet
+        // read is covered by that scan.
+        match self.start_engine(false) {
+            Ok(_) => Ok(()),
+            Err(Fault::Store(e)) => Err(failing(&e.to_string())),
+            Err(e) => Err(failing(&self.fault_words(e))),
+        }
     }
 
     /// Acts on one piece of news. True when the client is to stop.
@@ -1027,9 +1109,10 @@ impl<S: Store> Host<S> {
             }
             Request::Resume => {
                 self.save_settings(|s| s.paused = false)?;
-                // Also "try again" after a stop whose cause was fixed.
-                if self.stopped == Some(PauseReason::RootUnavailable) {
-                    self.resume_root().map_err(Fault::Fatal)?;
+                // Also "try again" after a stop whose cause was fixed: a
+                // new engine where the root or its volume was the cause.
+                if self.engine.is_none() || self.stopped.as_ref().is_some_and(needs_new_engine) {
+                    self.restart_engine().map_err(Fault::Fatal)?;
                 } else {
                     self.engine_mut()?.resume();
                 }
@@ -1051,59 +1134,85 @@ impl<S: Store> Host<S> {
                     None => done("nothing is waiting for approval"),
                 }
             }
+            Request::KeepMassChange => {
+                let observed = self.observe()?;
+                match observed.mass_change {
+                    Some(m) => {
+                        self.engine_mut()?.keep_mass_change(m.token)?;
+                        self.news_since_step = true;
+                        log("the files of the waiting removal are kept");
+                        done("the files are kept: they are put back where they were removed")
+                    }
+                    None => done("nothing is waiting for approval"),
+                }
+            }
             Request::ConfirmInstance => {
                 self.engine_mut()?.confirm_new_instance()?;
                 self.news_since_step = true;
                 log("the new Hearth instance was confirmed");
                 done("everything is compared again by content; nothing is deleted")
             }
-            Request::ConfirmRoot => {
-                // The engine is the judge of whether there is anything to
-                // confirm, and of whether it was done: it acts only when
-                // it stopped because the root is not the one set up, and
-                // then writes a new marker into the folder that is there.
-                // (Its state is read whole twice here; the command is
-                // rare and deliberate.)
-                let stopped_for_root =
-                    |o: &Observation| o.phase == Phase::Paused(PauseReason::RootUnavailable);
-                if !stopped_for_root(&self.observe()?) {
-                    return done(
-                        "the client has not stopped over the synced folder; there is nothing \
-                         to confirm",
-                    );
-                }
-                let Some(engine) = self.engine.as_mut() else {
-                    return Err(Fault::Refused(no_engine()));
-                };
-                let mut env = Env {
-                    fs: &mut *self.disk,
-                    remote: &mut *self.remote,
-                    clock: &*self.clock,
-                    random: &mut *self.random,
-                    scheduler: &mut FirstReady,
-                };
-                engine.confirm_replaced_root(&mut env)?;
-                if stopped_for_root(&self.observe()?) {
-                    return Err(Fault::Refused(CliError::new(
-                        "the folder could not be confirmed: nothing is at the synced folder's \
-                         place, or it cannot be written",
-                    )));
-                }
-                // The person's word made the folder there the root.
-                self.stopped = None;
-                self.news_since_step = true;
-                self.volume_checked = false;
-                match self.check_volume() {
-                    Ok(()) => {}
-                    Err(Fault::Refused(e) | Fault::Fatal(e)) => return Err(Fault::Fatal(e)),
-                    Err(e @ Fault::Store(_)) => return Err(e),
-                }
-                self.restart_watcher();
-                log("the folder at the root was confirmed as the one to sync");
-                done("the folder is synced as a new one: compared by content, nothing deleted")
-            }
+            Request::ConfirmRoot => self.confirm_root(),
             Request::Stop => done("stopping"),
         }
+    }
+
+    /// The person's word that the folder now at the root's path is the
+    /// one to sync (`confirm-root`). The engine is the judge of whether
+    /// there is anything to confirm and of whether it was done: it acts
+    /// only when it stopped because the root is not the one set up, or
+    /// is on another volume, and then writes a new marker into the folder
+    /// there and keeps this start's facts. Where there is no engine (the
+    /// folder was not known to be the root), one is started on the
+    /// person's word, with a probe of that folder, and stepped to its
+    /// start-up guard first.
+    fn confirm_root(&mut self) -> Result<Reply, Fault> {
+        let done = |text: &str| Ok(Reply::Done { text: text.into() });
+        if self.engine.is_none() {
+            self.disk.look_again();
+        }
+        if self.engine.is_none() && !self.start_engine(true)? {
+            return Err(Fault::Refused(no_engine()));
+        }
+        // A new engine pauses at its guard within its first steps; a few
+        // are taken until it has said whether the folder is the root.
+        for _ in 0..CONFIRM_STEPS {
+            if !matches!(self.observe()?.phase, Phase::Starting) {
+                break;
+            }
+            if let StepOutcome::Paused(reason) = self.step()? {
+                self.stopped = Some(reason);
+                break;
+            }
+        }
+        if !stopped_for_root(&self.observe()?) {
+            return done(
+                "the client has not stopped over the synced folder; there is nothing to confirm",
+            );
+        }
+        let Some(engine) = self.engine.as_mut() else {
+            return Err(Fault::Refused(no_engine()));
+        };
+        let mut env = Env {
+            fs: &mut *self.disk,
+            remote: &mut *self.remote,
+            clock: &*self.clock,
+            random: &mut *self.random,
+            scheduler: &mut FirstReady,
+        };
+        engine.confirm_replaced_root(&mut env)?;
+        if stopped_for_root(&self.observe()?) {
+            return Err(Fault::Refused(CliError::new(
+                "the folder could not be confirmed: nothing is at the synced folder's place, or \
+                 it cannot be written",
+            )));
+        }
+        // The person's word made the folder there the root.
+        self.stopped = None;
+        self.news_since_step = true;
+        self.restart_watcher();
+        log("the folder at the root was confirmed as the one to sync");
+        done("the folder is synced as a new one: compared by content, nothing deleted")
     }
 
     /// Changes the settings: the changed copy is saved first, and only a
@@ -1156,6 +1265,9 @@ impl<S: Store> Host<S> {
 
     /// The status report.
     fn report(&self) -> Result<StatusReport, Fault> {
+        if self.engine.is_none() {
+            return Ok(self.report_without_engine());
+        }
         let o = self.observe()?;
         let (state, stopped) = self.state(&o);
         let count = |kind: Kind| {
@@ -1206,7 +1318,7 @@ impl<S: Store> Host<S> {
                 })
                 .collect(),
             conflicts,
-            held: o.held.len() as u64,
+            recovered: o.recovered.len() as u64,
             ignored: o.ignored,
             mass_change: o
                 .mass_change
@@ -1219,12 +1331,46 @@ impl<S: Store> Host<S> {
                         Side::Remote => "Hearth".into(),
                     },
                     count: i.count,
-                    total: i.total,
                     examples: i.examples.clone(),
                 })
                 .collect(),
+            mass_removed_before: o.mass_change.as_ref().map_or(0, |m| m.removed_before),
             exclude_pending: self.settings.exclude_pending.clone(),
         })
+    }
+
+    /// The status while there is no engine: the folder at the root's path
+    /// is not known to be the root. Nothing is known of the trees then,
+    /// and nothing is claimed.
+    fn report_without_engine(&self) -> StatusReport {
+        let (state, stopped) = if self.settings.paused {
+            (State::PausedByYou, None)
+        } else {
+            (
+                State::Stopped,
+                Some(stop_words(&PauseReason::RootUnavailable)),
+            )
+        };
+        StatusReport {
+            state,
+            stopped,
+            watching: self.watcher.is_some(),
+            server: self.settings.server.clone(),
+            root: self.settings.root.display().to_string(),
+            device: self.settings.device_name.clone(),
+            user: self.settings.username.clone(),
+            files: 0,
+            folders: 0,
+            in_flight: 0,
+            mounts: Vec::new(),
+            problems: Vec::new(),
+            conflicts: Vec::new(),
+            recovered: 0,
+            ignored: 0,
+            mass_change: Vec::new(),
+            mass_removed_before: 0,
+            exclude_pending: self.settings.exclude_pending.clone(),
+        }
     }
 
     /// The folders that can be chosen: the top folders of every mount,
@@ -1333,7 +1479,8 @@ impl<S: Store> Host<S> {
         else {
             return Ok(None);
         };
-        let Some(node) = local_node_at(store, root, names, &self.config.volume)? else {
+        let Some(node) = local_node_at(store, root, names, self.engine()?.config().volume.rules())?
+        else {
             return Ok(None);
         };
         let Some(record) = store.node(node)? else {
@@ -1412,8 +1559,8 @@ impl<S: Store> Host<S> {
                 )
             } else {
                 format!(
-                    "{shown} is no longer synced; what was synced of it on this device is \
-                     moved to the holding area, and nothing is deleted on Hearth"
+                    "{shown} is no longer synced: what was synced of it leaves this device and \
+                     stays on Hearth; nothing is deleted on Hearth"
                 )
             },
         })

@@ -104,8 +104,11 @@ enum Command {
     /// Sync again after a pause, or try again after a stop whose cause
     /// you fixed.
     Resume,
-    /// Let a large removal or overwrite that is waiting for you go on.
+    /// Let a large removal that is waiting for you go on.
     Approve,
+    /// Keep the files a large removal that is waiting for you would take:
+    /// they are put back where they were removed.
+    Keep,
     /// Say that the Hearth now answering at the address is yours.
     ConfirmInstance,
     /// Say that the folder now at the synced folder's place is the one
@@ -124,8 +127,8 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum FolderChoice {
-    /// Stop syncing a folder. Its synced copy here goes to the holding
-    /// area; nothing is deleted on Hearth.
+    /// Stop syncing a folder. What was synced of it leaves this device and
+    /// stays on Hearth; nothing is deleted on Hearth.
     Exclude {
         /// The folder, as a path from the synced folder.
         path: String,
@@ -219,6 +222,7 @@ mod linux {
             Command::Pause => said(ask(&home, &Request::Pause)?),
             Command::Resume => said(ask(&home, &Request::Resume)?),
             Command::Approve => said(ask(&home, &Request::ApproveMassChange)?),
+            Command::Keep => said(ask(&home, &Request::KeepMassChange)?),
             Command::ConfirmInstance => said(ask(&home, &Request::ConfirmInstance)?),
             Command::ConfirmRoot => said(ask(&home, &Request::ConfirmRoot)?),
             Command::Stop => said(ask(&home, &Request::Stop)?),

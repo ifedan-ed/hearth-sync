@@ -1,6 +1,7 @@
 //! Tests of the Linux file system on a real folder: each call, the root
-//! guard, the refusals that keep the engine inside the root, the probe and
-//! the watcher. They run on whatever file system the build directory is on
+//! guard, the refusals that keep the engine inside the root, and the
+//! watcher. (The volume probe has its own real-disk test,
+//! tests/real_disk_probe.rs.) They run on whatever file system the build directory is on
 //! (ext4, xfs or btrfs on the build machines and CI).
 
 use std::os::unix::fs::PermissionsExt;
@@ -11,8 +12,8 @@ use std::time::Duration;
 use hearth_sync_core::fs::{EntryKind, Fs, FsError};
 use hearth_sync_core::names::LocalPath;
 
+use super::LinuxFs;
 use super::watch::{Timing, WatchEvent, Watcher};
-use super::{LinuxFs, probe};
 
 fn p(parts: &[&str]) -> LocalPath {
     LocalPath::from_strs(parts)
@@ -155,6 +156,32 @@ fn another_folder_at_the_root_is_not_the_root() {
     assert!(fs.list_dir(&LocalPath::root()).is_ok());
 }
 
+/// `may_write_in` reads the folder's access rules and writes nothing: a
+/// folder without write permission answers false, the root and a
+/// writable folder true, a missing folder `NotFound`, a file
+/// `NotAFolder`. (The tests may run as root, whom the permission bits do
+/// not stop: then the closed folder answers true, which is what the
+/// system would let this process do.)
+#[test]
+fn may_write_in_reads_the_folders_rights_and_writes_nothing() {
+    let (d, mut fs) = scratch();
+    fs.mkdir(&p(&["open"])).unwrap();
+    fs.mkdir(&p(&["closed"])).unwrap();
+    write(&mut fs, &p(&["file"]), b"x");
+    let closed = d.path().join("root/closed");
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o555)).unwrap();
+    assert_eq!(fs.may_write_in(&LocalPath::root()), Ok(true));
+    assert_eq!(fs.may_write_in(&p(&["open"])), Ok(true));
+    // The owner of this process's own /proc folder is its user.
+    let as_root =
+        std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap()) == 0;
+    assert_eq!(fs.may_write_in(&p(&["closed"])), Ok(as_root));
+    assert_eq!(fs.may_write_in(&p(&["missing"])), Err(FsError::NotFound));
+    assert_eq!(fs.may_write_in(&p(&["file"])), Err(FsError::NotAFolder));
+    assert_eq!(std::fs::read_dir(&closed).unwrap().count(), 0);
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[test]
 fn a_root_without_marker_reads_none() {
     let (_d, mut fs) = scratch();
@@ -163,11 +190,9 @@ fn a_root_without_marker_reads_none() {
 
 #[test]
 fn removals_keep_to_their_places() {
-    let (d, mut fs) = scratch();
+    let (_d, mut fs) = scratch();
     write(&mut fs, &p(&["keep.txt"]), b"mine");
     assert!(fs.remove_temp(&p(&["keep.txt"])).is_err());
-    assert!(fs.remove_held(&p(&["keep.txt"])).is_err());
-    assert!(fs.remove_held(&p(&[".hearthsync", "held"])).is_err());
     assert!(fs.stat(&p(&["keep.txt"])).unwrap().is_some());
     // Temporary files: in .hearthsync/tmp, or a .hearthtmp name.
     fs.mkdir(&p(&[".hearthsync"])).unwrap();
@@ -176,64 +201,6 @@ fn removals_keep_to_their_places() {
     fs.remove_temp(&p(&[".hearthsync", "tmp", "7"])).unwrap();
     write(&mut fs, &p(&[".7.hearthtmp"]), b"t");
     fs.remove_temp(&p(&[".7.hearthtmp"])).unwrap();
-    // A held folder goes whole; a link inside is removed, not followed.
-    let outside = d.path().join("outside");
-    std::fs::write(outside.join("precious"), b"x").unwrap();
-    fs.mkdir(&p(&[".hearthsync", "held"])).unwrap();
-    fs.mkdir(&p(&[".hearthsync", "held", "2026-11-27"]))
-        .unwrap();
-    fs.mkdir(&p(&[".hearthsync", "held", "2026-11-27", "3"]))
-        .unwrap();
-    write(
-        &mut fs,
-        &p(&[".hearthsync", "held", "2026-11-27", "3", "f"]),
-        b"x",
-    );
-    std::os::unix::fs::symlink(
-        &outside,
-        d.path().join("root/.hearthsync/held/2026-11-27/3/link"),
-    )
-    .unwrap();
-    fs.remove_held(&p(&[".hearthsync", "held", "2026-11-27", "3"]))
-        .unwrap();
-    assert!(
-        fs.stat(&p(&[".hearthsync", "held", "2026-11-27", "3"]))
-            .unwrap()
-            .is_none()
-    );
-    assert!(outside.join("precious").exists());
-}
-
-#[test]
-fn the_probe_reads_this_volume_and_leaves_nothing() {
-    let d = tempfile::tempdir().unwrap();
-    let found = probe(d.path()).expect("the build volume can be a root");
-    assert!(found.rules.max_name_bytes.is_some());
-    // The build volumes keep a trailing dot and tell `a` from `A`.
-    assert!(!found.rules.windows_names);
-    assert!(!found.rules.case_insensitive);
-    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
-    assert!(probe(&d.path().join("missing")).is_err());
-}
-
-/// Note 24 of the review of 2026-11-27: a probe that was killed left its
-/// folder at the root for ever.
-#[test]
-fn note_24_the_probe_removes_what_a_killed_probe_left() {
-    let d = tempfile::tempdir().unwrap();
-    let left = d.path().join(".4711-123.probe.hearthtmp");
-    std::fs::create_dir(&left).unwrap();
-    std::fs::write(left.join("a"), b"").unwrap();
-    std::fs::write(left.join("b"), b"").unwrap();
-    // Not a probe's: other temporary names and the person's own folders
-    // are left alone.
-    std::fs::create_dir(d.path().join(".7.hearthtmp")).unwrap();
-    std::fs::create_dir(d.path().join("mine.probe")).unwrap();
-    probe(d.path()).unwrap();
-    assert!(!left.exists());
-    assert!(d.path().join(".7.hearthtmp").exists());
-    assert!(d.path().join("mine.probe").exists());
-    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2);
 }
 
 fn hints(rx: &mpsc::Receiver<WatchEvent>, want: &WatchEvent) -> bool {
@@ -590,13 +557,12 @@ fn free_space_is_what_the_volume_reports() {
     assert!(free.abs_diff(said) < (1 << 30), "{free} against {said}");
 }
 
-/// Notes 21 and 25 of the review of 2026-11-27: an item deeper than the
-/// system's limit for one path (4,096 bytes) could not be reached though
-/// every name fits, and a held tree was emptied with one open descriptor
-/// for each level.
+/// Note 25 of the review of 2026-11-27: an item deeper than the system's
+/// limit for one path (4,096 bytes) could not be reached though every
+/// name fits.
 #[test]
 fn note_25_a_path_longer_than_the_systems_limit_is_reached() {
-    let (d, mut fs) = scratch();
+    let (_d, mut fs) = scratch();
     // 30 levels of 200 bytes: 6,029 bytes of path below the root.
     let mut path = LocalPath::root();
     for i in 0..30 {
@@ -615,61 +581,6 @@ fn note_25_a_path_longer_than_the_systems_limit_is_reached() {
     let moved = path.join(&hearth_sync_core::names::LocalName(b"moved.txt".to_vec()));
     fs.rename_noreplace(&file, &moved).unwrap();
     assert_eq!(fs.read(&moved, 0, 4).unwrap(), b"deep");
-    // The same tree, held and then removed whole (note 21).
-    fs.mkdir(&p(&[".hearthsync"])).unwrap();
-    fs.mkdir(&p(&[".hearthsync", "held"])).unwrap();
-    fs.mkdir(&p(&[".hearthsync", "held", "2026-11-27"]))
-        .unwrap();
-    let top = LocalPath(vec![path.0[0].clone()]);
-    let held = p(&[".hearthsync", "held", "2026-11-27", "9"]);
-    fs.rename_noreplace(&top, &held).unwrap();
-    fs.remove_held(&held).unwrap();
-    assert_eq!(fs.stat(&held).unwrap(), None);
-    assert_eq!(
-        std::fs::read_dir(d.path().join("root/.hearthsync/held/2026-11-27"))
-            .unwrap()
-            .count(),
-        0
-    );
-}
-
-/// Note 21: `remove_held` takes an entry with everything below it: wide
-/// folders, folders in folders, and a day's folder as a whole.
-#[test]
-fn note_21_a_held_entry_goes_with_everything_below_it() {
-    let (d, mut fs) = scratch();
-    let day = d.path().join("root/.hearthsync/held/2026-11-27");
-    for a in 0..4 {
-        for b in 0..4 {
-            let dir = day.join(format!("7/a{a}/b{b}"));
-            std::fs::create_dir_all(&dir).unwrap();
-            for f in 0..3 {
-                std::fs::write(dir.join(format!("f{f}")), b"x").unwrap();
-            }
-        }
-        std::fs::write(day.join(format!("7/a{a}/file")), b"x").unwrap();
-    }
-    std::fs::write(day.join("8"), b"a held file").unwrap();
-    // One file.
-    fs.remove_held(&p(&[".hearthsync", "held", "2026-11-27", "8"]))
-        .unwrap();
-    assert!(!day.join("8").exists());
-    assert!(day.join("7/a0/b0/f0").exists());
-    // One held folder.
-    fs.remove_held(&p(&[".hearthsync", "held", "2026-11-27", "7"]))
-        .unwrap();
-    assert!(!day.join("7").exists());
-    assert_eq!(
-        fs.remove_held(&p(&[".hearthsync", "held", "2026-11-27", "7"])),
-        Err(FsError::NotFound)
-    );
-    // The day itself, once empty or not; never the holding area.
-    std::fs::write(day.join("9"), b"x").unwrap();
-    fs.remove_held(&p(&[".hearthsync", "held", "2026-11-27"]))
-        .unwrap();
-    assert!(!day.exists());
-    assert!(fs.remove_held(&p(&[".hearthsync", "held"])).is_err());
-    assert!(d.path().join("root/.hearthsync/held").exists());
 }
 
 fn fast() -> Timing {

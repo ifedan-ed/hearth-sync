@@ -56,6 +56,9 @@ pub(crate) enum Request {
     },
     /// Let the paused mass change go on.
     ApproveMassChange,
+    /// Keep the files the paused mass change would remove: they are put
+    /// back where they were removed.
+    KeepMassChange,
     /// The new Hearth instance is the person's.
     ConfirmInstance,
     /// The folder now at the root is the one to sync.

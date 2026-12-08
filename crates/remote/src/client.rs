@@ -36,9 +36,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    ChangesPage, Entry, EntryInfo, FileCondition, FinishAnswer, GoneReason, HaveHash, Hello,
-    Mounts, MoveCondition, MoveRequest, ReadAnswer, Remote, RemoteError, RemoteResult, TreePage,
-    UploadSession, UploadStart, UploadTarget, WaitAnswer,
+    ChangesPage, Entry, EntryInfo, Epochs, FileCondition, FinishAnswer, GoneReason, HaveHash,
+    Hello, Mounts, MoveCondition, MoveRequest, ReadAnswer, Remote, RemoteError, RemoteResult,
+    TreePage, UploadSession, UploadStart, UploadTarget, WaitAnswer,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -389,6 +389,27 @@ impl<T: TokenStore> HttpRemote<T> {
         })
     }
 
+    /// A write with the epochs of the storages its plan read
+    /// (`X-Hearth-Epoch`, 8.1, feature `epoch-writes`): one line, the
+    /// epochs separated by commas, exactly as the engine gave them; none
+    /// at all when it gave none. Each is checked against the contract's
+    /// form first (1 to 64 of `[A-Za-z0-9_-]`, at most eight): one that is
+    /// not is never sent, as a cursor or an etag that is not.
+    fn with_epochs<'a>(call: Call<'a>, epochs: &Epochs) -> RemoteResult<Call<'a>> {
+        if epochs.is_empty() {
+            return Ok(call);
+        }
+        let ok = |e: &String| {
+            (1..=64).contains(&e.len())
+                && e.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        };
+        if epochs.as_slice().len() > 8 || !epochs.as_slice().iter().all(ok) {
+            return Err(faulty("not the epochs' written form"));
+        }
+        Ok(call.header("X-Hearth-Epoch", epochs.as_slice().join(", ")))
+    }
+
     /// The body field of a file's condition (8.1).
     fn condition_field(condition: &FileCondition) -> (&'static str, serde_json::Value) {
         match condition {
@@ -501,7 +522,12 @@ fn read_answer(raw: Raw, etag: &Etag, offset: u64, len: u64) -> Result<ReadAnswe
         // Both are at most `total`, the length of the body in memory.
         #[allow(clippy::cast_possible_truncation)]
         let bytes = raw.body[start as usize..end as usize].to_vec();
-        return Ok(ReadAnswer { bytes, total, hash });
+        return Ok(ReadAnswer {
+            bytes,
+            total,
+            hash,
+            etag: etag.clone(),
+        });
     }
     let (a, b, of) = raw
         .header("content-range")
@@ -517,6 +543,7 @@ fn read_answer(raw: Raw, etag: &Etag, offset: u64, len: u64) -> Result<ReadAnswe
         bytes: raw.body,
         total,
         hash,
+        etag: etag.clone(),
     })
 }
 
@@ -721,6 +748,7 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         hash: Hash,
         mtime_us: i64,
         exec: bool,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         let call = Call::new(Method::PUT, format!("{API}/files"))
             .query("parent", parent.as_str())
@@ -730,6 +758,7 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
             .header("X-Hearth-MTime", mtime_us.to_string())
             .header("X-Hearth-Exec", u8::from(exec).to_string())
             .bytes(body);
+        let call = Self::with_epochs(call, epochs)?;
         self.ask(call, &[201], wire::WEntryAnswer::read)
     }
 
@@ -740,6 +769,7 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         body: &[u8],
         hash: Hash,
         mtime_us: i64,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         let (name, value) = Self::condition_header(condition)?;
         let call = Call::new(Method::PUT, entry_path(id, "/content")?)
@@ -747,16 +777,28 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
             .header("X-Hearth-Hash", hash.to_string())
             .header("X-Hearth-MTime", mtime_us.to_string())
             .bytes(body);
+        let call = Self::with_epochs(call, epochs)?;
         self.ask(call, &[200], wire::WEntryAnswer::read)
     }
 
-    fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry> {
+    fn make_folder(
+        &mut self,
+        parent: &RemoteId,
+        name: &str,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry> {
         let call = Call::new(Method::POST, format!("{API}/folders"))
             .json(&json!({ "parent": parent.as_str(), "name": name }));
+        let call = Self::with_epochs(call, epochs)?;
         self.ask(call, &[201], wire::WEntryAnswer::read)
     }
 
-    fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry> {
+    fn move_entry(
+        &mut self,
+        id: &RemoteId,
+        req: &MoveRequest,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry> {
         let mut body = json!({ "parent": req.parent.as_str(), "name": req.name });
         let (field, value) = match &req.condition {
             MoveCondition::File(c) => Self::condition_field(c),
@@ -764,6 +806,7 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         };
         body[field] = value;
         let call = Call::new(Method::POST, entry_path(id, "/move")?).json(&body);
+        let call = Self::with_epochs(call, epochs)?;
         self.ask(call, &[200], wire::WEntryAnswer::read)
     }
 
@@ -773,12 +816,14 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         parent: &RemoteId,
         name: &str,
         if_hash: Hash,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         let call = Call::new(Method::POST, entry_path(id, "/copy")?).json(&json!({
             "parent": parent.as_str(),
             "name": name,
             "ifHash": if_hash.to_string(),
         }));
+        let call = Self::with_epochs(call, epochs)?;
         self.ask(call, &[201], wire::WEntryAnswer::read)
     }
 
@@ -786,9 +831,11 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         &mut self,
         id: &RemoteId,
         condition: &FileCondition,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
         let (name, value) = Self::condition_header(condition)?;
         let call = Call::new(Method::DELETE, entry_path(id, "")?).header(name, value);
+        let call = Self::with_epochs(call, epochs)?;
         self.ask(call, &[200], wire::WGoneAnswer::read)
     }
 
@@ -796,15 +843,21 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         &mut self,
         id: &RemoteId,
         unchanged_since: &Cursor,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
         let call = Call::new(Method::DELETE, entry_path(id, "")?).header(
             "X-Hearth-If-Unchanged-Since",
             cursor_text(unchanged_since)?.to_owned(),
         );
+        let call = Self::with_epochs(call, epochs)?;
         self.ask(call, &[200], wire::WGoneAnswer::read)
     }
 
-    fn upload_start(&mut self, start: &UploadStart) -> RemoteResult<UploadSession> {
+    fn upload_start(
+        &mut self,
+        start: &UploadStart,
+        epochs: &Epochs,
+    ) -> RemoteResult<UploadSession> {
         upload_path(&start.id, "")?;
         let mut body = json!({
             "id": start.id,
@@ -826,6 +879,7 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
             }
         }
         let call = Call::new(Method::POST, format!("{API}/uploads")).json(&body);
+        let call = Self::with_epochs(call, epochs)?;
         self.ask(call, &[200, 201], |a: wire::WUploadAnswer| {
             a.read(&start.id)
         })
@@ -843,10 +897,11 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         self.ask(call, &[200], |a: wire::WUploadAnswer| a.read(id))
     }
 
-    fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer> {
+    fn upload_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
         let call = Call::new(Method::POST, upload_path(id, "/finish")?)
             .empty()
             .answer_within(SLOW_ANSWER);
+        let call = Self::with_epochs(call, epochs)?;
         let raw = self.send(call, &[200, 201, 202])?;
         let retry = raw.retry_after_s().unwrap_or(FINISH_RETRY_S);
         wire::parse::<wire::WFinish>(&raw.body)
@@ -856,6 +911,15 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
 
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()> {
         let call = Call::new(Method::DELETE, upload_path(id, "")?).answer_within(SLOW_ANSWER);
+        self.send(call, &[204]).map(drop)
+    }
+
+    fn ack(&mut self, cursors: &[(MountId, Cursor)]) -> RemoteResult<()> {
+        for (_, c) in cursors {
+            cursor_text(c)?;
+        }
+        let call = Call::new(Method::POST, format!("{API}/ack"))
+            .json(&json!({ "cursors": wire::cursors_object(cursors) }));
         self.send(call, &[204]).map(drop)
     }
 

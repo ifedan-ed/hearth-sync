@@ -17,6 +17,9 @@ use hearth_sync_core::testkit::{
     FakeClock, FakeFs, FakeRemote, Fault as RemoteFault, SeededRandom,
 };
 
+use hearth_sync_core::names::VolumeRules;
+use hearth_sync_core::volume::VolumeFacts;
+
 use super::*;
 
 thread_local! {
@@ -26,8 +29,9 @@ thread_local! {
     static LOOKS: Cell<u32> = const { Cell::new(0) };
     /// How often the fake disk's volume was probed.
     static PROBES: Cell<u32> = const { Cell::new(0) };
-    /// What the probe finds: the longest name the volume holds.
-    static PROBED_NAME_MAX: Cell<usize> = const { Cell::new(255) };
+    /// What the probe finds when set: other facts than the fake disk's
+    /// own (a folder moved to another kind of volume).
+    static PROBED_FACTS: RefCell<Option<VolumeFacts>> = const { RefCell::new(None) };
 }
 
 impl HostDisk for FakeFs {
@@ -35,12 +39,11 @@ impl HostDisk for FakeFs {
         LOOKS.set(LOOKS.get() + 1);
     }
 
-    fn probe(&mut self) -> Result<VolumeRules, String> {
+    fn probe(&mut self) -> Result<VolumeFacts, String> {
         PROBES.set(PROBES.get() + 1);
-        Ok(VolumeRules {
-            max_name_bytes: Some(PROBED_NAME_MAX.get()),
-            ..VolumeRules::LINUX
-        })
+        Ok(PROBED_FACTS
+            .with_borrow(Clone::clone)
+            .unwrap_or_else(|| self.facts()))
     }
 }
 
@@ -60,6 +63,14 @@ impl Clock for SharedClock {
 
     fn utc_offset_s(&self, at_ns: i64) -> i32 {
         self.0.utc_offset_s(at_ns)
+    }
+
+    fn monotonic_ns(&self) -> u64 {
+        self.0.monotonic_ns()
+    }
+
+    fn boot_id(&self) -> String {
+        self.0.boot_id()
     }
 }
 
@@ -149,7 +160,6 @@ fn settings(root: &Path) -> Settings {
         root: root.to_path_buf(),
         device_name: "Laptop".into(),
         username: "Maintainer".into(),
-        volume: volume_settings(&VolumeRules::LINUX),
         exclude_pending: Vec::new(),
         paused: false,
     }
@@ -223,7 +233,7 @@ impl Rig {
         FAILING.set(false);
         LOOKS.set(0);
         PROBES.set(0);
-        PROBED_NAME_MAX.set(255);
+        PROBED_FACTS.set(None);
         let dir = tempfile::tempdir().unwrap();
         let (parts, script, clock, knobs, home) = parts(dir.path(), fs, remote, change);
         Rig {
@@ -615,7 +625,7 @@ fn a_pending_leave_out_is_resolved_before_the_plan_that_would_fetch_it() {
 
 /// Finding 11 of the review of 2026-11-27: a path to leave out was
 /// matched against Hearth's side only, so a folder that was only on the
-/// device was uploaded first and then moved to the holding area.
+/// device was uploaded first and then taken off the device.
 #[test]
 fn finding_11_a_folder_only_on_the_device_is_left_out_where_it_is() {
     let mut fs = FakeFs::new(VolumeRules::LINUX);
@@ -640,7 +650,7 @@ fn finding_11_a_folder_only_on_the_device_is_left_out_where_it_is() {
             .contains(&("Private".to_owned(), "not synced".to_owned()))
     );
     let report = rig.report();
-    assert_eq!(report.held, 0, "nothing went to the holding area");
+    assert_eq!(report.recovered, 0);
     assert_eq!(report.state, State::UpToDate);
 
     // Left out while running, a folder the engine has seen on disk and
@@ -692,7 +702,7 @@ fn finding_11_a_folder_only_on_the_device_is_left_out_where_it_is() {
     ] {
         assert!(rig.fs().exists(kept), "{kept:?}");
     }
-    assert_eq!(rig.report().held, 0);
+    assert_eq!(rig.report().recovered, 0);
     let not_synced: Vec<String> = rig
         .folders()
         .into_iter()
@@ -723,7 +733,7 @@ fn finding_11_a_folder_only_on_the_device_is_left_out_where_it_is() {
 }
 
 #[test]
-fn a_synced_folder_left_out_leaves_through_the_holding_area() {
+fn a_synced_folder_left_out_leaves_the_device_and_stays_on_hearth() {
     let mut fs = FakeFs::new(VolumeRules::LINUX);
     fs.write(&["Docs", "a.txt"], b"synced");
     let mut rig = Rig::with(fs, FakeRemote::new(), |_| {});
@@ -731,11 +741,11 @@ fn a_synced_folder_left_out_leaves_through_the_holding_area() {
     let said = text(rig.ask(&Request::Exclude {
         path: "Docs".into(),
     }));
-    assert!(said.contains("holding area"), "{said}");
+    assert!(said.contains("stays on Hearth"), "{said}");
     rig.settle();
     assert!(!rig.fs().exists(&["Docs", "a.txt"]));
     assert!(rig.remote().files().contains_key("Docs/a.txt"));
-    assert_eq!(rig.report().held, 1);
+    assert_eq!(rig.report().recovered, 0, "devices keep no copies (R52)");
 }
 
 // ----- status (finding 9) -----
@@ -861,14 +871,17 @@ fn finding_5_a_new_watcher_is_started_when_one_stops_and_when_the_root_is_back()
     );
     assert_eq!(LOOKS.get(), 0, "not before the engine stopped for it");
 
-    // Every minute: look again, resume, try a watcher.
+    // Every minute: look again. With no folder at the root's path there
+    // is no engine to start (its probe would write into a folder not
+    // known to be the root), and no watcher for a folder that is not
+    // there; the host says it waits for the root.
     let starts = rig.knobs.watcher_starts.get();
     rig.waits();
     rig.turn();
     assert_eq!(rig.waits(), vec![Some(Duration::from_secs(60))]);
     assert_eq!(LOOKS.get(), 1);
-    assert_eq!(rig.knobs.watcher_starts.get(), starts + 1);
-    // The engine's guard finds no root again.
+    assert_eq!(rig.knobs.watcher_starts.get(), starts);
+    assert!(rig.host.engine.is_none());
     assert_eq!(rig.until_stopped(), PauseReason::RootUnavailable);
     assert_eq!(
         rig.remote().files().len(),
@@ -974,19 +987,40 @@ fn note_24_the_volume_is_probed_only_in_a_folder_known_to_be_the_root() {
     }
     assert_eq!(PROBES.get(), 1);
     drop(host);
+}
 
-    // A volume that treats names differently than at set-up ends `run`
-    // with the reason, at the start and after a confirmation alike.
-    PROBED_NAME_MAX.set(143);
-    let fresh = tempfile::tempdir().unwrap();
-    let (p, ..) = parts(
-        fresh.path(),
-        FakeFs::new(VolumeRules::LINUX),
-        remote,
-        |_| {},
-    );
-    let e = Host::new(p).err().unwrap().to_string();
-    assert!(e.contains("another kind of volume"), "{e}");
+/// A root whose volume answers the probe otherwise than when it was set
+/// up (docs/sync.md 3.8): the engine stops and says what changed; the host
+/// starts a new engine with a new probe every minute, so a folder moved
+/// back goes on by itself.
+#[test]
+fn a_root_on_another_kind_of_volume_stops_until_it_is_back() {
+    let mut fs = FakeFs::new(VolumeRules::LINUX);
+    fs.write(&["a.txt"], b"x");
+    let mut other = fs.facts();
+    other.time_grain_ns = hearth_sync_core::volume::Fact::Measured(1_000_000_000);
+    let mut rig = Rig::with(fs, FakeRemote::new(), |_| {});
+    rig.settle();
+    PROBED_FACTS.set(Some(other));
+    // A new engine (as after a stop for the root) with the other facts.
+    rig.host.restart_engine().unwrap();
+    assert!(matches!(rig.until_stopped(), PauseReason::VolumeChanged(_)));
+    let words = rig.report().stopped.unwrap();
+    assert!(words.contains("another kind of volume"), "{words}");
+    assert!(words.contains("time_grain_ns"), "{words}");
+    // Still the other volume a minute later: still stopped.
+    let probes = PROBES.get();
+    rig.waits();
+    rig.turn();
+    assert_eq!(PROBES.get(), probes + 1);
+    assert!(matches!(rig.until_stopped(), PauseReason::VolumeChanged(_)));
+    // Back on its own volume: the next minute's engine syncs again.
+    PROBED_FACTS.set(None);
+    rig.waits();
+    rig.turn();
+    rig.settle();
+    assert_eq!(rig.state(), State::UpToDate);
+    assert_eq!(rig.remote().files().len(), 1);
 }
 
 #[test]
@@ -1167,7 +1201,10 @@ fn a_disk_error_during_a_step_is_the_engines_to_handle() {
     rig.hint_root();
     rig.settle();
     assert!(rig.remote().files().contains_key("a.txt"));
-    assert_eq!(rig.knobs.opens.get(), 1);
+    // No fresh start for a failure of the disk: that is for the database.
+    // (A hiccup at the engine's look at its root is a stop for the root,
+    // ended by a new engine on the same database a minute later.)
+    assert!(rig.host.fresh_started_at.is_none());
 }
 
 // ----- the stop signals (finding 7) -----

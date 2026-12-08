@@ -59,15 +59,14 @@ pub(crate) struct FolderLine {
     pub(crate) state: String,
 }
 
-/// A plan that waits for the person's word (docs/sync.md 3.11).
+/// One part of a large removal that waits for the person's word
+/// (docs/sync.md 3.11): the files of one mount and side.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct MassChangeLine {
     pub(crate) mount: String,
-    /// `this device` or `Hearth`: where the files would be removed or
-    /// overwritten.
+    /// `this device` or `Hearth`: where the files would be removed.
     pub(crate) side: String,
     pub(crate) count: u64,
-    pub(crate) total: u64,
     pub(crate) examples: Vec<String>,
 }
 
@@ -93,11 +92,17 @@ pub(crate) struct StatusReport {
     pub(crate) problems: Vec<ProblemLine>,
     /// Conflict copies made so far.
     pub(crate) conflicts: Vec<String>,
-    /// Entries in the holding area ("removed by sync").
-    pub(crate) held: u64,
+    /// Files a crash left under the engine's temporary names whose
+    /// record was lost, kept in `.hearthsync/recovered/` and listed (R17,
+    /// R52): never removed by sync.
+    pub(crate) recovered: u64,
     /// Items the ignore rules keep out.
     pub(crate) ignored: u64,
+    /// The large removal that waits, by mount and side; empty when none.
     pub(crate) mass_change: Vec<MassChangeLine>,
+    /// With a waiting large removal: the files removed already, or on
+    /// their way, since sync last rested, counted with those above.
+    pub(crate) mass_removed_before: u64,
     /// Folders chosen as not synced that neither side has yet.
     pub(crate) exclude_pending: Vec<String>,
 }
@@ -133,8 +138,8 @@ impl StatusReport {
         );
         let _ = writeln!(
             out,
-            "{} files, {} folders; {} in flight; {} removed by sync kept; {} ignored",
-            self.files, self.folders, self.in_flight, self.held, self.ignored
+            "{} files, {} folders; {} in flight; {} recovered after a crash; {} ignored",
+            self.files, self.folders, self.in_flight, self.recovered, self.ignored
         );
         for m in self.mounts.iter().filter(|m| !m.path.is_empty()) {
             let state = match (m.selected, m.settled) {
@@ -144,16 +149,26 @@ impl StatusReport {
             };
             let _ = writeln!(out, "mount {}: {state}", m.path);
         }
-        for m in &self.mass_change {
+        if !self.mass_change.is_empty() {
+            let now: u64 = self.mass_change.iter().map(|m| m.count).sum();
             let _ = writeln!(
                 out,
-                "waiting for you: {} of {} files in {} would be removed or overwritten on {}",
-                m.count, m.total, m.mount, m.side
+                "waiting for you: {} files would be removed ({now} now, {} already since sync \
+                 last rested)",
+                now + self.mass_removed_before,
+                self.mass_removed_before
             );
-            for e in &m.examples {
-                let _ = writeln!(out, "    {e}");
+            for m in &self.mass_change {
+                let _ = writeln!(out, "  {} in {} on {}", m.count, m.mount, m.side);
+                for e in &m.examples {
+                    let _ = writeln!(out, "    {e}");
+                }
             }
-            let _ = writeln!(out, "  hearth-sync approve    lets it go on");
+            let _ = writeln!(out, "  hearth-sync approve    lets the removal go on");
+            let _ = writeln!(
+                out,
+                "  hearth-sync keep       keeps the files: they are put back"
+            );
         }
         if !self.exclude_pending.is_empty() {
             let _ = writeln!(
@@ -230,9 +245,10 @@ mod tests {
             ],
             problems: Vec::new(),
             conflicts: Vec::new(),
-            held: 2,
+            recovered: 2,
             ignored: 5,
             mass_change: Vec::new(),
+            mass_removed_before: 0,
             exclude_pending: Vec::new(),
         }
     }
@@ -243,7 +259,7 @@ mod tests {
             report(State::UpToDate).render(),
             "up to date, as of the last look\n\
              /home/ada/Hearth <-> https://hearth.example  (device Laptop, of ada)\n\
-             12 files, 3 folders; 0 in flight; 2 removed by sync kept; 5 ignored\n\
+             12 files, 3 folders; 0 in flight; 2 recovered after a crash; 5 ignored\n\
              mount Shared/Plans: reading\n\
              mount Shared/Old: not synced\n\
              nothing is left out\n"
@@ -275,9 +291,9 @@ mod tests {
             mount: "home".into(),
             side: "Hearth".into(),
             count: 80,
-            total: 200,
             examples: vec!["Docs/a.txt".into()],
         }];
+        r.mass_removed_before = 30;
         r.exclude_pending = vec!["Photos/Raw".into()];
         r.conflicts = vec!["Docs/a (conflict, Laptop).txt".into()];
         r.problems = vec![ProblemLine {
@@ -294,10 +310,12 @@ mod tests {
         );
         assert!(lines[2].starts_with("  the synced folder is not being watched"));
         assert!(lines.contains(
-            &"waiting for you: 80 of 200 files in home would be removed or overwritten on Hearth"
+            &"waiting for you: 110 files would be removed (80 now, 30 already since sync last rested)"
         ));
+        assert!(lines.contains(&"  80 in home on Hearth"));
         assert!(lines.contains(&"    Docs/a.txt"));
-        assert!(lines.contains(&"  hearth-sync approve    lets it go on"));
+        assert!(lines.contains(&"  hearth-sync approve    lets the removal go on"));
+        assert!(lines.contains(&"  hearth-sync keep       keeps the files: they are put back"));
         assert!(lines.contains(&"not synced once they appear: Photos/Raw"));
         assert!(lines.contains(&"1 conflict copies:"));
         assert!(lines.contains(&"1 not synced:"));

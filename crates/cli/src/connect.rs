@@ -29,7 +29,7 @@ use hearth_sync_remote::{
 
 use crate::error::{CliError, CliResult, context};
 use crate::home::{Home, Settings, check_apart};
-use crate::host::{VERSION, agent_name, probe_root, volume_settings};
+use crate::host::{VERSION, agent_name, probe_root};
 
 /// What `connect` was given.
 pub(crate) struct ConnectArgs<'a> {
@@ -87,7 +87,10 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
     let origin = Origin::parse(args.server).map_err(context("the server's address"))?;
     let root = absolute_folder(args.folder)?;
     check_apart(home.dir(), &root)?;
-    let rules = probe_root(&root)?;
+    // The volume is measured now so that one the engine cannot sync on is
+    // refused before the person signs in; the engine measures it again at
+    // every start and keeps the facts with its state (docs/sync.md 3.8).
+    probe_root(&root)?;
     let name = match args.name {
         Some(n) => n.trim().to_owned(),
         None => default_name()?,
@@ -141,7 +144,6 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
         root: root.clone(),
         device_name: connected.device_name.clone(),
         username: connected.username.clone(),
-        volume: volume_settings(&rules),
         exclude_pending: args
             .exclude
             .iter()

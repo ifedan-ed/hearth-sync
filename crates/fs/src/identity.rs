@@ -56,6 +56,11 @@ fn link_target(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// The one conversion of a Linux statx answer into `Meta`, for
+/// `LinuxFs` (`linux`), which looks relative to its held folders.
+#[cfg(target_os = "linux")]
+pub(crate) use imp::{STATX_FIELDS, from_statx};
+
 #[cfg(target_os = "linux")]
 mod imp {
     use std::io;
@@ -63,7 +68,7 @@ mod imp {
 
     use hearth_sync_core::fs::{EntryKind, Meta};
     use hearth_sync_core::ids::FileId;
-    use rustix::fs::{AtFlags, CWD, FileType, StatxFlags};
+    use rustix::fs::{AtFlags, CWD, FileType, Statx, StatxFlags};
     use rustix::io::Errno;
 
     use super::{link_target, ns};
@@ -78,21 +83,35 @@ mod imp {
             CWD,
             path,
             AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT,
-            StatxFlags::BASIC_STATS | StatxFlags::BTIME,
+            STATX_FIELDS,
         ) {
             Ok(st) => st,
             Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let mode = u32::from(st.stx_mode);
-        let kind = match FileType::from_raw_mode(mode) {
+        let kind = match FileType::from_raw_mode(u32::from(st.stx_mode)) {
             FileType::RegularFile => EntryKind::File,
             FileType::Directory => EntryKind::Folder,
             FileType::Symlink => EntryKind::Symlink(link_target(path)),
             _ => EntryKind::Special,
         };
+        Ok(Some(from_statx(&st, kind)))
+    }
+
+    /// The statx fields `from_statx` reads: asked for by every look of
+    /// this crate on Linux (`read` here, `LinuxFs`'s `stat` and
+    /// `list_dir`), so all build their `Meta` from the same answer.
+    pub(crate) const STATX_FIELDS: StatxFlags = StatxFlags::BASIC_STATS.union(StatxFlags::BTIME);
+
+    /// The engine's `Meta` of one statx answer (asked with
+    /// `STATX_FIELDS`), with the kind the caller decided (`LinuxFs` makes
+    /// an item on another device `Special`, which this reading cannot
+    /// know). The one conversion of a Linux answer into what the engine
+    /// knows an item by (the module's invariants).
+    pub(crate) fn from_statx(st: &Statx, kind: EntryKind) -> Meta {
+        let mode = u32::from(st.stx_mode);
         let has_birth = StatxFlags::from_bits_retain(st.stx_mask).contains(StatxFlags::BTIME);
-        Ok(Some(Meta {
+        Meta {
             size: if kind == EntryKind::File {
                 st.stx_size
             } else {
@@ -108,7 +127,7 @@ mod imp {
             // The owner's execute bit is the one Hearth keeps (3.9).
             exec: mode & 0o100 != 0,
             birth_ns: has_birth.then(|| ns(st.stx_btime.tv_sec, i64::from(st.stx_btime.tv_nsec))),
-        }))
+        }
     }
 }
 

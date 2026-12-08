@@ -19,6 +19,10 @@ pub(super) fn map_errno(e: Errno) -> FsError {
         Errno::ACCESS | Errno::PERM | Errno::ROFS => FsError::PermissionDenied,
         Errno::NOSPC | Errno::DQUOT => FsError::NoSpace,
         Errno::TXTBSY | Errno::BUSY => FsError::InUse,
+        // A rename between two file systems (a volume mounted inside the
+        // root): the system would have to copy, which the engine never
+        // asks for (`Fs::rename_noreplace`).
+        Errno::XDEV => FsError::CrossVolume,
         // Too long for this volume, or bytes a strict case-folding volume
         // refuses as a name.
         Errno::NAMETOOLONG | Errno::ILSEQ => FsError::NameNotHoldable,

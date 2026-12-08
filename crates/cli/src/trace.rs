@@ -27,12 +27,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hearth_sync_core::fs::{DirEntry, Fs, FsResult, Meta};
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
-use hearth_sync_core::names::{LocalPath, VolumeRules};
+use hearth_sync_core::names::LocalPath;
 use hearth_sync_core::remote::{
-    ChangesPage, Entry, EntryInfo, FileCondition, FinishAnswer, GoneReason, HaveHash, Hello,
-    Mounts, MoveRequest, ReadAnswer, Remote, RemoteResult, TreePage, UploadSession, UploadStart,
-    WaitAnswer,
+    ChangesPage, Entry, EntryInfo, Epochs, FileCondition, FinishAnswer, GoneReason, HaveHash,
+    Hello, Mounts, MoveRequest, ReadAnswer, Remote, RemoteResult, TreePage, UploadSession,
+    UploadStart, WaitAnswer,
 };
+use hearth_sync_core::volume::VolumeFacts;
 
 use crate::host::{HostDisk, HostRemote};
 
@@ -156,9 +157,8 @@ impl<D: Fs> Fs for TracedDisk<D> {
         let r = self.inner.remove_temp(path);
         self.note(&format!("remove_temp {path:?}"), r)
     }
-    fn remove_held(&mut self, path: &LocalPath) -> FsResult<()> {
-        let r = self.inner.remove_held(path);
-        self.note(&format!("remove_held {path:?}"), r)
+    fn may_write_in(&mut self, dir: &LocalPath) -> FsResult<bool> {
+        self.inner.may_write_in(dir)
     }
     fn free_space(&mut self) -> FsResult<u64> {
         self.inner.free_space()
@@ -170,7 +170,8 @@ impl<D: HostDisk> HostDisk for TracedDisk<D> {
         self.trace.line("disk", "look_again");
         self.inner.look_again();
     }
-    fn probe(&mut self) -> Result<VolumeRules, String> {
+    fn probe(&mut self) -> Result<VolumeFacts, String> {
+        self.trace.line("disk", "probe");
         self.inner.probe()
     }
 }
@@ -242,6 +243,10 @@ impl<R: Remote> Remote for TracedRemote<R> {
         let r = self.inner.wait(cursors, mounts_tag, wait_s);
         self.note(&format!("wait {cursors:?} {wait_s}"), r)
     }
+    fn ack(&mut self, cursors: &[(MountId, Cursor)]) -> RemoteResult<()> {
+        let r = self.inner.ack(cursors);
+        self.note(&format!("ack {cursors:?}"), r)
+    }
     fn read(
         &mut self,
         id: &RemoteId,
@@ -266,12 +271,16 @@ impl<R: Remote> Remote for TracedRemote<R> {
         hash: Hash,
         mtime_us: i64,
         exec: bool,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
-        let call = format!("create_file {parent:?} {name:?} +{} {hash:?}", body.len());
+        let call = format!(
+            "create_file {parent:?} {name:?} +{} {hash:?} {epochs:?}",
+            body.len()
+        );
         self.sending(&call);
         let r = self
             .inner
-            .create_file(parent, name, body, hash, mtime_us, exec);
+            .create_file(parent, name, body, hash, mtime_us, exec, epochs);
         self.note(&call, r)
     }
     fn replace_content(
@@ -281,27 +290,38 @@ impl<R: Remote> Remote for TracedRemote<R> {
         body: &[u8],
         hash: Hash,
         mtime_us: i64,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         let call = format!(
-            "replace_content {id:?} {condition:?} +{} {hash:?}",
+            "replace_content {id:?} {condition:?} +{} {hash:?} {epochs:?}",
             body.len()
         );
         self.sending(&call);
         let r = self
             .inner
-            .replace_content(id, condition, body, hash, mtime_us);
+            .replace_content(id, condition, body, hash, mtime_us, epochs);
         self.note(&call, r)
     }
-    fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry> {
-        let call = format!("make_folder {parent:?} {name:?}");
+    fn make_folder(
+        &mut self,
+        parent: &RemoteId,
+        name: &str,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry> {
+        let call = format!("make_folder {parent:?} {name:?} {epochs:?}");
         self.sending(&call);
-        let r = self.inner.make_folder(parent, name);
+        let r = self.inner.make_folder(parent, name, epochs);
         self.note(&call, r)
     }
-    fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry> {
-        let call = format!("move {id:?} {req:?}");
+    fn move_entry(
+        &mut self,
+        id: &RemoteId,
+        req: &MoveRequest,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry> {
+        let call = format!("move {id:?} {req:?} {epochs:?}");
         self.sending(&call);
-        let r = self.inner.move_entry(id, req);
+        let r = self.inner.move_entry(id, req, epochs);
         self.note(&call, r)
     }
     fn copy(
@@ -310,36 +330,43 @@ impl<R: Remote> Remote for TracedRemote<R> {
         parent: &RemoteId,
         name: &str,
         if_hash: Hash,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
-        let call = format!("copy {id:?} {parent:?} {name:?} {if_hash:?}");
+        let call = format!("copy {id:?} {parent:?} {name:?} {if_hash:?} {epochs:?}");
         self.sending(&call);
-        let r = self.inner.copy(id, parent, name, if_hash);
+        let r = self.inner.copy(id, parent, name, if_hash, epochs);
         self.note(&call, r)
     }
     fn delete_file(
         &mut self,
         id: &RemoteId,
         condition: &FileCondition,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
-        let call = format!("delete_file {id:?} {condition:?}");
+        let call = format!("delete_file {id:?} {condition:?} {epochs:?}");
         self.sending(&call);
-        let r = self.inner.delete_file(id, condition);
+        let r = self.inner.delete_file(id, condition, epochs);
         self.note(&call, r)
     }
     fn delete_folder(
         &mut self,
         id: &RemoteId,
         unchanged_since: &Cursor,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
-        let call = format!("delete_folder {id:?} {unchanged_since:?}");
+        let call = format!("delete_folder {id:?} {unchanged_since:?} {epochs:?}");
         self.sending(&call);
-        let r = self.inner.delete_folder(id, unchanged_since);
+        let r = self.inner.delete_folder(id, unchanged_since, epochs);
         self.note(&call, r)
     }
-    fn upload_start(&mut self, start: &UploadStart) -> RemoteResult<UploadSession> {
-        let call = format!("upload_start {start:?}");
+    fn upload_start(
+        &mut self,
+        start: &UploadStart,
+        epochs: &Epochs,
+    ) -> RemoteResult<UploadSession> {
+        let call = format!("upload_start {start:?} {epochs:?}");
         self.sending(&call);
-        let r = self.inner.upload_start(start);
+        let r = self.inner.upload_start(start, epochs);
         self.note(&call, r)
     }
     fn upload_chunk(&mut self, id: &str, n: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
@@ -350,10 +377,10 @@ impl<R: Remote> Remote for TracedRemote<R> {
         let r = self.inner.upload_status(id);
         self.note(&format!("upload_status {id}"), r)
     }
-    fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer> {
-        let call = format!("upload_finish {id}");
+    fn upload_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
+        let call = format!("upload_finish {id} {epochs:?}");
         self.sending(&call);
-        let r = self.inner.upload_finish(id);
+        let r = self.inner.upload_finish(id, epochs);
         self.note(&call, r)
     }
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()> {

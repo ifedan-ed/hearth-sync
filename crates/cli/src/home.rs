@@ -35,15 +35,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CliError, CliResult};
 
-/// What the volume probe found at set-up, kept to notice a root that
-/// moved to another kind of volume (docs/sync.md 3.8).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct VolumeSettings {
-    pub(crate) case_insensitive: bool,
-    pub(crate) windows_names: bool,
-    pub(crate) max_name_bytes: Option<usize>,
-}
-
 /// Everything set at `connect`, and what the person chose since.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Settings {
@@ -55,8 +46,6 @@ pub(crate) struct Settings {
     pub(crate) device_name: String,
     /// Whose files these are, for showing.
     pub(crate) username: String,
-    /// What the root's volume does with names.
-    pub(crate) volume: VolumeSettings,
     /// Folders the person chose not to sync that the engine has not been
     /// told of yet (they are on neither side so far), as paths from the
     /// root with `/` between names.
@@ -326,11 +315,6 @@ mod tests {
             root: root.to_path_buf(),
             device_name: "Laptop".into(),
             username: "ada".into(),
-            volume: VolumeSettings {
-                case_insensitive: false,
-                windows_names: false,
-                max_name_bytes: Some(255),
-            },
             exclude_pending: vec!["Photos/Raw".into()],
             paused: true,
         }
