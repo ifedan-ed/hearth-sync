@@ -181,3 +181,44 @@ fn something_no_read_pictures_at_the_name_does_not_hold_the_delete() {
         Some(&b"k"[..])
     );
 }
+
+/// The simulator's seed 23466, the folder's half: a new folder the person
+/// moves after its making on Hearth was planned, with no news of the move
+/// reaching the engine before the step. The look before the request
+/// finds it gone from its place: nothing is made where the device no
+/// longer has it (seen moved into a folder held out of sync, that folder
+/// stayed on Hearth for good); it is made once, where it is.
+#[test]
+fn a_new_folder_moved_before_its_making_is_made_where_it_is() {
+    let (mut w, mut e) = synced(7105, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    w.fs.mkdir_all(&["n3"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("readable")
+        .iter()
+        .any(|o| o.kind == crate::tree::OpKind::MkdirRemote)
+    {
+        steps += 1;
+        assert!(steps < BOUND, "the making was never planned");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    // The person moves it; the watcher says nothing.
+    w.fs.rename(&["n3"], &["d", "n3"]);
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    let asked = &w.remote.log[from..];
+    assert_eq!(
+        asked.iter().filter(|r| r.as_str() == "make_folder").count(),
+        1,
+        "{asked:?}"
+    );
+    assert!(!asked.iter().any(|r| r.starts_with("move")), "{asked:?}");
+    assert!(w.remote.id_at(&["d", "n3"]).is_some());
+    assert!(w.remote.id_at(&["n3"]).is_none());
+    assert_converged(&w, &e);
+}

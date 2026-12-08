@@ -118,10 +118,7 @@ impl<S: Store> Engine<S> {
             for op in ready {
                 let holdable = !matches!(
                     op.state,
-                    OpState::Swapping
-                        | OpState::Swapped
-                        | OpState::Restoring
-                        | OpState::Aborting
+                    OpState::Swapping | OpState::Swapped | OpState::Restoring | OpState::Aborting
                 );
                 let mut on_the_way = view::local_ancestor_in(&self.store, op.node, &missing)?;
                 if on_the_way.is_none()
@@ -220,10 +217,7 @@ mod tests {
             for op in ready {
                 let holdable = !matches!(
                     op.state,
-                    OpState::Swapping
-                        | OpState::Swapped
-                        | OpState::Restoring
-                        | OpState::Aborting
+                    OpState::Swapping | OpState::Swapped | OpState::Restoring | OpState::Aborting
                 );
                 let mut on_the_way = view::local_ancestor_in(&e.store, op.node, &missing)?;
                 if on_the_way.is_none()

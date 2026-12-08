@@ -58,12 +58,12 @@ use hearth_sync_core::tree::{
 };
 
 use codec::{
-    CONFLICT_COLS, FOLDER_LIST_COLS, LOCAL_COLS, MOUNT_COLS, OP_COLS, PROBLEM_COLS,
-    RECOVERED_COLS, REMOTE_COLS, SWAP_COLS, SYNCED_COLS, TRANSFER_COLS, int,
-    node_subject, put_conflict, put_folder_list, put_local, put_mount, put_op, put_problem,
-    put_recovered, put_remote, put_swap_member, put_synced, put_transfer, read_conflict,
-    read_folder_list, read_local, read_mount, read_op, read_problem, read_recovered, read_remote,
-    read_swap_member, read_synced, read_transfer, subject_cols, uint, volume_col,
+    CONFLICT_COLS, FOLDER_LIST_COLS, LOCAL_COLS, MOUNT_COLS, OP_COLS, PROBLEM_COLS, RECOVERED_COLS,
+    REMOTE_COLS, SWAP_COLS, SYNCED_COLS, TRANSFER_COLS, int, node_subject, put_conflict,
+    put_folder_list, put_local, put_mount, put_op, put_problem, put_recovered, put_remote,
+    put_swap_member, put_synced, put_transfer, read_conflict, read_folder_list, read_local,
+    read_mount, read_op, read_problem, read_recovered, read_remote, read_swap_member, read_synced,
+    read_transfer, subject_cols, uint, volume_col,
 };
 
 /// How many prepared statements the connection keeps: more than the store
@@ -663,6 +663,33 @@ impl Store for SqliteStore {
             .optional()
             .map_err(sql_err)?
             .transpose()
+    }
+
+    fn path_problems(&self) -> StoreResult<Vec<ProblemRow>> {
+        // The primary key begins with the subject's kind: 1 is a path
+        // (`subject_cols`), read by the key's range alone.
+        let mut st = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {PROBLEM_COLS} FROM problem WHERE subject_kind = 1"
+            ))
+            .map_err(sql_err)?;
+        let rows = st.query_map([], read_problem).map_err(sql_err)?;
+        let mut v: Vec<ProblemRow> = Vec::new();
+        for r in rows {
+            v.push(r.map_err(sql_err)??);
+        }
+        v.sort_by(|a, b| a.subject.cmp(&b.subject));
+        Ok(v)
+    }
+
+    fn any_problem(&self) -> StoreResult<bool> {
+        self.conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM problem)")
+            .map_err(sql_err)?
+            .query_row([], |r| r.get::<_, i64>(0))
+            .map(|n| n != 0)
+            .map_err(sql_err)
     }
 
     fn problems(&self) -> StoreResult<Vec<ProblemRow>> {

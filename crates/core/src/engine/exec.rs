@@ -2639,10 +2639,9 @@ impl<S: Store> Engine<S> {
             }
             OpState::Verified => self.download_swap(env, op, &rec),
             OpState::Swapping | OpState::Swapped => self.download_in_window(env, op, &rec),
-            OpState::Finishing
-            | OpState::Aborting
-            | OpState::Interrupted
-            | OpState::Restoring => fail(Fail::replan()),
+            OpState::Finishing | OpState::Aborting | OpState::Interrupted | OpState::Restoring => {
+                fail(Fail::replan())
+            }
         }
     }
 
@@ -4189,6 +4188,23 @@ impl<S: Store> Engine<S> {
             // `folder-adopt-no-markdirty` changes no end.)
             writes.push(Write::MarkDirty(op.node));
             return Ok(Outcome::Done(writes));
+        }
+        // A look at the folder before it is made on Hearth: the pictures
+        // may not show yet that the person moved it since the plan (a read
+        // of its old folder not yet made). Made at the place it left, it
+        // stood on Hearth where the device no longer had it, and one moved
+        // into a folder held out of sync (`mount_place_taken`) stayed there
+        // for good (the simulator's seed 23466, the folder's half). Gone
+        // from its place, or another item there, it is planned again once
+        // the folder it was in is read.
+        let here = match self.path(op.node)? {
+            Some(path) => self.outside(env)?.fs.stat(&path),
+            None => Ok(None),
+        };
+        match here {
+            Ok(Some(m)) if m.kind == crate::fs::EntryKind::Folder && m.file_id == l.file_id => {}
+            Ok(_) => return fail(Fail::replan().rescan(l.parent)),
+            Err(e) => return fail(Fail::fs(&e).rescan(l.parent)),
         }
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());

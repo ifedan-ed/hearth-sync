@@ -25,9 +25,8 @@ use crate::ids::{ConflictId, FileId, Kind, MountId, NodeId, OpId, RecoveredId, R
 use crate::names::{LocalName, NameKey};
 use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write, WriteAbout};
 use crate::tree::{
-    ConflictRow, FolderListRow, LocalRow, MountRow, NodeRecord, OpKind,
-    OpRow, OpState, ProblemRow, RecoveredRow, RemoteRow, Subject, SwapMemberRow, SyncedRow,
-    TransferRow,
+    ConflictRow, FolderListRow, LocalRow, MountRow, NodeRecord, OpKind, OpRow, OpState, ProblemRow,
+    RecoveredRow, RemoteRow, Subject, SwapMemberRow, SyncedRow, TransferRow,
 };
 
 /// The state database in memory. Everything committed survives a dropped
@@ -886,6 +885,19 @@ impl Store for MemStore {
 
     fn problems(&self) -> StoreResult<Vec<ProblemRow>> {
         Ok(self.problems.values().cloned().collect())
+    }
+
+    fn path_problems(&self) -> StoreResult<Vec<ProblemRow>> {
+        Ok(self
+            .problems
+            .values()
+            .filter(|p| matches!(p.subject, Subject::Path(_)))
+            .cloned()
+            .collect())
+    }
+
+    fn any_problem(&self) -> StoreResult<bool> {
+        Ok(!self.problems.is_empty())
     }
 
     fn problem(&self, subject: &Subject) -> StoreResult<Option<ProblemRow>> {

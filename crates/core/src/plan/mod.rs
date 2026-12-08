@@ -402,6 +402,9 @@ pub struct Planner<'a> {
     /// placed (R7): the second waits for the first and then finds the
     /// clash.
     claimed: RefCell<BTreeMap<(NodeId, NameKey), NodeId>>,
+    /// The names the operations in flight take, as given at the making:
+    /// what `drop_claims` goes back to.
+    claimed_in_flight: BTreeMap<(NodeId, NameKey), NodeId>,
     /// Nodes listed in this pass because another node holds their name,
     /// or is the folder they cannot go into, with that node: the engine
     /// plans them again when it changes.
@@ -492,6 +495,7 @@ impl<'a> Planner<'a> {
             remote_paths: RefCell::new(BTreeMap::new()),
             path_listed_in: RefCell::new(None),
             mount_places: RefCell::new(None),
+            claimed_in_flight: claimed.clone(),
             claimed: RefCell::new(claimed),
             blockers: RefCell::new(BTreeMap::new()),
             inside_listings: RefCell::new(None),
@@ -649,14 +653,17 @@ impl<'a> Planner<'a> {
         Target::Instead(Decision::Problem(ProblemKind::NameClash, why))
     }
 
-    /// Forgets the names nodes took in this planner (`claim`): for the
-    /// engine's rest check, which asks about each node by itself and
-    /// journals nothing, so no node's answer may rest on a name an earlier
-    /// one of the same check took (the review of the engine's
-    /// simplification, finding 3: a node asked after another got a wait
-    /// the pass that plans it alone would not give).
+    /// Forgets the names nodes took in this planner (`claim`), keeping
+    /// those the operations in flight take: for the engine's rest check,
+    /// which asks about each node by itself and journals nothing, so no
+    /// node's answer may rest on a name an earlier one of the same check
+    /// took (the review of the engine's simplification, finding 3: a node
+    /// asked after another got a wait the pass that plans it alone would
+    /// not give), while an operation that waits for its retry still holds
+    /// the name it is about to take (finding 2: the check runs with such
+    /// operations in the journal).
     pub fn drop_claims(&self) {
-        self.claimed.borrow_mut().clear();
+        self.claimed.borrow_mut().clone_from(&self.claimed_in_flight);
     }
 
     /// Takes a name on disk for a node, unless another node is already

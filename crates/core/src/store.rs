@@ -20,9 +20,8 @@ use std::fmt;
 use crate::ids::{FileId, MountId, NodeId, OpId, RemoteId};
 use crate::names::NameKey;
 use crate::tree::{
-    ConflictRow, FolderListRow, LocalRow, MountRow, NodeRecord, OpKind, OpRow,
-    OpState, ProblemRow, RecoveredRow, RemoteRow, Subject, SwapMemberRow, SyncedRow,
-    TransferRow,
+    ConflictRow, FolderListRow, LocalRow, MountRow, NodeRecord, OpKind, OpRow, OpState, ProblemRow,
+    RecoveredRow, RemoteRow, Subject, SwapMemberRow, SyncedRow, TransferRow,
 };
 
 #[cfg(any(test, feature = "testkit"))]
@@ -555,6 +554,23 @@ pub trait Store {
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn problems(&self) -> StoreResult<Vec<ProblemRow>>;
+    /// The problems listed by path (`Subject::Path`: an item the engine
+    /// has no node for), in the order `problems` gives them. Read at every
+    /// read of a folder, so it reads those rows only, never the listings
+    /// of nodes (the review of the engine's simplification, note 9).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
+    fn path_problems(&self) -> StoreResult<Vec<ProblemRow>>;
+    /// Whether anything is listed at all: one row looked at, for a read of
+    /// a folder that has nothing to do when nothing is (note 9).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read.
+    fn any_problem(&self) -> StoreResult<bool>;
     /// The problem of one subject, by its key (review note 30: listing an
     /// item reads one row, not every one).
     ///

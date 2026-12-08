@@ -128,15 +128,19 @@ pub(in crate::engine) fn move_own(
     fs.rename_noreplace(own, to)
 }
 
-/// Whether a path is under a name the engine gave: inside its own folder
-/// (`.hearthsync`: its temporary files, an older engine's holding area),
-/// or at or below a moving name (`names::is_moving_name`: a person's item
-/// the engine parked between two places, which a crash and a lost
-/// database may leave for `recovered/`).
+/// Whether a path is under a name the engine gave and moves from: below
+/// its temporary folder (`.hearthsync/tmp`) or an older engine's holding
+/// area (`.hearthsync/held`), or at or below a moving name
+/// (`names::is_moving_name`: a temporary name beside its target, a
+/// person's item the engine parked between two places, which a crash and
+/// a lost database may leave for `recovered/`). Nothing else of
+/// `.hearthsync` (the root marker, `recovered/`) is ever a source: the
+/// review of the engine's simplification, note 8, found the whole folder
+/// allowed where only these are moved from.
 fn is_own(path: &LocalPath) -> bool {
-    let engine = layout::engine_dir();
-    let in_engine = path.0.len() > engine.0.len() && path.0.starts_with(&engine.0);
-    in_engine
+    let below = |dir: &LocalPath| path.0.len() > dir.0.len() && path.0.starts_with(&dir.0);
+    below(&layout::tmp_dir())
+        || below(&layout::old_held_dir())
         || path
             .0
             .iter()
@@ -150,4 +154,40 @@ fn not_own(path: &LocalPath) -> FsError {
         "refused: {} is not a name the engine gave, and was not looked at",
         path.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_own;
+    use crate::names::LocalPath;
+
+    fn p(parts: &[&str]) -> LocalPath {
+        LocalPath::from_strs(parts)
+    }
+
+    /// The review of the engine's simplification, note 8: only the places
+    /// the engine moves its own items from count as its own; the rest of
+    /// its folder (the root marker, `recovered/`) and the person's names
+    /// never do.
+    #[test]
+    fn note_8_only_the_places_moved_from_are_the_engines_own() {
+        for own in [
+            p(&[".hearthsync", "tmp", "17"]),
+            p(&[".hearthsync", "held", "2026-11-27", "3", "f"]),
+            p(&["d", ".op42.hearthtmp"]),
+            p(&["d", ".7.moving.hearthtmp", "inside.txt"]),
+        ] {
+            assert!(is_own(&own), "{own:?}");
+        }
+        for not_own in [
+            p(&[".hearthsync"]),
+            p(&[".hearthsync", "tmp"]),
+            p(&[".hearthsync", "root"]),
+            p(&[".hearthsync", "recovered", "1-a.txt"]),
+            p(&["d", "a.txt"]),
+            p(&["d", "op42.hearthtmp"]),
+        ] {
+            assert!(!is_own(&not_own), "{not_own:?}");
+        }
+    }
 }

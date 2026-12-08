@@ -162,6 +162,7 @@ impl<S: Store> Engine<S> {
             blocked_on,
             plan_listed,
             clash_not_decided,
+            rest_woken,
             // By operation.
             aborts_answered,
             runtime,
@@ -201,7 +202,8 @@ impl<S: Store> Engine<S> {
             split_deletes,
             mass_agreed,
         ];
-        let of_the_plan: [&mut dyn Keyed<NodeId>; 3] = [blocked_on, plan_listed, clash_not_decided];
+        let of_the_plan: [&mut dyn Keyed<NodeId>; 4] =
+            [blocked_on, plan_listed, clash_not_decided, rest_woken];
         let of_operations: [&mut dyn Keyed<OpId>; 4] =
             [aborts_answered, swap_refusal, after_abort, awaiting_echo];
         match what {
@@ -294,6 +296,7 @@ mod tests {
             e.circle_refused_first.push((n, change.clone()));
             e.plan_listed.insert(n);
             e.clash_not_decided.insert(n);
+            e.rest_woken.insert(n);
         }
         e.blocked_on.insert(NodeId(7), NodeId(8));
         e.blocked_on.insert(NodeId(8), NodeId(7));
@@ -343,6 +346,7 @@ mod tests {
         );
         note(e.plan_listed.contains(&n), "plan_listed");
         note(e.clash_not_decided.contains(&n), "clash_not_decided");
+        note(e.rest_woken.contains(&n), "rest_woken");
         note(
             e.blocked_on.contains_key(&n) || e.blocked_on.values().any(|h| *h == n),
             "blocked_on",
@@ -396,11 +400,12 @@ mod tests {
                 "in_use",
                 "plan_listed",
                 "refused_reads",
+                "rest_woken",
                 "scan_queue",
                 "unread",
             ]
         );
-        assert_eq!(remembers(&e, NodeId(8)).len(), 23);
+        assert_eq!(remembers(&e, NodeId(8)).len(), 24);
         assert!(!e.aborts_answered.contains(&OpId(3)));
         assert!(!e.awaiting_echo.contains_key(&OpId(3)));
         assert!(!e.after_abort.contains_key(&OpId(3)));
@@ -435,6 +440,7 @@ mod tests {
                 "plan_listed",
                 "refused_against_held_rights",
                 "refused_moves",
+                "rest_woken",
                 "split_deletes",
                 "swap_refused",
             ]

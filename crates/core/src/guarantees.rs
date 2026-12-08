@@ -62,9 +62,7 @@ pub struct WorldHashes {
 pub fn i1_saved_bytes_present(saved: &BTreeSet<Hash>, world: &WorldHashes) -> Vec<Violation> {
     saved
         .iter()
-        .filter(|h| {
-            !world.device.contains(h) && !world.hearth.contains(h)
-        })
+        .filter(|h| !world.device.contains(h) && !world.hearth.contains(h))
         .map(|h| v("I1", format!("saved content {h} exists nowhere")))
         .collect()
 }

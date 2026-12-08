@@ -157,7 +157,10 @@ fn a_version_1_database_migrates_to_the_current_version() {
         s.folder_lists().expect("ok"),
         [] as [hearth_sync_core::tree::FolderListRow; 0]
     );
-    assert!(!has_table(&path, "mass_count"), "the old guard's table is gone");
+    assert!(
+        !has_table(&path, "mass_count"),
+        "the old guard's table is gone"
+    );
     // Version 5 (R52): the holding area's row is a recovered file's, at
     // the place it had and with its original path; no basis, no reason
     // survives (findings 4, 12: a basis from version 1's mount flag is
@@ -319,7 +322,9 @@ fn every_version_with_the_old_guards_rows_migrates_with_them_gone() {
     use hearth_sync_core::tree::{OpRow, OpState};
     // (version, the steps from version 19 back to it, the rows it holds)
     let versions: [(i64, &str, &str); 9] = [
-        (3, "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; \
+        (
+            3,
+            "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; \
              ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; \
              ALTER TABLE mass_count DROP COLUMN quiet_wall; ALTER TABLE mass_count ADD COLUMN total INTEGER; \
              DROP TABLE mass_counted; DROP TABLE recovered; DROP TABLE removal_approval; DROP TABLE swap_member; \
@@ -327,45 +332,70 @@ fn every_version_with_the_old_guards_rows_migrates_with_them_gone() {
              CREATE TABLE held(id INTEGER PRIMARY KEY, original BLOB NOT NULL, held BLOB NOT NULL, hash BLOB, \
                  size INTEGER NOT NULL, reason INTEGER NOT NULL, basis INTEGER NOT NULL, mount TEXT NOT NULL, \
                  at_ns INTEGER NOT NULL);",
-         "INSERT INTO mass_count(mount, side, count, total, examples) VALUES ('home', 0, 12, NULL, x'');"),
-        (5, "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; \
+            "INSERT INTO mass_count(mount, side, count, total, examples) VALUES ('home', 0, 12, NULL, x'');",
+        ),
+        (
+            5,
+            "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; \
              ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; \
              ALTER TABLE mass_count DROP COLUMN quiet_wall; ALTER TABLE mass_count ADD COLUMN total INTEGER; \
              DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
              DROP INDEX mass_counted_approved; ALTER TABLE mass_counted DROP COLUMN approved; \
              ALTER TABLE mass_counted DROP COLUMN kind; ALTER TABLE mass_counted DROP COLUMN shown; \
              DROP TABLE swap_member; DROP TABLE removal_approval; ALTER TABLE op DROP COLUMN counted_in;",
-         "INSERT INTO mass_counted(mount, side, node) VALUES ('home', 0, 7);"),
-        (7, "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; \
+            "INSERT INTO mass_counted(mount, side, node) VALUES ('home', 0, 7);",
+        ),
+        (
+            7,
+            "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; \
              ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; \
              ALTER TABLE mass_count DROP COLUMN quiet_wall; ALTER TABLE mass_count ADD COLUMN total INTEGER; \
              DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
              DROP INDEX mass_counted_approved; ALTER TABLE mass_counted DROP COLUMN approved; \
              ALTER TABLE mass_counted DROP COLUMN kind; ALTER TABLE mass_counted DROP COLUMN shown; \
              ALTER TABLE op DROP COLUMN counted_in;",
-         "INSERT INTO removal_approval(node, hash) VALUES (7, x'01');"),
-        (13, "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
+            "INSERT INTO removal_approval(node, hash) VALUES (7, x'01');",
+        ),
+        (
+            13,
+            "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
               DROP INDEX mass_counted_approved; ALTER TABLE mass_counted DROP COLUMN approved; \
               ALTER TABLE mass_counted DROP COLUMN kind; ALTER TABLE mass_counted DROP COLUMN shown; \
               ALTER TABLE mass_count ADD COLUMN total INTEGER; ALTER TABLE op DROP COLUMN counted_in;",
-         "INSERT INTO mass_counted(mount, side, node) VALUES ('home', 1, 7);"),
-        (14, "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
+            "INSERT INTO mass_counted(mount, side, node) VALUES ('home', 1, 7);",
+        ),
+        (
+            14,
+            "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
               ALTER TABLE mass_counted DROP COLUMN shown; ALTER TABLE mass_count ADD COLUMN total INTEGER; \
               ALTER TABLE op DROP COLUMN counted_in;",
-         "INSERT INTO mass_counted(mount, side, node, approved, kind) VALUES ('home', 0, 7, 1, 3);"),
-        (15, "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
+            "INSERT INTO mass_counted(mount, side, node, approved, kind) VALUES ('home', 0, 7, 1, 3);",
+        ),
+        (
+            15,
+            "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
               ALTER TABLE mass_count ADD COLUMN total INTEGER; ALTER TABLE op DROP COLUMN counted_in;",
-         "INSERT INTO mass_count(mount, side, count, examples, total) VALUES ('home', 0, 51, x'', 1000);"),
-        (17, "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
+            "INSERT INTO mass_count(mount, side, count, examples, total) VALUES ('home', 0, 51, x'', 1000);",
+        ),
+        (
+            17,
+            "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
               ALTER TABLE op DROP COLUMN counted_in;",
-         "INSERT INTO mass_counted(mount, side, node, kind) VALUES ('home', 0, 7, 3);"),
-        (18, "ALTER TABLE op DROP COLUMN counted_in;",
-         "INSERT INTO mass_counted(mount, side, node, kind, place) VALUES ('home', 0, 7, 3, 'd/a.txt');"),
-        (19, "",
-         "INSERT INTO mass_count(mount, side, count, examples, quiet_boot, quiet_mono, quiet_ns, quiet_wall) \
+            "INSERT INTO mass_counted(mount, side, node, kind) VALUES ('home', 0, 7, 3);",
+        ),
+        (
+            18,
+            "ALTER TABLE op DROP COLUMN counted_in;",
+            "INSERT INTO mass_counted(mount, side, node, kind, place) VALUES ('home', 0, 7, 3, 'd/a.txt');",
+        ),
+        (
+            19,
+            "",
+            "INSERT INTO mass_count(mount, side, count, examples, quiet_boot, quiet_mono, quiet_ns, quiet_wall) \
               VALUES ('home', 1, 30, x'', 'boot-1', 5, 6, 7); \
           INSERT INTO removal_approval(node, hash) VALUES (7, x'02'); \
-          UPDATE op SET counted_in = 'home';"),
+          UPDATE op SET counted_in = 'home';",
+        ),
     ];
     let op = OpRow {
         id: OpId(3),
@@ -399,13 +429,24 @@ fn every_version_with_the_old_guards_rows_migrates_with_them_gone() {
                 .unwrap_or_else(|e| panic!("a version {version} database: {e}"));
         }
         for opening in ["migrates", "reopens"] {
-            let s = SqliteStore::open(&path).unwrap_or_else(|e| panic!("{version} {opening}: {e:?}"));
+            let s =
+                SqliteStore::open(&path).unwrap_or_else(|e| panic!("{version} {opening}: {e:?}"));
             assert_eq!(s.schema_version().expect("ok"), 20, "{version} {opening}");
-            assert_eq!(conformance::dump(&s), kept, "{version} {opening}: every other row kept");
+            assert_eq!(
+                conformance::dump(&s),
+                kept,
+                "{version} {opening}: every other row kept"
+            );
             for table in ["mass_count", "mass_counted", "removal_approval"] {
-                assert!(!has_table(&path, table), "{version} {opening}: {table} is gone");
+                assert!(
+                    !has_table(&path, table),
+                    "{version} {opening}: {table} is gone"
+                );
             }
-            assert!(!has_counted_in(&path), "{version} {opening}: op.counted_in is gone");
+            assert!(
+                !has_counted_in(&path),
+                "{version} {opening}: op.counted_in is gone"
+            );
         }
     }
 }
@@ -444,17 +485,28 @@ fn a_version_19_database_migrates_with_the_trash_codes_gone() {
             ));
         }
         for (node, kind) in [(1_u64, 19), (2, 20), (3, 21)] {
-            let subject: String = node.to_be_bytes().iter().map(|b| format!("{b:02x}")).collect();
+            let subject: String = node
+                .to_be_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
             sql.push_str(&format!(
                 "INSERT INTO problem VALUES (0, x'{subject}', {kind}, 'r', 1, 1, 1);"
             ));
         }
-        c.execute_batch(&format!("{sql} DELETE FROM dirty; PRAGMA user_version = 19;"))
-            .expect("a version 19 database");
+        c.execute_batch(&format!(
+            "{sql} DELETE FROM dirty; PRAGMA user_version = 19;"
+        ))
+        .expect("a version 19 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
     assert_eq!(s.schema_version().expect("ok"), 20);
-    let states: Vec<_> = s.ops().expect("ok").iter().map(|o| (o.id, o.state)).collect();
+    let states: Vec<_> = s
+        .ops()
+        .expect("ok")
+        .iter()
+        .map(|o| (o.id, o.state))
+        .collect();
     assert_eq!(
         states,
         vec![

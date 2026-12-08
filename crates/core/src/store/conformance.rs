@@ -19,9 +19,9 @@ use crate::memstore::MemStore;
 use crate::names::{LocalName, LocalPath, NameKey};
 use crate::store::{MetaKey, Store, StoreError, Write, check_consistency};
 use crate::tree::{
-    Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow,
-    MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, RecoveredRow, RemoteRow,
-    RowSource, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
+    Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MountKind,
+    MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, RecoveredRow, RemoteRow, RowSource,
+    Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
 };
 
 /// A complete, deterministic text of everything a store holds, for
@@ -78,6 +78,8 @@ pub fn dump(store: &dyn Store) -> String {
     for p in store.problems().unwrap_or_default() {
         let _ = writeln!(out, "{p:?}");
     }
+    let _ = writeln!(out, "by path {:?}", store.path_problems());
+    let _ = writeln!(out, "any listed {:?}", store.any_problem());
     for h in store.recovered().unwrap_or_default() {
         let _ = writeln!(out, "{h:?}");
     }
@@ -388,6 +390,16 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         assert_eq!(s.problem(&p.subject).unwrap(), Some(p));
     }
     assert_eq!(s.problem(&Subject::Node(NodeId(999))).unwrap(), None);
+    // By path alone, in the order of the whole list.
+    let all = s.problems().unwrap();
+    assert_eq!(
+        s.path_problems().unwrap(),
+        all.iter()
+            .filter(|p| matches!(p.subject, Subject::Path(_)))
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    assert!(s.any_problem().unwrap());
     assert_eq!(s.recovered().unwrap().len(), 1);
     assert_eq!(s.conflicts().unwrap().len(), 1);
     assert_eq!(s.dirty(None, 10).unwrap(), vec![NodeId(2), NodeId(4)]);
@@ -547,6 +559,7 @@ pub fn removing_a_node_cascades<S: Store>(make: &dyn Fn() -> S) {
     assert!(s.node_by_remote(&RemoteId("r4".into())).unwrap().is_none());
     assert_empty(&s.dirty(None, 10).unwrap());
     assert_empty(&s.problems().unwrap());
+    assert!(!s.any_problem().unwrap());
     assert_eq!(s.problem(&Subject::Node(NodeId(4))).unwrap(), None);
     assert_eq!(s.local_children(NodeId(2)).unwrap(), vec![NodeId(3)]);
     assert_empty(&check_consistency(&s).unwrap());

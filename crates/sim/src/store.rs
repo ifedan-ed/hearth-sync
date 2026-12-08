@@ -360,6 +360,12 @@ impl Store for SimStore {
     fn problems(&self) -> StoreResult<Vec<ProblemRow>> {
         self.inner.problems()
     }
+    fn path_problems(&self) -> StoreResult<Vec<ProblemRow>> {
+        self.inner.path_problems()
+    }
+    fn any_problem(&self) -> StoreResult<bool> {
+        self.inner.any_problem()
+    }
     fn problem(
         &self,
         subject: &hearth_sync_core::tree::Subject,
