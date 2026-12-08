@@ -41,7 +41,6 @@ fn followed_hearth(w: &World, old: &[u8]) {
         "{:?}",
         w.fs.user_files()
     );
-    assert_empty(&w.fs.trash);
 }
 
 /// The simulator's case: edited in the share, moved into home.
@@ -203,7 +202,6 @@ fn an_external_mount_without_versions_follows_hearth_on_a_replace() {
         w.fs.read_file(&["Ext", "f.txt"]).as_deref(),
         Some(&b"c5"[..])
     );
-    assert_empty(&w.fs.trash);
 }
 
 /// An outside storage without a trash follows Hearth on a removal
@@ -217,7 +215,6 @@ fn an_external_mount_without_trash_follows_hearth_on_a_removal() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["Ext", "f.txt"]));
-    assert_empty(&w.fs.trash);
 }
 
 /// An outside storage with versions and a trash: Hearth keeps what leaves,
@@ -233,7 +230,6 @@ fn an_external_mount_with_versions_and_trash_follows_hearth() {
         w.fs.read_file(&["Ext", "f.txt"]).as_deref(),
         Some(&b"c5"[..])
     );
-    assert_empty(&w.fs.trash);
 }
 
 /// An outside storage with a trash (review 16, F1): what Hearth removed
@@ -246,7 +242,6 @@ fn an_external_mount_with_a_trash_follows_hearth_on_a_removal() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["Ext", "f.txt"]));
-    assert_empty(&w.fs.trash);
 }
 
 /// A share from another server (kind `remote`, review 16, F1) is outside
@@ -268,5 +263,4 @@ fn a_remote_mount_without_versions_follows_hearth_on_a_replace() {
         w.fs.read_file(&["Fed", "f.txt"]).as_deref(),
         Some(&b"c5"[..])
     );
-    assert_empty(&w.fs.trash);
 }

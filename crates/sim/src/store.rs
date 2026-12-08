@@ -54,13 +54,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use hearth_sync_core::MemStore;
-use hearth_sync_core::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
+use hearth_sync_core::ids::{FileId, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::memstore::{DiskCall, DurabilityWitness, HearthCall};
 use hearth_sync_core::names::{LocalName, NameKey};
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult};
 use hearth_sync_core::tree::{
-    ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpKind, OpRow, OpState,
-    ProblemRow, RecoveredRow, Side, SwapMemberRow, TransferRow,
+    ConflictRow, FolderListRow, MountRow, NodeRecord, OpKind, OpRow, OpState, ProblemRow,
+    RecoveredRow, SwapMemberRow, TransferRow,
 };
 
 use crate::boundary::Pending;
@@ -322,9 +322,6 @@ impl Store for SimStore {
     fn mount_nodes(&self, mount: &MountId) -> StoreResult<Vec<NodeId>> {
         self.inner.mount_nodes(mount)
     }
-    fn count_nodes(&self, mount: &MountId) -> StoreResult<u64> {
-        self.inner.count_nodes(mount)
-    }
     fn all_nodes(&self) -> StoreResult<Vec<NodeId>> {
         self.inner.all_nodes()
     }
@@ -392,34 +389,6 @@ impl Store for SimStore {
     }
     fn folder_lists(&self) -> StoreResult<Vec<FolderListRow>> {
         self.inner.folder_lists()
-    }
-    fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>> {
-        self.inner.mass_counts()
-    }
-    fn mass_counted(
-        &self,
-        mount: &MountId,
-        side: Side,
-        node: NodeId,
-    ) -> StoreResult<Option<hearth_sync_core::tree::MassItem>> {
-        self.inner.mass_counted(mount, side, node)
-    }
-    fn mass_counted_at(
-        &self,
-        mount: &MountId,
-        side: Side,
-        place: &str,
-    ) -> StoreResult<Option<NodeId>> {
-        self.inner.mass_counted_at(mount, side, place)
-    }
-    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
-        self.inner.mass_counted_nodes(mount, side)
-    }
-    fn mass_approved_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
-        self.inner.mass_approved_nodes(mount, side)
-    }
-    fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>> {
-        self.inner.removal_approval(node)
     }
     fn ops_of_node(&self, node: NodeId) -> StoreResult<Vec<OpRow>> {
         self.inner.ops_of_node(node)

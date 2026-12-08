@@ -13,7 +13,7 @@ use hearth_sync_core::names::VolumeRules;
 use hearth_sync_core::store::conformance;
 use hearth_sync_core::store::{MetaKey, Store, StoreError, Write, check_consistency};
 use hearth_sync_core::testkit::{Settled, World, run_to_idle};
-use hearth_sync_core::tree::{MassCountRow, OpKind, Side};
+use hearth_sync_core::tree::OpKind;
 use hearth_sync_store::SqliteStore;
 
 fn mem() -> SqliteStore {
@@ -82,7 +82,7 @@ fn a_file_database_survives_reopening() {
     let path = dir.0.join("state.db");
     {
         let mut s = SqliteStore::open(&path).expect("opens");
-        assert_eq!(s.schema_version().expect("ok"), 19);
+        assert_eq!(s.schema_version().expect("ok"), 20);
         s.apply(vec![Write::PutMeta(MetaKey::InstanceId, "x".into())])
             .expect("applies");
     }
@@ -112,8 +112,9 @@ fn a_database_from_a_newer_engine_is_refused() {
 /// A database written by schema version 1 is brought to the current
 /// version with its rows kept: a mount's owner is empty until the mounts
 /// are read again, no base is marked as trashed on Hearth (the side that
-/// proves nothing, R37), and there is no pending folder listing and no
-/// mass-change count (version 3).
+/// proves nothing, R37), and there is no pending folder listing; the old
+/// mass-change guard's tables (versions 3 to 19) are made and dropped on
+/// the way (version 20).
 #[test]
 fn a_version_1_database_migrates_to_the_current_version() {
     let dir = Scratch::new("migrate-1-2");
@@ -135,7 +136,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
         .expect("a version 1 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
+    assert_eq!(s.schema_version().expect("ok"), 20);
     let mounts = s.mounts().expect("ok");
     assert_eq!(mounts.len(), 1);
     assert_eq!(mounts[0].owner, "");
@@ -156,10 +157,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
         s.folder_lists().expect("ok"),
         [] as [hearth_sync_core::tree::FolderListRow; 0]
     );
-    assert_eq!(
-        s.mass_counts().expect("ok"),
-        [] as [hearth_sync_core::tree::MassCountRow; 0]
-    );
+    assert!(!has_table(&path, "mass_count"), "the old guard's table is gone");
     // Version 5 (R52): the holding area's row is a recovered file's, at
     // the place it had and with its original path; no basis, no reason
     // survives (findings 4, 12: a basis from version 1's mount flag is
@@ -178,95 +176,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
     // A second opening changes nothing.
     drop(s);
     let s = SqliteStore::open(&path).expect("reopens");
-    assert_eq!(s.schema_version().expect("ok"), 19);
-}
-
-/// A database of schema version 3 (a mass-change count with no items, as
-/// version 3 kept it) is brought to version 4 with its count kept and no
-/// item recorded: the items it counted may be counted once more, which can
-/// only make the guard ask sooner (E31).
-#[test]
-fn a_version_3_database_migrates_with_its_mass_count_kept() {
-    let dir = Scratch::new("migrate-3-4");
-    let path = dir.0.join("state.db");
-    let home = MountId("home".into());
-    {
-        let mut s = SqliteStore::open(&path).expect("opens");
-        s.apply(vec![Write::PutMassCount(MassCountRow {
-            mount: home.clone(),
-            side: Side::Local,
-            count: 12,
-            examples: vec!["a.txt".into()],
-            quiet: None,
-        })])
-        .expect("applies");
-    }
-    {
-        // What version 3 was: the items' table not yet made, and the
-        // holding area's table still there (version 5 replaced it).
-        let c = rusqlite::Connection::open(&path).expect("opens");
-        c.execute_batch(
-            "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; ALTER TABLE mass_count DROP COLUMN quiet_wall; DROP TABLE mass_counted; DROP TABLE recovered; DROP TABLE removal_approval; DROP TABLE swap_member;
-             CREATE TABLE held(id INTEGER PRIMARY KEY, original BLOB NOT NULL,
-                 held BLOB NOT NULL, hash BLOB, size INTEGER NOT NULL,
-                 reason INTEGER NOT NULL, basis INTEGER NOT NULL,
-                 mount TEXT NOT NULL, at_ns INTEGER NOT NULL);
-             PRAGMA user_version = 3;",
-        )
-        .expect("a version 3 database");
-    }
-    let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
-    let counts = s.mass_counts().expect("ok");
-    assert_eq!(counts.len(), 1);
-    assert_eq!(counts[0].count, 12);
-    assert_eq!(
-        s.mass_counted_nodes(&home, Side::Local).expect("ok"),
-        [] as [hearth_sync_core::ids::NodeId; 0]
-    );
-    s.apply(vec![Write::PutMassCounted(
-        home.clone(),
-        Side::Local,
-        NodeId(5),
-        OpKind::DeleteLocal,
-        "p".into(),
-    )])
-    .expect("the new table is there");
-    assert!(
-        s.mass_counted(&home, Side::Local, NodeId(5))
-            .expect("ok")
-            .is_some()
-    );
-}
-
-/// A database of schema version 5 has no record of the person's Remove
-/// (it was kept in memory): it is brought to version 6 with its rows kept
-/// and none recorded, and the new table takes one (the lead's ruling of
-/// 2026-11-28: the decision outlives a restart).
-#[test]
-fn a_version_5_database_migrates_with_no_removal_approved() {
-    let dir = Scratch::new("migrate-5-6");
-    let path = dir.0.join("state.db");
-    {
-        let mut s = SqliteStore::open(&path).expect("opens");
-        s.apply(vec![Write::PutNode(NodeId(7), MountId("home".into()))])
-            .expect("applies");
-    }
-    {
-        let c = rusqlite::Connection::open(&path).expect("opens");
-        c.execute_batch(
-            "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; ALTER TABLE mass_count DROP COLUMN quiet_wall; DROP TABLE swap_member; DROP TABLE removal_approval; PRAGMA user_version = 5;",
-        )
-        .expect("a version 5 database");
-    }
-    let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
-    assert!(s.node(NodeId(7)).expect("ok").is_some());
-    assert_eq!(s.removal_approval(NodeId(7)).expect("ok"), None);
-    let h = hearth_sync_core::ids::Hash::of(b"a");
-    s.apply(vec![Write::PutRemovalApproval(NodeId(7), h)])
-        .expect("the new table is there");
-    assert_eq!(s.removal_approval(NodeId(7)).expect("ok"), Some(h));
+    assert_eq!(s.schema_version().expect("ok"), 20);
 }
 
 /// A database of schema version 6 (no `SwapRemote` yet: the step aside
@@ -290,7 +200,6 @@ fn a_version_6_database_migrates_with_no_swap_members() {
         target_name: Some("x".into()),
         expect_hash: None,
         created_ns: 1,
-        counted_in: None,
     };
     {
         let mut s = SqliteStore::open(&path).expect("opens");
@@ -302,13 +211,14 @@ fn a_version_6_database_migrates_with_no_swap_members() {
     }
     {
         let c = rusqlite::Connection::open(&path).expect("opens");
+        add_v19_tables(&c);
         c.execute_batch(
             "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; ALTER TABLE mass_count DROP COLUMN quiet_wall; DROP TABLE swap_member; PRAGMA user_version = 6;",
         )
             .expect("a version 6 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
+    assert_eq!(s.schema_version().expect("ok"), 20);
     assert_eq!(s.ops().expect("ok"), vec![op]);
     assert_eq!(
         s.swap_members(OpId(3)).expect("ok"),
@@ -332,6 +242,248 @@ fn a_version_6_database_migrates_with_no_swap_members() {
     assert_eq!(s.swap_members(OpId(3)).expect("ok"), vec![m]);
 }
 
+/// The tables and the column schema 19 had and schema 20 dropped (the
+/// old mass-change guard's counts and items, the person's Remove of an
+/// item listed `no_trash`, an operation's count), made again in a
+/// database of the current schema exactly as version 19 had them, so a
+/// test can turn it into a database of any earlier version by the same
+/// steps backwards as before.
+fn add_v19_tables(c: &rusqlite::Connection) {
+    c.execute_batch(
+        "CREATE TABLE mass_count(
+             mount TEXT NOT NULL,
+             side INTEGER NOT NULL,
+             count INTEGER NOT NULL,
+             examples BLOB NOT NULL,
+             quiet_boot TEXT,
+             quiet_mono INTEGER,
+             quiet_ns INTEGER,
+             quiet_wall INTEGER,
+             PRIMARY KEY(mount, side)
+         ) WITHOUT ROWID;
+         CREATE TABLE mass_counted(
+             mount TEXT NOT NULL,
+             side INTEGER NOT NULL,
+             node INTEGER NOT NULL,
+             approved INTEGER NOT NULL DEFAULT 0,
+             kind INTEGER,
+             shown INTEGER,
+             place TEXT,
+             PRIMARY KEY(mount, side, node)
+         ) WITHOUT ROWID;
+         CREATE INDEX mass_counted_approved ON mass_counted(node) WHERE approved = 1;
+         CREATE INDEX mass_counted_place ON mass_counted(mount, side, place) WHERE approved = 0;
+         CREATE TABLE removal_approval(
+             node INTEGER PRIMARY KEY REFERENCES node(id),
+             hash BLOB NOT NULL
+         ) WITHOUT ROWID;
+         ALTER TABLE op ADD COLUMN counted_in TEXT;",
+    )
+    .expect("the tables of version 19");
+}
+
+/// Whether the database at `path` has a table of this name.
+fn has_table(path: &std::path::Path, name: &str) -> bool {
+    let c = rusqlite::Connection::open(path).expect("opens");
+    c.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |r| r.get::<_, i64>(0),
+    )
+    .expect("reads")
+        > 0
+}
+
+/// Whether the operation table has the column `counted_in` (versions 19
+/// and before).
+fn has_counted_in(path: &std::path::Path) -> bool {
+    let c = rusqlite::Connection::open(path).expect("opens");
+    c.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('op') WHERE name = 'counted_in'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .expect("reads")
+        > 0
+}
+
+/// Every version that had the old guard's rows (3 to 19), each made from
+/// a database of today by the steps backwards that version's own test
+/// used, with a count, an item, a person's Remove and an operation's
+/// count in it as far as that version had them: each migrates to the
+/// current schema with every other row kept and the guard's tables and
+/// column gone (version 20). A second opening changes nothing.
+#[test]
+fn every_version_with_the_old_guards_rows_migrates_with_them_gone() {
+    use hearth_sync_core::ids::OpId;
+    use hearth_sync_core::tree::{OpRow, OpState};
+    // (version, the steps from version 19 back to it, the rows it holds)
+    let versions: [(i64, &str, &str); 9] = [
+        (3, "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; \
+             ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; \
+             ALTER TABLE mass_count DROP COLUMN quiet_wall; ALTER TABLE mass_count ADD COLUMN total INTEGER; \
+             DROP TABLE mass_counted; DROP TABLE recovered; DROP TABLE removal_approval; DROP TABLE swap_member; \
+             ALTER TABLE op DROP COLUMN counted_in; \
+             CREATE TABLE held(id INTEGER PRIMARY KEY, original BLOB NOT NULL, held BLOB NOT NULL, hash BLOB, \
+                 size INTEGER NOT NULL, reason INTEGER NOT NULL, basis INTEGER NOT NULL, mount TEXT NOT NULL, \
+                 at_ns INTEGER NOT NULL);",
+         "INSERT INTO mass_count(mount, side, count, total, examples) VALUES ('home', 0, 12, NULL, x'');"),
+        (5, "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; \
+             ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; \
+             ALTER TABLE mass_count DROP COLUMN quiet_wall; ALTER TABLE mass_count ADD COLUMN total INTEGER; \
+             DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
+             DROP INDEX mass_counted_approved; ALTER TABLE mass_counted DROP COLUMN approved; \
+             ALTER TABLE mass_counted DROP COLUMN kind; ALTER TABLE mass_counted DROP COLUMN shown; \
+             DROP TABLE swap_member; DROP TABLE removal_approval; ALTER TABLE op DROP COLUMN counted_in;",
+         "INSERT INTO mass_counted(mount, side, node) VALUES ('home', 0, 7);"),
+        (7, "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; \
+             ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; \
+             ALTER TABLE mass_count DROP COLUMN quiet_wall; ALTER TABLE mass_count ADD COLUMN total INTEGER; \
+             DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
+             DROP INDEX mass_counted_approved; ALTER TABLE mass_counted DROP COLUMN approved; \
+             ALTER TABLE mass_counted DROP COLUMN kind; ALTER TABLE mass_counted DROP COLUMN shown; \
+             ALTER TABLE op DROP COLUMN counted_in;",
+         "INSERT INTO removal_approval(node, hash) VALUES (7, x'01');"),
+        (13, "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
+              DROP INDEX mass_counted_approved; ALTER TABLE mass_counted DROP COLUMN approved; \
+              ALTER TABLE mass_counted DROP COLUMN kind; ALTER TABLE mass_counted DROP COLUMN shown; \
+              ALTER TABLE mass_count ADD COLUMN total INTEGER; ALTER TABLE op DROP COLUMN counted_in;",
+         "INSERT INTO mass_counted(mount, side, node) VALUES ('home', 1, 7);"),
+        (14, "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
+              ALTER TABLE mass_counted DROP COLUMN shown; ALTER TABLE mass_count ADD COLUMN total INTEGER; \
+              ALTER TABLE op DROP COLUMN counted_in;",
+         "INSERT INTO mass_counted(mount, side, node, approved, kind) VALUES ('home', 0, 7, 1, 3);"),
+        (15, "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
+              ALTER TABLE mass_count ADD COLUMN total INTEGER; ALTER TABLE op DROP COLUMN counted_in;",
+         "INSERT INTO mass_count(mount, side, count, examples, total) VALUES ('home', 0, 51, x'', 1000);"),
+        (17, "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
+              ALTER TABLE op DROP COLUMN counted_in;",
+         "INSERT INTO mass_counted(mount, side, node, kind) VALUES ('home', 0, 7, 3);"),
+        (18, "ALTER TABLE op DROP COLUMN counted_in;",
+         "INSERT INTO mass_counted(mount, side, node, kind, place) VALUES ('home', 0, 7, 3, 'd/a.txt');"),
+        (19, "",
+         "INSERT INTO mass_count(mount, side, count, examples, quiet_boot, quiet_mono, quiet_ns, quiet_wall) \
+              VALUES ('home', 1, 30, x'', 'boot-1', 5, 6, 7); \
+          INSERT INTO removal_approval(node, hash) VALUES (7, x'02'); \
+          UPDATE op SET counted_in = 'home';"),
+    ];
+    let op = OpRow {
+        id: OpId(3),
+        kind: OpKind::DeleteRemote,
+        node: NodeId(7),
+        state: OpState::Planned,
+        attempt: 0,
+        next_try_ns: None,
+        condition: None,
+        target_parent: None,
+        target_name: None,
+        expect_hash: None,
+        created_ns: 1,
+    };
+    for (version, back, rows) in versions {
+        let dir = Scratch::new(&format!("migrate-guard-{version}"));
+        let path = dir.0.join("state.db");
+        let kept = {
+            let mut s = SqliteStore::open(&path).expect("opens");
+            s.apply(vec![
+                Write::PutNode(NodeId(7), MountId("home".into())),
+                Write::PutOp(op.clone()),
+            ])
+            .expect("applies");
+            conformance::dump(&s)
+        };
+        {
+            let c = rusqlite::Connection::open(&path).expect("opens");
+            add_v19_tables(&c);
+            c.execute_batch(&format!("{back} {rows} PRAGMA user_version = {version};"))
+                .unwrap_or_else(|e| panic!("a version {version} database: {e}"));
+        }
+        for opening in ["migrates", "reopens"] {
+            let s = SqliteStore::open(&path).unwrap_or_else(|e| panic!("{version} {opening}: {e:?}"));
+            assert_eq!(s.schema_version().expect("ok"), 20, "{version} {opening}");
+            assert_eq!(conformance::dump(&s), kept, "{version} {opening}: every other row kept");
+            for table in ["mass_count", "mass_counted", "removal_approval"] {
+                assert!(!has_table(&path, table), "{version} {opening}: {table} is gone");
+            }
+            assert!(!has_counted_in(&path), "{version} {opening}: op.counted_in is gone");
+        }
+    }
+}
+
+/// Version 19 to 20: the codes of the computer's trash leave the stored
+/// numbers. An operation on its way into the computer's trash (state 7)
+/// becomes `Swapped`, so its step examines the synced content again and
+/// removes it; the two states after it (`Restoring`, `Interrupted`) move
+/// down by one. A listing `no_trash` (kind 20) is dropped and every node
+/// planned again once; the kinds after it move down by one. Nothing else
+/// changes.
+#[test]
+fn a_version_19_database_migrates_with_the_trash_codes_gone() {
+    use hearth_sync_core::ids::OpId;
+    use hearth_sync_core::tree::{OpState, ProblemKind, Subject};
+    let dir = Scratch::new("migrate-19-20");
+    let path = dir.0.join("state.db");
+    {
+        let mut s = SqliteStore::open(&path).expect("opens");
+        let mut b = Vec::new();
+        for n in 1..=5 {
+            b.push(Write::PutNode(NodeId(n), MountId("home".into())));
+        }
+        s.apply(b).expect("applies");
+    }
+    {
+        let c = rusqlite::Connection::open(&path).expect("opens");
+        add_v19_tables(&c);
+        // Operations in the old states 7 (to the computer's trash), 8
+        // (restoring) and 9 (interrupted); listings of the old kinds 19
+        // (no space), 20 (no trash) and 21 (another volume), each by node.
+        let mut sql = String::new();
+        for (id, state) in [(1, 7), (2, 8), (3, 9), (4, 4)] {
+            sql.push_str(&format!(
+                "INSERT INTO op(id, kind, node, state, attempt, created_ns) VALUES ({id}, 4, {id}, {state}, 0, 1);"
+            ));
+        }
+        for (node, kind) in [(1_u64, 19), (2, 20), (3, 21)] {
+            let subject: String = node.to_be_bytes().iter().map(|b| format!("{b:02x}")).collect();
+            sql.push_str(&format!(
+                "INSERT INTO problem VALUES (0, x'{subject}', {kind}, 'r', 1, 1, 1);"
+            ));
+        }
+        c.execute_batch(&format!("{sql} DELETE FROM dirty; PRAGMA user_version = 19;"))
+            .expect("a version 19 database");
+    }
+    let s = SqliteStore::open(&path).expect("migrates");
+    assert_eq!(s.schema_version().expect("ok"), 20);
+    let states: Vec<_> = s.ops().expect("ok").iter().map(|o| (o.id, o.state)).collect();
+    assert_eq!(
+        states,
+        vec![
+            (OpId(1), OpState::Swapped),
+            (OpId(2), OpState::Restoring),
+            (OpId(3), OpState::Interrupted),
+            (OpId(4), OpState::Swapped),
+        ]
+    );
+    let kinds: Vec<_> = s
+        .problems()
+        .expect("ok")
+        .iter()
+        .map(|p| (p.subject.clone(), p.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (Subject::Node(NodeId(1)), ProblemKind::NoSpace),
+            (Subject::Node(NodeId(3)), ProblemKind::OtherVolume),
+        ]
+    );
+    assert_eq!(
+        s.dirty(None, 10).expect("ok"),
+        (1..=5).map(NodeId).collect::<Vec<_>>(),
+        "every node planned again once, for the listing that was dropped"
+    );
+}
+
 /// Sets `user_version` through a second connection (as a newer engine
 /// would have left it).
 fn rusqlite_set_version(path: &std::path::Path, v: i64) -> bool {
@@ -353,55 +505,6 @@ fn a_whole_engine_run_on_sqlite_converges() {
         check_consistency(e.store()).expect("ok"),
         [] as [std::string::String; 0]
     );
-}
-
-/// A database of schema version 7 keeps its mass-change counts with no
-/// quiet reading: such a count never ends by quiet time until its next
-/// counted change reads it (R1: in doubt, the count goes on). A reading
-/// written after the migration comes back as it went in.
-#[test]
-fn a_version_7_database_migrates_with_its_counts_unread() {
-    let dir = Scratch::new("migrate-7-8");
-    let path = dir.0.join("state.db");
-    let home = MountId("home".into());
-    {
-        let mut s = SqliteStore::open(&path).expect("opens");
-        s.apply(vec![Write::PutMassCount(MassCountRow {
-            mount: home.clone(),
-            side: Side::Remote,
-            count: 30,
-            examples: vec!["b.txt".into()],
-            quiet: None,
-        })])
-        .expect("applies");
-    }
-    {
-        let c = rusqlite::Connection::open(&path).expect("opens");
-        c.execute_batch(
-            "ALTER TABLE local DROP COLUMN birth_ns; \
-             ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; \
-             ALTER TABLE mass_count DROP COLUMN quiet_ns; ALTER TABLE mass_count DROP COLUMN quiet_wall; \
-             PRAGMA user_version = 7;",
-        )
-        .expect("a version 7 database");
-    }
-    let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
-    let counts = s.mass_counts().expect("ok");
-    assert_eq!(counts.len(), 1);
-    assert_eq!((counts[0].count, counts[0].quiet.clone()), (30, None));
-    let reading = hearth_sync_core::tree::QuietStamp {
-        boot_id: "boot-1".into(),
-        monotonic_ns: 5_000_000_000,
-        quiet_ns: 3_600_000_000_000,
-        wall_ns: 1_795_000_000_000_000_000,
-    };
-    s.apply(vec![Write::PutMassCount(MassCountRow {
-        quiet: Some(reading.clone()),
-        ..counts[0].clone()
-    })])
-    .expect("applies");
-    assert_eq!(s.mass_counts().expect("ok")[0].quiet, Some(reading));
 }
 
 /// Version 8 to 9 (E36): a local picture of version 8 has no birth time
@@ -442,7 +545,7 @@ fn a_version_8_database_migrates_with_its_birth_times_unread() {
             .expect("a version 8 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
+    assert_eq!(s.schema_version().expect("ok"), 20);
     let read = |s: &SqliteStore| s.node(NodeId(1)).expect("ok").and_then(|r| r.local);
     assert_eq!(read(&s), Some(row(None)));
     s.apply(vec![Write::PutLocal(row(Some(1_795_000_000_000_000_000)))])
@@ -491,7 +594,7 @@ fn a_version_10_database_migrates_with_its_rows_and_new_indexes() {
         current
     };
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
+    assert_eq!(s.schema_version().expect("ok"), 20);
     let c = rusqlite::Connection::open(&path).expect("opens");
     assert_eq!(index_names(&c), before, "the indexes of a new database");
     assert_eq!(conformance::dump(&s), rows, "every row kept");
@@ -530,7 +633,7 @@ fn a_version_11_database_migrates_with_its_remote_pictures_from_the_feed() {
             .expect("a version 11 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
+    assert_eq!(s.schema_version().expect("ok"), 20);
     let pictures = |s: &SqliteStore| -> Vec<_> {
         s.all_nodes()
             .expect("ok")
@@ -578,7 +681,7 @@ fn a_version_12_database_migrates_with_its_bases_unmarked() {
             .expect("a version 12 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
+    assert_eq!(s.schema_version().expect("ok"), 20);
     assert_eq!(conformance::dump(&s), rows, "every row kept, unmarked");
     let mut base = s
         .all_nodes()
@@ -593,335 +696,6 @@ fn a_version_12_database_migrates_with_its_bases_unmarked() {
         s.node(base.node).expect("ok").and_then(|r| r.synced),
         Some(base)
     );
-}
-
-/// Schema 14 (E59): a database of version 13 keeps its mass-change items,
-/// each read as counted since the count's last approval (the reading it
-/// had before); an approval written after the migration carries them, and
-/// an operation done on a node takes that node's carried items away, only
-/// those.
-#[test]
-fn a_version_13_database_migrates_with_its_mass_items_counted() {
-    let dir = Scratch::new("migrate-13-14");
-    let path = dir.0.join("state.db");
-    let home = MountId("home".into());
-    {
-        let mut s = SqliteStore::open(&path).expect("opens");
-        s.apply(vec![
-            Write::PutMassCounted(
-                home.clone(),
-                Side::Local,
-                NodeId(4),
-                OpKind::DeleteLocal,
-                "p".into(),
-            ),
-            Write::PutMassCounted(
-                home.clone(),
-                Side::Local,
-                NodeId(2),
-                OpKind::DeleteLocal,
-                "p".into(),
-            ),
-            Write::PutMassCounted(
-                home.clone(),
-                Side::Remote,
-                NodeId(4),
-                OpKind::DeleteLocal,
-                "p".into(),
-            ),
-        ])
-        .expect("applies");
-    }
-    {
-        let c = rusqlite::Connection::open(&path).expect("opens");
-        c.execute_batch(
-            "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
-             DROP INDEX mass_counted_approved; ALTER TABLE mass_counted DROP COLUMN approved; \
-             ALTER TABLE mass_counted DROP COLUMN kind; PRAGMA user_version = 13;",
-        )
-        .expect("a version 13 database");
-    }
-    let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
-    assert_eq!(
-        s.mass_counted_nodes(&home, Side::Local).expect("ok"),
-        vec![NodeId(2), NodeId(4)]
-    );
-    assert_eq!(
-        s.mass_counted(&home, Side::Local, NodeId(4)).expect("ok"),
-        Some(hearth_sync_core::tree::MassItem {
-            kind: None,
-            approved: false,
-            shown: None,
-            place: None
-        }),
-        "an earlier row recorded no kind"
-    );
-    s.apply(vec![
-        Write::ApproveMassItem(home.clone(), Side::Local, NodeId(2), OpKind::DeleteLocal, 1),
-        Write::ApproveMassItem(home.clone(), Side::Local, NodeId(4), OpKind::DeleteLocal, 2),
-    ])
-    .expect("applies");
-    assert_eq!(
-        s.mass_counted_nodes(&home, Side::Local).expect("ok"),
-        Vec::<NodeId>::new()
-    );
-    assert!(
-        s.mass_counted(&home, Side::Local, NodeId(4))
-            .expect("ok")
-            .is_some()
-    );
-    s.apply(vec![Write::DelApprovedMassCounted(NodeId(4))])
-        .expect("applies");
-    assert!(
-        s.mass_counted(&home, Side::Local, NodeId(4))
-            .expect("ok")
-            .is_none()
-    );
-    assert!(
-        s.mass_counted(&home, Side::Local, NodeId(2))
-            .expect("ok")
-            .is_some()
-    );
-    assert_eq!(
-        s.mass_counted_nodes(&home, Side::Remote).expect("ok"),
-        vec![NodeId(4)],
-        "an item no approval carries stays"
-    );
-}
-
-/// Schema 15 (the simulator's seed 20619, MQ12): a database of version 14
-/// keeps its mass-change items; one an earlier approval carried reads
-/// with no print, so the engine counts it afresh at its next plan; an
-/// approval written after the migration carries its print.
-#[test]
-fn a_version_14_database_migrates_with_its_approved_items_unprinted() {
-    let dir = Scratch::new("migrate-14-15");
-    let path = dir.0.join("state.db");
-    let home = MountId("home".into());
-    {
-        let mut s = SqliteStore::open(&path).expect("opens");
-        s.apply(vec![
-            Write::PutMassCounted(
-                home.clone(),
-                Side::Local,
-                NodeId(4),
-                OpKind::Download,
-                "p".into(),
-            ),
-            Write::PutMassCounted(
-                home.clone(),
-                Side::Local,
-                NodeId(2),
-                OpKind::Download,
-                "p".into(),
-            ),
-        ])
-        .expect("applies");
-    }
-    {
-        let c = rusqlite::Connection::open(&path).expect("opens");
-        c.execute_batch(
-            "UPDATE mass_counted SET approved = 1 WHERE node = 4; \
-             ALTER TABLE mass_counted DROP COLUMN shown; PRAGMA user_version = 14;",
-        )
-        .expect("a version 14 database");
-    }
-    let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
-    assert_eq!(
-        s.mass_counted(&home, Side::Local, NodeId(4)).expect("ok"),
-        Some(hearth_sync_core::tree::MassItem {
-            kind: Some(OpKind::Download),
-            approved: true,
-            shown: None,
-            place: Some("p".into())
-        }),
-        "an earlier approval has no print"
-    );
-    assert_eq!(
-        s.mass_counted_nodes(&home, Side::Local).expect("ok"),
-        vec![NodeId(2)]
-    );
-    s.apply(vec![Write::ApproveMassItem(
-        home.clone(),
-        Side::Local,
-        NodeId(2),
-        OpKind::Download,
-        9,
-    )])
-    .expect("applies");
-    assert_eq!(
-        s.mass_counted(&home, Side::Local, NodeId(2))
-            .expect("ok")
-            .and_then(|i| i.shown),
-        Some(9)
-    );
-}
-
-/// Schema 18 (the seventh review, F3): a database of version 17 keeps its
-/// mass-change items, which have no place (they stay as they were
-/// counted, never found by a place); an item written after the migration
-/// keeps its place and is found by it.
-#[test]
-fn a_version_17_database_migrates_with_its_items_placeless() {
-    let dir = Scratch::new("migrate-17-18");
-    let path = dir.0.join("state.db");
-    let home = MountId("home".into());
-    {
-        let mut s = SqliteStore::open(&path).expect("opens");
-        s.apply(vec![Write::PutMassCounted(
-            home.clone(),
-            Side::Local,
-            NodeId(4),
-            OpKind::DeleteLocal,
-            "d/a.txt".into(),
-        )])
-        .expect("applies");
-    }
-    {
-        let c = rusqlite::Connection::open(&path).expect("opens");
-        c.execute_batch(
-            "DROP INDEX mass_counted_place; ALTER TABLE mass_counted DROP COLUMN place; \
-             PRAGMA user_version = 17;",
-        )
-        .expect("a version 17 database");
-    }
-    let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
-    assert_eq!(
-        s.mass_counted(&home, Side::Local, NodeId(4))
-            .expect("ok")
-            .and_then(|i| i.place),
-        None,
-        "an earlier item has no place"
-    );
-    assert_eq!(
-        s.mass_counted_at(&home, Side::Local, "d/a.txt")
-            .expect("ok"),
-        None
-    );
-    s.apply(vec![Write::PutMassCounted(
-        home.clone(),
-        Side::Local,
-        NodeId(7),
-        OpKind::DeleteLocal,
-        "d/b.txt".into(),
-    )])
-    .expect("applies");
-    assert_eq!(
-        s.mass_counted_at(&home, Side::Local, "d/b.txt")
-            .expect("ok"),
-        Some(NodeId(7))
-    );
-}
-
-/// Schema 19 (the eleventh review, F3): a database of version 18 keeps
-/// its operations, none with the count its change was planned in (judged
-/// by the marks alone, as before); an operation written after the
-/// migration keeps its count's mount.
-#[test]
-fn a_version_18_database_migrates_with_its_operations_counted_nowhere() {
-    use hearth_sync_core::ids::OpId;
-    use hearth_sync_core::tree::{OpRow, OpState};
-    let dir = Scratch::new("migrate-18-19");
-    let path = dir.0.join("state.db");
-    let op = |id: u64, counted_in: Option<MountId>| OpRow {
-        id: OpId(id),
-        kind: OpKind::DeleteRemote,
-        node: NodeId(7),
-        state: OpState::Planned,
-        attempt: 0,
-        next_try_ns: None,
-        condition: None,
-        target_parent: None,
-        target_name: None,
-        expect_hash: None,
-        created_ns: 1,
-        counted_in,
-    };
-    {
-        let mut s = SqliteStore::open(&path).expect("opens");
-        s.apply(vec![
-            Write::PutNode(NodeId(7), MountId("home".into())),
-            Write::PutOp(op(3, None)),
-        ])
-        .expect("applies");
-    }
-    {
-        let c = rusqlite::Connection::open(&path).expect("opens");
-        c.execute_batch("ALTER TABLE op DROP COLUMN counted_in; PRAGMA user_version = 18;")
-            .expect("a version 18 database");
-    }
-    let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
-    assert_eq!(
-        s.ops().expect("ok"),
-        vec![op(3, None)],
-        "kept, counted nowhere"
-    );
-    let counted = op(4, Some(MountId("team:1".into())));
-    s.apply(vec![Write::PutOp(counted.clone())])
-        .expect("applies");
-    assert_eq!(s.op(OpId(4)).expect("ok"), Some(counted));
-}
-
-/// Schema 16 (the sixth review, F1): a database of version 15 keeps its
-/// mass-change counts (number, examples, quiet reading) and their items;
-/// the denominator an earlier version kept is dropped, so nothing reads a
-/// line older than the tree.
-#[test]
-fn a_version_15_database_migrates_without_its_kept_denominators() {
-    let dir = Scratch::new("migrate-15-16");
-    let path = dir.0.join("state.db");
-    let home = MountId("home".into());
-    let row = MassCountRow {
-        mount: home.clone(),
-        side: Side::Local,
-        count: 51,
-        examples: vec!["a.txt".into()],
-        quiet: None,
-    };
-    {
-        let mut s = SqliteStore::open(&path).expect("opens");
-        s.apply(vec![
-            Write::PutMassCount(row.clone()),
-            Write::PutMassCounted(
-                home.clone(),
-                Side::Local,
-                NodeId(4),
-                OpKind::DeleteLocal,
-                "p".into(),
-            ),
-        ])
-        .expect("applies");
-    }
-    {
-        let c = rusqlite::Connection::open(&path).expect("opens");
-        c.execute_batch(
-            "ALTER TABLE mass_count ADD COLUMN total INTEGER; \
-             UPDATE mass_count SET total = 1000; PRAGMA user_version = 15;",
-        )
-        .expect("a version 15 database");
-    }
-    let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
-    assert_eq!(s.mass_counts().expect("ok"), vec![row.clone()]);
-    assert_eq!(
-        s.mass_counted_nodes(&home, Side::Local).expect("ok"),
-        vec![NodeId(4)]
-    );
-    let c = rusqlite::Connection::open(&path).expect("opens");
-    let has: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('mass_count') WHERE name = 'total'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("ok");
-    assert_eq!(has, 0, "the kept denominator is gone");
-    s.apply(vec![Write::PutMassCount(MassCountRow { count: 52, ..row })])
-        .expect("a count is written after the migration");
 }
 
 /// Schema 10 (review note 22): a database of version 9 keeps the upload
@@ -950,7 +724,7 @@ fn a_version_9_database_migrates_with_its_session_tag() {
                 .expect("a version 9 database");
         }
         let s = SqliteStore::open(&path).expect("migrates");
-        assert_eq!(s.schema_version().expect("ok"), 19);
+        assert_eq!(s.schema_version().expect("ok"), 20);
         assert_eq!(
             s.meta(MetaKey::SessionTag).expect("ok").as_deref(),
             marker.map(|_| "0123456789abcdef"),
@@ -1012,7 +786,7 @@ fn a_version_15_database_migrates_and_its_next_start_records_the_volume_facts() 
             .expect("a version 15 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 19);
+    assert_eq!(s.schema_version().expect("ok"), 20);
     assert_eq!(s.meta(MetaKey::VolumeFacts).expect("ok"), None);
     let mut e = Engine::new(s, World::config(VolumeRules::LINUX)).expect("ok");
     w.remote.client_write(&["b.txt"], b"b");
@@ -1028,7 +802,7 @@ fn a_version_15_database_migrates_and_its_next_start_records_the_volume_facts() 
         )
     );
     drop(e);
-    assert!(rusqlite_set_version(&path, 20));
+    assert!(rusqlite_set_version(&path, 21));
     assert!(
         matches!(SqliteStore::open(&path), Err(StoreError::Corrupt(_))),
         "a database of a newer schema is refused"

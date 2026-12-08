@@ -504,18 +504,11 @@ pub enum OpState {
     /// late or repeated finish can land after the node is planned again
     /// (sync-api.md 10.5 and 10.6, R26).
     Aborting,
-    /// Once: the examined, synced content on its way into the computer's
-    /// trash. No operation enters it since the engine stopped using that
-    /// trash (docs/decisions.md, 2026-12-06); kept only because its code
-    /// is a stored number. One found in a journal of an older engine goes
-    /// back to the plan (`run_op_kind`'s steps answer it `Replan`).
-    Trashing,
-    /// The computer's trash refused the examined file: the step is being
-    /// undone, so nothing is removed (3.7, R52). A removal renames the file
-    /// back to its name (`TransferRow::aside` says where, written before
-    /// the rename); a replace swaps the two files back and drops the
-    /// downloaded one. The file ids say after a crash how far it got.
-    /// For a `SwapRemote`: Hearth refused a move after the first, and the
+    /// The examined file must stay: the step is being undone, so nothing
+    /// is removed (3.7). A removal renames the file back to its name
+    /// (`TransferRow::aside` says where, written before the rename); a
+    /// replace swaps the two files back and drops the downloaded one. The
+    /// file ids say after a crash how far it got. For a `SwapRemote`: Hearth refused a move after the first, and the
     /// moves already answered are being undone in reverse order (R53
     /// point 4).
     Restoring,
@@ -529,7 +522,7 @@ pub enum OpState {
 
 impl OpState {
     /// Every state, for storage.
-    pub const ALL: [OpState; 10] = [
+    pub const ALL: [OpState; 9] = [
         OpState::Planned,
         OpState::Transferring,
         OpState::Verified,
@@ -537,8 +530,9 @@ impl OpState {
         OpState::Swapped,
         OpState::Finishing,
         OpState::Aborting,
-        // New states go last: the position is the stored code.
-        OpState::Trashing,
+        // New states go last: the position is the stored code. Schema 20
+        // took out the state the computer's trash had at 7 and moved the
+        // two after it down by one (crates/store/src/schema.rs, V20).
         OpState::Restoring,
         OpState::Interrupted,
     ];
@@ -600,16 +594,6 @@ pub struct OpRow {
     pub expect_hash: Option<Hash>,
     /// When it was written (ns).
     pub created_ns: i64,
-    /// For an operation of a kind the mass-change guard counts: the mount
-    /// whose count its change was planned in (the node's mount when it was
-    /// journaled). The ruling on the R1 property's case e2 moves a change
-    /// whose item has since been heard in another mount to that mount's
-    /// count before it runs; this says which count holds the change, so a
-    /// mark of an older change of the same file, already carried out in
-    /// the mount it is in now, is not taken for it (the eleventh review,
-    /// F3). None for other kinds, and for operations journaled before
-    /// schema 19 (`counted_in_a_mount_left` then reads the marks alone).
-    pub counted_in: Option<MountId>,
 }
 
 impl OpRow {
@@ -812,12 +796,6 @@ pub enum ProblemKind {
     /// or goes, and when the engine measures enough free space for it
     /// (`Config::space_check_s`).
     NoSpace,
-    /// The computer has no trash for this place. Never listed since the
-    /// engine stopped using the computer's trash (docs/decisions.md,
-    /// 2026-12-06: outside storage is synced like any folder); kept only
-    /// because its code is a stored number, until the store's rows of
-    /// the old rules are removed with a new schema version.
-    NoTrash,
     /// The item is on another volume than the engine's temporary folder
     /// (a volume mounted inside the sync root): taking it away or putting
     /// a file in its place would need a copy across volumes, which the
@@ -873,7 +851,7 @@ pub enum ProblemKind {
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 29] = [
+    pub const ALL: [ProblemKind; 28] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -894,8 +872,9 @@ impl ProblemKind {
         ProblemKind::Refused,
         ProblemKind::Recovered,
         // New kinds go last: the position is the stored code.
+        // Schema 20 took out the kind of the computer's trash after
+        // `NoSpace` and moved the kinds after it down by one.
         ProblemKind::NoSpace,
-        ProblemKind::NoTrash,
         ProblemKind::OtherVolume,
         ProblemKind::SwapInterrupted,
         ProblemKind::HoldsListed,
@@ -1053,135 +1032,14 @@ pub struct FolderListRow {
     pub page: Option<String>,
 }
 
-/// Which side of a mount a change hits (the mass-change guard counts each
-/// separately, R1).
+/// Which side of a mount a change hits (a mass removal is shown per mount
+/// and side, `observe::MassChangeItem`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Side {
     /// The device.
     Local,
     /// Hearth.
     Remote,
-}
-
-/// What the mass-change guard has counted in one mount and on one side
-/// since the counting began: the last time the engine settled, or the
-/// last time the person approved a paused mass change of that mount and
-/// side (docs/sync.md 3.11, R1). Kept as a row so that neither a stop nor
-/// the operations budget, which cuts planning into passes, resets the
-/// count.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MassCountRow {
-    /// The mount.
-    pub mount: MountId,
-    /// The side.
-    pub side: Side,
-    /// Files planned for removal or a plain overwrite since the counting
-    /// began (not counting those the person approved). The line it is
-    /// judged against is not kept: it is read from the store at every
-    /// pass that judges it (docs/core-design.md, the mass-change guard,
-    /// point 2).
-    pub count: u64,
-    /// The first few paths counted, for the person.
-    pub examples: Vec<String>,
-    /// How long the count has been quiet, as of its last reading: `None`
-    /// while a question of the guard stands for it, or for a row of an
-    /// older schema; such a count never ends by quiet time until its next
-    /// counted change reads it again.
-    pub quiet: Option<QuietStamp>,
-}
-
-/// An item counted in a mass-change count of a mount and side
-/// (`Write::PutMassCounted`): the change it was counted for, and whether
-/// the person's approval of the count carries it
-/// (`Write::ApproveMassItem`).
-///
-/// An item counted since the count's last approval is counted once, for
-/// whatever change (R1 counts files: a file replaced and then removed is
-/// one file). An item an approval carries is skipped only for the very
-/// change approved, as it was shown (the same kind of operation planned
-/// again after a refusal, a restart or a resync, with the same print of
-/// its entry, contents and places); any other change of it, and the same
-/// change of a file whose content or place changed since, is new and
-/// counts afresh (E59, MQ12).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MassItem {
-    /// The kind of the operation it was counted for; `None` for an item
-    /// of a database older than schema 14, which recorded none.
-    pub kind: Option<OpKind>,
-    /// Whether the last approval of the count carries it.
-    pub approved: bool,
-    /// With an approval: the print of the item as the question showed it
-    /// (its entry, its contents on both sides and its places on both
-    /// sides; `Engine`'s `mass_print`). `None` for an item no approval
-    /// carries, and for one of a database older than schema 15.
-    pub shown: Option<u64>,
-    /// The file the item is, by its place: its whole path within the
-    /// mount as the side it was counted on names it (NFC, as Hearth
-    /// compares names). R1 counts files: a file removed, put back and
-    /// removed again is one file, though it comes back as a new node
-    /// (the seventh review, F3); a new node counted at the place of an
-    /// item the count holds is that item (`Store::mass_counted_at`).
-    /// `None` for an item of a database older than schema 18.
-    pub place: Option<String>,
-}
-
-/// How long a mass-change count has gone without a counted change (R1's
-/// quiet period), read on the machine's elapsed time, never on the wall
-/// clock: a clock that is skewed or jumps never ends a count early.
-///
-/// Invariant: `quiet_ns` is quiet time the engine has seen up to the
-/// reading, in this boot and earlier ones; time the machine was off is
-/// never in it. Within the boot `boot_id`, the quiet time at a later
-/// reading is `quiet_ns` plus the elapsed time since `monotonic_ns`; in a
-/// later boot it is `quiet_ns` plus that boot's elapsed time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuietStamp {
-    /// The boot of the reading (`Clock::boot_id`).
-    pub boot_id: String,
-    /// The machine's elapsed time at the reading (`Clock::monotonic_ns`).
-    pub monotonic_ns: u64,
-    /// The quiet time seen up to the reading.
-    pub quiet_ns: u64,
-    /// The wall clock at the reading, for display only: nothing is decided
-    /// by it.
-    pub wall_ns: i64,
-}
-
-impl QuietStamp {
-    /// A reading at a counted change: quiet from now.
-    pub fn fresh(clock: &dyn crate::env::Clock) -> QuietStamp {
-        QuietStamp {
-            boot_id: clock.boot_id(),
-            monotonic_ns: clock.monotonic_ns(),
-            quiet_ns: 0,
-            wall_ns: clock.now_ns(),
-        }
-    }
-
-    /// The same count read again now: the quiet time grows by the elapsed
-    /// time since the reading in the same boot, or by the elapsed time of
-    /// this boot when the machine booted since. When the host cannot name
-    /// its boot, or elapsed time reads less than at the reading (which a
-    /// boot clock never does), nothing is added: in doubt, the count goes
-    /// on.
-    #[must_use]
-    pub fn read_again(&self, clock: &dyn crate::env::Clock) -> QuietStamp {
-        let boot = clock.boot_id();
-        let now = clock.monotonic_ns();
-        let added = if boot.is_empty() || self.boot_id.is_empty() {
-            0
-        } else if boot == self.boot_id {
-            now.saturating_sub(self.monotonic_ns)
-        } else {
-            now
-        };
-        QuietStamp {
-            boot_id: boot,
-            monotonic_ns: now,
-            quiet_ns: self.quiet_ns.saturating_add(added),
-            wall_ns: clock.now_ns(),
-        }
-    }
 }
 
 /// Everything the store holds about one node.

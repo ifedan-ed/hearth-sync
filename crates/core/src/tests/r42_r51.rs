@@ -45,7 +45,6 @@ fn r42_clash_rename() {
     settle(&mut w, &mut e);
     assert_eq!(w.fs.read_file(&["x.txt"]).as_deref(), Some(&b"x"[..]));
     assert_eq!(w.fs.read_file(&["report.txt"]).as_deref(), Some(&b"r"[..]));
-    assert_empty(&w.fs.trash);
     assert!(
         kinds(&e).contains(&ProblemKind::NameClash),
         "{:?}",
@@ -111,7 +110,6 @@ fn r42_clash_rename_lost_db() {
     );
     assert_eq!(w.fs.read_file(&["x.txt"]).as_deref(), Some(&b"x"[..]));
     assert_eq!(w.fs.read_file(&["report.txt"]).as_deref(), Some(&b"r"[..]));
-    assert_empty(&w.fs.trash);
     assert_eq!(
         w.remote.read_path(&["REPORT.TXT"]).as_deref(),
         Some(&b"x"[..])
@@ -492,7 +490,6 @@ fn r42_clash_rename_onto_an_ignored_file() {
         w.fs.read_file(&["Thumbs.db"]).as_deref(),
         Some(&b"litter"[..])
     );
-    assert_empty(&w.fs.trash);
     assert!(
         listed_at(&e, "x.txt").contains(&ProblemKind::NameClash),
         "{:?}",

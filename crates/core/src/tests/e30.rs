@@ -579,7 +579,6 @@ fn note_39_a_folder_learnt_from_a_refusal_across_mounts_is_listed() {
         w.remote.read_path(&["x", "y.txt"]).as_deref(),
         Some(&b"inside"[..])
     );
-    assert!(w.fs.trash.is_empty(), "nothing taken for deleted");
 }
 
 /// Review 2026-11-29 finding 11 (changelog (m), contract 8.1, 18.7): each

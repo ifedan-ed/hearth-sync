@@ -522,7 +522,6 @@ impl<S: Store> Engine<S> {
                 target_name: op.target_name,
                 expect_hash: op.expect_hash,
                 created_ns: now,
-                counted_in: None,
             }));
             for mut m in op.swap {
                 m.op = id;

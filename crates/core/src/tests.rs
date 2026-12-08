@@ -185,7 +185,6 @@ fn assert_nothing_lost(w: &World, saved: &[&[u8]]) {
     let world = guarantees::WorldHashes {
         device: w.fs.files().into_iter().map(|f| f.hash).collect(),
         hearth: w.remote.all_hashes(),
-        computer_trash: w.fs.trash_hashes(),
     };
     let saved: BTreeSet<Hash> = saved.iter().map(|b| Hash::of(b)).collect();
     let v = guarantees::i1_saved_bytes_present(&saved, &world);

@@ -1303,11 +1303,6 @@ fn persons_engine_names_untouched(
     }
 }
 
-/// A path given as text (`a/b`), as a `LocalPath`.
-fn local_path(text: &str) -> LocalPath {
-    LocalPath::from_strs(&text.split('/').collect::<Vec<_>>())
-}
-
 /// Whether a path is inside the engine's folder `.hearthsync/`.
 fn engine_dir_path(p: &LocalPath) -> bool {
     p.0.first().is_some_and(|n| n.0 == ENGINE_DIR.as_bytes())
@@ -3336,8 +3331,7 @@ fn excused_below(k: ProblemKind) -> Below {
         | ProblemKind::HashMismatch
         | ProblemKind::StillChanging
         | ProblemKind::Stuck
-        | ProblemKind::NoSpace
-        | ProblemKind::NoTrash => Below::Nothing,
+        | ProblemKind::NoSpace => Below::Nothing,
     }
 }
 
@@ -3565,19 +3559,6 @@ fn listing_untrue(
             untrue(
                 f.disk.free_now() < size.max(1),
                 "the disk has room for the item",
-            )
-        }
-        // R52: sync would take the item away where Hearth keeps nothing of
-        // it, and the computer has no trash for its place. The world can
-        // say the second half: the disk's switch covers the item's path on
-        // the device (both its names: a Hearth item's new content waits at
-        // the device item's place).
-        ProblemKind::NoTrash => {
-            let mut paths: Vec<&str> = vec![p.path.as_str()];
-            paths.extend(l.as_deref());
-            untrue(
-                paths.iter().any(|x| !f.disk.has_trash_for(&local_path(x))),
-                "the computer has a trash for the item's place",
             )
         }
         // R53 point 6: Hearth has the item under a transient name of this
@@ -4849,11 +4830,6 @@ mod tests {
         assert_none(&chosen(&mut w));
         w.settled();
         assert_eq!(kinds(&chosen(&mut w)), ["I1"]);
-        // In the computer's trash, with its real path.
-        let (mut d, before, held) = setup();
-        d.move_to_system_trash(&p(".hearthsync/tmp/op1"), &p("a"))
-            .unwrap();
-        assert_none(&judge(&d, &before, &held, &[], &none));
     }
 
     /// What the engine records for files on `d` as synced with their

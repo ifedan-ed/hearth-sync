@@ -21,12 +21,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ids::{ConflictId, FileId, Hash, Kind, MountId, NodeId, OpId, RecoveredId, RemoteId};
+use crate::ids::{ConflictId, FileId, Kind, MountId, NodeId, OpId, RecoveredId, RemoteId};
 use crate::names::{LocalName, NameKey};
 use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write, WriteAbout};
 use crate::tree::{
-    ConflictRow, FolderListRow, LocalRow, MassCountRow, MassItem, MountRow, NodeRecord, OpKind,
-    OpRow, OpState, ProblemRow, RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow,
+    ConflictRow, FolderListRow, LocalRow, MountRow, NodeRecord, OpKind,
+    OpRow, OpState, ProblemRow, RecoveredRow, RemoteRow, Subject, SwapMemberRow, SyncedRow,
     TransferRow,
 };
 
@@ -54,16 +54,8 @@ pub struct MemStore {
     waiters: BTreeMap<NodeId, BTreeSet<NodeId>>,
     unselected: BTreeSet<NodeId>,
     folder_lists: BTreeMap<(MountId, RemoteId), FolderListRow>,
-    mass_counts: BTreeMap<(MountId, Side), MassCountRow>,
-    /// Each counted item, and whether the person's approval of its count
-    /// carries it (`Write::ApproveMassItem`).
-    mass_counted: BTreeMap<(MountId, Side, NodeId), MassItem>,
-    removal_approvals: BTreeMap<NodeId, Hash>,
     swap_members: BTreeMap<(OpId, u32), SwapMemberRow>,
     fail_after: Option<usize>,
-    /// Whether the reads of the mass-change guard's marks fail
-    /// (`fail_counted_item_reads`); off unless a test asks.
-    fail_item_reads: bool,
     /// How many writes the store has applied, all batches together
     /// (`writes_applied`): a settled engine writes nothing (I7).
     writes: u64,
@@ -100,9 +92,6 @@ enum Undo {
     Wait(NodeId, Option<NodeId>),
     Unselected(NodeId, bool),
     FolderList((MountId, RemoteId), Option<FolderListRow>),
-    MassCount((MountId, Side), Option<MassCountRow>),
-    MassCounted((MountId, Side, NodeId), Option<MassItem>),
-    RemovalApproval(NodeId, Option<Hash>),
     SwapMember((OpId, u32), Option<SwapMemberRow>),
 }
 
@@ -300,15 +289,6 @@ impl MemStore {
         }
     }
 
-    /// Makes every read of the mass-change guard's marks (`mass_counted`,
-    /// `mass_counted_nodes`, `mass_counted_at`, `mass_approved_nodes`)
-    /// answer `StoreError::Injected` while `on`, the rest of the store
-    /// answering as before: the tests of the guard's error path (a read
-    /// that fails stops the pass, and is never taken for "no mark").
-    pub fn fail_counted_item_reads(&mut self, on: bool) {
-        self.fail_item_reads = on;
-    }
-
     /// How many writes this store has applied since it was made, in the
     /// batches that were applied whole (a refused batch counts nothing):
     /// the test kit's check that an engine at rest writes nothing (I7,
@@ -316,15 +296,6 @@ impl MemStore {
     #[must_use]
     pub fn writes_applied(&self) -> u64 {
         self.writes
-    }
-
-    /// The injected failure of a read of the guard's marks, if a test
-    /// asked for one (`fail_counted_item_reads`).
-    fn item_read(&self) -> StoreResult<()> {
-        if self.fail_item_reads {
-            return Err(StoreError::Injected);
-        }
-        Ok(())
     }
 
     /// How many batches a power cut could take away now.
@@ -581,21 +552,6 @@ impl MemStore {
                 let subject = Subject::Node(n);
                 let p = self.problems.remove(&subject);
                 undo.push(Undo::Problem(subject, p));
-                undo.push(Undo::RemovalApproval(n, self.removal_approvals.remove(&n)));
-                // An approval carries an item for a change of its node:
-                // with the node gone there is none to carry out. The
-                // count's own items stay (its denominator counts the
-                // files that left since the counting began).
-                let carried: Vec<_> = self
-                    .mass_counted
-                    .iter()
-                    .filter(|((_, _, x), i)| *x == n && i.approved)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for k in carried {
-                    let was = self.mass_counted.remove(&k);
-                    undo.push(Undo::MassCounted(k, was));
-                }
                 self.remove_node_record(n);
                 undo.push(Undo::NodeRemoved(n, mount));
             }
@@ -699,80 +655,6 @@ impl MemStore {
                 let old = self.folder_lists.remove(&k);
                 undo.push(Undo::FolderList(k, old));
             }
-            Write::PutMassCount(c) => {
-                let k = (c.mount.clone(), c.side);
-                undo.push(Undo::MassCount(k.clone(), self.mass_counts.insert(k, c)));
-            }
-            Write::DelMassCount(m, side) => {
-                let items: Vec<_> = self
-                    .mass_counted
-                    .keys()
-                    .filter(|(im, is, _)| *im == m && *is == side)
-                    .cloned()
-                    .collect();
-                for k in items {
-                    let was = self.mass_counted.remove(&k);
-                    undo.push(Undo::MassCounted(k, was));
-                }
-                let k = (m, side);
-                let old = self.mass_counts.remove(&k);
-                undo.push(Undo::MassCount(k, old));
-            }
-            Write::PutMassCounted(m, side, n, kind, place) => {
-                let k = (m, side, n);
-                let old = self.mass_counted.get(&k).cloned();
-                if old.as_ref().is_none_or(|i| i.approved) {
-                    let item = MassItem {
-                        kind: Some(kind),
-                        approved: false,
-                        shown: None,
-                        place: Some(place),
-                    };
-                    self.mass_counted.insert(k.clone(), item);
-                    undo.push(Undo::MassCounted(k, old));
-                }
-            }
-            Write::ApproveMassItem(m, side, n, kind, shown) => {
-                let k = (m, side, n);
-                let place = self.mass_counted.get(&k).and_then(|i| i.place.clone());
-                let old = self.mass_counted.insert(
-                    k.clone(),
-                    MassItem {
-                        kind: Some(kind),
-                        approved: true,
-                        shown: Some(shown),
-                        place,
-                    },
-                );
-                undo.push(Undo::MassCounted(k, old));
-            }
-            Write::DelMassCounted(m, side, n) => {
-                let k = (m, side, n);
-                if let Some(was) = self.mass_counted.remove(&k) {
-                    undo.push(Undo::MassCounted(k, Some(was)));
-                }
-            }
-            Write::DelApprovedMassCounted(n) => {
-                let items: Vec<_> = self
-                    .mass_counted
-                    .iter()
-                    .filter(|((_, _, x), i)| *x == n && i.approved)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for k in items {
-                    let was = self.mass_counted.remove(&k);
-                    undo.push(Undo::MassCounted(k, was));
-                }
-            }
-            Write::PutRemovalApproval(n, h) => {
-                if !self.nodes.contains_key(&n) {
-                    return constraint(format!("removal approval of missing {n}"));
-                }
-                undo.push(Undo::RemovalApproval(
-                    n,
-                    self.removal_approvals.insert(n, h),
-                ));
-            }
             Write::PutSwapMember(m) => {
                 if !self.ops.contains_key(&m.op) {
                     return constraint(format!("swap member of missing {}", m.op));
@@ -782,9 +664,6 @@ impl MemStore {
                 }
                 let k = (m.op, m.ord);
                 undo.push(Undo::SwapMember(k, self.swap_members.insert(k, m)));
-            }
-            Write::DelRemovalApproval(n) => {
-                undo.push(Undo::RemovalApproval(n, self.removal_approvals.remove(&n)));
             }
         }
         Ok(())
@@ -867,28 +746,10 @@ impl MemStore {
                         None => self.folder_lists.remove(&k),
                     };
                 }
-                Undo::MassCount(k, v) => {
-                    match v {
-                        Some(v) => self.mass_counts.insert(k, v),
-                        None => self.mass_counts.remove(&k),
-                    };
-                }
-                Undo::MassCounted(k, was) => {
-                    match was {
-                        Some(item) => self.mass_counted.insert(k, item),
-                        None => self.mass_counted.remove(&k),
-                    };
-                }
                 Undo::SwapMember(k, v) => {
                     match v {
                         Some(m) => self.swap_members.insert(k, m),
                         None => self.swap_members.remove(&k),
-                    };
-                }
-                Undo::RemovalApproval(n, v) => {
-                    match v {
-                        Some(h) => self.removal_approvals.insert(n, h),
-                        None => self.removal_approvals.remove(&n),
                     };
                 }
             }
@@ -956,10 +817,6 @@ impl Store for MemStore {
             .mount_nodes
             .get(mount)
             .map_or_default(|s| s.iter().copied().collect()))
-    }
-
-    fn count_nodes(&self, mount: &MountId) -> StoreResult<u64> {
-        Ok(self.mount_nodes.get(mount).map_or(0, |s| s.len() as u64))
     }
 
     fn all_nodes(&self) -> StoreResult<Vec<NodeId>> {
@@ -1088,56 +945,6 @@ impl Store for MemStore {
         Ok(self.folder_lists.values().cloned().collect())
     }
 
-    fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>> {
-        Ok(self.mass_counts.values().cloned().collect())
-    }
-
-    fn mass_counted(
-        &self,
-        mount: &MountId,
-        side: Side,
-        node: NodeId,
-    ) -> StoreResult<Option<MassItem>> {
-        self.item_read()?;
-        Ok(self.mass_counted.get(&(mount.clone(), side, node)).cloned())
-    }
-
-    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
-        self.item_read()?;
-        Ok(self
-            .mass_counted
-            .iter()
-            .filter(|((m, s, _), i)| m == mount && *s == side && !i.approved)
-            .map(|((_, _, n), _)| *n)
-            .collect())
-    }
-
-    fn mass_counted_at(
-        &self,
-        mount: &MountId,
-        side: Side,
-        place: &str,
-    ) -> StoreResult<Option<NodeId>> {
-        self.item_read()?;
-        Ok(self
-            .mass_counted
-            .iter()
-            .find(|((m, s, _), i)| {
-                m == mount && *s == side && !i.approved && i.place.as_deref() == Some(place)
-            })
-            .map(|((_, _, n), _)| *n))
-    }
-
-    fn mass_approved_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
-        self.item_read()?;
-        Ok(self
-            .mass_counted
-            .iter()
-            .filter(|((m, s, _), i)| m == mount && *s == side && i.approved)
-            .map(|((_, _, n), _)| *n)
-            .collect())
-    }
-
     fn ops_of_node(&self, node: NodeId) -> StoreResult<Vec<OpRow>> {
         Ok(self
             .ops
@@ -1173,10 +980,6 @@ impl Store for MemStore {
             .range((op, 0)..=(op, u32::MAX))
             .map(|(_, m)| m.clone())
             .collect())
-    }
-
-    fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>> {
-        Ok(self.removal_approvals.get(&node).copied())
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {

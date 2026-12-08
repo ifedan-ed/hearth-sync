@@ -2642,7 +2642,6 @@ impl<S: Store> Engine<S> {
             OpState::Finishing
             | OpState::Aborting
             | OpState::Interrupted
-            | OpState::Trashing
             | OpState::Restoring => fail(Fail::replan()),
         }
     }

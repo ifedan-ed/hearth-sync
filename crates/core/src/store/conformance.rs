@@ -19,9 +19,9 @@ use crate::memstore::MemStore;
 use crate::names::{LocalName, LocalPath, NameKey};
 use crate::store::{MetaKey, Store, StoreError, Write, check_consistency};
 use crate::tree::{
-    Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MassCountRow,
+    Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow,
     MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, RecoveredRow, RemoteRow,
-    RowSource, Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
+    RowSource, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
 };
 
 /// A complete, deterministic text of everything a store holds, for
@@ -39,9 +39,6 @@ pub fn dump(store: &dyn Store) -> String {
     }
     for n in store.all_nodes().unwrap_or_default() {
         let _ = writeln!(out, "{:?}", store.node(n).ok().flatten());
-        if let Ok(Some(h)) = store.removal_approval(n) {
-            let _ = writeln!(out, "  removal approved for {h:?}");
-        }
         let _ = writeln!(
             out,
             "  local kids {:?} synced kids {:?}",
@@ -99,27 +96,6 @@ pub fn dump(store: &dyn Store) -> String {
     );
     let _ = writeln!(out, "unselected {:?}", store.unselected());
     let _ = writeln!(out, "folder lists {:?}", store.folder_lists());
-    let _ = writeln!(out, "mass counts {:?}", store.mass_counts());
-    for m in ["home", "share"] {
-        for side in [Side::Local, Side::Remote] {
-            let _ = writeln!(
-                out,
-                "mass counted {m} {side:?} {:?}",
-                store.mass_counted_nodes(&MountId(m.into()), side)
-            );
-            // The items an approval carries are not among the count's
-            // own: asked by node, over the random batches' universe.
-            let carried: Vec<_> = (1..=8)
-                .map(|n| store.mass_counted(&MountId(m.into()), side, NodeId(n)))
-                .collect();
-            let _ = writeln!(out, "mass counted or carried {m} {side:?} {carried:?}");
-            let _ = writeln!(
-                out,
-                "mass carried {m} {side:?} {:?}",
-                store.mass_approved_nodes(&MountId(m.into()), side)
-            );
-        }
-    }
     let _ = writeln!(out, "departed {:?}", store.remote_departed());
     let _ = writeln!(out, "trashed {:?}", store.synced_trashed());
     out
@@ -236,7 +212,6 @@ fn op(id: u64, node: u64) -> OpRow {
         target_name: Some("t\u{e9}".into()),
         expect_hash: Some(Hash::of(b"t")),
         created_ns: 5,
-        counted_in: id.is_multiple_of(2).then(|| MountId("share:1".into())),
     }
 }
 
@@ -277,16 +252,6 @@ fn folder_list(mount: &str, folder: &str, page: Option<&str>) -> FolderListRow {
         mount: MountId(mount.into()),
         folder: RemoteId(folder.into()),
         page: page.map(str::to_owned),
-    }
-}
-
-fn mass_count(mount: &str, side: Side, count: u64) -> MassCountRow {
-    MassCountRow {
-        mount: MountId(mount.into()),
-        side,
-        count,
-        examples: Vec::new(),
-        quiet: None,
     }
 }
 
@@ -387,54 +352,10 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         Some("p\u{e9}"),
     )));
     b.push(Write::PutFolderList(folder_list("home", "f1", None)));
-    b.push(Write::PutMassCount(mass_count("home", Side::Remote, 7)));
-    b.push(Write::PutMassCount(MassCountRow {
-        examples: vec![String::new(), "a/b\u{e9}.txt".into(), "x\ny".into()],
-        quiet: Some(crate::tree::QuietStamp {
-            boot_id: "9f0e-boot".into(),
-            monotonic_ns: u64::MAX >> 1,
-            quiet_ns: 86_399_999_999_999,
-            wall_ns: -5,
-        }),
-        ..mass_count("home", Side::Local, u64::MAX >> 1)
-    }));
-    b.push(Write::PutMassCounted(
-        MountId("home".into()),
-        Side::Local,
-        NodeId(4),
-        OpKind::DeleteLocal,
-        "p".into(),
-    ));
-    b.push(Write::PutMassCounted(
-        MountId("home".into()),
-        Side::Local,
-        NodeId(2),
-        OpKind::DeleteLocal,
-        "p".into(),
-    ));
-    // Counting an item twice records it once.
-    b.push(Write::PutMassCounted(
-        MountId("home".into()),
-        Side::Local,
-        NodeId(4),
-        OpKind::DeleteLocal,
-        "p".into(),
-    ));
-    b.push(Write::PutMassCounted(
-        MountId("home".into()),
-        Side::Remote,
-        NodeId(3),
-        OpKind::DeleteLocal,
-        "p".into(),
-    ));
     b.push(Write::PutSwapMember(swap_member(10, 1, 4)));
     b.push(Write::PutSwapMember(swap_member(10, 0, 3)));
     b.push(Write::PutSwapMember(swap_member(10, 2, 2)));
     b.push(Write::PutSwapMember(swap_member(11, 0, 4)));
-    b.push(Write::PutRemovalApproval(NodeId(3), Hash([7; 32])));
-    b.push(Write::PutRemovalApproval(NodeId(4), Hash([8; 32])));
-    b.push(Write::PutRemovalApproval(NodeId(4), Hash([9; 32])));
-    b.push(Write::DelRemovalApproval(NodeId(2)));
     s.apply(b.clone()).expect("batch applies");
     assert_eq!(
         s.swap_members(OpId(10)).unwrap(),
@@ -448,9 +369,6 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         s.swap_members(OpId(11)).unwrap(),
         vec![swap_member(11, 0, 4)]
     );
-    assert_eq!(s.removal_approval(NodeId(3)).unwrap(), Some(Hash([7; 32])));
-    assert_eq!(s.removal_approval(NodeId(4)).unwrap(), Some(Hash([9; 32])));
-    assert_eq!(s.removal_approval(NodeId(2)).unwrap(), None);
 
     let rec = s.node(NodeId(3)).unwrap().unwrap();
     assert_eq!(rec.remote, Some(remote(3, Some(2), "a.txt", Kind::File)));
@@ -490,207 +408,6 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
             folder_list("share", "f2", None),
         ]
     );
-    let counts = s.mass_counts().unwrap();
-    assert_eq!(counts.len(), 2);
-    assert_eq!(counts[0].side, Side::Local);
-    assert_eq!(counts[0].count, u64::MAX >> 1);
-    assert_eq!(
-        counts[0].examples,
-        vec![
-            String::new(),
-            "a/b\u{e9}.txt".to_string(),
-            "x\ny".to_string()
-        ]
-    );
-    assert_eq!(counts[1], mass_count("home", Side::Remote, 7));
-    let home = MountId("home".into());
-    assert_eq!(
-        s.mass_counted_nodes(&home, Side::Local).unwrap(),
-        vec![NodeId(2), NodeId(4)]
-    );
-    assert!(
-        s.mass_counted(&home, Side::Local, NodeId(4))
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        s.mass_counted(&home, Side::Remote, NodeId(4))
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        s.mass_counted(&MountId("share".into()), Side::Local, NodeId(4))
-            .unwrap()
-            .is_none()
-    );
-    // An approval carries the items it showed, each with its print:
-    // still counted, no longer the count's own; an operation done on a
-    // node takes away the items carried for it, and only those (E59).
-    s.apply(vec![
-        Write::ApproveMassItem(home.clone(), Side::Local, NodeId(2), OpKind::DeleteLocal, 7),
-        Write::ApproveMassItem(
-            home.clone(),
-            Side::Local,
-            NodeId(4),
-            OpKind::DeleteLocal,
-            u64::MAX,
-        ),
-    ])
-    .expect("applies");
-    assert_eq!(
-        s.mass_counted(&home, Side::Local, NodeId(4)).unwrap(),
-        Some(crate::tree::MassItem {
-            kind: Some(OpKind::DeleteLocal),
-            approved: true,
-            shown: Some(u64::MAX),
-            place: Some("p".into())
-        }),
-        "a print of all 64 bits reads back as written"
-    );
-    assert_empty(&s.mass_counted_nodes(&home, Side::Local).unwrap());
-    assert!(
-        s.mass_counted(&home, Side::Local, NodeId(4))
-            .unwrap()
-            .is_some()
-    );
-    s.apply(vec![
-        Write::PutMassCounted(
-            home.clone(),
-            Side::Local,
-            NodeId(5),
-            OpKind::DeleteLocal,
-            "p".into(),
-        ),
-        Write::DelApprovedMassCounted(NodeId(4)),
-    ])
-    .expect("applies");
-    assert!(
-        s.mass_counted(&home, Side::Local, NodeId(4))
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        s.mass_counted(&home, Side::Local, NodeId(2))
-            .unwrap()
-            .is_some()
-    );
-    assert_eq!(
-        s.mass_counted_nodes(&home, Side::Local).unwrap(),
-        vec![NodeId(5)]
-    );
-    s.apply(vec![Write::DelApprovedMassCounted(NodeId(5))])
-        .expect("applies");
-    assert!(
-        s.mass_counted(&home, Side::Local, NodeId(5))
-            .unwrap()
-            .is_some()
-    );
-    // An item counted since the approval keeps its first change; a new
-    // change of a carried item replaces it, counted since the approval.
-    s.apply(vec![Write::PutMassCounted(
-        home.clone(),
-        Side::Local,
-        NodeId(5),
-        OpKind::Download,
-        "p".into(),
-    )])
-    .expect("applies");
-    assert_eq!(
-        s.mass_counted(&home, Side::Local, NodeId(5)).unwrap(),
-        Some(crate::tree::MassItem {
-            kind: Some(OpKind::DeleteLocal),
-            approved: false,
-            shown: None,
-            place: Some("p".into())
-        })
-    );
-    s.apply(vec![Write::ApproveMassItem(
-        home.clone(),
-        Side::Local,
-        NodeId(5),
-        OpKind::DeleteLocal,
-        1 << 63,
-    )])
-    .expect("applies");
-    // An item is found by its place while the count holds it, and leaves
-    // the count alone (`DelMassCounted`).
-    s.apply(vec![Write::PutMassCounted(
-        home.clone(),
-        Side::Local,
-        NodeId(6),
-        OpKind::DeleteLocal,
-        "d/six.txt".into(),
-    )])
-    .expect("applies");
-    assert_eq!(
-        s.mass_counted_at(&home, Side::Local, "d/six.txt").unwrap(),
-        Some(NodeId(6))
-    );
-    assert_eq!(
-        s.mass_counted_at(&home, Side::Remote, "d/six.txt").unwrap(),
-        None
-    );
-    s.apply(vec![Write::DelMassCounted(
-        home.clone(),
-        Side::Local,
-        NodeId(6),
-    )])
-    .expect("applies");
-    assert_eq!(
-        s.mass_counted_at(&home, Side::Local, "d/six.txt").unwrap(),
-        None
-    );
-    assert!(
-        s.mass_counted(&home, Side::Local, NodeId(6))
-            .unwrap()
-            .is_none()
-    );
-    // The carried items are asked for apart from the count's own.
-    assert_eq!(
-        s.mass_approved_nodes(&home, Side::Local).unwrap(),
-        vec![NodeId(2), NodeId(5)]
-    );
-    assert!(
-        !s.mass_counted_nodes(&home, Side::Local)
-            .unwrap()
-            .contains(&NodeId(5))
-    );
-    assert_empty(&s.mass_approved_nodes(&home, Side::Remote).unwrap());
-    assert_eq!(
-        s.mass_counted(&home, Side::Local, NodeId(5)).unwrap(),
-        Some(crate::tree::MassItem {
-            kind: Some(OpKind::DeleteLocal),
-            approved: true,
-            shown: Some(1 << 63),
-            place: Some("p".into())
-        })
-    );
-    s.apply(vec![Write::PutMassCounted(
-        home.clone(),
-        Side::Local,
-        NodeId(5),
-        OpKind::Download,
-        "p".into(),
-    )])
-    .expect("applies");
-    assert_eq!(
-        s.mass_counted(&home, Side::Local, NodeId(5)).unwrap(),
-        Some(crate::tree::MassItem {
-            kind: Some(OpKind::Download),
-            approved: false,
-            shown: None,
-            place: Some("p".into())
-        }),
-        "a new change of a carried item is counted afresh, without its print"
-    );
-    // Ending a count removes its items, and only its own.
-    s.apply(vec![Write::DelMassCount(home.clone(), Side::Local)])
-        .expect("applies");
-    assert_empty(&s.mass_counted_nodes(&home, Side::Local).unwrap());
-    assert_eq!(
-        s.mass_counted_nodes(&home, Side::Remote).unwrap(),
-        vec![NodeId(3)]
-    );
     assert_eq!(
         s.node_by_remote(&RemoteId("r4".into())).unwrap(),
         Some(NodeId(4))
@@ -715,15 +432,11 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         vec![NodeId(3), NodeId(4)]
     );
     assert_eq!(s.synced_children(NodeId(2)).unwrap(), vec![NodeId(3)]);
-    assert_eq!(s.count_nodes(&MountId("home".into())).unwrap(), 4);
     assert_empty(&check_consistency(&s).unwrap());
 
     // The same batch on the reference store gives the same dump.
     let mut reference = MemStore::new();
     reference.apply(b).unwrap();
-    reference
-        .apply(vec![Write::DelMassCount(home, Side::Local)])
-        .unwrap();
     assert_eq!(dump(&s), dump(&reference));
 }
 
@@ -817,7 +530,6 @@ pub fn constraints_refuse_whole_batches<S: Store>(make: &dyn Fn() -> S) {
 pub fn removing_a_node_cascades<S: Store>(make: &dyn Fn() -> S) {
     let mut s = make();
     s.apply(base_batch()).unwrap();
-    let home = MountId("home".into());
     s.apply(vec![
         Write::MarkDirty(NodeId(4)),
         Write::PutProblem(ProblemRow {
@@ -828,38 +540,9 @@ pub fn removing_a_node_cascades<S: Store>(make: &dyn Fn() -> S) {
             last_ns: 0,
             count: 1,
         }),
-        Write::PutRemovalApproval(NodeId(4), Hash([1; 32])),
-        // An item an approval carries for the node, and one of a running
-        // count (review 2026-12-04, finding 2).
-        Write::PutMassCounted(
-            home.clone(),
-            Side::Local,
-            NodeId(4),
-            OpKind::DeleteLocal,
-            "p".into(),
-        ),
-        Write::ApproveMassItem(home.clone(), Side::Local, NodeId(4), OpKind::DeleteLocal, 3),
-        Write::PutMassCounted(
-            home.clone(),
-            Side::Remote,
-            NodeId(4),
-            OpKind::DeleteRemote,
-            "p".into(),
-        ),
         Write::DelNode(NodeId(4)),
     ])
     .unwrap();
-    assert_eq!(s.removal_approval(NodeId(4)).unwrap(), None);
-    assert_eq!(
-        s.mass_counted(&home, Side::Local, NodeId(4)).unwrap(),
-        None,
-        "no approval is carried for a forgotten node"
-    );
-    assert_eq!(
-        s.mass_counted_nodes(&home, Side::Remote).unwrap(),
-        vec![NodeId(4)],
-        "a running count keeps its items (the denominator's files that left)"
-    );
     assert!(s.node(NodeId(4)).unwrap().is_none());
     assert!(s.node_by_remote(&RemoteId("r4".into())).unwrap().is_none());
     assert_empty(&s.dirty(None, 10).unwrap());
@@ -1002,56 +685,18 @@ fn random_write(rng: &mut Rng) -> Write {
         12 => Write::MarkDirty(NodeId(n)),
         13 => Write::Wait(NodeId(n), NodeId(rng.below(9))),
         14 => Write::ClearDirty(NodeId(n)),
-        15 => match rng.below(4) {
+        15 => match rng.below(2) {
             0 => Write::PutFolderList(folder_list(
                 ["home", "share"][rng.index(2)],
                 ["f1", "f2"][rng.index(2)],
                 [None, Some("p")][rng.index(2)],
             )),
-            1 => Write::DelFolderList(
+            _ => Write::DelFolderList(
                 MountId(["home", "share"][rng.index(2)].into()),
                 RemoteId(["f1", "f2"][rng.index(2)].into()),
             ),
-            2 => Write::PutMassCount(MassCountRow {
-                examples: vec![name.into()],
-                ..mass_count(
-                    "home",
-                    [Side::Local, Side::Remote][rng.index(2)],
-                    rng.below(100),
-                )
-            }),
-            _ => Write::DelMassCount(
-                MountId("home".into()),
-                [Side::Local, Side::Remote][rng.index(2)],
-            ),
         },
-        16 => match rng.below(6) {
-            3 => Write::ApproveMassItem(
-                MountId(["home", "share"][rng.index(2)].into()),
-                [Side::Local, Side::Remote][rng.index(2)],
-                NodeId(n),
-                [OpKind::DeleteLocal, OpKind::Download][rng.index(2)],
-                rng.next_u64(),
-            ),
-            4 if rng.below(2) == 0 => Write::DelApprovedMassCounted(NodeId(n)),
-            4 => Write::DelMassCounted(
-                MountId(["home", "share"][rng.index(2)].into()),
-                [Side::Local, Side::Remote][rng.index(2)],
-                NodeId(n),
-            ),
-            0 | 1 => Write::PutMassCounted(
-                MountId(["home", "share"][rng.index(2)].into()),
-                [Side::Local, Side::Remote][rng.index(2)],
-                NodeId(n),
-                [OpKind::DeleteLocal, OpKind::Download][rng.index(2)],
-                format!("d/p{}.txt", rng.below(3)),
-            ),
-            2 if rng.below(2) == 0 => {
-                Write::PutRemovalApproval(NodeId(n), Hash([p.to_le_bytes()[0]; 32]))
-            }
-            2 => Write::DelRemovalApproval(NodeId(n)),
-            _ => Write::PutMeta(MetaKey::NextNode, rng.below(100).to_string()),
-        },
+        16 => Write::PutMeta(MetaKey::NextNode, rng.below(100).to_string()),
         // Review note 37: the rows beside the node tables, so the two
         // stores are compared at random on them too: a transfer (whose
         // operation may be missing), a problem by node or by path, a

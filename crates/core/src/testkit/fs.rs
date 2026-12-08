@@ -7,15 +7,13 @@
 //! 2026-11-29 findings 2 and 14), its removal of a file only once the
 //! folder it left is flushed, and `power_cut` undoes the ones that are not
 //! (the strictest reading of what the systems promise, so that every
-//! flush the engine makes is one a test needs). It also has a computer's trash (what the
-//! engine moved there, with the name and place it came from) with a switch
-//! for a volume that has none, and folders that stand for another volume
-//! mounted inside the root. The simulator's disk (hearth-sync-sim) is the
+//! flush the engine makes is one a test needs). It also has folders
+//! that stand for another volume mounted inside the root. The simulator's disk (hearth-sync-sim) is the
 //! full one, with every kind of power loss and per-OS behaviour.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::fs::{DirEntry, EntryKind, Fs, FsError, FsResult, Meta, TrashPlace};
+use crate::fs::{DirEntry, EntryKind, Fs, FsError, FsResult, Meta};
 use crate::guarantees::DiskFile;
 use crate::ids::{FileId, Hash};
 use crate::names::{LocalName, LocalPath, NameKey, VolumeRules, name_key};
@@ -100,20 +98,6 @@ impl Unflushed {
     }
 }
 
-/// One file the engine moved into the computer's trash.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TrashedFile {
-    /// Its real place under the sync root, as the trash records it (what
-    /// the person sees there, and where Restore puts it).
-    pub original: LocalPath,
-    /// The engine's temporary name it was moved from.
-    pub from: LocalPath,
-    /// Its bytes.
-    pub bytes: Vec<u8>,
-    /// Its identity, unchanged by the move.
-    pub file_id: FileId,
-}
-
 #[derive(Clone, Debug)]
 struct Inode {
     content: Content,
@@ -188,10 +172,6 @@ pub struct FakeFs {
     /// is listed: a disk refusing two kinds of call at once, which one
     /// `fail_call` re-armed between steps cannot give within one step.
     pub refuse_calls: Vec<(&'static str, FsError)>,
-    /// The next call to the computer's trash takes effect and then answers
-    /// this error, once: the process stopped inside the call, after the
-    /// system had finished it (review 2026-11-29 finding 15).
-    pub trash_answer_lost: Option<FsError>,
     /// Paths the engine may not read: a listing, a look at or a read of
     /// one of them or anything below is refused `PermissionDenied`, as a
     /// system's access rules refuse it, until it is taken out again.
@@ -233,12 +213,6 @@ pub struct FakeFs {
     /// The engine's renames and removals whose committing folder is not
     /// flushed yet, oldest first.
     unflushed: Vec<Pending>,
-    /// The computer's trash: what `move_to_system_trash` moved there,
-    /// oldest first. Outside the sync root, so the scanner never sees it.
-    pub trash: Vec<TrashedFile>,
-    /// When set, the volume has no trash: `move_to_system_trash` answers
-    /// `NoTrash` with these words and moves nothing.
-    pub no_trash: Option<String>,
     /// Folders that stand for another volume mounted inside the root: a
     /// rename or an exchange between a name at or below one of them and a
     /// name outside it answers `CrossVolume`, as EXDEV does.
@@ -299,7 +273,6 @@ impl FakeFs {
             fail_at: None,
             fail_call: None,
             refuse_calls: Vec::new(),
-            trash_answer_lost: None,
             denied: Vec::new(),
             read_only: Vec::new(),
             in_use: Vec::new(),
@@ -308,8 +281,6 @@ impl FakeFs {
             birth_times: true,
             freed: None,
             unflushed: Vec::new(),
-            trash: Vec::new(),
-            no_trash: None,
             other_volume: Vec::new(),
             edit_after_call: None,
             bitrot_next_read_under: None,
@@ -340,12 +311,6 @@ impl FakeFs {
         }
     }
 
-    /// The hashes of what is in the computer's trash (one of I1's places).
-    #[must_use]
-    pub fn trash_hashes(&self) -> std::collections::BTreeSet<Hash> {
-        self.trash.iter().map(|t| Hash::of(&t.bytes)).collect()
-    }
-
     /// Which volume a path is on, as `other_volume` says: the index of the
     /// folder it is at or below, or none for the root's own volume.
     fn volume_of(&self, path: &LocalPath) -> Option<usize> {
@@ -364,7 +329,7 @@ impl FakeFs {
     }
 
     /// Whether a path is one of the engine's temporary places, the only
-    /// paths `remove_temp` and `move_to_system_trash` accept:
+    /// paths `remove_temp` accepts:
     /// `.hearthsync/tmp/...` or a `.hearthtmp` name.
     fn is_engine_temp(path: &LocalPath) -> bool {
         let in_tmp = path.0.len() > 2
@@ -1521,50 +1486,6 @@ impl Fs for FakeFs {
         self.unlink(path)
     }
 
-    fn move_to_system_trash(
-        &mut self,
-        temp: &LocalPath,
-        original: &LocalPath,
-    ) -> FsResult<TrashPlace> {
-        self.check_call(
-            "move_to_system_trash",
-            &[temp],
-            None,
-            true,
-            self.is_folder(temp),
-        );
-        self.check_fault("move_to_system_trash")?;
-        assert!(
-            Self::is_engine_temp(temp),
-            "move_to_system_trash on a path not the engine's temporary places: {temp:?}"
-        );
-        if let Some(why) = &self.no_trash {
-            return Err(FsError::NoTrash(why.clone()));
-        }
-        let (p, name) = self.parent_of(temp)?;
-        let (real, item) = self.lookup(p, &name).ok_or(FsError::NotFound)?;
-        let Content::File(bytes) = &self.inodes[&item].content else {
-            return Err(FsError::Io("not a file".into()));
-        };
-        let bytes = bytes.clone();
-        let file_id = self.meta_of(item).file_id;
-        // Durable on return: the folder it left is flushed, which also
-        // commits the engine's earlier renames into that folder.
-        self.unlink_name(p, &real);
-        self.touch_dir(p);
-        self.flushed(p);
-        self.trash.push(TrashedFile {
-            original: original.clone(),
-            from: temp.clone(),
-            bytes,
-            file_id,
-        });
-        if let Some(e) = self.trash_answer_lost.take() {
-            return Err(e);
-        }
-        Ok(TrashPlace(format!("trash/files/{}", self.trash.len())))
-    }
-
     fn free_space(&mut self) -> FsResult<u64> {
         self.check_call("free_space", &[], None, false, false);
         self.check_fault("free_space")?;
@@ -1693,8 +1614,8 @@ mod tests {
 
     /// The running count of used bytes is the walk's after every kind of
     /// change: the person's writes and removals, the engine's creations,
-    /// writes, truncations, renames over a name, exchanges, unlinks, the
-    /// trash, and a power cut that puts renames and removals back.
+    /// writes, truncations, renames over a name, exchanges, unlinks, and a
+    /// power cut that puts renames and removals back.
     #[test]
     fn the_used_bytes_counter_is_the_walk() {
         let mut fs = FakeFs::new(VolumeRules::LINUX);
@@ -1728,12 +1649,6 @@ mod tests {
         same(&fs, "a power cut");
         fs.remove(&["moved"]);
         same(&fs, "a folder removed with what it holds");
-        fs.write(&["x", "y.txt"], b"yyy");
-        fs.rename_noreplace(&p(&["x", "y.txt"]), &p(&[".hearthsync", "tmp", "7"]))
-            .expect("ok");
-        fs.move_to_system_trash(&p(&[".hearthsync", "tmp", "7"]), &p(&["x", "y.txt"]))
-            .expect("ok");
-        same(&fs, "the trash");
     }
 
     /// A volume that compares by code points (`NameCompare::CodePoints`, as

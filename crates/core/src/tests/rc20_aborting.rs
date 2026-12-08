@@ -1,7 +1,8 @@
 //! The fourteenth review (docs/reviews/2026-12-05-core-fixes-14.md): P5,
-//! an `Aborting` upload meets its share leaving (the round's change of
-//! `counts_of_a_departed_mount`). Uses nothing of the round, so it runs at
-//! e0fca72 too.
+//! an `Aborting` upload meets its share leaving, and P7, an upload in
+//! flight when its share leaves. (P5 also judged the old mass-change
+//! guard's marks, gone with the guard since 2026-12-06; what stays is that
+//! nothing is lost and the run comes to rest.)
 
 use super::*;
 use crate::engine::{Event, StepOutcome};
@@ -10,7 +11,7 @@ use crate::ids::MountId;
 use crate::names::LocalPath;
 use crate::store::Store;
 use crate::testkit::Fault;
-use crate::tree::{OpState, ProblemKind, Side};
+use crate::tree::{OpState, ProblemKind};
 
 /// The listed problems, by kind and path.
 fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
@@ -22,15 +23,14 @@ fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
         .collect()
 }
 
-/// P5 (judging the round's change of `counts_of_a_departed_mount`: an
-/// `Aborting` operation now leaves with a departed mount). The share
+/// P5: an `Aborting` operation leaves with a departed mount. The share
 /// `Team` with three files; uploads use sessions. The person edits
 /// `t000` and `t001`; Hearth refuses `t000`'s finish 423 (its operation
 /// is given up: `Aborting`, its session to abort) and refuses the abort
 /// 503 for a while, so it waits `Aborting`; `t001` goes up. The share
-/// leaves. Prints the marks and counts before and after, then the rest
-/// after the abort is answered; asserts that no count of the departed
-/// mount keeps a mark of the operation that was given up.
+/// leaves. Prints the journal before and after, then the rest after the
+/// abort is answered; asserts that nothing is lost and the run comes to
+/// rest.
 #[test]
 // One scene in one place, as the review wrote it.
 #[allow(clippy::too_many_lines)]
@@ -75,7 +75,7 @@ fn rc20_p5_an_aborting_upload_meets_its_share_leaving() {
             .into_iter()
             .find(|o| o.state == OpState::Aborting)
         {
-            aborting = Some((o.id, o.node, o.kind, o.counted_in.clone()));
+            aborting = Some((o.id, o.node, o.kind));
             break;
         }
         if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
@@ -83,18 +83,9 @@ fn rc20_p5_an_aborting_upload_meets_its_share_leaving() {
         }
     }
     println!("RC20 P5 aborting {aborting:?}");
-    let (_, node, _, _) = aborting.expect("an upload waits Aborting");
-    let marks = |e: &Engine<MemStore>| {
-        (
-            e.store()
-                .mass_counted_nodes(&team, Side::Remote)
-                .expect("ok"),
-            e.store().mass_counts().expect("ok"),
-        )
-    };
+    aborting.expect("an upload waits Aborting");
     println!(
-        "RC20 P5 before the departure: {:?} journal {:?}",
-        marks(&e),
+        "RC20 P5 before the departure: journal {:?}",
         e.store()
             .ops()
             .expect("ok")
@@ -117,9 +108,8 @@ fn rc20_p5_an_aborting_upload_meets_its_share_leaving() {
             e.wait_remote(&mut w.env(), 0).expect("ok");
         }
     }
-    let (after_marks, after_counts) = marks(&e);
     println!(
-        "RC20 P5 after the departure: marks {after_marks:?} counts {after_counts:?} journal {:?}",
+        "RC20 P5 after the departure: journal {:?}",
         e.store()
             .ops()
             .expect("ok")
@@ -153,8 +143,7 @@ fn rc20_p5_an_aborting_upload_meets_its_share_leaving() {
         w.remote.faults.len()
     );
     println!(
-        "RC20 P5 at rest: {out:?}; marks {:?}; listed {:?}; journal {:?}",
-        marks(&e),
+        "RC20 P5 at rest: {out:?}; listed {:?}; journal {:?}",
         listed(&e),
         e.store()
             .ops()
@@ -166,10 +155,6 @@ fn rc20_p5_an_aborting_upload_meets_its_share_leaving() {
     assert_nothing_lost(
         &w,
         &[b"t 0 edited here", b"t 1 edited here", b"t 0 as it was"],
-    );
-    assert!(
-        !after_marks.contains(&node),
-        "the given-up upload's mark stayed in the departed share's count"
     );
     assert!(
         matches!(out, Settled::Idle { .. }),

@@ -17,11 +17,11 @@
 
 use std::fmt;
 
-use crate::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
+use crate::ids::{FileId, MountId, NodeId, OpId, RemoteId};
 use crate::names::NameKey;
 use crate::tree::{
-    ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpKind, OpRow,
-    OpState, ProblemRow, RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow,
+    ConflictRow, FolderListRow, LocalRow, MountRow, NodeRecord, OpKind, OpRow,
+    OpState, ProblemRow, RecoveredRow, RemoteRow, Subject, SwapMemberRow, SyncedRow,
     TransferRow,
 };
 
@@ -194,10 +194,7 @@ pub enum Write {
     /// Create a node, or move it to another mount.
     PutNode(NodeId, MountId),
     /// Remove a node and every row about it (pictures, dirty mark,
-    /// problems, the items a mass-change approval carried for it; an item
-    /// of a running count stays: it is one of the count's, and in its line
-    /// as an item that left the mount). Operations
-    /// on it must be removed first.
+    /// problems). Operations on it must be removed first.
     DelNode(NodeId),
     /// Insert or replace the remote picture. Fails if another node holds
     /// the same remote id.
@@ -253,61 +250,13 @@ pub enum Write {
     /// Remove a folder's pending listing: it was read to its last page, or
     /// is not needed any more.
     DelFolderList(MountId, RemoteId),
-    /// Insert or replace the mass-change count of a mount and side.
-    PutMassCount(MassCountRow),
-    /// Remove the mass-change count of a mount and side, and every item
-    /// recorded as counted in it.
-    DelMassCount(MountId, Side),
-    /// Record a node as counted in the mass-change count of a mount and
-    /// side, so that a later pass does not count it again (E31: a file
-    /// planned again and again was counted once per pass, "51 of 1").
-    /// It records the kind of the operation counted and the item's place
-    /// (`MassItem::place`), and replaces an item an approval carried (a
-    /// new change of it counted afresh).
-    PutMassCounted(MountId, Side, NodeId, OpKind, String),
-    /// The item of a node leaves the mass-change count of a mount and
-    /// side: the file it is was counted again under another node (put
-    /// back as a new node, `MassItem::place`), whose item takes its place.
-    DelMassCounted(MountId, Side, NodeId),
-    /// The person approved a mass-change question, and this item was one
-    /// it showed, counted for an operation of this kind, with this print
-    /// of its entry, contents and places as shown (`MassItem::shown`). The
-    /// item is kept, inserted where the question's own pass had not
-    /// recorded it, as carried by that approval. Such an item is not
-    /// counted again for the change approved while that change is still to
-    /// be carried out as shown (planned again after a refusal, a restart
-    /// or a resync), and it is not one of the next count's items. It
-    /// leaves when the plan no longer holds that change as shown, when the
-    /// operation that covers its node is done (both
-    /// `DelApprovedMassCounted`), when its node is forgotten (`DelNode`),
-    /// and with its count (`DelMassCount`); an item approved for a node
-    /// already forgotten leaves with the answer that approves it. Any
-    /// other change of the same file, or the same change after its content
-    /// or place changed, counts afresh (R1, E59, MQ12; docs/core-design.md,
-    /// the mass-change guard, point 4).
-    ApproveMassItem(MountId, Side, NodeId, OpKind, u64),
-    /// The items an approval carried for the node leave
-    /// (`ApproveMassItem`), in every mount and side: an operation that
-    /// covered it is done (its own, or a circle's it is a member of), or
-    /// the plan no longer holds the change approved.
-    DelApprovedMassCounted(NodeId),
-    /// Record the person's Remove of a node listed `no_trash` (3.7, R52):
-    /// where the computer has no trash for it, the node's removal or
-    /// replace unlinks what it takes away if that is the content with this
-    /// hash. Durable, because it is the person's explicit decision and must
-    /// outlive a restart; bound to the content, so a file that changed
-    /// since is asked about again. Its node must exist.
-    PutRemovalApproval(NodeId, Hash),
-    /// Remove the person's Remove of a node: used, or found to be for
-    /// another content. `DelNode` removes it too.
-    DelRemovalApproval(NodeId),
 }
 
 /// What one write is about, for the durability boundary
 /// (docs/core-design.md): the node or nodes whose rows it changes, the
 /// operation whose rows it changes (its node is the store's to say), or
 /// more than any one item (meta values, mounts, selection, folder
-/// listings, mass counts, recovered files, a problem at a path).
+/// listings, recovered files, a problem at a path).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteAbout {
     /// One node's rows.
@@ -338,15 +287,6 @@ impl Write {
             | Write::MarkDirty(n)
             | Write::Wait(n, _)
             | Write::ClearDirty(n)
-            | Write::PutRemovalApproval(n, _)
-            | Write::DelRemovalApproval(n)
-            // Removes only this node's approved items (in every mount and
-            // side), written with its operation's end: no unapproved count
-            // changes, so no other node's question can depend on it. As
-            // wide it flushed before the next call after every finished
-            // operation, a flush a file on a first sync (5,131 became
-            // 10,180 in the benchmark of 2026-12-04).
-            | Write::DelApprovedMassCounted(n)
             | Write::PutProblem(ProblemRow {
                 subject: Subject::Node(n),
                 ..
@@ -380,12 +320,7 @@ impl Write {
             | Write::Unselect(_)
             | Write::Reselect(_)
             | Write::PutFolderList(_)
-            | Write::DelFolderList(..)
-            | Write::PutMassCount(_)
-            | Write::DelMassCount(..)
-            | Write::PutMassCounted(..)
-            | Write::DelMassCounted(..)
-            | Write::ApproveMassItem(..) => WriteAbout::Everything,
+            | Write::DelFolderList(..) => WriteAbout::Everything,
         }
     }
 }
@@ -503,13 +438,6 @@ pub trait Store {
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn mount_nodes(&self, mount: &MountId) -> StoreResult<Vec<NodeId>>;
-    /// How many nodes a mount has (the mass-change guard's denominator).
-    ///
-    /// # Errors
-    ///
-    /// `Io` when the database cannot be read; `Corrupt` when a row read is
-    /// not one this engine wrote.
-    fn count_nodes(&self, mount: &MountId) -> StoreResult<u64>;
     /// Every node (observation and checks only).
     ///
     /// # Errors
@@ -701,72 +629,6 @@ pub trait Store {
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn folder_lists(&self) -> StoreResult<Vec<FolderListRow>>;
-    /// Every mass-change count, by mount and side.
-    ///
-    /// # Errors
-    ///
-    /// `Io` when the database cannot be read; `Corrupt` when a row read is
-    /// not one this engine wrote.
-    fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>>;
-    /// The node's item in the mass-change count of a mount and side
-    /// (`Write::PutMassCounted`), counted since the last approval or
-    /// carried by it (`Write::ApproveMassItem`); `None` when not
-    /// counted.
-    ///
-    /// # Errors
-    ///
-    /// `Io` when the database cannot be read; `Corrupt` when a row read is
-    /// not one this engine wrote.
-    fn mass_counted(
-        &self,
-        mount: &MountId,
-        side: Side,
-        node: NodeId,
-    ) -> StoreResult<Option<crate::tree::MassItem>>;
-    /// Every node counted in the mass-change count of a mount and side
-    /// since its last approval (not those the approval carries), lowest
-    /// first. Read when a count is over the absolute threshold (its items
-    /// that left the mount are in the guard's line) and when a question
-    /// shows the count.
-    ///
-    /// # Errors
-    ///
-    /// `Io` when the database cannot be read; `Corrupt` when a row read is
-    /// not one this engine wrote.
-    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>>;
-    /// Every node whose item in the mass-change count of a mount and side
-    /// an approval carries (`Write::ApproveMassItem`), lowest first. Read
-    /// when a count is over the absolute threshold: the files an approval
-    /// is still removing are not among those that stay (the guard's line,
-    /// the lead's ruling of 2026-12-05 on R1's denominator).
-    ///
-    /// # Errors
-    ///
-    /// `Io` when the database cannot be read; `Corrupt` when a row read is
-    /// not one this engine wrote.
-    fn mass_approved_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>>;
-    /// The node of the item counted since the last approval in the count
-    /// of a mount and side at this place (`MassItem::place`), if any: the
-    /// same file, counted under the node it had then.
-    ///
-    /// # Errors
-    ///
-    /// `Io` when the database cannot be read; `Corrupt` when a row read is
-    /// not one this engine wrote.
-    fn mass_counted_at(
-        &self,
-        mount: &MountId,
-        side: Side,
-        place: &str,
-    ) -> StoreResult<Option<NodeId>>;
-    /// The content the person chose Remove for, of a node listed
-    /// `no_trash` (`Write::PutRemovalApproval`).
-    ///
-    /// # Errors
-    ///
-    /// `Io` when the database cannot be read; `Corrupt` when a row read is
-    /// not one this engine wrote.
-    fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>>;
     /// Applies a batch: every write or none, durable before it returns,
     /// and with it every batch applied before.
     ///

@@ -328,7 +328,6 @@ fn outside_storage_follows_hearth_with_no_copy_on_the_device() {
         w.fs.read_file(&["Ext", "b.txt"]).as_deref(),
         Some(&b"new"[..])
     );
-    assert!(w.fs.trash.is_empty(), "no copy in the computer's trash");
     assert!(!w.fs.files().iter().any(|f| f.hash == Hash::of(b"old")));
 }
 

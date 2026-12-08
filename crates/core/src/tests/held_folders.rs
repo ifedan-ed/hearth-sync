@@ -724,7 +724,6 @@ fn rv6_a_file_moved_out_of_a_share_whose_folder_is_then_removed_stays_in_home() 
         Some(&b"theirs"[..]),
         "the share's copy is left as it is while its folder is removed"
     );
-    assert_empty(&w.fs.trash);
     assert_nothing_lost(&w, &[b"theirs", b"keep"]);
 }
 
@@ -759,7 +758,6 @@ fn rv6_a_move_out_of_a_share_read_before_its_folder_is_removed_stays_in_home() {
         Some(&b"theirs"[..]),
         "the file is on Hearth, in home"
     );
-    assert_empty(&w.fs.trash);
     assert_nothing_lost(&w, &[b"theirs", b"keep"]);
 }
 /// The lead's ruling on seed 14152 (the 46119 principle wins over the
@@ -1949,7 +1947,6 @@ fn rv7_a_share_arriving_where_a_renamed_home_folder_stood_takes_the_edit_moved_i
         w.remote.read_path(&["h.txt"]).is_none(),
         "no second file in home"
     );
-    assert_empty(&w.fs.trash);
     assert_converged(&w, &e);
 }
 
@@ -1973,7 +1970,6 @@ fn rv7_a_share_arriving_where_a_renamed_home_folder_stood_takes_the_file_moved_i
         w.fs.read_file(&["Team", "h.txt"]).as_deref(),
         Some(&b"h synced"[..])
     );
-    assert_empty(&w.fs.trash);
     assert_empty(&listed(&e));
     assert_converged(&w, &e);
 }

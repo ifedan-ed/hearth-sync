@@ -2431,7 +2431,6 @@ impl<'a> Planner<'a> {
                 | ProblemKind::NameRefused
                 | ProblemKind::NameClash
                 | ProblemKind::NameNotHoldable
-                | ProblemKind::NoTrash
                 | ProblemKind::OtherVolume
                 | ProblemKind::HoldsListed
                 | ProblemKind::KeptForIgnored
