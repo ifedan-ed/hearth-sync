@@ -2,6 +2,32 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-09: a folder Hearth keeps comes back (branch kept-folders)
+
+Maintainer decided that Notes' default folder cannot be deleted or renamed
+anywhere (Hearth's decisions.md, 2026-12-09, "Notes' default folder is
+kept in Files too"); Hearth refuses a delete or move of it, of its
+notebook and of Notebooks with 403 `kept_folder` (the contract's
+changelog (v)).
+
+- A refused delete brings the folder back with everything Hearth holds
+  in it (`Engine::kept_deletes`, `Planner::kept`), as Hearth's web
+  changes nothing on the same refusal. Not the read-only rows' "what is
+  below goes child by child": what the person deleted below a kept
+  folder is not deleted on Hearth either, so nothing goes to Hearth's
+  trash that the person could not see refused.
+- A refused move or rename is undone through R18's undo
+  (`Engine::refused_moves`) at once: the refusal stands whatever the
+  rights, so no read of the mounts and no second try (unlike 403
+  `no_permission`).
+- The refused folder is listed with Hearth's words while it comes
+  back; nothing below it is, and nothing stays listed once it is back
+  (as a delete in a read-only folder). A note ends when the item is on the disk again, so a later
+  delete by the person is sent (and refused) once more: each refusal
+  costs one request per change of the person's, never a loop.
+- An engine without this lists the refusal by its status class (1.8)
+  and leaves the folder deleted or renamed on the device.
+
 ## 2026-12-08: the Linux client on today's engine (phase 1 of Hearth's docs/plans/sync-real-folders.md)
 
 - The client follows the engine's simplification as it is: no layer of

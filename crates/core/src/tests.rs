@@ -31,6 +31,7 @@ mod heard_creations_and_known_temps;
 mod heard_folder_creations;
 mod held_folders;
 mod in_use;
+mod kept_folders;
 mod key_rebuild;
 mod looks_and_bases;
 mod mass_removal;

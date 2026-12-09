@@ -180,6 +180,10 @@ pub struct FakeRemote {
     /// `locked` while it lasts (the simulator's `admin refuse ... locked`).
     /// A removal on the web is not refused.
     pub locked: BTreeMap<u64, Option<i64>>,
+    /// Folders Hearth keeps where they are (`keep`; changelog (v), Notes'
+    /// default folder): every delete or move of one is refused 403
+    /// `kept_folder`, whatever the rights; what is inside stays free.
+    pub kept: BTreeSet<u64>,
     /// Every request, by name, in order (for quiescence checks).
     pub log: Vec<String>,
     /// The cursors of every `/sync/ack` answered, in order (6.7).
@@ -279,6 +283,7 @@ impl FakeRemote {
             versions: BTreeMap::new(),
             faults: VecDeque::new(),
             locked: BTreeMap::new(),
+            kept: BTreeSet::new(),
             log: Vec::new(),
             acks: Vec::new(),
             listing_skips: BTreeSet::new(),
@@ -1107,6 +1112,24 @@ impl FakeRemote {
     pub fn lock_until(&mut self, path: &[&str], until_us: i64) {
         let i = self.locate(path).expect("an entry to lock");
         self.locked.insert(i, Some(until_us));
+    }
+
+    /// Keeps the folder at `path` where it is (`kept`).
+    ///
+    /// # Panics
+    ///
+    /// When nothing is at `path`.
+    pub fn keep(&mut self, path: &[&str]) {
+        let i = self.locate(path).expect("an entry to keep");
+        self.kept.insert(i);
+    }
+
+    /// 403 `kept_folder` for a delete or move of a kept folder.
+    fn refuse_kept(&self, i: u64) -> RemoteResult<()> {
+        if self.kept.contains(&i) {
+            return Err(api(403, "kept_folder", Details::default()));
+        }
+        Ok(())
     }
 
     /// Ends the lock of the entry at `path`.
@@ -2188,6 +2211,7 @@ impl Remote for FakeRemote {
             if e.parent.is_none() {
                 return Err(api(403, "mount_root", Details::default()));
             }
+            s.refuse_kept(i)?;
             let p = Self::parse_id(&req.parent).ok_or_else(not_found)?;
             if e.parent == Some(p) && e.name == req.name {
                 return Ok(s.entry_of(&e));
@@ -2261,6 +2285,7 @@ impl Remote for FakeRemote {
             s.judge_epochs("delete_file", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
             s.check_file_condition(i, condition)?;
+            s.refuse_kept(i)?;
             if s.perms_of(i) & 8 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
             }
@@ -2284,6 +2309,7 @@ impl Remote for FakeRemote {
             if s.entries[&i].parent.is_none() {
                 return Err(api(403, "mount_root", Details::default()));
             }
+            s.refuse_kept(i)?;
             if s.perms_of(i) & 8 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
             }

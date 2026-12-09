@@ -46,6 +46,7 @@ use crate::env::Env;
 use crate::ids::{MountId, NodeId};
 use crate::observe::{MassChangeItem, MassChangeView, Side};
 use crate::plan::{Decision, PlannedOp, Planner};
+use crate::remote::RemoteError;
 use crate::store::{Store, Write};
 use crate::tree::{OpKind, OpRow, OpState, ProblemKind, Subject};
 use crate::view;
@@ -249,6 +250,7 @@ impl<S: Store> Engine<S> {
         let mut cleared: Vec<NodeId> = Vec::new();
         let mut unhashed: Vec<NodeId> = Vec::new();
         self.end_moves_refused_for_a_place_left()?;
+        self.end_kept_deletes_back()?;
         let refused_moves: BTreeSet<NodeId> = self.refused_moves.keys().copied().collect();
         // The engine would rest: nothing to plan, nothing in the journal,
         // no item missing whose removal is not yet confirmed (the scanner
@@ -280,7 +282,8 @@ impl<S: Store> Engine<S> {
                 claimed,
                 planned_local_s,
             )
-            .with_aside_first(self.swap_refused.clone());
+            .with_aside_first(self.swap_refused.clone())
+            .with_kept(self.kept_deletes.clone());
             planner.listed_against.clone_from(&self.blocked_on);
             planner
                 .clash_not_decided
@@ -1066,6 +1069,46 @@ impl<S: Store> Engine<S> {
         }
         for n in gone {
             self.refused_moves.remove(&n);
+        }
+        Ok(())
+    }
+
+    /// Notes a delete Hearth refused 403 `kept_folder` (changelog (v);
+    /// `Engine::kept_deletes`): the item with Hearth's words, and every
+    /// entry Hearth holds below it, so that the planner brings the whole
+    /// folder back on the device as it is on Hearth.
+    pub(super) fn note_kept_delete(&mut self, n: NodeId, e: &RemoteError) -> EngineResult<()> {
+        let words = match e {
+            RemoteError::Api(a) => a.message.clone(),
+            other => format!("{other:?}"),
+        };
+        self.kept_deletes
+            .insert(n, Some(format!("kept_folder: {words}")));
+        let mut stack = vec![n];
+        while let Some(x) = stack.pop() {
+            let Some(id) = self.store.node(x)?.and_then(|r| r.remote).map(|r| r.id) else {
+                continue;
+            };
+            for c in self.store.remote_children(&id)? {
+                self.kept_deletes.entry(c).or_insert(None);
+                stack.push(c);
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends the note of each item whose refused delete
+    /// (`Engine::kept_deletes`) is undone: the item is on the disk again.
+    /// A delete the person makes after that is theirs, sent as any.
+    fn end_kept_deletes_back(&mut self) -> EngineResult<()> {
+        let mut back = Vec::new();
+        for n in self.kept_deletes.keys() {
+            if self.store.node(*n)?.is_none_or(|r| r.local.is_some()) {
+                back.push(*n);
+            }
+        }
+        for n in back {
+            self.kept_deletes.remove(&n);
         }
         Ok(())
     }

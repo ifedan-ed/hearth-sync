@@ -424,6 +424,11 @@ pub struct Planner<'a> {
     /// refusal the member that was refused"), so a member that is still
     /// locked is refused at the first move, before anything else moved.
     aside_first: BTreeSet<NodeId>,
+    /// Items whose delete Hearth refused 403 `kept_folder` and what is below
+    /// them (the engine's `kept_deletes`): brought back on the device,
+    /// never deleted again; the refused folder is listed with Hearth's
+    /// words. Empty where the caller gives none.
+    kept: BTreeMap<NodeId, Option<String>>,
 }
 
 /// The words of a folder Hearth deleted that stays on the device because
@@ -502,7 +507,16 @@ impl<'a> Planner<'a> {
             engine_names: crate::names::EngineNames::new(&cfg.volume),
             planned_local_s,
             aside_first: BTreeSet::new(),
+            kept: BTreeMap::new(),
         }
+    }
+
+    /// The items whose delete Hearth refused as kept (changelog (v)), with
+    /// the words to list the refused folder with (`Planner::kept`).
+    #[must_use]
+    pub fn with_kept(mut self, kept: BTreeMap<NodeId, Option<String>>) -> Planner<'a> {
+        self.kept = kept;
+        self
     }
 
     /// The members of circles that Hearth refused last time (R53 point 3):
@@ -1852,6 +1866,11 @@ impl<'a> Planner<'a> {
                         other => other,
                     });
                 }
+                if let Some(words) = self.kept.get(&rec.node) {
+                    // In a folder Hearth keeps, whose delete it refused:
+                    // the file comes back, as Hearth still has it.
+                    return Ok(Self::kept_back(self.download_new(rec)?, words.as_deref()));
+                }
                 if self.under_whole_delete(rec)? {
                     return Ok(Decision::Wait(None));
                 }
@@ -1891,6 +1910,17 @@ impl<'a> Planner<'a> {
                 self.download(rec, None)
             }
             other => other,
+        }
+    }
+
+    /// What brings back an item whose delete Hearth refused as kept
+    /// (`Planner::kept`): the step that makes it again on the device, with
+    /// Hearth's words as its listing for the folder refused itself (what
+    /// is below comes back unlisted).
+    fn kept_back(d: Decision, words: Option<&str>) -> Decision {
+        match (d, words) {
+            (Decision::Op(op), Some(why)) => Decision::Op(op.listing(ProblemKind::Refused, why)),
+            (other, _) => other,
         }
     }
 
@@ -2534,6 +2564,11 @@ impl<'a> Planner<'a> {
                 )),
                 other => other,
             });
+        }
+        if let Some(words) = self.kept.get(&rec.node) {
+            // A folder Hearth keeps (changelog (v)), or one inside it: made
+            // again here, and what is in it comes back with it.
+            return Ok(Self::kept_back(self.mkdir_local(rec)?, words.as_deref()));
         }
         if self.under_whole_delete(rec)? {
             return Ok(Decision::Wait(None));

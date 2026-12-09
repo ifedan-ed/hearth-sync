@@ -128,7 +128,14 @@ pub fn classify_remote(e: &RemoteError) -> Failure {
             api.details.reason.clone().unwrap_or(msg),
         ),
         ErrorCode::HashMismatch => Failure::WaitForChange(ProblemKind::HashMismatch, msg),
-        ErrorCode::MountRoot | ErrorCode::CrossStorage | ErrorCode::Crypt => {
+        // `kept_folder` reaches here only from a step that does not bring
+        // the item back itself: a delete is made again on the device and a
+        // move undone where they are refused (`Engine::kept_deletes`,
+        // `Engine::refused_moves`).
+        ErrorCode::MountRoot
+        | ErrorCode::CrossStorage
+        | ErrorCode::Crypt
+        | ErrorCode::KeptFolder => {
             Failure::WaitForChange(ProblemKind::Refused, format!("{:?}: {msg}", api.code))
         }
         // 8.1: this device has sent `X-Hearth-Epoch` before and a write

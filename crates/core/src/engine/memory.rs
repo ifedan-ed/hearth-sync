@@ -153,6 +153,7 @@ impl<S: Store> Engine<S> {
             mismatches,
             refused,
             refused_moves,
+            kept_deletes,
             refused_against_held_rights,
             swap_refused,
             split_deletes,
@@ -191,12 +192,13 @@ impl<S: Store> Engine<S> {
             ignored,
             ignored_names,
         ];
-        let of_hearth: [&mut dyn Keyed<NodeId>; 9] = [
+        let of_hearth: [&mut dyn Keyed<NodeId>; 10] = [
             lock_ends,
             lock_ended,
             mismatches,
             refused,
             refused_moves,
+            kept_deletes,
             refused_against_held_rights,
             swap_refused,
             split_deletes,
@@ -289,6 +291,7 @@ mod tests {
             e.lock_ends.insert(n, 1);
             e.lock_ended.insert(n);
             e.refused_moves.insert(n, change.clone());
+            e.kept_deletes.insert(n, None);
             e.refused_against_held_rights.insert(n, change.clone());
             e.swap_refused.insert(n);
             e.split_deletes.insert(n);
@@ -333,6 +336,7 @@ mod tests {
         note(e.lock_ends.contains_key(&n), "lock_ends");
         note(e.lock_ended.contains(&n), "lock_ended");
         note(e.refused_moves.contains_key(&n), "refused_moves");
+        note(e.kept_deletes.contains_key(&n), "kept_deletes");
         note(
             e.refused_against_held_rights.contains_key(&n),
             "refused_against_held_rights",
@@ -364,7 +368,7 @@ mod tests {
         // Node 8 was listed against node 7, which is gone.
         let mut kept = remembers(&e, NodeId(8));
         kept.sort_unstable();
-        assert_eq!(kept.len(), 23, "{kept:?}");
+        assert_eq!(kept.len(), 24, "{kept:?}");
         assert!(!kept.contains(&"blocked_on"));
     }
 
@@ -405,7 +409,7 @@ mod tests {
                 "unread",
             ]
         );
-        assert_eq!(remembers(&e, NodeId(8)).len(), 24);
+        assert_eq!(remembers(&e, NodeId(8)).len(), 25);
         assert!(!e.aborts_answered.contains(&OpId(3)));
         assert!(!e.awaiting_echo.contains_key(&OpId(3)));
         assert!(!e.after_abort.contains_key(&OpId(3)));
@@ -434,6 +438,7 @@ mod tests {
                 "blocked_on",
                 "circle_refused_first",
                 "clash_not_decided",
+                "kept_deletes",
                 "lock_ended",
                 "lock_ends",
                 "mass_agreed",
