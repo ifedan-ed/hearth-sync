@@ -65,17 +65,24 @@ def sha(data):
 # A block of streamed content (`stream_content`): large enough that the
 # generator's per-call cost is small, small enough to hold.
 STREAM_BLOCK = 4 << 20
+# The compressible content's repeated pattern is drawn from 16 letters: a
+# pattern of random bytes looks incompressible to btrfs's entropy check
+# (it samples the bytes' spread, not their repeats) and is stored whole.
+LETTERS16 = bytes(0x41 + (i & 15) for i in range(256))
 
 
 def stream_content(ident, size, compressible):
     """The bytes of generated content number `ident`, `size` long, in
     blocks: for files too large to hold (the big stage's 20 GiB). With
-    `compressible`, each MiB is a quarter of random bytes and three
-    quarters of a 4 KiB random pattern repeated: every byte still moves
+    `compressible`, each 128 KiB is a quarter of random bytes and three
+    quarters of a 4 KiB pattern of 16 letters repeated: every byte still moves
     over the wire, is hashed and is cut by the chunker, but a compressing
     file system (the bench machine's btrfs, zstd) stores about a third of it, so
-    the three copies of a 50 GiB folder fit its disk. The pattern is not
-    one repeat for the whole file: each MiB draws its own."""
+    the three copies of a 50 GiB folder fit its disk. The quarter is
+    spread over every 128 KiB (btrfs's compressed extent), not put at
+    the head of each MiB: an extent of random bytes at a file's start
+    makes btrfs give up compressing the whole file. The pattern is not
+    one repeat for the whole file: each 128 KiB draws its own."""
     seed = int.from_bytes(hashlib.sha256(b"hearth-e2e-stream:%d" % ident).digest(), "big")
     gen = random.Random(seed)
     left = size
@@ -86,11 +93,11 @@ def stream_content(ident, size, compressible):
         else:
             out = bytearray()
             while len(out) < n:
-                m = min(1 << 20, n - len(out))
-                head = min(256 << 10, m)
+                m = min(128 << 10, n - len(out))
+                head = min(32 << 10, m)
                 out += gen.randbytes(head)
                 if m > head:
-                    pattern = gen.randbytes(4096)
+                    pattern = gen.randbytes(4096).translate(LETTERS16)
                     out += (pattern * ((m - head) // 4096 + 1))[: m - head]
             yield bytes(out)
         left -= n
@@ -1022,11 +1029,12 @@ class Run:
         done = {"kill-a": 0, "kill-b": 0, "cut": 0}
         for fault in plan:
             device = b if fault == "kill-b" else a
-            deadline = time.time() + 600
             # Up to date with nothing in flight for ten looks in a row (five
             # seconds): the transfers are over, and no fault can land in one.
+            # No shorter limit than `until`: a first scan of 50 GiB hashes
+            # for many minutes before the first transfer starts.
             idle = 0
-            while time.time() < deadline and time.time() < until and idle < 10:
+            while time.time() < until and idle < 10:
                 s = device.status()
                 if s and s["in_flight"] > 0:
                     break
@@ -1284,6 +1292,8 @@ class Run:
         done = self.transfer_faults(a, b, relay_a, self.args.bulk_kills, self.args.bulk_cuts,
                                     t0 + timeout, own=(("big",), ()), check=False,
                                     relays=[relay_a, relay_b])
+        if done["kill-a"] == 0 or done["cut"] == 0:
+            raise Failure("big: the transfers ended before a kill and a cut could land in them: %s" % done)
         snap = self.settle([a, b], timeout=timeout)
         size = sum(os.path.getsize(os.path.join(a.root, p)) for p in snap[0])
         log("big: %d files, %.2f GiB equal by SHA-256 on both machines and to the script's record "
