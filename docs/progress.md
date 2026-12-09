@@ -2,6 +2,45 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-09: phase 2, Linux at full size (branch phase2)
+
+Phase 2 of Hearth's docs/plans/sync-real-folders.md, on main 4478f3f.
+Nothing removed by the simplification comes back.
+
+Done:
+
+- What was open from phase 1: the mass-removal question is asked once a
+  run (the batches carry the one answer); the six failing seeds of the
+  fresh range shrunk, classed and archived (docs/sim-findings.md: one was
+  the engine's own I8 check, fixed; five are for the lead, none an
+  engine fault by the rules as decided); the disk-full and clock stages
+  pass on the head; the three sabotage runs end with exit 1 as they must
+  (a delete, an edit and a mass delete behind the script's back, each
+  caught); the mutation check ran on c79a0c0 (every mutant caught as
+  meant; figures below).
+- Block transfer in the engine (contract 21; engine/exec/blocks.rs):
+  uploads send only the chunks Hearth lacks, downloads take every chunk
+  the device's earlier version holds and fetch the rest as joined
+  ranges; schema 21 marks a block session's transfer; the remote crate
+  speaks the six requests; the simulated Hearth offers blocks in half
+  the generated runs (`hearth blocks`), and the model reads scenarios
+  without the line.
+- Resume both ways: block and whole uploads resume from Hearth's status
+  after a kill, downloads from their temporary file (the big stage kills
+  and reboots during every kind of transfer).
+- Bandwidth limits (`hearth-sync limits`, one setting each), and
+  `Expect: 100-continue` on file bodies of 1 MiB or more.
+- 200,000 files: a status no longer reads every node (it starved the
+  engine for over half an hour), and the first scan no longer flushes
+  before each file it hashes.
+- After an outage, what waited only for Hearth to answer goes at once;
+  a new file's block cut after a restart is settled once, not at every
+  piece.
+- The systemd user unit (crates/cli/systemd/hearth-sync.service).
+- tools/e2e: the big stage (phase 2's proof, with a container as the
+  second machine), the scale stage, the soak stage; content streamed for
+  files too large to hold.
+
 ## 2026-12-08: phase 1, the Linux client on today's engine (branch client-phase1)
 
 Phase 1 of Hearth's docs/plans/sync-real-folders.md: `client-int` (with

@@ -1023,10 +1023,14 @@ class Run:
         for fault in plan:
             device = b if fault == "kill-b" else a
             deadline = time.time() + 600
-            while time.time() < deadline and time.time() < until:
+            # Up to date with nothing in flight for ten looks in a row (five
+            # seconds): the transfers are over, and no fault can land in one.
+            idle = 0
+            while time.time() < deadline and time.time() < until and idle < 10:
                 s = device.status()
                 if s and s["in_flight"] > 0:
                     break
+                idle = idle + 1 if s and s["state"] == "up_to_date" else 0
                 time.sleep(0.5)
             else:
                 log("bulk: %s found nothing in flight; the transfers are done" % device.name)
@@ -1286,7 +1290,7 @@ class Run:
             "after %.0f s (%s; %d reboots of b; a sent %.2f GiB, b received %.2f GiB)" % (
                 len(snap[0]), size / (1 << 30), time.time() - t0, done, getattr(b, "reboots", 0),
                 relay_a.upstream_bytes / (1 << 30), relay_b.downstream_bytes / (1 << 30)))
-        self.big_progress("50 GB both machines equal", snap)
+        self.big_progress("%.2f GiB equal on both machines" % (size / (1 << 30)), snap)
 
         # A 10 GiB folder renamed: one request, no transfer.
         marks = [self.trace_mark(d) for d in (a, b)]
@@ -1299,9 +1303,9 @@ class Run:
         writes_b = {n: c for n, c in cb.items() if n in self.WRITES}
         sent = relay_a.upstream_bytes - bytes0[0]
         got = relay_b.downstream_bytes - bytes0[1]
-        log("big: the 10 GiB folder renamed in %.0f s: a's writes %s, b's writes %s, b's reads %s; "
-            "%d bytes up from a, %d bytes down to b" % (time.time() - t1, writes_a, writes_b,
-                                                        cb.get("read", 0), sent, got))
+        log("big: the %.1f GiB folder renamed in %.0f s: a's writes %s, b's writes %s, b's reads %s; "
+            "%d bytes up from a, %d bytes down to b" % (large[2][1] / (1 << 30), time.time() - t1,
+                                                        writes_a, writes_b, cb.get("read", 0), sent, got))
         if writes_a != {"move": 1} or writes_b or cb.get("read", 0) or cb.get("manifest", 0):
             raise Failure("big: a folder rename cost more than one request: a %s, b %s %s"
                           % (writes_a, writes_b, mb))
@@ -1348,7 +1352,9 @@ class Run:
             (total // 20) / (1 << 30), done, time.time() - t3))
 
         # The last word: both restarted, every file hashed on both, and
-        # Hearth's own copy of every file.
+        # Hearth's own copy of every file. Peak memory before the restart:
+        # a new process starts its count again.
+        peak = (self.peak_memory(a), b.peak_memory() if isinstance(b, DockerDevice) else -1)
         for d in (a, b):
             d.stop()
             d.start()
@@ -1356,9 +1362,8 @@ class Run:
         self.check_hearth_storage(snap[0])
         size = sum(os.path.getsize(os.path.join(a.root, p)) for p in snap[0])
         log("big: passed: %d files (%.2f GiB) equal on both machines, on Hearth and to the "
-            "script's record; %.0f s in all; peak memory a %d MiB, b %d MiB" % (
-                len(snap[0]), size / (1 << 30), time.time() - t0,
-                self.peak_memory(a), b.peak_memory() if isinstance(b, DockerDevice) else -1))
+            "script's record; %.0f s in all; peak memory before the last restart a %d MiB, "
+            "b %d MiB" % (len(snap[0]), size / (1 << 30), time.time() - t0, peak[0], peak[1]))
 
     def big_progress(self, what, snap):
         """A line for the coordinator's report, in the run's log."""
