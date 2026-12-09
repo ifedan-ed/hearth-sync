@@ -1029,16 +1029,21 @@ class Run:
         done = {"kill-a": 0, "kill-b": 0, "cut": 0}
         for fault in plan:
             device = b if fault == "kill-b" else a
-            # Up to date with nothing in flight for ten looks in a row (five
-            # seconds): the transfers are over, and no fault can land in one.
-            # No shorter limit than `until`: a first scan of 50 GiB hashes
-            # for many minutes before the first transfer starts.
+            # Both devices up to date with nothing in flight for ten looks in
+            # a row (five seconds): the transfers are over, and no fault can
+            # land in one. One device alone at rest says nothing: the
+            # receiver rests while the sender is still hashing. No shorter
+            # limit than `until`: a first scan of 50 GiB hashes for many
+            # minutes before the first transfer starts.
+            other = a if device is b else b
             idle = 0
             while time.time() < until and idle < 10:
                 s = device.status()
                 if s and s["in_flight"] > 0:
                     break
-                idle = idle + 1 if s and s["state"] == "up_to_date" else 0
+                o = other.status()
+                rest = all(x and x["state"] == "up_to_date" and x["in_flight"] == 0 for x in (s, o))
+                idle = idle + 1 if rest else 0
                 time.sleep(0.5)
             else:
                 log("bulk: %s found nothing in flight; the transfers are done" % device.name)
