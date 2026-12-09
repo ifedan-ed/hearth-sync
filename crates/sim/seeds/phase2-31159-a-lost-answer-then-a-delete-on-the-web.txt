@@ -1,0 +1,44 @@
+# found: quick seed 31159 (fresh range 31000-31399, shrunk), on phase2 c5c1734: Desk's replace of d2/f5.txt (c14) lands but its answer is lost; the web then deletes the file. The removal marker says nothing of the content, so the device cannot tell whether the delete came before its write (refused) or after; it keeps c14 (8.5: nothing settled), which puts it back. The world and the engine pass.
+# open: the model alone finds I7 (c14 back after a person deleted it having seen it); a question for the lead and the contract (docs/sim-findings.md, phase 2).
+# outcome: I7 convergence and quiescence[Model] @"d2/f5.txt"
+# status: open
+hearth-sync-scenario 2
+seed 31159
+device "Lap" apfs -18000
+device "Desk" apfs -18000
+---
+web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+web create "d2/f4.txt" c1
+web create "d2/f5.txt" c2
+web create "d1/f6.txt" c3
+settle
+fault "Lap" offline
+"Desk" edit "d2/f4.txt" c4
+"Desk" rename "d2/f4.txt" "d3/Budget (conflict Lap, 2026-11-24 14.03.22 2).xlsx"
+"Lap" edit "d2/f4.txt" c5
+"Lap" rename "d2/f4.txt" "d1/f7.txt"
+"Lap" edit "d1/f6.txt" c6
+web delete "d2/f5.txt"
+web create "d2/f5.txt" c7
+"Lap" edit "d1/f6.txt" c8
+"Lap" rename "d1/f6.txt" "d2/\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}"
+"Desk" edit "d1/f6.txt" c10
+fault "Lap" online
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+settle
+admin restart
+"Desk" edit "d2/f4.txt" c11
+fault "Desk" stall 1
+"Desk" edit "d2/f4.txt" c12
+"Desk" edit "d2/f5.txt" c13
+fault "Desk" lose-answer 1
+"Desk" edit "d2/f5.txt" c14
+web delete "d2/f5.txt"

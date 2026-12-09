@@ -1,0 +1,53 @@
+# found: quick seed 31061 (fresh range 31000-31399, shrunk), on phase2 c5c1734: the share Team leaves, Desk (offline) removes its folder and makes a new empty Team, and the share comes back; Desk takes the new folder as the share's. The model passes.
+# open: the world alone finds I10 (not listed mount_place_taken under the rulings on E49, E62 and of 2026-12-02); for the lead (docs/sim-findings.md, phase 2).
+# outcome: I10[World] @"Team"
+# status: open
+hearth-sync-scenario 2
+seed 31061
+device "Lap" ntfs -18000
+device "Desk" apfs +46800
+mount "Team" trash=yes versions=yes perms=1 at-start=no kind=share
+---
+web mkdir "COM\u{b9}"
+web create "team/f8.txt" c9
+admin share-arrive "Team"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+web create "Team/README" c14
+web create "Team/readme" c15
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+settle
+"Desk" rename "f11.txt/REPORT.PDF" "f11.txt/f12.txt"
+admin share-leave "Team"
+fault "Desk" offline
+"Desk" delete "Team"
+"Desk" mkdir "Team"
+admin share-arrive "Team"

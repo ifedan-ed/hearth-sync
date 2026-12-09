@@ -1,0 +1,21 @@
+# found: quick seed 31091 (fresh range 31000-31399, shrunk), on phase2 c5c1734: after a restore and a delete on the web, Desk makes d1/f3.txt again with its version while Lap, which has not yet read the feed, keeps the same version as a conflict copy. Each device acts on what it knows; the model passes.
+# open: the world alone finds I9 (a conflict copy equal to the file another device made in the same moment); for the lead (docs/sim-findings.md, phase 2).
+# outcome: I9[World] @"d1/f3 (conflict Lap, 2026-11-25 19.33.22).txt"
+# status: open
+hearth-sync-scenario 2
+seed 31091
+device "Lap" apfs +19800
+device "Desk" ext4 +3600
+device "Phone-1" apfs -18000
+---
+web mkdir "d1"
+web create "f2.txt" c1
+web create "d1/f3.txt" c2
+web create "d1/f4.txt" c3
+web create "d1/f5.txt" c4
+settle
+admin backend-edit "d1/f3.txt" c5
+web create "d1/f4.txt" c6
+admin restore
+web mkdir "d1/f4.txt"
+web delete "d1/f3.txt"

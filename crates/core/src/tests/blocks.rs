@@ -9,6 +9,7 @@ use crate::config::Config;
 use crate::engine::{Event, StepOutcome};
 use crate::names::LocalPath;
 use crate::remote::BlocksLimits;
+use crate::store::Store;
 use crate::testkit::remote::Fault;
 
 /// The contract's limits (21.2).
@@ -256,3 +257,35 @@ fn a_crash_between_any_two_steps_of_a_block_transfer_converges() {
         assert_eq!(w.fs.user_files().len(), 1, "no conflict copy, k {k}");
     }
 }
+
+/// The big stage's large files after a kill: a new file's upload by
+/// blocks, planned before a restart, is settled once (E84: it may have
+/// been sent before) and then cut piece by piece with no further feed
+/// round; each piece waited for one of its own, and backed off.
+#[test]
+fn a_new_files_cut_after_a_restart_waits_for_one_feed_round() {
+    let (cfg, limits) = small_blocks();
+    let mut w = World::new(9340, VolumeRules::LINUX);
+    w.remote.limits.chunk_min = 1;
+    w.remote.limits.blocks = Some(limits);
+    let mut e = Engine::new(MemStore::new(), cfg.clone()).expect("ok");
+    settle(&mut w, &mut e);
+    let body = noise(11, 3 << 20);
+    w.fs.write(&["new.bin"], &body);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let mut steps = 0;
+    while e.store().ops().expect("ok").is_empty() {
+        let _ = e.step(&mut w.env()).expect("ok");
+        steps += 1;
+        assert!(steps < BOUND);
+    }
+    // The restart: every planned upload may have been sent before.
+    let mut e = Engine::new(e.into_store(), cfg.clone()).expect("ok");
+    let mark = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.remote.read_path(&["new.bin"]), Some(body));
+    let rounds = asked(&w, mark, "changes");
+    assert!(rounds <= 4, "{rounds} feed reads for one upload of 12 pieces");
+}
+

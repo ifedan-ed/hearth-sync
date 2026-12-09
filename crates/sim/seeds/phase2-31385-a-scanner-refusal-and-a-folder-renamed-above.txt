@@ -1,0 +1,36 @@
+# found: quick seed 31385 (fresh range 31000-31399, shrunk), on phase2 c5c1734: Lap's upload is refused scan_unavailable; Desk then renames a folder above the file. The engine keeps the listing until R46's slow timer (docs/decisions.md's table: the slow timer or a change of the item); the world and the model hold the refusal on the old path, so at the new one they find it untrue.
+# open: the world and the model find I10 and I8; the simulated refusal stands on a path where a scanner's stands on the server; for the lead (docs/sim-findings.md, phase 2).
+# outcome: I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"d16/level-653/level-913/level-758/level-373/f20.txt/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197/level-610/level-843/level-597/level-88/level-947/level-63/level-558/deep.txt"
+# status: open
+hearth-sync-scenario 2
+seed 31385
+device "Lap" apfs -18000
+device "Desk" apfs -18000
+---
+"Desk" mkdir "d15"
+"Desk" mkdir "d15/level-653"
+"Desk" mkdir "d15/level-653/level-913"
+"Desk" mkdir "d15/level-653/level-913/level-758"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197/level-610"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197/level-610/level-843"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197/level-610/level-843/level-597"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197/level-610/level-843/level-597/level-88"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197/level-610/level-843/level-597/level-88/level-947"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197/level-610/level-843/level-597/level-88/level-947/level-63"
+"Desk" mkdir "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197/level-610/level-843/level-597/level-88/level-947/level-63/level-558"
+"Desk" create "d15/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197/level-610/level-843/level-597/level-88/level-947/level-63/level-558/deep.txt" c12
+"Lap" rename "d15" "d16"
+settle
+admin refuse "d16/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197/level-610/level-843/level-597/level-88/level-947/level-63/level-558/deep.txt" scan_unavailable
+"Lap" edit "d16/level-653/level-913/level-758/level-373/level-275/level-9/level-576/level-481/level-946/level-636/level-594/level-18/level-197/level-610/level-843/level-597/level-88/level-947/level-63/level-558/deep.txt" c21
+"Desk" rename "d16/level-653/level-913/level-758/level-373/level-275" "d16/level-653/level-913/level-758/level-373/f20.txt"

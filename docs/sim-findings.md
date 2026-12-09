@@ -25,6 +25,53 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The fresh range 31000 to 31399 on phase2 (2026-12-09)
+
+Six seeds of the 400 failed, on main 7bb5832 and on the phase 2 branch
+alike. Each was shrunk and is archived in crates/sim/seeds/ (the
+`phase2-` files). One was the engine's own check; none is an engine
+fault by the rules as decided; five wait for the lead.
+
+- 31239 (fixed, the engine's I8 check): a file replaced on the device by
+  another while Hearth's is locked. The new file waits for the place the
+  locked one still holds on Hearth, which the one listing names; the
+  world and the model agree. The engine's own I8 function counted the
+  new file as unconverged; it now counts a new item at the place a
+  listed item still holds on Hearth as covered by that listing.
+- 31091 (the world alone, I9): after a restore and a delete on the web,
+  Desk makes d1/f3.txt again with its version while Lap, which has not
+  yet read the feed, keeps the same version as a conflict copy. Each
+  device acts on what it knows then; the model passes. The world counts
+  a conflict copy equal to a file another device made in the same
+  moment.
+- 31071 (the world alone, I8): the state database is lost, and the
+  person renames a file before the engine has read the folder again.
+  With no record of the move both names are kept: after a lost database
+  nothing is deleted. The model passes; the world reads it as a move
+  undone.
+- 31061 (the world alone, I10): the share Team leaves, Desk (offline)
+  removes its folder and makes a new, empty Team, and the share comes
+  back. Desk takes the new folder as the share's. The model passes; the
+  world reads the rulings on E49, E62 and of 2026-12-02 as asking for
+  `mount_place_taken`. For the lead: which reading holds for an empty
+  folder put where the person removed the share's own.
+- 31159 (the model alone, I7): Desk's replace of d2/f5.txt lands but its
+  answer is lost; the web then deletes the file. A removal marker says
+  nothing of the content, and a replace carries `If-Match`, so the
+  device cannot tell whether the delete came first (its write refused)
+  or second; it keeps its content (8.5: nothing is settled), which puts
+  it back. The model takes the delete as made after the content was
+  seen. For the lead and the contract (a marker's last hash would
+  settle it).
+- 31385 (the world and the model, I10 and I8): Lap's upload is refused
+  `scan_unavailable`, then Desk renames a folder above the file. The
+  engine keeps the listing until R46's slow timer, as docs/decisions.md's
+  table of listings says (the slow timer, or a change of the item). The
+  simulated refusal stands on a path, so after the rename the world and
+  the model find the reason untrue at the new one; a scanner's refusal
+  is the server's, not the path's. For the lead: the world's refusal
+  could follow the entry.
+
 ## The mass-change guard rewritten (engine core-fix 6f067cd, model-fix 507f926; sim-final dcd8fc1 and after)
 
 - M6 (mass-guard/mg-1 and mg-5, the model alone): the model's R1 line is

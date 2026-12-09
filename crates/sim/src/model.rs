@@ -245,7 +245,13 @@ pub fn model_view(sc: &Scenario) -> ModelView {
             other => ops.push(other.clone()),
         }
     }
-    let view = Scenario { ops, ..sc.clone() };
+    // Block transfer is how bytes move, nothing a person or Hearth sees
+    // differently: the model reads the scenario without it.
+    let view = Scenario {
+        ops,
+        blocks: false,
+        ..sc.clone()
+    };
     match ms::Scenario::parse(&view.to_text()) {
         Ok(s) => ModelView::Reads(s),
         Err(e) => ModelView::Unreadable(format!("{e:?}")),

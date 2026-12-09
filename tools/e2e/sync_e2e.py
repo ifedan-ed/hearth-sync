@@ -532,7 +532,10 @@ class DockerDevice(Device):
         super().__init__(name, binary, work, url, env)
         self.image = image
         self.container = "hearth-e2e-%s-%d" % (name, os.getpid())
+        # The client's home is its owner's alone (it refuses one others
+        # can enter); made here because the container mounts it.
         os.makedirs(self.home, exist_ok=True)
+        os.chmod(self.home, 0o700)
         self.log_path = os.path.join(self.home, "run.log")
         self.reboots = 0
 
@@ -714,7 +717,7 @@ class Run:
             # device beside its log (in its home on another machine, the
             # one folder of the script's it sees besides its own).
             where = os.path.join(self.work, name + "-home") if image else self.work
-            os.makedirs(where, exist_ok=True)
+            os.makedirs(where, mode=0o700, exist_ok=True)
             env = dict(env or {}, HEARTH_SYNC_TRACE=os.path.join(where, name + ".trace"))
         if image:
             d = DockerDevice(name, os.path.abspath(self.args.bin), self.work, url or self.args.url,

@@ -47,6 +47,16 @@ Choices with lasting effect, and why. Newest first.
   script, a desktop app) starved the engine for over half an hour before
   it had read its own folder. The full observation stays for the
   folders list and the checks.
+- What waited only for Hearth to answer goes at once when it answers
+  again (`Engine::lost_ops`). An operation whose request got no answer,
+  and the retries that follow it while the feed that settles it (8.5)
+  cannot be read, each raised its own backoff: after a few cuts of the
+  line in the bulk and big stages, uploads waited up to five minutes
+  each after the line was back. Now, when the engine's own reads go
+  through again after they too had failed, those operations are tried
+  at the next step. An operation Hearth answered "later" (429, 503 with
+  `Retry-After`) keeps its time, and a request that alone keeps failing
+  while the reads go through keeps its backoff (no fast loop).
 - The systemd user unit is `crates/cli/systemd/hearth-sync.service`.
 - The 50 GiB proof runs device b in a container on the bench machine (its own
   processes, mounts and network-facing line through its own relay; the

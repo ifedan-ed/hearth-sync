@@ -232,6 +232,13 @@ impl<S: Store> Engine<S> {
     }
 
     fn remote_ok(&mut self) {
+        // Hearth answers again after the engine's own reads had failed:
+        // what failed for want of an answer meanwhile goes at once. A
+        // request that alone keeps failing while the reads go through
+        // never sets this, so it keeps its backoff.
+        if self.remote_attempt > 0 && !self.lost_ops.is_empty() {
+            self.retry_lost_now = true;
+        }
         self.remote_attempt = 0;
         self.remote_retry_at = None;
     }

@@ -1,0 +1,31 @@
+# found: quick seed 31071 (fresh range 31000-31399, shrunk), on phase2 c5c1734: the state database is lost, and the person renames a file Hearth holds before the engine has paired it; with no record of the move, both names are kept (nothing is deleted after a lost database). The model passes.
+# open: the world alone finds I8 (a person's move undone); for the lead (docs/sim-findings.md, phase 2).
+# outcome: I8[World]
+# status: open
+hearth-sync-scenario 2
+seed 31071
+device "Lap" ntfs +3600
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+mount "Team (2)" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+fault "Lap" in-use "f4.txt"
+web mkdir "d9"
+fault "Lap" in-use-end "f4.txt"
+confirm "Lap"
+confirm "Lap"
+confirm "Lap"
+confirm "Lap"
+confirm "Lap"
+confirm "Lap"
+settle
+"Lap" delete "f4.txt"
+"Lap" create "f4.txt" c8
+"Lap" mkdir "Team/d10"
+"Lap" edit "Team/\u{1f600}.txt" c9
+fault "Lap" db-deleted
+"Lap" rename "d9" "D9"
+fault "Lap" network-change
+web create "d1/f11.txt" c10
+"Lap" retype "a>b" c11
+fault "Lap" drop 1
+"Lap" rename "f4.txt" "f12.txt"

@@ -1,0 +1,11 @@
+# found: quick seed 31239 (fresh range 31000-31399, shrunk), on phase2 c79a0c0: a file replaced on the device by another while Hearth's is locked; the new file waits for the place the locked one holds on Hearth, and only the engine's own I8 check counted it as unconverged.
+# fixed: guarantees.rs counts a new item at the place a listed item still holds on Hearth as covered by that listing (phase2 c5c1734).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 31239
+device "Lap" apfs +19800
+---
+web create "f4.txt" c2
+admin refuse "f4.txt" locked
+"Lap" retype "f4.txt" c11

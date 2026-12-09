@@ -143,6 +143,10 @@ struct Fail {
     /// A 423's lock with a known end (`details.lock.until`, in Hearth's
     /// microseconds): the item is tried once more then (R46).
     lock_until_us: Option<i64>,
+    /// No answer came (`RemoteError::Lost`): the operation waits out the
+    /// outage, and is tried at once when Hearth answers again
+    /// (`Engine::lost_ops`).
+    lost: bool,
     /// The disk refused the step because another program holds the item
     /// open (`FsError::InUse`): counted, and listed `in_use` at the
     /// second such failure in a row (`IN_USE_BEFORE_LISTING`).
@@ -166,6 +170,7 @@ impl Fail {
             refusal: false,
             epochs_owed: false,
             lock_until_us: None,
+            lost: false,
             in_use: false,
             no_permission: false,
         }
@@ -184,6 +189,7 @@ impl Fail {
             .code()
             .is_some_and(crate::failure::refuses_the_assumed_state);
         f.mount_down = super::remote_sync::mount_named_down(e);
+        f.lost = matches!(e, RemoteError::Lost(_));
         if let RemoteError::Api(a) = e {
             f.epochs_owed = a.code == ErrorCode::PreconditionRequired
                 && a.details.condition.as_deref() == Some("epoch");
@@ -610,6 +616,7 @@ impl<S: Store> Engine<S> {
         self.mismatches.remove(&op.node);
         self.refused.remove(&op.node);
         self.in_use.remove(&op.node);
+        self.lost_ops.remove(&op.id);
         // A removal the person let go on is done: the answer speaks for
         // nothing later of the node.
         self.mass_agreed.remove(&op.node);
@@ -1044,6 +1051,16 @@ impl<S: Store> Engine<S> {
                 );
                 let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
                 op.next_try_ns = Some(now.saturating_add(ms * 1_000_000));
+                // A lost answer waits out the outage only: when Hearth
+                // answers again the operation goes at once, and so do the
+                // retries that follow it while the feed that settles it
+                // cannot be read (8.5). One Hearth answered with "later"
+                // (429, 503 with `Retry-After`) keeps its time.
+                if f.lost {
+                    self.lost_ops.insert(op.id);
+                } else if after_s.is_some() {
+                    self.lost_ops.remove(&op.id);
+                }
                 self.commit(vec![Write::PutOp(op)])?;
             }
             Failure::WaitForChange(kind, why) => {
@@ -3280,7 +3297,21 @@ impl<S: Store> Engine<S> {
         // device's own file, adopted with no transfer (3.5's creation row,
         // the state of a lost database), never created again to be
         // refused 409 `exists`.
-        if op.kind == OpKind::UploadNew && op.state == OpState::Planned && op.attempt > 0 {
+        // A block upload's cut runs over many steps before anything is sent
+        // (`blocks`): once the creation was settled at its first step,
+        // nothing went out since, so it is not settled again at each piece
+        // (each would wait for a feed round of its own, and back off: the
+        // big stage's large files after a kill). A start loses the cut, so
+        // a restart still settles first.
+        let mid_cut = self
+            .runtime
+            .get(&op.id)
+            .is_some_and(|rt| rt.blocks.is_some());
+        if op.kind == OpKind::UploadNew
+            && op.state == OpState::Planned
+            && op.attempt > 0
+            && !mid_cut
+        {
             if let Some(settled) = self.settle_creation_before_sending(&op, &rec, Kind::File)? {
                 return Ok(settled);
             }

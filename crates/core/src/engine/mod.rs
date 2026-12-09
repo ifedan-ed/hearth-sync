@@ -639,6 +639,16 @@ pub struct Engine<S: Store> {
     /// A network change was reported: operations that back off are tried
     /// at the next step.
     retry_ops_now: bool,
+    /// Operations whose latest failure was a lost answer (no answer from
+    /// Hearth, a cut line). When Hearth answers the engine's own reads
+    /// again after they too had failed, these are tried at the next step
+    /// instead of at the end of their backoff (`retry_lost_now`); ones
+    /// Hearth itself told to wait are not among them. In memory: after a
+    /// start every operation is tried at once anyway.
+    lost_ops: BTreeSet<OpId>,
+    /// Hearth answered again after an outage: `lost_ops` go at the next
+    /// step.
+    retry_lost_now: bool,
 }
 
 impl<S: Store> Engine<S> {
@@ -725,6 +735,8 @@ impl<S: Store> Engine<S> {
             next_space_check_ns: None,
             timeline: timeline::Timeline::default(),
             retry_ops_now: false,
+            lost_ops: BTreeSet::new(),
+            retry_lost_now: false,
         })
     }
 
@@ -783,6 +795,7 @@ impl<S: Store> Engine<S> {
             return Ok(StepOutcome::Paused(p.clone()));
         }
         self.retry_ops_now_if_asked(self.timeline.now(env.clock))?;
+        self.retry_lost_ops_if_asked(self.timeline.now(env.clock))?;
         let worked = match self.stage {
             Stage::Root => self.start_root(env)?,
             Stage::Recover => self.start_recover(env)?,
@@ -1810,6 +1823,25 @@ impl<S: Store> Engine<S> {
     /// backs off is tried at this step. A clock set back needs nothing
     /// here: every timer is on the timeline, which no setting of the clock
     /// moves (`timeline`, E65).
+    /// After an outage: the operations that waited only for Hearth to
+    /// answer again (`lost_ops`) are tried now; any other's time stands.
+    fn retry_lost_ops_if_asked(&mut self, now: i64) -> EngineResult<()> {
+        if !std::mem::take(&mut self.retry_lost_now) {
+            return Ok(());
+        }
+        let lost = std::mem::take(&mut self.lost_ops);
+        let mut b = Vec::new();
+        for id in lost {
+            if let Some(mut op) = self.store.op(id)?
+                && op.next_try_ns.is_some_and(|t| t > now)
+            {
+                op.next_try_ns = None;
+                b.push(Write::PutOp(op));
+            }
+        }
+        self.commit(b)
+    }
+
     fn retry_ops_now_if_asked(&mut self, now: i64) -> EngineResult<()> {
         if !self.retry_ops_now {
             return Ok(());

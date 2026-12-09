@@ -126,6 +126,8 @@ impl<S: Store> Engine<S> {
             next_space_check_ns: _,
             timeline: _,
             retry_ops_now: _,
+            // The outage's end: a switch.
+            retry_lost_now: _,
             // Mounts to read: a mount whose past is void is read anyway.
             wake: _,
             // By mount or owner, about Hearth now.
@@ -172,6 +174,7 @@ impl<S: Store> Engine<S> {
             swap_refusal,
             after_abort,
             awaiting_echo,
+            lost_ops,
         } = self;
         // The records of the nodes listed against an item go with it: the
         // planner answers alike for a holder that is gone and for none,
@@ -207,8 +210,13 @@ impl<S: Store> Engine<S> {
         ];
         let of_the_plan: [&mut dyn Keyed<NodeId>; 4] =
             [blocked_on, plan_listed, clash_not_decided, rest_woken];
-        let of_operations: [&mut dyn Keyed<OpId>; 4] =
-            [aborts_answered, swap_refusal, after_abort, awaiting_echo];
+        let of_operations: [&mut dyn Keyed<OpId>; 5] = [
+            aborts_answered,
+            swap_refusal,
+            after_abort,
+            awaiting_echo,
+            lost_ops,
+        ];
         match what {
             Void::Item(n) => {
                 for set in of_the_disk.into_iter().chain(of_hearth).chain(of_the_plan) {
@@ -304,6 +312,7 @@ mod tests {
         e.blocked_on.insert(NodeId(7), NodeId(8));
         e.blocked_on.insert(NodeId(8), NodeId(7));
         for op in [OpId(3), OpId(4)] {
+            e.lost_ops.insert(op);
             e.aborts_answered.insert(op);
             e.awaiting_echo.insert(op, 1);
             e.after_abort
@@ -412,7 +421,9 @@ mod tests {
         assert!(!e.aborts_answered.contains(&OpId(3)));
         assert!(!e.awaiting_echo.contains_key(&OpId(3)));
         assert!(!e.after_abort.contains_key(&OpId(3)));
+        assert!(!e.lost_ops.contains(&OpId(3)));
         assert!(e.aborts_answered.contains(&OpId(4)));
+        assert!(e.lost_ops.contains(&OpId(4)));
         assert!(e.quota_full.contains("ada"), "another mount's owner");
         // Every mount (a new instance): the owners' quotas too.
         e.forget(&Void::HearthPast {
@@ -448,5 +459,96 @@ mod tests {
                 "swap_refused",
             ]
         );
+    }
+
+    /// Phase 2's bulk runs: the operations that failed for want of an
+    /// answer while the line was cut go at once when Hearth answers again
+    /// (each had backed off on its own, up to minutes after a few cuts);
+    /// one Hearth answered "later" keeps its time, and so does a request
+    /// that alone keeps failing while Hearth answers the rest.
+    #[test]
+    fn hearth_answering_again_tries_at_once_what_waited_for_an_answer() {
+        use crate::engine::{Event, StepOutcome};
+        use crate::env::Clock;
+        use crate::names::LocalPath;
+        use crate::store::Store;
+        use crate::testkit::remote::Fault;
+        use crate::testkit::{Settled, run_to_idle};
+        let mut w = World::new(9330, VolumeRules::LINUX);
+        let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX))
+            .expect("valid settings");
+        assert!(matches!(
+            run_to_idle(&mut e, &mut w, 10_000),
+            Ok(Settled::Idle { .. })
+        ));
+        for i in 0..6 {
+            w.fs.write(&[&format!("f{i}.txt")], format!("file {i}").as_bytes());
+        }
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        // The uploads are planned (the plan waits for Hearth's feed, so a
+        // line cut before it plans nothing)...
+        let mut steps = 0;
+        while e.store().ops().expect("ok").is_empty() {
+            let _ = e.step(&mut w.env()).expect("ok");
+            steps += 1;
+            assert!(steps < 10_000);
+        }
+        // ...then the line is cut for a few requests: the uploads' and a
+        // couple of the engine's own reads. The uploads then wait for a
+        // read of the feed that settles them (8.5), and each try of that
+        // raises their backoff, while the reads' own backoff stays short.
+        for _ in 0..8 {
+            w.remote.faults.push_back(Fault::LostBefore);
+        }
+        while !w.remote.faults.is_empty() {
+            let out = e.step(&mut w.env()).expect("ok");
+            if let StepOutcome::Idle { wake_at } = out {
+                let _ = e.wait_remote(&mut w.env(), 0);
+                if let Some(t) = wake_at
+                    && t > w.clock.now_ns()
+                {
+                    w.clock.set(t);
+                }
+            }
+            steps += 1;
+            assert!(steps < 10_000);
+        }
+        assert!(
+            !e.lost_ops.is_empty(),
+            "uploads failed for want of an answer"
+        );
+        let latest = e
+            .store()
+            .ops()
+            .expect("ok")
+            .iter()
+            .filter_map(|o| o.next_try_ns)
+            .max()
+            .expect("operations wait");
+        // Hearth answers again: the engine's next read goes through, and
+        // every upload goes with it, before the operations' own times.
+        let mut steps = 0;
+        while w.remote.files().len() < 6 {
+            let out = e.step(&mut w.env()).expect("ok");
+            if let StepOutcome::Idle { wake_at } = out {
+                let _ = e.wait_remote(&mut w.env(), 0);
+                if let Some(t) = wake_at
+                    && t > w.clock.now_ns()
+                {
+                    w.clock.set(t);
+                }
+            }
+            steps += 1;
+            assert!(steps < 10_000);
+        }
+        assert!(
+            w.clock.now_ns() < latest,
+            "all up before the latest operation's own time: {} >= {latest}",
+            w.clock.now_ns()
+        );
+        assert!(matches!(
+            run_to_idle(&mut e, &mut w, 10_000),
+            Ok(Settled::Idle { .. })
+        ));
     }
 }
