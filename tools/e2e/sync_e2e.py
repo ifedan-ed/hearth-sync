@@ -74,11 +74,13 @@ LETTERS16 = bytes(0x41 + (i & 15) for i in range(256))
 def stream_content(ident, size, compressible):
     """The bytes of generated content number `ident`, `size` long, in
     blocks: for files too large to hold (the big stage's 20 GiB). With
-    `compressible`, each 128 KiB is a quarter of random bytes and three
-    quarters of a 4 KiB pattern of 16 letters repeated: every byte still moves
-    over the wire, is hashed and is cut by the chunker, but a compressing
-    file system (the bench machine's btrfs, zstd) stores about a third of it, so
-    the three copies of a 50 GiB folder fit its disk. The quarter is
+    `compressible`, each 128 KiB is 8 KiB of random bytes and a 4 KiB
+    pattern of 16 letters repeated: every byte still moves over the wire
+    (the API never compresses file bodies), is hashed and is cut by the
+    chunker, and every chunk (512 KiB at least) holds random bytes, so no
+    two are equal; but a compressing file system (the bench machine's btrfs, zstd)
+    stores about a tenth of it, so the three copies of a 50 GiB folder fit
+    its disk beside the machine's other work. The random part is
     spread over every 128 KiB (btrfs's compressed extent), not put at
     the head of each MiB: an extent of random bytes at a file's start
     makes btrfs give up compressing the whole file. The pattern is not
@@ -94,7 +96,7 @@ def stream_content(ident, size, compressible):
             out = bytearray()
             while len(out) < n:
                 m = min(128 << 10, n - len(out))
-                head = min(32 << 10, m)
+                head = min(8 << 10, m)
                 out += gen.randbytes(head)
                 if m > head:
                     pattern = gen.randbytes(4096).translate(LETTERS16)
@@ -1901,6 +1903,11 @@ def main():
     args = p.parse_args()
     if not args.stage:
         args.stage = ["all"]
+    # A stop by SIGTERM (a long run ended early) goes through the same
+    # clean-up as an interrupt: the devices stopped, peers' containers gone.
+    def stop(signum, frame):
+        raise KeyboardInterrupt("SIGTERM")
+    signal.signal(signal.SIGTERM, stop)
     sys.exit(Run(args).main())
 
 
