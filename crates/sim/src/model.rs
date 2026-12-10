@@ -106,7 +106,8 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         // every snapshot), and its restart as the process's end
         // (`SimEvent::Died`, recorded where the runner reboots); a reused number is the disk's own doing, which
         // the model expects of a disk (docs/model-needs.md, a folder's
-        // birth time).
+        // birth time). A refused folder flush changes nothing a person
+        // sees; what the engine does about it shows in its own steps.
         Fault::WatcherOverflow
         | Fault::WatcherMiss
         | Fault::Race(..)
@@ -114,7 +115,8 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         | Fault::PlaceAtCopy(..)
         | Fault::AfterCrash(..)
         | Fault::Reboot(_)
-        | Fault::ReuseNumber => Vec::new(),
+        | Fault::ReuseNumber
+        | Fault::FlushRefused => Vec::new(),
         other => vec![other.clone()],
     }
 }

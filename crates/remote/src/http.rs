@@ -71,6 +71,18 @@ pub(crate) fn body_timeout(len: u64) -> Duration {
     BODY_TIMEOUT_BASE + Duration::from_secs(len / SLOWEST_BYTES_PER_S)
 }
 
+/// The time file content of `len` bytes may take in one direction while
+/// `sharing` requests are under way together on the one line
+/// (`execute_many`): each may have only its share of the slowest line
+/// waited for, so it is given the time of `sharing` times its size. A
+/// request alone is given what `body_timeout` gives (review of
+/// 2026-12-10, M1: four at once were each given the whole line's time,
+/// and on a line below about 57 KiB/s every one of them timed out, was
+/// sent again and timed out again).
+pub(crate) fn shared_body_timeout(len: u64, sharing: u64) -> Duration {
+    body_timeout(len.saturating_mul(sharing.max(1)))
+}
+
 /// Why an address cannot be a Hearth server's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddressError(pub String);
@@ -449,6 +461,19 @@ pub(crate) fn agent(user_agent: &str) -> Agent {
 /// Sends one request and reads its whole answer. An error is text for a
 /// lost answer: the request may or may not have happened (14.5).
 pub(crate) fn execute(agent: &Agent, origin: &Origin, call: &Call<'_>) -> Result<Raw, String> {
+    execute_sharing(agent, origin, call, 1)
+}
+
+/// `execute` for a request that shares the line with `sharing - 1`
+/// others under way at the same time: its file content is given the
+/// time of its share of the slowest line waited for
+/// (`shared_body_timeout`).
+fn execute_sharing(
+    agent: &Agent,
+    origin: &Origin,
+    call: &Call<'_>,
+    sharing: u64,
+) -> Result<Raw, String> {
     let url = format!("{}{}", origin.as_str(), call.path);
     let sent = match &call.payload {
         Payload::Json(b) => b.len() as u64,
@@ -474,6 +499,13 @@ pub(crate) fn execute(agent: &Agent, origin: &Origin, call: &Call<'_>) -> Result
         headers.push(("Expect", "100-continue".to_owned()));
     }
 
+    // A content answer shares the line as the body sent does; any other
+    // answer's time is its own.
+    let recv_body = if call.content && sharing > 1 {
+        shared_body_timeout(call.answer_limit, sharing)
+    } else {
+        call.answer_body_timeout
+    };
     // The two builder types (with and without a body) share no trait, so
     // the common settings are applied by this macro to either.
     macro_rules! prepared {
@@ -486,9 +518,9 @@ pub(crate) fn execute(agent: &Agent, origin: &Origin, call: &Call<'_>) -> Result
                 b = b.header(*n, v.as_str());
             }
             b.config()
-                .timeout_send_body(Some(body_timeout(sent)))
+                .timeout_send_body(Some(shared_body_timeout(sent, sharing)))
                 .timeout_recv_response(Some(call.answer_timeout))
-                .timeout_recv_body(Some(call.answer_body_timeout))
+                .timeout_recv_body(Some(recv_body))
                 .build()
         }};
     }
@@ -528,7 +560,8 @@ pub(crate) fn execute(agent: &Agent, origin: &Origin, call: &Call<'_>) -> Result
 }
 
 /// Sends several requests, up to `at_once` of them under way together,
-/// each exactly as `execute` sends it alone. The answers come in the
+/// each as `execute` sends it alone but with the time of its share of the
+/// line (`shared_body_timeout`). The answers come in the
 /// order of `calls`. The requests are independent: one that fails says
 /// nothing of the others, and they reach the server in any order.
 pub(crate) fn execute_many(
@@ -541,6 +574,9 @@ pub(crate) fn execute_many(
     if workers <= 1 {
         return calls.iter().map(|c| execute(agent, origin, c)).collect();
     }
+    // Every request is given the time of its share of the line: as many
+    // as go at once share it.
+    let sharing = u64::try_from(workers).unwrap_or(u64::MAX);
     let next = AtomicUsize::new(0);
     let slots: Vec<Mutex<Option<Result<Raw, String>>>> =
         calls.iter().map(|_| Mutex::new(None)).collect();
@@ -552,7 +588,7 @@ pub(crate) fn execute_many(
                     let Some(call) = calls.get(i) else {
                         break;
                     };
-                    let answer = execute(agent, origin, call);
+                    let answer = execute_sharing(agent, origin, call, sharing);
                     *slots[i].lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
                 }
             });
@@ -701,6 +737,21 @@ mod tests {
             headers,
             body: body.as_bytes().to_vec(),
         }
+    }
+
+    /// Review of 2026-12-10, M1: four requests of 8 MiB at once on a line
+    /// of 16 KiB/s need 2,048 s; each was given 572 s and all four timed
+    /// out. Each is now given the time of its share.
+    #[test]
+    fn requests_under_way_together_are_each_given_their_share_of_the_slowest_line() {
+        let eight = 8u64 << 20;
+        let line = SLOWEST_BYTES_PER_S;
+        assert_eq!(shared_body_timeout(eight, 1), body_timeout(eight));
+        assert_eq!(shared_body_timeout(eight, 0), body_timeout(eight));
+        let four = shared_body_timeout(eight, 4);
+        assert!(four >= Duration::from_secs(4 * eight / line), "{four:?}");
+        assert_eq!(four, BODY_TIMEOUT_BASE + Duration::from_secs(4 * eight / line));
+        assert_eq!(shared_body_timeout(u64::MAX, 4), body_timeout(u64::MAX));
     }
 
     #[test]

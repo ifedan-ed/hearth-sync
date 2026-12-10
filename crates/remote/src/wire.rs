@@ -828,8 +828,8 @@ pub(crate) struct WBatchResults {
 
 /// One file's outcome in a batch.
 pub(crate) enum BatchItem {
-    /// The write was done: its entry (200, 201).
-    Done(Entry),
+    /// The write was done: its status (200 or 201) and its entry.
+    Done(u16, Entry),
     /// It was refused: the status and the refusal's body, the same a
     /// request of its own would have been answered (1.8).
     Refused(u16, WProblem),
@@ -844,14 +844,14 @@ pub(crate) fn batch_item(item: serde_json::Value) -> BatchItem {
         .and_then(serde_json::Value::as_u64)
         .and_then(|s| u16::try_from(s).ok());
     match status {
-        Some(200 | 201) => {
+        Some(done @ (200 | 201)) => {
             let entry = item
                 .get("entry")
                 .cloned()
                 .map(serde_json::from_value::<WEntry>);
             match entry {
                 Some(Ok(e)) => match e.read() {
-                    Ok(entry) => BatchItem::Done(entry),
+                    Ok(entry) => BatchItem::Done(done, entry),
                     Err(e) => BatchItem::Unreadable(e.to_string()),
                 },
                 Some(Err(e)) => BatchItem::Unreadable(format!("not the contract's shape: {e}")),
@@ -891,6 +891,11 @@ pub(crate) struct WProblem {
     /// `details`), so facts that cannot be read never cost the code.
     #[serde(default)]
     details: Option<serde_json::Value>,
+    /// An item of a batch only (22.2, 22.3): the seconds its own answer's
+    /// `Retry-After` would have said. A request's own refusal says it in
+    /// the header.
+    #[serde(default, rename = "retryAfter")]
+    pub(crate) retry_after: Option<u64>,
 }
 
 /// The facts of a refusal. Each code has its own keys (14.2), so every

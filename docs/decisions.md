@@ -61,6 +61,22 @@ the transfers, a request and several waits for the disk a file
 - With a bandwidth limit set, requests in that direction go one at a
   time: the limit is kept by pacing whole requests, which several under
   way together would break.
+- Time limits on a shared line (the review of 2026-12-10, M1): every
+  request under way together is given the time its file content would
+  take at the slowest line waited for (16 KiB/s) times the number of
+  requests going at once (`http::shared_body_timeout`), so four at once
+  on a slow line are waited for as one was. Chosen over falling back
+  to one at a time after a timeout: that would need a state of its own
+  and a rule for when to go back, and the first sync on a slow line
+  would still lose its first round. Proven by the end-to-end stage
+  `slowline` (both lines at 16 KiB/s).
+- What a step leaves unread is recorded (the review of 2026-12-10, B1):
+  a whole upload sent and left unread by the second pass (its row
+  changed, or the pass stopped at a landing in R24's window) raises its
+  `attempt`, as a lost answer does, so its next step settles what
+  Hearth may have done (8.5). Chosen over reading every answer before
+  the pass may stop: reading an answer is running that operation's
+  step, which R24's window holds back.
 - Found on the way and fixed: the download limit paced nothing. A
   request counted as "reads file content" when the answer it allowed was
   larger than the largest JSON answer (64 MiB), which no range is. The

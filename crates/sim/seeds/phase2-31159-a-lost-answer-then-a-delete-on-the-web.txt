@@ -1,7 +1,8 @@
 # found: quick seed 31159 (fresh range 31000-31399, shrunk), on phase2 c5c1734: Desk's replace of d2/f5.txt (c14) lands but its answer is lost; the web then deletes the file. The removal marker says nothing of the content, so the device cannot tell whether the delete came before its write (refused) or after; it keeps c14 (8.5: nothing settled), which puts it back. The world and the engine pass.
 # open: the model alone finds I7 (c14 back after a person deleted it having seen it); a question for the lead and the contract (docs/sim-findings.md, phase 2).
 # outcome: I7 convergence and quiescence[Model] @"d2/f5.txt"
-# status: open
+# unreached: on fast-first-sync (2026-12-10) this scenario passes: several transfers a step move where its lost answer falls. The finding stands open; fresh seeds 31489 and 31701 meet the same kind on this branch (docs/sim-findings.md).
+# status: unreached
 hearth-sync-scenario 2
 seed 31159
 device "Lap" apfs -18000

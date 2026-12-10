@@ -1,6 +1,7 @@
 # found: quick seed 24236 on sim-final 94c12d6 (engine dc9d29f), traced by the engine-fresh2 helper to the world's judge; the lead's ruling 2026-12-06: the person's move was judged undone because a download took the freed number of the moved file at its old place (I8). The judge knows the item by number and birth (SimDisk::item_identity).
-# outcome: pass
-# status: fixed
+# open: E88 (docs/sim-findings.md): the engine's, older than fast-first-sync, whose pace now meets it here: a new file landed and not yet recorded when the power is cut, renamed by the person before the restart, goes up as a new file (a duplicate, nothing lost).
+# outcome: I7 convergence and quiescence[Model] @"n1.txt"
+# status: open
 hearth-sync-scenario 2
 seed 24236
 device "Lap" ntfs +46800

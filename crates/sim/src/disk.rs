@@ -369,6 +369,9 @@ pub struct DiskFaults {
     /// The next item made takes the number of the item removed last
     /// (`fault reuse-number`), once.
     pub reuse_number: bool,
+    /// The next flush of a folder is refused (`fault flush-refused`),
+    /// once.
+    pub refuse_dir_flush: bool,
     /// The disk is full from these writes on, until cleared.
     pub full_at: BTreeSet<u64>,
     /// The disk is full now.
@@ -1903,6 +1906,10 @@ impl Fs for SimDisk {
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.boundary_at("sync_dir", &[path], None, false, false);
         self.enter(Some(path), Access::Read)?;
+        if std::mem::take(&mut self.faults.refuse_dir_flush) {
+            self.fired.push("flush-refused");
+            return Err(FsError::Io("the disk refused a folder's flush".into()));
+        }
         let dir = self.dir_ino(path)?;
         self.flush_dir(dir);
         Ok(())

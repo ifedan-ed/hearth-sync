@@ -51,8 +51,13 @@
 //! - An ask is sent, and an answer used, only for the operation whose
 //!   row in the journal is still the one that parked. An operation that
 //!   left meanwhile (another member's refusal resynced its mount, R22)
-//!   has its ask dropped unsent, or its answer unread: a write that
-//!   Hearth did is then found as any write whose answer was lost (8.5).
+//!   has its ask dropped unsent, or its answer unread.
+//! - No whole upload that was sent leaves a step unrecorded. An answer
+//!   left unread (its operation's row changed after it parked, or the
+//!   second pass stopped at a landing in R24's window) raises its
+//!   operation's `attempt`, as a lost answer does, so its next step
+//!   settles the write Hearth may have made (8.5) before anything else
+//!   (`record_unread_writes`; review of 2026-12-10, B1).
 //! - Every batch committed is durable before the grouped calls of a
 //!   group's step are made (the boundary's rule 1: the calls name many
 //!   items), unless every call is on a download's own temporary file
@@ -81,7 +86,7 @@ use crate::remote::{
     BatchLimits, ChunkSend, Entry, Epochs, ReadAnswer, ReadAsk, Remote, RemoteError, RemoteResult,
     UploadRequest, WholeUpload,
 };
-use crate::store::Store;
+use crate::store::{Store, Write};
 use crate::tree::{LocalRow, OpKind, OpRow, OpState};
 
 /// What a step asks of the outside together with other steps.
@@ -304,11 +309,51 @@ impl<S: Store> Engine<S> {
         members.extend(self.companions(head, now)?);
         self.group.gathering = true;
         let done = self.group_passes(env, &members, now);
+        // A write sent and left unread is recorded as tried before the
+        // group lets its answer go (the module's text; review of
+        // 2026-12-10, B1).
+        let unread = if done.is_ok() {
+            self.record_unread_writes()
+        } else {
+            Ok(())
+        };
         let refused = self.group.refused;
         self.group = Group::default();
         done?;
+        unread?;
         if refused {
             self.make_durable()?;
+        }
+        Ok(())
+    }
+
+    /// Records every whole upload whose answer is left unread as tried,
+    /// as a lost answer is (`attempt` raised): the second pass stopped at
+    /// a landing in R24's window, or the operation's row changed after it
+    /// parked. Hearth may have made the write; with `attempt` above 0 the
+    /// operation's next step settles it as the device's own write (8.5,
+    /// E84) before anything else, where at 0 it would be taken for a
+    /// write never sent: a changed file then became a false conflict
+    /// copy, and a file removed came back (review of 2026-12-10, B1;
+    /// `tests::rffs_scenes`). An operation that left the journal has
+    /// nothing to record: its mount is synced again by content. A chunk
+    /// left unread is no write of the file: its session's next step asks
+    /// Hearth what it holds.
+    fn record_unread_writes(&mut self) -> EngineResult<()> {
+        let unread: Vec<OpId> = self
+            .group
+            .answers
+            .iter()
+            .filter(|(_, a)| matches!(a, Answer::Upload(..)))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in unread {
+            if let Some(mut op) = self.store.op(id)?
+                && matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
+            {
+                op.attempt = op.attempt.saturating_add(1);
+                self.commit(vec![Write::PutOp(op)])?;
+            }
         }
         Ok(())
     }

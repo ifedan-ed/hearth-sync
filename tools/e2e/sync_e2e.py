@@ -358,6 +358,10 @@ class Relay:
         self.stall_until = 0.0
         self.upstream_bytes = 0
         self.downstream_bytes = 0
+        # A line's speed in bytes a second each way, shared by every
+        # connection (`set_rate`); None: as fast as the machine.
+        self.rate = None
+        self.free_at = {True: 0.0, False: 0.0}
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self):
@@ -386,11 +390,12 @@ class Relay:
     def _pump(self, src, dst, pair, upstream):
         try:
             while True:
-                data = src.recv(65536)
+                data = src.recv(65536 if self.rate is None else 2048)
                 if not data:
                     break
                 while time.time() < self.stall_until:
                     time.sleep(0.05)
+                self._pace(upstream, len(data))
                 dst.sendall(data)
                 with self.lock:
                     if upstream:
@@ -407,6 +412,27 @@ class Relay:
                     pass
             with self.lock:
                 self.pairs.discard(pair)
+
+    def set_rate(self, bytes_per_s):
+        """Hold the line to this many bytes a second each way, shared by
+        every connection under way (None: no limit)."""
+        with self.lock:
+            self.rate = bytes_per_s
+            self.free_at = {True: 0.0, False: 0.0}
+
+    def _pace(self, upstream, n):
+        """Waits until n bytes fit the line's rate in that direction: each
+        piece takes its turn on the one line, whichever connection it is
+        on."""
+        with self.lock:
+            rate = self.rate
+            if rate is None:
+                return
+            now = time.time()
+            start = max(now, self.free_at[upstream])
+            self.free_at[upstream] = start + n / rate
+            until = self.free_at[upstream]
+        time.sleep(max(0.0, until - now))
 
     def cut(self, seconds):
         """Close everything and refuse new connections for a while."""
@@ -1564,6 +1590,40 @@ class Run:
             "peak memory a %d MiB, b %d MiB; passed" % (
                 len(snap[0]), time.time() - t1, self.peak_memory(a), self.peak_memory(b)))
 
+    def stage_slowline(self, a, b, relay_a, relay_b):
+        """A slow line both ways (`--line-kib`, 16 by default: the slowest
+        line the client's time limits wait for): `--slow-files` small files
+        and one of 3 MiB up from a and down to b, with several requests
+        under way at once on the one line. Each request's time limit must
+        allow for the line it shares (review of 2026-12-10, M1): if every
+        request were given the whole line's time, four at once would all
+        time out, be sent again, and never end."""
+        rate = self.args.line_kib << 10
+        n = self.args.slow_files
+        log("slowline: %d small files and one of 3 MiB up from a, down to b, both lines at %d KiB/s" % (
+            n, self.args.line_kib))
+        relay_a.set_rate(rate)
+        relay_b.set_rate(rate)
+        marks = [self.trace_mark(d) for d in (a, b)] if self.args.trace else None
+        t0 = time.time()
+        for i in range(n):
+            rel = os.path.join("slow", "f%03d" % (i // 100), "s%05d.dat" % i)
+            self.write(a, rel, size=self.rng.randrange(512, 2048), in_place=True)
+        self.write(a, os.path.join("slow", "large.bin"), size=3 << 20, in_place=False)
+        snap = self.settle([a, b], timeout=self.args.bulk_settle_timeout)
+        took = time.time() - t0
+        relay_a.set_rate(None)
+        relay_b.set_rate(None)
+        log("slowline: %d files equal on both machines after %.0f s; a sent %.1f MiB, b received %.1f MiB" % (
+            len(snap[0]), took, relay_a.upstream_bytes / 2**20, relay_b.downstream_bytes / 2**20))
+        if marks:
+            for d, mark in zip((a, b), marks):
+                counts, _ = self.trace_calls(d, mark)
+                log("slowline: %s made %d requests: %s" % (
+                    d.name, sum(counts.values()),
+                    ", ".join("%s %d" % kv for kv in sorted(counts.items()))))
+        log("slowline: passed")
+
     def stage_basic(self, a, b):
         n = self.args.files
         log("basic: %d files up from a, down to b" % n)
@@ -1875,11 +1935,11 @@ class Run:
                     raise Failure("--relay needs a plain http://host:port address (a throwaway server)")
                 relay = Relay(m.group(1), int(m.group(2)))
                 url_a = "http://127.0.0.1:%d" % relay.port
-            if stages & {"network", "bulk", "big", "soak"} and not relay:
-                raise Failure("the network, bulk, big and soak stages need --relay")
+            if stages & {"network", "bulk", "big", "soak", "slowline"} and not relay:
+                raise Failure("the network, bulk, big, soak and slowline stages need --relay")
             relay_b = None
             url_b = None
-            if "big" in stages or "soak" in stages:
+            if stages & {"big", "soak", "slowline"}:
                 # b's own line, to cut and to count what it moves.
                 relay_b = Relay(relay.target[0], relay.target[1])
                 url_b = "http://127.0.0.1:%d" % relay_b.port
@@ -1896,6 +1956,8 @@ class Run:
                 self.stage_bulk(a, b, relay)
             if "scale" in stages:
                 self.stage_scale(a, b)
+            if "slowline" in stages:
+                self.stage_slowline(a, b, relay, relay_b)
             if "big" in stages:
                 self.stage_big(a, b, relay, relay_b)
             if "soak" in stages:
@@ -1975,7 +2037,7 @@ def main():
                    help="a folder on disk; the script makes a folder of its own in it and removes only that")
     p.add_argument("--stage", action="append", default=[],
                    choices=["all", "bulk", "scale", "big", "soak", "basic", "conflict", "large", "kill", "network", "diskfull",
-                            "clock"])
+                            "clock", "slowline"])
     p.add_argument("--files", type=int, default=3000, help="files in the basic stage")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--large-mib", type=int, default=192, help="the large file's size")
@@ -1986,6 +2048,9 @@ def main():
     p.add_argument("--settle-timeout", type=int, default=900)
     p.add_argument("--bulk-gib", type=int, default=5, help="the bulk stage's size in GiB")
     p.add_argument("--scale-files", type=int, default=200000, help="files in the scale stage")
+    p.add_argument("--line-kib", type=int, default=16,
+                   help="the slowline stage's line in KiB a second, each way, for both devices")
+    p.add_argument("--slow-files", type=int, default=1200, help="small files in the slowline stage")
     p.add_argument("--big-gib", type=int, default=50, help="the big stage's size in GiB")
     p.add_argument("--soak-hours", type=float, default=168, help="the soak's length")
     p.add_argument("--soak-period", type=int, default=3600,

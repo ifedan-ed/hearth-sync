@@ -395,6 +395,11 @@ pub enum Fault {
     /// removed last, as a reused inode (plan 3.4 rule 3: only a new birth
     /// time tells it from the old one).
     ReuseNumber,
+    /// The disk refuses the next flush of a folder the engine asks for
+    /// (an I/O error), once: a failing or removable disk. A download's
+    /// landing then stays in R24's window beside whatever its step sent
+    /// (review of fast-first-sync, 2026-12-10, B1).
+    FlushRefused,
     /// The n-th download is altered in flight.
     Corrupt(u32),
     /// Right after the engine's n-th rename of a file from now, a program
@@ -662,6 +667,7 @@ impl Fault {
             Fault::Place(..) => "place",
             Fault::PlaceAtCopy(..) => "place-at-copy",
             Fault::AfterCrash(..) => "after-crash",
+            Fault::FlushRefused => "flush-refused",
             _ => return None,
         })
     }
@@ -1209,6 +1215,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                     Fault::Reboot(n.parse().map_err(|_| format!("bad seconds {n:?}"))?)
                 }
                 ["reuse-number"] => Fault::ReuseNumber,
+                ["flush-refused"] => Fault::FlushRefused,
                 ["corrupt", n] => Fault::Corrupt(num(n)?),
                 ["root-vanish"] => Fault::RootVanish,
                 ["edit-after-rename", n, c] => Fault::EditAfterRename(num(n)?, content_token(c)?),
@@ -1397,6 +1404,7 @@ pub fn op_text(op: &Op) -> String {
                 Fault::Skew(s) => format!("fault {d} skew {s:+}"),
                 Fault::Reboot(n) => format!("fault {d} reboot {n}"),
                 Fault::ReuseNumber => format!("fault {d} reuse-number"),
+                Fault::FlushRefused => format!("fault {d} flush-refused"),
                 Fault::Corrupt(n) => format!("fault {d} corrupt {n}"),
                 Fault::RootVanish => format!("fault {d} root-vanish"),
                 Fault::EditAfterRename(n, c) => format!("fault {d} edit-after-rename {n} {c}"),

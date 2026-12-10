@@ -92,7 +92,7 @@ PLAN = "crates/core/src/plan/mod.rs"
 GROUP = "crates/core/src/engine/exec/group.rs"
 NOT_DURABLE = (
     "crates/core/src/engine/durable.rs",
-    "        if self.durability.unsynced && !self.step_goes_ahead()? {\n            self.make_durable()?;\n        }\n        Ok(env)",
+    "        if self.durability.unsynced && !self.step_goes_ahead()? && !self.read_goes_ahead()? {\n            self.make_durable()?;\n        }\n        Ok(env)",
     "        Ok(env)",
 )
 ROOT_AS_EMPTY = (

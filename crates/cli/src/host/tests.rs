@@ -1318,6 +1318,21 @@ fn the_bandwidth_limits_are_saved_and_handed_on() {
     assert_eq!(LIMITS.get(), (None, Some(2048 * 1024)));
 }
 
+/// Review of 2026-12-10, N3: the host holds the number to 1 to 16 as
+/// the command does; 0 from the control socket is refused and nothing is
+/// saved.
+#[test]
+fn transfers_outside_one_to_sixteen_are_refused_by_the_host() {
+    let mut rig = Rig::new();
+    for n in [0, 17] {
+        match rig.ask(&Request::Transfers { at_once: Some(n) }) {
+            Reply::Refused { text } => assert!(text.contains("from 1 to 16"), "{text}"),
+            other => panic!("{n} was taken: {other:?}"),
+        }
+    }
+    assert_eq!(rig.home.load().unwrap().transfers, None);
+}
+
 /// The one setting of the parallel transfers: asked for, the engine's
 /// recommended number; set by the person, saved before it acts, and in
 /// force for an engine from its start (the engine running keeps the

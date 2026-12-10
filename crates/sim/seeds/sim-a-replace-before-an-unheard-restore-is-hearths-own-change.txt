@@ -1,7 +1,8 @@
 # found: quick seed 23805 (shrunk by the engine-fresh helper), on engine core-fix-fresh: Phone-1, which has not heard of a restore under a write, finishes a download that replaces c15, which the restore took from Hearth. The lead's ruling (2026-12-06): a replace Hearth made is no loss on primary storage (R55/R56); the world counts what a restore under a write takes as Hearth's own change (d1b6f83).
 # open: on engine c8b8f92 and model a9dcfab the world and the engine pass; the model alone finds I6 at step 214 (for the model author; .work/logs/fh-23805.log).
 # outcome: I6 missing root or restored server is not a deletion[Model] @"d1/f7.txt"
-# status: open
+# unreached: on fast-first-sync (2026-12-10) this scenario passes: several transfers a step move where the restore under a write falls. The finding stands open; a scenario that meets it at the new pace is wanted (docs/sim-findings.md).
+# status: unreached
 hearth-sync-scenario 2
 seed 23805
 device "Lap" ntfs +0

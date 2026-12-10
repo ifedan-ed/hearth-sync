@@ -1001,7 +1001,11 @@ the order first found and the path of the first, for example
   crates/sim/quick-expected-20400.txt`); not run in CI.
 - `crates/sim/seeds/*.txt`: an archived seed says `# status: open` with
   its `# outcome:`, or `# status: fixed`; the archive test fails on any
-  other result.
+  other result. `# status: unreached` (with an `# unreached:` line) is a
+  seed whose finding stands open but which no longer meets it, because
+  the engine's pace changed (its requests and disk calls fall
+  otherwise): it must pass, and the line says where the finding is
+  carried now or that a scenario is wanted.
 
 So a new failure cannot hide behind a known one, and a fixed fault takes
 its line with it. A seed set is held to the lines of its own seeds

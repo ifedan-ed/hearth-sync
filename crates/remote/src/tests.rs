@@ -1846,6 +1846,98 @@ fn a_batch_frames_its_files_and_gives_each_its_own_answer() {
     assert_eq!(single.body, b"one");
 }
 
+/// Review of 2026-12-10, S3: a file done is done with the status its
+/// own request expects, 201 for a creation and 200 for a replace; a
+/// creation answered 200, or a replace answered 201, is an answer that
+/// cannot be true and that file's answer is lost.
+#[test]
+fn a_batch_outcome_with_the_wrong_status_for_its_write_is_not_used() {
+    let server = Server::start(|_| {
+        let replaced = batch_done("55", "e9").replacen("201", "200", 1);
+        Reply::json(
+            200,
+            &format!(
+                r#"{{"results":[{},{},{},{}]}}"#,
+                batch_done("1", "e1"),
+                batch_done("2", "e2").replacen("201", "200", 1),
+                replaced,
+                batch_done("55", "e8"),
+            ),
+        )
+    });
+    let mut r = server.remote();
+    let replace = |body: &[u8]| WholeUpload {
+        target: UploadTarget::Replace {
+            file: RemoteId("55".into()),
+            condition: FileCondition::IfMatch(Etag("e0".into())),
+        },
+        body: body.to_vec(),
+        hash: Hash::of(body),
+        mtime_us: 6,
+        exec: false,
+    };
+    let requests = [UploadRequest {
+        epochs: Epochs::none(),
+        files: vec![
+            new_file("a.txt", b"a"),
+            new_file("b.txt", b"b"),
+            replace(b"c"),
+            replace(b"d"),
+        ],
+    }];
+    let answers = r.upload_many(&requests, 1).remove(0);
+    assert_eq!(answers[0].as_ref().unwrap().id, RemoteId("1".into()));
+    assert!(matches!(answers[1], Err(RemoteError::Lost(_))), "{:?}", answers[1]);
+    assert_eq!(answers[2].as_ref().unwrap().id, RemoteId("55".into()));
+    assert!(matches!(answers[3], Err(RemoteError::Lost(_))), "{:?}", answers[3]);
+}
+
+/// Review of 2026-12-10, S2 and S1: a batch past its own limits (413
+/// `batch_too_large`) wrote nothing, and its files go again alone, each
+/// answered as its own request; and an item refused with a time to wait
+/// carries it (`retryAfter`) to the engine as a header would.
+#[test]
+fn a_batch_too_large_goes_file_by_file_and_an_items_wait_is_kept() {
+    let server = Server::start(|s| match s.target.split('?').next().unwrap() {
+        "/api/v1/sync/batch/files" if s.body.windows(5).any(|w| w == b"big-1") => Reply::json(
+            413,
+            r#"{"status":413,"code":"batch_too_large","message":"smaller","details":{"files":1}}"#,
+        ),
+        "/api/v1/sync/batch/files" => Reply::json(
+            200,
+            &format!(
+                r#"{{"results":[{},{{"status":429,"code":"throttled","message":"later","retryAfter":42}}]}}"#,
+                batch_done("3", "e3")
+            ),
+        ),
+        _ => Reply::json(201, &entry_body("813", "e2")),
+    });
+    let mut r = server.remote();
+    let requests = [
+        UploadRequest {
+            epochs: Epochs::none(),
+            files: vec![new_file("big-1", b"x"), new_file("big-2", b"y")],
+        },
+        UploadRequest {
+            epochs: Epochs::none(),
+            files: vec![new_file("c", b"c"), new_file("d", b"d")],
+        },
+    ];
+    let answers = r.upload_many(&requests, 1);
+    for a in &answers[0] {
+        assert_eq!(a.as_ref().unwrap().id, RemoteId("813".into()), "{a:?}");
+    }
+    assert_eq!(server.to("/api/v1/sync/files").len(), 2);
+    assert_eq!(answers[1][0].as_ref().unwrap().id, RemoteId("3".into()));
+    match &answers[1][1] {
+        Err(RemoteError::Api(e)) => {
+            assert_eq!(e.code, ErrorCode::Throttled);
+            assert_eq!(e.retry_after_s, Some(42));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// An uploaded batch whose answer is lost, cut, refused as a whole or
 /// speaks of another number of files answers none of its files as done:
 /// each is told what its own request would have been told (a refusal of

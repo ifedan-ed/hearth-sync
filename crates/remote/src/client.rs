@@ -36,10 +36,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    BlocksSession, BlocksStart, ChangesPage, ChunkSend, Entry, EntryInfo, Epochs, FileCondition,
-    FinishAnswer, GoneReason, HaveHash, Hello, ManifestAnswer, Mounts, MoveCondition, MoveRequest,
-    ReadAnswer, ReadAsk, Remote, RemoteError, RemoteResult, TreePage, UploadRequest, UploadSession,
-    UploadStart, UploadTarget, WaitAnswer, WholeUpload,
+    BlocksSession, BlocksStart, ChangesPage, ChunkSend, Entry, EntryInfo, Epochs, ErrorCode,
+    FileCondition, FinishAnswer, GoneReason, HaveHash, Hello, ManifestAnswer, Mounts,
+    MoveCondition, MoveRequest, ReadAnswer, ReadAsk, Remote, RemoteError, RemoteResult, TreePage,
+    UploadRequest, UploadSession, UploadStart, UploadTarget, WaitAnswer, WholeUpload,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -631,7 +631,7 @@ const MANIFEST_LIMIT: u64 = 16 << 20;
 /// A request this client will not build because an argument cannot be
 /// right. Nothing was sent.
 fn faulty(why: &str) -> RemoteError {
-    use hearth_sync_core::remote::{ApiError, Details, ErrorCode};
+    use hearth_sync_core::remote::{ApiError, Details};
     RemoteError::Api(Box::new(ApiError {
         status: 400,
         code: ErrorCode::BadRequest,
@@ -748,7 +748,8 @@ fn batch_read_file(rest: &mut &[u8], ask: &ReadAsk) -> Result<RemoteResult<ReadA
     if file.status >= 400 {
         let problem: wire::WProblem =
             serde_json::from_value(value).map_err(|e| format!("a refusal not to be read: {e}"))?;
-        return Ok(Err(http::refusal_of(file.status, problem, None)));
+        let retry_after_s = problem.retry_after;
+        return Ok(Err(http::refusal_of(file.status, problem, retry_after_s)));
     }
     if file.status != 200 {
         return Err(format!("a file's line with status {}", file.status));
@@ -820,11 +821,27 @@ fn batch_body(files: &[WholeUpload]) -> RemoteResult<Vec<u8>> {
     Ok(body)
 }
 
+/// Whether a batch's own refusal says it was past the batch's limits
+/// (22.2, 413 `batch_too_large`): nothing was written.
+fn batch_too_large(e: &RemoteError) -> bool {
+    matches!(e.code(), Some(ErrorCode::Unknown(code)) if code == "batch_too_large")
+}
+
+/// The answer of a file whose own request was never made: replaced by
+/// that request's answer before anything reads it.
+fn not_sent() -> RemoteError {
+    RemoteError::Lost("the file's own request was not made".into())
+}
+
 /// An uploaded batch's answer (22.2): one outcome for each file, each
 /// the answer a request of its own would have had. An answer that is not
 /// the contract's, or speaks of another number of files, answers none of
-/// them: every file's answer is lost (it may have been written).
-fn batch_results(body: &[u8], files: usize) -> Vec<RemoteResult<Entry>> {
+/// them: every file's answer is lost (it may have been written). A file
+/// done is done with the status its own request expects (201 for a
+/// creation, 200 for a replace, 9.1 and 9.2); another is an answer that
+/// cannot be true, that file's lost answer (review of 2026-12-10, S3).
+fn batch_results(body: &[u8], sent: &[WholeUpload]) -> Vec<RemoteResult<Entry>> {
+    let files = sent.len();
     let lost = |why: String| -> Vec<RemoteResult<Entry>> {
         (0..files)
             .map(|_| {
@@ -843,10 +860,24 @@ fn batch_results(body: &[u8], files: usize) -> Vec<RemoteResult<Entry>> {
     }
     results
         .into_iter()
-        .map(|item| match wire::batch_item(item) {
-            wire::BatchItem::Done(entry) => Ok(entry),
+        .zip(sent)
+        .map(|(item, file)| match wire::batch_item(item) {
+            wire::BatchItem::Done(status, entry) => {
+                let expected = match file.target {
+                    UploadTarget::Create { .. } => 201,
+                    UploadTarget::Replace { .. } => 200,
+                };
+                if status == expected {
+                    Ok(entry)
+                } else {
+                    Err(RemoteError::Lost(format!(
+                        "a batch answer not to be used: {status} for a write that is answered {expected}"
+                    )))
+                }
+            }
             wire::BatchItem::Refused(status, problem) => {
-                Err(http::refusal_of(status, problem, None))
+                let retry_after_s = problem.retry_after;
+                Err(http::refusal_of(status, problem, retry_after_s))
             }
             wire::BatchItem::Unreadable(why) => Err(RemoteError::Lost(format!(
                 "a batch answer not to be used: {why}"
@@ -1266,9 +1297,16 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
                 Err(e) => out[i] = Some(r.files.iter().map(|_| Err(e.clone())).collect()),
             }
         }
+        let mut too_large = Vec::new();
         for (answer, i) in self.send_many(calls, at_once).into_iter().zip(sent) {
             let files = requests[i].files.len();
             out[i] = Some(match answer {
+                // Past the batch's own limits nothing was written: the
+                // files go alone (22.2), never to a session for it.
+                Err(e) if files > 1 && batch_too_large(&e) => {
+                    too_large.push(i);
+                    continue;
+                }
                 // The whole request failed: each file's request did.
                 Err(e) => (0..files).map(|_| Err(e.clone())).collect(),
                 Ok(raw) if files == 1 => vec![
@@ -1276,8 +1314,36 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
                         .and_then(wire::WEntryAnswer::read)
                         .map_err(|e| http::unreadable(&e)),
                 ],
-                Ok(raw) => batch_results(&raw.body, files),
+                Ok(raw) => batch_results(&raw.body, &requests[i].files),
             });
+        }
+        if !too_large.is_empty() {
+            let mut calls = Vec::new();
+            let mut at = Vec::new();
+            for i in too_large {
+                let files = &requests[i].files;
+                let mut answers: Vec<RemoteResult<Entry>> =
+                    files.iter().map(|_| Err(not_sent())).collect();
+                for (j, file) in files.iter().enumerate() {
+                    match Self::whole_call(file, &requests[i].epochs) {
+                        Ok(call) => {
+                            calls.push(call);
+                            at.push((i, j));
+                        }
+                        Err(e) => answers[j] = Err(e),
+                    }
+                }
+                out[i] = Some(answers);
+            }
+            for (answer, (i, j)) in self.send_many(calls, at_once).into_iter().zip(at) {
+                if let Some(answers) = out[i].as_mut() {
+                    answers[j] = answer.and_then(|raw| {
+                        wire::parse::<wire::WEntryAnswer>(&raw.body)
+                            .and_then(wire::WEntryAnswer::read)
+                            .map_err(|e| http::unreadable(&e))
+                    });
+                }
+            }
         }
         out.into_iter().map(Option::unwrap_or_default).collect()
     }

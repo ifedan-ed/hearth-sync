@@ -247,10 +247,8 @@ mod linux {
                 },
             )?),
             Command::Transfers { at_once } => {
-                if at_once.is_some_and(|n| !(1..=16).contains(&n)) {
-                    return Err(CliError::new(
-                        "transfers at once: a whole number from 1 to 16".to_owned(),
-                    ));
+                if let Some(n) = at_once.filter(|n| !host::TRANSFERS_AT_ONCE.contains(n)) {
+                    return Err(CliError::new(host::transfers_out_of_range(n)));
                 }
                 said(ask(&home, &Request::Transfers { at_once })?)
             }

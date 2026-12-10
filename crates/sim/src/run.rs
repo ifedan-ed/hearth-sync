@@ -3515,6 +3515,7 @@ impl<'r> World<'r> {
                 self.observe(d);
             }
             Fault::ReuseNumber => dev.disk.faults.reuse_number = true,
+            Fault::FlushRefused => dev.disk.faults.refuse_dir_flush = true,
             Fault::RootVanishAt(n) => {
                 // The cut is this disk's power cut whenever it comes.
                 dev.witness.disk_cut();

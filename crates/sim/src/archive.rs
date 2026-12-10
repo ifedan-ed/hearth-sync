@@ -113,6 +113,17 @@ pub fn load(dir: &Path) -> Result<Vec<Archived>, String> {
         };
         let expected = match (line("# status:"), line("# outcome:")) {
             (Some("fixed"), _) => Outcome::parse("pass").map_err(at)?,
+            // The engine's pace changed and the scenario no longer meets
+            // its fault, which stands open: the finding names where it is
+            // carried now, or that a scenario is wanted (review of
+            // fast-first-sync, 2026-12-10, M2). It must pass, so that it
+            // is noticed when it meets a fault again.
+            (Some("unreached"), _) => {
+                if line("# unreached:").is_none() {
+                    return Err(at("`# status: unreached` needs `# unreached:`".into()));
+                }
+                Outcome::parse("pass").map_err(at)?
+            }
             (Some("open"), Some(o)) => {
                 let o = Outcome::parse(o).map_err(at)?;
                 if o.passed() {
@@ -121,7 +132,11 @@ pub fn load(dir: &Path) -> Result<Vec<Archived>, String> {
                 o
             }
             (Some("open"), None) => return Err(at("an open failure needs `# outcome:`".into())),
-            _ => return Err(at("needs `# status: open` or `# status: fixed`".into())),
+            _ => {
+                return Err(at(
+                    "needs `# status: open`, `# status: fixed` or `# status: unreached`".into(),
+                ));
+            }
         };
         out.push(Archived {
             name: p

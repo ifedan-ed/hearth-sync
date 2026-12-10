@@ -389,6 +389,21 @@ enum WaitSeen {
 }
 
 /// Why a command was not carried out.
+/// How many transfers may go at once, as the person sets it
+/// (`hearth-sync transfers`): the command, the control socket and a
+/// settings file edited by hand are held to the same bounds (review of
+/// 2026-12-10, N3: 0 made every engine start fail its own check).
+pub(crate) const TRANSFERS_AT_ONCE: std::ops::RangeInclusive<usize> = 1..=16;
+
+/// The words for a number of transfers outside `TRANSFERS_AT_ONCE`.
+pub(crate) fn transfers_out_of_range(n: usize) -> String {
+    format!(
+        "transfers at once: {n} is not a whole number from {} to {}",
+        TRANSFERS_AT_ONCE.start(),
+        TRANSFERS_AT_ONCE.end()
+    )
+}
+
 enum Fault {
     /// Refused, with words for the person.
     Refused(CliError),
@@ -899,6 +914,12 @@ impl<S: Store> Host<S> {
         // The one setting of the parallel transfers, when the person set
         // it (`transfers`).
         if let Some(n) = self.settings.transfers {
+            if !TRANSFERS_AT_ONCE.contains(&n) {
+                return Err(Fault::Fatal(CliError::new(format!(
+                    "{} (the settings file; `hearth-sync transfers N` sets it)",
+                    transfers_out_of_range(n)
+                ))));
+            }
             config.parallel_transfers = n;
         }
         self.engine_transfers = config.parallel_transfers;
@@ -1156,6 +1177,11 @@ impl<S: Store> Host<S> {
                 done(&text)
             }
             Request::Transfers { at_once } => {
+                if let Some(n) = at_once.filter(|n| !TRANSFERS_AT_ONCE.contains(n)) {
+                    return Ok(Reply::Refused {
+                        text: transfers_out_of_range(n),
+                    });
+                }
                 if let Some(n) = *at_once {
                     self.save_settings(|s| s.transfers = Some(n))?;
                     log(&format!("transfers at once set: {n}"));

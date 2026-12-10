@@ -25,6 +25,39 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## Transfers stepping together (branch fast-first-sync, 2026-12-10): classed after the review
+
+The review of the branch (docs/reviews/2026-12-10-fast-first-sync.md)
+classed what the lists said; the lists now say it:
+
+- E88 (the engine's, older than the branch; the review's N1): after a
+  power cut between a new file's landing and its record, the person
+  renames the landed file before the restart. The restart finds
+  neither the temporary file nor the target and does not look for the
+  file the landing left by its number (`TransferRow::new_file_id`), so
+  the renamed file goes up as a new one beside Hearth's (a duplicate;
+  nothing lost, I1 holds). `sim-a-reused-number-at-a-moved-files-old-place-is-another-item`
+  meets it on this branch (cuts 30 to 34 of 90; on phase2 cut 26):
+  archived as open with that outcome. Not fixed: finding the file by
+  its number means a search of the tree the scanner owns.
+- The three archived failures that pass now (31091, 31159,
+  `sim-a-replace-before-an-unheard-restore-is-hearths-own-change`):
+  `# status: unreached`, a status added for this (docs/sim.md): the
+  findings stand open, the scenarios no longer meet them at the new
+  pace. 31159's kind is met on this branch by fresh seeds 31489 and
+  31701; for the other two a scenario at the new pace is wanted.
+- Fresh range 31400 to 31799 (the review's rulings): 31477 and 31523
+  are the model's (M): 31477, two requests of one step sent together
+  and both refused 412 `epoch` (the second was sent before the first's
+  refusal was heard; the contract now says so, sync-api.md 8.1, Hearth
+  branch sync-batch); 31523, a move answered 200 because the entry was
+  already in place (9.5) read by the model as a write on a stale
+  condition. Their fix is in `crates/model`, which this branch's author
+  may not write (AGENTS.md: the model's author never reads the
+  planner); for the model's author. 31489 and 31701 are 31159's kind,
+  older behaviour met at the new pace. 31421, 31493, 31515, 31531 and
+  31720 fail alike on phase2 83001f4: older, not classed by anyone yet.
+
 ## Transfers stepping together (branch fast-first-sync, 2026-12-10): what the lists say now, not yet classed
 
 The engine now takes several transfers a step on, so every run paces
