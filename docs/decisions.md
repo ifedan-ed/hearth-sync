@@ -176,19 +176,19 @@ changelog (v)).
 - Where the delete is sent as one request, what the person deleted
   below a kept folder is not deleted on Hearth either. The engine sends
   it as one request only when nothing below the folder stands in the
-  way; otherwise R21 splits it, and then the pages go one by one, which
+  way; otherwise R21 splits it: the pages left go one by one, which
   Hearth allows inside a kept folder, and to Hearth's trash, before the
   folder's own delete is refused and the folder comes back with what is
   left. R21 splits it whenever any of these holds below the folder:
   Hearth holds something the device does not sync (an ignored
   `Thumbs.db`, an item the device cannot hold); a page was moved out of
-  the folder before it was deleted (the move goes first, the folder
-  after: the review's re-check, A1); an edit of a page is not yet sent;
-  a page is still in flight (a transfer or another operation under way
-  for it). The engine learns that a folder is kept only from a refusal:
-  no field of the contract says so beforehand (the review of
-  2026-12-10, S2 and A1; a `kept` flag on an entry is in Hearth's
-  docs/todo.md).
+  the folder before it was deleted (the move is sent before the
+  folder's delete: the review's re-check, A1); an edit of a page
+  already seen and not yet sent (an edit seen in the same look as the
+  folder's delete does not split it). The engine learns that a folder
+  is kept only from a refusal: no field of the contract says so
+  beforehand (the review of 2026-12-10, S2 and A1; a `kept` flag on an
+  entry is in Hearth's docs/todo.md).
 - A kept folder put back with one edited page in it ends with one
   conflict copy for that page: the refusal dropped the page's base with
   the rest (B1's fix), so when the device's version and Hearth's meet
