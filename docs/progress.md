@@ -127,13 +127,30 @@ was 5 to 30 throughout):
   basic stage, passed.
 - Tests on the head's code: core 1,042 (with the new
   `tests::grouped_transfers`), remote 77, cli 44, fs and store; clippy
-  on the workspace and on the simulator with the model, CLIPPY_STATE.
+  on the workspace and on the simulator with the model, clean after
+  daa334a (a formatting break from phase2 and one clippy lint in a
+  remote test); `cargo fmt --check` clean.
 - The simulator: its tests end with five differences from the lists
   (docs/sim-findings.md, top section: four archived seeds and one named
   scenario; none classed, so `archive` and `corpus` are red on this
   branch). The quick set 0 to 199: 0 failed, the model judged 122, no
-  difference from its list. FRESH_STATE
-- The mutation check: MUTANT_STATE
+  difference from its list (again on 74112fd: 0 of 200 failed). The
+  fresh range 31400 to 31799 on 74112fd: 9 of 400 fail (31421, 31477,
+  31489, 31493, 31515, 31523, 31531, 31701, 31720; eight found by the
+  model alone, 31421 by the world's I10/I8). The same range on the
+  engine before this branch (83001f4) was still running at this
+  writing: until it is read, none of the nine is classed old or new.
+  The named scenarios' one difference from known-failures.txt is
+  `regressions/deleted-files-after-failed-listing` (its last fault,
+  `fault "Lap" stall 4`, never happens: scenario[Run]).
+- The mutation check on 74112fd: baseline 2,659 scenarios, the
+  unmutated engine NOT CAUGHT; the 30 mutants in two streams (this
+  branch's five, the other 25) were still running at this writing;
+  `skip-download-hash` and `drop-conflict-copy` CAUGHT AS MEANT so far.
+- The aimed fault stage again with the corrected detector (e001a61):
+  passed, every fault (8 kills of a, 4 of b with 4 reboots, 6 cuts)
+  with a grouped request under way; 8 batches in flight at kills of
+  a; 4 batches sent and 280 batch reads lost to cuts; 1,356 s.
 
 Not done, and why it stops here:
 
