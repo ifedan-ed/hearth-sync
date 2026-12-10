@@ -3437,6 +3437,16 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
                 problem.1,
             ));
         }
+        if changed && move_already_in_place(w, hearth_before) {
+            out.push(violation(
+                Guarantee::I3,
+                i,
+                Some(dev),
+                Some(&w.path),
+                "a move of an entry already in place to change nothing (sync-api 9.5)".into(),
+                format!("{:?} changed Hearth's files", w.op),
+            ));
+        }
         if let Some(problem) = write_condition_problem(w, hearth_before) {
             out.push(violation(
                 Guarantee::I3,
@@ -3476,10 +3486,19 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
 ///   touches but did not name is no evidence of a restore and is judged
 ///   by the write's ordinary conditions only (changelog (m), C1-unnamed):
 ///   a refusal for it is no refusal the contract gives;
-/// - after a 412 `epoch`, the device sends no write that names the epoch
-///   it was refused for: "it drops the operation, and resyncs every mount
-///   whose epoch it sent ... before it plans anything there again", and
-///   the resync reads the listing, which carries the new epoch.
+/// - after a 412 `epoch` it has heard, the device sends no write that
+///   names the epoch it was refused for: "it drops the operation, and
+///   resyncs every mount whose epoch it sent ... before it plans anything
+///   there again", and the resync reads the listing, which carries the
+///   new epoch. Requests under way together each meet the epoch alone
+///   and the duty "begins at the first such refusal it hears": a request
+///   sent with the old epoch before the refusal was heard is no breach,
+///   and its own 412 `epoch` is one more of the same refusal (8.1, the
+///   simulator's seed 31477). The trace orders requests by their
+///   answers, not by when they were sent, so the model reads "heard" from
+///   the engine step: a request of the same engine step as the refusal
+///   was sent with it ([`EngineStart`]); one whose engine step began
+///   later was sent after the engine took the refusal in.
 ///
 /// That a refused write changes nothing is `check_i3`'s rule for every
 /// engine step ("Hearth's files change only at a write Hearth carried
@@ -3501,8 +3520,12 @@ pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
     let mut out = epochs_renewed_only_by_a_restore(trace);
     // Devices that have sent the header at least once.
     let mut sent_epochs: BTreeSet<&str> = BTreeSet::new();
-    // Per device, the epochs a 412 `epoch` refused it for.
+    // Per device, the epochs a 412 `epoch` refused it for, once heard.
     let mut refused_for: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    // Per device, the refusals of the engine step that is still sending:
+    // the epochs refused and that step's start. Heard once a request of a
+    // later engine step comes.
+    let mut unheard: BTreeMap<&str, (EngineStart, BTreeSet<&str>)> = BTreeMap::new();
     // Every storage seen, by its mount's path, with its present epoch.
     let mut storages: BTreeMap<&str, &str> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
@@ -3523,6 +3546,14 @@ pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
         let Some((dev, request)) = request(&step.event) else {
             continue;
         };
+        let began = trace.held(i, dev).map(EngineStart::of);
+        if let Some((start, epochs)) = unheard.remove(dev) {
+            if Some(&start) == began.as_ref() {
+                unheard.insert(dev, (start, epochs));
+            } else {
+                refused_for.entry(dev).or_default().extend(epochs);
+            }
+        }
         let RequestKind::Write(w) = &request.kind else {
             continue;
         };
@@ -3570,13 +3601,51 @@ pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
                     format!("refused with epochs {:?}", w.epochs),
                 );
             }
-            refused_for.entry(dev).or_default().extend(stale);
+            if let Some(start) = began {
+                unheard
+                    .entry(dev)
+                    .or_insert_with(|| (start, BTreeSet::new()))
+                    .1
+                    .extend(stale);
+            }
         }
         if w.epochs.is_some() {
             sent_epochs.insert(dev);
         }
     }
     out
+}
+
+/// Where a device's engine stood when one of its engine steps began: its
+/// synced tree and its pictures of the disk and of Hearth, as the trace
+/// gives them for a request ([`Trace::held`]). Every request of one engine
+/// step has the same start, whatever that step wrote between them (ruling
+/// MI3: the runner gives `Step::held` from the first write on). An
+/// engine that has taken in a 412 `epoch` has dropped what it held of the
+/// mount (R22) and read it again before it writes there, so a request
+/// sent after that begins from another start; a request with the start of
+/// the refused one was sent with it (sync-api 8.1, requests under way
+/// together). What this cannot tell apart: an engine that took the
+/// refusal in and changed nothing it shows (it held nothing of the mount
+/// and read nothing since). Its write on the old past is refused 412
+/// `epoch` and changes nothing, which the rules on carried-out writes
+/// judge; only the duty's own breach goes unreported there.
+#[derive(PartialEq, Eq)]
+struct EngineStart {
+    synced: Shared,
+    remote_view: Shared,
+    local_view: Shared,
+}
+
+impl EngineStart {
+    /// The start of the engine step `d` is held at.
+    fn of(d: &DeviceView) -> EngineStart {
+        EngineStart {
+            synced: Shared::clone(&d.synced),
+            remote_view: Shared::clone(&d.remote_view),
+            local_view: Shared::clone(&d.local_view),
+        }
+    }
 }
 
 /// A storage's epoch changes only where Hearth was restored (`admin
@@ -4722,6 +4791,13 @@ impl Unreadable {
     }
 }
 
+/// Whether `w` is a move of an entry that Hearth (`hearth`, before it)
+/// already holds at the move's target: sync-api 9.5's repeat, answered
+/// 200 with nothing changed whatever its conditions say.
+fn move_already_in_place(w: &Write, hearth: &PathTree) -> bool {
+    matches!((&w.op, written_entry(w, hearth)), (WriteOp::Move(to), Some((at, _))) if at == *to)
+}
+
 /// What is wrong with a carried-out write's condition, if anything,
 /// against what Hearth held for its entry just before (`hearth`).
 fn write_condition_problem(w: &Write, hearth: &PathTree) -> Option<(String, String)> {
@@ -4737,6 +4813,25 @@ fn write_condition_problem(w: &Write, hearth: &PathTree) -> Option<(String, Stri
         }
     };
     match (&w.op, held) {
+        // A move of an entry already at its target under its name: "200
+        // with the entry as it is and nothing changes ..., whatever the
+        // conditions say" (sync-api 9.5, what makes a repeat safe, 8.5).
+        // The condition its kind requires must still be there (8.1: 428
+        // before anything is read), but its value is not judged (the
+        // simulator's seed 31523: a move conditioned on `c5` of a file
+        // Hearth holds as `c16`, already in place). That nothing changed
+        // is `check_i3`'s ([`move_already_in_place`]).
+        (WriteOp::Move(to), Some((at, held))) if at == *to => match (held, &w.condition) {
+            (Some(_), Some(Condition::Version(_))) | (None, Some(Condition::Seq)) => None,
+            (Some(_), _) => Some((
+                "a file's move to carry a version condition, even where it is in place".into(),
+                found.clone(),
+            )),
+            (None, _) => Some((
+                "a folder's move to carry its seq, even where it is in place".into(),
+                found.clone(),
+            )),
+        },
         (WriteOp::CreateFile | WriteOp::Mkdir, _) => match hearth.get(&w.path) {
             None => (w.condition != Some(Condition::Absent))
                 .then(|| ("the create to carry If-None-Match: *".into(), found.clone())),

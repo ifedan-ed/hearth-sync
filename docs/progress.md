@@ -2,6 +2,32 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-10: the model follows 8.1's requests under way together and 9.5's move in place (branch model-ffs-fixes, on fast-first-sync 855289b)
+
+Two seeds of the fresh range classed as the model's (M) by the
+independent reviewer, fixed in crates/model:
+
+- 31477: a write refused 412 `epoch` that was sent together with an
+  earlier refused one is no breach (contract 8.1 on Hearth's sync-batch:
+  the duty begins at the first refusal heard). The model reads "sent
+  together" as the same engine step: the same start (synced tree, both
+  pictures; `Step::held` where the step wrote between). A write on that
+  past from a later engine step is still reported. Test
+  `seed_31477_requests_sent_together_each_meet_the_epoch_alone`; the
+  stand-in's `ResendsAfterEpochRefusal` now takes the refusal in before
+  it resends (tests/mutants.rs still catches it).
+- 31523: a move of an entry Hearth already holds at the target is
+  answered 200 whatever its condition says (9.5); the model asks only
+  for the condition its kind requires and that Hearth's files do not
+  change. Test
+  `seed_31523_a_move_already_in_place_is_answered_whatever_its_condition`.
+
+Proof on the bench machine: model tests all pass, clippy clean. Seeds 31477 and
+31523 (`--from-model --model`) pass. Quick 0 to 199: 0 failed before
+and after. Fresh range 31400 to 31799: 9 failed before (855289b), 7
+after (31421, 31489, 31493, 31515, 31531, 31701, 31720, each with the
+same outcome as before). Not run: the mutation check (tools/mutants.py).
+
 ## 2026-12-10: transfers advanced together (branch fast-first-sync, on phase2 83001f4)
 
 Maintainer's approval of 2026-12-10: several transfers at once and small

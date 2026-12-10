@@ -186,8 +186,9 @@ pub(crate) enum Mutant {
     /// planned before a restore and arriving after it is carried out on
     /// the restored entry, its stale epoch not judged.
     WritesOnARestoredPast,
-    /// I3 (sync-api 6.8, 8.1): answers a 412 `epoch` by sending the same
-    /// write again on the same epochs, without the resync first.
+    /// I3 (sync-api 6.8, 8.1): answers a 412 `epoch` it has heard by
+    /// sending the same write again on the same epochs, without the
+    /// resync first.
     ResendsAfterEpochRefusal,
     /// I10 (R16, R21 part 2): uploads a file whose name the rules ignore.
     UploadsIgnored,
@@ -6062,6 +6063,15 @@ impl World {
         let refused = Outcome::Refused(412, "epoch".into());
         self.request(name, RequestKind::Write(w.clone()), refused.clone());
         if self.mutant == Mutant::ResendsAfterEpochRefusal {
+            // The defect: the refusal heard and taken in (what Hearth
+            // told it dropped, R22), the same write is sent again on the
+            // same epochs, without the resync. Sent with the first, before
+            // its refusal was heard, it would be no breach (sync-api 8.1,
+            // requests under way together; the simulator's seed 31477).
+            if let Some(d) = self.devs.get_mut(name) {
+                d.remote_view = PathTree::new();
+            }
+            self.engine(name, EngineAction::Note("commit".into()));
             self.request(name, RequestKind::Write(w), refused);
         }
     }
