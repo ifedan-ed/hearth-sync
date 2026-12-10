@@ -59,8 +59,8 @@ What limits it now, in this order (from the run's traces):
    database pool to hold at once (10 of 20 by default), so sixteen
    workers of two batches wait on ten holds. The build measured sent a
    step's 512 files as two batches of 256; the head spreads them over
-   the four requests that go at once (`Engine::batches_of`), not
-   measured at 200,000 files.
+   the four requests that go at once (`Engine::batches_of`): measured
+   below as the head.
 2. The scan before the first transfer: 211 s, 1 ms a file, one flush
    of the journal for each of the 2,000 folders and the hash of every
    file one step each.
@@ -68,6 +68,14 @@ What limits it now, in this order (from the run's traces):
    database on disk was 3 to 5 ms before a step's files shared their
    flushes (2026-11-29); what it is now was not measured apart from
    the disk and the server.
+
+The head (1505d21's code, Hearth sync-batch 245cefe2), right after the
+"after" run, the next night at load 5 to 15: both up to date and equal
+1,424 s after the last write (140 files a second); the sender made
+3,781 requests (1,564 `batch_files`, 2,001 `make_folder`), the receiver
+2,732 (1,726 `batch_read`, 343 `read`); peak memory 107 and 22 MiB;
+restart and rescan of both 29 s (13 and 13 MiB). That is 7.0 times the
+same night's "before" (10,002 s) and 5.0 times the quieter one (7,153 s).
 
 Against plan 7.9's "10,000 files of 10 KB, upload on a LAN: 60 s"
 (167 files a second): the sender's 150 a second on this disk, with the

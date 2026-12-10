@@ -101,7 +101,10 @@ was 5 to 30 throughout):
   10,002 s before and 1,648 s after the same night (20 and 121 files a
   second), 7,153 s on the quieter day before; requests 202,213 to
   3,005 on the sender and 206,097 to 2,367 on the receiver; peak memory
-  101 and 10 MiB before, 103 and 15 MiB after. HEAD_SCALE
+  101 and 10 MiB before, 103 and 15 MiB after. The head's code
+  (1505d21), the next night: 1,424 s (140 files a second), 7.0 times
+  the same night's "before" and 5.0 times the quieter day's; requests
+  3,781 and 2,732; peak memory 107 and 22 MiB.
 - The fault proof, twice, each ending with every file equal by SHA-256
   on both machines, in Hearth's own storage and to the script's record,
   a rename as one `move` and 1 MiB changed in a large file as a few

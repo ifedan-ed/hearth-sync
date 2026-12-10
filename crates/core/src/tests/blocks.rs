@@ -286,6 +286,8 @@ fn a_new_files_cut_after_a_restart_waits_for_one_feed_round() {
     assert_converged(&w, &e);
     assert_eq!(w.remote.read_path(&["new.bin"]), Some(body));
     let rounds = asked(&w, mark, "changes");
-    assert!(rounds <= 4, "{rounds} feed reads for one upload of 12 pieces");
+    assert!(
+        rounds <= 4,
+        "{rounds} feed reads for one upload of 12 pieces"
+    );
 }
-

@@ -1937,7 +1937,7 @@ fn a_batch_read_gives_each_file_its_bytes_or_its_refusal() {
         ask("4", "e4", 2),
         ask("5", "e5", 6),
     ];
-    let answers = r.read_many(&[asks.clone()], 4).remove(0);
+    let answers = r.read_many(std::slice::from_ref(&asks), 4).remove(0);
     let one = answers[0].as_ref().unwrap();
     assert_eq!(
         (one.bytes.as_slice(), one.total, one.hash),
