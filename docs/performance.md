@@ -6,6 +6,35 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-10: a slow line, several requests at once (the review's M1; branch fast-first-sync)
+
+How: tools/e2e `--stage slowline --relay --trace` on the proof's
+desktop: both devices behind the script's relay, each line held to 16
+KiB/s each way (the slowest line the client's time limits are meant to
+wait for), the throwaway Hearth of branch sync-batch (before the
+review's fixes). The clients: the head before the review (after3), the
+first M1 fix (each request's body given its share of the line; after4),
+and the head with the wait for an answer's start also allowing for the
+body still on its way (after5, 03e9802's code).
+
+| run | files | client | outcome | content sent by a | tries of a 3 MiB file |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 1,200 small, one of 3 MiB | after3 | equal after 687 s | 10.7 MiB | 4 |
+| 1 | the same | after4 | equal after 705 s | 11.0 MiB | 4 |
+| 1 | the same | after5 | equal after 519 s | 4.7 MiB | 1 |
+| 2 | 200 small, four of 3 MiB | after3 | not settled after 3,000 s | (Hearth logged the files' bodies cut again and again) | many |
+| 2 | the same | after5 | equal after 1,569 s | 12.3 MiB | 1 each |
+
+What it showed: the share of the line for a body was not enough. On a
+slow line the system's buffers take megabytes of a body at once, so
+the client had handed the whole file over long before Hearth had it,
+and its 90 s wait for the answer's start ran out while the bytes were
+still on their way: every try of a 3 MiB file was given up and sent
+again. The wait for the answer's start now has the body's own time on
+the line added (`http::in_flight_time`, the share of the line times
+the size). With both, four large files at once on 16 KiB/s go once
+each, where before they never ended.
+
 ## 2026-12-10: the first sync of 200,000 small files, before and after the transfers step together (branch fast-first-sync)
 
 How: tools/e2e `--stage scale --scale-files 200000 --trace`, on the

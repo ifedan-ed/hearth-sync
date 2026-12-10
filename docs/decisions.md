@@ -65,7 +65,11 @@ the transfers, a request and several waits for the disk a file
   request under way together is given the time its file content would
   take at the slowest line waited for (16 KiB/s) times the number of
   requests going at once (`http::shared_body_timeout`), so four at once
-  on a slow line are waited for as one was. Chosen over falling back
+  on a slow line are waited for as one was; and the wait for an
+  answer's start has the body's own time on the line added
+  (`http::in_flight_time`): the system's buffers take megabytes of a
+  body at once, so a slow line still carries it after the client has
+  handed it over (docs/performance.md, 2026-12-10, slow line). Chosen over falling back
   to one at a time after a timeout: that would need a state of its own
   and a rule for when to go back, and the first sync on a slow line
   would still lose its first round. Proven by the end-to-end stage
