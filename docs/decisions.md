@@ -174,14 +174,27 @@ changelog (v)).
   Nothing is listed for it; the folder comes back (the contract's "at
   most listed").
 - Where the delete is sent as one request, what the person deleted
-  below a kept folder is not deleted on Hearth either. Where R21 splits
-  it (Hearth holds something in the folder the device does not sync:
-  an ignored `Thumbs.db`, an item the device cannot hold), the pages go
-  one by one, which Hearth allows inside a kept folder, and to Hearth's
-  trash; the folder comes back, listed for what it keeps. The engine
-  learns that a folder is kept only from a refusal: no field of the
-  contract says so beforehand (the review of 2026-12-10, S2; a `kept`
-  flag on an entry is in Hearth's docs/todo.md).
+  below a kept folder is not deleted on Hearth either. The engine sends
+  it as one request only when nothing below the folder stands in the
+  way; otherwise R21 splits it, and then the pages go one by one, which
+  Hearth allows inside a kept folder, and to Hearth's trash, before the
+  folder's own delete is refused and the folder comes back with what is
+  left. R21 splits it whenever any of these holds below the folder:
+  Hearth holds something the device does not sync (an ignored
+  `Thumbs.db`, an item the device cannot hold); a page was moved out of
+  the folder before it was deleted (the move goes first, the folder
+  after: the review's re-check, A1); an edit of a page is not yet sent;
+  a page is still in flight (a transfer or another operation under way
+  for it). The engine learns that a folder is kept only from a refusal:
+  no field of the contract says so beforehand (the review of
+  2026-12-10, S2 and A1; a `kept` flag on an entry is in Hearth's
+  docs/todo.md).
+- A folder put back with an edited page in it (the person deleted the
+  folder, Hearth refused, and a page the device had edited comes down
+  from Hearth): the refusal dropped the page's base with the rest, so
+  the device's version and Hearth's meet with no common base and the
+  device's edit is kept as one conflict copy beside Hearth's page,
+  nothing lost (the review's re-check, N6).
 - A refused move or rename is undone through R18's undo
   (`Engine::refused_moves`) at once: the refusal stands whatever the
   rights, so no read of the mounts and no second try (unlike 403
