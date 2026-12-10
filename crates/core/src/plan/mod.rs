@@ -1908,8 +1908,6 @@ impl<'a> Planner<'a> {
         }
     }
 
-   }
-
     /// An edit of a file its mount gives no right to update (3.5's
     /// permission rows): Hearth's version comes back at the name, the edit
     /// is kept beside it as a conflict copy by the replace (3.5.1), and
