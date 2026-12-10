@@ -138,8 +138,15 @@ was 5 to 30 throughout):
   fresh range 31400 to 31799 on 74112fd: 9 of 400 fail (31421, 31477,
   31489, 31493, 31515, 31523, 31531, 31701, 31720; eight found by the
   model alone, 31421 by the world's I10/I8). The same range on the
-  engine before this branch (83001f4) was still running at this
-  writing: until it is read, none of the nine is classed old or new.
+  engine before this branch (83001f4): 5 of 400 fail, the same five
+  with the same findings (31421, 31493, 31515, 31531, 31720): those
+  are older than this branch. Four are new here: 31477 and 31523 (I3
+  by the model alone: a write names an id after `epoch`, and a
+  condition on c5 while Hearth holds c16), 31489 and 31701 (I7 by the
+  model alone: content a person replaced is on Hearth again, the kind
+  of phase2's 31159). Not classed engine or model yet: their replays
+  (`seeds 31477 31489 31523 31701 --model`) were running at this
+  writing. Until they are, this branch is not ready to merge.
   The named scenarios' one difference from known-failures.txt is
   `regressions/deleted-files-after-failed-listing` (its last fault,
   `fault "Lap" stall 4`, never happens: scenario[Run]).
