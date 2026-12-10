@@ -46,6 +46,12 @@ classed what the lists said; the lists now say it:
   findings stand open, the scenarios no longer meet them at the new
   pace. 31159's kind is met on this branch by fresh seeds 31489 and
   31701; for the other two a scenario at the new pace is wanted.
+- Not reached by the simulator: an answer of a grouped step left
+  unread (the review's B1). The simulator puts one download in place a
+  step, and 72 scenarios with a refused landing flush (`fault
+  flush-refused`) beside uploads end alike with and without the fix;
+  the core's `tests::grouped_unread_answers` are its only guard (the
+  review's N4; the addendum of 2026-12-10).
 - Fresh range 31400 to 31799 (the review's rulings): 31477 and 31523
   are the model's (M): 31477, two requests of one step sent together
   and both refused 412 `epoch` (the second was sent before the first's
@@ -54,9 +60,36 @@ classed what the lists said; the lists now say it:
   already in place (9.5) read by the model as a write on a stale
   condition. Their fix is in `crates/model`, which this branch's author
   may not write (AGENTS.md: the model's author never reads the
-  planner); for the model's author. 31489 and 31701 are 31159's kind,
-  older behaviour met at the new pace. 31421, 31493, 31515, 31531 and
-  31720 fail alike on phase2 83001f4: older, not classed by anyone yet.
+  planner); for the model's author. Fixed there (branch
+  model-ffs-fixes, merged): both pass on 03e9802.
+- The seven left in that range on 03e9802 (`quick --model --first 31400
+  --count 400`), each classed by what is seen and by whether the engine
+  before the branch does the same:
+  - 31489, 31701 (the model alone, I7: content a person replaced or
+    deleted after seeing it is on Hearth again): 31159's finding (phase
+    2 section), met at the new pace; archived as open under it
+    (`ffs-31489-...`, `ffs-31701-...`). For the lead and the contract,
+    as 31159.
+  - 31421 (the world alone, I10: Desk lists `d10` as a mount that left,
+    where no mount left at that path; the model passes). Older (the
+    same on phase2 83001f4). Of 31061's kind: the world's reading of
+    when a mount's place is listed; for the lead.
+  - 31493 (the model alone, I10: Desk uploads `cache.tmp/f4.txt`, a
+    file inside a folder whose name ends `.tmp`). Older. The world
+    passes; the model takes everything below such a folder as outside
+    sync. Which reading the rulings on ignored names (R14, R16) give
+    for a folder's contents is for the lead; not traced further.
+  - 31515, 31531 (the model alone, I7: where the model's settled
+    outcome has nothing, a conflict copy's name holds a folder). Older.
+    The world passes; not traced further: for the model's author and
+    the lead.
+  - 31720 (the model alone, I7: `Team/a*b` a file where the model
+    expects a folder; a name one of the devices cannot hold). Older.
+    The names corpus's question of a name refused on one volume and
+    retyped on another: for the model's author.
+  None is new with the branch; none is listed in an expected list yet
+  (no `quick-expected-31400.txt`): that list wants the lead's finding
+  ids for the five.
 
 ## Transfers stepping together (branch fast-first-sync, 2026-12-10): what the lists say now, not yet classed
 

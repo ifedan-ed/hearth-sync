@@ -69,7 +69,12 @@ the transfers, a request and several waits for the disk a file
   answer's start has the body's own time on the line added
   (`http::in_flight_time`): the system's buffers take megabytes of a
   body at once, so a slow line still carries it after the client has
-  handed it over (docs/performance.md, 2026-12-10, slow line). Chosen over falling back
+  handed it over (docs/performance.md, 2026-12-10, slow line). The
+  cost, accepted: a dead line or a stalled server is noticed later, up
+  to four times the old limits when four requests go at once (four of
+  8 MiB: about 35 minutes before each is given up as a lost answer).
+  "A slow line is waited for" is the rule; a dead one still ends in a
+  lost answer, only later (the addendum to the review of 2026-12-10). Chosen over falling back
   to one at a time after a timeout: that would need a state of its own
   and a rule for when to go back, and the first sync on a slow line
   would still lose its first round. Proven by the end-to-end stage
