@@ -2569,10 +2569,7 @@ fn l_the_epoch_on_every_write() {
     one(
         &trace(
             &start,
-            vec![(
-                sends_with(replace_on(Some(&["e0"])), refused),
-                kept_anyway,
-            )],
+            vec![(sends_with(replace_on(Some(&["e0"])), refused), kept_anyway)],
         ),
         Guarantee::I3,
         "only by a write Hearth carried out",
@@ -2675,10 +2672,7 @@ fn seed_31477_requests_sent_together_each_meet_the_epoch_alone() {
     clean(&between, Guarantee::I3);
 
     let mut later = together;
-    later.push((
-        sends_with(create_on("d/c", &["e0"]), refused()),
-        took_it_in,
-    ));
+    later.push((sends_with(create_on("d/c", &["e0"]), refused()), took_it_in));
     one(
         &trace(&start, later),
         Guarantee::I3,
