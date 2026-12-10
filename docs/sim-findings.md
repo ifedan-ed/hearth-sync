@@ -50,8 +50,14 @@ lead.
   brings Hearth's file down beside it. The same run with one transfer
   a step, and with the scan's hash read waiting as before, ends the
   same way, so the cut's place decides it, not the files stepping
-  together. Whether the engine before this branch does the same when
-  cut there was not run.
+  together. The engine before this branch does the same: the
+  scenario with its cut moved over Desk's disk calls 1 to 90, judged
+  by the model, ends with this finding at call 26 on phase2 83001f4
+  (one place of 90) and at calls 30 to 34 on this branch (five places;
+  the landing and its record are now two steps with the flushes
+  between). The other 85 places pass on both. So the behaviour is
+  older than this branch, which widens the window it is met in; it is
+  not classed (engine or model) and wants the lead.
 - `phase2-31091-two-devices-keep-one-version-after-a-restore`,
   `phase2-31159-a-lost-answer-then-a-delete-on-the-web`,
   `sim-a-replace-before-an-unheard-restore-is-hearths-own-change`
