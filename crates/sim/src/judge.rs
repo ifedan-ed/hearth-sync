@@ -3911,8 +3911,8 @@ fn listing_untrue(
 /// Not judged where the delete cannot reach Hearth as the plan has it:
 /// the person put something back at or below the folder since (it may be
 /// the same name again), a refusal of Hearth's stood there, its mount
-/// lacks the right to delete, or the device lists something at or below
-/// it. And kept, with the folders above it, is an entry the device
+/// lacks the right to delete, Hearth keeps the folder (changelog (v)), or
+/// the device lists something at or below it. And kept, with the folders above it, is an entry the device
 /// listed as one it does not sync when its person took the folder away
 /// (R21 part 3: the second of a name clash, a name it cannot hold), even
 /// once that listing has passed: quick seed 20437 on c176228, where the
@@ -3947,7 +3947,17 @@ fn folder_deletes_keep_what_f_keeps(w: &Witness, f: &SettledFacts<'_>) -> Vec<Fo
             ],
         );
         let may_delete = hearth.mount_of(e).is_some_and(|m| m.perms & 8 == 8);
-        if e.kind != Kind::Folder || e.trashed || refilled || listed || refused || !may_delete {
+        // Changelog (v): Hearth refuses the delete of a folder it keeps,
+        // and the device brings it back with what is in it.
+        let kept = hearth.kept.contains(&entry);
+        if e.kind != Kind::Folder
+            || e.trashed
+            || refilled
+            || listed
+            || refused
+            || !may_delete
+            || kept
+        {
             continue;
         }
         let by_others = |id: u64| {

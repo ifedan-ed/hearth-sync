@@ -12,7 +12,9 @@ web create "W/w.txt" c3
 settle
 admin refuse "N" kept_folder
 "Lap" rename "N" "X"
+run 0
 "Lap" rename "W" "N"
+run 0
 "Lap" rename "X" "W"
 settle
 expect device "Lap" "N/a.txt" file c1
