@@ -11,7 +11,8 @@ exist, with a simulator that runs the whole engine against a simulated
 disk, network and Hearth, and a first client for Linux: the real file
 system, Hearth's API over HTTP and the `hearth-sync` command. It is
 under test and is not ready for files that matter: it has synced
-generated files only, and must not be given anything without a backup
+generated files only (at most 50 GiB in 200,000 files between two
+machines), and must not be given anything without a backup
 until the checks of the plan are passed.
 
 ## What it is built to do
@@ -32,10 +33,10 @@ until the checks of the plan are passed.
   correctly.
 - Work with large trees (a million files) within stated limits of memory
   and time.
-- Planned: send only the changed parts of large files, cut by content
-  into chunks of about 2 MiB, in both directions (the contract's section
-  21). The chunker and the manifest exist (`crates/chunk`); the transfers
-  that use them are not built yet.
+- Send only the changed parts of large files, cut by content into
+  chunks of about 2 MiB, in both directions (the contract's section 21),
+  when the server offers it; transfers cut by a stop or a lost line
+  resume where they were.
 
 ## How it is put together
 
@@ -93,7 +94,8 @@ kept with the server. `CONTRACT` names the version this code implements.
   of 21.4, built from a file's chunks or checked from the wire against
   every rule and the server's limits. It reproduces every vector and all
   70 cross-check cases of the contract (copied into
-  `crates/chunk/tests/data`). Not yet used by the engine.
+  `crates/chunk/tests/data`). The engine cuts uploads and checks
+  downloads with it (`crates/core/src/engine/exec/blocks.rs`).
 - `crates/store`: the state database on SQLite (WAL, full fsync), with
   the same contract as the in-memory store the simulator uses, and
   forward-only migrations (schema version 19).

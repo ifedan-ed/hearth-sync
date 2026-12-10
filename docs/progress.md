@@ -2,6 +2,89 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-10: phase 2's proof (branch phase2)
+
+The engine is unchanged from 3e6dd44. tools/e2e was fixed on the way
+(2c3da13, 58837ec, 83001f4). All runs were on the bench machine, with logs in
+../phase2-proof/logs. The client was built at 3e6dd44 and the throwaway
+Hearth from a51338f19.
+
+Done:
+
+- Scale stage, 200,000 small files (scale3.log). Writing them took 19 s.
+  Both devices were up to date and equal after 7,153 s. Peak memory was
+  99 MiB on a and 10 MiB on b. After a restart of both, the rescan of
+  every file was up to date again in 22 s (the budget is 30 s), with
+  13 MiB on each. The first sync runs at about 28 files a second: one
+  transfer at a time, and each small file costs a few requests. CPU and
+  the network are mostly idle, so the latency is what limits it. The
+  fix (several transfers at once, small files in batches) is on branch
+  fast-first-sync.
+- The 50 GiB proof (big50.log). The bench machine wrote 200,455 generated files,
+  50.00 GiB in all: 200,000 small files, media of 4 to 40 MiB, and files
+  of 4, 5, 10 and 20 GiB. They went up to Hearth and down to a second
+  machine (a container on the bench machine). During the transfers a was killed
+  3 times, b's machine was rebooted once and the lines were cut 3 times.
+  After 20,928 s every file was equal by SHA-256 on both machines and to
+  the script's record. a sent 50.10 GiB and b received 50.30 GiB, so the
+  cut transfers resumed instead of starting again.
+  - Renaming the 10 GiB folder cost one `move`, with no other write and
+    no read: 5.9 KB went up and 12.6 KB came down.
+  - Changing 1 MiB inside the 4 GiB file on b sent 2 chunks (8.66 MB).
+    a fetched 1 manifest and 2 ranges (8.66 MB).
+  - Then 2.5 GiB went from b to a while a was killed twice, b rebooted
+    once and the lines were cut twice. Both ended equal after 729 s.
+  - Finally both devices were restarted. All 200,464 files (52.50 GiB)
+    were equal on both machines, in Hearth's storage and to the record,
+    after 23,834 s in all. Peak memory before the last restart was
+    37 MiB on a and 24 MiB on b.
+- Mutation check. Every mutant was run on 2c3da13 or 83001f4; the engine
+  is the same as 3e6dd44. The unmutated engine was NOT CAUGHT. Of the
+  28 mutants, 25 were CAUGHT AS MEANT. Three of these first failed to
+  run because the bench runner's disk cap refused them, and were run again
+  (.work/mutants-final.log, mutants-final3.log). Three were MISSED ITS
+  SCENARIO: each is caught by its own guarantees, but not by the
+  scenario REQUIRED names for it. They end exactly the same on main
+  4478f3f (.work/mutants-main-4478f3f.log), so phase 2 did not cause
+  them. Each needs the scenario named for it pointed again, or a new
+  one, by the simulator's owner:
+  - base-at-current-place is caught by
+    races/rename-before-finish-answer-lost (I8, I7), but by no
+    `races/...-then-scan` race.
+  - transfer-ignores-places is caught by races/crash-new-file-edit-16*
+    and others (I11[Engine]), but not by
+    world/power-cut-at-request/request-22.
+  - mount-root-missing-made-again is caught by
+    races/crash-move-mount-remake-full-*-nfs (I10), but not by
+    rulings/mount-root-missing-a-deleted-shares-folder-is-never-sent.
+
+Fixed in tools/e2e on the way:
+
+- The big stage's faults gave up after 600 s with nothing in flight
+  while a was still hashing 50 GiB, so the first transfer had no faults
+  at all. The faults now wait until `until`, and must land.
+- The fault plan ended when the receiver alone was at rest. It now ends
+  only when both devices are.
+- btrfs on the bench machine did not compress the "compressible" content. With
+  random bytes at the head of each MiB, it gives up on the whole file;
+  with a pattern of random bytes, its entropy check rejects it. Now each
+  128 KiB holds 8 KiB of random bytes and a 4 KiB pattern of 16 letters,
+  which takes about a tenth of its size on disk. Every chunk still holds
+  random bytes, and the API never compresses file bodies.
+- SIGTERM now cleans up the way an interrupt does.
+
+Not done:
+
+- The 7-day soak. It was started and stopped after 35 minutes at the
+  coordinator's word, to run on the engine that ships (after
+  fast-first-sync). It had found no violation and had not finished a
+  round (soak-stopped.log). To start it again, run ~/sync-p2/soak.sh on
+  the bench machine with a fresh client build.
+- Merging into main, and the Hearth docs, wait for that.
+- The bench machine fell under its 40 GB free floor during the big run: other
+  jobs grew hearth-ci from 71 to 126 GB. This run held about 15 GB on
+  disk.
+
 ## 2026-12-09: phase 2, Linux at full size (branch phase2)
 
 Phase 2 of Hearth's docs/plans/sync-real-folders.md, on main 4478f3f.
