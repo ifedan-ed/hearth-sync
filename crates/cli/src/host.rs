@@ -1139,6 +1139,34 @@ impl<S: Store> Host<S> {
 
     // ----- commands -----
 
+    /// The reply to `transfers`: the number set (1 to 16, saved before it
+    /// acts) and the number in force.
+    fn answer_transfers(&mut self, at_once: Option<usize>) -> Result<Reply, Fault> {
+        if let Some(n) = at_once.filter(|n| !TRANSFERS_AT_ONCE.contains(n)) {
+            return Ok(Reply::Refused {
+                text: transfers_out_of_range(n),
+            });
+        }
+        if let Some(n) = at_once {
+            self.save_settings(|s| s.transfers = Some(n))?;
+            log(&format!("transfers at once set: {n}"));
+        }
+        let set = self
+            .settings
+            .transfers
+            .unwrap_or(hearth_sync_core::config::RECOMMENDED_PARALLEL_TRANSFERS);
+        // An engine keeps the number it started with.
+        let text = if self.engine.is_some() && self.engine_transfers != set {
+            format!(
+                "transfers at once: {} now, {set} from the next start",
+                self.engine_transfers
+            )
+        } else {
+            format!("transfers at once: {set}")
+        };
+        Ok(Reply::Done { text })
+    }
+
     /// The reply to one request.
     fn answer(&mut self, request: &Request) -> Result<Reply, Fault> {
         let done = |text: &str| Ok(Reply::Done { text: text.into() });
@@ -1176,30 +1204,7 @@ impl<S: Store> Host<S> {
                 }
                 done(&text)
             }
-            Request::Transfers { at_once } => {
-                if let Some(n) = at_once.filter(|n| !TRANSFERS_AT_ONCE.contains(n)) {
-                    return Ok(Reply::Refused {
-                        text: transfers_out_of_range(n),
-                    });
-                }
-                if let Some(n) = *at_once {
-                    self.save_settings(|s| s.transfers = Some(n))?;
-                    log(&format!("transfers at once set: {n}"));
-                }
-                let set = self
-                    .settings
-                    .transfers
-                    .unwrap_or(hearth_sync_core::config::RECOMMENDED_PARALLEL_TRANSFERS);
-                // An engine keeps the number it started with.
-                done(&if self.engine.is_some() && self.engine_transfers != set {
-                    format!(
-                        "transfers at once: {} now, {set} from the next start",
-                        self.engine_transfers
-                    )
-                } else {
-                    format!("transfers at once: {set}")
-                })
-            }
+            Request::Transfers { at_once } => self.answer_transfers(*at_once),
             Request::Resume => {
                 self.save_settings(|s| s.paused = false)?;
                 // Also "try again" after a stop whose cause was fixed: a

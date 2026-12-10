@@ -56,7 +56,9 @@ fn hold_a_landing(w: &mut World, e: &mut Engine<MemStore>) {
             let _ = e.step(&mut w.env()).expect("no store failure");
             w.fs.fail_call = None;
             let held = ops_of(e).iter().any(|o| {
-                o.kind == OpKind::Download && o.state == OpState::Verified && o.next_try_ns.is_some()
+                o.kind == OpKind::Download
+                    && o.state == OpState::Verified
+                    && o.next_try_ns.is_some()
             });
             assert!(held, "the landing was not held: {:?}", ops_of(e));
             return;
@@ -92,8 +94,7 @@ fn step_landing_with_uploads(
             if retry > w.clock.now_ns() {
                 w.clock.set(retry + 1);
             }
-            w.fs
-                .refuse_calls
+            w.fs.refuse_calls
                 .push(("sync_dir", FsError::Io("the disk refuses a flush".into())));
             let _ = e.step(&mut w.env()).expect("no store failure");
             w.fs.refuse_calls.clear();
@@ -132,7 +133,8 @@ fn b1_an_unread_answer_then_an_edit_makes_no_conflict_copy() {
     let start: Vec<(&[&str], &[u8])> = Vec::new();
     let (mut w, mut e) = synced(41, VolumeRules::LINUX, &start);
     for (i, n) in names.iter().enumerate() {
-        w.remote.client_write(&[n.as_str()], format!("old {i}").as_bytes());
+        w.remote
+            .client_write(&[n.as_str()], format!("old {i}").as_bytes());
     }
     offer_batches(&mut w, 16);
     settle(&mut w, &mut e);
@@ -152,12 +154,17 @@ fn b1_an_unread_answer_then_an_edit_makes_no_conflict_copy() {
     e.notify(Event::WatcherOverflow);
     settle(&mut w, &mut e);
     let remote = w.remote.files();
-    eprintln!("conflict copies: {:?}", conflict_copies(&w).keys().collect::<Vec<_>>());
+    eprintln!(
+        "conflict copies: {:?}",
+        conflict_copies(&w).keys().collect::<Vec<_>>()
+    );
     for i in &dropped {
         eprintln!(
             "{}: hearth {:?}",
             names[*i],
-            remote.get(&names[*i]).map(|b| String::from_utf8_lossy(b).into_owned())
+            remote
+                .get(&names[*i])
+                .map(|b| String::from_utf8_lossy(b).into_owned())
         );
     }
     assert_empty(&conflict_copies(&w));

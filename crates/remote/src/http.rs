@@ -766,7 +766,10 @@ mod tests {
         assert_eq!(shared_body_timeout(eight, 0), body_timeout(eight));
         let four = shared_body_timeout(eight, 4);
         assert!(four >= Duration::from_secs(4 * eight / line), "{four:?}");
-        assert_eq!(four, BODY_TIMEOUT_BASE + Duration::from_secs(4 * eight / line));
+        assert_eq!(
+            four,
+            BODY_TIMEOUT_BASE + Duration::from_secs(4 * eight / line)
+        );
         assert_eq!(shared_body_timeout(u64::MAX, 4), body_timeout(u64::MAX));
         // The answer's start is waited for the body's time on the line
         // besides: 3 MiB alone at 16 KiB/s is 192 s more.

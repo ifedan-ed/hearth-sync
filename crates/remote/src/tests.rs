@@ -1887,9 +1887,17 @@ fn a_batch_outcome_with_the_wrong_status_for_its_write_is_not_used() {
     }];
     let answers = r.upload_many(&requests, 1).remove(0);
     assert_eq!(answers[0].as_ref().unwrap().id, RemoteId("1".into()));
-    assert!(matches!(answers[1], Err(RemoteError::Lost(_))), "{:?}", answers[1]);
+    assert!(
+        matches!(answers[1], Err(RemoteError::Lost(_))),
+        "{:?}",
+        answers[1]
+    );
     assert_eq!(answers[2].as_ref().unwrap().id, RemoteId("55".into()));
-    assert!(matches!(answers[3], Err(RemoteError::Lost(_))), "{:?}", answers[3]);
+    assert!(
+        matches!(answers[3], Err(RemoteError::Lost(_))),
+        "{:?}",
+        answers[3]
+    );
 }
 
 /// Review of 2026-12-10, S2 and S1: a batch past its own limits (413
