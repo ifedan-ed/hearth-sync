@@ -19,7 +19,8 @@ const IDEAS: &[&str] = &["Notebooks", "Notes", "Notes", "Ideas.md"];
 const WEEK: &[&str] = &["Notebooks", "Work", "General", "Week.md"];
 
 fn notebooks(seed: u64, extra: &[(&[&str], &[u8])]) -> (World, Engine<MemStore>) {
-    let mut files: Vec<(&[&str], &[u8])> = vec![(PLAN, b"plan"), (IDEAS, b"ideas"), (WEEK, b"week")];
+    let mut files: Vec<(&[&str], &[u8])> =
+        vec![(PLAN, b"plan"), (IDEAS, b"ideas"), (WEEK, b"week")];
     files.extend_from_slice(extra);
     let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &files);
     for p in [ROOT, NOTEBOOK, DEFAULT] {
@@ -79,9 +80,14 @@ fn a_renamed_kept_notebook_with_edits_inside_goes_back_with_them() {
     changed(&mut e, &["Notebooks", "Mine", "Notes"]);
     settle(&mut w, &mut e);
     eprintln!("log: {:?}", &w.remote.log[from..]);
-    assert_eq!(w.remote.read_path(PLAN).as_deref(), Some(&b"plan edited"[..]));
     assert_eq!(
-        w.remote.read_path(&["Notebooks", "Notes", "Notes", "New.md"]).as_deref(),
+        w.remote.read_path(PLAN).as_deref(),
+        Some(&b"plan edited"[..])
+    );
+    assert_eq!(
+        w.remote
+            .read_path(&["Notebooks", "Notes", "Notes", "New.md"])
+            .as_deref(),
         Some(&b"new"[..])
     );
     assert!(!w.fs.exists(&["Notebooks", "Mine"]));
@@ -107,13 +113,15 @@ fn a_renamed_kept_notebook_whose_old_name_the_person_took() {
     // S3: listed with Hearth's code and words, never as a read-only
     // folder's move.
     assert!(
-        l.iter()
-            .any(|(k, p, why)| *k == ProblemKind::Refused
-                && p == "Notebooks/Mine"
-                && why.starts_with("kept_folder: ")),
+        l.iter().any(|(k, p, why)| *k == ProblemKind::Refused
+            && p == "Notebooks/Mine"
+            && why.starts_with("kept_folder: ")),
         "{l:#?}"
     );
-    assert!(l.iter().all(|(k, _, _)| *k != ProblemKind::ReadOnly), "{l:#?}");
+    assert!(
+        l.iter().all(|(k, _, _)| *k != ProblemKind::ReadOnly),
+        "{l:#?}"
+    );
 }
 
 /// B1: the kept default folder deleted on the device, the engine stopped
@@ -157,7 +165,11 @@ fn a_stop_while_a_refused_delete_comes_back(seed: u64, power_cut: bool) {
     let from = w.remote.log.len();
     settle(&mut w, &mut e);
     assert_eq!(sent(&w, from, "delete_file"), 0, "pages deleted on Hearth");
-    assert_eq!(sent(&w, from, "delete_folder"), 0, "the folder's delete sent again");
+    assert_eq!(
+        sent(&w, from, "delete_folder"),
+        0,
+        "the folder's delete sent again"
+    );
     assert_eq!(w.remote.read_path(PLAN).as_deref(), Some(&b"plan"[..]));
     assert!(w.fs.exists(PLAN));
     assert_converged(&w, &e);
@@ -173,7 +185,8 @@ fn a_stop_while_a_refused_delete_comes_back(seed: u64, power_cut: bool) {
 #[test]
 fn a_kept_folder_with_litter_deleted_on_the_device() {
     let (mut w, mut e) = notebooks(53_040, &[]);
-    w.remote.client_write(&["Notebooks", "Notes", "Notes", "Thumbs.db"], b"litter");
+    w.remote
+        .client_write(&["Notebooks", "Notes", "Notes", "Thumbs.db"], b"litter");
     settle(&mut w, &mut e);
     let from = w.remote.log.len();
     w.fs.remove(DEFAULT);
@@ -191,8 +204,15 @@ fn a_kept_folder_with_litter_deleted_on_the_device() {
 fn a_kept_folder_of_many_pages_comes_back_whole() {
     let names: Vec<String> = (0..60).map(|i| format!("p{i:02}.md")).collect();
     let bodies: Vec<Vec<u8>> = (0..60).map(|i| format!("page {i}").into_bytes()).collect();
-    let paths: Vec<[&str; 4]> = names.iter().map(|n| ["Notebooks", "Notes", "Notes", n.as_str()]).collect();
-    let extra: Vec<(&[&str], &[u8])> = paths.iter().zip(&bodies).map(|(p, b)| (&p[..], b.as_slice())).collect();
+    let paths: Vec<[&str; 4]> = names
+        .iter()
+        .map(|n| ["Notebooks", "Notes", "Notes", n.as_str()])
+        .collect();
+    let extra: Vec<(&[&str], &[u8])> = paths
+        .iter()
+        .zip(&bodies)
+        .map(|(p, b)| (&p[..], b.as_slice()))
+        .collect();
     let (mut w, mut e) = notebooks(53_050, &extra);
     let before = w.remote.files();
     let from = w.remote.log.len();
@@ -221,7 +241,10 @@ fn a_kept_folder_deleted_while_hearth_edits_a_page() {
     changed(&mut e, NOTEBOOK);
     settle(&mut w, &mut e);
     eprintln!("listed: {:#?}", listed(&e));
-    assert_eq!(w.fs.read_file(PLAN).as_deref(), Some(&b"plan from the web"[..]));
+    assert_eq!(
+        w.fs.read_file(PLAN).as_deref(),
+        Some(&b"plan from the web"[..])
+    );
     assert_empty(&listed(&e));
     assert_converged(&w, &e);
 }
@@ -233,20 +256,42 @@ fn a_kept_folder_deleted_while_hearth_edits_a_page() {
 fn a_kept_folder_of_many_pages_comes_back_in_batches() {
     let names: Vec<String> = (0..60).map(|i| format!("p{i:02}.md")).collect();
     let bodies: Vec<Vec<u8>> = (0..60).map(|i| format!("page {i}").into_bytes()).collect();
-    let paths: Vec<[&str; 4]> = names.iter().map(|n| ["Notebooks", "Notes", "Notes", n.as_str()]).collect();
-    let extra: Vec<(&[&str], &[u8])> = paths.iter().zip(&bodies).map(|(p, b)| (&p[..], b.as_slice())).collect();
+    let paths: Vec<[&str; 4]> = names
+        .iter()
+        .map(|n| ["Notebooks", "Notes", "Notes", n.as_str()])
+        .collect();
+    let extra: Vec<(&[&str], &[u8])> = paths
+        .iter()
+        .zip(&bodies)
+        .map(|(p, b)| (&p[..], b.as_slice()))
+        .collect();
     // Hearth's offer is read at hello: given before the first sync.
     let (mut w, mut e) = setup(53_070, VolumeRules::LINUX);
-    w.remote.limits.batch = Some(crate::remote::BatchLimits { files_max: 16, bytes_max: 1 << 20 });
-    for (p, b) in [(PLAN, &b"plan"[..]), (IDEAS, b"ideas"), (WEEK, b"week")].into_iter().chain(extra.iter().copied()) {
+    w.remote.limits.batch = Some(crate::remote::BatchLimits {
+        files_max: 16,
+        bytes_max: 1 << 20,
+    });
+    for (p, b) in [(PLAN, &b"plan"[..]), (IDEAS, b"ideas"), (WEEK, b"week")]
+        .into_iter()
+        .chain(extra.iter().copied())
+    {
         w.remote.client_write(p, b);
     }
     settle(&mut w, &mut e);
     for p in [ROOT, NOTEBOOK, DEFAULT] {
         w.remote.keep(p);
     }
-    let first: Vec<usize> = w.remote.grouped.iter().filter(|(what, _)| *what == "read").map(|(_, n)| *n).collect();
-    assert!(!first.is_empty(), "the first sync read no batch: the offer was not taken");
+    let first: Vec<usize> = w
+        .remote
+        .grouped
+        .iter()
+        .filter(|(what, _)| *what == "read")
+        .map(|(_, n)| *n)
+        .collect();
+    assert!(
+        !first.is_empty(),
+        "the first sync read no batch: the offer was not taken"
+    );
     let before = w.remote.files();
     let from = w.remote.log.len();
     let grouped_from = w.remote.grouped.len();
