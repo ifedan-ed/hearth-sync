@@ -2,6 +2,63 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-10: the review's fixes (branch fast-first-sync, after docs/reviews/2026-12-10-fast-first-sync.md)
+
+The second reader's review (branch review-ffs, bcb6982) found one
+blocking fault, two to fix before release, four to fix after; answered
+here. Built against Hearth's sync-batch b70b6fa91 (contract (w) as
+amended the same day); `CONTRACT` still names abeeb38, for the reason
+in the entry below.
+
+- B1: a whole upload sent and left unread by a group's second pass
+  raises its `attempt`, as a lost answer does (`record_unread_writes`,
+  engine/exec/group.rs; the module's text). The reviewer's two scenes
+  are its regression tests (`tests::grouped_unread_answers`): both pass
+  with the fix and both fail with it undone (the mutant applied by
+  hand; .work/f-scenes.log, m-scenes.log). The simulator does not meet
+  B1: a new disk fault `flush-refused` refuses a folder's flush, and 72
+  scenarios of it beside uploads end alike with and without the fix
+  (one landing a step, the review's N4); `regressions/b1-a-landing-whose-folder-flush-is-refused`
+  keeps the refused landing flush. So no B1 mutant is in
+  tools/mutants.py, which runs the simulator only.
+- M1: each request under way together is given the time of its share
+  of the line, and the wait for an answer's start the time the body
+  may still be on the line (crates/remote/src/http.rs). The end-to-end
+  stage `slowline` proved both halves were needed (docs/performance.md:
+  four files of 3 MiB at once on 16 KiB/s never ended before; now 1,569
+  s, each sent once).
+- M2: the lists are green: `archive` and `corpus` pass on 03e9802. The
+  three archived failures the new pace no longer meets are `# status:
+  unreached` (a status added, docs/sim.md); the reused-number scenario
+  is open under E88 (the engine's, older than the branch, recorded not
+  fixed); the listing regression's stall is the first request after
+  its arming. 31477 and 31523 were the model's and are fixed on branch
+  model-ffs-fixes (merged here, crates/model only, by the model's
+  author).
+- S1 to S4 and N3: `retryAfter` per item both ways; 413
+  `batch_too_large` for a batch's own limits, its files then sent alone;
+  a done item's status checked against its `op`; at most 16 batch
+  bodies held by the server at once; the host holds `transfers` to 1 to
+  16 as the command does. N7 (a move's base taking the answer's etag)
+  is older than the branch and not done.
+
+What ran on the final code (03e9802; 5cac727 for the lines it changed):
+
+- fmt and clippy (workspace; simulator with the model): clean.
+- Tests: cli 45, remote 80 (with the new ones), the simulator's
+  (archive, corpus, determinism, lib) all pass. The tests of core, fs,
+  store, chunk and model, and the model's mutation tests: MODEL_STATE.
+- Quick set 0 to 199: 0 failed, no difference from its list.
+- Fresh range 31400 to 31799: 7 of 400 fail, none new: 31421, 31493,
+  31515, 31531, 31720 fail alike on phase2 83001f4 (older, not
+  classed); 31489 and 31701 are 31159's kind (the review's ruling).
+- The mutation check: MUTANT_STATE
+- Hearth sync-batch b70b6fa91: the 41 sync tests (the batch tests, the
+  rights per item, `retryAfter`, `batch_too_large`, an old client beside
+  a batching one) pass. `web-check` was not run (the worktree lacks the
+  web engines; the web change is two lines of generated types).
+- The end-to-end slow line: above and docs/performance.md.
+
 ## 2026-12-10: the model follows 8.1's requests under way together and 9.5's move in place (branch model-ffs-fixes, on fast-first-sync 855289b)
 
 Two seeds of the fresh range classed as the model's (M) by the
