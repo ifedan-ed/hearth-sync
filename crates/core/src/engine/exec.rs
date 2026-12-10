@@ -4853,6 +4853,7 @@ impl<S: Store> Engine<S> {
                     _ => fail(Fail::replan()),
                 }
             }
+            Err(e) if e.code() == Some(&ErrorCode::KeptFolder) => self.undo_kept_move(op),
             Err(e) if e.code() == Some(&ErrorCode::NoPermission) => {
                 // A refusal the rights the device holds do not explain, the first since
                 // they were confirmed, has not shown that the rights
@@ -4879,6 +4880,16 @@ impl<S: Store> Engine<S> {
             }
             Err(e) => fail(Fail::remote(&e)),
         }
+    }
+
+    /// A move Hearth refused 403 `kept_folder` (changelog (v)): the folder
+    /// is kept where it is whatever the rights, so the move is undone at
+    /// once (R18's undo through `refused_moves`), with no read of the
+    /// mounts and no second try.
+    fn undo_kept_move(&mut self, op: &OpRow) -> EngineResult<Outcome> {
+        self.refused_moves
+            .insert(op.node, super::RefusedChange::of(op));
+        fail(Fail::replan())
     }
 
     /// The base of a node whose move on Hearth is confirmed: at the place
@@ -5395,6 +5406,10 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         if let Err(e) = self.outside(env)?.remote.delete_file(&r.id, &cond, &epochs) {
+            if e.code() == Some(&ErrorCode::KeptFolder) {
+                self.note_kept_delete(op.node, &e)?;
+                return fail(Fail::replan());
+            }
             return fail(Fail::remote(&e));
         }
         let mut b = vec![Write::DelRemote(op.node), Write::DelSynced(op.node)];
@@ -5456,6 +5471,10 @@ impl<S: Store> Engine<S> {
                 self.split_deletes.insert(op.node);
                 self.wake.insert(rec.mount.clone());
                 return fail(Fail::remote(&e));
+            }
+            Err(e) if e.code() == Some(&ErrorCode::KeptFolder) => {
+                self.note_kept_delete(op.node, &e)?;
+                return fail(Fail::replan());
             }
             Err(e) => return fail(Fail::remote(&e)),
         }

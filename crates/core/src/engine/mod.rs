@@ -516,6 +516,17 @@ pub struct Engine<S: Store> {
     /// no request, and a move listed for rights stayed listed after the
     /// rights came back (the fifth review, F3).
     refused_moves: BTreeMap<NodeId, RefusedChange>,
+    /// The items the person deleted on the device whose delete Hearth
+    /// refused 403 `kept_folder` (changelog (v): a folder Hearth keeps
+    /// where it is), and everything Hearth holds below such a folder: the
+    /// planner brings each back on the device instead of sending a delete
+    /// again (`Planner::kept`), as Hearth's web refuses the delete and
+    /// changes nothing. The folder refused carries Hearth's words, listed with it
+    /// once; what is below carries none. A note ends when its item is on
+    /// the disk again (`end_kept_deletes_back`), and with the item or a
+    /// past of Hearth (`forget`). Without it the delete was listed
+    /// `refused` and the folder stayed gone from the device for good.
+    kept_deletes: BTreeMap<NodeId, Option<String>>,
     /// The nodes whose write Hearth refused 403 `no_permission` though
     /// the rights the device held allowed it, since their last
     /// operation that was done and the last mounts answer that changed
@@ -719,6 +730,7 @@ impl<S: Store> Engine<S> {
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeMap::new(),
+            kept_deletes: BTreeMap::new(),
             refused_against_held_rights: BTreeMap::new(),
             circle_refused_first: Vec::new(),
             orphan_temps_pending: false,

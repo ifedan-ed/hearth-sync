@@ -623,6 +623,10 @@ pub enum ErrorCode {
     NoPermission,
     /// 403 `mount_root`.
     MountRoot,
+    /// 403 `kept_folder` (changelog (v)): a folder Hearth keeps where it is
+    /// (Notes' default folder and the folders holding it). Its delete,
+    /// move or rename is refused for good; the device brings it back.
+    KeptFolder,
     /// 403 `e2ee_required` (changelog (p)): an organisation's policy
     /// requires new folders directly in the person's home root to be end
     /// to end encrypted, and this one would be plain. Retrying does not
@@ -722,6 +726,7 @@ impl ErrorCode {
             "account_disabled" => ErrorCode::AccountDisabled,
             "no_permission" => ErrorCode::NoPermission,
             "mount_root" => ErrorCode::MountRoot,
+            "kept_folder" => ErrorCode::KeptFolder,
             "e2ee_required" => ErrorCode::E2eeRequired,
             "not_found" => ErrorCode::NotFound,
             "upload_gone" => ErrorCode::UploadGone,

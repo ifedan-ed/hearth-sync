@@ -403,6 +403,31 @@ Done:
   second machine), the scale stage, the soak stage; content streamed for
   files too large to hold.
 
+## 2026-12-09: folders Hearth keeps come back (branch kept-folders, not merged)
+
+Built against Hearth's contract with changelog (v) (403 `kept_folder`;
+Hearth branch notes-default-guard, not on Hearth's main yet). `CONTRACT`
+still pins abeeb38: it moves when (v) is on Hearth's main.
+
+Done:
+
+- `ErrorCode::KeptFolder`; a refused folder or file delete notes the
+  item and what is below it (`Engine::kept_deletes`, ended when the item
+  is on the disk again, and by `forget` as a fact of Hearth's), and the
+  planner makes it again or downloads it (`Planner::kept`); a refused
+  move is undone (`refused_moves`). The fake Hearth keeps folders
+  (`FakeRemote::keep`).
+- Tests: crates/core/src/tests/kept_folders.rs (a deleted kept folder
+  comes back with its page, one request, nothing left listed, nothing
+  more at rest; Notebooks deleted whole comes back whole with nothing deleted
+  on Hearth; a rename and a move undone with one request each; what is
+  inside moves and is deleted as ever), memory.rs's lists.
+
+Left (Hearth's docs/todo.md, Sync): a second reader of the diff, the
+simulator's tests and quick set, the simulated Hearth (crates/sim) and
+the model know nothing of kept folders yet (no scenario makes one), and
+the `CONTRACT` pin.
+
 ## 2026-12-08: phase 1, the Linux client on today's engine (branch client-phase1)
 
 Phase 1 of Hearth's docs/plans/sync-real-folders.md: `client-int` (with
