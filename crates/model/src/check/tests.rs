@@ -2570,31 +2570,15 @@ fn l_the_epoch_on_every_write() {
         &trace(
             &start,
             vec![(
-                sends_with(replace_on(Some(&["e0"])), refused.clone()),
+                sends_with(replace_on(Some(&["e0"])), refused),
                 kept_anyway,
             )],
         ),
         Guarantee::I3,
         "only by a write Hearth carried out",
     );
-    // Broken: sent again on the past it was refused for.
-    one(
-        &trace(
-            &start,
-            vec![
-                (
-                    sends_with(replace_on(Some(&["e0"])), refused.clone()),
-                    start.clone(),
-                ),
-                (
-                    sends_with(replace_on(Some(&["e0"])), refused),
-                    start.clone(),
-                ),
-            ],
-        ),
-        Guarantee::I3,
-        "no write on the past it was refused for",
-    );
+    // Sent again on that past after the refusal was heard: the test
+    // `seed_31477_requests_sent_together_each_meet_the_epoch_alone`.
     // Broken: the header left out after it was sent once, carried out.
     one(
         &trace(
@@ -2612,6 +2596,137 @@ fn l_the_epoch_on_every_write() {
         ),
         Guarantee::I3,
         "refused 428 without it",
+    );
+}
+
+/// A create of `path` (no entry yet) on the epochs `epochs`, as the
+/// simulator's seed 31477 sends two of them together.
+fn create_on(path: &str, epochs: &[&str]) -> RequestKind {
+    RequestKind::Write(Write {
+        op: WriteOp::CreateFile,
+        path: path.into(),
+        entry: None,
+        condition: Some(Condition::Absent),
+        before: None,
+        epochs: Some(epochs.iter().map(|x| (*x).to_string()).collect()),
+    })
+}
+
+/// Sync-api 8.1, requests under way together (the simulator's seed
+/// 31477): "each meet the epoch alone ... The client's duty above begins
+/// at the first such refusal it hears: a request it had already sent with
+/// the old epoch is no breach, and its own 412 `epoch` is one more of the
+/// same refusal." Two creates of one engine step on the past a restore
+/// took away, both refused; the engine takes the refusals in at the end
+/// of the step (its base dropped). Kept: the second refusal, also where
+/// the step wrote a row between the two (the second then carries the
+/// step's start, `Step::held`). Broken: a create of a later engine step
+/// on that past.
+#[test]
+fn seed_31477_requests_sent_together_each_meet_the_epoch_alone() {
+    let start = World {
+        hearth: vec![("d", "", 1)],
+        disk: vec![("d", ""), ("d/a", "c1"), ("d/b", "c2")],
+        synced: vec![("d", "", 1)],
+        epoch: "e1",
+        ..World::default()
+    };
+    let took_it_in = World {
+        synced: vec![],
+        ..start.clone()
+    };
+    let refused = || Outcome::Refused(412, "epoch".into());
+    let together = vec![
+        (
+            sends_with(create_on("d/a", &["e0"]), refused()),
+            start.clone(),
+        ),
+        (
+            sends_with(create_on("d/b", &["e0"]), refused()),
+            took_it_in.clone(),
+        ),
+    ];
+    clean(&trace(&start, together.clone()), Guarantee::I3);
+
+    // The same step committed between its two requests (its base
+    // dropped): the runner gives the second request the step's start,
+    // and it is judged as sent with the first. Without that start it
+    // reads as a later step's.
+    let mut between = trace(
+        &start,
+        vec![
+            (
+                sends_with(create_on("d/a", &["e0"]), refused()),
+                start.clone(),
+            ),
+            (commit(), took_it_in.clone()),
+            (
+                sends_with(create_on("d/b", &["e0"]), refused()),
+                took_it_in.clone(),
+            ),
+        ],
+    );
+    one(
+        &between,
+        Guarantee::I3,
+        "no write on the past it was refused for",
+    );
+    between.steps[2].held = start.snapshot().devices.remove(DEVICE);
+    clean(&between, Guarantee::I3);
+
+    let mut later = together;
+    later.push((
+        sends_with(create_on("d/c", &["e0"]), refused()),
+        took_it_in,
+    ));
+    one(
+        &trace(&start, later),
+        Guarantee::I3,
+        "no write on the past it was refused for",
+    );
+}
+
+/// Sync-api 9.5: "If the entry is already at `parent` under `name`, the
+/// answer is 200 with the entry as it is and nothing changes ...,
+/// whatever the conditions say" (the simulator's seed 31523: a move of
+/// entry 108, already at `d1/F8.TXT`, conditioned on `c5` while Hearth
+/// holds `c16`). Kept: that move, carried out, nothing changed. Broken:
+/// the same move without the condition its kind requires (8.1, 428), and
+/// one that changed what Hearth keeps.
+#[test]
+fn seed_31523_a_move_already_in_place_is_answered_whatever_its_condition() {
+    let start = World {
+        hearth: vec![("d1", "", 101), ("d1/F8.TXT", "c16", 108)],
+        disk: vec![("d1", ""), ("d1/F8.TXT", "c5")],
+        synced: vec![("d1", "", 101), ("d1/F8.TXT", "c5", 108)],
+        ..World::default()
+    };
+    let in_place = |condition| {
+        sends(write(
+            WriteOp::Move("d1/F8.TXT".into()),
+            "d1/F8.TXT",
+            Some(108),
+            condition,
+            Some("c16"),
+        ))
+    };
+    clean(
+        &trace(&start, vec![(in_place(Some(version("c5"))), start.clone())]),
+        Guarantee::I3,
+    );
+    one(
+        &trace(&start, vec![(in_place(None), start.clone())]),
+        Guarantee::I3,
+        "a file's move to carry a version condition, even where it is in place",
+    );
+    let kept_anyway = World {
+        kept: vec![(108, "c16")],
+        ..start.clone()
+    };
+    one(
+        &trace(&start, vec![(in_place(Some(version("c5"))), kept_anyway)]),
+        Guarantee::I3,
+        "a move of an entry already in place to change nothing",
     );
 }
 
