@@ -144,9 +144,30 @@ was 5 to 30 throughout):
   by the model alone: a write names an id after `epoch`, and a
   condition on c5 while Hearth holds c16), 31489 and 31701 (I7 by the
   model alone: content a person replaced is on Hearth again, the kind
-  of phase2's 31159). Not classed engine or model yet: their replays
-  (`seeds 31477 31489 31523 31701 --model`) were running at this
-  writing. Until they are, this branch is not ready to merge.
+  of phase2's 31159). Replayed (`seeds 31477 31489 31523 31701
+  --from-model --model`), each ends as in the range. What the logs
+  show, not yet classed by the lead:
+  - 31477: two new files of one step go up together (`create_file`,
+    each its own request on the simulated link); the first is refused
+    412 `epoch`, and the second, sent with it, names the same past and
+    is refused 412 `epoch` too. Nothing is written. The model reads the
+    second as a write after the refusal; it was sent before the
+    refusal was heard. A question for the model and the contract
+    (does a request sent together with a refused one count as after
+    it?), born of this branch's grouping.
+  - 31523: Phone-1, after a failed mount read, moves `d1/F8.TXT`
+    (entry 108) with the condition `c5` while Hearth holds `c16`, and
+    the simulated Hearth accepts the move. No grouped call is in the
+    step; the branch's pace reaches it. Engine (a stale base used for
+    a move) or model (a move's condition read as a content condition)
+    is open; it is the first to look at.
+  - 31489, 31701: the I7 kind of 31159 and of the reused-number
+    scenario above (content a person replaced comes back to Hearth).
+  Until these are classed, the branch is not ready to merge.
+- The mutation check, this branch's five (`skip-download-hash`,
+  `blind-retry-after-412`, `no-fsync-before-swap`,
+  `landing-before-its-row`, `landing-recorded-unflushed`): each
+  CAUGHT AS MEANT.
   The named scenarios' one difference from known-failures.txt is
   `regressions/deleted-files-after-failed-listing` (its last fault,
   `fault "Lap" stall 4`, never happens: scenario[Run]).
