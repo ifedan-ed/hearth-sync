@@ -1593,15 +1593,15 @@ class Run:
     def stage_slowline(self, a, b, relay_a, relay_b):
         """A slow line both ways (`--line-kib`, 16 by default: the slowest
         line the client's time limits wait for): `--slow-files` small files
-        and one of 3 MiB up from a and down to b, with several requests
+        and `--slow-large` of 3 MiB up from a and down to b, with several requests
         under way at once on the one line. Each request's time limit must
         allow for the line it shares (review of 2026-12-10, M1): if every
         request were given the whole line's time, four at once would all
         time out, be sent again, and never end."""
         rate = self.args.line_kib << 10
         n = self.args.slow_files
-        log("slowline: %d small files and one of 3 MiB up from a, down to b, both lines at %d KiB/s" % (
-            n, self.args.line_kib))
+        log("slowline: %d small files and %d of 3 MiB up from a, down to b, both lines at %d KiB/s" % (
+            n, self.args.slow_large, self.args.line_kib))
         relay_a.set_rate(rate)
         relay_b.set_rate(rate)
         marks = [self.trace_mark(d) for d in (a, b)] if self.args.trace else None
@@ -1609,7 +1609,8 @@ class Run:
         for i in range(n):
             rel = os.path.join("slow", "f%03d" % (i // 100), "s%05d.dat" % i)
             self.write(a, rel, size=self.rng.randrange(512, 2048), in_place=True)
-        self.write(a, os.path.join("slow", "large.bin"), size=3 << 20, in_place=False)
+        for i in range(self.args.slow_large):
+            self.write(a, os.path.join("slow", "large%d.bin" % i), size=3 << 20, in_place=False)
         snap = self.settle([a, b], timeout=self.args.bulk_settle_timeout)
         took = time.time() - t0
         relay_a.set_rate(None)
@@ -2051,6 +2052,7 @@ def main():
     p.add_argument("--line-kib", type=int, default=16,
                    help="the slowline stage's line in KiB a second, each way, for both devices")
     p.add_argument("--slow-files", type=int, default=1200, help="small files in the slowline stage")
+    p.add_argument("--slow-large", type=int, default=1, help="files of 3 MiB in the slowline stage")
     p.add_argument("--big-gib", type=int, default=50, help="the big stage's size in GiB")
     p.add_argument("--soak-hours", type=float, default=168, help="the soak's length")
     p.add_argument("--soak-period", type=int, default=3600,

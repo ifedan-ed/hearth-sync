@@ -1,0 +1,10 @@
+# A new file's landing whose folder flush the disk refuses (fault flush-refused): it stays in R24's window, is settled by the file ids at its next step, and ends in place on the device. The review of fast-first-sync (2026-12-10, B1) found an upload answer dropped beside such a landing; the core's tests::grouped_unread_answers meet that case, which this simulator (one landing a step) did not reach in 72 variants (.work/f-sweepb.log, f-sweepc.log).
+hearth-sync-scenario 2
+seed 7
+device "Lap" ext4 +0
+---
+settle
+fault "Lap" flush-refused
+web create "a.txt" c9
+settle
+expect device "Lap" "a.txt" file c9

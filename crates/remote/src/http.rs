@@ -83,6 +83,14 @@ pub(crate) fn shared_body_timeout(len: u64, sharing: u64) -> Duration {
     body_timeout(len.saturating_mul(sharing.max(1)))
 }
 
+/// The time `len` bytes sent may still be on their way to the server
+/// after the client has handed them to the system, at the slowest line
+/// waited for shared by `sharing` requests: added to the wait for the
+/// answer's start.
+pub(crate) fn in_flight_time(len: u64, sharing: u64) -> Duration {
+    Duration::from_secs(len.saturating_mul(sharing.max(1)) / SLOWEST_BYTES_PER_S)
+}
+
 /// Why an address cannot be a Hearth server's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddressError(pub String);
@@ -499,6 +507,14 @@ fn execute_sharing(
         headers.push(("Expect", "100-continue".to_owned()));
     }
 
+    // The answer begins only once the server has the whole body, and the
+    // last of a body can still be on its way when the client has handed
+    // it all to the system: a slow line holds megabytes in the buffers
+    // between (the end-to-end stage `slowline`: a 3 MiB file at 16 KiB/s
+    // was sent four times, each time waited for 90 s after it had left
+    // the client). So the wait for the answer's start has the body's own
+    // time on the line added.
+    let answer_start = call.answer_timeout + in_flight_time(sent, sharing);
     // A content answer shares the line as the body sent does; any other
     // answer's time is its own.
     let recv_body = if call.content && sharing > 1 {
@@ -519,7 +535,7 @@ fn execute_sharing(
             }
             b.config()
                 .timeout_send_body(Some(shared_body_timeout(sent, sharing)))
-                .timeout_recv_response(Some(call.answer_timeout))
+                .timeout_recv_response(Some(answer_start))
                 .timeout_recv_body(Some(recv_body))
                 .build()
         }};
@@ -752,6 +768,11 @@ mod tests {
         assert!(four >= Duration::from_secs(4 * eight / line), "{four:?}");
         assert_eq!(four, BODY_TIMEOUT_BASE + Duration::from_secs(4 * eight / line));
         assert_eq!(shared_body_timeout(u64::MAX, 4), body_timeout(u64::MAX));
+        // The answer's start is waited for the body's time on the line
+        // besides: 3 MiB alone at 16 KiB/s is 192 s more.
+        assert_eq!(in_flight_time(3 << 20, 1), Duration::from_secs(192));
+        assert_eq!(in_flight_time(3 << 20, 4), Duration::from_secs(768));
+        assert_eq!(in_flight_time(0, 4), Duration::ZERO);
     }
 
     #[test]
