@@ -94,6 +94,53 @@ For the second reader (what to look at, in order):
    whose row changed, a group that goes on past R24's window, files of
    different epochs in one batch.
 
+What ran, all on the proof's desktop (shared with other jobs: its load
+was 5 to 30 throughout):
+
+- The scale stage, 200,000 files (docs/performance.md, 2026-12-10):
+  10,002 s before and 1,648 s after the same night (20 and 121 files a
+  second), 7,153 s on the quieter day before; requests 202,213 to
+  3,005 on the sender and 206,097 to 2,367 on the receiver; peak memory
+  101 and 10 MiB before, 103 and 15 MiB after. HEAD_SCALE
+- The fault proof, twice, each ending with every file equal by SHA-256
+  on both machines, in Hearth's own storage and to the script's record,
+  a rename as one `move` and 1 MiB changed in a large file as a few
+  chunks each way:
+  - 6 GiB, 40,052 files (build of 887b2fe): 6 kills of the first
+    device, 3 reboots of the second's machine, 6 cuts; 1,796 s. All of
+    these faults fell before the first batch (the first device was
+    still making its 400 folders), so this run proves the rest and not
+    the batches.
+  - 3 GiB, 60,013 files, `--faults-in-groups` (build of 1505d21's
+    code): 8 kills, 4 reboots, 6 cuts, every one made with a batch or a
+    chunk of that device under way; 4 batches were in flight at a kill
+    of the sender, 232 batch reads lost their answer to a cut line;
+    1,349 s; peak memory of the first device 32 MiB.
+  The detector that aims the faults was changed after this run (it
+  read the trace's end, where a batch read's line is soon buried; it
+  now reads on from its last look): that form has not run.
+- An older client (the build of phase2) against the new server: the
+  basic stage, passed. The new client against the new server: the
+  basic stage, passed.
+- Tests on the head's code: core 1,042 (with the new
+  `tests::grouped_transfers`), remote 77, cli 44, fs and store; clippy
+  on the workspace and on the simulator with the model, CLIPPY_STATE.
+- The simulator: its tests end with five differences from the lists
+  (docs/sim-findings.md, top section: four archived seeds and one named
+  scenario; none classed, so `archive` and `corpus` are red on this
+  branch). The quick set 0 to 199: 0 failed, the model judged 122, no
+  difference from its list. FRESH_STATE
+- The mutation check: MUTANT_STATE
+
+Not done, and why it stops here:
+
+- The five differences are not classed. The first (a new file renamed
+  by the person between its landing and its record, a power cut
+  between) may be a fault of the engine as it was; that was not run.
+- The whole mutation check on the head (about seven hours of the
+  proof's machine).
+- `CONTRACT` not moved (above). Nothing merged, no client released.
+
 ## 2026-12-09: phase 2, Linux at full size (branch phase2)
 
 Phase 2 of Hearth's docs/plans/sync-real-folders.md, on main 4478f3f.

@@ -712,6 +712,8 @@ class Run:
         # With --faults-in-groups: how many faults of each kind were made
         # with a grouped request under way.
         self.faults_in_groups = {}
+        # Where the last look at each device's trace ended (`grouped_now`).
+        self.trace_looked = {}
         # Every act of the script on a synced folder, with its time: when
         # a check fails, this is the history of the path it failed on.
         self.acts = open(os.path.join(self.work, "acts.log"), "w", buffering=1)
@@ -1284,24 +1286,29 @@ class Run:
         return counts, moved
 
     def grouped_now(self, device):
-        """Whether a device's trace shows a grouped request in the last
-        second: a batch sent or read, or a chunk of a large file (those go
-        several at once)."""
+        """Whether a device's trace gained a grouped request since the last
+        look: a batch sent or read, or a chunk of a large file (those go
+        several at once), written within the last second. Read from where
+        the last look ended, not from the file's end: a batch read is one
+        line followed by hundreds of the disk's, so its line is soon far
+        from the end."""
         path = device.env.get("HEARTH_SYNC_TRACE")
         try:
             with open(path, "rb") as f:
                 f.seek(0, 2)
-                f.seek(max(0, f.tell() - 8192))
-                tail = f.read().decode("utf-8", "replace")
+                end = f.tell()
+                start = self.trace_looked.get(device.name, end)
+                # After a long gap between looks only the last part counts.
+                f.seek(max(min(start, end), end - (1 << 20)))
+                new = f.read().decode("utf-8", "replace")
+                self.trace_looked[device.name] = end
         except (OSError, TypeError):
             return False
         now_ms = time.time() * 1000
-        for line in reversed(tail.splitlines()):
+        for line in new.splitlines():
             parts = line.split(" ", 4)
-            if len(parts) < 3 or not parts[0].isdigit():
+            if len(parts) < 3 or not parts[0].isdigit() or now_ms - int(parts[0]) > 1000:
                 continue
-            if now_ms - int(parts[0]) > 1000:
-                return False
             name = parts[3] if parts[2] == "send" and len(parts) > 3 else parts[2]
             if parts[1] == "hearth" and name in ("batch_files", "batch_read", "blocks_chunk",
                                                  "upload_chunk"):
