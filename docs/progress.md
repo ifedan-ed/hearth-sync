@@ -46,8 +46,9 @@ What ran on the final code (03e9802; 5cac727 for the lines it changed):
 
 - fmt and clippy (workspace; simulator with the model): clean.
 - Tests: cli 45, remote 80 (with the new ones), the simulator's
-  (archive, corpus, determinism, lib) all pass. The tests of core, fs,
-  store, chunk and model, and the model's mutation tests: MODEL_STATE.
+  (archive, corpus, determinism, lib) all pass. Core 1,044 (with
+  `grouped_unread_answers`), fs, store, chunk, the model's 1,200 and
+  more with its own mutation tests (60): all pass, none failed.
 - Quick set 0 to 199: 0 failed, no difference from its list.
 - Fresh range 31400 to 31799: 7 of 400 fail, none new: 31421, 31493,
   31515, 31531, 31720 fail alike on phase2 83001f4 (older, not
