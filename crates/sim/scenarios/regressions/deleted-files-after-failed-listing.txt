@@ -1,4 +1,5 @@
 # Nextcloud: files deleted after a listing failed. A failed or partial listing is never read as deletions.
+# The stall is the first request after its arming since fast-first-sync (2026-12-10): transfers stepping together leave fewer requests after the server error, and `stall 4` (as written before) never happened; with `stall 2` or `stall 3` the `server-error 3` before it never happens (the run on 855289b, .work/f-sweepb.log). With `stall 1` every fault happens and the run passes.
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
@@ -14,5 +15,5 @@ fault "Lap" drop 2
 run 0
 fault "Lap" server-error 3
 run 0
-fault "Lap" stall 4
+fault "Lap" stall 1
 settle
