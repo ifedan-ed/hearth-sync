@@ -2,6 +2,46 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-10: kept folders after their review (branch kept-folders-fix: fast-first-sync 65d084f with kept-folders 5dab08f)
+
+The second reader's review of kept-folders (branch review-kept 0c01629,
+docs/reviews/2026-12-10-kept-folders.md) found one blocking fault and
+three to fix; answered here. `CONTRACT` now pins Hearth's main
+fee1ab8cb, which carries changelogs (v) and (w): the code and the
+simulated Hearth implement both.
+
+- B1: a delete Hearth refuses 403 `kept_folder` drops, in one batch,
+  the synced rows of the folder and of everything Hearth holds below it
+  (`Engine::drop_kept_delete`): the planner sees them on Hearth only
+  and brings them down as new. The notes in memory (`kept_deletes`,
+  `Planner::kept`) are gone. The review's scene and a power-cut variant
+  pass (`tests::kept_folders_review`).
+- S1: a circle (R53) with a kept folder in it is undone whole
+  (`swap_after_back`), nothing listed.
+- S2: not changed in the engine, which cannot know a folder is kept
+  before a refusal; docs/decisions.md says what happens where R21
+  splits the delete (the pages go one by one to Hearth's trash, the
+  folder comes back), and Hearth's docs/todo.md (branch
+  sync-kept-flag-todo) asks for a `kept` flag on an entry. The scene
+  asserts the documented behaviour.
+- S3: a move that cannot be undone is listed with Hearth's code and
+  words (`RefusedChange::words`), not as a read-only folder's.
+- N4: Hearth's words are taken from a contract error only
+  (`kept_folder_words`). N1: the simulated Hearth keeps folders (`admin
+  refuse <path> kept_folder`), and the world's judge of folder deletes
+  knows such a delete is refused; six named scenarios (deleted,
+  renamed, in a circle, a power cut at three places while it comes
+  back). The model has no word for it yet: those scenarios are not
+  judged by it (for the model's owner). N3 and N5 are not done.
+
+What ran on the bench machine (e3015e9, c35122b for the simulator's judge):
+core 1,057 passed (the author's four and the review's nine among them);
+the quick set 0 to 199, 0 failed and no difference from its list;
+clippy on the workspace and on the simulator; fmt; the simulator's
+tests with the model (the named scenarios, the six new ones among
+them, the names corpus, the seed archive, determinism, the judges):
+all pass, no difference from the lists.
+
 ## 2026-12-10: the review's fixes (branch fast-first-sync, after docs/reviews/2026-12-10-fast-first-sync.md)
 
 The second reader's review (branch review-ffs, bcb6982) found one
