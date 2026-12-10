@@ -6,6 +6,77 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-10: the first sync of 200,000 small files, before and after the transfers step together (branch fast-first-sync)
+
+How: tools/e2e `--stage scale --scale-files 200000 --trace`, on the
+proof's desktop (6 cores, a SATA disk under btrfs, the throwaway Hearth
+with its database in memory, both devices and the server on the one
+disk): 200,000 files of 0 to 2 KiB in folders of a hundred written on
+one device, up to Hearth and down to the other; the time is from the
+last write until both are up to date and equal by SHA-256. The machine
+was shared with other jobs throughout (its load is given), so the two
+runs of 2026-12-10 are a pair under like load and the run of 2026-12-09
+is the quieter one.
+
+| | before (phase2 83001f4, Hearth 8e59fbed) | before, again | after (887b2fe, Hearth sync-batch 245cefe2) |
+| --- | --- | --- | --- |
+| when, load | 2026-12-09, quieter | 2026-12-10, load 5 to 30 | 2026-12-10, load 5 to 25 |
+| both up to date after | 7,153 s | 10,002 s | 1,648 s |
+| files a second | 28 | 20 | 121 |
+| first transfer after the last write | not kept | 726 s | 211 s |
+| requests, the sending device | not kept | 202,213 (200,000 `create_file`, 2,001 `make_folder`) | 3,005 (783 `batch_files`, 2,001 `make_folder`) |
+| requests, the receiving device | not kept | 206,097 (199,893 `read`) | 2,367 (958 `batch_read`, 119 `read`) |
+| peak memory, sender and receiver | 99 and 10 MiB | 101 and 10 MiB | 103 and 15 MiB |
+| restart and rescan of both | 22 s | 33 s | 38 s |
+
+6.1 times the pair's "before" and 4.3 times the quieter run: short of
+five times against the quieter run, past it against the run made the
+same night. Requests fell by a factor of 67 (sender) and 87 (receiver).
+Memory is where it was: the sender's peak is the scan of 200,000 files,
+as before; the receiver holds up to 512 small files' bytes for a step.
+
+Where the time was, a file, before (the client's trace): the request
+for a new file took 25 to 30 ms on the server (it flushes the staged
+file, the staging folder and the folder the file enters, each write
+alone), the sender flushed its journal before every request (10 ms),
+and the receiver flushed the journal, the downloaded file and two
+folders for every file. And the scan before the first transfer flushed
+the journal once for every file it hashed: 726 s.
+
+What changed it: the journal is flushed once for a step's files; one
+request carries up to 256 files, and the server writes eight of them
+at once with their folder flushes shared (Hearth's
+internal/storage/local/syncdir.go); the receiver flushes a step's
+downloaded files sixteen at a time and each folder once; the scan's
+hash read no longer waits for other files' rows (211 s, of which the
+2,000 folder reads still flush once each).
+
+What limits it now, in this order (from the run's traces):
+
+1. The server's writes: 150 files a second up while the receiver kept
+   to 136. Each small write is still three flush waits and two
+   transactions under a hold, and Hearth allows at most half its
+   database pool to hold at once (10 of 20 by default), so sixteen
+   workers of two batches wait on ten holds. The build measured sent a
+   step's 512 files as two batches of 256; the head spreads them over
+   the four requests that go at once (`Engine::batches_of`), not
+   measured at 200,000 files.
+2. The scan before the first transfer: 211 s, 1 ms a file, one flush
+   of the journal for each of the 2,000 folders and the hash of every
+   file one step each.
+3. The engine itself is one thread. Its own cost a file with the
+   database on disk was 3 to 5 ms before a step's files shared their
+   flushes (2026-11-29); what it is now was not measured apart from
+   the disk and the server.
+
+Against plan 7.9's "10,000 files of 10 KB, upload on a LAN: 60 s"
+(167 files a second): the sender's 150 a second on this disk, with the
+server on the same disk, is the first figure near it.
+
+A smaller pair, for the shape: 20,000 files after, at load 17 to 32:
+386 s (152 s of it the scan before the hash read went ahead; 79
+`batch_files` and 89 `batch_read` in all).
+
 ## 2026-12-05: the walk on Hearth's side down a deep chain (the twelfth review's F2; branch core-fix-circles)
 
 `remote_cycle` asks `local_move_is_sent` of each folder on its way, which

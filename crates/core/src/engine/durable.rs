@@ -461,7 +461,10 @@ impl<S: Store> Engine<S> {
             None => BTreeSet::new(),
         };
         let d = &self.durability;
-        Ok(d.pending_nodes.is_disjoint(&above) && own.iter().all(|p| !d.pending_places.contains(p)))
+        Ok(
+            d.pending_nodes.is_disjoint(&above)
+                && own.iter().all(|p| !d.pending_places.contains(p)),
+        )
     }
 
     /// Marks the scanner's read of one file at rest (the looks and the

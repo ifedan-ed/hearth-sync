@@ -709,6 +709,9 @@ class Run:
         self.conflicts_seen = {}
         self.serial = 0
         self.first_settle = True
+        # With --faults-in-groups: how many faults of each kind were made
+        # with a grouped request under way.
+        self.faults_in_groups = {}
         # Every act of the script on a synced folder, with its time: when
         # a check fails, this is the history of the path it failed on.
         self.acts = open(os.path.join(self.work, "acts.log"), "w", buffering=1)
@@ -1050,7 +1053,28 @@ class Run:
             else:
                 log("bulk: %s found nothing in flight; the transfers are done" % device.name)
                 break
-            time.sleep(self.rng.uniform(1.0, 8.0))
+            in_group = False
+            if self.args.faults_in_groups:
+                # The fault waits for a grouped request of the device (a
+                # cut: of either device): a batch sent or read, or a chunk,
+                # written to its trace within the last second. It is then
+                # made at once, so it falls among the requests that go
+                # together, or between two of them.
+                watch = [a, b] if fault == "cut" else [device]
+                looks = 0
+                while time.time() < until:
+                    if any(self.grouped_now(d) for d in watch):
+                        in_group = True
+                        break
+                    looks += 1
+                    if looks % 20 == 0 and all(
+                            x and x["state"] == "up_to_date" and x["in_flight"] == 0
+                            for x in (a.status(), b.status())):
+                        break
+                    time.sleep(0.05)
+                time.sleep(self.rng.uniform(0.0, 0.2))
+            else:
+                time.sleep(self.rng.uniform(1.0, 8.0))
             if fault == "cut":
                 self.rng.choice(relays or [relay]).cut(self.rng.uniform(3, 15))
             else:
@@ -1058,7 +1082,10 @@ class Run:
                 time.sleep(self.rng.uniform(0.5, 3.0))
                 device.start()
             done[fault] += 1
-            log("faults: %s in the middle of a transfer (%s)" % (fault, done))
+            if in_group:
+                self.faults_in_groups[fault] = self.faults_in_groups.get(fault, 0) + 1
+            log("faults: %s in the middle of a transfer%s (%s)" % (
+                fault, ", a grouped request under way" if in_group else "", done))
             if check:
                 self.check_received(a, list(own[0]))
                 self.check_received(b, list(own[1]))
@@ -1256,6 +1283,31 @@ class Run:
                     moved[name] = moved.get(name, 0) + int(m.group(1))
         return counts, moved
 
+    def grouped_now(self, device):
+        """Whether a device's trace shows a grouped request in the last
+        second: a batch sent or read, or a chunk of a large file (those go
+        several at once)."""
+        path = device.env.get("HEARTH_SYNC_TRACE")
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - 8192))
+                tail = f.read().decode("utf-8", "replace")
+        except (OSError, TypeError):
+            return False
+        now_ms = time.time() * 1000
+        for line in reversed(tail.splitlines()):
+            parts = line.split(" ", 4)
+            if len(parts) < 3 or not parts[0].isdigit():
+                continue
+            if now_ms - int(parts[0]) > 1000:
+                return False
+            name = parts[3] if parts[2] == "send" and len(parts) > 3 else parts[2]
+            if parts[1] == "hearth" and name in ("batch_files", "batch_read", "blocks_chunk",
+                                                 "upload_chunk"):
+                return True
+        return False
+
     def groups_hit(self, device):
         """From a device's trace: the grouped requests a fault landed in.
         A batch sent whose answer never came (the process was killed with
@@ -1340,6 +1392,12 @@ class Run:
                 len(snap[0]), size / (1 << 30), time.time() - t0, done, getattr(b, "reboots", 0),
                 relay_a.upstream_bytes / (1 << 30), relay_b.downstream_bytes / (1 << 30)))
         self.big_progress("%.2f GiB equal on both machines" % (size / (1 << 30)), snap)
+        if self.args.faults_in_groups:
+            hit = self.faults_in_groups
+            log("big: faults made with a grouped request under way: %s" % hit)
+            if not (hit.get("kill-a") and hit.get("kill-b") and hit.get("cut")):
+                raise Failure("big: no kill of each device and no cut fell among the grouped "
+                              "requests: %s" % hit)
         if self.args.trace:
             # Where the faults landed among the grouped transfers: read
             # from the traces, for the record of the proof.
@@ -1938,6 +1996,9 @@ def main():
                    help="kills of a in the bulk stage's transfers (and half as many of b)")
     p.add_argument("--bulk-cuts", type=int, default=3, help="cuts of a's line in the bulk stage")
     p.add_argument("--bulk-settle-timeout", type=int, default=4 * 3600)
+    p.add_argument("--faults-in-groups", action="store_true",
+                   help="bulk and big stages: each fault waits for a batch or a chunk of the "
+                        "device to be under way (needs --trace)")
     p.add_argument("--relay", action="store_true",
                    help="put device a behind the script's relay (plain http servers only)")
     p.add_argument("--small-volume",

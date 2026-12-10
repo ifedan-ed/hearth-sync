@@ -225,7 +225,9 @@ fn a_refused_file_of_a_batch_is_refused_alone() {
         w.remote
             .grouped
             .iter()
-            .any(|(what, n)| *what == "upload" && *n == 10)
+            .any(|(what, n)| *what == "upload" && *n >= 2),
+        "the files went in batches: {:?}",
+        w.remote.grouped
     );
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
@@ -414,10 +416,46 @@ fn a_first_scan_does_not_flush_for_every_file_it_hashes() {
         }
         let _ = e.step(&mut w.env()).expect("no store failure");
     }
-    assert!(requests(&w, from, "create_file") > 0, "the files were hashed and planned");
+    assert!(
+        requests(&w, from, "create_file") > 0,
+        "the files were hashed and planned"
+    );
     let scan = e.flushes() - flushes;
-    assert!(scan < 60, "{scan} flushes to scan and hash 200 files in 4 folders");
+    assert!(
+        scan < 60,
+        "{scan} flushes to scan and hash 200 files in 4 folders"
+    );
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
 }
 
+/// A step's small files are spread over the requests that go at once:
+/// forty files with four transfers at a time travel as four batches of
+/// ten, not one of forty, and a batch never passes Hearth's limits.
+#[test]
+fn a_steps_small_files_are_spread_over_the_requests_at_once() {
+    let (mut w, mut e) = setup(12, VolumeRules::LINUX);
+    offer_batches(&mut w, 64);
+    w.remote.client_mkdir(&["d"]);
+    settle(&mut w, &mut e);
+    let files: Vec<(Vec<String>, Vec<u8>)> = (0..40)
+        .map(|i| {
+            (
+                vec!["d".to_owned(), format!("s{i}.txt")],
+                format!("spread {i}").into_bytes(),
+            )
+        })
+        .collect();
+    write_local(&mut w, &files);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let up: Vec<usize> = w
+        .remote
+        .grouped
+        .iter()
+        .filter(|(what, _)| *what == "upload")
+        .map(|(_, n)| *n)
+        .collect();
+    assert_eq!(up, vec![10, 10, 10, 10]);
+}

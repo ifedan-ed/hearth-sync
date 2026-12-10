@@ -85,7 +85,12 @@ For the second reader (what to look at, in order):
    the mount is held, and the two ruling tests above.
 5. `crates/remote/src/client.rs`: `send_many`, `batch_body`,
    `batch_results`, `batch_read_answers` against contract 22.
-6. The checks nobody has a mutant for: an answer used for an operation
+6. `Config::placements_a_step`: 512 in a client, 1 in the simulator
+   (docs/decisions.md, 2026-12-10). The simulator therefore never lands
+   two files in one step. A ruling is wanted: is the core's coverage of
+   that enough, or does the simulator's record get a snapshot at each
+   visible change?
+7. The checks nobody has a mutant for: an answer used for an operation
    whose row changed, a group that goes on past R24's window, files of
    different epochs in one batch.
 

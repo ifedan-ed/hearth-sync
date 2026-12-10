@@ -60,6 +60,9 @@
 //!   through the boundary's gate (`Engine::outside`), so a transfer that
 //!   asks alone, inside its own step, is judged by its footprint (rule
 //!   2) as its single call was.
+//! - A step puts at most `Config::placements_a_step` downloads in place:
+//!   that many changes a person could see in the synced folder, and no
+//!   more, happen in one step.
 //! - What the asks hold of file content, to send or to be answered, is
 //!   at most `Config::group_bytes`, or one ask.
 //! - The group is empty between two steps: nothing here outlives the
@@ -75,7 +78,7 @@ use crate::fs::FsResult;
 use crate::ids::{Hash, OpId};
 use crate::names::LocalPath;
 use crate::remote::{
-    ChunkSend, Entry, Epochs, ReadAnswer, ReadAsk, Remote, RemoteError, RemoteResult,
+    BatchLimits, ChunkSend, Entry, Epochs, ReadAnswer, ReadAsk, Remote, RemoteError, RemoteResult,
     UploadRequest, WholeUpload,
 };
 use crate::store::Store;
@@ -169,6 +172,9 @@ pub(in crate::engine) struct Group {
     answers: BTreeMap<OpId, Answer>,
     /// The bytes of content the asks hold or will be answered with.
     bytes: u64,
+    /// How many members of the step under way were let put a download in
+    /// place (`Config::placements_a_step`).
+    placed: usize,
     /// An ask found no room for its bytes (`Config::group_bytes`): no
     /// further member steps before the calls are made, since its step
     /// could only read a file's bytes to find the same.
@@ -315,7 +321,7 @@ impl<S: Store> Engine<S> {
             if self.group.full {
                 break;
             }
-            if !self.member_step(env, *id, now)? {
+            if !self.member_step(env, *id, now, true)? {
                 return Ok(());
             }
         }
@@ -326,7 +332,9 @@ impl<S: Store> Engine<S> {
         for id in members {
             let lands = !self.group.is_parked(*id)
                 && self.store.op(*id)?.is_some_and(|op| self.lands_next(&op));
-            if lands && !self.member_step(env, *id, now)? {
+            // Its place among the step's placements was counted at its
+            // look.
+            if lands && !self.member_step(env, *id, now, false)? {
                 return Ok(());
             }
         }
@@ -365,12 +373,33 @@ impl<S: Store> Engine<S> {
     /// `Swapping` or `Swapped`, and not a landing under way): nothing
     /// else may run before that operation's next step, so the group's
     /// step ends there, its asks unsent.
-    fn member_step(&mut self, env: &mut Env<'_>, id: OpId, now: i64) -> EngineResult<bool> {
+    ///
+    /// A member about to put its download in place (a verified download:
+    /// the look at a new file's name, which its landing follows in this
+    /// step, or the swap of a replaced file; or a landing left from an
+    /// earlier step) steps only while the step has placed fewer than
+    /// `Config::placements_a_step`; `count` is false for the landing of a
+    /// member whose look was counted.
+    fn member_step(
+        &mut self,
+        env: &mut Env<'_>,
+        id: OpId,
+        now: i64,
+        count: bool,
+    ) -> EngineResult<bool> {
         let Some(op) = self.store.op(id)? else {
             return Ok(true);
         };
         if !self.groups(&op) || op.next_try_ns.is_some_and(|t| t > now) {
             return Ok(true);
+        }
+        let places =
+            op.kind == OpKind::Download && (op.state == OpState::Verified || self.lands_next(&op));
+        if places && count {
+            if self.group.placed >= self.cfg.placements_a_step {
+                return Ok(true);
+            }
+            self.group.placed += 1;
         }
         self.run_op(env, op)?;
         let landing = self.runtime.get(&id).is_some_and(|rt| rt.landing.is_some());
@@ -542,6 +571,21 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// Hearth's limits of a batch, for `small` small files that are to
+    /// travel now: the bytes as hello gives them, the files a batch at
+    /// most hello's and at most the files' share of
+    /// `Config::parallel_transfers` requests, so that several batches are
+    /// under way together instead of one full one after another. None
+    /// where Hearth offers no batches.
+    fn batches_of(&self, small: usize) -> Option<BatchLimits> {
+        let limits = self.hello.as_ref().and_then(|h| h.limits.batch)?;
+        let share = small.div_ceil(self.cfg.parallel_transfers.max(1)).max(1);
+        Some(BatchLimits {
+            files_max: limits.files_max.min(share),
+            bytes_max: limits.bytes_max,
+        })
+    }
+
     /// The flushes of every download that asked, each path once.
     fn dispatch_flushes(&mut self, env: &mut Env<'_>, flushes: Vec<Flushes>) {
         if flushes.is_empty() {
@@ -597,8 +641,12 @@ impl<S: Store> Engine<S> {
         if reads.is_empty() {
             return;
         }
-        let batch = self.hello.as_ref().and_then(|h| h.limits.batch);
         let light = self.light_max();
+        let small = reads
+            .iter()
+            .filter(|(_, a)| a.whole && a.len < light)
+            .count();
+        let batch = self.batches_of(small);
         let mut requests: Vec<Vec<ReadAsk>> = Vec::new();
         // The request still open for whole small files, with its bytes;
         // and where each ask went.
@@ -650,8 +698,12 @@ impl<S: Store> Engine<S> {
         if uploads.is_empty() {
             return;
         }
-        let batch = self.hello.as_ref().and_then(|h| h.limits.batch);
         let light = self.light_max();
+        let small = uploads
+            .iter()
+            .filter(|(_, w)| (w.file.body.len() as u64) < light)
+            .count();
+        let batch = self.batches_of(small);
         let mut requests: Vec<UploadRequest> = Vec::new();
         let mut sizes: Vec<u64> = Vec::new();
         // The request still open for each epochs value, and where each

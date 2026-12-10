@@ -259,6 +259,15 @@ pub fn sim_config(spec: &DeviceSpec) -> Config {
     c.range_size = 4 << 10;
     c.copy_check_min = 1 << 10;
     c.disk_reserve_bytes = 0;
+    // One download put in place a step: the reference model reads one
+    // visible change of the disk per engine step (docs/model-needs.md),
+    // and a step that landed several new files gave it several. The
+    // transfers still step together in everything else (their requests,
+    // their batches, the flushes of their temporary files), and the
+    // landing is the same code with this bound; many landings in one
+    // step are the core's own tests' (`tests::grouped_transfers`, the
+    // power-cut property).
+    c.placements_a_step = 1;
     c
 }
 

@@ -71,6 +71,12 @@ pub struct Config {
     /// small files that share batches and flushes. Bounds the length of a
     /// step.
     pub group_ops: usize,
+    /// How many downloads one step puts in place (a new file's landing,
+    /// or the swap of a file that replaces another): how many changes of
+    /// the synced folder a person could see happen in one step. The
+    /// simulator sets 1: its reference model reads one visible change of
+    /// the disk a step (docs/model-needs.md).
+    pub placements_a_step: usize,
     /// The most bytes of file content one step holds for the requests it
     /// groups: bodies read to be sent, and answers asked for. Bounds the
     /// memory of the parallel transfers and the batches; a single request
@@ -125,6 +131,7 @@ impl Config {
             max_ops_in_flight: 1000,
             parallel_transfers: RECOMMENDED_PARALLEL_TRANSFERS,
             group_ops: 512,
+            placements_a_step: 512,
             group_bytes: 32 << 20,
             flushes_at_once: 16,
             wait_s: 55,
@@ -146,6 +153,7 @@ impl Config {
             (self.max_ops_in_flight as u64, "max_ops_in_flight"),
             (self.parallel_transfers as u64, "parallel_transfers"),
             (self.group_ops as u64, "group_ops"),
+            (self.placements_a_step as u64, "placements_a_step"),
             (self.group_bytes, "group_bytes"),
             (self.flushes_at_once as u64, "flushes_at_once"),
             (u64::from(self.hash_attempts), "hash_attempts"),

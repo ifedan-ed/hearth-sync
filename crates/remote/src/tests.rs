@@ -1779,7 +1779,11 @@ fn a_batch_frames_its_files_and_gives_each_its_own_answer() {
     let requests = [
         UploadRequest {
             epochs: Epochs::of(["e_1".to_owned()]),
-            files: vec![new_file("a.txt", b"alpha"), new_file("b\nc.txt", b""), replace],
+            files: vec![
+                new_file("a.txt", b"alpha"),
+                new_file("b\nc.txt", b""),
+                replace,
+            ],
         },
         UploadRequest {
             epochs: Epochs::none(),
@@ -1792,7 +1796,10 @@ fn a_batch_frames_its_files_and_gives_each_its_own_answer() {
     assert_eq!(answers[0][0].as_ref().unwrap().id, RemoteId("812".into()));
     let exists = answers[0][1].as_ref().unwrap_err();
     assert_eq!(exists.code(), Some(&ErrorCode::Exists));
-    assert_eq!(exists.entry().map(|e| e.id.clone()), Some(RemoteId("900".into())));
+    assert_eq!(
+        exists.entry().map(|e| e.id.clone()),
+        Some(RemoteId("900".into()))
+    );
     assert_eq!(
         answers[0][2].as_ref().unwrap_err().code(),
         Some(&ErrorCode::Precondition)
@@ -1801,7 +1808,10 @@ fn a_batch_frames_its_files_and_gives_each_its_own_answer() {
 
     let batch = &server.to("/api/v1/sync/batch/files")[0];
     assert_eq!(batch.method, "POST");
-    assert_eq!(batch.header("content-type"), Some("application/vnd.hearth.batch"));
+    assert_eq!(
+        batch.header("content-type"),
+        Some("application/vnd.hearth.batch")
+    );
     assert_eq!(batch.header("x-hearth-epoch"), Some("e_1"));
     // The framing: a line, then exactly the bytes it announces. A line
     // feed in a name is escaped, never a line's end.
@@ -1846,9 +1856,7 @@ fn a_batch_without_a_whole_answer_leaves_every_file_unanswered() {
         // By the first file's name: which answer this batch gets.
         let named = |name: &str| {
             let quoted = format!("\"{name}\"");
-            s.body
-                .windows(quoted.len())
-                .any(|w| w == quoted.as_bytes())
+            s.body.windows(quoted.len()).any(|w| w == quoted.as_bytes())
         };
         if named("short") {
             Reply::json(
@@ -1858,10 +1866,7 @@ fn a_batch_without_a_whole_answer_leaves_every_file_unanswered() {
         } else if named("cut") {
             Reply::json(200, r#"{"results":[{"status":201,"entry":{"id":"1""#).cut_at(20)
         } else if named("epoch") {
-            Reply::json(
-                412,
-                r#"{"status":412,"code":"epoch","message":"restored"}"#,
-            )
+            Reply::json(412, r#"{"status":412,"code":"epoch","message":"restored"}"#)
         } else {
             Reply::json(200, r#"{"results":[{"status":201},{"status":301}]}"#)
         }
@@ -1934,7 +1939,10 @@ fn a_batch_read_gives_each_file_its_bytes_or_its_refusal() {
     ];
     let answers = r.read_many(&[asks.clone()], 4).remove(0);
     let one = answers[0].as_ref().unwrap();
-    assert_eq!((one.bytes.as_slice(), one.total, one.hash), (&b"test"[..], 4, Some(hash())));
+    assert_eq!(
+        (one.bytes.as_slice(), one.total, one.hash),
+        (&b"test"[..], 4, Some(hash()))
+    );
     assert_eq!(one.etag, Etag("e1".into()));
     assert_eq!(
         answers[1].as_ref().unwrap_err().code(),
@@ -2006,10 +2014,19 @@ fn requests_at_once_overlap_and_answer_in_order() {
     }
     let seen = server.seen();
     assert_eq!(seen.len(), 8, "each sent once");
-    assert!(seen.iter().any(|s| s.target.ends_with("/blocks/uploads/u0123456789abcdef-7/chunks/2")));
-    assert!(seen.iter().any(|s| s.target.ends_with("/uploads/u0123456789abcdef-7/1")));
+    assert!(seen.iter().any(|s| {
+        s.target
+            .ends_with("/blocks/uploads/u0123456789abcdef-7/chunks/2")
+    }));
+    assert!(
+        seen.iter()
+            .any(|s| s.target.ends_with("/uploads/u0123456789abcdef-7/1"))
+    );
     let overlap = most.load(Ordering::SeqCst);
-    assert!((2..=4).contains(&overlap), "{overlap} requests at once, of 4 allowed");
+    assert!(
+        (2..=4).contains(&overlap),
+        "{overlap} requests at once, of 4 allowed"
+    );
 
     // One at a time when asked so.
     most.store(0, Ordering::SeqCst);
@@ -2057,11 +2074,14 @@ fn a_bandwidth_limit_sends_its_direction_one_at_a_time_and_paces_reads() {
     let started = Instant::now();
     let answers = r.read_many(&asks, 4);
     assert!(answers.iter().all(|a| a[0].is_ok()), "{answers:?}");
-    assert_eq!(most.load(Ordering::SeqCst), 1, "one at a time under a limit");
+    assert_eq!(
+        most.load(Ordering::SeqCst),
+        1,
+        "one at a time under a limit"
+    );
     assert!(
         started.elapsed() >= Duration::from_millis(190),
         "the download limit paced nothing: {:?}",
         started.elapsed()
     );
 }
-

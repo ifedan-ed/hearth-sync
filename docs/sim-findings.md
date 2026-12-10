@@ -25,6 +25,48 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## Transfers stepping together (branch fast-first-sync, 2026-12-10): what the lists say now, not yet classed
+
+The engine now takes several transfers a step on, so every run paces
+its requests and disk calls otherwise than before, and a fault armed
+"at the n-th call" falls elsewhere. On this branch the simulator's
+devices put one download in place a step (the model reads one visible
+change of the disk a step: before that bound, every scenario with two
+new files failed the model's runner rule, "found several changes in
+one step"). With the bound, the archive and the named scenarios differ
+from their lists in five places. None is classed yet, none is listed
+as expected, and the two tests that hold the lists fail on them until
+each is: this section is the record, for the simulator's owner and the
+lead.
+
+- `sim-a-reused-number-at-a-moved-files-old-place-is-another-item`
+  (archived as passing): now I7 by the model, at `n1.txt`. What is
+  seen: a new file comes down to Desk and stands in its folder; the
+  power is cut before Desk has recorded it (the scenario's cut at
+  Desk's 33rd disk call now falls there; it reported nothing unflushed
+  lost); before Desk starts again the person renames that file; after
+  the start Desk sends the renamed file to Hearth as a new file, with
+  the content Hearth's file had before somebody replaced it, and
+  brings Hearth's file down beside it. The same run with one transfer
+  a step, and with the scan's hash read waiting as before, ends the
+  same way, so the cut's place decides it, not the files stepping
+  together. Whether the engine before this branch does the same when
+  cut there was not run.
+- `phase2-31091-two-devices-keep-one-version-after-a-restore`,
+  `phase2-31159-a-lost-answer-then-a-delete-on-the-web`,
+  `sim-a-replace-before-an-unheard-restore-is-hearths-own-change`
+  (archived as failing, open): each now passes. Nothing was fixed:
+  the scenarios no longer reach what they showed. The faults behind
+  them stand as written below and want scenarios that reach them at
+  the new pace.
+- `regressions/deleted-files-after-failed-listing`: its last fault,
+  `fault "Lap" stall 4`, never happens (`scenario[Run]`): fewer
+  requests are left after it is armed. With one transfer a step the
+  scenario passes as written.
+
+Not run on this branch's last code: the quick set against its list,
+a fresh range, the mutation check (docs/progress.md, 2026-12-10).
+
 ## The fresh range 31000 to 31399 on phase2 (2026-12-09)
 
 Six seeds of the 400 failed, on main 7bb5832 and on the phase 2 branch

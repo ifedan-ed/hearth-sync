@@ -1232,6 +1232,24 @@ hash); a download's bytes are in its own temporary file under its own
 row; the rest is sent or read again. The group itself lives in memory
 for one step only.
 
+A step's small files are spread over the requests that go at once:
+with four transfers at a time, 512 files travel as four batches of 128
+under way together, not two of 256 one after the other
+(`Engine::batches_of`).
+
+A step puts at most `Config::placements_a_step` downloads in place (a
+new file's landing, a replaced file's swap): 512 for a client. The
+simulator sets 1, because the reference model reads one visible change
+of the disk per engine step (docs/model-needs.md) and a step that landed
+several files gave it several. So in the simulator the transfers step
+together in their requests, their batches and the flushes of their
+temporary files, and land one a step; a step that lands many is proven
+by the core's own tests (`tests::grouped_transfers`, the power-cut
+property, each under the witness) and by the end-to-end fault runs. To
+have the simulator judge many landings in one step, its record would
+need a snapshot at each visible change, and the model the words for it:
+open, for the model's and the simulator's owners.
+
 Memory: what a step's asks hold of file content, to send or to be
 answered, is at most `Config::group_bytes` (32 MiB), or one ask.
 

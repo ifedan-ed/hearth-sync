@@ -41,8 +41,20 @@ the transfers, a request and several waits for the disk a file
   transaction (Hearth's docs/decisions.md, 2026-12-10).
 - Settings, one each: `parallel_transfers` (4; the client's `transfers`
   command) for requests at once; `group_ops` (512) for how many small
-  files step together; `group_bytes` (32 MiB) for what the grouped
-  requests hold in memory; `flushes_at_once` (16). The size below which
+  files step together; `placements_a_step` (512) for how many downloads
+  a step puts in place; `group_bytes` (32 MiB) for what the grouped
+  requests hold in memory; `flushes_at_once` (16).
+- The simulator runs with `placements_a_step` 1. Its reference model
+  holds a run to one visible change of the disk per engine step
+  (docs/model-needs.md), and every scenario that landed two files in a
+  step failed that rule. Rejected for now: leaving the bound out and
+  teaching the simulator's record a snapshot at each change (the
+  model's owner's to decide, and the model's to judge); and one landing
+  a step for every client, which keeps two folder flushes for every
+  downloaded file (about 66 files a second on the proof's disk). What
+  this leaves unsimulated is many landings in one step; the core's
+  power-cut property and kill tests run them under the witness, and
+  the end-to-end fault run kills and cuts in the middle of them. The size below which
   a file is small for all this is `copy_check_min` (1 MiB), the size
   from which a new file is first looked for on Hearth by its hash: below
   it a file's only request is the one a batch can carry.
