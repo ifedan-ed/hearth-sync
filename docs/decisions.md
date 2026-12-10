@@ -164,20 +164,35 @@ notebook and of Notebooks with 403 `kept_folder` (the contract's
 changelog (v)).
 
 - A refused delete brings the folder back with everything Hearth holds
-  in it (`Engine::kept_deletes`, `Planner::kept`), as Hearth's web
-  changes nothing on the same refusal. Not the read-only rows' "what is
-  below goes child by child": what the person deleted below a kept
-  folder is not deleted on Hearth either, so nothing goes to Hearth's
-  trash that the person could not see refused.
+  in it, as Hearth's web changes nothing on the same refusal: the synced
+  rows of the folder and of everything below it are dropped in the
+  batch that records the refusal (`Engine::drop_kept_delete`), so they
+  come down as new. The effect is in the store, not in memory: a stop,
+  a power cut or a dropped past of Hearth while the folder comes back
+  changes nothing (the review of 2026-12-10, B1: a note in memory was
+  lost at a restart and the pages not yet back were deleted on Hearth).
+  Nothing is listed for it; the folder comes back (the contract's "at
+  most listed").
+- Where the delete is sent as one request, what the person deleted
+  below a kept folder is not deleted on Hearth either. Where R21 splits
+  it (Hearth holds something in the folder the device does not sync:
+  an ignored `Thumbs.db`, an item the device cannot hold), the pages go
+  one by one, which Hearth allows inside a kept folder, and to Hearth's
+  trash; the folder comes back, listed for what it keeps. The engine
+  learns that a folder is kept only from a refusal: no field of the
+  contract says so beforehand (the review of 2026-12-10, S2; a `kept`
+  flag on an entry is in Hearth's docs/todo.md).
 - A refused move or rename is undone through R18's undo
   (`Engine::refused_moves`) at once: the refusal stands whatever the
   rights, so no read of the mounts and no second try (unlike 403
-  `no_permission`).
-- The refused folder is listed with Hearth's words while it comes
-  back; nothing below it is, and nothing stays listed once it is back
-  (as a delete in a read-only folder). A note ends when the item is on the disk again, so a later
-  delete by the person is sent (and refused) once more: each refusal
-  costs one request per change of the person's, never a loop.
+  `no_permission`); a circle (R53) with a kept folder in it is undone
+  whole the same way (`swap_after_back`; the review's S1). Where the
+  undo cannot be made (the person's new item holds the old name), the
+  item stays and is listed with Hearth's code and words, not as a
+  read-only folder's move (`RefusedChange::words`; the review's S3).
+- A later delete or move by the person is sent (and refused) once more:
+  each refusal costs one request per change of the person's, never a
+  loop.
 - An engine without this lists the refusal by its status class (1.8)
   and leaves the folder deleted or renamed on the device.
 

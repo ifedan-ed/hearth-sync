@@ -667,6 +667,11 @@ pub struct Hearth {
     pub batch: bool,
     /// Refused paths in the person's tree.
     refused: BTreeMap<String, Refusal>,
+    /// The folders kept where they are (changelog (v), `admin refuse
+    /// <path> kept_folder`): their delete and move are refused 403
+    /// `kept_folder` before any condition, lock or right is judged, as
+    /// Hearth's own checks go; what is inside stays free.
+    pub(crate) kept: BTreeSet<u64>,
     /// Every refusal that stood at some moment since the last settled
     /// point (for the judge of listings: a refusal lifted since is still
     /// the true reason of what was listed while it stood).
@@ -914,6 +919,7 @@ impl Hearth {
             blocks: false,
             batch: false,
             refused: BTreeMap::new(),
+            kept: BTreeSet::new(),
             refused_since: BTreeSet::new(),
             revoked: BTreeMap::new(),
             quota: None,
@@ -1710,6 +1716,18 @@ impl Hearth {
     pub fn refuse_path(&mut self, path: &str, r: Refusal) {
         self.refused.insert(path.to_owned(), r.clone());
         self.refused_since.insert((path.to_owned(), r));
+    }
+
+    /// The folder at `path` is kept where it is from now on (changelog
+    /// (v)). Returns whether a folder stood there.
+    pub fn keep_path(&mut self, path: &str) -> bool {
+        let Some(id) = self.at_path(path) else {
+            return false;
+        };
+        if self.state.entries[&id].kind != Kind::Folder {
+            return false;
+        }
+        self.kept.insert(id)
     }
 
     /// A refusal on a path is lifted. Returns whether one stood.

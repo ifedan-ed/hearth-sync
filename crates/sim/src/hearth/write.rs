@@ -637,6 +637,11 @@ impl Hearth {
         if self.mount_of(&e).is_some_and(|m| m.root == e.id) {
             return Err(refuse0(403, "mount_root"));
         }
+        // Changelog (v): a kept folder is neither moved nor renamed,
+        // judged before the target, the conditions and the locks.
+        if self.kept.contains(&e.id) {
+            return Err(refuse0(403, "kept_folder"));
+        }
         let target = self
             .live(&req.parent)
             .ok_or_else(|| refuse0(404, "not_found"))?
@@ -793,6 +798,11 @@ impl Hearth {
     fn removal_checks(&self, e: &Ent) -> RemoteResult<()> {
         if self.mount_of(e).is_some_and(|m| m.root == e.id) {
             return Err(refuse0(403, "mount_root"));
+        }
+        // Changelog (v): a kept folder, before rights, locks and the
+        // conditions (Hearth's delete.go judges it first).
+        if self.kept.contains(&e.id) {
+            return Err(refuse0(403, "kept_folder"));
         }
         self.rights(&e.storage, DELETE)?;
         let removed = if e.kind == Kind::Folder {

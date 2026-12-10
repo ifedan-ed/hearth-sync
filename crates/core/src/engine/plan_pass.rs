@@ -49,7 +49,6 @@ use crate::env::Env;
 use crate::ids::{MountId, NodeId};
 use crate::observe::{MassChangeItem, MassChangeView, Side};
 use crate::plan::{Decision, PlannedOp, Planner};
-use crate::remote::RemoteError;
 use crate::store::{Store, Write};
 use crate::tree::{OpKind, OpRow, OpState, ProblemKind, Subject};
 use crate::view;
@@ -253,7 +252,6 @@ impl<S: Store> Engine<S> {
         let mut cleared: Vec<NodeId> = Vec::new();
         let mut unhashed: Vec<NodeId> = Vec::new();
         self.end_moves_refused_for_a_place_left()?;
-        self.end_kept_deletes_back()?;
         let refused_moves: BTreeSet<NodeId> = self.refused_moves.keys().copied().collect();
         // The engine would rest: nothing to plan, nothing in the journal,
         // no item missing whose removal is not yet confirmed (the scanner
@@ -286,7 +284,12 @@ impl<S: Store> Engine<S> {
                 planned_local_s,
             )
             .with_aside_first(self.swap_refused.clone())
-            .with_kept(self.kept_deletes.clone());
+            .with_refused_words(
+                self.refused_moves
+                    .iter()
+                    .filter_map(|(n, c)| c.words.clone().map(|w| (*n, w)))
+                    .collect(),
+            );
             planner.listed_against.clone_from(&self.blocked_on);
             planner
                 .clash_not_decided
@@ -1080,44 +1083,30 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
-    /// Notes a delete Hearth refused 403 `kept_folder` (changelog (v);
-    /// `Engine::kept_deletes`): the item with Hearth's words, and every
-    /// entry Hearth holds below it, so that the planner brings the whole
-    /// folder back on the device as it is on Hearth.
-    pub(super) fn note_kept_delete(&mut self, n: NodeId, e: &RemoteError) -> EngineResult<()> {
-        let words = match e {
-            RemoteError::Api(a) => a.message.clone(),
-            other => format!("{other:?}"),
-        };
-        self.kept_deletes
-            .insert(n, Some(format!("kept_folder: {words}")));
+    /// A delete Hearth refused 403 `kept_folder` (changelog (v): a folder
+    /// Hearth keeps where it is): the synced rows of the item and of
+    /// everything Hearth holds below it are dropped in one batch, so that
+    /// the planner sees them on Hearth only and brings them down as new,
+    /// with the ordinary rules for a name the person took meanwhile, and
+    /// sends no delete again. The refusal's effect is in the store: a
+    /// stop, a power cut or a dropped past of Hearth before the folder is
+    /// back changes nothing (the review of kept-folders, 2026-12-10, B1:
+    /// held in memory, a restart read the pages not yet back as deleted
+    /// by the person and deleted them on Hearth). Nothing is listed: the
+    /// folder comes back, which the contract's "at most listed" allows.
+    pub(super) fn drop_kept_delete(&mut self, n: NodeId) -> EngineResult<()> {
+        let mut b = vec![Write::DelSynced(n)];
         let mut stack = vec![n];
         while let Some(x) = stack.pop() {
             let Some(id) = self.store.node(x)?.and_then(|r| r.remote).map(|r| r.id) else {
                 continue;
             };
             for c in self.store.remote_children(&id)? {
-                self.kept_deletes.entry(c).or_insert(None);
+                b.push(Write::DelSynced(c));
                 stack.push(c);
             }
         }
-        Ok(())
-    }
-
-    /// Ends the note of each item whose refused delete
-    /// (`Engine::kept_deletes`) is undone: the item is on the disk again.
-    /// A delete the person makes after that is theirs, sent as any.
-    fn end_kept_deletes_back(&mut self) -> EngineResult<()> {
-        let mut back = Vec::new();
-        for n in self.kept_deletes.keys() {
-            if self.store.node(*n)?.is_none_or(|r| r.local.is_some()) {
-                back.push(*n);
-            }
-        }
-        for n in back {
-            self.kept_deletes.remove(&n);
-        }
-        Ok(())
+        self.commit(b)
     }
 
     /// The files on Hearth below a folder (what a folder's delete there

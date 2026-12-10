@@ -53,6 +53,11 @@ pub(in crate::engine) struct SwapRefusal {
     /// Refused for lack of rights: the members' moves are undone on the
     /// device (R18).
     no_permission: bool,
+    /// Refused 403 `kept_folder` (changelog (v)), with Hearth's words: a
+    /// member is a folder Hearth keeps where it is, so the circle is
+    /// undone on the device at once (R18), with no read of the mounts and
+    /// no second try.
+    kept_folder: Option<String>,
 }
 
 /// Where one step takes a member.
@@ -189,6 +194,7 @@ impl<S: Store> Engine<S> {
                 let refusal = SwapRefusal {
                     failure: classify_remote(&e),
                     no_permission: e.code() == Some(&ErrorCode::NoPermission),
+                    kept_folder: crate::engine::kept_folder_words(&e),
                 };
                 self.swap_refused.insert(m.node);
                 if i == 0 && m0.at == SwapAt::From {
@@ -532,10 +538,31 @@ impl<S: Store> Engine<S> {
         Ok(Outcome::Done(b))
     }
 
+    /// Notes each member's own move, to the place the person gave it, as
+    /// refused (`Engine::refused_moves`): R18 then undoes the circle on
+    /// the device. `words`: Hearth's code and words, where its refusal
+    /// has a code of its own (`RefusedChange::words`).
+    fn note_circle_refused(&mut self, members: &[SwapMemberRow], words: Option<&str>) {
+        for m in members {
+            if m.step == SwapStep::Move {
+                self.refused_moves.insert(
+                    m.node,
+                    crate::engine::RefusedChange {
+                        kind: crate::tree::OpKind::MoveRemote,
+                        target_parent: m.to_parent,
+                        target_name: Some(m.to_name.clone()),
+                        words: words.map(str::to_owned),
+                    },
+                );
+            }
+        }
+    }
+
     /// The going back is over: every answered move is undone, and the
     /// first refusal is handled as for a single move (point 4): planned
     /// again from what Hearth now says, every member listed with its code,
-    /// or their moves undone on the device for lack of rights (R18).
+    /// or their moves undone on the device for lack of rights or
+    /// because a member is a folder Hearth keeps (R18).
     fn swap_after_back(
         &mut self,
         env: &mut Env<'_>,
@@ -546,6 +573,20 @@ impl<S: Store> Engine<S> {
         let mut b = Vec::new();
         let others = members.iter().filter(|m| m.node != op.node);
         match refusal {
+            Some(SwapRefusal {
+                kept_folder: Some(words),
+                ..
+            }) => {
+                // A folder Hearth keeps is in the circle (the review of
+                // kept-folders, 2026-12-10, S1): every member's move is
+                // undone on the device (R18), as a single kept folder's
+                // is, and nothing is listed.
+                self.note_circle_refused(members, Some(&words));
+                for m in others {
+                    b.push(Write::MarkDirty(m.node));
+                }
+                Ok(Outcome::Done(b))
+            }
             Some(SwapRefusal {
                 no_permission: true,
                 ..
@@ -575,20 +616,7 @@ impl<S: Store> Engine<S> {
                     }
                     return Ok(Outcome::Done(b));
                 }
-                for m in members {
-                    if m.step == SwapStep::Move {
-                        // The member's own move, to the place the person
-                        // gave it.
-                        self.refused_moves.insert(
-                            m.node,
-                            crate::engine::RefusedChange {
-                                kind: crate::tree::OpKind::MoveRemote,
-                                target_parent: m.to_parent,
-                                target_name: Some(m.to_name.clone()),
-                            },
-                        );
-                    }
-                }
+                self.note_circle_refused(members, None);
                 // The mounts are read for a refusal the rights held
                 // explain, as for a single move; not for the repeat of
                 // one they did not explain (it was just read: no further

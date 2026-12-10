@@ -1,0 +1,18 @@
+# Changelog (v): a folder Hearth keeps renamed on a device goes back to its name; Hearth keeps it (403 kept_folder for the move); nothing stays listed.
+hearth-sync-scenario 2
+seed 1
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "N"
+web create "N/a.txt" c1
+web create "N/b.txt" c2
+web mkdir "W"
+web create "W/w.txt" c3
+settle
+admin refuse "N" kept_folder
+"Lap" rename "N" "M"
+settle
+expect device "Lap" "N/a.txt" file c1
+expect device "Lap" "M" absent
+expect hearth "N/a.txt" file c1

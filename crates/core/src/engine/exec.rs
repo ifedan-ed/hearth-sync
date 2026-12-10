@@ -4853,7 +4853,7 @@ impl<S: Store> Engine<S> {
                     _ => fail(Fail::replan()),
                 }
             }
-            Err(e) if e.code() == Some(&ErrorCode::KeptFolder) => self.undo_kept_move(op),
+            Err(e) if e.code() == Some(&ErrorCode::KeptFolder) => self.undo_kept_move(op, &e),
             Err(e) if e.code() == Some(&ErrorCode::NoPermission) => {
                 // A refusal the rights the device holds do not explain, the first since
                 // they were confirmed, has not shown that the rights
@@ -4886,9 +4886,10 @@ impl<S: Store> Engine<S> {
     /// is kept where it is whatever the rights, so the move is undone at
     /// once (R18's undo through `refused_moves`), with no read of the
     /// mounts and no second try.
-    fn undo_kept_move(&mut self, op: &OpRow) -> EngineResult<Outcome> {
-        self.refused_moves
-            .insert(op.node, super::RefusedChange::of(op));
+    fn undo_kept_move(&mut self, op: &OpRow, e: &RemoteError) -> EngineResult<Outcome> {
+        let mut change = super::RefusedChange::of(op);
+        change.words = super::kept_folder_words(e);
+        self.refused_moves.insert(op.node, change);
         fail(Fail::replan())
     }
 
@@ -5407,7 +5408,7 @@ impl<S: Store> Engine<S> {
         };
         if let Err(e) = self.outside(env)?.remote.delete_file(&r.id, &cond, &epochs) {
             if e.code() == Some(&ErrorCode::KeptFolder) {
-                self.note_kept_delete(op.node, &e)?;
+                self.drop_kept_delete(op.node)?;
                 return fail(Fail::replan());
             }
             return fail(Fail::remote(&e));
@@ -5473,7 +5474,7 @@ impl<S: Store> Engine<S> {
                 return fail(Fail::remote(&e));
             }
             Err(e) if e.code() == Some(&ErrorCode::KeptFolder) => {
-                self.note_kept_delete(op.node, &e)?;
+                self.drop_kept_delete(op.node)?;
                 return fail(Fail::replan());
             }
             Err(e) => return fail(Fail::remote(&e)),

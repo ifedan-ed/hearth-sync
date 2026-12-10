@@ -129,9 +129,9 @@ pub fn classify_remote(e: &RemoteError) -> Failure {
         ),
         ErrorCode::HashMismatch => Failure::WaitForChange(ProblemKind::HashMismatch, msg),
         // `kept_folder` reaches here only from a step that does not bring
-        // the item back itself: a delete is made again on the device and a
-        // move undone where they are refused (`Engine::kept_deletes`,
-        // `Engine::refused_moves`).
+        // the item back itself: a delete's synced rows are dropped so the
+        // folder comes down again (`Engine::drop_kept_delete`) and a move
+        // is undone (`Engine::refused_moves`) where they are refused.
         ErrorCode::MountRoot
         | ErrorCode::CrossStorage
         | ErrorCode::Crypt

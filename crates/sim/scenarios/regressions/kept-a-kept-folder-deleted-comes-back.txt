@@ -1,0 +1,19 @@
+# Changelog (v): a folder Hearth keeps (403 kept_folder) deleted on a device comes back with what is in it; nothing leaves Hearth, nothing stays listed (hearth-sync kept-folders; the review of 2026-12-10).
+hearth-sync-scenario 2
+seed 1
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "N"
+web create "N/a.txt" c1
+web create "N/b.txt" c2
+web mkdir "W"
+web create "W/w.txt" c3
+settle
+admin refuse "N" kept_folder
+"Lap" delete "N"
+settle
+expect device "Lap" "N/a.txt" file c1
+expect device "Lap" "N/b.txt" file c2
+expect hearth "N/a.txt" file c1
+expect device "Desk" "N/b.txt" file c2

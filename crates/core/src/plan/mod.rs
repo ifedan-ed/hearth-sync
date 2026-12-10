@@ -424,11 +424,11 @@ pub struct Planner<'a> {
     /// refusal the member that was refused"), so a member that is still
     /// locked is refused at the first move, before anything else moved.
     aside_first: BTreeSet<NodeId>,
-    /// Items whose delete Hearth refused 403 `kept_folder` and what is below
-    /// them (the engine's `kept_deletes`): brought back on the device,
-    /// never deleted again; the refused folder is listed with Hearth's
-    /// words. Empty where the caller gives none.
-    kept: BTreeMap<NodeId, Option<String>>,
+    /// Hearth's code and words for a refused move that has a code of its
+    /// own (403 `kept_folder`), by node: an item whose move cannot be
+    /// undone is listed with them, not as a read-only folder's (the
+    /// engine's `RefusedChange::words`). Empty where the caller gives none.
+    refused_words: BTreeMap<NodeId, String>,
 }
 
 /// The words of a folder Hearth deleted that stays on the device because
@@ -507,15 +507,15 @@ impl<'a> Planner<'a> {
             engine_names: crate::names::EngineNames::new(&cfg.volume),
             planned_local_s,
             aside_first: BTreeSet::new(),
-            kept: BTreeMap::new(),
+            refused_words: BTreeMap::new(),
         }
     }
 
-    /// The items whose delete Hearth refused as kept (changelog (v)), with
-    /// the words to list the refused folder with (`Planner::kept`).
+    /// Hearth's words for refused moves that have a code of their own
+    /// (`Planner::refused_words`).
     #[must_use]
-    pub fn with_kept(mut self, kept: BTreeMap<NodeId, Option<String>>) -> Planner<'a> {
-        self.kept = kept;
+    pub fn with_refused_words(mut self, words: BTreeMap<NodeId, String>) -> Planner<'a> {
+        self.refused_words = words;
         self
     }
 
@@ -1866,11 +1866,6 @@ impl<'a> Planner<'a> {
                         other => other,
                     });
                 }
-                if let Some(words) = self.kept.get(&rec.node) {
-                    // In a folder Hearth keeps, whose delete it refused:
-                    // the file comes back, as Hearth still has it.
-                    return Ok(Self::kept_back(self.download_new(rec)?, words.as_deref()));
-                }
                 if self.under_whole_delete(rec)? {
                     return Ok(Decision::Wait(None));
                 }
@@ -1913,16 +1908,7 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// What brings back an item whose delete Hearth refused as kept
-    /// (`Planner::kept`): the step that makes it again on the device, with
-    /// Hearth's words as its listing for the folder refused itself (what
-    /// is below comes back unlisted).
-    fn kept_back(d: Decision, words: Option<&str>) -> Decision {
-        match (d, words) {
-            (Decision::Op(op), Some(why)) => Decision::Op(op.listing(ProblemKind::Refused, why)),
-            (other, _) => other,
-        }
-    }
+   }
 
     /// An edit of a file its mount gives no right to update (3.5's
     /// permission rows): Hearth's version comes back at the name, the edit
@@ -2564,11 +2550,6 @@ impl<'a> Planner<'a> {
                 )),
                 other => other,
             });
-        }
-        if let Some(words) = self.kept.get(&rec.node) {
-            // A folder Hearth keeps (changelog (v)), or one inside it: made
-            // again here, and what is in it comes back with it.
-            return Ok(Self::kept_back(self.mkdir_local(rec)?, words.as_deref()));
         }
         if self.under_whole_delete(rec)? {
             return Ok(Decision::Wait(None));
@@ -3275,29 +3256,43 @@ impl<'a> Planner<'a> {
     /// item goes back to where Hearth has it (R18). Only if it cannot go
     /// back (its old name is held by an item that stays, or the device
     /// cannot hold the name) does it stay where the person put it, listed
-    /// `read_only_move`, with nothing sent.
+    /// `read_only_move`, or with Hearth's own code and words where the
+    /// refusal had them (`Planner::refused_words`), with nothing sent.
     fn undo_move(&self, rec: &NodeRecord) -> StoreResult<Decision> {
         // The lead's ruling of 2026-12-05 on R18 (the sixth review, N6): an
         // undo never moves a person's new item aside. Its old name held by
         // an item the person made there, the moved item stays where they
         // put it, listed, and is planned again when that item changes.
+        // A refusal with a code of its own (a folder Hearth keeps) is
+        // listed with Hearth's words; one for rights as the folder's.
+        let words = self.refused_words.get(&rec.node);
         if let Some(holder) = self.persons_new_item_at_old_place(rec)? {
             self.blockers.borrow_mut().insert(rec.node, holder);
-            return Ok(Decision::Problem(
-                ProblemKind::ReadOnly,
-                "read_only_move: Hearth refuses this move, and the item cannot go back: \
-                 an item of yours holds its old name"
-                    .into(),
-            ));
+            return Ok(match words {
+                Some(w) => Decision::Problem(
+                    ProblemKind::Refused,
+                    format!("{w} (the item cannot go back: an item of yours holds its old name)"),
+                ),
+                None => Decision::Problem(
+                    ProblemKind::ReadOnly,
+                    "read_only_move: Hearth refuses this move, and the item cannot go back: \
+                     an item of yours holds its old name"
+                        .into(),
+                ),
+            });
         }
-        Ok(match self.move_local(rec)? {
-            Decision::Problem(_, why) => Decision::Problem(
+        Ok(match (self.move_local(rec)?, words) {
+            (Decision::Problem(_, why), Some(w)) => Decision::Problem(
+                ProblemKind::Refused,
+                format!("{w} (the item cannot go back: {why})"),
+            ),
+            (Decision::Problem(_, why), None) => Decision::Problem(
                 ProblemKind::ReadOnly,
                 format!(
                     "read_only_move: the folder is read-only and the item cannot go back ({why})"
                 ),
             ),
-            other => other,
+            (other, _) => other,
         })
     }
 

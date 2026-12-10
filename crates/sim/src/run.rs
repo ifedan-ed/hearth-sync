@@ -3250,6 +3250,7 @@ impl<'r> World<'r> {
                     h.refuse_path(p, Refusal::ScanUnavailable);
                     true
                 }
+                RefuseCode::Kept => h.keep_path(p),
                 // Rights are per mount (sync-api.md 5.2): a revoked right
                 // is the share's `perms` lowered, with the tag.
                 RefuseCode::Forbidden => h.revoke_rights(p),

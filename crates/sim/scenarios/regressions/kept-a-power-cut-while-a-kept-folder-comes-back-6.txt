@@ -1,0 +1,19 @@
+# The review of kept-folders, B1: a power cut (at Lap's 6th disk call after the delete) while a refused delete of a kept folder comes back: nothing of the folder is deleted on Hearth.
+hearth-sync-scenario 2
+seed 1
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "N"
+web create "N/a.txt" c1
+web create "N/b.txt" c2
+web mkdir "W"
+web create "W/w.txt" c3
+settle
+admin refuse "N" kept_folder
+"Lap" delete "N"
+fault "Lap" power-cut 6
+settle
+expect hearth "N/a.txt" file c1
+expect hearth "N/b.txt" file c2
+expect device "Lap" "N/a.txt" file c1

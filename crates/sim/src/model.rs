@@ -167,6 +167,9 @@ fn no_words(op: &Op) -> Option<&'static str> {
             // A right taken back is the mount's rights changing (contract
             // 5.2), which the model's `refuse ... forbidden` does not say.
             Admin::Refuse(_, crate::scenario::RefuseCode::Forbidden) => Some("a right taken back"),
+            // Changelog (v): the model has no kept folders yet (for its
+            // owner).
+            Admin::Refuse(_, crate::scenario::RefuseCode::Kept) => Some("a folder Hearth keeps"),
             _ => None,
         },
         Op::AllowMount { .. } => Some("a mount synced only when allowed"),

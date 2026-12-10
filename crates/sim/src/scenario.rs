@@ -330,6 +330,12 @@ pub enum RefuseCode {
     /// are refused with `Retry-After` and downloads go on (14.1). A word
     /// of the model's generator too.
     ScanUnavailable,
+    /// 403 `kept_folder` (changelog (v)): the folder at the path is kept
+    /// where it is, its delete and its move refused whatever the rights;
+    /// what is inside stays free. For as long as the run lasts (an
+    /// `unrefuse` does not lift it). Named scenarios only: the model has
+    /// no word for it yet.
+    Kept,
 }
 
 impl RefuseCode {
@@ -342,6 +348,7 @@ impl RefuseCode {
             RefuseCode::Virus => "virus",
             RefuseCode::Forbidden => "forbidden",
             RefuseCode::ScanUnavailable => "scan_unavailable",
+            RefuseCode::Kept => "kept_folder",
         }
     }
 
@@ -352,6 +359,7 @@ impl RefuseCode {
             RefuseCode::Virus,
             RefuseCode::Forbidden,
             RefuseCode::ScanUnavailable,
+            RefuseCode::Kept,
         ]
         .into_iter()
         .find(|c| c.word() == w)
