@@ -53,7 +53,15 @@ What ran on the final code (03e9802; 5cac727 for the lines it changed):
 - Fresh range 31400 to 31799: 7 of 400 fail, none new: 31421, 31493,
   31515, 31531, 31720 fail alike on phase2 83001f4 (older, not
   classed); 31489 and 31701 are 31159's kind (the review's ruling).
-- The mutation check: MUTANT_STATE
+- The mutation check (tools/mutants.py) on 03e9802: the baseline
+  2,660 scenarios, the unmutated engine NOT CAUGHT; of the 30 mutants
+  27 CAUGHT AS MEANT (this branch's five, `not-durable-before-outside`
+  on its moved patch, and `blind-retry-after-412`, which the addendum
+  asked to see after the model's change); 3 MISSED THEIR SCENARIO,
+  `base-at-current-place`, `transfer-ignores-places`,
+  `mount-root-missing-made-again`, the same three as on phase2 and on
+  main 4478f3f (RESUME.md, item 4 for the simulator's owner). No B1
+  mutant: the simulator does not reach it (above).
 - Hearth sync-batch b70b6fa91: the 41 sync tests (the batch tests, the
   rights per item, `retryAfter`, `batch_too_large`, an old client beside
   a batching one) pass. `web-check` was not run (the worktree lacks the
