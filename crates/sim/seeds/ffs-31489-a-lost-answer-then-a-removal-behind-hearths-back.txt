@@ -1,0 +1,36 @@
+# found: quick seed 31489 (fresh range 31400-31799, model generator, shrunk 91 -> 27 ops), on fast-first-sync 03e9802: Lap makes f11.txt; the answer to its upload is lost; f11.txt is then removed behind Hearth's back; Lap's content comes back to Hearth.
+# open: 31159's finding (docs/sim-findings.md, phase 2): the model alone finds I7 (content gone after a person saw it is on Hearth again); for the lead and the contract. Met at fast-first-sync's pace, where 31159's own scenario no longer meets it.
+# outcome: I7 convergence and quiescence[Model] @"f11.txt"
+# status: open
+hearth-sync-scenario 2
+seed 31489
+device "Lap" apfs +0
+device "Desk" ntfs +19800
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "f3.txt" c1
+web create "d1/f4.txt" c2
+web create "d2/f5.txt" c3
+web create "d1/f6.txt" c4
+settle
+fault "Desk" offline
+"Desk" rename "f3.txt" "f9.txt"
+"Lap" create "d1/f10.txt" c7
+web delete "d1/f8.txt"
+fault "Desk" online
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+settle
+"Desk" edit "f9.txt" c8
+web edit "f9.txt" c9
+"Lap" create "f11.txt" c10
+"Lap" rename "d1/f10.txt" "d1/f12.txt"
+fault "Lap" lose-answer 2
+admin backend-delete "f11.txt"

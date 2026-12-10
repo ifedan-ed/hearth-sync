@@ -68,7 +68,7 @@ classed what the lists said; the lists now say it:
   - 31489, 31701 (the model alone, I7: content a person replaced or
     deleted after seeing it is on Hearth again): 31159's finding (phase
     2 section), met at the new pace; archived as open under it
-    (`ffs-31489-...`, `ffs-31701-...`). For the lead and the contract,
+    (`ffs-31489-a-lost-answer-then-a-removal-behind-hearths-back`, `ffs-31701-edits-racing-moves-bring-back-replaced-content`). For the lead and the contract,
     as 31159.
   - 31421 (the world alone, I10: Desk lists `d10` as a mount that left,
     where no mount left at that path; the model passes). Older (the
