@@ -189,12 +189,12 @@ changelog (v)).
   no field of the contract says so beforehand (the review of
   2026-12-10, S2 and A1; a `kept` flag on an entry is in Hearth's
   docs/todo.md).
-- A folder put back with an edited page in it (the person deleted the
-  folder, Hearth refused, and a page the device had edited comes down
-  from Hearth): the refusal dropped the page's base with the rest, so
-  the device's version and Hearth's meet with no common base and the
-  device's edit is kept as one conflict copy beside Hearth's page,
-  nothing lost (the review's re-check, N6).
+- A kept folder put back with one edited page in it ends with one
+  conflict copy for that page: the refusal dropped the page's base with
+  the rest (B1's fix), so when the device's version and Hearth's meet
+  there is no common version to tell an edit from a difference, and the
+  device's is kept beside Hearth's. Nothing is lost; accepted as the
+  price of a refusal that survives a stop (the review's re-check, N6).
 - A refused move or rename is undone through R18's undo
   (`Engine::refused_moves`) at once: the refusal stands whatever the
   rights, so no read of the mounts and no second try (unlike 403
