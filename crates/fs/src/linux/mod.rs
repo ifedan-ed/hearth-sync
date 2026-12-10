@@ -115,6 +115,29 @@ pub struct LinuxFs {
     held: Option<OwnedFd>,
 }
 
+/// Flushes every descriptor given, all at the same time, one thread for
+/// each; the answers in the order given. A descriptor that could not be
+/// opened answers with its error.
+fn flush_together(opened: Vec<FsResult<OwnedFd>>) -> Vec<FsResult<()>> {
+    let flush = |fd: FsResult<OwnedFd>| fd.and_then(|fd| rustix::fs::fsync(&fd).map_err(map_errno));
+    if opened.len() <= 1 {
+        return opened.into_iter().map(flush).collect();
+    }
+    std::thread::scope(|scope| {
+        let waiting: Vec<_> = opened
+            .into_iter()
+            .map(|fd| scope.spawn(move || flush(fd)))
+            .collect();
+        waiting
+            .into_iter()
+            .map(|w| {
+                w.join()
+                    .unwrap_or_else(|_| Err(FsError::Io("a flush ended without an answer".into())))
+            })
+            .collect()
+    })
+}
+
 /// A path's folder components and its last name. The root itself has no
 /// name and cannot be created, renamed or removed through this interface.
 fn split(path: &LocalPath) -> FsResult<(&[LocalName], &[u8])> {
@@ -527,6 +550,41 @@ impl Fs for LinuxFs {
         let root = self.open_root()?;
         let fd = Self::open_dir(root, &path.0, OFlags::RDONLY)?;
         rustix::fs::fsync(&fd).map_err(map_errno)
+    }
+
+    fn sync_many(
+        &mut self,
+        files: &[LocalPath],
+        dirs: &[LocalPath],
+        at_once: usize,
+    ) -> Vec<FsResult<()>> {
+        // Each file and folder is opened as `sync_file` and `sync_dir`
+        // open it (beneath the root's descriptor, by `resolve`), here on
+        // the caller's thread; only the flushes wait together. They go
+        // `at_once` at a time, so no more descriptors than that are open
+        // for them: the flushes of one round reach the volume together
+        // and share its commits (a journal's group commit, a log tree's
+        // one write for all who wait).
+        let round = at_once.max(1);
+        let mut out = Vec::with_capacity(files.len() + dirs.len());
+        let all: Vec<(&LocalPath, bool)> = files
+            .iter()
+            .map(|f| (f, false))
+            .chain(dirs.iter().map(|d| (d, true)))
+            .collect();
+        for part in all.chunks(round) {
+            let mut opened = Vec::with_capacity(part.len());
+            for (path, is_dir) in part {
+                opened.push(if *is_dir {
+                    self.open_root()
+                        .and_then(|root| Self::open_dir(root, &path.0, OFlags::RDONLY))
+                } else {
+                    self.open_file(path, OFlags::RDONLY)
+                });
+            }
+            out.extend(flush_together(opened));
+        }
+        out
     }
 
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {

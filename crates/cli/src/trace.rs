@@ -29,9 +29,10 @@ use hearth_sync_core::fs::{DirEntry, Fs, FsResult, Meta};
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use hearth_sync_core::names::LocalPath;
 use hearth_sync_core::remote::{
-    BlocksSession, BlocksStart, ChangesPage, Entry, EntryInfo, Epochs, FileCondition, FinishAnswer,
-    GoneReason, HaveHash, Hello, ManifestAnswer, Mounts, MoveRequest, ReadAnswer, Remote,
-    RemoteResult, TreePage, UploadSession, UploadStart, WaitAnswer,
+    BlocksSession, BlocksStart, ChangesPage, ChunkSend, Entry, EntryInfo, Epochs, FileCondition,
+    FinishAnswer, GoneReason, HaveHash, Hello, ManifestAnswer, Mounts, MoveRequest, ReadAnswer,
+    ReadAsk, Remote, RemoteResult, TreePage, UploadRequest, UploadSession, UploadStart,
+    UploadTarget, WaitAnswer,
 };
 use hearth_sync_core::volume::VolumeFacts;
 
@@ -136,6 +137,15 @@ impl<D: Fs> Fs for TracedDisk<D> {
     }
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.inner.sync_dir(path)
+    }
+    // Passed on as it is: the disk's own form flushes them together.
+    fn sync_many(
+        &mut self,
+        files: &[LocalPath],
+        dirs: &[LocalPath],
+        at_once: usize,
+    ) -> Vec<FsResult<()>> {
+        self.inner.sync_many(files, dirs, at_once)
     }
     // The trace passes the engine's own call on to the disk, which is where
     // its look was made (clippy.toml forbids the call elsewhere).
@@ -377,6 +387,122 @@ impl<R: Remote> Remote for TracedRemote<R> {
     fn upload_chunk(&mut self, id: &str, n: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
         let r = self.inner.upload_chunk(id, n, body, hash);
         self.note(&format!("upload_chunk {id} {n} +{}", body.len()), r)
+    }
+
+    // The grouped calls are passed on grouped (the trait's own forms
+    // would send every file alone through the calls above). Each request
+    // is one line: a file alone under the name of its single request, a
+    // batch as `batch_files` or `batch_read` with how many files and
+    // bytes it carried and how many of them Hearth did.
+    fn upload_many(
+        &mut self,
+        requests: &[UploadRequest],
+        at_once: usize,
+    ) -> Vec<Vec<RemoteResult<Entry>>> {
+        let calls: Vec<String> = requests
+            .iter()
+            .map(|r| match r.files.as_slice() {
+                [f] => match &f.target {
+                    UploadTarget::Create { parent, name } => format!(
+                        "create_file {parent:?} {name:?} +{} {:?} {:?}",
+                        f.body.len(),
+                        f.hash,
+                        r.epochs
+                    ),
+                    UploadTarget::Replace { file, condition } => format!(
+                        "replace_content {file:?} {condition:?} +{} {:?} {:?}",
+                        f.body.len(),
+                        f.hash,
+                        r.epochs
+                    ),
+                },
+                files => format!(
+                    "batch_files {} +{} {:?}",
+                    files.len(),
+                    files.iter().map(|f| f.body.len()).sum::<usize>(),
+                    r.epochs
+                ),
+            })
+            .collect();
+        for call in &calls {
+            self.sending(call);
+        }
+        let answers = self.inner.upload_many(requests, at_once);
+        for (call, list) in calls.iter().zip(&answers) {
+            match list.as_slice() {
+                [one] => self.trace.line("hearth", &format!("{call} -> {one:?}")),
+                many => {
+                    let done = many.iter().filter(|a| a.is_ok()).count();
+                    let refused: Vec<_> = many.iter().filter_map(|a| a.as_ref().err()).collect();
+                    self.trace.line(
+                        "hearth",
+                        &format!("{call} -> {done} done, not done: {refused:?}"),
+                    );
+                }
+            }
+        }
+        answers
+    }
+
+    fn read_many(
+        &mut self,
+        requests: &[Vec<ReadAsk>],
+        at_once: usize,
+    ) -> Vec<Vec<RemoteResult<ReadAnswer>>> {
+        let answers = self.inner.read_many(requests, at_once);
+        for (asks, list) in requests.iter().zip(&answers) {
+            match (asks.as_slice(), list.as_slice()) {
+                ([a], [r]) => {
+                    // The bytes are not written, only how many came.
+                    let shown = r.as_ref().map(|x| (x.bytes.len(), x.total, x.hash));
+                    self.trace.line(
+                        "hearth",
+                        &format!(
+                            "read {:?} {:?} @{} +{} -> {shown:?}",
+                            a.id, a.etag, a.offset, a.len
+                        ),
+                    );
+                }
+                (asks, list) => {
+                    let came: usize = list
+                        .iter()
+                        .filter_map(|r| r.as_ref().ok())
+                        .map(|x| x.bytes.len())
+                        .sum();
+                    let failed: Vec<_> = list.iter().filter_map(|r| r.as_ref().err()).collect();
+                    self.trace.line(
+                        "hearth",
+                        &format!(
+                            "batch_read {} +{came} -> {} read, not read: {failed:?}",
+                            asks.len(),
+                            list.len() - failed.len()
+                        ),
+                    );
+                }
+            }
+        }
+        answers
+    }
+
+    fn send_chunks(&mut self, chunks: &[ChunkSend], at_once: usize) -> Vec<RemoteResult<()>> {
+        let answers = self.inner.send_chunks(chunks, at_once);
+        for (c, r) in chunks.iter().zip(&answers) {
+            let name = if c.blocks {
+                "blocks_chunk"
+            } else {
+                "upload_chunk"
+            };
+            self.trace.line(
+                "hearth",
+                &format!(
+                    "{name} {} {} +{} -> {r:?}",
+                    c.session,
+                    c.index,
+                    c.body.len()
+                ),
+            );
+        }
+        answers
     }
     fn upload_status(&mut self, id: &str) -> RemoteResult<UploadSession> {
         let r = self.inner.upload_status(id);

@@ -2,6 +2,93 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-10: transfers advanced together (branch fast-first-sync, on phase2 83001f4)
+
+Maintainer's approval of 2026-12-10: several transfers at once and small
+files in batches, for the first sync of many small files (200,000 files
+took 7,153 s, one request and several waits for the disk a file). Not
+merged: it waits for its second reader. Built against Hearth's branch
+sync-batch, commit 040ba730e (contract changelog (w), section 22).
+`CONTRACT` still names abeeb38: between it and (w) lies (v) (the kept
+folders), which branch kept-folders implements and this branch does
+not, so the pin cannot honestly move here. It moves to the commit that
+carries (w) on Hearth's main when both branches are in. Nothing of (w)
+is used against a server that does not list `batch`.
+
+Done:
+
+- `engine/exec/group.rs`: a step takes many files' transfers one step on
+  each and makes their calls once for all: reads and whole files in
+  batches where hello lists `batch`, `parallel_transfers` requests at
+  once (chunks of sessions and block uploads too), the flushes of the
+  downloads' files and folders together (docs/core-design.md,
+  "Transfers advanced together"; docs/decisions.md, 2026-12-10). One
+  path: a transfer alone is a group of one.
+- The interfaces grew: `Remote::upload_many`, `read_many`, `send_chunks`
+  (with `upload_whole`), `Fs::sync_many`, each with a form of its own in
+  the trait that makes the single calls one after another; `Limits::batch`;
+  `Config::parallel_transfers`, `group_ops`, `group_bytes`,
+  `flushes_at_once`. For the owners of `crates/fs`, `crates/remote` and
+  `crates/sim`: a decorator must pass the grouped calls on grouped
+  (`noting` and the client's trace do); the test kit's watch and the
+  simulator's link leave them to the single calls, on purpose.
+- `crates/remote`: the two batch requests and their framing, requests
+  under way together (scoped threads over the one agent), each answer
+  judged as alone; one at a time in a direction while a bandwidth limit
+  is set there. Found on the way: the download limit paced nothing
+  (`Call::reads_content` read the answer's size limit, which no range
+  reaches); fixed, with a test.
+- `crates/fs`: `sync_many` on Linux, `flushes_at_once` descriptors and
+  threads a round.
+- `crates/cli`: `hearth-sync transfers [N]` (the one setting of the
+  parallel transfers, kept across restarts, used from the next start);
+  the trace writes one line a request (`batch_files`, `batch_read`).
+- The scanner's read of a file at rest goes ahead of other files'
+  pending rows (`Engine::begin_read`, the boundary's rule 3 for a
+  file's hash). The note of 2026-12-09 says this was done; the tree had
+  no such change, and a first scan of 200,000 files flushed the journal
+  once for each (twelve minutes before the first transfer).
+- R31 and R35 as they are now: the transfers of the step that first
+  meets "this mount's storage is down" or "this owner's quota is full"
+  went together and are each refused; the mount is held once for all of
+  them and tried again by one request (no companion is taken from a
+  held mount). Their two tests counted the requests of the one-at-a-time
+  engine and count these now
+  (`r31_a_503_naming_a_mount_holds_back_that_mount_only`,
+  `r35_a_full_quota_holds_uploads_by_the_owner_key_only`): for the
+  second reader, as a change of what a ruling's test accepts.
+- The simulated Hearth offers `batch` in half the generated runs
+  (`hearth batch`; limits 4 files, 6 KiB), each file of a batch a
+  request of its own on the link, with every fault a request has; the
+  model reads scenarios without the line.
+- tools/e2e: the scale stage prints files a second and, with `--trace`,
+  the requests by kind; the big stage says which grouped requests its
+  kills and cuts landed in, and counts `batch_files` among the writes a
+  rename must not make.
+- tools/mutants.py: three mutants moved to where their code is now
+  (`skip-download-hash`, `blind-retry-after-412`, `no-fsync-before-swap`)
+  and two new ones for the grouped landing (`landing-before-its-row`,
+  `landing-recorded-unflushed`).
+
+For the second reader (what to look at, in order):
+
+1. `engine/exec/group.rs` whole, against its opening text: above all
+   that a parked step has changed nothing it will not find again, and
+   the three places an answer is dropped unread (an operation's row
+   changed before the calls; after them; a member in R24's window).
+2. The landing of a new file as a step of its own (`download_swap`,
+   `download_land`, `OpRuntime::landing`), and `download_landed`'s
+   `outside` where a flush of everything stood.
+3. `durable.rs`: `read_goes_ahead` (the new rule), `temp_row_durable`,
+   and the group's use of rule 4 for many downloads at once.
+4. `hold_mount` no longer raising its count for a refusal heard while
+   the mount is held, and the two ruling tests above.
+5. `crates/remote/src/client.rs`: `send_many`, `batch_body`,
+   `batch_results`, `batch_read_answers` against contract 22.
+6. The checks nobody has a mutant for: an answer used for an operation
+   whose row changed, a group that goes on past R24's window, files of
+   different epochs in one batch.
+
 ## 2026-12-09: phase 2, Linux at full size (branch phase2)
 
 Phase 2 of Hearth's docs/plans/sync-real-folders.md, on main 4478f3f.

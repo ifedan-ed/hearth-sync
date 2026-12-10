@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, VecDeque};
 use hearth_sync_chunk::cdc1::MAX;
 use hearth_sync_chunk::{Chunker, Manifest};
 
+use super::group::{Answer, Ask};
 use super::{Fail, Outcome, Transferred, fail, not_there};
 use crate::engine::{Engine, EngineResult, OpRuntime};
 use crate::env::Env;
@@ -45,7 +46,8 @@ use crate::failure::Failure;
 use crate::ids::{Etag, Hash};
 use crate::names::LocalPath;
 use crate::remote::{
-    BlocksLimits, BlocksStart, ErrorCode, FinishAnswer, ManifestAnswer, RemoteError, UploadState,
+    BlocksLimits, BlocksStart, ChunkSend, ErrorCode, FinishAnswer, ManifestAnswer, ReadAsk,
+    RemoteError, UploadState,
 };
 use crate::store::{Store, Write};
 use crate::tree::{LocalRow, NodeRecord, OpRow, OpState, RemoteRow, TransferRow};
@@ -366,21 +368,42 @@ impl<S: Store> Engine<S> {
             self.commit(vec![Write::PutOp(op.clone())])?;
             return self.blocks_upload_finish(env, op, rec, l, expect, session);
         };
-        let bytes = match self.outside(env)?.fs.read(path, chunk.offset, chunk.size) {
-            Ok(b) => b,
-            Err(e) if not_there(&e) => return fail(Fail::fs(&e).rescan(l.parent)),
-            Err(e) => return fail(Fail::fs(&e)),
+        // The step's second half: this chunk was sent with the group's
+        // (`group`), and Hearth's answer is in hand.
+        let held = self
+            .answered_chunk(op.id)
+            .filter(|(c, _)| c.blocks && c.session == session && c.index == k);
+        let sent = if let Some((_, answer)) = held {
+            answer
+        } else {
+            let bytes = match self.outside(env)?.fs.read(path, chunk.offset, chunk.size) {
+                Ok(b) => b,
+                Err(e) if not_there(&e) => return fail(Fail::fs(&e).rescan(l.parent)),
+                Err(e) => return fail(Fail::fs(&e)),
+            };
+            let hash = Hash::of(&bytes);
+            if bytes.len() as u64 != chunk.size || hash != hash_of(chunk.hash) {
+                // The file changed under the upload (10.4): the session is
+                // aborted (`fail_op`) and the file hashed again.
+                self.runtime.remove(&op.id);
+                let mut f = Fail::replan();
+                f.rehash = true;
+                return fail(f);
+            }
+            let send = ChunkSend {
+                session: session.to_owned(),
+                index: k,
+                body: bytes,
+                hash,
+                blocks: true,
+            };
+            match self.grouped(env, &op, Ask::Chunk(send))? {
+                None => return Ok(Outcome::Parked),
+                Some(Answer::Chunk(_, answer)) => answer,
+                Some(_) => return fail(Fail::replan()),
+            }
         };
-        let hash = Hash::of(&bytes);
-        if bytes.len() as u64 != chunk.size || hash != hash_of(chunk.hash) {
-            // The file changed under the upload (10.4): the session is
-            // aborted (`fail_op`) and the file hashed again.
-            self.runtime.remove(&op.id);
-            let mut f = Fail::replan();
-            f.rehash = true;
-            return fail(f);
-        }
-        match env.remote.blocks_chunk(session, k, &bytes, hash) {
+        match sent {
             Ok(()) => {}
             Err(e) if e.code() == Some(&ErrorCode::UploadGone) => {
                 return Ok(self.blocks_session_gone(op));
@@ -673,13 +696,19 @@ impl<S: Store> Engine<S> {
             t.done += size;
             return Ok(Some(Outcome::Continue(vec![Write::PutTransfer(t.clone())])));
         }
-        let ans = match self
-            .outside_for_temp(env, op.id)?
-            .remote
-            .read(&r.id, etag, t.done, len)
-        {
-            Ok(a) => a,
-            Err(e) => return fail(Fail::remote(&e)).map(Some),
+        // Never the whole file: a download by blocks keeps what the
+        // device holds, and its ranges have requests of their own.
+        let ask = ReadAsk {
+            id: r.id.clone(),
+            etag: etag.clone(),
+            offset: t.done,
+            len,
+            whole: false,
+        };
+        let ans = match self.read_grouped(env, op, ask)? {
+            None => return Ok(Some(Outcome::Parked)),
+            Some(Ok(a)) => a,
+            Some(Err(e)) => return fail(Fail::remote(&e)).map(Some),
         };
         if ans.bytes.len() as u64 != len || ans.total != t.total || ans.etag != *etag {
             return fail(Fail::new(Failure::Retry { after_s: None })).map(Some);

@@ -76,6 +76,20 @@ pub struct Limits {
     /// feature `blocks` with the chunker `cdc1` and limits above 0; else
     /// the feature is not used (every file goes whole).
     pub blocks: Option<BlocksLimits>,
+    /// Batches' limits (22.1): present only when hello lists the feature
+    /// `batch` with limits above 0; else every file has a request of its
+    /// own.
+    pub batch: Option<BatchLimits>,
+}
+
+/// The limits of a batch of small files (sync-api.md 22.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchLimits {
+    /// `batchFilesMax`: the most files one batch carries.
+    pub files_max: usize,
+    /// `batchBytesMax`: the most bytes of file content in one batch,
+    /// either way.
+    pub bytes_max: u64,
 }
 
 /// Block transfer's limits (sync-api.md 21.2).
@@ -321,6 +335,68 @@ pub struct ReadAnswer {
     /// for, since for a file whose hash Hearth does not know the etag is
     /// the only mark of which content the bytes are (sync-api.md 7, R19).
     pub etag: Etag,
+}
+
+/// One range of a file to read (sync-api.md 7), alone or, when it is the
+/// whole of a small file, as one file of a batch (22.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadAsk {
+    /// The file.
+    pub id: RemoteId,
+    /// The version meant (`If-Match`).
+    pub etag: Etag,
+    /// The first byte asked for.
+    pub offset: u64,
+    /// How many bytes.
+    pub len: u64,
+    /// The range is the whole file as the feed announced it. Only such
+    /// asks may share a request (22.3 reads whole files).
+    pub whole: bool,
+}
+
+/// One file sent whole (sync-api.md 9.1, 9.2), in a request of its own
+/// or as one file of a batch (22.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WholeUpload {
+    /// A new file in its folder, or new content for a file on its
+    /// condition.
+    pub target: UploadTarget,
+    /// The file's bytes.
+    pub body: Vec<u8>,
+    /// Their hash, as read from the disk.
+    pub hash: Hash,
+    /// The file's modification time on the device, microseconds.
+    pub mtime_us: i64,
+    /// The execute bit of a new file (a replace keeps the bit Hearth
+    /// holds, 9.2).
+    pub exec: bool,
+}
+
+/// The files of one request of `Remote::upload_many`, and the epochs it
+/// carries (8.1: one `X-Hearth-Epoch` a request).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadRequest {
+    /// The epochs of the storages these files' plans read.
+    pub epochs: Epochs,
+    /// The files, at least one.
+    pub files: Vec<WholeUpload>,
+}
+
+/// One chunk of an upload session (sync-api.md 10.2) or of a block
+/// upload (21.7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChunkSend {
+    /// The session.
+    pub session: String,
+    /// The chunk's number in a session (from 1), or its index in a block
+    /// upload's manifest.
+    pub index: u64,
+    /// The chunk's bytes.
+    pub body: Vec<u8>,
+    /// Their hash.
+    pub hash: Hash,
+    /// The session is a block upload.
+    pub blocks: bool,
 }
 
 /// The restore epochs a write carries in `X-Hearth-Epoch` (sync-api.md
@@ -1095,4 +1171,98 @@ pub trait Remote {
     ///
     /// As `read`, and 409 `blocks_unsupported`.
     fn manifest(&mut self, id: &RemoteId, etag: &Etag) -> RemoteResult<ManifestAnswer>;
+
+    /// One whole file, by the request its target names: `create_file` or
+    /// `replace_content`.
+    ///
+    /// # Errors
+    ///
+    /// As those two.
+    fn upload_whole(&mut self, file: &WholeUpload, epochs: &Epochs) -> RemoteResult<Entry> {
+        match &file.target {
+            UploadTarget::Create { parent, name } => self.create_file(
+                parent,
+                name,
+                &file.body,
+                file.hash,
+                file.mtime_us,
+                file.exec,
+                epochs,
+            ),
+            UploadTarget::Replace {
+                file: id,
+                condition,
+            } => self.replace_content(id, condition, &file.body, file.hash, file.mtime_us, epochs),
+        }
+    }
+
+    /// Whole files, several requests at once: each element of `requests`
+    /// is one request, and up to `at_once` of them are under way together.
+    /// A request of one file is `upload_whole`; a request of several is
+    /// one batch (22.2), which the engine asks for only where hello lists
+    /// `batch`, within its limits. Every file is its own write: its answer
+    /// is the one it would have alone, an answer lost or refused says
+    /// nothing of another file, and the files may reach Hearth in any
+    /// order. The answers come in the order given, one for each file.
+    ///
+    /// This form sends every file alone, one after another, which is what
+    /// a batch means file by file; an implementation with a network sends
+    /// the requests as said.
+    fn upload_many(
+        &mut self,
+        requests: &[UploadRequest],
+        at_once: usize,
+    ) -> Vec<Vec<RemoteResult<Entry>>> {
+        let _ = at_once;
+        requests
+            .iter()
+            .map(|r| {
+                r.files
+                    .iter()
+                    .map(|f| self.upload_whole(f, &r.epochs))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Ranges of files, several requests at once, as `upload_many`: a
+    /// request of one ask is `read`; a request of several (whole files
+    /// only, where hello lists `batch`) is one batch read (22.3). Each
+    /// answer is the one the range would have alone.
+    ///
+    /// This form reads every range alone, one after another.
+    fn read_many(
+        &mut self,
+        requests: &[Vec<ReadAsk>],
+        at_once: usize,
+    ) -> Vec<Vec<RemoteResult<ReadAnswer>>> {
+        let _ = at_once;
+        requests
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|a| self.read(&a.id, &a.etag, a.offset, a.len))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Chunks of different sessions, each in its own request
+    /// (`upload_chunk`, `blocks_chunk`), up to `at_once` under way
+    /// together. The answers come in the order given.
+    ///
+    /// This form sends them one after another.
+    fn send_chunks(&mut self, chunks: &[ChunkSend], at_once: usize) -> Vec<RemoteResult<()>> {
+        let _ = at_once;
+        chunks
+            .iter()
+            .map(|c| {
+                if c.blocks {
+                    self.blocks_chunk(&c.session, c.index, &c.body, c.hash)
+                } else {
+                    self.upload_chunk(&c.session, c.index, &c.body, c.hash)
+                }
+            })
+            .collect()
+    }
 }

@@ -73,8 +73,8 @@ use crate::fs::{FsError, FsResult, layout};
 use crate::ids::{Hash, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::names::{LocalName, LocalPath, conflict_name, format_date, key_of_str, to_nfc};
 use crate::remote::{
-    Entry, Epochs, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest, RemoteError,
-    UploadStart, UploadState, UploadTarget,
+    ChunkSend, Entry, Epochs, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest,
+    ReadAsk, RemoteError, RemoteResult, UploadStart, UploadState, UploadTarget, WholeUpload,
 };
 use crate::store::{Batch, MetaKey, Store, Write};
 use crate::tree::{
@@ -85,14 +85,32 @@ use crate::view;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) mod blocks;
+pub(super) mod group;
 pub(super) mod looks;
 mod swap;
+use group::{Answer, Ask, WholeAsk};
 pub(super) use swap::SwapRefusal;
+
+/// Where a new file's landing stands in the run that looked at its name
+/// (`OpRuntime::landing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Landing {
+    /// The name was looked at and found free, and the `Swapping` row
+    /// written: the rename is next (`download_land`).
+    Looked,
+    /// The rename was made; the flush of the folders it changed is asked
+    /// or under way.
+    Moved,
+}
 
 /// What one step of an operation came to.
 enum Outcome {
     /// A durable point was reached; these writes record it.
     Continue(Batch),
+    /// The step came to a call that is made together with other steps'
+    /// (`group`) and waits for it: nothing is recorded, and the step is
+    /// run again from its beginning when the answer is in hand.
+    Parked,
     /// The operation is complete; these writes change the pictures.
     Done(Batch),
     /// The operation leaves the journal having changed nothing on either
@@ -456,17 +474,19 @@ pub(super) fn is_removal(kind: OpKind) -> bool {
 /// rename as done only after this returns `Ok`; on an error the operation
 /// stays as it was and its next try flushes again.
 pub(super) fn flush_rename(env: &mut Env<'_>, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
-    let entered = to.parent();
-    if let Some(d) = &entered {
-        env.fs.sync_dir(d)?;
-    }
-    let left = from.parent();
-    if left != entered
-        && let Some(d) = &left
-    {
-        env.fs.sync_dir(d)?;
+    for d in rename_dirs(from, to) {
+        env.fs.sync_dir(&d)?;
     }
     Ok(())
+}
+
+/// The folders whose flush makes a rename durable (`flush_rename`): the
+/// one it entered and, when it is another, the one it left, in that
+/// order.
+fn rename_dirs(from: &LocalPath, to: &LocalPath) -> Vec<LocalPath> {
+    let entered = to.parent();
+    let left = from.parent().filter(|d| Some(d) != entered.as_ref());
+    entered.into_iter().chain(left).collect()
 }
 
 /// Makes a folder (one level) and makes it durable in the folder it is in
@@ -572,7 +592,14 @@ impl<S: Store> Engine<S> {
         let Some(op) = self.choose_op(env.scheduler, now)? else {
             return Ok(false);
         };
-        self.run_op(env, op)?;
+        debug_assert!(self.group.is_empty(), "a group outlived its step");
+        if self.groups(&op) {
+            // A file's transfer steps with the other transfers that are
+            // ready (`group`): alone when there is none.
+            self.run_group(env, &op, now)?;
+        } else {
+            self.run_op(env, op)?;
+        }
         Ok(true)
     }
 
@@ -783,6 +810,7 @@ impl<S: Store> Engine<S> {
     ) -> EngineResult<()> {
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
+            Outcome::Parked => {}
             Outcome::Done(w) => self.op_done(op, w)?,
             Outcome::Listed(w, kind, why) => {
                 self.runtime.remove(&op.id);
@@ -2436,6 +2464,16 @@ impl<S: Store> Engine<S> {
             // R24: from the swap on, the check of what it replaced runs
             // whatever Hearth's picture has become since; only before the
             // swap does a change there send the plan back.
+            // A new file whose name was looked at in this run lands
+            // (`download_land`); R24's window is a replaced file's.
+            OpState::Swapping
+                if self
+                    .runtime
+                    .get(&op.id)
+                    .is_some_and(|rt| rt.landing.is_some()) =>
+            {
+                return self.download_land(env, op, &rec);
+            }
             OpState::Swapping | OpState::Swapped => return self.download_in_window(env, op, &rec),
             _ => {}
         }
@@ -2542,13 +2580,17 @@ impl<S: Store> Engine<S> {
                 }
                 if t.done < t.total {
                     let len = t.chunk_size.min(t.total - t.done);
-                    let ans = match self
-                        .outside_for_temp(env, op.id)?
-                        .remote
-                        .read(&r.id, &etag, t.done, len)
-                    {
-                        Ok(a) => a,
-                        Err(e) => return fail(Fail::remote(&e)),
+                    let ask = ReadAsk {
+                        id: r.id.clone(),
+                        etag: etag.clone(),
+                        offset: t.done,
+                        len,
+                        whole: t.done == 0 && len == t.total,
+                    };
+                    let ans = match self.read_grouped(env, &op, ask)? {
+                        None => return Ok(Outcome::Parked),
+                        Some(Ok(a)) => a,
+                        Some(Err(e)) => return fail(Fail::remote(&e)),
                     };
                     if ans.bytes.len() as u64 != len || ans.total != t.total {
                         // A short body (the connection was cut, 7), or a
@@ -2585,79 +2627,18 @@ impl<S: Store> Engine<S> {
                     t.done += len;
                     return Ok(Outcome::Continue(vec![Write::PutTransfer(t)]));
                 }
-                // Whole: verify before anything is visible (I5).
-                let got = match read_hash(
-                    self.outside_for_temp(env, op.id)?,
-                    &temp,
-                    t.total,
-                    self.cfg.range_size,
-                ) {
-                    Ok(h) => h,
-                    Err(e) => return fail(Fail::fs(&e)),
+                // Whole: verify before anything is visible (I5). In the
+                // step's second half the flush was made with the group's,
+                // and the hash it read came back with the answer.
+                let got = match self.answered_flush(op.id) {
+                    Some((Some(got), Ok(()))) => got,
+                    Some((_, Err(e))) => return fail(Fail::fs(&e)),
+                    Some((None, Ok(()))) => return fail(Fail::replan()),
+                    None => match self.download_verify(env, &op, &r, &etag, t.total, &temp)? {
+                        Ok(got) => got,
+                        Err(outcome) => return Ok(outcome),
+                    },
                 };
-                // Where Hearth knows no hash (`hash: null`, R19), the
-                // check is the size and the etag only, each range's answer
-                // checked above: a same-size alteration on the way is not
-                // seen here (docs/decisions.md, "Unhashed downloads"). The
-                // hash recorded as the content the device holds
-                // (`expect_hash`), so that Hearth's hash for this etag,
-                // when it comes and differs, plans the download again, is
-                // a content seen twice: the read of the temp file must
-                // equal the bytes received and written. A read that gives
-                // other bytes (a fault of the disk or its driver) is never
-                // taken for the base, which would then be a content the
-                // disk never held (R27, I5; the simulator's seed 23078):
-                // nothing is placed, and the download starts again, as a
-                // mismatch with Hearth's hash does.
-                if r.hash.is_none() {
-                    let known = if t.total == 0 {
-                        Some(crate::ids::ContentHasher::new().finish())
-                    } else {
-                        self.runtime
-                            .get(&op.id)
-                            .and_then(|rt| rt.received.as_ref())
-                            .filter(|(n, _)| *n == t.total)
-                            .map(|(_, h)| h.clone().finish())
-                    };
-                    if known != Some(got) {
-                        if let Some(rt) = self.runtime.get_mut(&op.id) {
-                            rt.received = None;
-                        }
-                        let received = known.map_or_else(|| "unknown".into(), |h| h.to_string());
-                        return self.hash_mismatch(
-                            env,
-                            &op,
-                            Transferred::Download(etag, known.unwrap_or(got)),
-                            &format!(
-                                "the downloaded file reads back otherwise than the bytes received: received {received}, read {got}"
-                            ),
-                        );
-                    }
-                }
-                if let Some(want) = r.hash
-                    && want != got
-                {
-                    return self.hash_mismatch(
-                        env,
-                        &op,
-                        Transferred::Download(etag, want),
-                        &format!(
-                            "Hearth's copy does not match its hash: expected {want}, read {got}"
-                        ),
-                    );
-                }
-                let now = env.clock.now_ns();
-                let mtime_ns = hearth_mtime_ns(r.mtime_us, now);
-                if let Err(e) = self
-                    .outside_for_temp(env, op.id)?
-                    .fs
-                    .set_meta(&temp, mtime_ns, r.exec)
-                {
-                    return fail(Fail::fs(&e));
-                }
-                if let Err(e) = self.outside_for_temp(env, op.id)?.fs.sync_file(&temp) {
-                    return fail(Fail::fs(&e));
-                }
                 let m = match self.outside_for_temp(env, op.id)?.fs.stat(&temp) {
                     Ok(Some(m)) if m.size == t.total => m,
                     Ok(_) => return fail(Fail::new(Failure::Retry { after_s: None })),
@@ -2677,6 +2658,103 @@ impl<S: Store> Engine<S> {
             OpState::Finishing | OpState::Aborting | OpState::Interrupted | OpState::Restoring => {
                 fail(Fail::replan())
             }
+        }
+    }
+
+    /// The first half of a whole download's check (I5): the temp file is
+    /// read and its hash compared, its times are set, and its flush is
+    /// asked for (with the other downloads' of the step: `group`). `Ok`
+    /// with the hash read when the file is flushed; `Err` with the step's
+    /// outcome otherwise (a failure, or `Parked` while the flush waits for
+    /// the group's).
+    fn download_verify(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        r: &RemoteRow,
+        etag: &crate::ids::Etag,
+        total: u64,
+        temp: &LocalPath,
+    ) -> EngineResult<Result<Hash, Outcome>> {
+        let got = match read_hash(
+            self.outside_for_temp(env, op.id)?,
+            temp,
+            total,
+            self.cfg.range_size,
+        ) {
+            Ok(h) => h,
+            Err(e) => return fail(Fail::fs(&e)).map(Err),
+        };
+        // Where Hearth knows no hash (`hash: null`, R19), the
+        // check is the size and the etag only, each range's answer
+        // checked above: a same-size alteration on the way is not
+        // seen here (docs/decisions.md, "Unhashed downloads"). The
+        // hash recorded as the content the device holds
+        // (`expect_hash`), so that Hearth's hash for this etag,
+        // when it comes and differs, plans the download again, is
+        // a content seen twice: the read of the temp file must
+        // equal the bytes received and written. A read that gives
+        // other bytes (a fault of the disk or its driver) is never
+        // taken for the base, which would then be a content the
+        // disk never held (R27, I5; the simulator's seed 23078):
+        // nothing is placed, and the download starts again, as a
+        // mismatch with Hearth's hash does.
+        if r.hash.is_none() {
+            let known = if total == 0 {
+                Some(crate::ids::ContentHasher::new().finish())
+            } else {
+                self.runtime
+                    .get(&op.id)
+                    .and_then(|rt| rt.received.as_ref())
+                    .filter(|(n, _)| *n == total)
+                    .map(|(_, h)| h.clone().finish())
+            };
+            if known != Some(got) {
+                if let Some(rt) = self.runtime.get_mut(&op.id) {
+                    rt.received = None;
+                }
+                let received = known.map_or_else(|| "unknown".into(), |h| h.to_string());
+                return self.hash_mismatch(
+                    env,
+                    op,
+                    Transferred::Download(etag.clone(), known.unwrap_or(got)),
+                    &format!(
+                        "the downloaded file reads back otherwise than the bytes received: received {received}, read {got}"
+                    ),
+                ).map(Err);
+            }
+        }
+        if let Some(want) = r.hash
+            && want != got
+        {
+            return self
+                .hash_mismatch(
+                    env,
+                    op,
+                    Transferred::Download(etag.clone(), want),
+                    &format!("Hearth's copy does not match its hash: expected {want}, read {got}"),
+                )
+                .map(Err);
+        }
+        let now = env.clock.now_ns();
+        let mtime_ns = hearth_mtime_ns(r.mtime_us, now);
+        if let Err(e) = self
+            .outside_for_temp(env, op.id)?
+            .fs
+            .set_meta(temp, mtime_ns, r.exec)
+        {
+            return fail(Fail::fs(&e)).map(Err);
+        }
+        let flush = Ask::Flush {
+            files: vec![temp.clone()],
+            dirs: Vec::new(),
+            hash: Some(got),
+        };
+        match self.grouped(env, op, flush)? {
+            None => Ok(Err(Outcome::Parked)),
+            Some(Answer::Flush(_, Ok(()))) => Ok(Ok(got)),
+            Some(Answer::Flush(_, Err(e))) => fail(Fail::fs(&e)).map(Err),
+            Some(_) => fail(Fail::replan()).map(Err),
         }
     }
 
@@ -2823,25 +2901,14 @@ impl<S: Store> Engine<S> {
         op.state = OpState::Swapping;
         self.commit(vec![Write::PutOp(op.clone())])?;
         let Some(looked) = looked else {
-            return match looks::move_own(self.outside(env)?.fs, &temp, &target) {
-                Ok(()) => self.download_new_done(env, &op, rec, &target),
-                Err(FsError::Exists) => fail(Fail::replan().rescan(op.target_parent)),
-                Err(FsError::InUse) => {
-                    // Another program holds the name: nothing moved, so
-                    // the download is back before its swap with its bytes
-                    // kept under its temporary name, as for an exchange
-                    // refused below. Left at `Swapping`, the listing that
-                    // follows the second refusal gave the operation up and
-                    // left its temp unnamed by the journal, and the next
-                    // start moved it into `recovered/` (the simulator's
-                    // seed 23157; R17 and R24 (e) are for the temps of
-                    // unknown operations only).
-                    op.state = OpState::Verified;
-                    self.commit(vec![Write::PutOp(op)])?;
-                    fail(Fail::fs(&FsError::InUse))
-                }
-                Err(e) => fail(Fail::fs(&e)),
-            };
+            // A new file replaces nothing, so no window follows (R24),
+            // and the rename refuses a name taken since the look: the
+            // landing is a step of its own (`download_land`), taken at
+            // once when the file steps alone and after every other new
+            // file's look when it steps with others (`group`), so that
+            // one flush makes all their `Swapping` rows durable.
+            self.runtime.entry(op.id).or_default().landing = Some(Landing::Looked);
+            return Ok(Outcome::Continue(Vec::new()));
         };
         match looks::exchange_looked(self.outside(env)?.fs, &temp, looked) {
             Ok(()) => {
@@ -2973,8 +3040,112 @@ impl<S: Store> Engine<S> {
         Ok(Ok((l, s)))
     }
 
-    /// A new file is in place: record it on both pictures and the base.
+    /// A new file's landing: the rename of its verified temp file to its
+    /// free name (3.7's step 4 with nothing to replace), the flush of the
+    /// folders the rename changed, asked with the other landings' of the
+    /// step (`group`), and the record of the file in place. Reached only
+    /// in the run that looked at the name (`OpRuntime::landing`); after a
+    /// restart the file ids say where the file is (`download_in_window`).
+    fn download_land(
+        &mut self,
+        env: &mut Env<'_>,
+        mut op: OpRow,
+        rec: &NodeRecord,
+    ) -> EngineResult<Outcome> {
+        let temp = layout::temp_for(op.id);
+        let Some(target) = self.target_path(&op)? else {
+            self.landing_over(&op);
+            return fail(Fail::replan());
+        };
+        // The step's second half: the rename was made, and its folders
+        // were flushed with the group's.
+        if let Some((_, flushed)) = self.answered_flush(op.id) {
+            self.landing_over(&op);
+            return match flushed {
+                Ok(()) => self.download_landed(env, &op, rec, &target),
+                Err(e) => fail(Fail::fs(&e)),
+            };
+        }
+        if self.runtime.get(&op.id).and_then(|rt| rt.landing) == Some(Landing::Moved) {
+            // The rename was made and its flush was not answered (the
+            // operation's row changed before the group's calls). The file
+            // ids say where the file is, as after a restart.
+            self.landing_over(&op);
+            return self.download_in_window(env, op, rec);
+        }
+        match looks::move_own(self.outside(env)?.fs, &temp, &target) {
+            Ok(()) => {
+                self.runtime.entry(op.id).or_default().landing = Some(Landing::Moved);
+                let flush = Ask::Flush {
+                    files: Vec::new(),
+                    dirs: rename_dirs(&temp, &target),
+                    hash: None,
+                };
+                let Some(answer) = self.grouped(env, &op, flush)? else {
+                    return Ok(Outcome::Parked);
+                };
+                self.landing_over(&op);
+                match answer {
+                    Answer::Flush(_, Ok(())) => self.download_landed(env, &op, rec, &target),
+                    Answer::Flush(_, Err(e)) => fail(Fail::fs(&e)),
+                    _ => fail(Fail::replan()),
+                }
+            }
+            Err(FsError::Exists) => {
+                self.landing_over(&op);
+                fail(Fail::replan().rescan(op.target_parent))
+            }
+            Err(FsError::InUse) => {
+                // Another program holds the name: nothing moved, so
+                // the download is back before its swap with its bytes
+                // kept under its temporary name, as for an exchange
+                // refused (`download_swap`). Left at `Swapping`, the
+                // listing that follows the second refusal gave the
+                // operation up and left its temp unnamed by the journal,
+                // and the next start moved it into `recovered/` (the
+                // simulator's seed 23157; R17 and R24 (e) are for the
+                // temps of unknown operations only).
+                self.landing_over(&op);
+                op.state = OpState::Verified;
+                self.commit(vec![Write::PutOp(op)])?;
+                fail(Fail::fs(&FsError::InUse))
+            }
+            Err(e) => {
+                self.landing_over(&op);
+                fail(Fail::fs(&e))
+            }
+        }
+    }
+
+    /// Ends what this run remembers of a new file's landing: from here
+    /// the journal and the file ids speak for it.
+    fn landing_over(&mut self, op: &OpRow) {
+        if let Some(rt) = self.runtime.get_mut(&op.id) {
+            rt.landing = None;
+        }
+    }
+
+    /// A new file is in place, as the file ids said after a restart or a
+    /// landing whose flush was not answered: its rename is made durable,
+    /// and it is recorded (`download_landed`).
     fn download_new_done(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        rec: &NodeRecord,
+        target: &LocalPath,
+    ) -> EngineResult<Outcome> {
+        // The temp file's rename into place is durable before the file is
+        // recorded as synced there.
+        if let Err(e) = flush_rename(self.outside(env)?, &layout::temp_for(op.id), target) {
+            return fail(Fail::fs(&e));
+        }
+        self.download_landed(env, op, rec, target)
+    }
+
+    /// A new file is in place and its rename durable: record it on both
+    /// pictures and the base, from a look at it (`downloaded_pictures`).
+    fn download_landed(
         &mut self,
         env: &mut Env<'_>,
         op: &OpRow,
@@ -2984,12 +3155,10 @@ impl<S: Store> Engine<S> {
         let Some(name) = target.file_name().cloned() else {
             return fail(Fail::replan());
         };
-        // The temp file's rename into place is durable before the file is
-        // recorded as synced there.
-        if let Err(e) = flush_rename(self.outside(env)?, &layout::temp_for(op.id), target) {
-            return fail(Fail::fs(&e));
-        }
-        self.make_durable()?;
+        // The look is a call to the outside like any other of this step
+        // (the boundary's rule): its own rows are durable first, and it
+        // goes ahead of other files' results.
+        self.outside(env)?;
         let (l, s) =
             match self.downloaded_pictures(env, op, rec, op.target_parent, &name, target)? {
                 Ok(x) => x,
@@ -3290,6 +3459,14 @@ impl<S: Store> Engine<S> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
         };
+        // The step's second half: its whole file was sent with the
+        // group's, and the answer is handled as it is right after the
+        // request, before anything else is looked at.
+        if op.state == OpState::Planned
+            && let Some((l, answer)) = self.answered_upload(op.id)
+        {
+            return self.whole_answered(env, &op, &rec, &l, answer);
+        }
         // E84 (the lead's ruling): a creation possibly sent before (tried,
         // or kept by `start_recover` across a stop whose record of the
         // answer was lost) is settled from the feed first, whatever the
@@ -3490,6 +3667,7 @@ impl<S: Store> Engine<S> {
                                 stored: s.chunks.into_iter().collect(),
                                 blocks: None,
                                 whole: false,
+                                landing: None,
                             },
                         );
                         op.state = OpState::Transferring;
@@ -3548,6 +3726,7 @@ impl<S: Store> Engine<S> {
                                         stored: s.chunks.into_iter().collect(),
                                         blocks: None,
                                         whole: false,
+                                        landing: None,
                                     },
                                 );
                             }
@@ -3567,28 +3746,52 @@ impl<S: Store> Engine<S> {
                     let k = rt.next_chunk;
                     let off = (k - 1) * t.chunk_size;
                     let len = t.chunk_size.min(t.total - off);
-                    let bytes = match self.outside(env)?.fs.read(&path, off, len) {
-                        Ok(b) => b,
-                        // Not where the tree says (moved or removed with
-                        // no word from the watcher): its folder is read
-                        // before the node is planned again (E57). A read
-                        // the disk refuses is listed and waits (`not_there`).
-                        Err(e) if not_there(&e) => return fail(Fail::fs(&e).rescan(l.parent)),
-                        Err(e) => return fail(Fail::fs(&e)),
+                    // The step's second half: this chunk was sent with
+                    // the group's, and comes back with Hearth's answer.
+                    let held = self
+                        .answered_chunk(op.id)
+                        .filter(|(c, _)| !c.blocks && c.session == session && c.index == k);
+                    let (bytes, sent) = if let Some((c, answer)) = held {
+                        (c.body, answer)
+                    } else {
+                        let bytes = match self.outside(env)?.fs.read(&path, off, len) {
+                            Ok(b) => b,
+                            // Not where the tree says (moved or removed
+                            // with no word from the watcher): its folder
+                            // is read before the node is planned again
+                            // (E57). A read the disk refuses is listed
+                            // and waits (`not_there`).
+                            Err(e) if not_there(&e) => {
+                                return fail(Fail::fs(&e).rescan(l.parent));
+                            }
+                            Err(e) => return fail(Fail::fs(&e)),
+                        };
+                        if bytes.len() as u64 != len {
+                            // The file shrank under the upload (10.4):
+                            // the session is aborted before the node is
+                            // planned again (`fail_op`).
+                            let mut f = Fail::replan();
+                            f.rehash = true;
+                            return fail(f);
+                        }
+                        if rt.stored.contains(&k) {
+                            (bytes, Ok(()))
+                        } else {
+                            let chunk = ChunkSend {
+                                session: session.clone(),
+                                index: k,
+                                hash: Hash::of(&bytes),
+                                body: bytes,
+                                blocks: false,
+                            };
+                            match self.grouped(env, &op, Ask::Chunk(chunk))? {
+                                None => return Ok(Outcome::Parked),
+                                Some(Answer::Chunk(c, answer)) => (c.body, answer),
+                                Some(_) => return fail(Fail::replan()),
+                            }
+                        }
                     };
-                    if bytes.len() as u64 != len {
-                        // The file shrank under the upload (10.4): the
-                        // session is aborted before the node is planned
-                        // again (`fail_op`).
-                        let mut f = Fail::replan();
-                        f.rehash = true;
-                        return fail(f);
-                    }
-                    if !rt.stored.contains(&k)
-                        && let Err(e) =
-                            env.remote
-                                .upload_chunk(&session, k, &bytes, Hash::of(&bytes))
-                    {
+                    if let Err(e) = sent {
                         if e.code() == Some(&ErrorCode::UploadGone) {
                             self.runtime.remove(&op.id);
                             op.state = OpState::Planned;
@@ -3862,7 +4065,7 @@ impl<S: Store> Engine<S> {
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
-        let res = if op.kind == OpKind::UploadNew {
+        let target = if op.kind == OpKind::UploadNew {
             let (Some(parent), Some(name)) =
                 (self.remote_id(op.target_parent)?, op.target_name.clone())
             else {
@@ -3878,22 +4081,63 @@ impl<S: Store> Engine<S> {
             // as a create).
             self.make_durable()?;
             match self.try_copy(env, rec, &parent, &name, l, &epochs) {
-                Some(Ok(entry)) => Ok(entry),
-                Some(Err(e)) if !copy_refused_for_its_source(&e) => Err(e),
-                Some(Err(_)) | None => self
-                    .outside(env)?
-                    .remote
-                    .create_file(&parent, &name, &body, expect, mtime_us, l.exec, &epochs),
+                Some(Ok(entry)) => {
+                    return self.upload_answered(op, rec, Some(l), &entry, expect, false);
+                }
+                Some(Err(e)) if !copy_refused_for_its_source(&e) => {
+                    return self.upload_refused(env, op, rec, &e, expect);
+                }
+                Some(Err(_)) | None => UploadTarget::Create { parent, name },
             }
         } else {
-            let (Some(r), Some(cond)) = (&rec.remote, file_condition(op.condition.as_ref())) else {
+            let (Some(r), Some(condition)) = (&rec.remote, file_condition(op.condition.as_ref()))
+            else {
                 return fail(Fail::replan());
             };
-            self.outside(env)?
-                .remote
-                .replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs)
+            UploadTarget::Replace {
+                file: r.id.clone(),
+                condition,
+            }
         };
-        match res {
+        // The request itself is made with the other whole files of the
+        // step, in a batch where Hearth offers them (`group`).
+        let file = WholeUpload {
+            target,
+            body,
+            hash: expect,
+            mtime_us,
+            exec: l.exec,
+        };
+        let ask = Ask::Upload(Box::new(WholeAsk {
+            epochs,
+            file,
+            local: l.clone(),
+        }));
+        match self.grouped(env, op, ask)? {
+            None => Ok(Outcome::Parked),
+            Some(Answer::Upload(answered)) => {
+                let (l, answer) = *answered;
+                self.whole_answered(env, op, rec, &l, answer)
+            }
+            Some(_) => fail(Fail::replan()),
+        }
+    }
+
+    /// Hearth's answer to a whole file sent (9.1, 9.2), handled as right
+    /// after the request: `l` is the local picture the bytes were read
+    /// from.
+    fn whole_answered(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: &LocalRow,
+        answer: RemoteResult<Entry>,
+    ) -> EngineResult<Outcome> {
+        let Some(expect) = op.expect_hash else {
+            return fail(Fail::replan());
+        };
+        match answer {
             Ok(entry) => self.upload_answered(op, rec, Some(l), &entry, expect, false),
             Err(e) => self.upload_refused(env, op, rec, &e, expect),
         }

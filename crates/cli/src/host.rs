@@ -526,6 +526,9 @@ pub(crate) struct Host<S: Store> {
     /// Whether the engine was handed news it has not been stepped for.
     news_since_step: bool,
     last_wait: WaitSeen,
+    /// `Config::parallel_transfers` of the engine last started: the
+    /// number its transfers run with until the next start.
+    engine_transfers: usize,
     /// When the last fresh start after a database failure was made (on
     /// the inbox's clock).
     fresh_started_at: Option<Duration>,
@@ -675,6 +678,7 @@ impl<S: Store> Host<S> {
             idle: false,
             news_since_step: false,
             last_wait: WaitSeen::None,
+            engine_transfers: hearth_sync_core::config::RECOMMENDED_PARALLEL_TRANSFERS,
             fresh_started_at: None,
         };
         host.apply_limits();
@@ -891,7 +895,13 @@ impl<S: Store> Host<S> {
             )))
         })?;
         let volume = volume_of(&root, facts).map_err(Fault::Fatal)?;
-        let config = Config::recommended(&self.settings.device_name, volume);
+        let mut config = Config::recommended(&self.settings.device_name, volume);
+        // The one setting of the parallel transfers, when the person set
+        // it (`transfers`).
+        if let Some(n) = self.settings.transfers {
+            config.parallel_transfers = n;
+        }
+        self.engine_transfers = config.parallel_transfers;
         self.engine = Some(Engine::new(store, config)?);
         self.stopped = None;
         self.idle = false;
@@ -1144,6 +1154,25 @@ impl<S: Store> Host<S> {
                     log(&format!("limits set: {text}"));
                 }
                 done(&text)
+            }
+            Request::Transfers { at_once } => {
+                if let Some(n) = *at_once {
+                    self.save_settings(|s| s.transfers = Some(n))?;
+                    log(&format!("transfers at once set: {n}"));
+                }
+                let set = self
+                    .settings
+                    .transfers
+                    .unwrap_or(hearth_sync_core::config::RECOMMENDED_PARALLEL_TRANSFERS);
+                // An engine keeps the number it started with.
+                done(&if self.engine.is_some() && self.engine_transfers != set {
+                    format!(
+                        "transfers at once: {} now, {set} from the next start",
+                        self.engine_transfers
+                    )
+                } else {
+                    format!("transfers at once: {set}")
+                })
             }
             Request::Resume => {
                 self.save_settings(|s| s.paused = false)?;

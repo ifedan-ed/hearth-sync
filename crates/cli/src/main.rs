@@ -111,6 +111,13 @@ enum Command {
         #[arg(long)]
         download: Option<String>,
     },
+    /// Show or set how many transfers run at once (1 to 16; 1 sends one
+    /// request after another). Kept across restarts; a number set while
+    /// the client runs is used from its next start.
+    Transfers {
+        /// How many requests of file content are under way at once.
+        at_once: Option<usize>,
+    },
     /// Sync again after a pause, or try again after a stop whose cause
     /// you fixed.
     Resume,
@@ -239,6 +246,14 @@ mod linux {
                         .map_or(Ok(LimitChange::Keep), limit_of)?,
                 },
             )?),
+            Command::Transfers { at_once } => {
+                if at_once.is_some_and(|n| !(1..=16).contains(&n)) {
+                    return Err(CliError::new(
+                        "transfers at once: a whole number from 1 to 16".to_owned(),
+                    ));
+                }
+                said(ask(&home, &Request::Transfers { at_once })?)
+            }
             Command::Resume => said(ask(&home, &Request::Resume)?),
             Command::Approve => said(ask(&home, &Request::ApproveMassChange)?),
             Command::Keep => said(ask(&home, &Request::KeepMassChange)?),

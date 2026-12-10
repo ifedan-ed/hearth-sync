@@ -31,6 +31,8 @@
 //!   derives `Debug`: what `{:?}` shows of them is written out by hand
 //!   and names sizes only.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use hearth_sync_core::remote::{ApiError, Details, ErrorCode, RemoteError, RemoteResult};
@@ -38,6 +40,9 @@ use ureq::Agent;
 use ureq::http::{HeaderMap, Method};
 
 use crate::wire::{self, WProblem};
+
+/// The media type of a batch's framed body (22.1).
+pub(crate) const BATCH_TYPE: &str = "application/vnd.hearth.batch";
 
 /// The contract version this client speaks (1.2).
 pub(crate) const SYNC_API: &str = "1";
@@ -268,6 +273,9 @@ pub(crate) struct Call<'a> {
     pub(crate) answer_timeout: Duration,
     /// The time the answer's body may take once it has begun.
     pub(crate) answer_body_timeout: Duration,
+    /// The answer is file content (`content_answer`): what the download
+    /// limit paces.
+    pub(crate) content: bool,
 }
 
 impl std::fmt::Debug for Call<'_> {
@@ -298,6 +306,7 @@ impl Call<'static> {
             answer_limit: JSON_LIMIT,
             answer_timeout: Duration::from_secs(90),
             answer_body_timeout: JSON_BODY_TIMEOUT,
+            content: false,
         }
     }
 }
@@ -315,7 +324,10 @@ impl<'a> Call<'a> {
     /// Whether the answer is file content (a read of a file or a range):
     /// what the download limit paces.
     pub(crate) fn reads_content(&self) -> bool {
-        self.answer_limit > JSON_LIMIT
+        // Said by the request itself. Read from the size of the answer
+        // allowed, as it was, no range below the largest JSON answer
+        // counted: the download limit paced nothing.
+        self.content
     }
 
     pub(crate) fn query(mut self, key: &'static str, value: &str) -> Call<'a> {
@@ -362,6 +374,7 @@ impl<'a> Call<'a> {
     pub(crate) fn content_answer(mut self, bytes: u64) -> Call<'a> {
         self.answer_limit = bytes;
         self.answer_body_timeout = body_timeout(bytes);
+        self.content = true;
         self
     }
 
@@ -489,6 +502,10 @@ pub(crate) fn execute(agent: &Agent, origin: &Origin, call: &Call<'_>) -> Result
         (&Method::PUT, Payload::Bytes(b)) => prepared!(agent.put(&url))
             .content_type("application/octet-stream")
             .send(*b),
+        // The one request that posts file content: a batch (22.2).
+        (&Method::POST, Payload::Bytes(b)) => prepared!(agent.post(&url))
+            .content_type(BATCH_TYPE)
+            .send(*b),
         (m, _) => return Err(format!("no such request is built here: {m} {}", call.path)),
     };
     let mut response = result.map_err(|e| e.to_string())?;
@@ -508,6 +525,47 @@ pub(crate) fn execute(agent: &Agent, origin: &Origin, call: &Call<'_>) -> Result
         headers,
         body,
     })
+}
+
+/// Sends several requests, up to `at_once` of them under way together,
+/// each exactly as `execute` sends it alone. The answers come in the
+/// order of `calls`. The requests are independent: one that fails says
+/// nothing of the others, and they reach the server in any order.
+pub(crate) fn execute_many(
+    agent: &Agent,
+    origin: &Origin,
+    calls: &[Call<'_>],
+    at_once: usize,
+) -> Vec<Result<Raw, String>> {
+    let workers = at_once.min(calls.len());
+    if workers <= 1 {
+        return calls.iter().map(|c| execute(agent, origin, c)).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<Result<Raw, String>>>> =
+        calls.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(call) = calls.get(i) else {
+                        break;
+                    };
+                    let answer = execute(agent, origin, call);
+                    *slots[i].lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+                .unwrap_or_else(|| Err("the request was not made".to_owned()))
+        })
+        .collect()
 }
 
 /// What an answer means, given the instance connected to (none before the
@@ -543,32 +601,54 @@ pub(crate) fn judge(raw: Raw, instance: Option<&str>) -> RemoteResult<Raw> {
 /// The core's error for an answer with status 400 or above (1.8).
 fn refusal(raw: &Raw) -> RemoteError {
     let retry_after_s = raw.retry_after_s();
-    let unreadable = |why: String| {
-        // Hearth answered, but not in the contract's shape: acted on by
-        // its status class alone (1.8), as an unknown code is.
-        RemoteError::Api(Box::new(ApiError {
-            status: raw.status,
-            code: ErrorCode::parse("", raw.status),
-            message: why,
-            details: Details::default(),
-            retry_after_s,
-        }))
-    };
     let problem: WProblem = match wire::parse(&raw.body) {
         Ok(p) => p,
-        Err(e) => return unreadable(format!("a refusal without a readable body: {e}")),
+        Err(e) => {
+            return unreadable_refusal(
+                raw.status,
+                format!("a refusal without a readable body: {e}"),
+                retry_after_s,
+            );
+        }
     };
-    if problem.status != raw.status {
-        return unreadable(format!(
-            "a refusal whose body says {} under status {}",
-            problem.status, raw.status
-        ));
+    refusal_of(raw.status, problem, retry_after_s)
+}
+
+/// A refusal Hearth gave, but not in the contract's shape: acted on by
+/// its status class alone (1.8), as an unknown code is.
+fn unreadable_refusal(status: u16, why: String, retry_after_s: Option<u64>) -> RemoteError {
+    RemoteError::Api(Box::new(ApiError {
+        status,
+        code: ErrorCode::parse("", status),
+        message: why,
+        details: Details::default(),
+        retry_after_s,
+    }))
+}
+
+/// The core's error for a refusal read from its body (1.8), under the
+/// status it came with: an answer's own, or the status of one file's
+/// outcome in a batch (22.2, 22.3), which carries the same body.
+pub(crate) fn refusal_of(
+    status: u16,
+    problem: WProblem,
+    retry_after_s: Option<u64>,
+) -> RemoteError {
+    if problem.status != status {
+        return unreadable_refusal(
+            status,
+            format!(
+                "a refusal whose body says {} under status {status}",
+                problem.status
+            ),
+            retry_after_s,
+        );
     }
-    let code = ErrorCode::parse(&problem.code, raw.status);
+    let code = ErrorCode::parse(&problem.code, status);
     let message = problem.message.clone();
     match problem.details() {
         Ok(details) => RemoteError::Api(Box::new(ApiError {
-            status: raw.status,
+            status,
             code,
             message,
             details,
@@ -578,7 +658,7 @@ fn refusal(raw: &Raw) -> RemoteError {
         // key of another type, an id not in its written form): facts that
         // cannot be read are not passed on, none of them.
         Err(e) => RemoteError::Api(Box::new(ApiError {
-            status: raw.status,
+            status,
             code,
             message: format!("{message} (details unreadable: {e})"),
             details: Details::default(),

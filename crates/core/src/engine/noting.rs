@@ -22,9 +22,9 @@
 
 use crate::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use crate::remote::{
-    BlocksSession, BlocksStart, ChangesPage, Entry, EntryInfo, Epochs, FileCondition, FinishAnswer,
-    GoneReason, HaveHash, Hello, ManifestAnswer, Mounts, MoveRequest, ReadAnswer, Remote,
-    RemoteResult, TreePage, UploadSession, UploadStart, WaitAnswer,
+    BlocksSession, BlocksStart, ChangesPage, ChunkSend, Entry, EntryInfo, Epochs, FileCondition,
+    FinishAnswer, GoneReason, HaveHash, Hello, ManifestAnswer, Mounts, MoveRequest, ReadAnswer,
+    ReadAsk, Remote, RemoteResult, TreePage, UploadRequest, UploadSession, UploadStart, WaitAnswer,
 };
 
 /// Hearth for one step, noting refused writes.
@@ -260,5 +260,36 @@ impl Remote for Noting<'_> {
 
     fn manifest(&mut self, id: &RemoteId, etag: &Etag) -> RemoteResult<ManifestAnswer> {
         self.inner.manifest(id, etag)
+    }
+
+    // The grouped calls go on as they are, grouped (the trait's own form
+    // would send each file alone through this decorator's single calls);
+    // every write among their answers is noted like a single one's.
+    fn upload_many(
+        &mut self,
+        requests: &[UploadRequest],
+        at_once: usize,
+    ) -> Vec<Vec<RemoteResult<Entry>>> {
+        self.inner
+            .upload_many(requests, at_once)
+            .into_iter()
+            .map(|list| list.into_iter().map(|a| self.note(a)).collect())
+            .collect()
+    }
+
+    fn read_many(
+        &mut self,
+        requests: &[Vec<ReadAsk>],
+        at_once: usize,
+    ) -> Vec<Vec<RemoteResult<ReadAnswer>>> {
+        self.inner.read_many(requests, at_once)
+    }
+
+    fn send_chunks(&mut self, chunks: &[ChunkSend], at_once: usize) -> Vec<RemoteResult<()>> {
+        self.inner
+            .send_chunks(chunks, at_once)
+            .into_iter()
+            .map(|a| self.note(a))
+            .collect()
     }
 }

@@ -27,6 +27,7 @@ mod e88_denied_rename;
 mod faults;
 mod fresh2_scenes;
 mod fresh_23200;
+mod grouped_transfers;
 mod guards;
 mod heard_creations_and_known_temps;
 mod heard_folder_creations;

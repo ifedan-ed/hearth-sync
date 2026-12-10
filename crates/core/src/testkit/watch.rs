@@ -39,9 +39,10 @@ use std::ops::{Deref, DerefMut};
 
 use crate::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use crate::remote::{
-    Change, ChangesPage, Entry, EntryInfo, Epochs, ErrorCode, FileCondition, FinishAnswer,
-    GoneReason, HaveHash, Hello, Mounts, MoveRequest, ReadAnswer, Remote, RemoteError,
-    RemoteResult, TreePage, UploadSession, UploadStart, UploadTarget, WaitAnswer,
+    Change, ChangesPage, ChunkSend, Entry, EntryInfo, Epochs, ErrorCode, FileCondition,
+    FinishAnswer, GoneReason, HaveHash, Hello, Mounts, MoveRequest, ReadAnswer, ReadAsk, Remote,
+    RemoteError, RemoteResult, TreePage, UploadRequest, UploadSession, UploadStart, UploadTarget,
+    WaitAnswer,
 };
 
 /// The refusals for the state a request assumed, as the contract words
@@ -85,6 +86,14 @@ pub struct Watched<R> {
     /// test kit's settings (`World::config`); a test that runs its engine
     /// with another sets this to match.
     pub slow_period_ns: i64,
+    /// Every request the engine grouped several files or chunks into, or
+    /// sent at once with others: what it was (`upload`, `read`: one
+    /// request of that many files; `chunks`: that many requests at once)
+    /// and how many. The files themselves then go through the single
+    /// calls below, one by one, so every check of the watch and of the
+    /// fake Hearth sees each of them as its own request, which is what a
+    /// batch means (sync-api.md 22).
+    pub grouped: Vec<(&'static str, usize)>,
 }
 
 /// One refused request, as the watch keeps it.
@@ -113,6 +122,7 @@ impl<R> Watched<R> {
             inner,
             refused: BTreeMap::new(),
             repeated: Vec::new(),
+            grouped: Vec::new(),
             now_ns: 0,
             slow_period_ns: i64::try_from(period_s)
                 .unwrap_or(i64::MAX)
@@ -231,6 +241,66 @@ impl<R> DerefMut for Watched<R> {
 impl<R: Remote> Remote for Watched<R> {
     fn hello(&mut self) -> RemoteResult<Hello> {
         self.inner.hello()
+    }
+
+    // The grouped calls: noted (`grouped`), then each file or chunk as its
+    // own request through the single calls of this watch, as the trait's
+    // own forms send them.
+    fn upload_many(
+        &mut self,
+        requests: &[UploadRequest],
+        at_once: usize,
+    ) -> Vec<Vec<RemoteResult<Entry>>> {
+        let _ = at_once;
+        let mut out = Vec::with_capacity(requests.len());
+        for r in requests {
+            if r.files.len() > 1 {
+                self.grouped.push(("upload", r.files.len()));
+            }
+            out.push(
+                r.files
+                    .iter()
+                    .map(|f| self.upload_whole(f, &r.epochs))
+                    .collect(),
+            );
+        }
+        out
+    }
+
+    fn read_many(
+        &mut self,
+        requests: &[Vec<ReadAsk>],
+        at_once: usize,
+    ) -> Vec<Vec<RemoteResult<ReadAnswer>>> {
+        let _ = at_once;
+        let mut out = Vec::with_capacity(requests.len());
+        for asks in requests {
+            if asks.len() > 1 {
+                self.grouped.push(("read", asks.len()));
+            }
+            out.push(
+                asks.iter()
+                    .map(|a| self.read(&a.id, &a.etag, a.offset, a.len))
+                    .collect(),
+            );
+        }
+        out
+    }
+
+    fn send_chunks(&mut self, chunks: &[ChunkSend], at_once: usize) -> Vec<RemoteResult<()>> {
+        if chunks.len() > 1 {
+            self.grouped.push(("chunks", chunks.len().min(at_once)));
+        }
+        chunks
+            .iter()
+            .map(|c| {
+                if c.blocks {
+                    self.blocks_chunk(&c.session, c.index, &c.body, c.hash)
+                } else {
+                    self.upload_chunk(&c.session, c.index, &c.body, c.hash)
+                }
+            })
+            .collect()
     }
 
     fn mounts(&mut self) -> RemoteResult<Mounts> {

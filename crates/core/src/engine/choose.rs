@@ -69,6 +69,20 @@ impl<S: Store> Engine<S> {
             let i = pick(scheduler, n);
             return Ok(self.store.runnable_ops(now, i, 1)?.into_iter().next());
         }
+        let mut ready = self.ready_ops(now)?;
+        if ready.is_empty() {
+            return Ok(None);
+        }
+        let i = pick(scheduler, ready.len());
+        Ok(Some(ready.swap_remove(i)))
+    }
+
+    /// Every operation runnable now that no hold of the engine's keeps
+    /// back, in the journal's order: what `choose_op` picks from while a
+    /// hold is in force, and what a step that advances several transfers
+    /// takes its members from (`exec::group`).
+    pub(super) fn ready_ops(&self, now: i64) -> EngineResult<Vec<OpRow>> {
+        let listing = !self.store.folder_lists()?.is_empty();
         let mut runnable = Vec::new();
         loop {
             let page = self
@@ -80,12 +94,7 @@ impl<S: Store> Engine<S> {
                 break;
             }
         }
-        let mut ready = self.not_held(runnable, listing, now)?;
-        if ready.is_empty() {
-            return Ok(None);
-        }
-        let i = pick(scheduler, ready.len());
-        Ok(Some(ready.swap_remove(i)))
+        self.not_held(runnable, listing, now)
     }
 
     /// The runnable operations (in id order) less those a hold of the

@@ -240,6 +240,30 @@ pub trait Fs {
     /// `NotFound`; `RootUnavailable` when the sync root is gone or no longer
     /// on its volume; `Io` when the flush fails.
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()>;
+    /// Flushes several files and folders, up to `at_once` flushes under
+    /// way together: each as `sync_file` or `sync_dir` alone, in any
+    /// order. The answers come as given, the files' first, then the
+    /// folders'; one that fails says nothing of the others. Flushes that
+    /// wait together share the volume's commits, which is why a step that
+    /// finishes many downloads asks for them at once.
+    ///
+    /// This form flushes them one after another.
+    fn sync_many(
+        &mut self,
+        files: &[LocalPath],
+        dirs: &[LocalPath],
+        at_once: usize,
+    ) -> Vec<FsResult<()>> {
+        let _ = at_once;
+        let mut out = Vec::with_capacity(files.len() + dirs.len());
+        for f in files {
+            out.push(self.sync_file(f));
+        }
+        for d in dirs {
+            out.push(self.sync_dir(d));
+        }
+        out
+    }
     /// Renames, failing with `Exists` if the target is taken (in any case
     /// or normalisation the volume treats as the same name).
     ///

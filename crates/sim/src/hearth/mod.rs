@@ -129,6 +129,7 @@ pub fn sim_limits() -> Limits {
         hashes_max: 1000,
         gone_days: 90,
         blocks: None,
+        batch: None,
     }
 }
 
@@ -143,6 +144,15 @@ pub const SIM_BLOCKS: hearth_sync_core::remote::BlocksLimits =
         min_file: 16 << 10,
         chunks_max: 100_000,
         sources_max: 8,
+    };
+
+/// The limits of a batch here: small enough that the simulator's small
+/// files (a few bytes to a few kilobytes) fill batches by their number
+/// and, now and then, by their bytes, so both limits are met.
+pub const SIM_BATCH: hearth_sync_core::remote::BatchLimits =
+    hearth_sync_core::remote::BatchLimits {
+        files_max: 4,
+        bytes_max: 6 << 10,
     };
 
 /// One request of the sync API, as data: so the network can lose, repeat
@@ -648,6 +658,13 @@ pub struct Hearth {
     /// Whether this Hearth offers block transfer (the scenario's `hearth
     /// blocks`; off by default).
     pub blocks: bool,
+    /// Whether this Hearth offers batches of small files (the scenario's
+    /// `hearth batch`; off by default). A batch is each of its files as a
+    /// request of its own (contract 22.2, 22.3), which is how the link
+    /// carries them: one by one, each with the faults of any request, so
+    /// a death in the middle of a batch leaves the files before it done
+    /// and no answer for any.
+    pub batch: bool,
     /// Refused paths in the person's tree.
     refused: BTreeMap<String, Refusal>,
     /// Every refusal that stood at some moment since the last settled
@@ -895,6 +912,7 @@ impl Hearth {
             rng,
             page_max: page_max_for(seed),
             blocks: false,
+            batch: false,
             refused: BTreeMap::new(),
             refused_since: BTreeSet::new(),
             revoked: BTreeMap::new(),
@@ -1118,10 +1136,12 @@ impl Hearth {
             .iter()
             .map(|s| (*s).to_owned())
             .chain(self.blocks.then(|| "blocks".to_owned()))
+            .chain(self.batch.then(|| "batch".to_owned()))
             .collect(),
             limits: Limits {
                 page_max: self.page_max,
                 blocks: self.blocks.then_some(SIM_BLOCKS),
+                batch: self.batch.then_some(SIM_BATCH),
                 ..sim_limits()
             },
         }

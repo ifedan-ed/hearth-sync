@@ -809,6 +809,10 @@ pub struct Scenario {
     /// blocks`). Off in every scenario written before it existed, so each
     /// replays as it did.
     pub blocks: bool,
+    /// Hearth offers batches of small files (contract 22; the header's
+    /// `hearth batch`). Off in every scenario written before it existed,
+    /// so each replays with one request a file as it did.
+    pub batch: bool,
 }
 
 /// Quotes a name: printable ASCII as is, `\\`, `\"`, everything else as
@@ -908,6 +912,9 @@ impl Scenario {
         if self.blocks {
             let _ = writeln!(out, "hearth blocks");
         }
+        if self.batch {
+            let _ = writeln!(out, "hearth batch");
+        }
         for d in &self.devices {
             let _ = writeln!(
                 out,
@@ -951,6 +958,7 @@ impl Scenario {
             ops: Vec::new(),
             acts_may_fail: false,
             blocks: false,
+            batch: false,
         };
         let mut lines = text
             .lines()
@@ -988,6 +996,7 @@ impl Scenario {
                         utc_offset: utc_offset(off).map_err(at)?,
                     }),
                     ["hearth", "blocks"] => sc.blocks = true,
+                    ["hearth", "batch"] => sc.batch = true,
                     ["mount", path, rest @ ..] => {
                         sc.mounts
                             .push(parse_mount(path, rest, version).map_err(at)?);

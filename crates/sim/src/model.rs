@@ -245,11 +245,12 @@ pub fn model_view(sc: &Scenario) -> ModelView {
             other => ops.push(other.clone()),
         }
     }
-    // Block transfer is how bytes move, nothing a person or Hearth sees
-    // differently: the model reads the scenario without it.
+    // Block transfer and batches are how bytes move, nothing a person or
+    // Hearth sees differently: the model reads the scenario without them.
     let view = Scenario {
         ops,
         blocks: false,
+        batch: false,
         ..sc.clone()
     };
     match ms::Scenario::parse(&view.to_text()) {

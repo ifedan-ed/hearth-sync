@@ -2,6 +2,58 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-10: Transfers advanced together: batches, parallel requests, grouped flushes (branch fast-first-sync)
+
+Maintainer approved the standard fix for a slow first sync of many small
+files: several transfers at once, and small files packed into batches,
+"as Dropbox does". Before: 200,000 files of up to 2 KiB, one device up
+and the other down, one operation a step: about 30 files a second in
+the transfers, a request and several waits for the disk a file
+(docs/performance.md, 2026-12-10).
+
+- The engine stays what it was: one thread, one deterministic state
+  machine, synchronous traits (docs/core-design.md, "What a host must
+  do"). Nothing runs beside a step. What is new is that a step takes
+  many files' transfers one step on each and makes the calls they come
+  to once for all of them (`engine/exec/group.rs`; docs/core-design.md,
+  "Transfers advanced together"). Rejected: threads in the core, or
+  asynchronous traits, with operations under way between steps. The
+  simulator's "a crash is the engine dropped between two calls" and the
+  replay of a run from its seed both rest on the step; they are worth
+  more than what an event loop would add.
+- One path. A member's step is the step it takes alone, and a transfer
+  alone is a group of one. The single calls of `Remote` and `Fs` stay,
+  and the traits' own forms of the grouped calls are those single calls
+  one after another, which is what a batch means file by file (contract
+  22); so the test kit and the simulator need no second Hearth, and
+  every fault they have falls on one file of a group.
+- The time of a small file was mostly its waits for the disk (the
+  journal's flush before its request, the server's flush of the file,
+  the flushes of the temp file and of two folders for a download), so
+  the flushes group too (`Fs::sync_many`), and a new file's landing is
+  taken after every other new file's look so that one flush of the
+  journal covers all their `Swapping` rows. A file that replaces another
+  keeps R24 whole: its swap and check are one step, and nothing else
+  runs while one waits.
+- What resumes is a file, never a batch: each file of a batch is its own
+  write with its own condition (I3), durable alone, and its answer lost
+  is its own lost answer (8.5). Rejected with the server: a batch as one
+  transaction (Hearth's docs/decisions.md, 2026-12-10).
+- Settings, one each: `parallel_transfers` (4; the client's `transfers`
+  command) for requests at once; `group_ops` (512) for how many small
+  files step together; `group_bytes` (32 MiB) for what the grouped
+  requests hold in memory; `flushes_at_once` (16). The size below which
+  a file is small for all this is `copy_check_min` (1 MiB), the size
+  from which a new file is first looked for on Hearth by its hash: below
+  it a file's only request is the one a batch can carry.
+- With a bandwidth limit set, requests in that direction go one at a
+  time: the limit is kept by pacing whole requests, which several under
+  way together would break.
+- Found on the way and fixed: the download limit paced nothing. A
+  request counted as "reads file content" when the answer it allowed was
+  larger than the largest JSON answer (64 MiB), which no range is. The
+  request now says so itself (`Call::content`).
+
 ## 2026-12-08: Linux at full size (phase 2 of Hearth's docs/plans/sync-real-folders.md)
 
 - One mass-removal question a run (the coordinator, 2026-12-08). "Go

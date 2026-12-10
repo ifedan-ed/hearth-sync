@@ -32,9 +32,9 @@ use std::fmt;
 
 use hearth_sync_core::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    BlocksLimits, BlocksSession, Change, ChangesPage, Details, E2eePolicy, Entry, EntryInfo,
-    FinishAnswer, GoneReason, HaveHash, Hello, Limits, Lock, ManifestAnswer, MountInfo, Mounts,
-    TreePage, UploadSession, UploadState, WaitAnswer,
+    BatchLimits, BlocksLimits, BlocksSession, Change, ChangesPage, Details, E2eePolicy, Entry,
+    EntryInfo, FinishAnswer, GoneReason, HaveHash, Hello, Limits, Lock, ManifestAnswer, MountInfo,
+    Mounts, TreePage, UploadSession, UploadState, WaitAnswer,
 };
 use serde::Deserialize;
 
@@ -260,6 +260,10 @@ struct WLimits {
     blocks_min_file: Option<u64>,
     blocks_chunks_max: Option<usize>,
     blocks_sources_max: Option<usize>,
+    /// Batches' limits (22.1): named only by a server that offers the
+    /// feature.
+    batch_files_max: Option<usize>,
+    batch_bytes_max: Option<u64>,
 }
 
 /// What hello says: the core's part, and the one limit this crate keeps
@@ -298,6 +302,21 @@ impl WHello {
             }
             _ => None,
         };
+        // Batches only where the feature is listed and its limits let at
+        // least two files share one (22.1).
+        let batch = match (
+            self.features.iter().any(|f| f == "batch"),
+            l.batch_files_max,
+            l.batch_bytes_max,
+        ) {
+            (true, Some(files_max), Some(bytes_max)) if files_max > 1 && bytes_max > 0 => {
+                Some(BatchLimits {
+                    files_max,
+                    bytes_max,
+                })
+            }
+            _ => None,
+        };
         Ok(HelloRead {
             hello: Hello {
                 instance_id: self.instance_id,
@@ -316,6 +335,7 @@ impl WHello {
                     hashes_max: l.hashes_max,
                     gone_days: l.gone_days,
                     blocks,
+                    batch,
                 },
             },
             token_rotate_days: l.token_rotate_days,
@@ -795,6 +815,67 @@ impl WHave {
             })
             .collect()
     }
+}
+
+// ----- batches (22) -----
+
+/// `POST /sync/batch/files`: one outcome for each file sent, in the
+/// order sent (22.2).
+#[derive(Debug, Deserialize)]
+pub(crate) struct WBatchResults {
+    pub(crate) results: Vec<serde_json::Value>,
+}
+
+/// One file's outcome in a batch.
+pub(crate) enum BatchItem {
+    /// The write was done: its entry (200, 201).
+    Done(Entry),
+    /// It was refused: the status and the refusal's body, the same a
+    /// request of its own would have been answered (1.8).
+    Refused(u16, WProblem),
+    /// Not an outcome the contract writes.
+    Unreadable(String),
+}
+
+/// Reads one outcome of an uploaded batch.
+pub(crate) fn batch_item(item: serde_json::Value) -> BatchItem {
+    let status = item
+        .get("status")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|s| u16::try_from(s).ok());
+    match status {
+        Some(200 | 201) => {
+            let entry = item
+                .get("entry")
+                .cloned()
+                .map(serde_json::from_value::<WEntry>);
+            match entry {
+                Some(Ok(e)) => match e.read() {
+                    Ok(entry) => BatchItem::Done(entry),
+                    Err(e) => BatchItem::Unreadable(e.to_string()),
+                },
+                Some(Err(e)) => BatchItem::Unreadable(format!("not the contract's shape: {e}")),
+                None => BatchItem::Unreadable("a write done without its entry".to_owned()),
+            }
+        }
+        Some(status) if status >= 400 => match serde_json::from_value::<WProblem>(item) {
+            Ok(problem) => BatchItem::Refused(status, problem),
+            Err(e) => BatchItem::Unreadable(format!("not the contract's shape: {e}")),
+        },
+        _ => BatchItem::Unreadable("an outcome without a status of the contract's".to_owned()),
+    }
+}
+
+/// The line before one file's bytes in a batch read's answer (22.3).
+#[derive(Debug, Deserialize)]
+pub(crate) struct WBatchFile {
+    pub(crate) id: String,
+    pub(crate) status: u16,
+    /// Of a file that follows (200): its version, its size and its hash
+    /// where Hearth knows one.
+    pub(crate) etag: Option<String>,
+    pub(crate) size: Option<u64>,
+    pub(crate) hash: Option<String>,
 }
 
 // ----- refusals (1.8, 14) -----

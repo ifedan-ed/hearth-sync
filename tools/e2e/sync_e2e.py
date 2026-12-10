@@ -1256,9 +1256,41 @@ class Run:
                     moved[name] = moved.get(name, 0) + int(m.group(1))
         return counts, moved
 
+    def groups_hit(self, device):
+        """From a device's trace: the grouped requests a fault landed in.
+        A batch sent whose answer never came (the process was killed with
+        it in flight: its `send` line has no answer line), and the batches
+        and grouped reads whose answer says a file was lost (the line was
+        cut). Chunks sent together have no `send` line, so a kill among
+        them does not show here; a cut does, as a lost answer."""
+        sent, killed, cut = {}, 0, {"batch_files": 0, "batch_read": 0, "chunk": 0}
+        with open(device.env["HEARTH_SYNC_TRACE"], "rb") as f:
+            for raw in f:
+                parts = raw.decode("utf-8", "replace").rstrip("\n").split(" ", 3)
+                if len(parts) < 4 or parts[1] != "hearth":
+                    continue
+                name, rest = parts[2], parts[3]
+                if name == "send":
+                    if rest.startswith("batch_files "):
+                        sent[rest] = sent.get(rest, 0) + 1
+                    continue
+                call, _, answer = rest.partition(" -> ")
+                if name == "batch_files":
+                    key = "batch_files " + call
+                    if sent.get(key):
+                        sent[key] -= 1
+                    if "Lost(" in answer:
+                        cut["batch_files"] += 1
+                elif name == "batch_read" and "Lost(" in answer:
+                    cut["batch_read"] += 1
+                elif name in ("blocks_chunk", "upload_chunk") and "Lost(" in answer:
+                    cut["chunk"] += 1
+        killed = sum(sent.values())
+        return killed, cut
+
     WRITES = ("create_file", "replace_content", "make_folder", "move", "copy", "delete_file",
               "delete_folder", "upload_start", "upload_chunk", "upload_finish", "blocks_start",
-              "blocks_chunk", "blocks_finish")
+              "blocks_chunk", "blocks_finish", "batch_files")
 
     def stage_big(self, a, b, relay_a, relay_b):
         """Phase 2's proof: a generated folder of `--big-gib` GiB (by
@@ -1308,6 +1340,14 @@ class Run:
                 len(snap[0]), size / (1 << 30), time.time() - t0, done, getattr(b, "reboots", 0),
                 relay_a.upstream_bytes / (1 << 30), relay_b.downstream_bytes / (1 << 30)))
         self.big_progress("%.2f GiB equal on both machines" % (size / (1 << 30)), snap)
+        if self.args.trace:
+            # Where the faults landed among the grouped transfers: read
+            # from the traces, for the record of the proof.
+            for d in (a, b):
+                killed, cut = self.groups_hit(d)
+                log("big: %s: %d batches were in flight when it was killed; lost to a cut line: "
+                    "%d batches sent, %d batches read, %d chunks" % (
+                        d.name, killed, cut["batch_files"], cut["batch_read"], cut["chunk"]))
 
         # A 10 GiB folder renamed: one request, no transfer.
         marks = [self.trace_mark(d) for d in (a, b)]
@@ -1323,7 +1363,8 @@ class Run:
         log("big: the %.1f GiB folder renamed in %.0f s: a's writes %s, b's writes %s, b's reads %s; "
             "%d bytes up from a, %d bytes down to b" % (large[2][1] / (1 << 30), time.time() - t1,
                                                         writes_a, writes_b, cb.get("read", 0), sent, got))
-        if writes_a != {"move": 1} or writes_b or cb.get("read", 0) or cb.get("manifest", 0):
+        if (writes_a != {"move": 1} or writes_b or cb.get("read", 0) or cb.get("batch_read", 0)
+                or cb.get("manifest", 0)):
             raise Failure("big: a folder rename cost more than one request: a %s, b %s %s"
                           % (writes_a, writes_b, mb))
         if sent > (4 << 20) or got > (4 << 20):
@@ -1428,6 +1469,7 @@ class Run:
         time is the engine's and not the network's."""
         n = self.args.scale_files
         log("scale: %d files up from a, down to b" % n)
+        marks = [self.trace_mark(d) for d in (a, b)] if self.args.trace else None
         t0 = time.time()
         for i in range(n):
             rel = os.path.join("scale", "f%04d" % (i // 100), "s%06d.dat" % i)
@@ -1436,8 +1478,18 @@ class Run:
         snap = self.settle([a, b], timeout=self.args.bulk_settle_timeout)
         first = time.time() - t0 - written
         mem = (self.peak_memory(a), self.peak_memory(b))
-        log("scale: %d files written in %.0f s; both up to date and equal %.0f s later; "
-            "peak memory a %d MiB, b %d MiB" % (len(snap[0]), written, first, mem[0], mem[1]))
+        log("scale: %d files written in %.0f s; both up to date and equal %.0f s later "
+            "(%.0f files a second); peak memory a %d MiB, b %d MiB" % (
+                len(snap[0]), written, first, len(snap[0]) / max(first, 1), mem[0], mem[1]))
+        if marks:
+            # With --trace: the requests each device made for the first
+            # sync, by kind (the figure the batches and the parallel
+            # transfers are judged by, docs/performance.md).
+            for d, mark in zip((a, b), marks):
+                counts, _ = self.trace_calls(d, mark)
+                log("scale: %s made %d requests: %s" % (
+                    d.name, sum(counts.values()),
+                    ", ".join("%s %d" % kv for kv in sorted(counts.items()))))
         t1 = time.time()
         for d in (a, b):
             d.stop()

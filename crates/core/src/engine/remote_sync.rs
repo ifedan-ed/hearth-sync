@@ -163,6 +163,14 @@ impl<S: Store> Engine<S> {
         after_s: Option<u64>,
         by_feed: bool,
     ) {
+        // A refusal that comes while the mount is already held back is of
+        // a request sent before the hold began: one of the transfers that
+        // went together with the one first refused (`exec::group`). It is
+        // the same outage heard again, not another try that failed, and
+        // the hold stands as it is.
+        if self.held_back(mount, self.timeline.now(env.clock)) {
+            return;
+        }
         let attempt = self
             .mount_holds
             .get(mount)

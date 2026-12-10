@@ -1459,7 +1459,9 @@ fn r31_a_503_naming_a_mount_holds_back_that_mount_only() {
     let before = w.remote.log.len();
     e.notify(Event::RemoteHint);
     // Until the first time the engine has nothing to do but wait for the
-    // mount: one refusal, and the other three reads were not sent.
+    // mount: the share's four reads went together in the step that met
+    // the refusal (`exec::group`), each refused, as one hold of the
+    // mount; none is sent after it.
     for _ in 0..BOUND {
         if !matches!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked) {
             break;
@@ -1467,8 +1469,8 @@ fn r31_a_503_naming_a_mount_holds_back_that_mount_only() {
     }
     assert_eq!(
         count(&w, before, "read"),
-        2,
-        "home's file, and one refused read for the four of the share: {:?}",
+        5,
+        "home's file, and the share's four reads of the one step, refused: {:?}",
         &w.remote.log[before..]
     );
     assert_eq!(
@@ -1507,7 +1509,7 @@ fn r31_a_503_naming_a_mount_holds_back_that_mount_only() {
             break;
         }
     }
-    assert_eq!(count(&w, before, "read"), 3);
+    assert_eq!(count(&w, before, "read"), 6);
     w.remote.mount_mut("share:1").down = false;
     e.notify(Event::NetworkChanged);
     settle(&mut w, &mut e);
@@ -1649,10 +1651,13 @@ fn r35_a_full_quota_holds_uploads_by_the_owner_key_only() {
     );
     assert!(!remote.contains_key("A/a.txt") && !remote.contains_key("B/b.txt"));
     assert_eq!(kinds(&e), vec![ProblemKind::Quota, ProblemKind::Quota]);
+    // The four uploads went together in one step (`exec::group`): the
+    // owner's two are each refused, once, and neither is sent again
+    // before the slow retry.
     assert_eq!(
         count(&w, before, "create_file"),
-        3,
-        "one refusal for the owner; the second upload is not sent: {:?}",
+        4,
+        "one refusal for each of the owner's uploads of the step, none after: {:?}",
         &w.remote.log[before..]
     );
     // Room is made: the slow timer's retry finds out.

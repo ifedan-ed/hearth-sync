@@ -128,6 +128,9 @@ impl<S: Store> Engine<S> {
             retry_ops_now: _,
             // The outage's end: a switch.
             retry_lost_now: _,
+            // Empty between steps (`exec::group`): it stands for nothing
+            // that can end while it holds anything.
+            group: _,
             // Mounts to read: a mount whose past is void is read anyway.
             wake: _,
             // By mount or owner, about Hearth now.

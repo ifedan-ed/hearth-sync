@@ -170,6 +170,7 @@ fn settings(root: &Path) -> Settings {
         paused: false,
         upload_kib: None,
         download_kib: None,
+        transfers: None,
     }
 }
 
@@ -1315,4 +1316,28 @@ fn the_bandwidth_limits_are_saved_and_handed_on() {
     }));
     assert_eq!(said, "upload: no limit; download: 2048 KiB/s");
     assert_eq!(LIMITS.get(), (None, Some(2048 * 1024)));
+}
+
+/// The one setting of the parallel transfers: asked for, the engine's
+/// recommended number; set by the person, saved before it acts, and in
+/// force for an engine from its start (the engine running keeps the
+/// number it started with).
+#[test]
+fn the_transfers_at_once_are_saved_and_used_from_the_next_start() {
+    let mut rig = Rig::new();
+    let recommended = hearth_sync_core::config::RECOMMENDED_PARALLEL_TRANSFERS;
+    assert_eq!(
+        text(rig.ask(&Request::Transfers { at_once: None })),
+        format!("transfers at once: {recommended}")
+    );
+    assert_eq!(rig.home.load().unwrap().transfers, None);
+    let said = text(rig.ask(&Request::Transfers { at_once: Some(8) }));
+    assert_eq!(rig.home.load().unwrap().transfers, Some(8));
+    // With an engine running the new number waits for the next start;
+    // with none it is simply the number.
+    assert!(
+        said == format!("transfers at once: {recommended} now, 8 from the next start")
+            || said == "transfers at once: 8",
+        "{said}"
+    );
 }

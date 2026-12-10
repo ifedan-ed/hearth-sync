@@ -63,10 +63,33 @@ pub struct Config {
     /// How many operations may be planned and in flight at once: bounds
     /// memory on a first sync of a million files (3.12).
     pub max_ops_in_flight: usize,
+    /// How many requests of file content are under way at once, to
+    /// Hearth and from it (uploads, chunks, reads): the one setting of the
+    /// parallel transfers. 1 sends them one after another.
+    pub parallel_transfers: usize,
+    /// How many transfers one step advances together (`exec::group`): the
+    /// small files that share batches and flushes. Bounds the length of a
+    /// step.
+    pub group_ops: usize,
+    /// The most bytes of file content one step holds for the requests it
+    /// groups: bodies read to be sent, and answers asked for. Bounds the
+    /// memory of the parallel transfers and the batches; a single request
+    /// larger than this still goes, alone.
+    pub group_bytes: u64,
+    /// How many flushes of files and folders are under way at once when a
+    /// step flushes for many downloads (`Fs::sync_many`).
+    pub flushes_at_once: usize,
     /// How long one `wait` request lasts, in seconds (capped by the
     /// server's `waitMax`).
     pub wait_s: u32,
 }
+
+/// The recommended `Config::parallel_transfers`: four requests of file
+/// content at once. Enough to fill an ordinary line and to share the
+/// server's flushes; few enough that a slow line still moves each of
+/// them within its time limit, and that what the transfers hold in
+/// memory stays a few chunks.
+pub const RECOMMENDED_PARALLEL_TRANSFERS: usize = 4;
 
 /// A setting the engine refuses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +123,10 @@ impl Config {
             space_check_s: 60,
             hash_attempts: 5,
             max_ops_in_flight: 1000,
+            parallel_transfers: RECOMMENDED_PARALLEL_TRANSFERS,
+            group_ops: 512,
+            group_bytes: 32 << 20,
+            flushes_at_once: 16,
             wait_s: 55,
         }
     }
@@ -117,6 +144,10 @@ impl Config {
             (self.backoff_base_ms, "backoff_base_ms"),
             (self.backoff_cap_ms, "backoff_cap_ms"),
             (self.max_ops_in_flight as u64, "max_ops_in_flight"),
+            (self.parallel_transfers as u64, "parallel_transfers"),
+            (self.group_ops as u64, "group_ops"),
+            (self.group_bytes, "group_bytes"),
+            (self.flushes_at_once as u64, "flushes_at_once"),
             (u64::from(self.hash_attempts), "hash_attempts"),
             (self.space_check_s, "space_check_s"),
         ] {

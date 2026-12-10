@@ -206,7 +206,13 @@ impl<S: Store> Engine<S> {
         }
         if let Some(&n) = self.hash_queue.iter().next() {
             self.hash_queue.remove(&n);
-            self.hash_file(env, n)?;
+            // The looks and the read of this one file go ahead of other
+            // files' pending rows (`durable`'s rule): else every file of
+            // a first scan waits for a flush of the hash before it.
+            self.begin_read(n);
+            let hashed = self.hash_file(env, n);
+            self.end_read();
+            hashed?;
             return Ok(true);
         }
         self.settle_missing(env)

@@ -1164,6 +1164,79 @@ merge, an agreement) commits the decisions it made before that record
 first and the record after them, so a node the record changes stays
 dirty even if it was decided clean earlier in the pass.
 
+### Transfers advanced together
+
+One step of one operation at a time made a first sync of many small
+files pay, for every file in turn, a request and several waits for the
+disk (docs/performance.md, 2026-12-10). So a step now takes many files'
+transfers one step on each, and makes the calls those steps come to
+once for all of them (`engine/exec/group.rs`, whose opening text is the
+rule; Maintainer, 2026-12-10: several transfers at once, and small files
+packed into batches).
+
+When the scheduler's choice is a file's transfer in a state that groups
+(a download before its swap, a new file's landing, an upload before its
+finish), the step also takes the other such transfers that are ready, in
+the journal's order: small files' (below `Config::copy_check_min`) up to
+`Config::group_ops`, larger files' up to `Config::parallel_transfers`.
+Each member takes its ordinary step. Where that step reaches one of four
+calls it parks, having committed nothing:
+
+| Call | Asked by | Made as |
+| --- | --- | --- |
+| a read of content | a download's range | `Remote::read_many`: whole small files of one request share a batch read where hello lists `batch` (contract 22.3); every other range is its own request; `parallel_transfers` requests at once |
+| a whole file sent | a one-request upload | `Remote::upload_many`: small files with the same epochs share a batch (22.2); every other file is its own request |
+| a chunk sent | an upload session or a block upload | `Remote::send_chunks`: each its own request, `parallel_transfers` at once |
+| a flush for a download | its temporary file once whole; the folders its landing changed | `Fs::sync_many`: each path once, `Config::flushes_at_once` flushes waiting together |
+
+When every member has had its turn the calls are made, and each parked
+step is run again from its beginning, finding its answer where it asked.
+A transfer that steps alone goes the same way, as a group of one: there
+is no second form of these calls in the engine. The traits' own forms of
+the grouped calls make each file's call alone, one after another, which
+is what the fake Hearth and disk of the test kit and the simulator use:
+a batch means each file as its own request, so every check and every
+fault they have falls on one file of a group as on one request.
+
+What keeps the order of what has an order:
+
+- Only transfers of file content group. Folders, moves, removals,
+  conflict steps and aborts are one operation a step, as before, and
+  the planner still gives a node one operation at a time: a file is
+  planned into a folder only once the folder exists on that side, and a
+  content change follows the move planned before it. The members of a
+  group are different items, each with its own condition on Hearth (I3).
+- A file that replaces another keeps R24: its swap and the check of what
+  it replaced are one member's step, and a member whose step leaves its
+  download in that window ends the group's step at once, before any
+  grouped call. A new file replaces nothing: its look at the name writes
+  `Swapping` and its landing (the rename, which refuses a name taken
+  since) is a step of its own, taken at once for a file alone and after
+  every other new file's look in a group, so one flush of the journal
+  covers all their rows (`OpRuntime::landing`; after a restart the file
+  ids say what happened, as before).
+- An ask is sent, and an answer used, only for the operation whose row is
+  still the one that parked (R22: an operation a resync dropped has its
+  ask dropped, or its answer unread, which is then a lost answer).
+
+The durability boundary for grouped calls: everything committed is
+durable before them (rule 1), unless every call is on a download's own
+temporary file whose row is durable (rule 4, for many downloads as for
+one). A member's own step keeps its footprint (rule 2).
+
+What is resumed after a stop is each file, never a group or a batch: a
+batch is not a write, so nothing of it is undone or started over. The
+files Hearth wrote before the stop are found as any write whose answer
+was lost (8.5: the creation's echo is adopted, a replace is seen by its
+hash); a download's bytes are in its own temporary file under its own
+row; the rest is sent or read again. The group itself lives in memory
+for one step only.
+
+Memory: what a step's asks hold of file content, to send or to be
+answered, is at most `Config::group_bytes` (32 MiB), or one ask.
+
+Tests: `tests::grouped_transfers`.
+
 ## What the engine keeps in memory
 
 What ends with an item, with a past of Hearth or with the disk under
@@ -1265,6 +1338,15 @@ recovery reads, durable. In practice:
    (`Engine::outside_to_read_root`), go ahead of batches about single
    items: a read changes nothing outside, so no recovery depends on it.
    Without it every planning pass that planned a download flushed.
+   The scanner's read of a file at rest goes ahead the same way
+   (`Engine::begin_read`, 2026-12-10): the two looks at the file and
+   the read between them that hash it, when every batch pending is
+   about single items and none wrote a row of the file's node or of a
+   folder above it by the disk's picture, or gave or took the place it
+   is read at. With its own rows pending (the scan that found it) it
+   waits. Without it a first scan flushed once for every file it
+   hashed, each hash's row being pending when the next file was looked
+   at (docs/performance.md, 2026-12-10).
 4. A download's step on its own temporary file, Hearth's read of the
    range, the write into the file, the hash read of it, its times, its
    flush and the look at it (`Engine::outside_for_temp`), go ahead with

@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    Epochs, ErrorCode, FileCondition, FinishAnswer, GoneReason, MoveCondition, MoveRequest, Remote,
-    RemoteError, UploadStart, UploadTarget,
+    ChunkSend, Epochs, ErrorCode, FileCondition, FinishAnswer, GoneReason, MoveCondition,
+    MoveRequest, ReadAsk, Remote, RemoteError, UploadRequest, UploadStart, UploadTarget,
+    WholeUpload,
 };
 use sha2::Digest;
 
@@ -1710,3 +1711,357 @@ fn a_manifest_is_asked_for_one_version() {
     assert_eq!(e.code(), Some(&ErrorCode::BlocksUnsupported));
     assert_eq!(server.to("/api/v1/sync/files/812/manifest").len(), 3);
 }
+
+// ----- batches and requests at once (contract 22; `upload_many`,
+// `read_many`, `send_chunks`) -----
+
+/// A whole file to create in folder 77.
+fn new_file(name: &str, body: &[u8]) -> WholeUpload {
+    WholeUpload {
+        target: UploadTarget::Create {
+            parent: RemoteId("77".into()),
+            name: name.into(),
+        },
+        body: body.to_vec(),
+        hash: Hash::of(body),
+        mtime_us: 5,
+        exec: false,
+    }
+}
+
+/// One file's outcome in an uploaded batch's answer: done.
+fn batch_done(id: &str, etag: &str) -> String {
+    let entry = entry_body(id, etag);
+    let entry = entry
+        .trim_start_matches(r#"{"entry":"#)
+        .strip_suffix('}')
+        .unwrap();
+    format!(r#"{{"status":201,"entry":{entry}}}"#)
+}
+
+/// Contract 22.2: several files in one request are framed as a line of
+/// JSON and the bytes of each, sent once to the batch address with the
+/// request's epochs, and each file gets the answer it would have alone:
+/// its entry, or its own refusal with the present entry. A request of
+/// one file is the single request it always was.
+#[test]
+fn a_batch_frames_its_files_and_gives_each_its_own_answer() {
+    let server = Server::start(|s| match s.target.split('?').next().unwrap() {
+        "/api/v1/sync/batch/files" => {
+            let entry = entry_body("900", "e7");
+            let entry = entry
+                .trim_start_matches(r#"{"entry":"#)
+                .strip_suffix('}')
+                .unwrap();
+            Reply::json(
+                200,
+                &format!(
+                    r#"{{"results":[{},{{"status":409,"code":"exists","message":"taken",
+                    "details":{{"entry":{entry}}}}},{{"status":412,"code":"precondition",
+                    "message":"changed","details":{{"failed":"ifMatch"}}}}]}}"#,
+                    batch_done("812", "e1")
+                ),
+            )
+        }
+        _ => Reply::json(201, &entry_body("813", "e2")),
+    });
+    let mut r = server.remote();
+    let replace = WholeUpload {
+        target: UploadTarget::Replace {
+            file: RemoteId("55".into()),
+            condition: FileCondition::IfMatch(Etag("e0".into())),
+        },
+        body: b"new".to_vec(),
+        hash: Hash::of(b"new"),
+        mtime_us: 6,
+        exec: false,
+    };
+    let requests = [
+        UploadRequest {
+            epochs: Epochs::of(["e_1".to_owned()]),
+            files: vec![new_file("a.txt", b"alpha"), new_file("b\nc.txt", b""), replace],
+        },
+        UploadRequest {
+            epochs: Epochs::none(),
+            files: vec![new_file("alone.txt", b"one")],
+        },
+    ];
+    let answers = r.upload_many(&requests, 4);
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[0].len(), 3);
+    assert_eq!(answers[0][0].as_ref().unwrap().id, RemoteId("812".into()));
+    let exists = answers[0][1].as_ref().unwrap_err();
+    assert_eq!(exists.code(), Some(&ErrorCode::Exists));
+    assert_eq!(exists.entry().map(|e| e.id.clone()), Some(RemoteId("900".into())));
+    assert_eq!(
+        answers[0][2].as_ref().unwrap_err().code(),
+        Some(&ErrorCode::Precondition)
+    );
+    assert_eq!(answers[1][0].as_ref().unwrap().id, RemoteId("813".into()));
+
+    let batch = &server.to("/api/v1/sync/batch/files")[0];
+    assert_eq!(batch.method, "POST");
+    assert_eq!(batch.header("content-type"), Some("application/vnd.hearth.batch"));
+    assert_eq!(batch.header("x-hearth-epoch"), Some("e_1"));
+    // The framing: a line, then exactly the bytes it announces. A line
+    // feed in a name is escaped, never a line's end.
+    let mut rest = batch.body.as_slice();
+    let mut lines = Vec::new();
+    while !rest.is_empty() {
+        let end = rest.iter().position(|b| *b == b'\n').unwrap();
+        let line: serde_json::Value = serde_json::from_slice(&rest[..end]).unwrap();
+        let size = usize::try_from(line["size"].as_u64().unwrap()).unwrap();
+        let body = rest[end + 1..end + 1 + size].to_vec();
+        rest = &rest[end + 1 + size..];
+        lines.push((line, body));
+    }
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0].0["op"], "create");
+    assert_eq!(lines[0].0["parent"], "77");
+    assert_eq!(lines[0].0["name"], "a.txt");
+    assert_eq!(lines[0].0["hash"], Hash::of(b"alpha").to_string());
+    assert_eq!(lines[0].0["mtime"], 5);
+    assert_eq!(lines[0].1, b"alpha");
+    assert_eq!(lines[1].0["name"], "b\nc.txt");
+    assert_eq!(lines[1].0["size"], 0);
+    assert_eq!(lines[2].0["op"], "replace");
+    assert_eq!(lines[2].0["id"], "55");
+    assert_eq!(lines[2].0["ifMatch"], "e0");
+    assert!(lines[2].0.get("exec").is_none(), "a replace keeps the bit");
+    assert_eq!(lines[2].1, b"new");
+    // The file alone went as 9.1's request, with no epochs given.
+    let single = &server.to("/api/v1/sync/files")[0];
+    assert_eq!(single.method, "PUT");
+    assert_eq!(single.header("x-hearth-epoch"), None);
+    assert_eq!(single.body, b"one");
+}
+
+/// An uploaded batch whose answer is lost, cut, refused as a whole or
+/// speaks of another number of files answers none of its files as done:
+/// each is told what its own request would have been told (a refusal of
+/// the request), or that its answer was lost (it may have been written).
+#[test]
+fn a_batch_without_a_whole_answer_leaves_every_file_unanswered() {
+    let server = Server::start(|s| {
+        // By the first file's name: which answer this batch gets.
+        let named = |name: &str| {
+            let quoted = format!("\"{name}\"");
+            s.body
+                .windows(quoted.len())
+                .any(|w| w == quoted.as_bytes())
+        };
+        if named("short") {
+            Reply::json(
+                200,
+                &format!(r#"{{"results":[{}]}}"#, batch_done("1", "e1")),
+            )
+        } else if named("cut") {
+            Reply::json(200, r#"{"results":[{"status":201,"entry":{"id":"1""#).cut_at(20)
+        } else if named("epoch") {
+            Reply::json(
+                412,
+                r#"{"status":412,"code":"epoch","message":"restored"}"#,
+            )
+        } else {
+            Reply::json(200, r#"{"results":[{"status":201},{"status":301}]}"#)
+        }
+    });
+    let mut r = server.remote();
+    let two = |name: &str| UploadRequest {
+        epochs: Epochs::none(),
+        files: vec![new_file(name, b"x"), new_file("other", b"y")],
+    };
+    let answers = r.upload_many(&[two("short"), two("cut"), two("epoch"), two("odd")], 1);
+    for (i, kind) in ["short", "cut"].iter().enumerate() {
+        for a in &answers[i] {
+            assert!(matches!(a, Err(RemoteError::Lost(_))), "{kind}: {a:?}");
+        }
+    }
+    for a in &answers[2] {
+        assert_eq!(a.as_ref().unwrap_err().code(), Some(&ErrorCode::Epoch));
+    }
+    // An outcome that is not the contract's is that file's lost answer.
+    for a in &answers[3] {
+        assert!(matches!(a, Err(RemoteError::Lost(_))), "{a:?}");
+    }
+}
+
+/// Contract 22.3: whole files asked in one request come back framed,
+/// each with the answer its own read would have had; a file's refusal
+/// carries no bytes; where the answer is cut, that file and every later
+/// one are lost, and the files that came whole before the cut are used.
+#[test]
+fn a_batch_read_gives_each_file_its_bytes_or_its_refusal() {
+    let whole = format!(
+        "{{\"id\":\"1\",\"status\":200,\"etag\":\"e1\",\"size\":4,\"hash\":\"{HASH}\",\"mtime\":5}}\ntest\
+         {{\"id\":\"2\",\"status\":412,\"code\":\"precondition\",\"message\":\"changed\",\"details\":{{\"failed\":\"ifMatch\"}}}}\n\
+         {{\"id\":\"3\",\"status\":200,\"etag\":\"e3\",\"size\":0,\"hash\":null,\"mtime\":5}}\n\
+         {{\"id\":\"4\",\"status\":200,\"etag\":\"e9\",\"size\":2,\"mtime\":5}}\nzz\
+         {{\"id\":\"5\",\"status\":200,\"etag\":\"e5\",\"size\":6,\"mtime\":5}}\nsixsix\
+         {{\"end\":5}}\n"
+    );
+    let cut = whole.find("sixsix").unwrap() + 3;
+    let body = whole.clone();
+    let server = Server::start(move |s| {
+        let reply = Reply {
+            body: body.as_bytes().to_vec(),
+            ..Reply::json(200, "")
+        };
+        if s.json()["files"].as_array().unwrap().len() == 5 {
+            reply
+        } else {
+            // The same answer cut inside the fifth file's bytes.
+            Reply {
+                body: body.as_bytes()[..cut].to_vec(),
+                ..reply
+            }
+        }
+    });
+    let mut r = server.remote();
+    let ask = |id: &str, etag: &str, len: u64| ReadAsk {
+        id: RemoteId(id.into()),
+        etag: Etag(etag.into()),
+        offset: 0,
+        len,
+        whole: true,
+    };
+    let asks = vec![
+        ask("1", "e1", 4),
+        ask("2", "e2", 9),
+        ask("3", "e3", 0),
+        ask("4", "e4", 2),
+        ask("5", "e5", 6),
+    ];
+    let answers = r.read_many(&[asks.clone()], 4).remove(0);
+    let one = answers[0].as_ref().unwrap();
+    assert_eq!((one.bytes.as_slice(), one.total, one.hash), (&b"test"[..], 4, Some(hash())));
+    assert_eq!(one.etag, Etag("e1".into()));
+    assert_eq!(
+        answers[1].as_ref().unwrap_err().code(),
+        Some(&ErrorCode::Precondition)
+    );
+    let three = answers[2].as_ref().unwrap();
+    assert_eq!((three.bytes.len(), three.total, three.hash), (0, 0, None));
+    // Bytes of another version than the one asked for are not this
+    // read's: lost, and the files after it still read.
+    assert!(matches!(answers[3], Err(RemoteError::Lost(_))));
+    assert_eq!(answers[4].as_ref().unwrap().bytes, b"sixsix");
+    let sent = &server.to("/api/v1/sync/batch/content")[0];
+    assert_eq!(sent.method, "POST");
+    assert_eq!(sent.json()["files"][1]["id"], "2");
+    assert_eq!(sent.json()["files"][1]["etag"], "e2");
+
+    // Cut: six asks get the answer cut in the fifth file; the sixth has
+    // no line at all.
+    let mut six = asks;
+    six.push(ask("6", "e6", 1));
+    let answers = r.read_many(&[six], 4).remove(0);
+    assert!(answers[0].is_ok() && answers[2].is_ok());
+    assert!(matches!(answers[4], Err(RemoteError::Lost(_))));
+    assert!(matches!(answers[5], Err(RemoteError::Lost(_))));
+}
+
+/// Requests under way together: `at_once` of them are with the server
+/// at the same time, each sent once, and the answers come back in the
+/// order asked, whatever order they were answered in.
+#[test]
+fn requests_at_once_overlap_and_answer_in_order() {
+    let now = Arc::new(AtomicI64::new(0));
+    let most = Arc::new(AtomicI64::new(0));
+    let (n, m) = (Arc::clone(&now), Arc::clone(&most));
+    let server = Server::start(move |s| {
+        let here = n.fetch_add(1, Ordering::SeqCst) + 1;
+        m.fetch_max(here, Ordering::SeqCst);
+        // The first chunks answer last.
+        let index: u64 = s.target.rsplit('/').next().unwrap().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(60 + 10 * (8 - index)));
+        n.fetch_sub(1, Ordering::SeqCst);
+        if index == 3 {
+            Reply::json(
+                404,
+                r#"{"status":404,"code":"upload_gone","message":"gone"}"#,
+            )
+        } else {
+            Reply::json(200, r#"{"chunk":{"index":0,"size":1,"hash":""}}"#)
+        }
+    });
+    let mut r = server.remote();
+    let chunks: Vec<ChunkSend> = (1..=8)
+        .map(|i| ChunkSend {
+            session: "u0123456789abcdef-7".into(),
+            index: i,
+            body: vec![u8::try_from(i).unwrap(); 3],
+            hash: Hash::of(&[u8::try_from(i).unwrap(); 3]),
+            blocks: i % 2 == 0,
+        })
+        .collect();
+    let answers = r.send_chunks(&chunks, 4);
+    assert_eq!(answers.len(), 8);
+    for (i, a) in answers.iter().enumerate() {
+        if i == 2 {
+            assert_eq!(a.as_ref().unwrap_err().code(), Some(&ErrorCode::UploadGone));
+        } else {
+            assert!(a.is_ok(), "chunk {}: {a:?}", i + 1);
+        }
+    }
+    let seen = server.seen();
+    assert_eq!(seen.len(), 8, "each sent once");
+    assert!(seen.iter().any(|s| s.target.ends_with("/blocks/uploads/u0123456789abcdef-7/chunks/2")));
+    assert!(seen.iter().any(|s| s.target.ends_with("/uploads/u0123456789abcdef-7/1")));
+    let overlap = most.load(Ordering::SeqCst);
+    assert!((2..=4).contains(&overlap), "{overlap} requests at once, of 4 allowed");
+
+    // One at a time when asked so.
+    most.store(0, Ordering::SeqCst);
+    let answers = r.send_chunks(&chunks[..3], 1);
+    assert_eq!(answers.len(), 3);
+    assert_eq!(most.load(Ordering::SeqCst), 1);
+}
+
+/// While a bandwidth limit is set for a direction, its requests go one
+/// at a time (the limit is kept by pacing whole requests), and a read of
+/// content is paced by the download limit whatever its size.
+#[test]
+fn a_bandwidth_limit_sends_its_direction_one_at_a_time_and_paces_reads() {
+    let now = Arc::new(AtomicI64::new(0));
+    let most = Arc::new(AtomicI64::new(0));
+    let (n, m) = (Arc::clone(&now), Arc::clone(&most));
+    let server = Server::start(move |_| {
+        let here = n.fetch_add(1, Ordering::SeqCst) + 1;
+        m.fetch_max(here, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(30));
+        n.fetch_sub(1, Ordering::SeqCst);
+        Reply {
+            body: vec![7u8; 1000],
+            ..Reply::json(206, "")
+                .header("X-Hearth-Size", "1000")
+                .header("ETag", "\"e1\"")
+                .header("Content-Range", "bytes 0-999/1000")
+        }
+    });
+    let mut r = server.remote();
+    // 10 KiB a second down: three reads of 1,000 bytes take two waits of
+    // about a tenth of a second.
+    r.set_limits(None, Some(10_000));
+    let asks: Vec<Vec<ReadAsk>> = (0..3)
+        .map(|_| {
+            vec![ReadAsk {
+                id: RemoteId("1".into()),
+                etag: Etag("e1".into()),
+                offset: 0,
+                len: 1000,
+                whole: false,
+            }]
+        })
+        .collect();
+    let started = Instant::now();
+    let answers = r.read_many(&asks, 4);
+    assert!(answers.iter().all(|a| a[0].is_ok()), "{answers:?}");
+    assert_eq!(most.load(Ordering::SeqCst), 1, "one at a time under a limit");
+    assert!(
+        started.elapsed() >= Duration::from_millis(190),
+        "the download limit paced nothing: {:?}",
+        started.elapsed()
+    );
+}
+

@@ -60,6 +60,12 @@ pub(crate) struct Settings {
     /// The download limit, KiB a second; none: no limit.
     #[serde(default)]
     pub(crate) download_kib: Option<u64>,
+    /// How many requests of file content are under way at once, as the
+    /// person set it (`transfers`); none: the engine's recommended number
+    /// (a settings file without it was never told another). In force for
+    /// an engine from its start.
+    #[serde(default)]
+    pub(crate) transfers: Option<usize>,
 }
 
 /// One home folder.
@@ -327,6 +333,7 @@ mod tests {
             paused: true,
             upload_kib: None,
             download_kib: None,
+            transfers: None,
         }
     }
 

@@ -314,6 +314,7 @@ impl FakeRemote {
                 hashes_max: 1000,
                 gone_days: 90,
                 blocks: None,
+                batch: None,
             },
             e2ee_required: false,
             omit_home: false,

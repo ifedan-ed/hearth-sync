@@ -89,6 +89,7 @@ OVERLAY = "crates/core/src/engine/overlay.rs"
 SWAP = "crates/core/src/engine/exec/swap.rs"
 PLAN_PASS = "crates/core/src/engine/plan_pass.rs"
 PLAN = "crates/core/src/plan/mod.rs"
+GROUP = "crates/core/src/engine/exec/group.rs"
 NOT_DURABLE = (
     "crates/core/src/engine/durable.rs",
     "        if self.durability.unsynced && !self.step_goes_ahead()? {\n            self.make_durable()?;\n        }\n        Ok(env)",
@@ -105,8 +106,8 @@ MUTANTS = {
     "skip-download-hash": (
         "a download is put in place without comparing its SHA-256 with Hearth's",
         ["I5", "I4"],
-        [(EXEC, "if let Some(want) = r.hash\n                    && want != got",
-                "if let Some(want) = r.hash\n                    && false\n                    && want != got")],
+        [(EXEC, "if let Some(want) = r.hash\n            && want != got",
+                "if let Some(want) = r.hash\n            && false\n            && want != got")],
     ),
     "drop-conflict-copy": (
         "a replaced local file that differs from the base is taken away, not kept as a conflict copy",
@@ -145,8 +146,12 @@ MUTANTS = {
     "blind-retry-after-412": (
         "a replace refused 412 is sent again at once with the etag the refusal carried (R27)",
         ["I3"],
-        [(EXEC, "            self.outside(env)?\n                .remote\n                .replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs)\n        };",
-                "            let env = self.outside(env)?;\n            match env.remote.replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs) {\n                Err(e) if e.code() == Some(&ErrorCode::Precondition) => {\n                    match e.entry().and_then(|x| x.etag.clone()) {\n                        Some(etag) => env.remote.replace_content(\n                            &r.id,\n                            &FileCondition::IfMatch(etag),\n                            &body,\n                            expect,\n                            mtime_us,\n                            &epochs,\n                        ),\n                        None => Err(e),\n                    }\n                }\n                other => other,\n            }\n        };")],
+        # Where the answers to whole files come back since the transfers
+        # step together (2026-12-10, `exec/group.rs`): a replace of the
+        # group that was answered 412 is sent again there, alone, on the
+        # etag its refusal carried.
+        [(GROUP, "                .and_then(Option::take)\n                .unwrap_or(Err(not_answered()));\n            self.group\n                .answers\n                .insert(id, Answer::Upload(Box::new((local, answer))));",
+                 "                .and_then(Option::take)\n                .unwrap_or(Err(not_answered()));\n            let answer = match answer {\n                Err(e) if e.code() == Some(&crate::remote::ErrorCode::Precondition) => {\n                    let etag = e.entry().and_then(|x| x.etag.clone());\n                    match (etag, requests.get(at).and_then(|r| r.files.get(i))) {\n                        (Some(etag), Some(f)) => {\n                            let mut again = f.clone();\n                            if let crate::remote::UploadTarget::Replace { condition, .. } = &mut again.target {\n                                *condition = crate::remote::FileCondition::IfMatch(etag);\n                            }\n                            hearth.upload_whole(&again, &requests[at].epochs)\n                        }\n                        _ => Err(e),\n                    }\n                }\n                other => other,\n            };\n            self.group\n                .answers\n                .insert(id, Answer::Upload(Box::new((local, answer))));")],
     ),
     "synced-from-the-feed": (
         "what Hearth reports for a file is taken as the synced content without a download (R27, second rule)",
@@ -165,8 +170,10 @@ MUTANTS = {
     "no-fsync-before-swap": (
         "a download is renamed into place without flushing its bytes first",
         ["I4", "I1", "I8"],
-        [(EXEC, "if let Err(e) = self.outside_for_temp(env, op.id)?.fs.sync_file(&temp) {\n                    return fail(Fail::fs(&e));\n                }\n",
-                "")],
+        # The flush is asked with the other downloads' of the step since
+        # 2026-12-10 (`download_verify`): here it is never asked.
+        [(EXEC, "        match self.grouped(env, op, flush)? {\n            None => Ok(Err(Outcome::Parked)),\n            Some(Answer::Flush(_, Ok(()))) => Ok(Ok(got)),",
+                "        if matches!(flush, Ask::Flush { .. }) {\n            return Ok(Ok(got));\n        }\n        match self.grouped(env, op, flush)? {\n            None => Ok(Err(Outcome::Parked)),\n            Some(Answer::Flush(_, Ok(()))) => Ok(Ok(got)),")],
     ),
     "skip-upload-rehash": (
         "an upload does not compare the bytes it read with the hash taken at rest",
@@ -330,6 +337,25 @@ MUTANTS = {
         ["expect", "I3"],
         [(SCAN, "pub(super) fn same_birth(known: i64, found: i64) -> bool {\n    found <= known\n}",
                 "pub(super) fn same_birth(known: i64, found: i64) -> bool {\n    let _ = (known, found);\n    true\n}")],
+    ),
+    # The transfers that step together (2026-12-10, `exec/group.rs`).
+    "landing-before-its-row": (
+        "a new file's rename into place is made with the batches of the step not yet durable: its own `Swapping` row among them (the landing reaches the disk past the boundary's gate)",
+        # The rename is the first call after every new file's `Swapping`
+        # row was committed; a power cut then takes the rows and leaves
+        # the files in place under names no journal row speaks for.
+        ["I11", "I1", "I2", "I8"],
+        [(EXEC, "        match looks::move_own(self.outside(env)?.fs, &temp, &target) {\n            Ok(()) => {\n                self.runtime.entry(op.id).or_default().landing = Some(Landing::Moved);",
+                "        match looks::move_own(env.fs, &temp, &target) {\n            Ok(()) => {\n                self.runtime.entry(op.id).or_default().landing = Some(Landing::Moved);")],
+    ),
+    "landing-recorded-unflushed": (
+        "a new file is recorded as synced in place without the flush of the folders its rename changed (the grouped flush of a landing never asked)",
+        # E28's class for the grouped landing: a power cut undoes the
+        # rename under a base that says the file is there, and the next
+        # start reads the person as having deleted it.
+        ["I1", "I8", "I4", "I11"],
+        [(EXEC, "                let Some(answer) = self.grouped(env, &op, flush)? else {\n                    return Ok(Outcome::Parked);\n                };\n                self.landing_over(&op);",
+                "                let answer = match flush {\n                    Ask::Flush { .. } => Answer::Flush(None, Ok(())),\n                    _ => return Ok(Outcome::Parked),\n                };\n                self.landing_over(&op);")],
     ),
 }
 

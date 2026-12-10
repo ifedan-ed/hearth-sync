@@ -321,6 +321,11 @@ struct OpRuntime {
     /// `blocks_unsupported`, `manifest_invalid`, `blocks_missing` twice,
     /// a manifest that fails its check): the file goes whole.
     whole: bool,
+    /// For a download of a new file: where its landing stands in this
+    /// run (`exec::Landing`), from the look at its name to the record of
+    /// the file in place. None otherwise, and after a restart, when the
+    /// file ids say what happened (`download_in_window`).
+    landing: Option<exec::Landing>,
 }
 
 /// One sync root's engine.
@@ -569,6 +574,9 @@ pub struct Engine<S: Store> {
     /// Hearth answers 204 (10.6).
     aborts_answered: BTreeSet<OpId>,
     runtime: BTreeMap<OpId, OpRuntime>,
+    /// The transfers the step under way advances together, their asks of
+    /// the outside and the answers (`exec::group`). Empty between steps.
+    group: exec::group::Group,
     /// Members of a circle whose last carrying through Hearth was refused
     /// at their move (R53 point 3): in that circle, one of them steps aside
     /// first next time. In memory: after a restart the engine's own choice
@@ -720,6 +728,7 @@ impl<S: Store> Engine<S> {
             split_deletes: BTreeSet::new(),
             aborts_answered: BTreeSet::new(),
             runtime: BTreeMap::new(),
+            group: exec::group::Group::default(),
             swap_refused: BTreeSet::new(),
             swap_refusal: BTreeMap::new(),
             after_abort: BTreeMap::new(),

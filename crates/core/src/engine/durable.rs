@@ -50,6 +50,19 @@
 //!   outside, so no recovery depends on it, and what the engine learns
 //!   from it is committed after it like any other news. (Not after a
 //!   wide batch: the root's own rows are meta values.)
+//! - The scanner's read of a file at rest (the two looks at it and the
+//!   read between them that hash it: `begin_read`), when every batch
+//!   pending is about single items and none of them wrote a row of the
+//!   file's node or of a folder above it by the disk's picture, or gave
+//!   or took the place it is read at. A read changes nothing outside, so
+//!   no recovery depends on it (as for the root's marker), and what it
+//!   learns is committed after it like any other news; a cut that loses
+//!   the hash has the file hashed again. With its own rows pending (the
+//!   scan that found it) the read waits for them. Without this a first
+//!   scan flushed once for every file it hashed: each hash's row was
+//!   pending when the next file was looked at (200,000 files: twelve
+//!   minutes before the first transfer; docs/performance.md,
+//!   2026-12-10).
 //! - Every other call: everything committed is durable first. A call a
 //!   step makes for another item than its own (`outside_for_another`:
 //!   the resync a refusal of the step's write starts clears the temporary
@@ -120,6 +133,9 @@ pub(super) struct Durability {
     pending_wide: bool,
     /// The file transfer whose step is under way.
     step: Option<OpRow>,
+    /// The file the scanner is reading at rest (its hash), while it
+    /// does (`begin_read`).
+    reading: Option<NodeId>,
     /// Its footprint, once read (`None` in it: not a file's transfer
     /// after all, or too large to read).
     footprint: Option<Footprint>,
@@ -169,6 +185,7 @@ impl Durability {
             pending_places: BTreeSet::new(),
             pending_wide: true,
             step: None,
+            reading: None,
             footprint: None,
             footprint_read: false,
             chains: BTreeMap::new(),
@@ -374,7 +391,7 @@ impl<S: Store> Engine<S> {
         &mut self,
         env: &'e mut Env<'w>,
     ) -> EngineResult<&'e mut Env<'w>> {
-        if self.durability.unsynced && !self.step_goes_ahead()? {
+        if self.durability.unsynced && !self.step_goes_ahead()? && !self.read_goes_ahead()? {
             self.make_durable()?;
         }
         Ok(env)
@@ -419,6 +436,46 @@ impl<S: Store> Engine<S> {
         }))
     }
 
+    /// Whether the scanner's read of a file at rest may be made with the
+    /// batches now pending (the module's rule): every one of them is
+    /// about single items, none wrote a row of the file's node or of a
+    /// folder above it by the disk's picture, and none gave or took the
+    /// place the file is read at.
+    fn read_goes_ahead(&mut self) -> EngineResult<bool> {
+        let d = &self.durability;
+        let Some(n) = d.reading else {
+            return Ok(false);
+        };
+        if d.pending_wide || d.pending_nodes.contains(&n) {
+            return Ok(false);
+        }
+        let Some(rec) = self.store.node(n)? else {
+            return Ok(false);
+        };
+        let own = self.places_of(&rec);
+        let above = match rec.local.as_ref().and_then(|l| l.parent) {
+            Some(folder) => match self.chain(folder)? {
+                Some((chain, _)) => chain,
+                None => return Ok(false),
+            },
+            None => BTreeSet::new(),
+        };
+        let d = &self.durability;
+        Ok(d.pending_nodes.is_disjoint(&above) && own.iter().all(|p| !d.pending_places.contains(p)))
+    }
+
+    /// Marks the scanner's read of one file at rest (the looks and the
+    /// read that hash it): its calls may go ahead of batches about other
+    /// items (the module's rule). Ended by `end_read`.
+    pub(super) fn begin_read(&mut self, n: NodeId) {
+        self.durability.reading = Some(n);
+    }
+
+    /// Marks the end of the scanner's read of a file.
+    pub(super) fn end_read(&mut self) {
+        self.durability.reading = None;
+    }
+
     /// The world for the root check's reads (the module's rule): at once
     /// when every batch pending is about single items, else as `outside`.
     pub(super) fn outside_to_read_root<'e, 'w>(
@@ -439,14 +496,21 @@ impl<S: Store> Engine<S> {
         env: &'e mut Env<'w>,
         op: OpId,
     ) -> EngineResult<&'e mut Env<'w>> {
-        // The durable row names the file, and no row written since says
-        // otherwise (its witness checks the same, F8).
-        if self.durability.temp_durable.contains(&op)
-            && self.durability.temp_pending.get(&op) != Some(&false)
-        {
+        if self.temp_row_durable(op) {
             return Ok(env);
         }
         self.outside(env)
+    }
+
+    /// Whether a download's calls on its own temporary file may be made
+    /// with batches pending (the module's exception): the durable row
+    /// names the file, and no row written since says otherwise (its
+    /// witness checks the same, F8). Asked for one step's call
+    /// (`outside_for_temp`) and for the calls of many downloads made
+    /// together (`exec::group`).
+    pub(super) fn temp_row_durable(&self, op: OpId) -> bool {
+        self.durability.temp_durable.contains(&op)
+            && self.durability.temp_pending.get(&op) != Some(&false)
     }
 
     /// Marks the start of an operation's step: a file's transfer may go

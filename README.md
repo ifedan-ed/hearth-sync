@@ -201,6 +201,7 @@ instead. The client never sees your password. `run` syncs until stopped.
 | `confirm-root` | Says the folder now at the synced folder's place is to be synced instead of the one that was set up |
 | `stop` | Ends the running client |
 | `limits [--upload KIB\|off] [--download KIB\|off]` | Shows or sets the bandwidth limits |
+| `transfers [N]` | Shows or sets how many transfers run at once (1 to 16; 4 unless set) |
 | `disconnect [--forget]` | Removes the device from Hearth and forgets it here; the folder stays |
 
 The token is kept in a file only you can read, in the client's own
@@ -215,7 +216,17 @@ before unmounting the disk the folder is on. See `docs/client.md`.
 
 `hearth-sync limits --upload 2048 --download off` sets the bandwidth
 limits in KiB a second (`off`: none; without arguments it shows them);
-they are kept across restarts.
+they are kept across restarts. While a limit is set, the transfers in
+that direction go one at a time, so the limit is kept exactly.
+
+Files move several at a time. Small files (under 1 MiB) travel in
+batches, many in one request, where the server offers them; larger
+files and the chunks of large ones go up to four requests at once.
+`hearth-sync transfers 8` sets that number (1 sends one request after
+another); it is kept across restarts and used from the client's next
+start. Each file is still checked by its SHA-256 and recorded on its
+own answer, and after a stop each file resumes on its own: none is sent
+twice because it shared a request with others.
 
 To run it as a service of your user, install
 `crates/cli/systemd/hearth-sync.service` as the file says: it starts at

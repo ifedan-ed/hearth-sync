@@ -59,6 +59,12 @@ pub(crate) enum Request {
         /// The download limit.
         download: LimitChange,
     },
+    /// Set how many requests of file content are under way at once, and
+    /// answer the number in force.
+    Transfers {
+        /// The number to set; none: only answer.
+        at_once: Option<usize>,
+    },
     /// Sync again; also "try again" after a stop whose cause was fixed.
     Resume,
     /// The folders that can be chosen, with their state.

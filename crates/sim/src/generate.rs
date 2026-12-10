@@ -145,6 +145,7 @@ pub fn names_scenarios() -> Vec<(String, Scenario)> {
             // Hearth cannot hold is refused to the person too.
             acts_may_fail: true,
             blocks: false,
+            batch: false,
         },
     ));
     for v in VolumeKind::SYNCED {
@@ -173,6 +174,7 @@ pub fn names_scenarios() -> Vec<(String, Scenario)> {
                 ops,
                 acts_may_fail: true,
                 blocks: false,
+                batch: false,
             },
         ));
     }
@@ -1556,6 +1558,10 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         // from a stream of its own, so a seed's acts are what they were
         // before the choice existed.
         blocks: SimRng::split(seed, "generate:blocks").chance(50),
+        // And half have it offer batches of small files (contract 22), by
+        // a stream of its own for the same reason: the other half keeps
+        // an older Hearth's one request a file under the same engine.
+        batch: SimRng::split(seed, "generate:batch").chance(50),
     }
 }
 

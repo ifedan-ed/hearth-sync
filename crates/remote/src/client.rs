@@ -36,10 +36,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    BlocksSession, BlocksStart, ChangesPage, Entry, EntryInfo, Epochs, FileCondition, FinishAnswer,
-    GoneReason, HaveHash, Hello, ManifestAnswer, Mounts, MoveCondition, MoveRequest, ReadAnswer,
-    Remote, RemoteError, RemoteResult, TreePage, UploadSession, UploadStart, UploadTarget,
-    WaitAnswer,
+    BlocksSession, BlocksStart, ChangesPage, ChunkSend, Entry, EntryInfo, Epochs, FileCondition,
+    FinishAnswer, GoneReason, HaveHash, Hello, ManifestAnswer, Mounts, MoveCondition, MoveRequest,
+    ReadAnswer, ReadAsk, Remote, RemoteError, RemoteResult, TreePage, UploadRequest, UploadSession,
+    UploadStart, UploadTarget, WaitAnswer, WholeUpload,
 };
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -453,6 +453,111 @@ impl<T: TokenStore> HttpRemote<T> {
         Ok(call.header("X-Hearth-Epoch", epochs.as_slice().join(", ")))
     }
 
+    /// The request that creates a file (9.1).
+    // One argument per part of the contract's request, as the trait's.
+    #[allow(clippy::too_many_arguments)]
+    fn create_call<'a>(
+        parent: &RemoteId,
+        name: &str,
+        body: &'a [u8],
+        hash: Hash,
+        mtime_us: i64,
+        exec: bool,
+        epochs: &Epochs,
+    ) -> RemoteResult<Call<'a>> {
+        let call = Call::new(Method::PUT, format!("{API}/files"))
+            .query("parent", parent.as_str())
+            .query("name", name)
+            .header("If-None-Match", "*".to_owned())
+            .header("X-Hearth-Hash", hash.to_string())
+            .header("X-Hearth-MTime", mtime_us.to_string())
+            .header("X-Hearth-Exec", u8::from(exec).to_string())
+            .bytes(body);
+        Self::with_epochs(call, epochs)
+    }
+
+    /// The request that replaces a file's content (9.2).
+    fn replace_call<'a>(
+        id: &RemoteId,
+        condition: &FileCondition,
+        body: &'a [u8],
+        hash: Hash,
+        mtime_us: i64,
+        epochs: &Epochs,
+    ) -> RemoteResult<Call<'a>> {
+        let (name, value) = Self::condition_header(condition)?;
+        let call = Call::new(Method::PUT, entry_path(id, "/content")?)
+            .header(name, value)
+            .header("X-Hearth-Hash", hash.to_string())
+            .header("X-Hearth-MTime", mtime_us.to_string())
+            .bytes(body);
+        Self::with_epochs(call, epochs)
+    }
+
+    /// The request of one whole file alone, by its target, and the status
+    /// that answers it.
+    fn whole_call<'a>(
+        file: &'a WholeUpload,
+        epochs: &Epochs,
+    ) -> RemoteResult<(Call<'a>, &'static [u16])> {
+        match &file.target {
+            UploadTarget::Create { parent, name } => Self::create_call(
+                parent,
+                name,
+                &file.body,
+                file.hash,
+                file.mtime_us,
+                file.exec,
+                epochs,
+            )
+            .map(|call| (call, &[201u16][..])),
+            UploadTarget::Replace {
+                file: id,
+                condition,
+            } => Self::replace_call(id, condition, &file.body, file.hash, file.mtime_us, epochs)
+                .map(|call| (call, &[200u16][..])),
+        }
+    }
+
+    /// Sends several requests, up to `at_once` under way together, and
+    /// reads what each answer means, in the order given; each request is
+    /// sent once, with the statuses that answer it. While a bandwidth
+    /// limit is set for a direction, the requests that move content in it
+    /// go one at a time through `send`: the limit is kept by pacing whole
+    /// requests (`pace`), which requests under way together would break.
+    fn send_many(
+        &mut self,
+        calls: Vec<(Call<'_>, &'static [u16])>,
+        at_once: usize,
+    ) -> Vec<RemoteResult<Raw>> {
+        let paced = calls.iter().any(|(c, _)| {
+            (c.content_sent() > 0 && self.up.limit().is_some())
+                || (c.reads_content() && self.down.limit().is_some())
+        });
+        if at_once <= 1 || calls.len() <= 1 || paced {
+            return calls
+                .into_iter()
+                .map(|(call, statuses)| self.send(call, statuses))
+                .collect();
+        }
+        self.rotate_if_due();
+        let (calls, statuses): (Vec<Call<'_>>, Vec<&[u16]>) = calls
+            .into_iter()
+            .map(|(call, statuses)| (call.token(&self.token.token), statuses))
+            .unzip();
+        http::execute_many(&self.agent, &self.origin, &calls, at_once)
+            .into_iter()
+            .zip(statuses)
+            .map(|(answer, statuses)| {
+                let result = answer
+                    .map_err(RemoteError::Lost)
+                    .and_then(|raw| http::judge(raw, self.instance.as_deref()))
+                    .and_then(|raw| http::expect(raw, statuses));
+                self.note(result)
+            })
+            .collect()
+    }
+
     /// The body field of a file's condition (8.1).
     fn condition_field(condition: &FileCondition) -> (&'static str, serde_json::Value) {
         match condition {
@@ -551,6 +656,203 @@ fn content_range(v: &str) -> Option<(u64, u64, u64)> {
     let (range, total) = v.strip_prefix("bytes ")?.split_once('/')?;
     let (a, b) = range.split_once('-')?;
     Some((a.parse().ok()?, b.parse().ok()?, total.parse().ok()?))
+}
+
+/// The request that reads one range of a file (7).
+fn read_call(ask: &ReadAsk) -> RemoteResult<Call<'static>> {
+    if ask.len == 0 {
+        return Err(faulty("a read of no bytes"));
+    }
+    let last = ask
+        .offset
+        .checked_add(ask.len - 1)
+        .ok_or_else(|| faulty("a range beyond any file"))?;
+    Ok(Call::new(Method::GET, entry_path(&ask.id, "/content")?)
+        .header("If-Match", quoted(&ask.etag)?)
+        .header("Range", format!("bytes={}-{last}", ask.offset))
+        // A server may answer the whole file to a range (200); that
+        // is read only when it is not much more than was asked.
+        .content_answer(ask.len.saturating_add(1 << 20)))
+}
+
+/// The most a line that describes one file of a batch takes (22.1).
+const BATCH_LINE_MAX: u64 = 4096;
+
+/// The request that reads several whole files in one answer (22.3).
+fn batch_read_call(asks: &[ReadAsk]) -> RemoteResult<Call<'static>> {
+    let mut files = Vec::with_capacity(asks.len());
+    let mut bytes = 0u64;
+    for ask in asks {
+        if !ask.whole || ask.offset != 0 {
+            return Err(faulty("a batch reads whole files only"));
+        }
+        // The id and the etag in their written forms, as in an address
+        // and a header.
+        entry_path(&ask.id, "")?;
+        quoted(&ask.etag)?;
+        files.push(json!({ "id": ask.id.as_str(), "etag": ask.etag.as_str() }));
+        bytes = bytes.saturating_add(ask.len);
+    }
+    // The files' bytes, a line for each (a refusal's line carries the
+    // present entry, 8.4) and the end line.
+    let lines = BATCH_LINE_MAX.saturating_mul(asks.len() as u64 + 1);
+    Ok(Call::new(Method::POST, format!("{API}/batch/content"))
+        .json(&json!({ "files": files }))
+        .content_answer(bytes.saturating_add(lines)))
+}
+
+/// A batch read's answer (22.3), file by file as asked: before each
+/// file's bytes a line that says what follows, or the file's refusal.
+/// Each file is given the answer a request of its own would have had.
+/// Where the answer stops being the contract's (a cut, a line for
+/// another file), that file and every later one have no answer: lost.
+/// What came whole before is used: the engine checks each file by its
+/// own hash and size.
+fn batch_read_answers(raw: &Raw, asks: &[ReadAsk]) -> Vec<RemoteResult<ReadAnswer>> {
+    let mut rest = raw.body.as_slice();
+    let mut cut: Option<String> = None;
+    let mut out = Vec::with_capacity(asks.len());
+    for ask in asks {
+        if let Some(why) = &cut {
+            out.push(Err(RemoteError::Lost(why.clone())));
+            continue;
+        }
+        match batch_read_file(&mut rest, ask) {
+            Ok(answer) => out.push(answer),
+            Err(why) => {
+                let why = format!("a batch answer not to be used: {why}");
+                out.push(Err(RemoteError::Lost(why.clone())));
+                cut = Some(why);
+            }
+        }
+    }
+    out
+}
+
+/// One file of a batch read's answer, taken from the front of `rest`.
+/// `Err` when what is there is not this file's part of the answer.
+fn batch_read_file(rest: &mut &[u8], ask: &ReadAsk) -> Result<RemoteResult<ReadAnswer>, String> {
+    let end = rest
+        .iter()
+        .position(|b| *b == b'\n')
+        .ok_or("the answer was cut before a file's line")?;
+    let (line, after) = rest.split_at(end);
+    let value: serde_json::Value =
+        serde_json::from_slice(line).map_err(|e| format!("a line that is not JSON: {e}"))?;
+    let file: wire::WBatchFile = serde_json::from_value(value.clone())
+        .map_err(|e| format!("a line that is not a file's: {e}"))?;
+    if file.id != ask.id.as_str() {
+        return Err("a line for another file than the one asked".into());
+    }
+    *rest = &after[1..];
+    if file.status >= 400 {
+        let problem: wire::WProblem =
+            serde_json::from_value(value).map_err(|e| format!("a refusal not to be read: {e}"))?;
+        return Ok(Err(http::refusal_of(file.status, problem, None)));
+    }
+    if file.status != 200 {
+        return Err(format!("a file's line with status {}", file.status));
+    }
+    let size = file.size.ok_or("a file's line without its size")?;
+    let len = usize::try_from(size).map_err(|_| "a size beyond memory")?;
+    if rest.len() < len {
+        return Err("the answer was cut inside a file's bytes".into());
+    }
+    let (bytes, after) = rest.split_at(len);
+    *rest = after;
+    if file.etag.as_deref() != Some(ask.etag.as_str()) {
+        // As for a read alone: bytes of another version are not this
+        // read's, whatever else is right.
+        return Ok(Err(RemoteError::Lost(
+            "a content answer not to be used: the bytes are of another version than the one asked for"
+                .into(),
+        )));
+    }
+    let hash = match file.hash.as_deref().map(wire::hash).transpose() {
+        Ok(h) => h,
+        Err(e) => {
+            return Ok(Err(RemoteError::Lost(format!(
+                "a content answer not to be used: {e}"
+            ))));
+        }
+    };
+    Ok(Ok(ReadAnswer {
+        bytes: bytes.to_vec(),
+        total: size,
+        hash,
+        etag: ask.etag.clone(),
+    }))
+}
+
+/// The framed body of an uploaded batch (22.1, 22.2): for each file a
+/// line of JSON, then its bytes.
+fn batch_body(files: &[WholeUpload]) -> RemoteResult<Vec<u8>> {
+    let bytes: usize = files.iter().map(|f| f.body.len()).sum();
+    let mut body = Vec::with_capacity(bytes + files.len() * 512);
+    for f in files {
+        let mut line = match &f.target {
+            UploadTarget::Create { parent, name } => {
+                entry_path(parent, "")?;
+                json!({ "op": "create", "parent": parent.as_str(), "name": name, "exec": f.exec })
+            }
+            UploadTarget::Replace { file, condition } => {
+                entry_path(file, "")?;
+                let mut line = json!({ "op": "replace", "id": file.as_str() });
+                match condition {
+                    FileCondition::IfMatch(etag) => {
+                        quoted(etag)?;
+                        line["ifMatch"] = json!(etag.as_str());
+                    }
+                    FileCondition::IfHash(hash) => line["ifHash"] = json!(hash.to_string()),
+                }
+                line
+            }
+        };
+        line["size"] = json!(f.body.len());
+        line["hash"] = json!(f.hash.to_string());
+        line["mtime"] = json!(f.mtime_us);
+        // A `Value` writes itself on one line: a line feed in a name is
+        // escaped.
+        body.extend_from_slice(line.to_string().as_bytes());
+        body.push(b'\n');
+        body.extend_from_slice(&f.body);
+    }
+    Ok(body)
+}
+
+/// An uploaded batch's answer (22.2): one outcome for each file, each
+/// the answer a request of its own would have had. An answer that is not
+/// the contract's, or speaks of another number of files, answers none of
+/// them: every file's answer is lost (it may have been written).
+fn batch_results(body: &[u8], files: usize) -> Vec<RemoteResult<Entry>> {
+    let lost = |why: String| -> Vec<RemoteResult<Entry>> {
+        (0..files)
+            .map(|_| {
+                Err(RemoteError::Lost(format!(
+                    "a batch answer not to be used: {why}"
+                )))
+            })
+            .collect()
+    };
+    let results = match wire::parse::<wire::WBatchResults>(body) {
+        Ok(r) => r.results,
+        Err(e) => return lost(e.to_string()),
+    };
+    if results.len() != files {
+        return lost(format!("{} outcomes for {files} files", results.len()));
+    }
+    results
+        .into_iter()
+        .map(|item| match wire::batch_item(item) {
+            wire::BatchItem::Done(entry) => Ok(entry),
+            wire::BatchItem::Refused(status, problem) => {
+                Err(http::refusal_of(status, problem, None))
+            }
+            wire::BatchItem::Unreadable(why) => Err(RemoteError::Lost(format!(
+                "a batch answer not to be used: {why}"
+            ))),
+        })
+        .collect()
 }
 
 /// What a content answer says, checked against what was asked (7).
@@ -779,19 +1081,14 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         offset: u64,
         len: u64,
     ) -> RemoteResult<ReadAnswer> {
-        if len == 0 {
-            return Err(faulty("a read of no bytes"));
-        }
-        let last = offset
-            .checked_add(len - 1)
-            .ok_or_else(|| faulty("a range beyond any file"))?;
-        let call = Call::new(Method::GET, entry_path(id, "/content")?)
-            .header("If-Match", quoted(etag)?)
-            .header("Range", format!("bytes={offset}-{last}"))
-            // A server may answer the whole file to a range (200); that
-            // is read only when it is not much more than was asked.
-            .content_answer(len.saturating_add(1 << 20));
-        let raw = self.send(call, &[200, 206])?;
+        let ask = ReadAsk {
+            id: id.clone(),
+            etag: etag.clone(),
+            offset,
+            len,
+            whole: false,
+        };
+        let raw = self.send(read_call(&ask)?, &[200, 206])?;
         read_answer(raw, etag, offset, len)
             .map_err(|why| RemoteError::Lost(format!("a content answer not to be used: {why}")))
     }
@@ -806,15 +1103,7 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         exec: bool,
         epochs: &Epochs,
     ) -> RemoteResult<Entry> {
-        let call = Call::new(Method::PUT, format!("{API}/files"))
-            .query("parent", parent.as_str())
-            .query("name", name)
-            .header("If-None-Match", "*".to_owned())
-            .header("X-Hearth-Hash", hash.to_string())
-            .header("X-Hearth-MTime", mtime_us.to_string())
-            .header("X-Hearth-Exec", u8::from(exec).to_string())
-            .bytes(body);
-        let call = Self::with_epochs(call, epochs)?;
+        let call = Self::create_call(parent, name, body, hash, mtime_us, exec, epochs)?;
         self.ask(call, &[201], wire::WEntryAnswer::read)
     }
 
@@ -827,13 +1116,7 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         mtime_us: i64,
         epochs: &Epochs,
     ) -> RemoteResult<Entry> {
-        let (name, value) = Self::condition_header(condition)?;
-        let call = Call::new(Method::PUT, entry_path(id, "/content")?)
-            .header(name, value)
-            .header("X-Hearth-Hash", hash.to_string())
-            .header("X-Hearth-MTime", mtime_us.to_string())
-            .bytes(body);
-        let call = Self::with_epochs(call, epochs)?;
+        let call = Self::replace_call(id, condition, body, hash, mtime_us, epochs)?;
         self.ask(call, &[200], wire::WEntryAnswer::read)
     }
 
@@ -946,6 +1229,124 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
             .header("X-Hearth-Hash", hash.to_string())
             .bytes(body);
         self.send(call, &[200]).map(drop)
+    }
+
+    fn upload_many(
+        &mut self,
+        requests: &[UploadRequest],
+        at_once: usize,
+    ) -> Vec<Vec<RemoteResult<Entry>>> {
+        // The batches' framed bodies first: their requests borrow them.
+        let framed: Vec<Option<RemoteResult<Vec<u8>>>> = requests
+            .iter()
+            .map(|r| (r.files.len() > 1).then(|| batch_body(&r.files)))
+            .collect();
+        let mut out: Vec<Option<Vec<RemoteResult<Entry>>>> = vec![None; requests.len()];
+        let mut calls = Vec::new();
+        let mut sent = Vec::new();
+        for (i, r) in requests.iter().enumerate() {
+            let call = match (&framed[i], r.files.as_slice()) {
+                (_, []) => continue,
+                (Some(Ok(body)), _) => Self::with_epochs(
+                    Call::new(Method::POST, format!("{API}/batch/files"))
+                        .bytes(body)
+                        .answer_within(SLOW_ANSWER),
+                    &r.epochs,
+                )
+                .map(|call| (call, &[200u16][..])),
+                (Some(Err(e)), _) => Err(e.clone()),
+                (None, [file, ..]) => Self::whole_call(file, &r.epochs),
+            };
+            match call {
+                Ok(call) => {
+                    calls.push(call);
+                    sent.push(i);
+                }
+                // Not sent: every file of the request is told why.
+                Err(e) => out[i] = Some(r.files.iter().map(|_| Err(e.clone())).collect()),
+            }
+        }
+        for (answer, i) in self.send_many(calls, at_once).into_iter().zip(sent) {
+            let files = requests[i].files.len();
+            out[i] = Some(match answer {
+                // The whole request failed: each file's request did.
+                Err(e) => (0..files).map(|_| Err(e.clone())).collect(),
+                Ok(raw) if files == 1 => vec![
+                    wire::parse::<wire::WEntryAnswer>(&raw.body)
+                        .and_then(wire::WEntryAnswer::read)
+                        .map_err(|e| http::unreadable(&e)),
+                ],
+                Ok(raw) => batch_results(&raw.body, files),
+            });
+        }
+        out.into_iter().map(Option::unwrap_or_default).collect()
+    }
+
+    fn read_many(
+        &mut self,
+        requests: &[Vec<ReadAsk>],
+        at_once: usize,
+    ) -> Vec<Vec<RemoteResult<ReadAnswer>>> {
+        let mut out: Vec<Option<Vec<RemoteResult<ReadAnswer>>>> = vec![None; requests.len()];
+        let mut calls = Vec::new();
+        let mut sent = Vec::new();
+        for (i, asks) in requests.iter().enumerate() {
+            let call = match asks.as_slice() {
+                [] => continue,
+                [ask] => read_call(ask),
+                many => batch_read_call(many),
+            };
+            match call {
+                Ok(call) => {
+                    calls.push((call, &[200u16, 206][..]));
+                    sent.push(i);
+                }
+                Err(e) => out[i] = Some(asks.iter().map(|_| Err(e.clone())).collect()),
+            }
+        }
+        for (answer, i) in self.send_many(calls, at_once).into_iter().zip(sent) {
+            let asks = &requests[i];
+            out[i] =
+                Some(match (answer, asks.as_slice()) {
+                    (Err(e), _) => asks.iter().map(|_| Err(e.clone())).collect(),
+                    (Ok(raw), [ask]) => vec![
+                        read_answer(raw, &ask.etag, ask.offset, ask.len).map_err(|why| {
+                            RemoteError::Lost(format!("a content answer not to be used: {why}"))
+                        }),
+                    ],
+                    (Ok(raw), many) => batch_read_answers(&raw, many),
+                });
+        }
+        out.into_iter().map(Option::unwrap_or_default).collect()
+    }
+
+    fn send_chunks(&mut self, chunks: &[ChunkSend], at_once: usize) -> Vec<RemoteResult<()>> {
+        let mut out: Vec<Option<RemoteResult<()>>> = vec![None; chunks.len()];
+        let mut calls = Vec::new();
+        let mut sent = Vec::new();
+        for (i, c) in chunks.iter().enumerate() {
+            let path = if c.blocks {
+                blocks_path(&c.session, &format!("/chunks/{}", c.index))
+            } else {
+                upload_path(&c.session, &format!("/{}", c.index))
+            };
+            match path {
+                Ok(path) => {
+                    let call = Call::new(Method::PUT, path)
+                        .header("X-Hearth-Hash", c.hash.to_string())
+                        .bytes(&c.body);
+                    calls.push((call, &[200u16][..]));
+                    sent.push(i);
+                }
+                Err(e) => out[i] = Some(Err(e)),
+            }
+        }
+        for (answer, i) in self.send_many(calls, at_once).into_iter().zip(sent) {
+            out[i] = Some(answer.map(drop));
+        }
+        out.into_iter()
+            .map(|a| a.unwrap_or_else(|| Err(RemoteError::Lost("the chunk was not sent".into()))))
+            .collect()
     }
 
     fn upload_status(&mut self, id: &str) -> RemoteResult<UploadSession> {
