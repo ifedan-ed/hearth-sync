@@ -2,6 +2,18 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-13: the public mirror publishes again (branch public-docs-link)
+
+The mirror had refused 1,121 commits since 12-06. The systemd unit's
+`Documentation=` named the private Forgejo copy, which the deny list
+blocks: it now points to https://docs.hearthsuite.cloud, and
+public-replace.txt rewrites that one URL to the same in the commits
+still to be published. gitleaks then found the made-up device token of
+the unit tests in one commit of 2026-11-27 (crates/remote/src/client.rs,
+the test of finding 6); the mirror script now reads accepted findings by
+fingerprint from tools/export/gitleaks-accepted.txt, which holds that one
+entry. A small tooling change, merged without a second reader's review.
+
 ## 2026-12-13: README one page (branch readme-short)
 
 README.md went from 345 lines to one page; nothing was dropped. "What
