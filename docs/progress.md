@@ -2,6 +2,14 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-13: README one page (branch readme-short)
+
+README.md went from 345 lines to one page; nothing was dropped. "What
+exists" went to each crate's own README (crates/core, chunk, store, fs,
+remote, model, sim); "Using it" to crates/cli/README.md; "Checking it" to
+crates/model/README.md; "Building" with the random tests' settings to
+ci/README.md. AGENTS.md's README rule says where each now lives.
+
 ## 2026-12-10: kept folders after their review (branch kept-folders-fix: fast-first-sync 65d084f with kept-folders 5dab08f)
 
 The second reader's review of kept-folders (branch review-kept 0c01629,
