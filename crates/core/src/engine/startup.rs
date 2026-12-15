@@ -581,6 +581,15 @@ impl<S: Store> Engine<S> {
                 // or its put back, or a two-step rename, may be half done:
                 // their steps look before acting.
                 (OpKind::DeleteLocal | OpKind::MoveLocal, _) => true,
+                // A step aside whose name is in its row may have renamed
+                // the item and not recorded it: its step looks, and
+                // finishes the record (`op_aside_local`).
+                (OpKind::ConflictAsideLocal, _) if op.target_name.is_some() => true,
+                // A step aside on Hearth whose copy's name is in its row may
+                // have been made there and not recorded: its step finds the
+                // entry under that name and finishes the record
+                // (`op_aside_remote`).
+                (OpKind::ConflictAsideRemote, _) if op.target_name.is_some() => true,
                 // A circle carried through on Hearth is finished or undone,
                 // never dropped with a member under the transient name: its
                 // members are fetched by id before their next moves (R53
@@ -988,7 +997,8 @@ pub(super) const WINDOW_STATES: [OpState; 2] = [OpState::Swapping, OpState::Swap
 /// Whether an operation has begun a change on the disk that only its own
 /// steps can finish: dropping it would leave a file between two places
 /// (a download from its swap on, a removal from its rename on, a two-step
-/// rename half done). A resync keeps such an operation (R22 part 2).
+/// rename half done, a step aside from its rename on). A resync keeps such
+/// an operation (R22 part 2).
 pub(super) fn begun_on_disk(op: &crate::tree::OpRow) -> bool {
     match op.kind {
         OpKind::Download => matches!(
@@ -997,6 +1007,8 @@ pub(super) fn begun_on_disk(op: &crate::tree::OpRow) -> bool {
         ),
         OpKind::DeleteLocal => op.state != OpState::Planned,
         OpKind::MoveLocal => op.state == OpState::Transferring,
+        // The copy's name is written into the row just before the rename.
+        OpKind::ConflictAsideLocal => op.target_name.is_some(),
         _ => false,
     }
 }

@@ -9,6 +9,7 @@
 mod blocks;
 mod case_rules;
 mod cells;
+mod cut_matrix;
 mod delta_review;
 mod delta_review4;
 mod delta_review5;

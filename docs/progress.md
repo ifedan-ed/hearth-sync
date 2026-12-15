@@ -2,6 +2,89 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: every act on the disk cut on purpose (branch engine-cuts, on engine-reliable)
+
+The plan's second piece (docs/plans/engine-reliable.md,
+docs/decisions.md 2026-12-15). Built against the contract at the
+`CONTRACT` pin (unchanged). No public type of the core changed.
+
+- `tests::cut_matrix` (crates/core/src/tests/cut_matrix.rs): 15 scenes
+  (16 since the review),
+  one for every way the engine changes the disk (a folder or a file
+  moved, renamed by case alone, a folder made, a file replaced, a file
+  or a folder deleted, and four where the person's change stands beside
+  Hearth's, so that an item steps aside or is looked at under a
+  temporary name), on four kinds of volume (with and without birth
+  times, numbers reused on both; the two that fold case). Each scene
+  runs uncut, then with every call of the disk failing in turn (the
+  same engine going on, and a new one started), and with the engine
+  stopped at every write to its store (as a process killed, and as a
+  power cut that loses what was not flushed). Every run must end as the
+  uncut run: the same files on both sides, the same listings, and no
+  request that removes, moves or makes anything on Hearth that the
+  uncut run did not send.
+- What it finds on main 478b5df: E90 again (16 of 3,880 call cuts, 8 of
+  3,214 stops, all on the volume without birth times), and one new
+  fault of the same kind, in a step aside: the copy's rename cut after
+  the rename and before its record is renamed a second time when the
+  step is tried again, so the copy ends under a second name and no
+  conflict is recorded (4 call cuts, one per volume; nothing lost).
+- The fix, by E90's rule: the copy's name is written into the
+  operation's row before the rename (`op_aside_local`), the step
+  finishes its record from the row (`aside_already_made`,
+  `aside_record`), a start and a resync keep such an operation
+  (`start_recover`, `begun_on_disk`), and the read's journal rule knows
+  it (`moved_here_by_the_journal`). The matrix is its regression test.
+- AGENTS.md has the rule for whoever adds a step that changes the disk.
+- On the test machine, at the head with engine-reliable's answered
+  review merged in: both matrices pass (every call failing, then news
+  of everything, a start, or no news before the retry; every write
+  stopped, as a kill and as a power cut); core 1,067 passed, 6 ignored;
+  clippy on the workspace and fmt clean. Before that merge: the
+  simulator's tests with the model all passed and quick 0 to 199 had 0
+  failed, no difference from its list; a fresh range, 121000 to 121399,
+  fails ten seeds (121011, 121017, 121019, 121055, 121099, 121122,
+  121171, 121190, 121350, 121373), the same ten with the same findings
+  on main 2926cf3 run beside it, so this branch changes no outcome
+  there; they are older, not classed. The simulator's sets are run
+  again on the merged head before its reading.
+- After engine-reliable merged (main 5a63096, which is in this branch;
+  the code under test is the same as at bb06fe4, the merge after it
+  brought documents only), on the test machine: both matrices pass,
+  fmt and clippy clean, core 1,068 passed (6 ignored), the simulator's
+  tests with the model all passed, quick 0 to 199, 0 failed, no
+  difference from its list. A fresh range, 136000 to 136399: 6 of 400
+  fail (136025, 136140, 136209, 136287, 136352, 136381), the same six
+  with the same findings and the same count of engine steps (192,676)
+  on main 5a63096 run beside it: this branch changes no outcome there.
+  They are older, not classed yet.
+- The second reader did not approve it
+  (docs/reviews/2026-12-15-engine-cuts.md; answered in the file beside
+  it): the matrix did not compare the conflicts, two parts of the fix
+  were held by no run, and its power cut lost names only. All three
+  are done. The matrix now compares the folders, the recorded
+  conflicts and the recovered files as well; it has a sixteenth scene
+  (an empty folder that steps aside); its power cut loses unflushed
+  content (the test kit's disk) and any suffix of the store's pending
+  batches. With the conflicts compared it found two more faults of
+  the branch's own kind, both fixed: a download's conflict copy, and a
+  step aside made on Hearth, each left with no conflict recorded after
+  a cut between the act and its record (I9; nothing lost). Seven
+  changes of the engine were tried against it, the review's five and
+  two more: each fails it. No public type of the core changed.
+  On the answered head, on the test machine: both matrices pass (7,020
+  call cuts, 8,703 stops), fmt and clippy clean, core 1,068 passed (6
+  ignored), the simulator's tests with the model all passed, quick 0
+  to 199, 0 failed, no difference from its list. A fresh range, 143000
+  to 143399: 4 of 400 fail (143094, 143189, 143213, 143267), the same
+  four with the same findings, engine steps (190,926) and requests on
+  main 5a63096 run beside it. Older, not classed.
+- Merged after the second reader's second reading approved it
+  (docs/reviews/2026-12-15-engine-cuts.md, "Second reading"): every
+  change it tried against the new matrix fails it, and its fresh
+  range, 144000 to 144399, fails the same seven seeds as main 5a63096
+  with the same lines and steps.
+
 ## 2026-12-15: E90, the journal as the witness of the engine's own renames (branch engine-reliable, merged)
 
 The engine and the desktop sync have a new owner (the coordinator's

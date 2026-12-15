@@ -3254,8 +3254,16 @@ impl<S: Store> Engine<S> {
         let mut b: Batch = Vec::new();
         let aside = match (old_meta, t.aside.clone()) {
             (None, Some(a)) => {
-                // Resumed after a crash between the conflict copy's rename
-                // and the commit: the scanner finds the copy as a new file.
+                // Resumed after a cut between the conflict copy's rename
+                // and its record (a stop, or a flush that failed): the
+                // row names the copy's place, written before the rename,
+                // so the record is finished from it
+                // (`conflict_copy_record_after_a_cut`). Left to the
+                // scanner, the copy was found as a new file and went up,
+                // but no conflict was recorded for the version that lost
+                // (I9; found by the cut matrix once it compared the
+                // conflicts).
+                b.extend(self.conflict_copy_record_after_a_cut(env, &op, &l, &a)?);
                 if let Some(p) = l.parent {
                     self.scan_queue.entry(p).or_insert(false);
                 }
@@ -3370,6 +3378,78 @@ impl<S: Store> Engine<S> {
             Err(e) => return fail(Fail::fs(&e)),
         }
         Ok(Outcome::Done(b))
+    }
+
+    /// The record of a replaced file's conflict copy whose rename to
+    /// `place` was made and whose record a cut lost: the copy's node (the
+    /// one a read gave it meanwhile, or a new one with the copy's picture
+    /// as the disk shows it now) and the conflict's row, as the uncut step
+    /// writes them. Nothing when the copy is not there any more (the
+    /// person took it away: there is no copy to record), or when the
+    /// conflict is recorded already.
+    fn conflict_copy_record_after_a_cut(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        l: &LocalRow,
+        place: &LocalPath,
+    ) -> EngineResult<Batch> {
+        let (Some(parent), Some(held)) = (l.parent, place.file_name().cloned()) else {
+            return Ok(Vec::new());
+        };
+        let Some(name) = held.as_str().map(to_nfc) else {
+            return Ok(Vec::new());
+        };
+        if self
+            .store
+            .conflicts()?
+            .iter()
+            .any(|c| c.node == op.node && c.name == name)
+        {
+            return Ok(Vec::new());
+        }
+        let found = match self.outside(env)?.fs.stat(place) {
+            Ok(Some(m)) if m.kind == crate::fs::EntryKind::File => m,
+            _ => return Ok(Vec::new()),
+        };
+        let hash = read_hash(self.outside(env)?, place, found.size, self.cfg.range_size).ok();
+        let key = key_of_str(&name, &self.cfg.volume);
+        let mut b = Vec::new();
+        let copy = if let Some(read) = self.store.local_child_by_key(parent, &key)? {
+            read
+        } else {
+            let copy = self.alloc_node();
+            let Some(rec) = self.rec(op.node)? else {
+                return Ok(Vec::new());
+            };
+            b.push(Write::PutNode(copy, rec.mount));
+            b.push(Write::PutLocal(LocalRow {
+                node: copy,
+                parent: Some(parent),
+                name: held,
+                key,
+                kind: Kind::File,
+                file_id: found.file_id,
+                size: found.size,
+                mtime_ns: found.mtime_ns,
+                ctime_ns: found.ctime_ns,
+                exec: found.exec,
+                hash,
+                birth_ns: found.birth_ns,
+            }));
+            b.push(Write::MarkDirty(copy));
+            copy
+        };
+        let id = self.alloc_conflict();
+        b.push(Write::PutConflict(ConflictRow {
+            id,
+            node: op.node,
+            copy,
+            hash,
+            name,
+            at_ns: env.clock.now_ns(),
+        }));
+        Ok(b)
     }
 
     /// The pictures' change when a download is in place: the new file's
@@ -5620,6 +5700,18 @@ impl<S: Store> Engine<S> {
 
     // ----- conflict copies (3.5.1) -----
 
+    /// A person's item steps aside under a conflict copy's name.
+    ///
+    /// The rename and its record are two things, so the name chosen is
+    /// written into the operation's row before the rename is asked (its
+    /// target; durable before the call, `Engine::outside`). A stop or a
+    /// failed call after the rename then leaves a row that says where the
+    /// item went, and the step finishes the record from it
+    /// (`aside_already_made`). Without that row a read after the cut took
+    /// the item under its new name for one the person had renamed, and
+    /// the step tried again renamed it a second time: the copy ended
+    /// under a second name and no conflict was recorded (found by
+    /// `tests::cut_matrix`; the same weakness as E90).
     fn op_aside_local(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
@@ -5633,6 +5725,9 @@ impl<S: Store> Engine<S> {
         let Some(dir) = path.parent() else {
             return fail(Fail::replan());
         };
+        if let Some(made) = self.aside_already_made(env, op, &l, &dir)? {
+            return self.aside_record(env, op, &l, None, &made);
+        }
         // The one look (`is_the_pictured_item`). Where the copy is
         // uploaded next, the upload reads the file and stops on content
         // that is not the picture's; where it never is (a share that
@@ -5652,15 +5747,85 @@ impl<S: Store> Engine<S> {
             return fail(Fail::new(Failure::Retry { after_s: None }));
         };
         let to = dir.join(&LocalName::from_str_nfc(&name));
+        // The name it goes to, in the journal before the rename.
+        let mut begun = op.clone();
+        begun.target_parent = Some(parent);
+        begun.target_name = Some(name);
+        self.commit(vec![Write::PutOp(begun.clone())])?;
         match looks::rename_looked(self.outside(env)?.fs, looked, &to) {
             Ok(()) => {}
             Err(FsError::Exists) => return fail(Fail::new(Failure::Retry { after_s: None })),
             Err(e) => return fail(Fail::fs(&e).rescan(Some(parent))),
         }
+        self.aside_record(env, &begun, &l, Some(&path), &to)
+    }
+
+    /// Where an earlier try of this step aside put the item, when its
+    /// rename was made and its record was not: the row names the copy's
+    /// name (`op_aside_local`), and the item itself
+    /// (`is_the_pictured_item_after_its_rename`) stands under it, with
+    /// nothing left at the name it had, or pictured there already by a
+    /// read that came between. `None` when no rename was made (no name in
+    /// the row, the item still at its name, or something else under the
+    /// copy's name): the step then runs from its look.
+    fn aside_already_made(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        l: &LocalRow,
+        dir: &LocalPath,
+    ) -> EngineResult<Option<LocalPath>> {
+        let (Some(folder), Some(name)) = (op.target_parent, &op.target_name) else {
+            return Ok(None);
+        };
+        if l.parent != Some(folder) {
+            return Ok(None);
+        }
+        let to = dir.join(&LocalName::from_str_nfc(name));
+        let key = key_of_str(name, &self.cfg.volume);
+        let pictured_there = l.key == key;
+        if !pictured_there {
+            // Still pictured at its old name: the rename was made only if
+            // nothing is there now. And a read that took what stands
+            // under the copy's name for another item has given it a
+            // picture of its own: two pictures never take one name, so
+            // the step runs from its look and that read's answer stands.
+            let old = dir.join(&l.name);
+            if !matches!(self.outside(env)?.fs.stat(&old), Ok(None))
+                || self.store.local_child_by_key(folder, &key)?.is_some()
+            {
+                return Ok(None);
+            }
+        }
+        let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten() else {
+            return Ok(None);
+        };
+        Ok(self
+            .is_the_pictured_item_after_its_rename(env, l, &to, &m)?
+            .then_some(to))
+    }
+
+    /// The record of a step aside whose rename is made: the item's
+    /// picture under the copy's name and the conflict's row, once the
+    /// rename is durable. `from` is the name it left, when this step made
+    /// the rename; after a cut it is not known any more (a read may have
+    /// moved the picture already), and a folder is then read through
+    /// instead of following the watcher's news of its old name.
+    fn aside_record(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        l: &LocalRow,
+        from: Option<&LocalPath>,
+        to: &LocalPath,
+    ) -> EngineResult<Outcome> {
+        let (Some(parent), Some(name)) = (l.parent, op.target_name.clone()) else {
+            return fail(Fail::replan());
+        };
         // Not yet recorded under its new name: a failed flush leaves the
-        // node at its old name in the store, and the scan finds the file
-        // where it is (E28).
-        if let Err(e) = flush_rename(self.outside(env)?, &path, &to) {
+        // node at its old name in the store, and the operation's row says
+        // where the item is (E28).
+        if let Err(e) = flush_rename(self.outside(env)?, from.unwrap_or(to), to) {
             return fail(Fail::fs(&e).rescan(Some(parent)));
         }
         let mut nl = l.clone();
@@ -5669,7 +5834,7 @@ impl<S: Store> Engine<S> {
         // Unless the look after the rename shows a birth time, the
         // folder is one known by its number alone.
         let mut found_birth = None;
-        if let Ok(Some(m)) = self.outside(env)?.fs.stat(&to) {
+        if let Ok(Some(m)) = self.outside(env)?.fs.stat(to) {
             nl.ctime_ns = m.ctime_ns;
             nl.mtime_ns = m.mtime_ns;
             nl.file_id = m.file_id;
@@ -5678,12 +5843,17 @@ impl<S: Store> Engine<S> {
             }
             found_birth = m.birth_ns;
         }
-        hash_only_for_what_it_was_read_from(&l, &mut nl);
-        self.read_a_folder_known_by_its_number_alone(&l, found_birth);
+        hash_only_for_what_it_was_read_from(l, &mut nl);
+        self.read_a_folder_known_by_its_number_alone(l, found_birth);
         if l.kind == Kind::Folder {
-            // News of a change in it told under its old name is read
-            // where it is now (`moved`).
-            self.note_folder_moved_by_the_engine(&path, op.node);
+            match from {
+                // News of a change in it told under its old name is read
+                // where it is now (`moved`).
+                Some(from) => self.note_folder_moved_by_the_engine(from, op.node),
+                None => {
+                    self.scan_queue.insert(op.node, true);
+                }
+            }
         }
         let cid = self.alloc_conflict();
         let copy_hash = nl.hash;
@@ -5707,6 +5877,38 @@ impl<S: Store> Engine<S> {
         let Some(r) = rec.remote.clone() else {
             return fail(Fail::replan());
         };
+        // The rename was asked for before and its record was lost (a stop
+        // between Hearth's answer and the batch that records it), and
+        // Hearth holds the entry under the copy's name, which the row
+        // names: by this step's own request, whose answer or whose echo
+        // in the feed put it into the picture. The record is finished
+        // from the row. Without it the file stood under its conflict
+        // copy's name on every device and no conflict was recorded for
+        // it (I9; found by the cut matrix once it compared the
+        // conflicts).
+        if let Some(asked) = &op.target_name
+            && r.name == *asked
+        {
+            let mut b = Vec::new();
+            let recorded = self
+                .store
+                .conflicts()?
+                .iter()
+                .any(|c| c.copy == op.node && c.name == *asked);
+            if !recorded {
+                let cid = self.alloc_conflict();
+                b.push(Write::PutConflict(ConflictRow {
+                    id: cid,
+                    node: op.node,
+                    copy: op.node,
+                    hash: r.hash,
+                    name: asked.clone(),
+                    at_ns: env.clock.now_ns(),
+                }));
+            }
+            b.push(Write::MarkDirty(op.node));
+            return Ok(Outcome::Done(b));
+        }
         let (Some(parent), Some(cond)) = (r.parent.clone(), file_condition(op.condition.as_ref()))
         else {
             return fail(Fail::replan());
@@ -5741,6 +5943,15 @@ impl<S: Store> Engine<S> {
         let Some(name) = name else {
             return fail(Fail::new(Failure::Retry { after_s: None }));
         };
+        // The copy's name goes into the row before the request, as a
+        // step aside on the disk writes it before its rename: the row is
+        // durable before the request leaves (`outside`), and says after a
+        // cut what this step asked Hearth for.
+        if op.target_name.as_deref() != Some(name.as_str()) {
+            let mut named = op.clone();
+            named.target_name = Some(name.clone());
+            self.commit(vec![Write::PutOp(named)])?;
+        }
         let req = MoveRequest {
             parent,
             name: name.clone(),
