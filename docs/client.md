@@ -116,6 +116,48 @@ A hint is never a fact: the engine reads the folder. The watcher needs
 `/proc` mounted (a folder that is already open is watched through
 `/proc/self/fd`).
 
+## crates/fs on Windows
+
+`WindowsFs` is the core's `Fs` on an NTFS folder, `windows::Watcher` its
+hints. What it keeps, beside what the Linux layer keeps:
+
+- Every item is reached by one name relative to an open folder, through
+  the system's own calls (`NtCreateFile` with a root handle), never by a
+  whole path. A reparse point (a symbolic link, a junction, a mount
+  point) or another volume on the way ends the walk as "not a folder";
+  at the last name it is reported as a link or `Special` and never
+  followed. No path is rewritten by Win32 (device names, trailing dots
+  and spaces) or limited to 260 units; the system's own limit of a whole
+  path (32,767 units) answers as a name the volume cannot hold.
+- The root is one folder, held open sharing everything (the person can
+  still move or remove it): another folder at its path, or the folder
+  being removed, answers `RootUnavailable` until `write_marker` or
+  `look_again`, as on Linux.
+- The engine's swap is `windows::swap` (docs/core-design.md, "The swap
+  on Windows"), and the engine's temporary folder is repaired before the
+  first call. Only NTFS (or a volume that measures the same) is accepted
+  by the probe.
+- Names the engine makes are names every Windows program can open: `CON`,
+  `name.`, `name `, `a:b` and the like are refused (`NameNotHoldable`,
+  listed). Names compare as NTFS compares them (case folded, two Unicode
+  forms two names) and keep their case. Names are WTF-8 to the engine.
+- A file another program holds without sharing what the engine needs
+  (a read, a write, the swap's deletion), or a byte range it locked, is
+  `InUse`; the engine tries it again (3.10).
+- `may_write_in` opens the folder asking to add a file, add a folder and
+  delete a child: the folder's ACL and a read-only volume answer, and
+  nothing is written.
+- `set_meta` sets the modification time (100 ns steps); there is no
+  execute bit. Hidden and system files sync as any file; the attribute is
+  not carried. `.hearthsync` is made hidden.
+- Reparse points that are not links (cloud-file placeholders, dedup,
+  WOF compression) are `Special` and skipped.
+- The watcher is one `ReadDirectoryChangesW` on the root for the whole
+  tree, read into 64 KiB: no per-folder watches, so `Limit` and
+  `Unwatched` are never told; a batch the system lost is `Overflow` at
+  once; a folder renamed in the quiet period carries its hints; the root
+  removed is told at once, moved within `root_check`.
+
 ## crates/remote: Hearth over HTTP
 
 `HttpRemote` is the core's `Remote`: one method, one request of the
@@ -304,7 +346,9 @@ state database: crates/cli/src/host/tests.rs.
 
 ## Not built
 
-- macOS and Windows.
+- macOS.
+- On Windows: a symbolic link's target in the problem list (shown empty);
+  flushing many files in parallel (one after another today).
 - Mirroring a read-only share as read-only modes on disk.
 - Noticing a network change (the client finds a dead connection by its
   time-outs).

@@ -2,6 +2,67 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-15: The swap on Windows, and the Windows file layer (branch windows)
+
+The engine replaces a file by a download with `Fs::exchange`, an atomic
+swap of two names; Windows has none. Decided (the coordinator agreed,
+2026-12-15): a hard link and a POSIX replace, in three calls of the
+system's own file layer, with a repair at the next start for a process
+that died between them (docs/core-design.md, "The swap on Windows").
+
+- Why not `ReplaceFileW`: it moves the replaced file to its backup name
+  and then the replacement onto the name, so the name is missing in
+  between, and some of its documented failures
+  (`ERROR_UNABLE_TO_MOVE_REPLACEMENT_2`) leave it missing. It also copies
+  the replaced file's attributes and streams onto the replacement, which
+  is not what Hearth sent. Rejected.
+- Why not two renames (the old file away, the new one in): the person's
+  name would be missing for a moment, and missing for good after a death
+  at that moment. Rejected, also as a fallback for FAT and exFAT.
+- Why the POSIX replace: it takes a taken name over in one step of
+  NTFS's log, and it works while another program holds the replaced file
+  open sharing deletion (that program keeps its file, which the engine
+  then examines under the temporary name, as on Linux). A program that
+  holds it without sharing deletion (Word) is met before anything moves:
+  the swap first opens the person's file asking for deletion, which fails
+  at once with a sharing violation (`InUse`), and holds it to the end.
+- Why the hard link: the replaced file must stay whole under the
+  temporary name (I2, R24), and the link puts it there before the replace
+  without a copy and without a moment where it is under no name.
+- FAT, exFAT and shares that refuse the link or the POSIX rename are
+  refused at set-up by the probe, with words for the person ("sync needs
+  a folder on an NTFS drive"), as Dropbox and OneDrive require NTFS. A
+  swap or a no-replace rename not measured is now refused like any fact
+  the rules need (`VolumeRules::from_facts`); `Moved::NotAsked` and
+  `WINDOWS_EXCHANGE_NOT_ASKED` are gone.
+- The Windows layer reaches every item by one name relative to an open
+  folder (`NtCreateFile` with a root handle), never by a whole path: no
+  link or mount on the way is followed (a reparse point, or another
+  volume, ends the walk as "not a folder", as `RESOLVE_NO_SYMLINKS |
+  RESOLVE_NO_XDEV` does on Linux), and no path is rewritten or limited by
+  Win32 (device names, trailing dots and spaces, 260 units). The real
+  limit measured on the runner's NTFS: 32,670 units below the root made,
+  the next folder refused as a name the volume cannot hold (the system
+  keeps an open file's full name within 32,767 units).
+- Names the engine makes are reachable by every Win32 program: `create`,
+  `mkdir` and a rename's target refuse `CON`, `name.`, `a:b` and their
+  kin (`NameNotHoldable`, listed), even though the NT layer could make
+  them. Names are WTF-8 bytes to the engine, so a name that is not valid
+  Unicode (a lone surrogate another program made) round-trips.
+- The change time is not read (`ctime_ns` 0, as before): the swap's link
+  and rename move it, and nothing of the engine's needs it.
+- A sharing violation on the engine's own temporary file is waited out
+  for half a second (antivirus scanners open a file just written for a
+  few milliseconds); one on the person's file is reported at once and
+  left to the engine's backoff.
+- Reparse points that are not links (cloud-file placeholders, dedup and
+  WOF-compressed files) are `Special`: their bytes are another program's
+  to hand out. Hidden and system files sync as any file (the attribute is
+  not carried); `.hearthsync` is made hidden.
+- The watcher is one `ReadDirectoryChangesW` on the root for the whole
+  tree: no per-folder watches, so no limit and nothing unwatched; a lost
+  batch is told as `Overflow` at once.
+
 ## 2026-12-10: Transfers advanced together: batches, parallel requests, grouped flushes (branch fast-first-sync)
 
 Maintainer approved the standard fix for a slow first sync of many small

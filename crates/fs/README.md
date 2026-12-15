@@ -5,7 +5,11 @@ resolved beneath the sync root without following a link or crossing a
 mount; the root folder is held open, so a folder removed and made
 again is never taken for it; files are put in place by one atomic
 rename that never replaces unseen; inotify gives hints of what
-changed, and says when it cannot. On Linux, macOS and Windows: the
+changed, and says when it cannot. On Windows (`windows`): the same over
+the system's own calls, one name at a time below the held root, names
+every Windows program can reach, the swap built from a hard link and a
+POSIX replace (repaired after a kill), and `ReadDirectoryChangesW` for
+hints. On Linux, macOS and Windows: the
 reading of one item's kind, file number, birth time, size and times
 (`identity`), and the set-up probe of the sync root's volume
 (`probe::probe(root)`), whose facts a host hands to the engine

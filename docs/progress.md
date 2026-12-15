@@ -2,6 +2,51 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: Windows: the swap, the file layer and the watcher (branch windows)
+
+Built against the contract at the `CONTRACT` pin (unchanged). The order
+of hearth-native's docs/plans/desktop.md (ask 5): the swap decision, the
+file layer, then the host's pipe and the end-to-end run.
+
+- The swap (docs/core-design.md, "The swap on Windows";
+  docs/decisions.md, 2026-12-15): a hard link of the replaced file to the
+  temporary name and a POSIX replace, with the person's file held asking
+  for deletion first; a repair of the engine's temporary folder at the
+  first call. `crates/fs/src/windows/{nt,swap}.rs`.
+- For the owners of the core (a public type of the core changed):
+  `volume::Moved::NotAsked` and `volume::WINDOWS_EXCHANGE_NOT_ASKED` are
+  gone; `VolumeRules::from_facts` refuses a swap or a no-replace rename
+  not measured (before, a swap not measured let a volume start), with
+  words for Windows' FAT and exFAT; `expected::ntfs()` measures the swap.
+  Tests: `volume::tests` (two refusals and `ntfs_swaps`).
+- `WindowsFs` (`crates/fs/src/windows/mod.rs`): every call one name
+  relative to an open folder; names Win32 cannot reach never made;
+  WTF-8 names; one conversion into `Meta` with the probe
+  (`identity::from_windows`). `windows::Watcher` on
+  `ReadDirectoryChangesW`. The hints' types moved to `crate::watch`
+  (`linux::watch` re-exports them).
+- Proved on GitHub's Windows runner (NTFS), workflow `windows` run
+  49480292210 on 3e8e84a: 41 passed (the swap's 15: each file whole with
+  its identity, 500 swaps while a reader looked at `b` 8,115 times and
+  never found it missing or partial, `InUse` with nothing moved for a
+  holder without shared deletion of either file, a holder with shared
+  deletion keeping the old file and its later save landing under the
+  temporary name, a scanner's short hold waited out and a long one
+  `InUse`, read-only refused, a process killed after each of the three
+  steps repaired to before or after, a kill after the link followed by a
+  save over the person's file; `WindowsFs`' 17; the watcher's 7; the
+  names' 3), the probe's real-disk tests (NTFS measured to swap, every
+  fact as expected), the identity tests (30), the core's volume tests
+  (35). Lints clean for Windows.
+- Not tested: a power cut (no runner can cut power; NTFS's log replays a
+  prefix, which the same repair covers); FAT, exFAT and a network share
+  (the refusal is the rules' test, not a real disk's); ReFS.
+- Next: the host on Windows (the named pipe with a descriptor that
+  admits the user alone, the home's ACL, the console's stop, the boot
+  clock), then the end-to-end run on the runner against a throwaway
+  Hearth, then hearth-native's Windows smoke test on the real host.
+- Not merged: waits for the second reader's review (AGENTS.md).
+
 ## 2026-12-15: the desktop host (branch desktop-host)
 
 What Hearth Desktop (hearth-native, docs/plans/desktop.md, asks 1, 3, 4
