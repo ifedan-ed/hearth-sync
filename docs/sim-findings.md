@@ -145,11 +145,24 @@ The range the third reader of E90 ran; the same five on main fcacdc6.
 - 133194 (the model, I10): an entry bearing one of the engine's names
   in a folder the device ignores (`Team/~$n2.docx/n5.hearthtmp`). E93's
   fault; it passes on the branches that hold E93.
-- 133277 (the model, I3 and I7): a move of a folder between two mounts
-  of the primary store sent with one mount's epoch where the model
-  expects both (plan 4.3). The world passes. To be read against the
-  contract's 8.1 before it is classed: if a move between mounts is to
-  carry both epochs, this is the engine's.
+- 133277 (the model, I3 and I7; 7 ops). Read against the contract
+  and replayed: not the engine's. Offline, a device's person moves a
+  folder inside home; Hearth meanwhile moves that folder into a team
+  folder. Back online the device sends its move before it has read the
+  feed, with the one epoch of the mount its plan read (home's), and
+  Hearth makes the move: the folder ends in home where the device's
+  person put it, on both sides. The model expects both mounts' epochs
+  on the request (I3) and the folder in the team folder (I7).
+  Contract 8.1 has this very case: a write names the epochs of the
+  storages its plan read, and a storage it touches without naming it
+  ("a file the device moves inside its home mount, which the web has
+  moved into a share") is judged by the write's ordinary conditions
+  only. So the I3 is the model's. What is left is a question for the
+  contract, not the engine: Hearth accepted a move planned before the
+  device knew of Hearth's own move of the same folder, because the
+  move's condition still held, so the later request won where the
+  plan's rule for a folder moved on both sides would have Hearth's
+  place win.
 - 133359 (the model, I7): content the model holds deleted by a person
   is on Hearth again, deep in a tree of folders. The family of 31159's
   open I7 (91050, 91451, 92319, 93158): the model's.
