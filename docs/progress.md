@@ -376,6 +376,47 @@ answers docs/reviews/2026-12-16-engine-folder-gone-answers.md.
   159399 adds four to class (159023, 159033, 159254, 159277), the same
   on main 8741582; 159033 stops the engine on a store constraint.
 
+## 2026-12-15: the 7-day soak again, from zero (branch soak-guard)
+
+The soak started 2026-12-10 (engine f6c2a91, Hearth 9bfe62098) ran 47
+rounds, every one equal to the script's record, memory, handles and
+database sizes flat. On 2026-12-12 at 17:02 (the bench machine's clock) its
+Postgres, Valkey and second machine (hs-e2e-pg-245137,
+hs-e2e-kv-245137, hearth-e2e-b-245636) were removed by hand during the
+clean-up of a 73 GB copy on the bench machine, taken for two-day-old test
+leftovers. The script saw it at its next reboot of b (17:11, "No such
+container") and stopped with exit 1. No out-of-memory kill, no reboot,
+no full disk, and no fault of the engine. Nothing told anyone for five
+days. Kept in ~/sync-soak-20261210 on the bench machine.
+
+- The run's containers are named after it and labelled (sync-soak-pg,
+  -kv, -b; `hearth.keep`), through with-hearth.sh's `HEARTH_E2E_NAME`
+  and sync_e2e.py's `--run-name`. The label `hearth-ci.slot` keeps
+  the bench runner's clean-up after a test-bed job (which removes unlabelled
+  containers made since that job began) off them.
+- tools/e2e/soak-run.sh launches it and writes `status` (running,
+  passed, failed; pid, start, end, commits); the run's folder is kept
+  at the end, so soak.csv survives a pass.
+- tools/e2e/soak-watch.py runs hourly on the coordinator's server
+  (sync-soak-watch.timer) and mails once, the way the backup alerts
+  do, on a failed, dead or stalled soak, a missing container, or a
+  machine silent for 6 hours; once on a pass. Its last look is in
+  MARKER-FILE. Tried on the bench machine with a
+  stand-in mailer: a 3-minute soak that passed (one mail), and one
+  whose Postgres was removed (one mail, not repeated). The SMTP login
+  of the real path was checked; no real mail was sent.
+- Hearth main now makes Documents, Music, Photos and Videos in every
+  new account (37c7a55da); the script refused that account as not
+  empty. At the first settle it now takes such empty top-level folders
+  into its record; a file or anything deeper still stops the run.
+- with-hearth.sh --build with a relative PROGRAM put the program
+  inside the sources and failed; the scratch folder is now absolute.
+
+Running now: engine main 09f758b, Hearth main 1e8e5a63a (snapshot
+130da68 in ~/sync-soak/hearth-src), from 2026-12-14 21:11:46 on the
+Dell's clock (2026-12-15 03:11 CET) to 2026-12-21 21:11:46 (2026-12-22
+03:11 CET).
+
 ## 2026-12-15: E96, a folder gone from under a step (branch engine-folder-gone, on engine-folder-keeps-name)
 
 From the range the third reader of E90 ran (133000 to 133399, classed
