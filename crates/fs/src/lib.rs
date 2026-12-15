@@ -53,3 +53,5 @@ pub mod identity;
 pub mod linux;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod probe;
+#[cfg(windows)]
+mod windows;

@@ -255,7 +255,7 @@ mod imp {
                 file.as_raw_handle(),
                 FileIdInfo,
                 (&raw mut id).cast(),
-                size_of::<FILE_ID_INFO>() as u32,
+                u32::try_from(size_of::<FILE_ID_INFO>()).unwrap_or(u32::MAX),
             )
         };
         if ok == 0 {

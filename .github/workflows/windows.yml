@@ -1,0 +1,29 @@
+# The Windows layer on a real NTFS volume, in minutes: lints of the
+# crates it touches for Windows, and their tests (the swap and its repair
+# after a kill, the file system, the probe's measured facts). The full
+# matrix stays in ci.yml; this one answers a Windows change quickly.
+name: windows
+
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup show active-toolchain
+      - name: Lints
+        run: cargo clippy -p hearth-sync-fs -p hearth-sync-core --all-targets --locked -- -D warnings
+      - name: The file layer's tests
+        shell: bash
+        run: cargo test -p hearth-sync-fs --locked --no-fail-fast -- --nocapture
+      - name: The volume rules of the core
+        shell: bash
+        run: cargo test -p hearth-sync-core --locked --lib -- volume

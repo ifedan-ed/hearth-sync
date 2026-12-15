@@ -273,7 +273,7 @@ mod imp {
     use std::os::windows::fs::OpenOptionsExt as _;
     use std::path::Path;
 
-    use hearth_sync_core::volume::{Moved, WINDOWS_EXCHANGE_NOT_ASKED};
+    use hearth_sync_core::volume::Moved;
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, MoveFileExW};
 
     /// A path as the zero-ended UTF-16 string the system's calls read.
@@ -299,12 +299,26 @@ mod imp {
         }
     }
 
-    /// Not asked: Windows has no atomic swap of two names, and the call
-    /// that is to stand for it is the Windows layer's choice, not made yet.
-    // The signature is the other systems': this one fails in no way.
-    #[allow(clippy::unnecessary_wraps)]
-    pub(super) fn exchange(_a: &Path, _b: &Path) -> io::Result<Moved> {
-        Ok(Moved::NotAsked(WINDOWS_EXCHANGE_NOT_ASKED.into()))
+    /// The engine's swap on Windows (`windows::swap`, docs/core-design.md,
+    /// "The swap on Windows"): the very call `Fs::exchange` makes, here on
+    /// two names of the scratch folder. A volume that does not offer one
+    /// of its calls (FAT and exFAT have no hard links; a share may refuse
+    /// the POSIX rename) answers "not available", and the engine's rules
+    /// refuse it.
+    pub(super) fn exchange(a: &Path, b: &Path) -> io::Result<Moved> {
+        let (Some(dir), Some(an), Some(bn)) = (a.parent(), a.file_name(), b.file_name()) else {
+            return Err(io::Error::other("the probe's names have no folder"));
+        };
+        let folder = crate::windows::open_folder(dir)?;
+        let an: Vec<u16> = an.encode_wide().collect();
+        let bn: Vec<u16> = bn.encode_wide().collect();
+        match crate::windows::swap::exchange(&folder, &an, &folder, &bn) {
+            Ok(()) => Ok(Moved::Done),
+            Err(crate::windows::swap::Failed::Step(st)) if st.is_not_offered() => {
+                Ok(Moved::NotAvailable)
+            }
+            Err(f) => Err(io::Error::other(format!("{:?}", f.to_fs()))),
+        }
     }
 
     /// The item opened with the right to change its attributes

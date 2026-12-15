@@ -102,6 +102,23 @@ fn a_volume_the_rules_cannot_describe_is_refused_naming_the_fact() {
         refused_for(|f| f.exchange = Fact::Measured(false)),
         "exchange"
     );
+    // Every file layer asks both since Windows' swap (2026-12-15): one
+    // not measured is refused, never let through as before.
+    assert_eq!(
+        refused_for(|f| f.exchange = Fact::NotMeasured("not asked".into())),
+        "exchange"
+    );
+    assert_eq!(
+        refused_for(|f| f.rename_noreplace = Fact::NotMeasured("not asked".into())),
+        "rename_noreplace"
+    );
+}
+
+/// NTFS's expected facts say the swap works, as the GitHub runner's NTFS
+/// measures (crates/fs/tests/real_disk_probe.rs).
+#[test]
+fn ntfs_swaps() {
+    assert_eq!(expected::ntfs().exchange, Fact::Measured(true));
 }
 
 /// Windows' names are refused as soon as any one of them is not kept as

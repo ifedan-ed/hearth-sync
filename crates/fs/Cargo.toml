@@ -21,10 +21,20 @@ hearth-sync-core = { path = "../core" }
 rustix = { version = "1.1", features = ["fs", "event", "std"] }
 
 # Windows: the 128-bit file id (`FILE_ID_INFO`), which std does not
-# offer on a stable compiler, and `MoveFileExW` without replacing, the
-# rename the probe asks about.
+# offer on a stable compiler; `MoveFileExW` without replacing, the rename
+# the probe asks about; and the system's own file calls the swap is made
+# of (`NtCreateFile` relative to an open folder, the POSIX forms of
+# rename, link and delete, the folder listing with file ids: the `Wdk`
+# features), which std and Win32 do not offer.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
 
 # macOS: `renameatx_np` with `RENAME_EXCL` and `RENAME_SWAP`, the calls
 # the probe asks whether the volume offers (std has neither); and, for the
