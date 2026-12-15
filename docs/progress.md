@@ -63,6 +63,21 @@ of release. This is its first piece. Built against the contract at the
   from its list. A fresh range on this head, 122000 to 122399: 4 of
   400 fail (122174, 122234, 122291, 122379), the same four with the
   same findings on main 2926cf3 run beside it; older, not classed.
+- The second reading (same file, "Second reading") accepted answers 1
+  to 5 and blocked on one new finding, 6: the hold of an item at its
+  move's target asked for the target folder's read at every settle, and
+  when that folder could not be listed the engine never rested and
+  synced nothing else. Fixed (`held_at_its_moves_target`,
+  docs/decisions.md): the read is asked once per missing note; while
+  the folder is listed as not readable or under a moving name the item
+  stays held and nothing is queued (the folder's slow timer reads it);
+  the hold comes before a full scan's confirmation too; after a read
+  that was made and left the item missing, the rules as they were
+  decide. Regression test
+  `e90_an_item_held_at_a_target_that_cannot_be_listed_is_neither_spun_on_nor_deleted`
+  (fails on a1b5482 with no rest in 200 steps; passes here, the five
+  E90 tests together). The test kit's disk has `unlistable` (a folder
+  whose listing alone is refused). No public type of the core changed.
 - Cost: none on the common path. The journal is asked, by node, only
   for a folder found under a known number at a new place whose identity
   the disk's readings could not prove (docs/decisions.md).

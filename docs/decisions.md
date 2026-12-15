@@ -34,6 +34,25 @@ the delete).
   of the folder left, alone, had the clock turn the engine's own rename
   into a delete on Hearth, for a file as for a folder (the review's
   finding 5).
+- That hold is bounded in the work it asks, not in time (the second
+  reading's finding 6; `held_at_its_moves_target`). The folder entered
+  is queued for a read once for each time the item is noted missing.
+  While that folder cannot be read (its listing refused, so it is
+  listed as not readable and read again on the slow timer; or under one
+  of the engine's moving names, read when it leaves it) the item stays
+  held and nothing is queued, so the engine rests and syncs everything
+  else. It stays held through a full scan too: a scan that could not
+  list that folder says nothing of what stands in it. After a read of
+  the folder that was made and left the item missing, the hold ends and
+  the quiet period and the full scan decide as before.
+  The fallback chosen is the safe side: while the look finds the item
+  at the target and the folder cannot be listed, no delete goes to
+  Hearth for it, however long; what it costs is that the move's record
+  waits for the folder to be readable, with the folder's own listing
+  saying why. Rejected: ending the hold when the folder is not
+  readable ("hold only while not listed"): the clock would then send
+  the delete of the engine's own rename, E90's fault, because of a
+  refused listing.
 - A file at the target is the moved file by its number and by its size
   and time, as a read knows a file at a new place (finding 3). A mount's
   folder noted gone from its old name is still the mount's at the

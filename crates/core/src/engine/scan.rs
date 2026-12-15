@@ -24,8 +24,15 @@
 //!
 //! An item that a move of the engine's own in the journal took to its
 //! target, and that stands there, is not confirmed gone by the quiet
-//! period: the folder it entered is read, and the read finds it
-//! (`moved_to_by_the_journal`).
+//! period, nor by a full scan: the folder it entered is read, once on
+//! the item's account, and the read finds it (`moved_to_by_the_journal`,
+//! `held_at_its_moves_target`). While that folder cannot be read (the
+//! disk refuses its listing, or it stands under one of the engine's
+//! moving names, which a read skips) the item stays held and nothing is
+//! queued: the folder is read again by the slow timer of unread folders,
+//! or when it leaves the moving name, and the engine rests meanwhile.
+//! After a read of that folder that was made and did not take the item,
+//! the read's answer stands and the two rules above decide as ever.
 //!
 //! When the index shows such a node (a pairing that the reads missed),
 //! the quiet rule does not decide: a full scan is queued and decides.
@@ -125,6 +132,24 @@ pub(super) struct Missing {
     /// `Engine::full_scans_begun` at that moment: a full scan with a
     /// higher number began after it went missing.
     pub(super) scans_begun: u64,
+    /// Whether the folder its own move in the journal took it into has
+    /// been queued for a read on this item's account
+    /// (`held_at_its_moves_target`): once per note, so that a read which
+    /// cannot be made, or does not find the item, is never asked for
+    /// again at every settle.
+    pub(super) entered_read: bool,
+}
+
+/// What `held_at_its_moves_target` says of an item read missing.
+enum HeldAtTarget {
+    /// Not held: the rules of the quiet period and the full scan decide.
+    No,
+    /// Held, and this folder, which it entered, is to be read now.
+    ReadNow(NodeId),
+    /// Held with nothing to do: the folder it entered is read by another
+    /// timer's turn (listed as not readable) or when it leaves the
+    /// engine's moving name.
+    Waiting,
 }
 
 impl<S: Store> Engine<S> {
@@ -246,6 +271,7 @@ impl<S: Store> Engine<S> {
         self.missing.entry(n).or_insert(Missing {
             since_ns: now,
             scans_begun,
+            entered_read: false,
         });
     }
 
@@ -1404,6 +1430,12 @@ impl<S: Store> Engine<S> {
     /// the mount stopped, listed, over the engine's own rename (the
     /// review of E90, finding 4). Found so, the folder is planned again
     /// and read through, as one found back at its own place is.
+    ///
+    /// A question with effects: for a folder noted gone and found here
+    /// it takes the note away, marks the node and queues its read. It is
+    /// asked only where finding the folder is to have those effects (the
+    /// read's journal rule, the move's step, the hold of `settle_missing`),
+    /// never just to see.
     pub(super) fn folder_the_engine_moved(
         &mut self,
         env: &mut Env<'_>,
@@ -1463,6 +1495,51 @@ impl<S: Store> Engine<S> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the missing item `n` is held from being confirmed gone
+    /// because it stands at the target of its own move in the journal
+    /// (`moved_to_by_the_journal`), and what is to be done for it now.
+    ///
+    /// The hold has a bound on the work it asks (the second reading of
+    /// E90, finding 6: asked at every settle, a folder whose listing the
+    /// disk refused was queued again for ever, and the engine never
+    /// rested nor synced anything else):
+    ///
+    /// - The folder entered is queued for a read once per missing note.
+    /// - While that folder is listed as not readable (`unread`) or stands
+    ///   under a moving name, nothing is queued: its read comes by the
+    ///   slow timer, a hint, or its leaving the moving name. The item
+    ///   stays held, since the look still finds it at the target: no
+    ///   delete goes to Hearth for the engine's own rename because a
+    ///   folder could not be listed. The folder's own listing says what
+    ///   is wrong (I10), and everything else syncs.
+    /// - After a read of that folder that was made and left the item
+    ///   missing, the hold ends: the read judged what stands at the
+    ///   target not to be this item, and the rules as they were decide.
+    fn held_at_its_moves_target(
+        &mut self,
+        env: &mut Env<'_>,
+        n: NodeId,
+    ) -> EngineResult<HeldAtTarget> {
+        let Some(folder) = self.moved_to_by_the_journal(env, n)? else {
+            return Ok(HeldAtTarget::No);
+        };
+        let under_a_moving_name = view::local_path(&self.store, folder)?.is_some_and(|dir| {
+            dir.0
+                .iter()
+                .any(|part| part.as_str().is_some_and(crate::names::is_moving_name))
+        });
+        if under_a_moving_name || self.unread.contains_key(&folder) {
+            return Ok(HeldAtTarget::Waiting);
+        }
+        match self.missing.get_mut(&n) {
+            Some(note) if !note.entered_read => {
+                note.entered_read = true;
+                Ok(HeldAtTarget::ReadNow(folder))
+            }
+            _ => Ok(HeldAtTarget::No),
+        }
     }
 
     /// Whether the folder of place `p`, the place of the known item `l`
@@ -1579,10 +1656,16 @@ impl<S: Store> Engine<S> {
             })
             .collect();
         for (n, scanned) in due {
+            match self.held_at_its_moves_target(env, n)? {
+                HeldAtTarget::ReadNow(folder) => {
+                    entered.push(folder);
+                    continue;
+                }
+                HeldAtTarget::Waiting => continue,
+                HeldAtTarget::No => {}
+            }
             if scanned {
                 gone.push(n);
-            } else if let Some(folder) = self.moved_to_by_the_journal(env, n)? {
-                entered.push(folder);
             } else if self.held_elsewhere(n)? {
                 undecided = true;
             } else {
