@@ -3853,6 +3853,14 @@ fn seed_286_companion_a_window_before_the_refusal_is_exact() {
 /// judged. The step that applies Hearth's delete to the renamed file is
 /// read against a synced tree without that content (the change made at
 /// the step before it and after): the removal is reported.
+///
+/// Since M34 (the simulator's seed 71061) I2 also reads the row the file
+/// stood for when its person renamed it, with the same content: a
+/// device may let go of the synced row of an entry Hearth deleted before
+/// it removes the renamed file, which is still that entry's synced file.
+/// So the file the step takes away is shown holding a content no row
+/// ever held, `c99` (in the snapshot before the step and in what the
+/// step began with): never recorded as synced, it is reported.
 #[test]
 fn seed_3852_companion_a_content_never_recorded_as_synced_is_judged() {
     let header = "device \"Lap\" ntfs +46800\n\
@@ -3881,8 +3889,25 @@ fn seed_3852_companion_a_content_never_recorded_as_synced_is_judged() {
             unrecord(d);
         }
     }
+    let never_synced = |d: &mut hearth_sync_model::trace::DeviceView| {
+        d.tree = edited(&d.tree, |t| {
+            t.entries.insert(
+                "d2/n4".into(),
+                Kind::File {
+                    hash: "c99".into(),
+                    mtime: 0,
+                },
+            );
+        });
+    };
+    if let Some(d) = t.steps[at - 1].after.devices.get_mut("Phone-1") {
+        never_synced(d);
+    }
+    if let Some(d) = t.steps[at].held.as_mut() {
+        never_synced(d);
+    }
     assert!(
-        reported(&t, Guarantee::I2, &format!("unsynced content {h}")),
+        reported(&t, Guarantee::I2, "unsynced content c99"),
         "{}",
         all_found(&t)
     );
@@ -26747,4 +26772,49 @@ settle
 fn seeds_66895_67303_a_second_spelling_syncs_its_content_through_the_pair() {
     passes_text(SEED_66895);
     passes_text(SEED_67303);
+}
+
+/// M35, the simulator's quick seed 71148 (I1, "content c0, which no
+/// person replaced or deleted, on Hearth or listed on a device"). A
+/// checker fault, in the settled outcome. Work makes `n6` with `c0`; the
+/// web writes `c8`, `c9`, `c0` again and `c10`. The first replace retired
+/// `c0` of `n6`, and the record of it ("a file is retired once however
+/// many people replace it") held the second `c0`, a new version of the
+/// same file, for retired already: the last replace retired nothing, and
+/// `c0` was looked for at the settled point. A content written into a
+/// file is a new version, which a later replace retires again. The twin:
+/// offline, the person deletes the synced `n1`, makes it again with the
+/// same content and deletes it again.
+const M35_SEED_71148: &str = r#"hearth-sync-scenario 2
+seed 71148
+device "Lap" apfs +0
+device "Work" apfs +0
+---
+"Work" create "n6" c0
+settle
+web edit "n6" c8
+web edit "n6" c9
+web edit "n6" c0
+web edit "n6" c10
+settle
+"#;
+
+const M35_TWIN_DELETED_TWICE: &str = r#"hearth-sync-scenario 2
+seed 71148
+device "Lap" ext4 +0
+---
+web create "n1" c0
+settle
+fault "Lap" offline
+"Lap" delete "n1"
+"Lap" create "n1" c0
+"Lap" delete "n1"
+fault "Lap" online
+settle
+"#;
+
+#[test]
+fn m35_seed_71148_content_written_again_is_a_new_version() {
+    passes_text(M35_SEED_71148);
+    passes_text(M35_TWIN_DELETED_TWICE);
 }

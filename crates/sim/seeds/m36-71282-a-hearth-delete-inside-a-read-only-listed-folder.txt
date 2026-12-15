@@ -1,7 +1,7 @@
 # found: quick seed 71282 (fresh range 71000-71399, simulator generator, shrunk), on main 478b5df: in a read-only share Lap adds a file to a synced folder; the web makes the folder a file; Lap keeps its folder listed and removes the synced file the web deleted inside it.
-# open: M36 (docs/sim-findings.md): the model alone; for the model's author.
-# outcome: I10 unsyncable items listed and untouched[Model] @"Team/n2.txt/p1"
-# status: open
+# fixed: M36 (docs/sim-findings.md), in the model's checkers on branch model-fix-71k; passes every judge.
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 2
 seed 71282
 hearth blocks
