@@ -1244,6 +1244,20 @@ impl<'a> Planner<'a> {
         }) {
             return Ok(Some(Filtered::InsideEngineName));
         }
+        // A folder above that the ignore rules leave out leaves this entry
+        // out with it, whatever its own name: nothing below an ignored
+        // folder is synced, so nothing there is listed either (R16). An
+        // entry bearing one of the engine's names in such a folder was
+        // listed `engine_name`, a listing inside what the device ignores
+        // (E93, the simulator's seed 90132: `.DS_Store/n2.hearthtmp`).
+        if let Some(above) = &parts
+            && !above.is_empty()
+        {
+            let refs: Vec<&str> = above.iter().map(String::as_str).collect();
+            if self.ignore.is_ignored(&refs, true) {
+                return Ok(Some(Filtered::Ignored));
+            }
+        }
         if self.engine_names.matches(&r.name, pn == self.root) {
             return Ok(Some(Filtered::EngineName));
         }

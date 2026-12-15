@@ -2,6 +2,30 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: listed below what the device leaves out (branch engine-listed-below, on engine-looks)
+
+The seeds of 90000 to 93999 that the hand-over left unread are classed
+(docs/sim-findings.md, "The seeds of 90000 to 93999 not read before"):
+91527 fixed as E92 (branch engine-listings), 90132 here, 90935 and
+90133 open for the listings piece, 90343 and 91805 one question for a
+ruling, 90757, 91100, 91405 and 91871 the model's, 91809 and 90556 the
+world judge's own, 90166 the contract's stated limit (a restore the
+guard never finds). Built against the contract at the `CONTRACT` pin
+(unchanged). No public type of the core changed.
+
+- E93 (quick seed 90132): an entry on Hearth bearing one of the
+  engine's names, in a folder the device ignores, was listed
+  `engine_name`. Hearth's side of an entry is now left out with an
+  ignored folder above it before its own name is judged
+  (`Planner::remote_filtered`). Regression test
+  `e93_an_engine_named_file_below_an_ignored_folder_is_not_listed`
+  (ext4's, APFS's and NTFS's rules; a file of that name where the
+  device does sync is still listed). The shrunk seed is archived
+  `fixed` and passes with the model (it fails on main 478b5df with
+  the listing); core 1,075 passed, 6 ignored. Clippy, fmt and the
+  simulator's sets run with the branch's set.
+- Not merged: it waits for the branches below it and its own reader.
+
 ## 2026-12-15: one answer to what a read holds at a name (branch engine-looks, on engine-listings)
 
 The plan's third piece (docs/plans/engine-reliable.md,

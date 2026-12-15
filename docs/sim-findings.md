@@ -34,7 +34,7 @@ What was observed, by class.
 
 The engine's:
 
-- 91527: fixed as E92 (above).
+- 91527: fixed as E92 (the next section).
 - 90935 (the world and the model, I10). The encryption policy is on.
   The person makes a folder at the top of home and, in it, two files
   whose names are one name on the device's volume (two spellings).
@@ -49,14 +49,16 @@ The engine's:
   is no longer what keeps it from syncing: a folder of the person's at
   a mount's place is to be listed `mount_place_taken`. Nothing is sent
   or lost. Open, for the listings piece.
-- 90132 (the model, I10; the world passes). Hearth holds a folder
-  `.DS_Store` with a file `n2.hearthtmp` in it. The device ignores the
-  folder and lists the file inside it, `engine_name`. The model holds
-  that what is outside sync by its name is in no listing; a file below
-  an ignored folder is not synced whatever its own name. Nothing is
-  sent or lost. Taken as the engine's (a listing below an ignored
-  folder), open, for the listings piece; the model's author may read
-  it otherwise.
+- 90132 (the model, I10; the world passes). Fixed as E93.
+  `seeds/e93-90132-a-file-below-an-ignored-folder-is-not-listed.txt`
+  (2 ops). Hearth holds a folder `.DS_Store` with a file `n2.hearthtmp`
+  in it. The device ignores the folder, brings nothing of it down, and
+  listed the file inside it, `engine_name`. A file below an ignored
+  folder is not synced whatever its own name, and what is outside sync
+  by the ignore rules is in no listing (R16). The device now lists
+  nothing there; a file of that name in a folder it does sync is
+  listed as before (R14). Regression test:
+  `e93_an_engine_named_file_below_an_ignored_folder_is_not_listed`.
 
 A ruling is asked for (two seeds, one question):
 
