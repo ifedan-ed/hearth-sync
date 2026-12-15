@@ -69,7 +69,7 @@ use hearth_sync_fs::probe::probe;
 use hearth_sync_remote::{FileTokenStore, HttpRemote, Origin, WaitGate, user_agent};
 use hearth_sync_store::SqliteStore;
 
-use crate::activity::{Activity, item_path};
+use crate::activity::{Activity, Paths};
 use crate::control::{self, Asked, LimitChange, Reply, Request};
 use crate::error::{CliError, CliResult, context};
 use crate::home::{Home, Settings, check_apart};
@@ -1492,6 +1492,7 @@ impl<S: Store> Host<S> {
     /// operation that has not started its transfer is not listed.
     fn transfers(&self, o: &Observation) -> Result<Vec<TransferLine>, Fault> {
         let store = self.engine()?.store();
+        let mut paths = Paths::new(store);
         let mut lines = Vec::new();
         for op in &o.ops {
             if lines.len() == TRANSFERS_SHOWN {
@@ -1511,7 +1512,7 @@ impl<S: Store> Host<S> {
                 // restart; the count is what this client knows it sent.
                 Direction::Up => t.done.saturating_mul(t.chunk_size),
             };
-            let Some(path) = item_path(store, op.node).map_err(Fault::Store)? else {
+            let Some(path) = paths.of(op.node).map_err(Fault::Store)? else {
                 continue;
             };
             lines.push(TransferLine {

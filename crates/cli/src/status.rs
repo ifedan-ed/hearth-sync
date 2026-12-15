@@ -186,9 +186,16 @@ pub(crate) struct StatusReport {
     /// Folders chosen as not synced that neither side has yet.
     pub(crate) exclude_pending: Vec<String>,
     /// The latest finished operations, newest first (at most
-    /// `ACTIVITY_KEPT`), since this client started.
+    /// `ACTIVITY_KEPT`), since this client started. A reply of a `run`
+    /// from before this field has none: `status` from a newer program
+    /// still reads it while the older service runs (the review of
+    /// 2026-12-15, finding 1); the `Option` fields beside it read as
+    /// none the same way.
+    #[serde(default)]
     pub(crate) activity: Vec<ActivityLine>,
-    /// Files whose content is under way (at most `TRANSFERS_SHOWN`).
+    /// Files whose content is under way (at most `TRANSFERS_SHOWN`); none
+    /// in a reply from before this field, as above.
+    #[serde(default)]
     pub(crate) transfers: Vec<TransferLine>,
     /// The upload limit in force, KiB a second; none: no limit.
     pub(crate) upload_kib: Option<u64>,
@@ -352,6 +359,26 @@ mod tests {
             upload_kib: None,
             download_kib: None,
         }
+    }
+
+    /// Finding 1 of the review of 2026-12-15: a `run` started from the
+    /// program before the desktop fields answers without them, and the
+    /// newer `status` reads that answer.
+    #[test]
+    fn finding_1_a_report_from_before_the_desktop_fields_is_read() {
+        let mut json = serde_json::to_value(report(State::UpToDate)).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        for key in [
+            "stop_kind",
+            "activity",
+            "transfers",
+            "upload_kib",
+            "download_kib",
+        ] {
+            assert!(fields.remove(key).is_some(), "{key}");
+        }
+        let old: StatusReport = serde_json::from_value(json).unwrap();
+        assert_eq!(old, report(State::UpToDate));
     }
 
     #[test]

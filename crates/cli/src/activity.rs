@@ -28,9 +28,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use hearth_sync_core::ids::{NodeId, OpId};
+use hearth_sync_core::ids::{MountId, NodeId, OpId};
 use hearth_sync_core::store::{Store, StoreResult};
-use hearth_sync_core::tree::{OpKind, OpRow, Subject};
+use hearth_sync_core::tree::{MountRow, OpKind, OpRow, Subject};
 use hearth_sync_core::view;
 
 use crate::status::{ACTIVITY_KEPT, ActivityKind, ActivityLine};
@@ -72,18 +72,48 @@ fn shown_as(kind: OpKind) -> Option<ActivityKind> {
     }
 }
 
-/// An item's path from the root as people read it: its place on disk,
-/// else where Hearth has it. None while neither is known.
-pub(crate) fn item_path(store: &dyn Store, node: NodeId) -> StoreResult<Option<String>> {
-    if let Some(p) = view::local_path(store, node)? {
-        return Ok(Some(p.display()));
+/// Items' paths from the root as people read them, for one look at the
+/// store: the place on disk, else where Hearth has the item. The mounts,
+/// needed only for the second, are read once per `Paths` and only when
+/// first needed (the review of 2026-12-15, finding 5).
+pub(crate) struct Paths<'a> {
+    store: &'a dyn Store,
+    mounts: Option<BTreeMap<MountId, MountRow>>,
+}
+
+impl<'a> Paths<'a> {
+    /// Paths read from `store`.
+    pub(crate) fn new(store: &'a dyn Store) -> Paths<'a> {
+        Paths {
+            store,
+            mounts: None,
+        }
     }
-    let mounts: BTreeMap<_, _> = store
-        .mounts()?
-        .into_iter()
-        .map(|m| (m.id.clone(), m))
-        .collect();
-    Ok(view::remote_path(store, &mounts, node)?.map(|parts| parts.join("/")))
+
+    /// The path of `node`; none while neither side's is known.
+    ///
+    /// # Errors
+    ///
+    /// The store's, from its reads.
+    pub(crate) fn of(&mut self, node: NodeId) -> StoreResult<Option<String>> {
+        if let Some(p) = view::local_path(self.store, node)? {
+            return Ok(Some(p.display()));
+        }
+        if self.mounts.is_none() {
+            self.mounts = Some(
+                self.store
+                    .mounts()?
+                    .into_iter()
+                    .map(|m| (m.id.clone(), m))
+                    .collect(),
+            );
+        }
+        // Set just above; the `else` is never taken.
+        let Some(mounts) = self.mounts.as_ref() else {
+            return Ok(None);
+        };
+        Ok(view::remote_path(self.store, mounts, node)?.map(|parts| parts.join("/")))
+    }
 }
 
 impl Activity {
@@ -102,6 +132,7 @@ impl Activity {
     /// next look sees the same.
     pub(crate) fn look(&mut self, store: &dyn Store, now_s: i64) -> StoreResult<()> {
         let ops = store.ops()?;
+        let mut paths = Paths::new(store);
         let now: HashSet<OpId> = ops.iter().map(|o| o.id).collect();
         // Ended since the last look, lowest id (the oldest) first, so that
         // the newest lands on top.
@@ -114,7 +145,7 @@ impl Activity {
         ended.sort_unstable();
         for id in ended {
             if let Some(seen) = self.seen.remove(&id)
-                && let Some(line) = finished(store, &seen, now_s)?
+                && let Some(line) = finished(store, &mut paths, &seen, now_s)?
             {
                 self.push(line);
             }
@@ -123,7 +154,7 @@ impl Activity {
             if self.seen.contains_key(&op.id) {
                 continue;
             }
-            if let Some(seen) = first_sight(store, op)? {
+            if let Some(seen) = first_sight(&mut paths, op)? {
                 self.seen.insert(op.id, seen);
             }
         }
@@ -139,7 +170,7 @@ impl Activity {
 
 /// What is kept of an operation seen for the first time; none for a kind
 /// that is not shown.
-fn first_sight(store: &dyn Store, op: &OpRow) -> StoreResult<Option<Seen>> {
+fn first_sight(paths: &mut Paths<'_>, op: &OpRow) -> StoreResult<Option<Seen>> {
     if shown_as(op.kind).is_none() {
         return Ok(None);
     }
@@ -147,13 +178,18 @@ fn first_sight(store: &dyn Store, op: &OpRow) -> StoreResult<Option<Seen>> {
         kind: op.kind,
         node: op.node,
         hash: op.expect_hash,
-        path: item_path(store, op.node)?,
+        path: paths.of(op.node)?,
     }))
 }
 
 /// The line for an operation that left the journal, if its effect is in
 /// place (see the module's text); none otherwise.
-fn finished(store: &dyn Store, seen: &Seen, now_s: i64) -> StoreResult<Option<ActivityLine>> {
+fn finished(
+    store: &dyn Store,
+    paths: &mut Paths<'_>,
+    seen: &Seen,
+    now_s: i64,
+) -> StoreResult<Option<ActivityLine>> {
     let Some(kind) = shown_as(seen.kind) else {
         return Ok(None);
     };
@@ -190,7 +226,7 @@ fn finished(store: &dyn Store, seen: &Seen, now_s: i64) -> StoreResult<Option<Ac
     // its new one); a removal keeps the path it had.
     let path = match kind {
         ActivityKind::Removed => seen.path.clone(),
-        _ => item_path(store, seen.node)?.or_else(|| seen.path.clone()),
+        _ => paths.of(seen.node)?.or_else(|| seen.path.clone()),
     };
     Ok(path.map(|path| ActivityLine {
         path,

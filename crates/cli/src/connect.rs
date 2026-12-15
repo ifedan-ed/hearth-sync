@@ -21,10 +21,14 @@
 //!   lives (docs/sync.md 4.6).
 //! - With `--events` (a desktop app drives the sign-in) standard output
 //!   carries JSON lines only, one `ConnectEvent` each, and the last line
-//!   is always a final one (`connected`, `denied`, `expired`, `failed`):
-//!   the app never has to guess from words how the sign-in ended. No
-//!   browser is opened by this program then; the app opens the page on
-//!   this same machine.
+//!   written is always a final one (`connected`, `denied`, `expired`,
+//!   `failed`): the app never has to guess from words how the sign-in
+//!   ended. When a line cannot be written the app is gone: nothing more
+//!   is written, and a sign-in not yet allowed ends there (exit 1); a
+//!   device already connected stays connected. No browser is opened by
+//!   this program then; the app opens the page on this same machine,
+//!   and only a page at the address of the server signed in to, for a
+//!   browser grant and a code grant alike.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -76,13 +80,19 @@ pub(crate) enum ConnectEvent {
     Failed { text: String },
 }
 
-/// Writes one event line. Standard output is the app's pipe; a line that
-/// cannot be written means the app is gone, and nothing is left to tell.
-fn tell(event: &ConnectEvent) {
-    // Serialising these plain enums cannot fail.
-    if let Ok(line) = serde_json::to_string(event) {
-        println!("{line}");
-    }
+/// Writes one event line to `out` (standard output, the app's pipe) and
+/// flushes it. A write that fails (the app closed the pipe: EPIPE, since
+/// a Rust program ignores SIGPIPE) is the caller's to act on, never a
+/// panic (the review of 2026-12-15, finding 3).
+fn tell(out: &mut impl std::io::Write, event: &ConnectEvent) -> std::io::Result<()> {
+    let line = serde_json::to_string(event).map_err(std::io::Error::other)?;
+    writeln!(out, "{line}")?;
+    out.flush()
+}
+
+/// `tell` on standard output.
+fn tell_stdout(event: &ConnectEvent) -> std::io::Result<()> {
+    tell(&mut std::io::stdout().lock(), event)
 }
 
 /// The device's name when none is given: the machine's host name.
@@ -123,11 +133,13 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
     if args.events {
         match &result {
             Ok(()) => {}
-            Err(Ended::Denied) => tell(&ConnectEvent::Denied),
-            Err(Ended::Expired(_)) => tell(&ConnectEvent::Expired),
-            Err(Ended::Failed(e)) => tell(&ConnectEvent::Failed {
+            // The last line; if the app is gone there is nobody to tell,
+            // and the exit code and standard error still say it.
+            Err(Ended::Denied) => drop(tell_stdout(&ConnectEvent::Denied)),
+            Err(Ended::Expired(_)) => drop(tell_stdout(&ConnectEvent::Expired)),
+            Err(Ended::Failed(e)) => drop(tell_stdout(&ConnectEvent::Failed {
                 text: e.to_string(),
-            }),
+            })),
         }
     }
     result.map_err(|e| match e {
@@ -233,10 +245,15 @@ fn connect_device(home: &Home, args: &ConnectArgs<'_>) -> Result<(), Ended> {
         transfers: None,
     })?;
     if args.events {
-        tell(&ConnectEvent::Connected {
+        let told = tell_stdout(&ConnectEvent::Connected {
             user: connected.username.clone(),
             device: connected.device_name.clone(),
         });
+        if let Err(e) = told {
+            // The token and the settings are stored: the device is
+            // connected whether or not the app heard it.
+            eprintln!("connected, but the app that asked was gone ({e})");
+        }
     } else {
         println!(
             "Connected as {} ({}). {} will be synced with their files.",
@@ -249,21 +266,37 @@ fn connect_device(home: &Home, args: &ConnectArgs<'_>) -> Result<(), Ended> {
     Ok(())
 }
 
-/// Hands the grant to the desktop app as its event. The page goes to the
-/// app on this machine, which opens it here; a browser grant's page is
-/// checked as it is before this program opens it itself.
+/// Hands the grant to the desktop app as its event.
 fn tell_grant(origin: &Origin, grant: &Grant) -> CliResult<()> {
-    let page = if grant.code.is_some() {
-        grant.verify_url.as_str()
-    } else {
-        browser_page(origin, &grant.verify_url)?
-    };
-    tell(&ConnectEvent::Grant {
-        verify_url: page.to_owned(),
-        code: grant.code.clone().unwrap_or_default(),
-        expires_in: grant.expires_in_s,
-    });
-    Ok(())
+    let event = grant_event(
+        origin,
+        &grant.verify_url,
+        grant.code.as_deref(),
+        grant.expires_in_s,
+    )?;
+    tell_stdout(&event).map_err(|e| {
+        CliError::new(format!(
+            "the app that started the sign-in is gone ({e}); nothing was connected"
+        ))
+    })
+}
+
+/// The `grant` event for a grant's page and code. The app opens the page
+/// on this machine (and shows a code grant's as a QR code), so the page
+/// is checked as before this program opens one itself, for both kinds of
+/// grant: what a server answers never chooses what a program here opens
+/// (the review of 2026-12-15, finding 2).
+fn grant_event(
+    origin: &Origin,
+    verify_url: &str,
+    code: Option<&str>,
+    expires_in: u64,
+) -> CliResult<ConnectEvent> {
+    Ok(ConnectEvent::Grant {
+        verify_url: browser_page(origin, verify_url)?.to_owned(),
+        code: code.unwrap_or_default().to_owned(),
+        expires_in,
+    })
 }
 
 /// Polls the grant at its interval until the person decided or its time
@@ -474,6 +507,49 @@ mod tests {
             line(ConnectEvent::Failed { text: "no".into() }),
             r#"{"event":"failed","text":"no"}"#
         );
+    }
+
+    /// Finding 2 of the review of 2026-12-15: a code grant's page went to
+    /// the app unchecked. Both kinds are held to the server's address.
+    #[test]
+    fn finding_2_the_app_is_handed_only_a_page_of_the_server() {
+        let origin = Origin::parse("https://hearth.example").unwrap();
+        let page = "https://hearth.example/connect/g_1";
+        for code in [None, Some("KXTR-4492")] {
+            let ConnectEvent::Grant {
+                verify_url,
+                code: c,
+                ..
+            } = grant_event(&origin, page, code, 600).unwrap()
+            else {
+                panic!("not a grant");
+            };
+            assert_eq!(
+                (verify_url.as_str(), c.as_str()),
+                (page, code.unwrap_or(""))
+            );
+            assert!(grant_event(&origin, "https://evil.test/connect/g_1", code, 600).is_err());
+        }
+    }
+
+    /// Finding 3 of the review of 2026-12-15: a closed pipe panicked.
+    /// A writer that refuses is an error to act on.
+    #[test]
+    fn finding_3_a_closed_pipe_is_an_error_not_a_panic() {
+        struct Closed;
+        impl std::io::Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        let e = tell(&mut Closed, &ConnectEvent::Denied).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+        let mut out = Vec::new();
+        tell(&mut out, &ConnectEvent::Denied).unwrap();
+        assert_eq!(out, b"{\"event\":\"denied\"}\n");
     }
 
     #[test]
