@@ -70,6 +70,7 @@ use hearth_sync_remote::{FileTokenStore, HttpRemote, Origin, WaitGate, user_agen
 use hearth_sync_store::SqliteStore;
 
 use crate::activity::{Activity, Paths};
+use crate::received::Received;
 use crate::control::{self, Asked, LimitChange, Reply, Request};
 use crate::error::{CliError, CliResult, context};
 use crate::home::{Home, Settings, check_apart};
@@ -570,6 +571,9 @@ pub(crate) struct Host<S: Store> {
     /// The operations finished since this client started, for `status`
     /// (`crate::activity`).
     activity: Activity,
+    /// The conflict copies other devices made that arrived here
+    /// (`crate::received`).
+    received: Received,
 }
 
 /// Runs the client in the foreground until it is stopped.
@@ -719,6 +723,7 @@ impl<S: Store> Host<S> {
             engine_transfers: hearth_sync_core::config::RECOMMENDED_PARALLEL_TRANSFERS,
             fresh_started_at: None,
             activity: Activity::default(),
+            received: Received::load(parts.home.dir()),
         };
         host.apply_limits();
         host.start_engine(false)
@@ -1414,6 +1419,12 @@ impl<S: Store> Host<S> {
                 hearth_sync_core::view::local_path(engine.store(), c.copy).map_err(Fault::Store)?;
             conflicts.push(path.map_or(c.name, |p| p.display()));
         }
+        // Beside the copies made here, those other devices made.
+        for path in self.received.listed(engine.store()).map_err(Fault::Store)? {
+            if !conflicts.contains(&path) {
+                conflicts.push(path);
+            }
+        }
         Ok(StatusReport {
             state,
             stopped,
@@ -1480,8 +1491,22 @@ impl<S: Store> Host<S> {
         let Some(engine) = self.engine.as_ref() else {
             return Ok(());
         };
-        match self.activity.look(engine.store(), now_s) {
-            Ok(()) => Ok(()),
+        let looked = self.activity.look(engine.store(), now_s).and_then(|downloads| {
+            let mut changed = false;
+            for (node, path) in downloads {
+                let name = path.rsplit('/').next().unwrap_or(&path);
+                changed |= self.received.note(node, name);
+            }
+            Ok(self.received.prune(engine.store())? || changed)
+        });
+        match looked {
+            Ok(true) => {
+                if let Err(e) = self.received.save() {
+                    log(&format!("the list of received conflict copies was not saved: {e}"));
+                }
+                Ok(())
+            }
+            Ok(false) => Ok(()),
             Err(e) => self.fresh_start(&e),
         }
     }

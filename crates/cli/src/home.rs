@@ -302,7 +302,12 @@ impl Home {
 
 /// The state database's files: the database and SQLite's two journal
 /// files beside it.
-const STATE_FILES: [&str; 3] = ["state.db", "state.db-wal", "state.db-shm"];
+const STATE_FILES: [&str; 4] = [
+    "state.db",
+    "state.db-wal",
+    "state.db-shm",
+    crate::received::FILE,
+];
 
 /// Refuses a home inside the root or a root inside the home (both as the
 /// system resolves them).

@@ -170,7 +170,8 @@ pub(crate) struct StatusReport {
     pub(crate) in_flight: u64,
     pub(crate) mounts: Vec<MountLine>,
     pub(crate) problems: Vec<ProblemLine>,
-    /// Conflict copies made so far.
+    /// Conflict copies on this device: those this client made, then
+    /// those other devices made that arrived here (`crate::received`).
     pub(crate) conflicts: Vec<String>,
     /// Files a crash left under the engine's temporary names whose
     /// record was lost, kept in `.hearthsync/recovered/` and listed (R17,

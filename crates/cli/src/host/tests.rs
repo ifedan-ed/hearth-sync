@@ -1463,3 +1463,28 @@ fn the_report_carries_the_limits_in_force() {
     let report = rig.report();
     assert_eq!((report.upload_kib, report.download_kib), (Some(512), None));
 }
+
+/// A conflict copy another device made arrives as a new file; it is
+/// listed with the copies this client made, kept across a restart of the
+/// host, and leaves the list when it leaves the device.
+#[test]
+fn a_conflict_copy_made_elsewhere_is_listed_here_until_it_is_gone() {
+    let copy = "notes (conflict desktop, 2026-12-14 23.50.41).txt";
+    let mut remote = FakeRemote::new();
+    remote.client_write(&["notes.txt"], b"mine");
+    remote.client_write(&[copy], b"theirs");
+    let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
+    rig.settle();
+    assert_eq!(rig.report().conflicts, vec![copy.to_string()]);
+    // Kept in the home: a new host on the same home lists it at once.
+    let kept = Received::load(rig.home.dir());
+    assert_eq!(kept.listed(rig.engine().store()).unwrap(), vec![copy.to_string()]);
+    // Resolved on another device: removed there, then here.
+    rig.remote().client_delete(&[copy]);
+    rig.settle();
+    assert_eq!(rig.report().conflicts, Vec::<String>::new());
+    assert_eq!(
+        Received::load(rig.home.dir()).listed(rig.engine().store()).unwrap(),
+        Vec::<String>::new()
+    );
+}
