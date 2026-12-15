@@ -79,6 +79,32 @@ file layer, then the host's pipe and the end-to-end run.
   (core/crates/desktop/tests/live.rs) on Windows against the real host
   and a throwaway Hearth, and the MSIX with the real service in place of
   the stand-in, once this branch is on main (HEARTH_SYNC_REV).
+- Where it stands at the hand-over (2026-12-15, the owner changes; the
+  branch is pushed as it is, unfinished):
+  - Review answers: docs/reviews/2026-12-15-windows-answers.md answers
+    all seven findings; the re-reading has NOT been asked for yet.
+  - Runner proof: every test passed on the Windows runner (run
+    49496847849: fs 48, identity 30, probe 6, core volume 35, system 8,
+    remote 78, cli 55); the Windows lints had not run in that round (the
+    short-name step stopped them). The next round (49520669644) ran the
+    lints and found one, an item after statements in
+    crates/fs/src/windows/nt.rs (`take_folders_inheritance`); fixed in the
+    last commit but NOT yet run: a cross-check of crates/fs and
+    crates/system for Windows (Dell, `--target x86_64-pc-windows-msvc`)
+    was stopped unfinished, and lints after crates/fs (system, remote,
+    cli) have not been seen on Windows since. Linux: workspace clippy
+    clean and cli, remote, fs, system tests pass on the bench machine at a62ba4e.
+  - windows-e2e: ran and passed twice (runs 49494457082 and 49496847743:
+    basic, conflict with pause and resume, large, kill, network, signout,
+    two Windows devices against a throwaway Hearth in WSL). A third run
+    (round ci-core-665d46f8) was under way at the hand-over.
+  - Left: one more Windows round (lints of all five crates, tests, e2e);
+    then ask for the re-reading; merge; then hearth-native's live test
+    and MSIX on Windows against the real host (piece 5, not begun:
+    live.rs is `#![cfg(unix)]`, reads the control socket raw once, and
+    calls `python3`; HEARTH_SYNC_REV must name a main commit with this
+    branch). Hearth's docs/todo.md and docs/sync.md state line are not
+    yet updated for this branch.
 - Not merged: waits for the re-reading (AGENTS.md).
 
 ## 2026-12-15: the desktop host (branch desktop-host)

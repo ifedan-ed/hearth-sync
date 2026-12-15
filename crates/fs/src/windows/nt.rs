@@ -725,6 +725,8 @@ pub(crate) fn take_folders_inheritance(
     /// `OWNER_`, `GROUP_` and `DACL_SECURITY_INFORMATION`.
     const PARENT_PARTS: u32 = 0x1 | 0x2 | 0x4;
     const DACL: u32 = 0x4;
+    /// `SE_DACL_AUTO_INHERITED`, set with `SE_DACL_AUTO_INHERIT_REQ`.
+    const AUTO: u16 = 0x0100 | 0x0400;
     // These calls answer Win32's error numbers: a refusal is told as the
     // status the engine reads as one, anything else as a failure of its own.
     let last = || match std::io::Error::last_os_error().raw_os_error() {
@@ -791,10 +793,8 @@ pub(crate) fn take_folders_inheritance(
     if ok == 0 {
         return Err(last());
     }
-    // The list is marked as one that inherits (`SE_DACL_AUTO_INHERITED`,
-    // asked for with `SE_DACL_AUTO_INHERIT_REQ`), as a file made in the
-    // folder has it: a later change of the folder's list reaches it.
-    const AUTO: u16 = 0x0100 | 0x0400;
+    // The list is marked as one that inherits (`AUTO`), as a file made in
+    // the folder has it: a later change of the folder's list reaches it.
     // SAFETY: `made` is the valid, self-relative descriptor just made; the
     // two control bits are the ones the call may set.
     unsafe { windows_sys::Win32::Security::SetSecurityDescriptorControl(made, AUTO, AUTO) };
