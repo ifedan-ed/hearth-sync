@@ -41,11 +41,45 @@ file layer, then the host's pipe and the end-to-end run.
 - Not tested: a power cut (no runner can cut power; NTFS's log replays a
   prefix, which the same repair covers); FAT, exFAT and a network share
   (the refusal is the rules' test, not a real disk's); ReFS.
-- Next: the host on Windows (the named pipe with a descriptor that
-  admits the user alone, the home's ACL, the console's stop, the boot
-  clock), then the end-to-end run on the runner against a throwaway
-  Hearth, then hearth-native's Windows smoke test on the real host.
-- Not merged: waits for the second reader's review (AGENTS.md).
+- The second reading (docs/reviews/2026-12-15-windows.md) did not
+  approve: finding 1 blocked (a file put at the person's name during the
+  swap would lose it). All seven are fixed or answered in
+  docs/reviews/2026-12-15-windows-answers.md, each with its test on the
+  runner; the re-reading is asked for.
+- The host on Windows (piece 3): crates/system (new; Windows only: the
+  control pipe with a descriptor for the user alone and no remote
+  clients, the home's access list made and checked, the console's stop,
+  the boot clock and boot number); crates/cli builds on Windows (its
+  `system` module holds what differs; the pipe's name is the desktop
+  app's `link::pipe_name`); the token's file on Windows
+  (crates/remote/src/token_file.rs). docs/client.md, "The host on
+  Windows".
+- End to end on Windows (piece 4): .github/workflows/windows-e2e.yml.
+  Hearth built from the public mirror of its main (0d6ac0c8) on a Linux
+  runner; on the Windows runner the server, PostgreSQL 18 and Redis run
+  in WSL, and tools/e2e/sync_e2e.py (now runnable on Windows, with a new
+  `signout` stage) drives two Windows devices: run 49494457082 passed
+  basic (300 files and two upload sessions up, a tree back, churn,
+  renames and moves of a whole folder, restarts), conflict (both paused,
+  edited on both, resumed: both versions kept, 2 conflict copies), large
+  (a 64 MiB upload killed at 22 MiB, resumed with 42 MiB), kill (6 kills
+  while both wrote), network (6 cuts and stalls of a's line), signout.
+- Tests on the runner (run 49494456983 and the lint run after it): crates/fs 48
+  passed (the review's regressions among them), identity 30, probe 6,
+  core volume 35, system 8, remote 78, cli 55.
+- Found on the way, in crates/remote (another owner's): the test
+  `r28_a_wait_across_a_rotation_is_asked_anew_with_the_new_token` failed
+  on Windows every time: it checked the order in which two requests
+  reached the server, and the first goes out on a thread of its own,
+  slower on Windows than the rotation and the second wait. The test now
+  waits until the first has reached the server; the client is unchanged.
+  It had never run on Windows: main's Windows CI stopped at a clippy
+  error in crates/fs/src/identity.rs (fixed here).
+- Next: the re-reading; then hearth-native: its live test
+  (core/crates/desktop/tests/live.rs) on Windows against the real host
+  and a throwaway Hearth, and the MSIX with the real service in place of
+  the stand-in, once this branch is on main (HEARTH_SYNC_REV).
+- Not merged: waits for the re-reading (AGENTS.md).
 
 ## 2026-12-15: the desktop host (branch desktop-host)
 

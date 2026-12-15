@@ -108,4 +108,15 @@ same `own_name` the file layer's test proves.
 
 ## Proof runs
 
-Filled in below when the runs are done.
+- GitHub workflow `windows`, run 49494456983 (mirror branch
+  ci-core-22b99170, branch head 22b9917): crates/fs 48 passed, 1
+  ignored (the crash tests' child): every test named above passed, with
+  short names on for C: and D: (the test printed `REPORT~1.TXT`,
+  `AFOLDE~1`); the 500-swap reader test (8,031 looks, none missing or
+  partial); the deep-path test (270 folders, 32,670 units, the next
+  refused `NameNotHoldable`); probe 6, identity 30, core volume 35.
+- The same with the lints run (the run after it; its short-name step's
+  `query` had ended that step with an exit code and skipped the lints):
+  see docs/progress.md.
+- End to end on Windows with the same code: workflow `windows-e2e`, run
+  49494457082 (docs/progress.md has what it did): passed.

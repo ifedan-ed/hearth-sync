@@ -646,8 +646,10 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
         }),
     })
     .and_then(|mut host| host.run());
+    // The socket's file goes with the client (a pipe goes by itself).
     #[cfg(target_os = "linux")]
-    if let crate::system::Endpoint::Socket(path) = home.endpoint() {
+    {
+        let crate::system::Endpoint::Socket(path) = home.endpoint();
         let _ = std::fs::remove_file(path);
     }
     log("stopped");
