@@ -152,15 +152,13 @@ pub(crate) fn win32_reachable(units: &[u16]) -> bool {
 /// more than one letter, as `ß`, stays itself, as NTFS's table keeps it).
 pub(crate) fn same_name(a: &[u16], b: &[u16]) -> bool {
     let up = |u: u16| -> u16 {
-        char::from_u32(u32::from(u))
-            .map(|c| {
-                let mut it = c.to_uppercase();
-                match (it.next(), it.next()) {
-                    (Some(one), None) => u16::try_from(u32::from(one)).unwrap_or(u),
-                    _ => u,
-                }
-            })
-            .unwrap_or(u)
+        char::from_u32(u32::from(u)).map_or(u, |c| {
+            let mut it = c.to_uppercase();
+            match (it.next(), it.next()) {
+                (Some(one), None) => u16::try_from(u32::from(one)).unwrap_or(u),
+                _ => u,
+            }
+        })
     };
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| up(*x) == up(*y))
 }

@@ -1743,16 +1743,24 @@ Windows from three calls of the system's file layer, each on an open
 handle and a name relative to an open folder (crates/fs, module
 `windows::swap`):
 
-0. `b` is opened asking for deletion and sharing everything, and held
-   to the end. A program that holds the file without sharing deletion
-   (Word with a document open) makes this open fail at once with a
-   sharing violation: `InUse`, nothing moved. While it is held, no
-   program can open `b` in a way that would make step 3 fail. A
-   read-only `b` is refused here (`PermissionDenied`).
+0. `a` is opened (an antivirus scanner's short hold of the fresh
+   download waited out here, at most half a second), and given the
+   access list a file made in `b`'s folder gets there (a download made in
+   the temporary folder would otherwise carry that folder's).
 1. `a` is renamed to its swap name `x` (`a` + `.swapping`), never
    replacing: x = N, a free, b = O.
+   Then `b` is opened asking for deletion and sharing read and write but
+   not deletion, and held to the end of step 2. A program that holds the
+   file without sharing deletion (Word with a document open) makes this
+   open fail at once with a sharing violation: `InUse`, step 1 undone,
+   nothing moved. While it is held, no program can rename, remove or
+   replace `b` (each needs deletion of its name), so the file step 3
+   takes the name from is the one looked at; a program that holds it
+   sharing deletion goes on reading and writing it. A read-only `b` is
+   refused here (`PermissionDenied`).
 2. O is given the second name `a`, a hard link (`FileLinkInformationEx`):
-   x = N, a = b = O.
+   x = N, a = b = O. The hold of `b` ends (a POSIX replace of a file held
+   without shared deletion is refused, ours included).
 3. `x` is renamed onto `b` with `FILE_RENAME_FLAG_REPLACE_IF_EXISTS |
    FILE_RENAME_FLAG_POSIX_SEMANTICS` (`FileRenameInformationEx`): one
    step of NTFS's own log takes the name over. a = O, b = N.
@@ -1760,7 +1768,13 @@ handle and a name relative to an open folder (crates/fs, module
 The end is what an atomic swap gives: each file keeps its identity
 (file id), content and times; only the names changed hands. `b` names a
 whole file at every instant (O until step 3, N after), which is what I4
-and the person need. What differs from Linux's `RENAME_EXCHANGE` is
+and the person need. One moment is not closed: between the end of the
+hold and step 3, one call, a program could put another file at `b`
+(rename it there, or save by "old away, new in"), and that file would
+lose the name to the download with no copy. Linux's `RENAME_EXCHANGE`
+has no such moment (it takes whatever is at `b` and leaves it under the
+temporary name). Until the review of 2026-12-15 the hold shared
+deletion and the window was the whole call (finding 1). What differs from Linux's `RENAME_EXCHANGE` is
 only the engine's own temporary name `a`, which is free between steps
 1 and 2 (N is then at `x`); the engine never looks at it inside the
 call, and the repair below makes sure it never meets that state after a

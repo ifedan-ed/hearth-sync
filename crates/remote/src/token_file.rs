@@ -115,13 +115,15 @@ impl TokenStore for FileTokenStore {
 /// Options that make a file only its owner can read: mode 0600 (Unix);
 /// on Windows the folder's access list, which the file inherits.
 fn owner_only() -> OpenOptions {
-    let mut o = OpenOptions::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
+        let mut o = OpenOptions::new();
         o.mode(0o600);
+        o
     }
-    o
+    #[cfg(windows)]
+    OpenOptions::new()
 }
 
 /// Whether others than the owner may read the open file at `path`.

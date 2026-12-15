@@ -138,9 +138,30 @@ hints. What it keeps, beside what the Linux layer keeps:
   first call. Only NTFS (or a volume that measures the same) is accepted
   by the probe.
 - Names the engine makes are names every Windows program can open: `CON`,
-  `name.`, `name `, `a:b` and the like are refused (`NameNotHoldable`,
-  listed). Names compare as NTFS compares them (case folded, two Unicode
-  forms two names) and keep their case. Names are WTF-8 to the engine.
+  `CONIN$`, `name.`, `name `, `a:b` and the like are refused
+  (`NameNotHoldable`, listed). Names compare as NTFS compares them (case
+  folded, two Unicode forms two names) and keep their case. Names are
+  WTF-8 to the engine. A folder made case-sensitive
+  (`fsutil file setCaseSensitiveInfo`) is still opened case-insensitively,
+  as the probe measured the volume: two names there that differ in case
+  are one to the engine.
+- Short (8.3) names: NTFS opens an item by its short name too
+  (`REPORT~1.TXT` for "Report for 2026.txt"). A name the engine asks for
+  that reaches an item only as its short name is nothing to the engine
+  (`stat` none, a read `NotFound`, a folder not entered) and cannot be
+  made (`NameNotHoldable`, listed): the engine knows items by their long
+  names. A watcher record that carries a short name is read as the long
+  names; where that cannot be done, everything is scanned.
+- Deep paths are made: a path is reached one name at a time, so the
+  engine syncs a tree whose whole Win32 path passes 260 units (Hearth's
+  paths can). Explorer and programs without Windows' long-path setting
+  cannot open what lies deeper than that; the person meets "the path is
+  too long" there, as with any deep tree on Windows. A file deeper than
+  the system's own limit (32,767 units for the whole path) is refused as
+  a name the volume cannot hold, and listed.
+- A download takes the access list a file made in its folder gets there,
+  before it takes its name: a folder whose list the person narrowed keeps
+  its files narrowed.
 - A file another program holds without sharing what the engine needs
   (a read, a write, the swap's deletion), or a byte range it locked, is
   `InUse`; the engine tries it again (3.10).

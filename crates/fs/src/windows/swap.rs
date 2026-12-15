@@ -119,11 +119,15 @@ fn crash_point(step: u32) {
     let _ = step;
 }
 
-/// A test's own act at a step of the swap (`windows::tests`): only in the
-/// crate's test build, set by a test for its own thread.
+/// A test's own act at a step of the swap, given the step.
+#[cfg(test)]
+pub(crate) type PauseAct = Box<dyn Fn(u32)>;
+
+// A test's own act at a step of the swap (`windows::tests`): only in the
+// crate's test build, set by a test for its own thread.
 #[cfg(test)]
 thread_local! {
-    pub(crate) static PAUSE: std::cell::RefCell<Option<Box<dyn Fn(u32)>>> =
+    pub(crate) static PAUSE: std::cell::RefCell<Option<PauseAct>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -196,9 +200,9 @@ fn id_of(h: &OwnedHandle) -> Result<IdInfo, Failed> {
 /// afterwards `a` holds the file that was at `b` and `b` the one that was
 /// at `a`, each the same file as before (the module's text says how).
 /// `a` must be a temporary name of the engine's: its swap name is made
-/// beside it. `before_name`, when given, is done to the download's open
-/// handle before it takes any name but `a` (the permissions it is to have
-/// at `b`: `WindowsFs::exchange`).
+/// beside it. `before_name`, when given, is done to the download (at `a`,
+/// opened and waited for) before it takes any name but `a`: the
+/// permissions it is to have at `b` (`WindowsFs::exchange`).
 ///
 /// # Errors
 ///
@@ -209,14 +213,14 @@ pub(crate) fn exchange(
     a: &[u16],
     bdir: &OwnedHandle,
     b: &[u16],
-    before_name: Option<&dyn Fn(&OwnedHandle) -> Result<(), Status>>,
+    before_name: Option<&dyn Fn() -> Result<(), Status>>,
 ) -> Result<(), Failed> {
     let x = swap_name(a);
     // The download first, with the scanners' waits: no wait falls inside
     // the time the person's file is held (below).
     let (ha, _) = waiting_out_scanners(|| open_file(adir, a, Share::All))?;
     if let Some(f) = before_name {
-        f(&ha).map_err(Failed::Step)?;
+        f().map_err(Failed::Step)?;
     }
 
     // 1. a -> x.

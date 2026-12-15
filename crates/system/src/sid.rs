@@ -24,6 +24,11 @@ const SDDL_REVISION_1: u32 = 1;
 /// dropped.
 pub(crate) struct Local(pub(crate) *mut c_void);
 
+// SAFETY: the buffer is ours alone (no other owner, no thread affinity:
+// `LocalAlloc` memory may be used and freed from any thread), so moving
+// the owner to another thread is sound; it is never shared.
+unsafe impl Send for Local {}
+
 impl Drop for Local {
     fn drop(&mut self) {
         if !self.0.is_null() {

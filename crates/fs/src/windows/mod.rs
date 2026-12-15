@@ -37,11 +37,21 @@
 //!   `remove_empty_dir` (an empty folder only); both refuse anything else
 //!   without touching it. The swap removes only a second name it made
 //!   itself, or its own download (`swap`).
-//! - No name is made that a Win32 program cannot reach (`CON`, `name.`,
-//!   `a:b`): `create`, `mkdir` and the target of `rename_noreplace`
-//!   refuse it (`NameNotHoldable`), so Explorer can always open, move and
-//!   remove what the engine made. Such a name made by another program is
-//!   listed as it is.
+//! - No single name is made that a Win32 program cannot reach (`CON`,
+//!   `CONIN$`, `name.`, `a:b`): `create`, `mkdir` and the target of
+//!   `rename_noreplace` refuse it (`NameNotHoldable`). Such a name made by
+//!   another program is listed as it is. Whole paths are another matter:
+//!   a tree deeper than Win32's 260 units is made (Hearth's trees can be),
+//!   and Explorer, or a program without Windows' long-path setting, cannot
+//!   open what lies beyond (docs/client.md).
+//! - No name reaches an item only as its short (8.3) name: such a name is
+//!   nothing at all to `stat`, `read` and the walk through folders, and
+//!   cannot be made (`alias`).
+//! - A download leaving the engine's temporary folder (a new file's
+//!   rename, the swap) takes the access list a file made in its new folder
+//!   gets there, before it takes its name (`inherit_in`).
+//! - While the repair fails, every call fails with it (it is tried again
+//!   at the next call): the engine never runs past a half-made swap.
 //! - Entries that are reparse points or on another volume are reported
 //!   as links or `Special` (`identity::from_windows`), so the engine skips
 //!   them (3.9).

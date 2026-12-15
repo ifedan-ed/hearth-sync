@@ -312,7 +312,7 @@ mod imp {
         let folder = crate::windows::open_folder(dir)?;
         let an: Vec<u16> = an.encode_wide().collect();
         let bn: Vec<u16> = bn.encode_wide().collect();
-        match crate::windows::swap::exchange(&folder, &an, &folder, &bn) {
+        match crate::windows::swap::exchange(&folder, &an, &folder, &bn, None) {
             Ok(()) => Ok(Moved::Done),
             Err(crate::windows::swap::Failed::Step(st)) if st.is_not_offered() => {
                 Ok(Moved::NotAvailable)

@@ -44,7 +44,10 @@ that died between them (docs/core-design.md, "The swap on Windows").
   limit measured on the runner's NTFS: 32,670 units below the root made,
   the next folder refused as a name the volume cannot hold (the system
   keeps an open file's full name within 32,767 units).
-- Names the engine makes are reachable by every Win32 program: `create`,
+- Names the engine makes are reachable by every Win32 program (one name
+  at a time; a whole path deeper than 260 units is made all the same, as
+  refusing it would leave Hearth's deep trees unsynced on Windows; what
+  Explorer then meets is in client.md): `create`,
   `mkdir` and a rename's target refuse `CON`, `name.`, `a:b` and their
   kin (`NameNotHoldable`, listed), even though the NT layer could make
   them. Names are WTF-8 bytes to the engine, so a name that is not valid
@@ -62,6 +65,11 @@ that died between them (docs/core-design.md, "The swap on Windows").
 - The watcher is one `ReadDirectoryChangesW` on the root for the whole
   tree: no per-folder watches, so no limit and nothing unwatched; a lost
   batch is told as `Overflow` at once.
+- After the second reading (docs/reviews/2026-12-15-windows.md and its
+  answers): the person's file is held without shared deletion through
+  the link, so no file can take its name during the swap but in one call
+  before step 3; downloads take their folder's inheritable access list;
+  short names are never names of the engine's.
 
 ## 2026-12-10: Transfers advanced together: batches, parallel requests, grouped flushes (branch fast-first-sync)
 
