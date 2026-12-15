@@ -3625,6 +3625,27 @@ impl<'a> Planner<'a> {
             }
             return Ok(Target::Wait(Some(o)));
         }
+        // The lead's ruling of 2026-12-15 (the simulator's seeds 90343 and
+        // 91805; plan 3.5, creations, "file and folder"; R11): the person
+        // put a folder in place of a synced file, and Hearth's file stays
+        // (it was edited there, row E, so it comes back to the device).
+        // A retype is a delete and a creation at the same name, and for a
+        // file and a folder at one name the folder keeps it: this file
+        // steps aside on Hearth under a conflict copy's name, by a rename
+        // of its own entry with its condition, so Hearth's edit is kept
+        // whole under that name, and then comes down there. The folder
+        // waits for that rename (`check_remote_target`). Before, the
+        // folder was renamed on the device to a conflict copy's name and
+        // Hearth's file took the name.
+        // Only where the mount allows the rename: where it does not, the
+        // ruling on seed 21452 stands (the file keeps its name, and the
+        // folder steps aside on the device).
+        if self.folder_put_in_place_of_hearths_file(&orec, rec)?
+            && !self.cannot_sync(o, rec.node)
+            && o_name.as_deref() == Some(place.name.as_str())
+        {
+            return Ok(Target::Instead(self.aside_on_hearth(rec, o)));
+        }
         if self.cannot_sync(o, rec.node) {
             // Its holder cannot move (it is listed): this one cannot either.
             return Ok(self.clash(
@@ -4687,6 +4708,20 @@ impl<'a> Planner<'a> {
                 // through others, for this node.
                 return self.wait_or_break_remote_cycle(rec, o, Blocked::Name);
             }
+            // The ruling of 2026-12-15, the folder's half: the holder is
+            // a file the person replaced with this folder, and it stays
+            // on Hearth. The folder keeps the name and waits for the
+            // file's rename on Hearth (`check_local_target`). A file that
+            // decided before this folder was read is woken to decide
+            // again, as in E48.
+            if self.folder_put_in_place_of_hearths_file(rec, &orec)?
+                && !self.cannot_sync(o, rec.node)
+            {
+                if self.store.waiters_on(rec.node)?.contains(&o) {
+                    return Ok(Target::Instead(Decision::Record(vec![Write::MarkDirty(o)])));
+                }
+                return Ok(Target::Wait(Some(o)));
+            }
             return Ok(Target::Instead(Decision::Op(PlannedOp::new(
                 OpKind::ConflictAsideLocal,
             ))));
@@ -5087,6 +5122,30 @@ impl<'a> Planner<'a> {
             }
             (Kind::Folder, Kind::File) => Ok(Decision::Wait(Some(remote.node))),
         }
+    }
+
+    /// Whether `folder` is a new folder of the person's and `file` a
+    /// synced file gone from the device that Hearth still holds, in a
+    /// mount that lets the device rename it: the two sides of a file the
+    /// person replaced with a folder (the ruling of 2026-12-15). Whether
+    /// they want one name is the caller's to know.
+    fn folder_put_in_place_of_hearths_file(
+        &self,
+        folder: &NodeRecord,
+        file: &NodeRecord,
+    ) -> StoreResult<bool> {
+        let new_folder = folder.remote.is_none()
+            && folder.synced.is_none()
+            && folder.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
+        let replaced_file = file.local.is_none()
+            && file.synced.as_ref().is_some_and(|s| s.kind == Kind::File)
+            && file.remote.as_ref().is_some_and(|r| r.kind == Kind::File);
+        Ok(new_folder
+            && replaced_file
+            && self
+                .mounts
+                .get(&file.mount)
+                .is_some_and(|m| m.perms.allows(Perms::DELETE | Perms::CREATE)))
     }
 
     /// Hearth's file steps aside for a folder of its name on the device:

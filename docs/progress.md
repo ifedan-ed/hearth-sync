@@ -2,6 +2,34 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: a folder put in place of a file Hearth edited keeps the name (branch engine-folder-keeps-name, on engine-listed-below)
+
+The lead's ruling on quick seeds 90343 and 91805 (docs/decisions.md,
+2026-12-15, citing the plan's 3.5 and R11): the model was right. Built
+against the contract at the `CONTRACT` pin (unchanged). No public type
+of the core changed.
+
+- E95: a file edited on Hearth while the device's person replaces it
+  with a folder of the same name. The folder now keeps the name, and
+  Hearth's file steps aside on Hearth under a conflict copy's name (a
+  rename with its condition, the operation R11 had), then comes down
+  there (`Planner::folder_put_in_place_of_hearths_file`, asked in
+  `check_local_target` and `check_remote_target`). Before, the folder
+  stepped aside on the device. Where the mount refuses the rename the
+  ruling on seed 21452 stands.
+- Regression tests: crates/core/src/tests/e95_folder_in_place_of_an_edited_file.rs
+  (both seeds' scenes; three kinds of volume; the folder empty and
+  not). They fail on engine-listed-below 9a04868 (the folder not at
+  its name) and pass here; core 1,078 passed, 6 ignored. Both shrunk
+  seeds are archived `fixed` and pass with the model.
+- For the reviewer, two tests that held the old outcome now hold the
+  ruling's (crates/core/src/tests/rv9.rs:
+  `rv9_a_download_listed_for_space_and_the_file_replaced_by_a_folder`,
+  `rv9_a_download_listed_for_space_stays_listed_while_the_disk_is_full`):
+  their scene is this case with a full disk, and their texts say what
+  they held before. No judge of the simulator changed.
+- Not merged: it waits for the branches below it and its own reader.
+
 ## 2026-12-15: listed below what the device leaves out (branch engine-listed-below, on engine-looks)
 
 The seeds of 90000 to 93999 that the hand-over left unread are classed

@@ -54,10 +54,12 @@ fn a_download_listed_for_space(seed: u64) -> (World, Engine<MemStore>) {
 
 /// Must fix 1. A download listed `no_space`; the person removes the
 /// file and makes a folder of its name with a file in it. The room is
-/// there at the next measuring, so the listing ends; the folder then
-/// steps aside under a conflict copy's name (Hearth changed the file,
-/// so the name stays Hearth's: E10) and goes up, and Hearth's file
-/// comes down. Before: the file stayed listed `no_space` with room on
+/// there at the next measuring, so the listing ends. Since the lead's
+/// ruling of 2026-12-15 (docs/decisions.md; E95) the folder keeps the
+/// name and goes up under it, and Hearth's changed file steps aside on
+/// Hearth under a conflict copy's name and comes down there; until then
+/// the folder stepped aside and Hearth's file kept the name (E10), and
+/// this test held that. Before: the file stayed listed `no_space` with room on
 /// the disk, the folder `name_clash` against "an item that cannot
 /// sync", for good, with and without a stop (after a stop nothing
 /// measured at all).
@@ -81,24 +83,28 @@ fn rv9_a_download_listed_for_space_and_the_file_replaced_by_a_folder() {
         assert_converged(&w, &e);
         let files = w.remote.files();
         assert_eq!(
-            files.get("D/f.txt").map(Vec::as_slice),
-            Some(&b"c3 of Hearth"[..]),
-            "stop {stop}: {files:?}"
+            files.get("D/f.txt/in.txt").map(Vec::as_slice),
+            Some(&b"mine here"[..]),
+            "stop {stop}: the person's folder has the name, with its file: {files:?}"
         );
         assert_eq!(files.len(), 3, "stop {stop}: {files:?}");
         assert!(
-            files.iter().any(|(k, v)| k.contains(" (conflict ")
-                && k.ends_with("/in.txt")
-                && v == b"mine here"),
-            "stop {stop}: the person's folder is a conflict copy with its file: {files:?}"
+            files.iter().any(|(k, v)| k.starts_with("D/f (conflict ")
+                && k.ends_with(".txt")
+                && v == b"c3 of Hearth"),
+            "stop {stop}: Hearth's file is a conflict copy, its content whole: {files:?}"
         );
     }
 }
 
 /// The other side: while the disk is really full the download stays
-/// listed `no_space`, the room measured once a period, and the
-/// folder at its name stays listed against it; when room returns both
-/// listings end and the same end is reached.
+/// listed `no_space`, the room measured once a period; when room returns
+/// the listing ends and the same end is reached. Since the ruling of
+/// 2026-12-15 (E95) Hearth's file has by then stepped aside on Hearth (a
+/// rename needs no room on the disk), so it is its conflict copy's name
+/// that waits for space, and the folder, at its name on both sides, is
+/// listed for nothing; until then the folder stayed listed `name_clash`
+/// against the file, and this test held that.
 #[test]
 fn rv9_a_download_listed_for_space_stays_listed_while_the_disk_is_full() {
     for stop in [false, true] {
@@ -130,19 +136,21 @@ fn rv9_a_download_listed_for_space_stays_listed_while_the_disk_is_full() {
             measured <= periods + 2,
             "stop {stop}: measured once a period: {measured} in {periods}"
         );
-        let mut l = listed(&e);
-        l.sort();
-        assert_eq!(
-            l,
-            [
-                (ProblemKind::NameClash, "D/f.txt".to_owned()),
-                (ProblemKind::NoSpace, "D/f.txt".to_owned()),
-            ],
-            "stop {stop}"
+        let l = listed(&e);
+        assert!(
+            matches!(
+                l.as_slice(),
+                [(ProblemKind::NoSpace, path)]
+                    if path.starts_with("D/f (conflict ") && path.ends_with(".txt")
+            ),
+            "stop {stop}: {l:?}"
         );
-        assert_eq!(
-            w.remote.read_path(&["D", "f.txt"]).as_deref(),
-            Some(&b"c3 of Hearth"[..])
+        let files = w.remote.files();
+        assert!(
+            files
+                .iter()
+                .any(|(k, v)| k.starts_with("D/f (conflict ") && v == b"c3 of Hearth"),
+            "stop {stop}: Hearth's file, whole, under the conflict copy's name: {files:?}"
         );
         w.fs.capacity = 1 << 40;
         w.clock.advance(61_000_000_000);

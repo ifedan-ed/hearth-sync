@@ -63,21 +63,24 @@ The engine's:
   listed as before (R14). Regression test:
   `e93_an_engine_named_file_below_an_ignored_folder_is_not_listed`.
 
-A ruling is asked for (two seeds, one question):
+Ruled, and fixed as E95 (two seeds, one question):
 
-- 90343 and 91805 (the model, I7; the world passes). A file is synced.
-  While the device is offline the file is edited on Hearth, and on the
-  device the person deletes it and makes a folder of the same name.
-  The device ends with Hearth's edited file at the name, on both sides,
-  and the person's folder beside it under a conflict copy's name. The
-  model expects the reverse: the folder at the name and Hearth's file
-  under the conflict copy's name. The plan's 3.5 says both that the
-  version on Hearth keeps the name, and, for a file and a folder
-  created at one name, that the folder keeps it and the file steps
-  aside (R11, R51); the ruling on seed 21452 (docs/decisions.md,
-  2026-12-04) has the folder step aside where the mount refuses the
-  file's delete. Which holds for a folder put in place of a file that
-  Hearth edited is for the lead. Nothing is lost either way.
+- 90343 and 91805 (the model, I7; the world passed).
+  `seeds/e95-90343-a-folder-in-place-of-a-file-hearth-edited-keeps-the-name.txt`,
+  `seeds/e95-91805-a-folder-in-place-of-an-edited-file-at-the-top-of-home.txt`.
+  A file is synced. While the device is offline the file is edited on
+  Hearth, and on the device the person deletes it and makes a folder of
+  the same name. The device ended with Hearth's edited file at the
+  name, on both sides, and the person's folder beside it under a
+  conflict copy's name. The lead's ruling (2026-12-15, docs/decisions.md):
+  the plan's 3.5 is followed, "file and folder": the folder keeps the
+  name and the file becomes a conflict copy on its own side, by a
+  rename on Hearth with the file's condition (R11). The device now
+  ends with the folder at the name and Hearth's edited file, whole,
+  under a conflict copy's name, on both sides. Where the mount refuses
+  that rename the ruling on seed 21452 stands. Regression tests:
+  `e95_a_folder_put_in_place_of_a_file_hearth_edited_keeps_the_name`,
+  `e95_the_same_at_the_top_of_home_under_a_name_with_a_zero_width_space`.
 
 The model's alone (the world's judges pass), for its author:
 
