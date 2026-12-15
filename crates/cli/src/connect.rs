@@ -97,7 +97,7 @@ fn tell_stdout(event: &ConnectEvent) -> std::io::Result<()> {
 
 /// The device's name when none is given: the machine's host name.
 fn default_name() -> CliResult<String> {
-    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").map_err(context(
+    let name = crate::system::host_name().map_err(context(
         "cannot read this machine's name; give one with --name",
     ))?;
     let name = name.trim();
@@ -367,13 +367,7 @@ fn ask_the_person(origin: &Origin, grant: &Grant) -> CliResult<()> {
         // The page is for this machine's browser only: it is never
         // offered as something to carry to another machine (3.1).
         let page = browser_page(origin, &grant.verify_url)?;
-        let opened = std::process::Command::new("xdg-open")
-            .arg(page)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+        let opened = crate::system::open_browser(&page);
         if !opened {
             return Err(CliError::new(
                 "no browser could be opened on this machine. Run connect again with --code \

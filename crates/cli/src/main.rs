@@ -13,26 +13,29 @@
 //! `control` (how commands reach a running client), `status` (what is
 //! shown). Each states the invariants it keeps.
 //!
-//! Linux only so far: the file system crate has no other system yet. On
-//! any other system the program says so and does nothing.
+//! Linux and Windows (`system` holds what differs between them); macOS
+//! has no file system crate yet, and there the program says so and does
+//! nothing.
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod activity;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod connect;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod control;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod error;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod home;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod status;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+mod system;
+#[cfg(any(target_os = "linux", windows))]
 mod trace;
 
 use std::path::PathBuf;
@@ -164,9 +167,9 @@ enum FolderChoice {
     },
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn main() -> ExitCode {
-    match linux::run(Cli::parse()) {
+    match commands::run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("hearth-sync: {e}");
@@ -175,16 +178,16 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn main() -> ExitCode {
     let _ = Cli::parse();
-    eprintln!("hearth-sync: this version runs on Linux only");
+    eprintln!("hearth-sync: this version runs on Linux and Windows only");
     ExitCode::FAILURE
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
-    //! The commands, on the one system that has a file system crate.
+#[cfg(any(target_os = "linux", windows))]
+mod commands {
+    //! The commands, on the systems that have a file system crate.
 
     use super::{Cli, Command, FolderChoice};
     use crate::connect::{self, ConnectArgs};
@@ -287,7 +290,7 @@ mod linux {
     fn ask(home: &Home, request: &Request) -> CliResult<Reply> {
         // Fails with "not connected" before "not running".
         home.load()?;
-        control::ask(&home.socket_path(), request)?.ok_or_else(|| {
+        control::ask(&home.endpoint(), request)?.ok_or_else(|| {
             CliError::new("the client is not running (start it with: hearth-sync run)")
         })
     }

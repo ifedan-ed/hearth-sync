@@ -513,7 +513,8 @@ class Device:
         while time.time() < deadline:
             if self.proc.poll() is not None:
                 raise Failure("%s: run ended at once; see %s" % (self.name, self.log_path))
-            if os.path.exists(sock):
+            # On Windows the client listens on a named pipe: asked, not looked for.
+            if os.name == "nt" or os.path.exists(sock):
                 s = self.status()
                 if s is not None:
                     if not s.get("watching"):
@@ -523,21 +524,27 @@ class Device:
         raise Failure("%s: run did not come up" % self.name)
 
     def kill(self):
-        """SIGKILL: the process dies between any two instructions."""
+        """SIGKILL (TerminateProcess on Windows): the process dies between
+        any two instructions."""
         if self.proc and self.proc.poll() is None:
-            self.proc.send_signal(signal.SIGKILL)
+            self.proc.kill()
             self.proc.wait()
         self.proc = None
 
     def stop(self):
         if self.proc and self.proc.poll() is None:
-            self.proc.send_signal(signal.SIGTERM)
+            if os.name == "nt":
+                # No SIGTERM on Windows: the client's own `stop`, which
+                # ends it between two steps as SIGTERM does.
+                self.cmd("stop", check=False)
+            else:
+                self.proc.send_signal(signal.SIGTERM)
             try:
                 self.proc.wait(timeout=120)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait()
-                raise Failure("%s: did not stop on SIGTERM" % self.name)
+                raise Failure("%s: did not stop when told to" % self.name)
         self.proc = None
 
     def status(self):
@@ -701,6 +708,11 @@ NASTY = [
     ".hidden", "many.dots.in.name", "a'b\"c", "semi;colon", "amp&ersand", "per%cent", "hash#tag",
     "plus+sign", "paren(1)", "bracket[1]", "curly{1}", "comma,name", "equals=sign", "at@sign",
 ]
+if os.name == "nt":
+    # Windows refuses these characters in a name: such a name is a
+    # problem the client lists (`NameNotHoldable`), not a file the script
+    # could make there.
+    NASTY = [n for n in NASTY if not set('<>:"|?*\\') & set(n)]
 
 
 # The top folder whose settled content the conflict stage checks by
@@ -1815,6 +1827,24 @@ class Run:
             raise Failure("a ended during the network faults")
         log("network: %d faults, both folders hold exactly what was written; passed" % cuts)
 
+    def stage_signout(self, a, b):
+        log("signout: a signs out; its folder stays as it was, and b goes on")
+        snap = self.settle([a, b])
+        a.stop()
+        a.cmd("disconnect")
+        if os.path.exists(os.path.join(a.home, "settings.json")):
+            raise Failure("a still has its settings after disconnect")
+        if a.cmd("status", "--json", check=False).returncode == 0:
+            raise Failure("a still answers status as connected after disconnect")
+        if snapshot(a.root) != snap:
+            raise Failure("signing out changed a's folder")
+        self.write(b, os.path.join("after-signout", "b.txt"), size=100)
+        self.settle([b])
+        if os.path.exists(os.path.join(a.root, "after-signout")):
+            raise Failure("a, signed out, still received a change")
+        self.devices.remove(a)
+        log("signout: passed")
+
     def stage_diskfull(self, a, small_root):
         log("diskfull: a device on a small volume meets more than fits")
         # A new folder of the script's own on the small volume: whatever
@@ -1977,6 +2007,8 @@ class Run:
                 self.stage_diskfull(a, args.small_volume)
             if "clock" in stages:
                 self.stage_clock(a, os.path.abspath(args.clock_shim))
+            if "signout" in stages:
+                self.stage_signout(a, b)
             log("all stages passed: %s" % ", ".join(sorted(stages)))
             if self.approvals:
                 log("(%d large changes the script had made itself were approved when the client asked)" % self.approvals)
@@ -2038,7 +2070,7 @@ def main():
                    help="a folder on disk; the script makes a folder of its own in it and removes only that")
     p.add_argument("--stage", action="append", default=[],
                    choices=["all", "bulk", "scale", "big", "soak", "basic", "conflict", "large", "kill", "network", "diskfull",
-                            "clock", "slowline"])
+                            "clock", "slowline", "signout"])
     p.add_argument("--files", type=int, default=3000, help="files in the basic stage")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--large-mib", type=int, default=192, help="the large file's size")

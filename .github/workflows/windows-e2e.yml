@@ -1,0 +1,135 @@
+# The client on Windows against a real, throwaway Hearth (tools/e2e,
+# as with-hearth.sh does on Linux): two devices of one account made for
+# the run, generated files only, every device held to what the script
+# did. Stages: basic (both ways, renames, moves, deletes, restarts),
+# conflict (both paused, changed on both, resumed), large (an upload
+# killed and resumed), kill (killed again and again while both write),
+# network (the line cut and held), signout.
+#
+# Hearth is built from the public mirror of its main branch on a Linux
+# runner (its server program; the web app is not needed by these runs, so
+# a placeholder page stands in for it). The Windows runner has no Linux
+# containers, so the server, its Postgres and its Valkey (Redis) run in
+# WSL there, on the same network as the Windows programs, all inside one
+# step so that WSL keeps them up for the whole run.
+name: windows-e2e
+
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  hearth:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ifedan-ed/hearth
+          ref: main
+          path: hearth
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: hearth/go.mod
+          cache-dependency-path: hearth/go.sum
+      - name: The server program
+        working-directory: hearth
+        run: |
+          # The server will not start without its web app's page; these
+          # runs never open it, so a placeholder is enough (with-hearth.sh:
+          # "any build will do here").
+          mkdir -p internal/web/dist
+          echo '<!doctype html><title>Hearth</title>' > internal/web/dist/index.html
+          mkdir -p ../out
+          CGO_ENABLED=0 go build -trimpath -o ../out/hearth ./cmd/hearth
+          git rev-parse HEAD > ../out/hearth.commit
+          cp deploy/postgres/postgresql.conf ../out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hearth-server
+          path: out/
+          retention-days: 1
+
+  windows:
+    needs: hearth
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hearth-server
+          path: hearth-server
+      - name: The client program
+        run: cargo build --release -p hearth-sync-cli --locked
+      - name: Python's path, for WSL to start it on Windows
+        shell: pwsh
+        run: |
+          "WIN_PYTHON=$((Get-Command python).Source)" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\e2e" | Out-Null
+      - uses: Vampire/setup-wsl@v5
+        with:
+          distribution: Ubuntu-24.04
+          additional-packages: curl ca-certificates gnupg redis-server
+      - name: Hearth in WSL, and the end-to-end run from Windows
+        shell: wsl-bash -u root {0}
+        env:
+          WSLENV: WIN_PYTHON/p:GITHUB_WORKSPACE/p:RUNNER_TEMP/p
+        run: |
+          set -euo pipefail
+          # PostgreSQL 18, as Hearth's own deployment runs (PGDG).
+          install -d /usr/share/postgresql-common/pgdg
+          curl -fsS -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > /etc/apt/sources.list.d/pgdg.list
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18 >/dev/null
+          pg_ctlcluster 18 main start
+          pass=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
+          su postgres -c "psql -q -c \"ALTER USER postgres PASSWORD '$pass'\" -c 'CREATE DATABASE hearth'"
+          redis-server --daemonize yes --port 6379 --save '' --appendonly no
+          work=/root/hearth-run
+          mkdir -p "$work"
+          install -m 755 "$GITHUB_WORKSPACE/hearth-server/hearth" "$work/hearth"
+          echo "Hearth built from $(cat "$GITHUB_WORKSPACE/hearth-server/hearth.commit")"
+          port=8411
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$work/master.key"
+          export PUBLIC_URL="http://localhost:$port" LISTEN="127.0.0.1:$port"
+          export DATABASE_URL="postgres://postgres:$pass@127.0.0.1:5432/hearth?sslmode=disable"
+          export VALKEY_URL="redis://127.0.0.1:6379/0"
+          export MASTER_KEY_FILE="$work/master.key" STORAGE=local STORAGE_DIR="$work/files"
+          export SYNC_LINEAGE_DIR="$work/lineage" LOG_LEVEL=warn
+          "$work/hearth" serve > "$work/server.log" 2>&1 &
+          pid=$!
+          until curl -fsS "http://localhost:$port/healthz" >/dev/null 2>&1; do
+            kill -0 "$pid" 2>/dev/null || { cat "$work/server.log"; exit 1; }
+            sleep 0.5
+          done
+          "$work/hearth" new-account-folders set --none >/dev/null
+          head -c 18 /dev/urandom | base64 | tr -d '/+=' > "$RUNNER_TEMP/e2e/password"
+          "$work/hearth" user create --username synce2e --display-name "Sync end to end" < "$RUNNER_TEMP/e2e/password" >/dev/null
+          winpath() { wslpath -w "$1"; }
+          status=0
+          "$WIN_PYTHON" -I "$(winpath "$GITHUB_WORKSPACE/tools/e2e/sync_e2e.py")" \
+            --url "http://localhost:$port" --user synce2e \
+            --password-file "$(winpath "$RUNNER_TEMP/e2e/password")" \
+            --bin "$(winpath "$GITHUB_WORKSPACE/target/release/hearth-sync.exe")" \
+            --work "$(winpath "$RUNNER_TEMP/e2e/work")" \
+            --relay --files 300 --large-mib 64 --kills 6 --cuts 6 --settle-timeout 600 \
+            --stage basic --stage conflict --stage large --stage kill --stage network --stage signout \
+            || status=$?
+          if [ "$status" != 0 ]; then
+            echo "--- the server's log (last lines) ---"
+            tail -60 "$work/server.log"
+          fi
+          kill "$pid" 2>/dev/null || true
+          exit "$status"
+      - name: What a failed run left
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-left
+          path: ${{ runner.temp }}/e2e/work
+          retention-days: 3

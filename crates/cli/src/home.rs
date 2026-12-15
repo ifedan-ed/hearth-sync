@@ -18,7 +18,9 @@
 //!   the client, or `connect` and `run` refuse to use it. The settings,
 //!   the token, the lock, the state database (every name and hash) and
 //!   the control socket are made 0600 as well, so nothing here leans on
-//!   the process's mask.
+//!   the process's mask. On Windows the same meaning is read from the
+//!   access list (`system::check_private`): a home made here has the user
+//!   alone in it, and every file in it inherits that.
 //! - "Connected" is the settings file, written last at `connect` and
 //!   removed last at `disconnect`: the state database never outlives it.
 //!   A database found without settings is what a `disconnect` cut short
@@ -26,14 +28,14 @@
 //!   so a new device never runs on another one's state (I12: the database
 //!   is a cache, and removing it is always safe).
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CliError, CliResult};
+use crate::system::{self, Endpoint};
 
 /// Everything set at `connect`, and what the person chose since.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,18 +88,29 @@ fn io(what: &str, path: &Path, e: &std::io::Error) -> CliError {
 
 impl Home {
     /// The home at `dir`, or the default one: `.local/share/hearth-sync`
-    /// in the person's home folder.
+    /// in the person's home folder (Linux), `hearth-sync` in the person's
+    /// local application data (Windows, `%LOCALAPPDATA%`).
     pub(crate) fn locate(dir: Option<&Path>) -> CliResult<Home> {
         let dir = match dir {
             Some(d) if d.is_absolute() => d.to_path_buf(),
             Some(d) => std::env::current_dir()
                 .map_err(|e| CliError::new(format!("no working folder: {e}")))?
                 .join(d),
+            #[cfg(target_os = "linux")]
             None => {
                 let base = std::env::var_os("HOME")
                     .filter(|h| !h.is_empty())
                     .ok_or_else(|| CliError::new("HOME is not set; name a folder with --home"))?;
                 PathBuf::from(base).join(".local/share/hearth-sync")
+            }
+            #[cfg(windows)]
+            None => {
+                let base = std::env::var_os("LOCALAPPDATA")
+                    .filter(|h| !h.is_empty())
+                    .ok_or_else(|| {
+                        CliError::new("LOCALAPPDATA is not set; name a folder with --home")
+                    })?;
+                PathBuf::from(base).join("hearth-sync")
             }
         };
         Ok(Home { dir })
@@ -123,19 +136,16 @@ impl Home {
         self.dir.join("state.db")
     }
 
-    /// The socket the running client listens on for commands.
-    pub(crate) fn socket_path(&self) -> PathBuf {
-        self.dir.join("control.sock")
+    /// Where the running client listens for commands (a socket in the
+    /// home, or the home's named pipe on Windows).
+    pub(crate) fn endpoint(&self) -> Endpoint {
+        Endpoint::of_home(&self.dir)
     }
 
     /// Makes the folder if it is not there, for its owner only, and
     /// checks that it is (`check_private`).
     pub(crate) fn create(&self) -> CliResult<()> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)
-            .map_err(|e| io("cannot make", &self.dir, &e))?;
+        system::make_private_dir(&self.dir).map_err(|e| io("cannot make", &self.dir, &e))?;
         self.check_private()
     }
 
@@ -156,21 +166,10 @@ impl Home {
                 self.dir.display()
             )));
         }
-        if meta.uid() != rustix::process::getuid().as_raw() {
-            return Err(CliError::new(format!(
-                "{} belongs to another user; the client's own folder must be yours",
-                self.dir.display()
-            )));
+        match system::check_private(&self.dir, &meta) {
+            Some(why) => Err(CliError::new(why)),
+            None => Ok(()),
         }
-        if meta.mode() & 0o077 != 0 {
-            return Err(CliError::new(format!(
-                "{} can be entered by others (mode {:o}); make it yours alone: chmod 700 {}",
-                self.dir.display(),
-                meta.mode() & 0o777,
-                self.dir.display()
-            )));
-        }
-        Ok(())
     }
 
     /// Makes sure the state database is a file only its owner can read
@@ -179,16 +178,15 @@ impl Home {
     /// same mode), and the mode set right on files that are there.
     pub(crate) fn prepare_state(&self) -> CliResult<()> {
         let path = self.state_path();
-        OpenOptions::new()
+        system::private_file()
             .create(true)
             .truncate(false)
             .write(true)
-            .mode(0o600)
             .open(&path)
             .map_err(|e| io("cannot open", &path, &e))?;
         for name in STATE_FILES {
             let p = self.dir.join(name);
-            match fs::set_permissions(&p, fs::Permissions::from_mode(0o600)) {
+            match system::make_file_private(&p) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(io("cannot set the mode of", &p, &e)),
@@ -205,11 +203,10 @@ impl Home {
     /// Takes the home's lock, or says that another process has it.
     pub(crate) fn lock(&self) -> CliResult<HomeLock> {
         let path = self.dir.join("lock");
-        let file = OpenOptions::new()
+        let file = system::private_file()
             .create(true)
             .truncate(false)
             .write(true)
-            .mode(0o600)
             .open(&path)
             .map_err(|e| io("cannot open", &path, &e))?;
         match file.try_lock() {
@@ -250,10 +247,9 @@ impl Home {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io("cannot remove", &fresh, &e)),
         }
-        let mut file = OpenOptions::new()
+        let mut file = system::private_file()
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(&fresh)
             .map_err(|e| io("cannot write", &fresh, &e))?;
         file.write_all(text.as_bytes())
@@ -261,8 +257,7 @@ impl Home {
             .map_err(|e| io("cannot write", &fresh, &e))?;
         drop(file);
         fs::rename(&fresh, &path).map_err(|e| io("cannot replace", &path, &e))?;
-        File::open(&self.dir)
-            .and_then(|d| d.sync_all())
+        system::flush_dir(&self.dir)
             .map_err(|e| io("cannot flush", &self.dir, &e))
     }
 
@@ -294,8 +289,7 @@ impl Home {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io("cannot remove", &p, &e)),
         }
-        File::open(&self.dir)
-            .and_then(|d| d.sync_all())
+        system::flush_dir(&self.dir)
             .map_err(|e| io("cannot flush", &self.dir, &e))
     }
 }
@@ -337,7 +331,9 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::MetadataExt as _;
         fs::metadata(path).unwrap().mode() & 0o777
     }
 
@@ -360,6 +356,7 @@ mod tests {
         assert!(home.is_connected());
         assert_eq!(home.load().unwrap(), first);
         assert!(!home.dir().join("settings.json.new").exists());
+        #[cfg(target_os = "linux")]
         assert_eq!(mode(&home.dir().join("settings.json")), 0o600);
         let mut second = first.clone();
         second.paused = false;
@@ -393,6 +390,7 @@ mod tests {
         assert!(second.contains("is running"), "{second}");
         drop(held);
         home.lock().unwrap();
+        #[cfg(target_os = "linux")]
         assert_eq!(mode(&home.dir().join("lock")), 0o600);
     }
 
@@ -407,8 +405,11 @@ mod tests {
         assert!(check_apart(&home.join("inner"), &home).is_err());
         assert!(check_apart(&root, &root.join("inner")).is_err());
         // Through a link, too: both are compared as the system resolves them.
-        std::os::unix::fs::symlink(&root, d.path().join("link")).unwrap();
-        assert!(check_apart(&d.path().join("link/inner"), &root).is_err());
+        #[cfg(target_os = "linux")]
+        {
+            std::os::unix::fs::symlink(&root, d.path().join("link")).unwrap();
+            assert!(check_apart(&d.path().join("link/inner"), &root).is_err());
+        }
         assert!(check_apart(&d.path().join("missing"), &root).is_err());
         // A name that only begins like the other is another folder.
         fs::create_dir_all(d.path().join("root-2")).unwrap();
@@ -453,7 +454,9 @@ mod tests {
     /// was used with the mode it had, and the state database took the
     /// process's mask.
     #[test]
+    #[cfg(target_os = "linux")]
     fn note_32_the_home_must_be_its_owners_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("home");
         let home = Home::locate(Some(&dir)).unwrap();
@@ -482,5 +485,27 @@ mod tests {
         let file = d.path().join("file");
         fs::write(&file, "").unwrap();
         assert!(Home::locate(Some(&file)).unwrap().check_private().is_err());
+    }
+
+    /// Note 32 on Windows: a home made here has the user alone in its
+    /// access list, and one opened to others is refused with the account.
+    #[test]
+    #[cfg(windows)]
+    fn note_32_on_windows_the_home_must_be_its_owners_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("home");
+        let home = Home::locate(Some(&dir)).unwrap();
+        home.check_private().unwrap();
+        home.create().unwrap();
+        home.check_private().unwrap();
+        home.prepare_state().unwrap();
+        home.save(&settings(Path::new(r"C:\files"))).unwrap();
+        let out = std::process::Command::new("icacls")
+            .args([dir.to_str().unwrap(), "/grant", "*S-1-1-0:(R)"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let e = home.check_private().unwrap_err().to_string();
+        assert!(e.contains("WD") || e.contains("S-1-1-0"), "{e}");
     }
 }

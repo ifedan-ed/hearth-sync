@@ -63,9 +63,9 @@ use hearth_sync_core::store::{MetaKey, Store, StoreError};
 use hearth_sync_core::tree::OpKind;
 use hearth_sync_core::view::local_node_at;
 use hearth_sync_core::volume::{Volume, VolumeFacts, changed_message};
-use hearth_sync_fs::linux::watch::Timing;
-use hearth_sync_fs::linux::{LinuxFs, WatchEvent, Watcher};
 use hearth_sync_fs::probe::probe;
+
+use crate::system::{SystemFs, Timing, WatchEvent, Watcher};
 use hearth_sync_remote::{FileTokenStore, HttpRemote, Origin, WaitGate, user_agent};
 use hearth_sync_store::SqliteStore;
 
@@ -165,7 +165,7 @@ impl Inbox for ChannelInbox {
 /// interface; nothing else uses it.)
 pub(crate) trait HostDisk: Fs + Any {
     /// Has the next call take whatever folder stands at the root's path
-    /// (`LinuxFs::look_again`). Called only together with
+    /// (`LinuxFs::look_again`, `WindowsFs::look_again`). Called only together with
     /// `Engine::resume()` after a `RootUnavailable` stop.
     fn look_again(&mut self);
     /// Probes the root's volume (docs/sync.md 3.8). This writes a scratch
@@ -174,9 +174,9 @@ pub(crate) trait HostDisk: Fs + Any {
     fn probe(&mut self) -> Result<VolumeFacts, String>;
 }
 
-impl HostDisk for LinuxFs {
+impl HostDisk for SystemFs {
     fn look_again(&mut self) {
-        LinuxFs::look_again(self);
+        SystemFs::look_again(self);
     }
 
     fn probe(&mut self) -> Result<VolumeFacts, String> {
@@ -215,7 +215,7 @@ pub(crate) type StartWatcher = Box<dyn FnMut() -> CliResult<Box<dyn Watching>>>;
 
 /// The system's clock and time zone, the boot clock and this boot's id.
 struct SystemClock {
-    /// `/proc/sys/kernel/random/boot_id`, read once at the start (the
+    /// This boot's id (`system::boot_id`), read once at the start (the
     /// engine asks several times a step); empty where it cannot be read,
     /// which the engine takes as "cannot tell" (`Clock::boot_id`).
     boot_id: String,
@@ -225,21 +225,16 @@ impl SystemClock {
     /// The clock, with this boot's id read now.
     fn new() -> SystemClock {
         SystemClock {
-            boot_id: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-                .map_or_else(|_| String::new(), |s| s.trim().to_owned()),
+            boot_id: crate::system::boot_id(),
         }
     }
 }
 
 impl Clock for SystemClock {
     fn monotonic_ns(&self) -> u64 {
-        // CLOCK_BOOTTIME: never set by anyone, never goes back, and counts
-        // time asleep (`Clock::monotonic_ns`).
-        let t = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
-        u64::try_from(t.tv_sec)
-            .unwrap_or(0)
-            .saturating_mul(1_000_000_000)
-            .saturating_add(u64::try_from(t.tv_nsec).unwrap_or(0))
+        // Never set by anyone, never goes back, and counts time asleep
+        // (`Clock::monotonic_ns`; `system::since_boot_ns`).
+        crate::system::since_boot_ns()
     }
 
     fn boot_id(&self) -> String {
@@ -586,7 +581,7 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
     )
     .map_err(context("the device's token"))?;
     let gate = remote.wait_gate();
-    let disk = LinuxFs::new(&settings.root).map_err(context("the synced folder"))?;
+    let disk = SystemFs::new(&settings.root).map_err(context("the synced folder"))?;
     // HEARTH_SYNC_TRACE: every change to the disk, every request to
     // Hearth and every hint of the watcher, written to that file
     // (crate::trace). Off when the variable is not set.
@@ -603,7 +598,7 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
     start_signals(&tx, &gate)?;
     {
         let (tx, gate) = (tx.clone(), gate.clone());
-        control::serve(&home.socket_path(), move |asked| {
+        control::serve(&home.endpoint(), move |asked| {
             if tx.send(News::Asked(asked)).is_ok() {
                 gate.interrupt();
             }
@@ -651,23 +646,29 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
         }),
     })
     .and_then(|mut host| host.run());
-    let _ = std::fs::remove_file(home.socket_path());
+    #[cfg(target_os = "linux")]
+    if let crate::system::Endpoint::Socket(path) = home.endpoint() {
+        let _ = std::fs::remove_file(path);
+    }
     log("stopped");
     result
 }
 
-/// Turns SIGTERM and SIGINT into a stop between two steps, and a second
-/// one into the end of the process.
+/// Turns the stop events (SIGTERM and SIGINT; Windows' console events:
+/// `system::on_stop`) into a stop between two steps, and a second one
+/// into the end of the process.
 fn start_signals(tx: &Sender<News>, gate: &WaitGate) -> CliResult<()> {
-    use signal_hook::consts::{SIGINT, SIGTERM};
-    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT])
-        .map_err(context("cannot listen for the stop signal"))?;
+    let (events, signals) = channel::<i32>();
+    crate::system::on_stop(move |signal| {
+        let _ = events.send(signal);
+    })
+    .map_err(context("cannot listen for the stop signal"))?;
     let (tx, gate) = (tx.clone(), gate.clone());
     std::thread::Builder::new()
-        .name("hearth-sync-signals".into())
+        .name("hearth-sync-stop".into())
         .spawn(move || {
             on_signals(
-                signals.forever(),
+                signals.into_iter(),
                 || {
                     if tx.send(News::Stop).is_ok() {
                         gate.interrupt();
