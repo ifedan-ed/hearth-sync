@@ -585,6 +585,11 @@ impl<S: Store> Engine<S> {
                 // the item and not recorded it: its step looks, and
                 // finishes the record (`op_aside_local`).
                 (OpKind::ConflictAsideLocal, _) if op.target_name.is_some() => true,
+                // A step aside on Hearth whose copy's name is in its row may
+                // have been made there and not recorded: its step finds the
+                // entry under that name and finishes the record
+                // (`op_aside_remote`).
+                (OpKind::ConflictAsideRemote, _) if op.target_name.is_some() => true,
                 // A circle carried through on Hearth is finished or undone,
                 // never dropped with a member under the transient name: its
                 // members are fetched by id before their next moves (R53

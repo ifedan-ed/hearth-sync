@@ -20,14 +20,28 @@
 //! run with that write failing (the step ends there, whatever it had
 //! already done on the disk, and its record is lost), and a new engine
 //! is started on the store, once as after a process killed and once as
-//! after a power cut (the disk and the store lose what was not flushed). Every such run must end as the uncut run
-//! ended:
+//! after a power cut. Every such run must end as the uncut run ended:
 //!
-//! - Hearth holds the same files and the device the same files;
+//! - Hearth holds the same files and folders and the device the same
+//!   files and folders (an empty folder is compared too);
 //! - nothing is listed that the uncut run did not list;
+//! - the store records the same conflicts (I9: one for each losing
+//!   version, with the copy where it is and its content) and the same
+//!   files kept in `recovered/`;
 //! - no request that removes or moves anything on Hearth, and no folder
 //!   made there, that the uncut run did not send: an act of the engine's
 //!   own is never read as the person's (the journal is its witness).
+//!
+//! What a power cut is here, exactly. On the disk (`FakeFs::power_cut`):
+//! every rename, exchange, removal and folder made whose folders were
+//! not flushed is undone, all of them together; and every file the
+//! engine wrote and did not flush has the content of its last flush
+//! again (empty, for one made since). In the store: once for every
+//! number of its batches not yet durable that may survive, the oldest
+//! first (none, one, ... all). Not modelled: some of the pending changes
+//! of names undone and others not; a file keeping a part of what was
+//! written since its flush; a torn batch (the store's own tests hold
+//! that a batch is whole or absent).
 //!
 //! The volumes are the ones whose answers differ for these acts: with
 //! birth times and without (freed numbers handed out again on both, as
@@ -84,7 +98,7 @@ struct Scene {
 }
 
 /// The scenes: one for every way the engine changes the disk.
-const SCENES: [Scene; 15] = [
+const SCENES: [Scene; 16] = [
     Scene {
         name: "an empty folder moved into a share",
         change: |w| w.remote.client_move(&["empty"], &["team", "sub", "moved"]),
@@ -168,10 +182,26 @@ const SCENES: [Scene; 15] = [
             w.remote.client_write(&["clash"], b"Hearth's file");
         },
     },
+    // A folder that steps aside on the disk, and an empty one: after a
+    // cut between its rename and its record, a volume without birth
+    // times cannot prove it is the folder the tree knows, and only the
+    // operation's row says so, to the read (`moved_here_by_the_journal`)
+    // and to a start (`start_recover`, `begun_on_disk`).
+    // (The share gives no right to delete, so Hearth's file comes back
+    // under its name and the person's folder steps aside: the ruling on
+    // seed 21452, docs/decisions.md 2026-12-04.)
+    Scene {
+        name: "an empty folder put in place of a file its share will not delete",
+        change: |w| {
+            w.fs.remove(&["kept", "held.txt"]);
+            w.fs.mkdir_all(&["kept", "held.txt"]);
+        },
+    },
 ];
 
 /// The synced start of every scene: in home an empty folder, a folder
-/// with two files and another folder; a share with a folder in it.
+/// with two files and another folder; a share with a folder in it; a
+/// share with a file in it that the device may not delete.
 fn start(seed: u64, v: Volume) -> (World, Engine<MemStore>) {
     let (mut w, mut e) = setup(seed, v.rules);
     w.fs.reuse_freed_ids();
@@ -179,6 +209,12 @@ fn start(seed: u64, v: Volume) -> (World, Engine<MemStore>) {
     w.remote
         .add_mount("team:1", "share", "team:1", "team", "ada");
     w.remote.client_mkdir(&["team", "sub"]);
+    // A second share, in which the device may do everything but delete.
+    w.remote
+        .add_mount("kept:1", "share", "kept:1", "kept", "bob");
+    w.remote.mount_mut("kept:1").perms = 31 & !8;
+    w.remote
+        .client_write(&["kept", "held.txt"], b"held by its share");
     w.remote.client_mkdir(&["empty"]);
     w.remote.client_mkdir(&["other"]);
     w.remote
@@ -196,8 +232,19 @@ struct End {
     hearth: BTreeMap<String, Vec<u8>>,
     /// The device's files.
     device: BTreeMap<String, Vec<u8>>,
+    /// Hearth's folders, the empty ones among them.
+    hearth_folders: BTreeSet<String>,
+    /// The device's folders.
+    device_folders: BTreeSet<String>,
     /// What is listed.
     listed: Vec<(ProblemKind, String)>,
+    /// The conflicts the store records (I9: one per losing version):
+    /// where the item is whose name both versions wanted, where the
+    /// losing version's copy is, and its content.
+    conflicts: Vec<(String, String, Option<Hash>)>,
+    /// What the store records as kept in `.hearthsync/recovered/`: where
+    /// it was found, and its content.
+    recovered: Vec<(String, Option<Hash>)>,
     /// The requests sent since the change that remove, move or make
     /// something on Hearth.
     changes_sent: Vec<String>,
@@ -221,8 +268,32 @@ impl End {
                 self.device.keys().collect::<Vec<_>>()
             ));
         }
+        if self.hearth_folders != got.hearth_folders {
+            out.push(format!(
+                "Hearth's folders are {:?}, not {:?}",
+                got.hearth_folders, self.hearth_folders
+            ));
+        }
+        if self.device_folders != got.device_folders {
+            out.push(format!(
+                "the device's folders are {:?}, not {:?}",
+                got.device_folders, self.device_folders
+            ));
+        }
         if self.listed != got.listed {
             out.push(format!("listed {:?}, not {:?}", got.listed, self.listed));
+        }
+        if self.conflicts != got.conflicts {
+            out.push(format!(
+                "the conflicts recorded are {:?}, not {:?}",
+                got.conflicts, self.conflicts
+            ));
+        }
+        if self.recovered != got.recovered {
+            out.push(format!(
+                "recovered {:?}, not {:?}",
+                got.recovered, self.recovered
+            ));
         }
         if self.changes_sent != got.changes_sent {
             out.push(format!(
@@ -236,9 +307,34 @@ impl End {
 
 /// Reads the end of a run whose requests since the change begin at `from`.
 fn end_of(w: &World, e: &Engine<MemStore>, from: usize) -> End {
+    use crate::store::Store;
+    let store = e.store();
+    let place = |n| {
+        crate::view::local_path(store, n)
+            .expect("readable")
+            .map_or_else(|| "(no place)".to_owned(), |p| p.display())
+    };
+    let mut conflicts: Vec<_> = store
+        .conflicts()
+        .expect("readable")
+        .into_iter()
+        .map(|c| (place(c.node), place(c.copy), c.hash))
+        .collect();
+    conflicts.sort();
+    let mut recovered: Vec<_> = store
+        .recovered()
+        .expect("readable")
+        .into_iter()
+        .map(|r| (r.original.display(), r.hash))
+        .collect();
+    recovered.sort();
     End {
         hearth: w.remote.files(),
         device: w.fs.user_files(),
+        hearth_folders: w.remote.folders(),
+        device_folders: w.fs.user_folders(),
+        conflicts,
+        recovered,
         listed: e
             .observe()
             .expect("observable")
@@ -321,10 +417,36 @@ fn uncut(seed: u64, v: Volume, scene: &Scene) -> Uncut {
 /// The scene with the engine stopped at its `at`-th write to the store
 /// after the change: that write and its whole batch fail, the step ends
 /// there, and a new engine is started on the store as it stands. With
-/// `power`, the stop is a power cut: the disk loses what it had not
-/// flushed and the store every batch not yet durable. None when the run
-/// made fewer writes than that before it rested.
-fn stopped(seed: u64, v: Volume, scene: &Scene, at: usize, power: bool) -> Option<End> {
+/// `power`, the stop is a power cut, once for every number of the
+/// store's batches not yet durable that may survive it (the oldest
+/// `keep` of them, as a database's log keeps a prefix): the disk undoes
+/// every change of a name whose folders were not flushed and gives every
+/// file the engine wrote and did not flush the content of its last flush
+/// (`FakeFs::power_cut`, which says its limits). The ends of all of
+/// them; none when the run made fewer writes than that before it rested.
+fn stopped(seed: u64, v: Volume, scene: &Scene, at: usize, power: bool) -> Option<Vec<End>> {
+    let mut ends = Vec::new();
+    let mut keep = 0;
+    loop {
+        let (end, pending) = stopped_keeping(seed, v, scene, at, power.then_some(keep))?;
+        ends.push(end);
+        keep += 1;
+        if !power || keep > pending {
+            return Some(ends);
+        }
+    }
+}
+
+/// One stop (`stopped`): with `keep`, a power cut after which that many
+/// of the store's pending batches survive. With the end, how many
+/// batches were pending at the stop.
+fn stopped_keeping(
+    seed: u64,
+    v: Volume,
+    scene: &Scene,
+    at: usize,
+    keep: Option<usize>,
+) -> Option<(End, usize)> {
     use crate::store::Store;
     let (mut w, mut e) = start(seed, v);
     let from = w.remote.log.len();
@@ -337,14 +459,15 @@ fn stopped(seed: u64, v: Volume, scene: &Scene, at: usize, power: bool) -> Optio
     }
     let mut store = e.into_store();
     store.fail_writes_after(None);
-    if power {
+    let pending = store.unsynced_batches();
+    if let Some(keep) = keep {
         w.fs.power_cut();
-        store.lose_unsynced(0);
+        store.lose_unsynced(keep);
     }
     let mut e = Engine::new(store, World::config(v.rules)).expect("valid settings");
     come_to_rest(&mut w, &mut e);
     assert_converged(&w, &e);
-    Some(end_of(&w, &e, from))
+    Some((end_of(&w, &e, from), pending))
 }
 
 /// What follows a failed call of the disk.
@@ -469,10 +592,17 @@ fn every_step_stopped_at_every_write_ends_as_uncut() {
                     );
                     match std::panic::catch_unwind(|| stopped(seed, *v, scene, at, power)) {
                         Ok(None) => {}
-                        Ok(Some(got)) if got == wanted.end => runs += 1,
-                        Ok(Some(got)) => {
-                            runs += 1;
-                            wrong.push(format!("{what}: {}", wanted.end.difference(&got)));
+                        Ok(Some(ends)) => {
+                            for (kept, got) in ends.iter().enumerate() {
+                                runs += 1;
+                                if *got != wanted.end {
+                                    wrong.push(format!(
+                                        "{what} (the store keeping {kept} of its pending \
+                                         batches): {}",
+                                        wanted.end.difference(got)
+                                    ));
+                                }
+                            }
                         }
                         Err(_) => {
                             runs += 1;
