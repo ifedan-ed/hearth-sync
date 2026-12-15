@@ -100,6 +100,86 @@ fn a_file_put_back_just_before_its_delete_on_hearth_is_not_deleted_there() {
     assert_converged(&w, &e);
 }
 
+/// The review of E89, finding 1: the look judges the name it asked for,
+/// not another name of the same file. A synced `d/a.txt` renamed to the
+/// ignored `d/a.tmp` (a delete for Hearth, R21 (a)) and linked back as
+/// `d/a.txt` before the delete is sent stands at its name again: nothing
+/// is deleted on Hearth. Listing the folder and taking the first name with
+/// the file's id met `a.tmp`, judged it ignored, and let the delete go.
+#[test]
+fn e89r_a_file_linked_back_at_its_name_beside_an_ignored_name_is_not_deleted_on_hearth() {
+    let (mut w, mut e) = synced(
+        7103,
+        VolumeRules::LINUX,
+        &[(&["d", "a.txt"], b"a"), (&["d", "b.txt"], b"b")],
+    );
+    w.fs.rename(&["d", "a.txt"], &["d", "a.tmp"]);
+    e.notify(Event::WatcherOverflow);
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("readable")
+        .iter()
+        .any(|o| o.kind == crate::tree::OpKind::DeleteRemote)
+    {
+        steps += 1;
+        assert!(steps < BOUND, "the delete was never planned");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    w.fs.hard_link(&["d", "a.tmp"], &["d", "a.txt"]);
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r.starts_with("delete")),
+        "{:?}",
+        &w.remote.log[from..]
+    );
+    assert_eq!(
+        w.remote.read_path(&["d", "a.txt"]).as_deref(),
+        Some(&b"a"[..])
+    );
+}
+
+/// The same on a volume that folds case (APFS), where the look lists the
+/// folder: the entry judged is the one whose key is the asked name's, not
+/// the first holding the file's id (`a.tmp` comes before `a.txt` in the
+/// listing, so the search by id met the ignored name).
+#[test]
+fn e89r_on_a_folding_volume_the_name_at_the_key_is_judged_not_another_link() {
+    let (mut w, mut e) = synced(
+        7104,
+        VolumeRules::MACOS,
+        &[(&["d", "a.txt"], b"a"), (&["d", "b.txt"], b"b")],
+    );
+    w.fs.rename(&["d", "a.txt"], &["d", "a.tmp"]);
+    e.notify(Event::WatcherOverflow);
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("readable")
+        .iter()
+        .any(|o| o.kind == crate::tree::OpKind::DeleteRemote)
+    {
+        steps += 1;
+        assert!(steps < BOUND, "the delete was never planned");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    w.fs.hard_link(&["d", "a.tmp"], &["d", "a.txt"]);
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r.starts_with("delete")),
+        "{:?}",
+        &w.remote.log[from..]
+    );
+}
+
 /// The same for a folder deleted in one request.
 #[test]
 fn a_folder_put_back_just_before_its_delete_on_hearth_is_not_deleted_there() {

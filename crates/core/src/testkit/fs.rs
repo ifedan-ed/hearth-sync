@@ -1100,6 +1100,36 @@ impl FakeFs {
         })
     }
 
+    /// Gives the file at `from` a second name `to` (a hard link): one
+    /// item, one file id, two names in the folders. The person's act, as
+    /// `rename`. Used by the look before a delete on Hearth, which must
+    /// judge the name asked for and not another name of the same file
+    /// (the review of E89, finding 1).
+    ///
+    /// # Panics
+    ///
+    /// When `from` is no file or `to`'s folder is missing or its name
+    /// taken: the test that asks is wrong.
+    pub fn hard_link(&mut self, from: &[&str], to: &[&str]) {
+        let id = self
+            .resolve(&LocalPath::from_strs(from))
+            .ok()
+            .flatten()
+            .expect("the file exists");
+        assert!(
+            matches!(
+                self.inodes.get(&id).map(|n| &n.content),
+                Some(Content::File(_))
+            ),
+            "only a file is linked"
+        );
+        let path = LocalPath::from_strs(to);
+        let (p, name) = self.parent_of(&path).expect("its folder exists");
+        assert!(self.lookup(p, &name).is_none(), "the name is free");
+        self.link(p, name, id);
+        self.touch_dir(p);
+    }
+
     /// Makes a symbolic link.
     pub fn symlink(&mut self, parts: &[&str], target: &str) {
         let _ = self.insert(&LocalPath::from_strs(parts), Content::Link(target.into()));

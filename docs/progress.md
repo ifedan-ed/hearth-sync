@@ -101,6 +101,130 @@ of release. This is its first piece. Built against the contract at the
   risk); 90343 and 91805 need a ruling's reading (an item retyped on
   the device while Hearth edited it: which side keeps the name).
   Unread: 90166, 90556, 90757, 91100, 91405, 91809, 91871.
+## 2026-12-15: E89 and the fresh range 71000 to 71399 merged (sim-seeds-71k)
+
+Merged after the second reader's re-reading approved it
+(docs/reviews/2026-12-15-sim-seeds-71k.md, answers beside it). The
+first reading blocked on a hard link's other name being judged; it is
+fixed, with two regression tests. Proof at 5ca26e9 on the test machine:
+core 1,061 passed, clippy and fmt clean, the simulator's tests 204
+passed, quick 0 to 199 with no difference from the list. Built against
+the same `CONTRACT` pin as main. Still open: Hearth's docs/todo.md line
+for 71000 to 71399 is to say merged; M34 to M36 wait for the model's
+author; 90000 to 93999 are being classed on branch engine-reliable.
+
+## 2026-12-15: E89 after its review, the runs made (branch sim-seeds-71k)
+
+The hand-over's open runs are done; nothing of the engine changed since
+dd05b14 (one line of the test kit formatted).
+
+- The two regression tests of the review's finding 1
+  (`e89r_a_file_linked_back_...`, `e89r_on_a_folding_volume_...` with
+  its link named `a.txt`) fail on 1e0d14c, each with `delete_file` sent,
+  and pass here.
+- On the bench machine: core 1,061 passed (6 ignored); clippy clean; the
+  simulator's tests with the model all passed (named scenarios, corpus,
+  archive, determinism, judges); quick 0 to 199, 0 failed, no difference
+  from the list.
+- The answers (docs/reviews/2026-12-15-sim-seeds-71k-answers.md) say so.
+  Waiting for the second reader's re-reading.
+- The classing of 90000 to 93999 goes on under the plan
+  docs/plans/engine-reliable.md (branch engine-reliable), where seed
+  93806 is fixed as E90.
+
+## 2026-12-15: handed over unfinished (branch sim-seeds-71k)
+
+Stopped at the coordinator's word, mid-work. Where it stands:
+
+- E89's review (docs/reviews/2026-12-15-sim-seeds-71k.md) blocked on
+  finding 1: E89 picked a hard link's other, ignored name by file id
+  and let a delete go to Hearth (a regression from 478b5df). Fixed in
+  this commit, not re-read: the look judges the entry whose key is the
+  asked name's, lists the folder only on volumes that fold case
+  (performance.md has the counts), M34 reworded, answers beside the
+  review. Proven: the reviewer's test
+  (`e89r_a_file_linked_back_...`) fails on 1e0d14c; core 1,061 passed
+  and clippy clean with the fix. Not run yet: the second test
+  (`e89r_on_a_folding_volume_...`) with its final link name `a.txt` on
+  1e0d14c and on the fix, fmt, and the named/quick/archive sets. Run
+  those, then ask for the re-reading.
+- Hearth's todo lists the 45 seeds (main 03845193d).
+- Fresh range 90000 to 93999: 45 of 4,000 fail, all alike on 478b5df.
+  All 45 shrunk; each replays (a shrunk quick seed needs a `# status:`
+  line). Classed by root cause so far (from the replays; not yet written
+  up per finding, nothing archived, no engine fix started):
+  - Engine, likely (4 causes, 6 seeds): a crash right after a download
+    followed a move between mounts deletes the moved folder on Hearth
+    (93806, the world's I8 and the model's I1); listings below a top
+    folder refused `e2ee_required` (90363, 92155 a refused folder moved
+    into another keeps its own listing; 90935 a name clash listed
+    inside); a mount moved on Hearth onto the person's refused folder
+    gets `e2ee_required`, not `mount_place_taken` (90133);
+    `confirm_replaced_root` returns Ok and keeps the pause when the
+    marker cannot be written (a full disk), silently dropping the
+    person's "go on" (90697, 92529, 93787; the runner side as well, see
+    below).
+  - Simulator's runner (2 causes, 2 seeds): a crash inside the confirm
+    of a replaced root, then the runner answers the next "go on" with
+    `resume`, not `confirm_replaced_root` (90973); a store cut during a
+    confirm counted as a run failure (90740).
+  - The world's judge alone (6 causes, 9 seeds): after a lost database,
+    the mount's folder held to rules the device cannot know (90977,
+    93985; phase2-31061's open finding); rule G (a folder moved on one
+    side, deleted on the other) read as R8's survivor (92941); the edge
+    judged by path when the person edited after the move or the backend
+    renamed (93446, 92142); number reuse on ext4 read as a move (90225);
+    a restore under a write read as the engine undoing a move (92745);
+    the engine's `.hearthsync` taken for a refused top folder (90159).
+  - For the lead (2 causes, 3 seeds): M21, a synced item moved into a
+    folder out of sync (`name_refused`, `mount_place_taken`) keeps
+    Hearth's entry with no listing (92452 both judges, 92149 the world);
+    a move into a share that left before it went up, then deleted on
+    Hearth (91107).
+  - The model alone (4 causes, 11 seeds): 31159's open I7 (content
+    replaced after seen is on Hearth again: 91050, 91451, 92319, 93158);
+    R6, a departed share's folder changed by a move out of the share
+    made before it left (90997, 91397); after a lost database the
+    device uploads a departed share's folder it cannot know (90019,
+    90161); I12 judged against a restore under the write the device had
+    not read (90147, 92655).
+  - Not classed yet (14): 90132 90166 90343 90531 90556 90757 91100
+    91405 91527 91805 91809 91871 91887 93955.
+- Logs and shrunk texts (this server):
+  ../hearth-sync-wt/sim-seeds-71k-out/ (fresh-90000.log,
+  fresh-92000.log, main-90k.log and main-92k.log on 478b5df, shrink-90k.log,
+  shrink-92k.log, shrunk/<seed>.txt, replay-all.log and rep/<seed>.log, the
+  replays with the model's trace).
+
+## 2026-12-15: the fresh range 71000 to 71399 classed (branch sim-seeds-71k)
+
+The four seeds main failed in the fresh range 71000 to 71399
+(docs/sim-findings.md, "The fresh range 71000 to 71399 on main
+478b5df"), shrunk, archived in crates/sim/seeds/ and classed.
+
+- E89, seed 71053, the engine's, fixed: on a volume that folds case
+  (APFS, NTFS), a rename that changes only the case into an ignored name
+  (`.ds_sTORE` to `.DS_Store`) turned the delete on Hearth back at every
+  step and the device never rested. The look before a delete on Hearth
+  (`back_at_its_name`, crates/core/src/engine/exec.rs) now judges the
+  ignore rules on the name the disk holds, read from the folder's
+  listing, and only when an item of the base's kind answered the stat;
+  docs/decisions.md says so. Regression test:
+  `e89_a_case_only_rename_to_an_ignored_name_is_a_delete_for_hearth`
+  (crates/core/src/tests/rulings_r20_r41.rs; fails on 478b5df with "did
+  not settle"). No public type of the core changed.
+- M34 (71061), M35 (71148) and M36 (71282): the model's alone, written
+  up from what was observed for the model's author, archived `open`.
+- Tests on the bench machine: core 1,059 passed (6 ignored), the simulator's tests
+  204 passed, clippy and fmt clean. Named set 1 of 2,566 failed, as
+  listed; quick 0 to 199, 0 failed; the archive as expected (E89's seed
+  passes, M34 to M36 fail as written up): no difference from any list.
+- Fresh range 90000 to 93999 on this branch: 45 of 4,000 fail (30 in
+  90000 to 91999, 15 in 92000 to 93999). Every one fails the same way on
+  478b5df, before E89 (the same invariant, step and words), so E89 changes
+  no outcome there. They are classed on their own: engine bugs on
+  branches of their own, the model's written up for its author.
+- Not merged: it waits for a second reader (AGENTS.md).
 
 ## 2026-12-15: received conflict copies in the status (merged)
 
