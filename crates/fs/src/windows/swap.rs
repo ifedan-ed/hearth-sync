@@ -61,7 +61,10 @@ const DELETE: u32 = 0x0001_0000;
 
 /// The swap name of a temporary name.
 pub(crate) fn swap_name(a: &[u16]) -> Vec<u16> {
-    a.iter().copied().chain(SWAP_SUFFIX.encode_utf16()).collect()
+    a.iter()
+        .copied()
+        .chain(SWAP_SUFFIX.encode_utf16())
+        .collect()
 }
 
 /// Why a swap failed.
@@ -129,7 +132,9 @@ fn waiting_out_scanners<T>(mut f: impl FnMut() -> Result<T, Failed>) -> Result<T
     let start = std::time::Instant::now();
     loop {
         match f() {
-            Err(Failed::Step(st)) if st == nt::SHARING_VIOLATION && start.elapsed() < OWN_FILE_WAIT => {
+            Err(Failed::Step(st))
+                if st == nt::SHARING_VIOLATION && start.elapsed() < OWN_FILE_WAIT =>
+            {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             r => return r,

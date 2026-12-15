@@ -115,7 +115,7 @@ fn a_volume_the_rules_cannot_describe_is_refused_naming_the_fact() {
 }
 
 /// NTFS's expected facts say the swap works, as the GitHub runner's NTFS
-/// measures (crates/fs/tests/real_disk_probe.rs).
+/// measures (`crates/fs/tests/real_disk_probe.rs`).
 #[test]
 fn ntfs_swaps() {
     assert_eq!(expected::ntfs().exchange, Fact::Measured(true));

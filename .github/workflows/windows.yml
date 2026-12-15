@@ -21,9 +21,12 @@ jobs:
         run: rustup show active-toolchain
       - name: Lints
         run: cargo clippy -p hearth-sync-fs -p hearth-sync-core --all-targets --locked -- -D warnings
+      # The tests run whatever the lints said, so one round answers both.
       - name: The file layer's tests
+        if: success() || failure()
         shell: bash
         run: cargo test -p hearth-sync-fs --locked --no-fail-fast -- --nocapture
       - name: The volume rules of the core
+        if: success() || failure()
         shell: bash
         run: cargo test -p hearth-sync-core --locked --lib -- volume

@@ -140,8 +140,9 @@ pub(crate) fn win32_reachable(units: &[u16]) -> bool {
     let superscript = ['\u{B9}', '\u{B2}', '\u{B3}'];
     let device = DEVICES.contains(&stem.as_str())
         || ["COM", "LPT"].iter().any(|p| {
-            stem.strip_prefix(p)
-                .is_some_and(|rest| rest.chars().count() == 1 && rest.chars().all(|c| superscript.contains(&c)))
+            stem.strip_prefix(p).is_some_and(|rest| {
+                rest.chars().count() == 1 && rest.chars().all(|c| superscript.contains(&c))
+            })
         });
     !device
 }
@@ -161,10 +162,10 @@ mod tests {
             w("é composed"),
             w("e\u{301} decomposed"),
             w("😀 four bytes"),
-            vec![0x61, 0xD800, 0x62],        // a lone high half
-            vec![0xDC00],                    // a lone low half
-            vec![0xDBFF, 0xDFFF],            // a pair: one character
-            vec![0xDC00, 0xD800],            // halves in the wrong order: two lone
+            vec![0x61, 0xD800, 0x62], // a lone high half
+            vec![0xDC00],             // a lone low half
+            vec![0xDBFF, 0xDFFF],     // a pair: one character
+            vec![0xDC00, 0xD800],     // halves in the wrong order: two lone
         ];
         for units in cases {
             let name = from_wide(&units);
@@ -174,7 +175,16 @@ mod tests {
 
     #[test]
     fn what_is_not_one_name_is_refused() {
-        for bad in [&b""[..], b".", b"..", b"a/b", b"a\\b", b"a\0b", b"\xFF", b"\xC0\x80"] {
+        for bad in [
+            &b""[..],
+            b".",
+            b"..",
+            b"a/b",
+            b"a\\b",
+            b"a\0b",
+            b"\xFF",
+            b"\xC0\x80",
+        ] {
             assert_eq!(
                 to_wide(&LocalName(bad.to_vec())),
                 Err(FsError::NameNotHoldable),
@@ -184,18 +194,38 @@ mod tests {
         // Two lone halves written apart in WTF-8 would read back as one
         // character: refused.
         let halves = [0xED, 0xA0, 0x80, 0xED, 0xB0, 0x80];
-        assert_eq!(to_wide(&LocalName(halves.to_vec())), Err(FsError::NameNotHoldable));
+        assert_eq!(
+            to_wide(&LocalName(halves.to_vec())),
+            Err(FsError::NameNotHoldable)
+        );
     }
 
     #[test]
     fn names_win32_cannot_reach() {
         for bad in [
-            "CON", "con", "Con.txt", "NUL .txt", "com1", "LPT9.log", "COM\u{B9}", "a.", "a ",
-            "a:b", "a?b", "a*b", "a|b", "a\"b", "a<b", "a>b", "a\u{1}b",
+            "CON",
+            "con",
+            "Con.txt",
+            "NUL .txt",
+            "com1",
+            "LPT9.log",
+            "COM\u{B9}",
+            "a.",
+            "a ",
+            "a:b",
+            "a?b",
+            "a*b",
+            "a|b",
+            "a\"b",
+            "a<b",
+            "a>b",
+            "a\u{1}b",
         ] {
             assert!(!win32_reachable(&w(bad)), "{bad}");
         }
-        for good in ["CONSOLE", "com10", "LPT", "a.b", ".a", " a", "COM0x", "nul_", "é"] {
+        for good in [
+            "CONSOLE", "com10", "LPT", "a.b", ".a", " a", "COM0x", "nul_", "é",
+        ] {
             assert!(win32_reachable(&w(good)), "{good}");
         }
     }

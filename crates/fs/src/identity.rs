@@ -59,6 +59,11 @@ fn link_target(path: &Path) -> String {
 #[cfg(target_os = "linux")]
 pub(crate) use imp::{STATX_FIELDS, from_statx};
 
+/// The one conversion of what Windows says of an item into `Meta`, for
+/// `WindowsFs`, which looks relative to its held folders.
+#[cfg(windows)]
+pub(crate) use imp::{WinItem, from_windows, item_of};
+
 #[cfg(target_os = "linux")]
 mod imp {
     use std::io;
@@ -189,25 +194,29 @@ mod imp {
 mod imp {
     use std::fs::OpenOptions;
     use std::io;
-    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
-    use std::os::windows::io::AsRawHandle as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::OwnedHandle;
     use std::path::Path;
 
     use hearth_sync_core::fs::{EntryKind, Meta};
     use hearth_sync_core::ids::FileId;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
     use super::link_target;
+    use crate::windows::nt::{self, ATTR_DIRECTORY, ATTR_REPARSE_POINT};
 
     /// 1601-01-01 to 1970-01-01 in the 100-nanosecond steps Windows counts
     /// file times in.
     const EPOCH_1970: i128 = 116_444_736_000_000_000;
 
+    /// `IO_REPARSE_TAG_SYMLINK`.
+    const TAG_SYMLINK: u32 = 0xA000_000C;
+
     /// Nanoseconds since 1970 from a Windows file time, saturating.
-    fn ns(filetime: u64) -> i64 {
+    fn ns(filetime: i64) -> i64 {
         let ns = (i128::from(filetime) - EPOCH_1970) * 100;
         i64::try_from(ns).unwrap_or(if ns < 0 { i64::MIN } else { i64::MAX })
     }
@@ -219,21 +228,95 @@ mod imp {
         matches!(e.raw_os_error(), Some(2 | 3 | 267))
     }
 
+    /// What Windows says of one item, from one handle or one record of a
+    /// folder's listing: the fields `Meta` is made of.
+    #[derive(Clone, Debug)]
+    pub(crate) struct WinItem {
+        /// `FILE_ATTRIBUTE_*`.
+        pub(crate) attributes: u32,
+        /// The reparse tag when the item is a reparse point.
+        pub(crate) reparse_tag: u32,
+        /// Creation, last write: the system's 100 ns steps since 1601.
+        pub(crate) creation_time: i64,
+        pub(crate) last_write_time: i64,
+        /// The size in bytes.
+        pub(crate) end_of_file: i64,
+        /// The volume's serial number and the 128-bit file id.
+        pub(crate) volume_serial: u64,
+        pub(crate) file_id: [u8; 16],
+    }
+
+    /// What one open handle says of its item (four questions of the same
+    /// handle: one item, even if its name is taken by another meanwhile).
+    pub(crate) fn item_of(h: &OwnedHandle) -> Result<WinItem, nt::Status> {
+        let basic: nt::BasicInfo = nt::query(h, nt::FILE_BASIC_INFORMATION)?;
+        let std: nt::StandardInfo = nt::query(h, nt::FILE_STANDARD_INFORMATION)?;
+        let tag: nt::TagInfo = nt::query(h, nt::FILE_ATTRIBUTE_TAG_INFORMATION)?;
+        let id: nt::IdInfo = nt::query(h, nt::FILE_ID_INFORMATION)?;
+        Ok(WinItem {
+            attributes: basic.file_attributes,
+            reparse_tag: tag.reparse_tag,
+            creation_time: basic.creation_time,
+            last_write_time: basic.last_write_time,
+            end_of_file: std.end_of_file,
+            volume_serial: id.volume_serial_number,
+            file_id: id.file_id,
+        })
+    }
+
+    /// The one conversion of what Windows says of an item into `Meta`,
+    /// for `identity::read` and `WindowsFs` alike. `link` is the target's
+    /// text of a symbolic link, when the caller can read it.
+    ///
+    /// - A reparse point that is a name surrogate is a link: a symbolic
+    ///   link is `Symlink`, a junction or a mount point `Special`. Any
+    ///   other reparse point (a cloud file's placeholder, a deduplicated
+    ///   or compressed file another program keeps its own way) is
+    ///   `Special` too: its bytes are another program's to hand out.
+    /// - The change time Windows keeps is not read: `ctime_ns` is 0
+    ///   (`fs::Meta`: "0 where the OS has none"); a hard link or a rename
+    ///   moves it, and the engine's own swap makes both.
+    /// - The birth time is the creation time; a volume that keeps none
+    ///   answers zero, reported as none.
+    pub(crate) fn from_windows(w: &WinItem, link: impl FnOnce() -> String) -> Meta {
+        let kind = if w.attributes & ATTR_REPARSE_POINT != 0 {
+            if w.reparse_tag == TAG_SYMLINK {
+                EntryKind::Symlink(link())
+            } else {
+                EntryKind::Special
+            }
+        } else if w.attributes & ATTR_DIRECTORY != 0 {
+            EntryKind::Folder
+        } else {
+            EntryKind::File
+        };
+        Meta {
+            size: if kind == EntryKind::File {
+                u64::try_from(w.end_of_file).unwrap_or(0)
+            } else {
+                0
+            },
+            kind,
+            file_id: FileId {
+                volume: w.volume_serial,
+                id: u128::from_le_bytes(w.file_id),
+            },
+            mtime_ns: ns(w.last_write_time),
+            ctime_ns: 0,
+            exec: false,
+            birth_ns: (w.creation_time != 0).then(|| ns(w.creation_time)),
+        }
+    }
+
     /// One handle on the item itself (a link or a junction is opened, not
     /// what it points at; a folder needs the backup flag to be opened at
-    /// all), asking for no access: the times, the size, the kind and the
-    /// file id are then all read from that handle, so they are of one
-    /// item even if its name is taken by another meanwhile. Sharing
-    /// everything, the look never makes another program's open, rename or
-    /// delete fail.
-    ///
-    /// The change time Windows keeps is not read: `ctime_ns` is 0 here
-    /// (`fs::Meta`: "0 where the OS has none"). The birth time is the
-    /// creation time; a volume that keeps none answers zero, reported as
-    /// none.
+    /// all), asking only to read its attributes (which no other program's
+    /// open can refuse), sharing everything, so the look never
+    /// makes another program's open, rename or delete fail; then
+    /// `item_of` and `from_windows`.
     pub(super) fn read(path: &Path) -> io::Result<Option<Meta>> {
         let file = match OpenOptions::new()
-            .access_mode(0)
+            .access_mode(FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
@@ -242,51 +325,8 @@ mod imp {
             Err(e) if nothing_there(&e) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let md = file.metadata()?;
-        let mut id = FILE_ID_INFO::default();
-        // SAFETY: `file` is an open handle for the whole call; the buffer
-        // is a live, writable `FILE_ID_INFO`, the structure this
-        // information class fills, and the size passed is its size (a
-        // small constant that fits `u32`), so the system writes nothing
-        // outside it. The structure is plain integers: any bytes written
-        // are a valid value.
-        let ok = unsafe {
-            GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                FileIdInfo,
-                (&raw mut id).cast(),
-                u32::try_from(size_of::<FILE_ID_INFO>()).unwrap_or(u32::MAX),
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let ft = md.file_type();
-        let kind = if ft.is_symlink() {
-            EntryKind::Symlink(link_target(path))
-        } else if ft.is_dir() {
-            EntryKind::Folder
-        } else if ft.is_file() {
-            EntryKind::File
-        } else {
-            EntryKind::Special
-        };
-        let created = md.creation_time();
-        Ok(Some(Meta {
-            size: if kind == EntryKind::File {
-                md.file_size()
-            } else {
-                0
-            },
-            kind,
-            file_id: FileId {
-                volume: id.VolumeSerialNumber,
-                id: u128::from_le_bytes(id.FileId.Identifier),
-            },
-            mtime_ns: ns(md.last_write_time()),
-            ctime_ns: 0,
-            exec: false,
-            birth_ns: (created != 0).then(|| ns(created)),
-        }))
+        let h = OwnedHandle::from(file);
+        let w = item_of(&h).map_err(|st| io::Error::other(format!("status 0x{:08X}", st.0)))?;
+        Ok(Some(from_windows(&w, || link_target(path))))
     }
 }

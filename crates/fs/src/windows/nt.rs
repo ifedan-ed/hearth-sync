@@ -34,12 +34,13 @@ use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use hearth_sync_core::fs::FsError;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_DISPOSITION_INFORMATION_EX, FILE_DISPOSITION_POSIX_SEMANTICS, FILE_ID_EXTD_DIR_INFORMATION,
-    FILE_INFORMATION_CLASS, FILE_LINK_INFORMATION, FILE_OPEN_REPARSE_POINT,
-    FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FileDispositionInformationEx,
-    FileIdExtdDirectoryInformation, FileLinkInformationEx, FileRenameInformationEx,
-    NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS, NtCreateFile,
-    NtQueryDirectoryFile, NtQueryInformationFile, NtSetInformationFile,
+    FILE_DISPOSITION_INFORMATION_EX, FILE_DISPOSITION_POSIX_SEMANTICS,
+    FILE_ID_EXTD_DIR_INFORMATION, FILE_INFORMATION_CLASS, FILE_LINK_INFORMATION,
+    FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
+    FileDispositionInformationEx, FileFsFullSizeInformation, FileIdExtdDirectoryInformation,
+    FileLinkInformationEx, FileRenameInformationEx, NTCREATEFILE_CREATE_DISPOSITION,
+    NTCREATEFILE_CREATE_OPTIONS, NtCreateFile, NtFlushBuffersFile, NtQueryDirectoryFile,
+    NtQueryInformationFile, NtQueryVolumeInformationFile, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, UNICODE_STRING};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -201,7 +202,10 @@ pub(crate) fn open(
     let us = counted(name)?;
     let attrs = OBJECT_ATTRIBUTES {
         Length: u32::try_from(size_of::<OBJECT_ATTRIBUTES>()).unwrap_or(u32::MAX),
-        RootDirectory: dir.map_or(std::ptr::null_mut(), std::os::windows::io::AsRawHandle::as_raw_handle),
+        RootDirectory: dir.map_or(
+            std::ptr::null_mut(),
+            std::os::windows::io::AsRawHandle::as_raw_handle,
+        ),
         ObjectName: &raw const us,
         Attributes: OBJ_CASE_INSENSITIVE,
         SecurityDescriptor: std::ptr::null(),
@@ -394,8 +398,13 @@ fn set_named(
     let total = head + name_bytes;
     let mut buf = vec![0u64; total.div_ceil(8)];
     let rec = FILE_RENAME_INFORMATION {
-        Anonymous: windows_sys::Wdk::Storage::FileSystem::FILE_RENAME_INFORMATION_0 { Flags: flags },
-        RootDirectory: root.map_or(std::ptr::null_mut(), std::os::windows::io::AsRawHandle::as_raw_handle),
+        Anonymous: windows_sys::Wdk::Storage::FileSystem::FILE_RENAME_INFORMATION_0 {
+            Flags: flags,
+        },
+        RootDirectory: root.map_or(
+            std::ptr::null_mut(),
+            std::os::windows::io::AsRawHandle::as_raw_handle,
+        ),
         FileNameLength: u32::try_from(name_bytes).map_err(|_| NAME_TOO_LONG)?,
         FileName: [0],
     };
@@ -605,4 +614,86 @@ pub(crate) fn list(dir: &OwnedHandle) -> Result<Vec<Listed>, Status> {
             at += rec.NextEntryOffset as usize;
         }
     }
+}
+
+/// Puts what the system holds of the open item on stable storage: a
+/// file's data and its record, or, for a folder, its entries (NTFS
+/// flushes its log for a folder's handle). The handle must have been
+/// opened with a right to write.
+///
+/// # Errors
+///
+/// The system's status.
+pub(crate) fn flush(h: &OwnedHandle) -> Result<(), Status> {
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: `h` is open for the call; `io` is a live value of ours.
+    let st = Status(unsafe { NtFlushBuffersFile(h.as_raw_handle(), &raw mut io) });
+    if st.failed() { Err(st) } else { Ok(()) }
+}
+
+/// `FILE_FS_FULL_SIZE_INFORMATION`: the volume's units, those this user
+/// may still take (quotas counted), and their size.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+struct FullSize {
+    total_units: i64,
+    caller_available_units: i64,
+    actual_available_units: i64,
+    sectors_per_unit: u32,
+    bytes_per_sector: u32,
+}
+
+/// Bytes this user may still write on the volume of the open item.
+///
+/// # Errors
+///
+/// The system's status.
+pub(crate) fn free_bytes(h: &OwnedHandle) -> Result<u64, Status> {
+    let mut out = FullSize::default();
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: `h` is open; the buffer is a live record of ours (integers
+    // only) whose size is passed, so the system writes nothing outside it.
+    let st = Status(unsafe {
+        NtQueryVolumeInformationFile(
+            h.as_raw_handle(),
+            &raw mut io,
+            (&raw mut out).cast(),
+            u32::try_from(size_of::<FullSize>()).unwrap_or(u32::MAX),
+            FileFsFullSizeInformation,
+        )
+    });
+    if st.failed() {
+        return Err(st);
+    }
+    let unit = u64::from(out.sectors_per_unit) * u64::from(out.bytes_per_sector);
+    Ok(u64::try_from(out.caller_available_units)
+        .unwrap_or(0)
+        .saturating_mul(unit))
+}
+
+/// Sets the attributes of the open item (`FILE_BASIC_INFORMATION` with
+/// every time 0, which the system reads as "leave as it is"). The handle
+/// must have been opened with the right to write attributes.
+///
+/// # Errors
+///
+/// The system's status.
+pub(crate) fn set_attributes(h: &OwnedHandle, attributes: u32) -> Result<(), Status> {
+    let rec = BasicInfo {
+        file_attributes: attributes,
+        ..BasicInfo::default()
+    };
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: `h` is open; the record is a live value of ours whose size
+    // is passed; the system reads it during the call only.
+    let st = Status(unsafe {
+        NtSetInformationFile(
+            h.as_raw_handle(),
+            &raw mut io,
+            (&raw const rec).cast(),
+            u32::try_from(size_of::<BasicInfo>()).unwrap_or(u32::MAX),
+            FILE_BASIC_INFORMATION,
+        )
+    });
+    if st.failed() { Err(st) } else { Ok(()) }
 }

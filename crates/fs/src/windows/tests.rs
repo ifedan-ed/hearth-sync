@@ -119,10 +119,7 @@ fn the_name_of_the_persons_file_is_never_missing_nor_half_written() {
             while !stop.load(Ordering::Relaxed) {
                 match fs::read(s.at("b")) {
                     Ok(c) => {
-                        assert!(
-                            c == n || c == o,
-                            "a look found neither file whole"
-                        );
+                        assert!(c == n || c == o, "a look found neither file whole");
                         looks += 1;
                     }
                     Err(e) => panic!("b was not there: {e}"),
@@ -158,7 +155,10 @@ fn a_program_holding_the_file_without_sharing_deletion_makes_it_in_use_and_nothi
         .unwrap();
     assert!(in_use(s.swap()));
     assert_eq!((s.id("a"), s.id("b")), (ia, ib));
-    assert_eq!((s.content("a"), s.content("b")), (b"N".to_vec(), b"O".to_vec()));
+    assert_eq!(
+        (s.content("a"), s.content("b")),
+        (b"N".to_vec(), b"O".to_vec())
+    );
     assert_eq!(s.names(), ["a", "b"]);
     drop(held);
     s.swap().unwrap();
@@ -203,7 +203,10 @@ fn a_scanner_opening_the_download_for_a_moment_is_waited_out() {
     });
     s.swap().unwrap();
     release.join().unwrap();
-    assert_eq!((s.content("a"), s.content("b")), (b"O".to_vec(), b"N".to_vec()));
+    assert_eq!(
+        (s.content("a"), s.content("b")),
+        (b"O".to_vec(), b"N".to_vec())
+    );
 }
 
 #[test]
@@ -216,7 +219,10 @@ fn a_scanner_holding_the_download_long_makes_it_in_use_and_nothing_moves() {
         .unwrap();
     assert!(in_use(s.swap()));
     drop(scanner);
-    assert_eq!((s.content("a"), s.content("b")), (b"N".to_vec(), b"O".to_vec()));
+    assert_eq!(
+        (s.content("a"), s.content("b")),
+        (b"N".to_vec(), b"O".to_vec())
+    );
     assert_eq!(s.names(), ["a", "b"]);
 }
 
@@ -243,10 +249,17 @@ fn a_read_only_file_is_not_replaced() {
     p.set_readonly(true);
     fs::set_permissions(s.at("b"), p.clone()).unwrap();
     let r = s.swap();
-    assert!(matches!(r, Err(f) if f.to_fs() == FsError::PermissionDenied), "{r:?}");
-    assert_eq!((s.content("a"), s.content("b")), (b"N".to_vec(), b"O".to_vec()));
+    assert!(
+        matches!(r, Err(f) if f.to_fs() == FsError::PermissionDenied),
+        "{r:?}"
+    );
+    assert_eq!(
+        (s.content("a"), s.content("b")),
+        (b"N".to_vec(), b"O".to_vec())
+    );
     assert_eq!(s.names(), ["a", "b"]);
-    #[allow(clippy::permissions_set_readonly_false)] // The test's own file, made writable to be removed.
+    #[allow(clippy::permissions_set_readonly_false)]
+    // The test's own file, made writable to be removed.
     p.set_readonly(false);
     fs::set_permissions(s.at("b"), p).unwrap();
 }
@@ -265,7 +278,12 @@ fn a_folder_at_either_name_is_refused_and_nothing_moves() {
 /// test binary running `child_swap` alone.
 fn killed_after(step: u32, dir: &Path) {
     let status = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "windows::tests::child_swap", "--ignored", "--test-threads=1"])
+        .args([
+            "--exact",
+            "windows::tests::child_swap",
+            "--ignored",
+            "--test-threads=1",
+        ])
         .env("HEARTH_SWAP_CRASH_AFTER", step.to_string())
         .env("HEARTH_SWAP_DIR", dir)
         .status()
@@ -303,12 +321,18 @@ fn a_process_killed_between_any_two_steps_is_repaired_to_before_or_after() {
             // Before: as if the swap had not begun; the engine's recovery
             // of `Swapping` finds its download at the temporary name.
             assert_eq!((s.id("a"), s.id("b")), (ia, ib), "step {step}");
-            assert_eq!((s.content("a"), s.content("b")), (b"N".to_vec(), b"O".to_vec()));
+            assert_eq!(
+                (s.content("a"), s.content("b")),
+                (b"N".to_vec(), b"O".to_vec())
+            );
             // And the swap then goes through.
             s.swap().unwrap();
         }
         assert_eq!((s.id("a"), s.id("b")), (ib, ia), "step {step}");
-        assert_eq!((s.content("a"), s.content("b")), (b"O".to_vec(), b"N".to_vec()));
+        assert_eq!(
+            (s.content("a"), s.content("b")),
+            (b"O".to_vec(), b"N".to_vec())
+        );
     }
 }
 
@@ -342,7 +366,10 @@ fn a_kill_after_the_link_while_the_person_holds_the_file_open_is_repaired() {
     let mut c = Vec::new();
     held.read_to_end(&mut c).unwrap();
     assert_eq!(c, b"O");
-    assert_eq!((s.content("a"), s.content("b")), (b"N".to_vec(), b"O".to_vec()));
+    assert_eq!(
+        (s.content("a"), s.content("b")),
+        (b"N".to_vec(), b"O".to_vec())
+    );
 }
 
 #[test]

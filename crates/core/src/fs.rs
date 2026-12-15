@@ -284,8 +284,10 @@ pub trait Fs {
     /// `NameNotHoldable`, `CrossVolume`; `RootUnavailable` when the sync root
     /// is gone or no longer on its volume; `Io`. Nothing moved on any error.
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()>;
-    /// Swaps two existing items atomically (`RENAME_EXCHANGE`, `RENAME_SWAP`,
-    /// `ReplaceFileW` with a backup name). `CrossVolume` when the two are on
+    /// Swaps two existing items atomically (`RENAME_EXCHANGE`, `RENAME_SWAP`;
+    /// on Windows a hard link and a POSIX replace, during which the first
+    /// name, the engine's temporary file, is free for a moment:
+    /// docs/core-design.md, "The swap on Windows"). `CrossVolume` when the two are on
     /// different volumes: never a copy. Not durable by itself, as a rename
     /// is not: the engine flushes both folders (`sync_dir`) before it
     /// records the exchange, and a power cut before that may undo it.
