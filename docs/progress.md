@@ -49,7 +49,8 @@ The plan's second piece (docs/plans/engine-reliable.md,
 docs/decisions.md 2026-12-15). Built against the contract at the
 `CONTRACT` pin (unchanged). No public type of the core changed.
 
-- `tests::cut_matrix` (crates/core/src/tests/cut_matrix.rs): 15 scenes,
+- `tests::cut_matrix` (crates/core/src/tests/cut_matrix.rs): 15 scenes
+  (16 since the review),
   one for every way the engine changes the disk (a folder or a file
   moved, renamed by case alone, a folder made, a file replaced, a file
   or a folder deleted, and four where the person's change stands beside
@@ -98,7 +99,21 @@ docs/decisions.md 2026-12-15). Built against the contract at the
   with the same findings and the same count of engine steps (192,676)
   on main 5a63096 run beside it: this branch changes no outcome there.
   They are older, not classed yet.
-- Not merged: it waits for its second reader.
+- The second reader did not approve it
+  (docs/reviews/2026-12-15-engine-cuts.md; answered in the file beside
+  it): the matrix did not compare the conflicts, two parts of the fix
+  were held by no run, and its power cut lost names only. All three
+  are done. The matrix now compares the folders, the recorded
+  conflicts and the recovered files as well; it has a sixteenth scene
+  (an empty folder that steps aside); its power cut loses unflushed
+  content (the test kit's disk) and any suffix of the store's pending
+  batches. With the conflicts compared it found two more faults of
+  the branch's own kind, both fixed: a download's conflict copy, and a
+  step aside made on Hearth, each left with no conflict recorded after
+  a cut between the act and its record (I9; nothing lost). Seven
+  changes of the engine were tried against it, the review's five and
+  two more: each fails it. No public type of the core changed.
+- Not merged: it waits for the re-reading.
 
 ## 2026-12-15: E90, the journal as the witness of the engine's own renames (branch engine-reliable, merged)
 
