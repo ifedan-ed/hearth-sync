@@ -2,6 +2,62 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)
+
+The first step of the plan's fifth piece (docs/plans/engine-reliable.md).
+No public type of the core changed.
+
+- E91 (quick seeds 90363 and 92155): a folder listed `e2ee_required` at
+  the top of home, moved by the person into another folder, kept that
+  listing under its new path for good. A wait now ends such a listing
+  when the item is no longer a folder at the top of home that Hearth
+  does not hold (`wait_ends_listing`, crates/core/src/engine/plan_pass.rs).
+  Regression test in crates/core/src/tests/p_e2ee_required.rs (fails
+  before the fix with both paths listed; the 11 tests of the policy
+  pass). Both shrunk seeds archived `fixed`.
+- E92 (quick seed 91527; the new owner's, 2026-12-15): a folder the
+  person deleted whose delete Hearth refuses for a lock (423, a lock on
+  the folder or on anything below it). Everything in the folder waited
+  for the folder's one request; with that refused nothing was coming,
+  and a file the person had deleted stayed on Hearth, listed `stuck`.
+  Now what is below a folder listed `locked` for its delete goes on its
+  own (`Planner::under_whole_delete`, crates/core/src/plan/mod.rs), each
+  behind its own condition; the folder stays listed and goes when the
+  lock ends. Two regression tests
+  (crates/core/src/tests/e92_retyped_folder_delete_refused.rs: the
+  seed's scene, and a lock on one file of the folder). The first scene
+  written for it passed on the unfixed engine because the test kit's
+  Hearth did not refuse a locked folder's delete (nor a locked file's):
+  it does now (crates/core/src/testkit/remote.rs), and with that alone
+  the scene fails as the seed does. The shrunk seed is archived
+  `fixed` and passes with the model. Core 1,070 passed with it.
+- On the head with main 5a63096 and engine-cuts merged in, on the test
+  machine: fmt and clippy clean, core 1,071 passed (6 ignored), the
+  simulator's tests with the model all passed, quick 0 to 199, 0
+  failed, no difference from its list. A fresh range, 137000 to
+  137399: 5 of 400 fail (137023, 137089, 137258, 137283, 137376), the
+  same five with the same findings on main 5a63096 run beside it
+  (192,457 engine steps on both; one request fewer here). Older, not
+  classed; 137376 is the world's I2 and is read first.
+- After engine-cuts merged (main 4caeb20, in this branch; the kit's
+  power cut now loses unflushed content, and the cut matrix runs here
+  too), on the test machine: fmt and clippy clean, core 1,071 passed
+  (6 ignored), the simulator's tests with the model all passed, quick
+  0 to 199, 0 failed, no difference from its list. A fresh range,
+  144000 to 144399: 7 of 400 fail (144075, 144170, 144210, 144215,
+  144239, 144352, 144397), the same seven with the same findings,
+  engine steps (190,250) and requests on main run beside it. Older,
+  not classed; 144215 (the world's I3) and 144352 (the engine's own I8
+  and I10) are read first.
+- Reviewed by a second reader at f66e5f7
+  (docs/reviews/2026-12-16-engine-listings.md): approved, three notes
+  needing no answer; its fresh range, 147200 to 147599, 4 of 400 fail, the
+  same four with the same steps and requests on main 4caeb20; merged
+  by the reader.
+- Seeds of the same family still open: 90935 (a name clash listed below
+  a refused top folder), 90133 (`e2ee_required` where
+  `mount_place_taken` is true), 90132.
+
 ## 2026-12-15: every act on the disk cut on purpose (branch engine-cuts, on engine-reliable)
 
 The plan's second piece (docs/plans/engine-reliable.md,

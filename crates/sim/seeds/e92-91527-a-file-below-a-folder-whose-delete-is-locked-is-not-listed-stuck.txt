@@ -1,0 +1,13 @@
+# found: quick seed 91527 (fresh range 90000-93999, model generator, shrunk), on main 478b5df: a folder replaced by a file on the device, its delete on Hearth refused 423 for a lock below it; the file Hearth still holds in the folder is listed stuck.
+# fixed: E92 (docs/sim-findings.md); the regression test e92_a_file_below_a_retyped_folder_whose_delete_is_refused_is_not_listed_stuck.
+# status: fixed
+hearth-sync-scenario 2
+seed 91527
+device "Lap" ext4 +0
+---
+web mkdir "d1"
+web create "d1/f3.txt" c1
+settle
+admin refuse "d1/f6.txt" locked
+"Lap" retype "d1" c19
+

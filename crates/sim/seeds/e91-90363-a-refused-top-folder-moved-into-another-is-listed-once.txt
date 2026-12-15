@@ -1,0 +1,13 @@
+# found: quick seed 90363 (fresh range 90000-93999, model generator, shrunk), on main 478b5df: with the encryption policy on, a folder refused at the top of home is moved into another refused folder and stays listed e2ee_required on its own.
+# fixed: E91 (docs/sim-findings.md); the regression test e91_a_refused_top_folder_moved_into_another_is_no_longer_listed_on_its_own.
+# status: fixed
+hearth-sync-scenario 2
+seed 90363
+device "Lap" ntfs +0
+---
+admin e2ee-required on
+"Lap" mkdir "d8"
+"Lap" create "d8/f9.txt" c7
+"Lap" mkdir "d10"
+"Lap" rename "d8" "d10/d11"
+
