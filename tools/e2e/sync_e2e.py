@@ -754,7 +754,7 @@ class Run:
         self.trace_looked = {}
         # Every act of the script on a synced folder, with its time: when
         # a check fails, this is the history of the path it failed on.
-        self.acts = open(os.path.join(self.work, "acts.log"), "w", buffering=1)
+        self.acts = open(os.path.join(self.work, "acts.log"), "w", buffering=1, encoding="utf-8")
         self.acts_lock = threading.Lock()
 
     def act(self, device, what, *paths):

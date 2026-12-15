@@ -1472,6 +1472,15 @@ fn r28_a_wait_across_a_rotation_is_asked_anew_with_the_new_token() {
     r.hello().unwrap();
     r.wait_gate().interrupt();
     r.wait(&cursors(), "m_1", 30).unwrap();
+    // The first wait's request goes out on a thread of its own; it has
+    // reached the server before the rotation is due. (On Windows the
+    // thread and its connection were slower than the rotation's request
+    // and the second wait's, so the server saw the second first and the
+    // order checked below was the race's, not the client's.)
+    let reached = Instant::now() + Duration::from_secs(10);
+    while server.to("/api/v1/sync/wait").is_empty() && Instant::now() < reached {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     now.store(1_000_000 + 30 * 86_400, Ordering::SeqCst);
     let a = r.wait(&cursors(), "m_1", 30).unwrap();
     // The new request's own answer, not the old one's "home".

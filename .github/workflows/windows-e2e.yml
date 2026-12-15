@@ -113,7 +113,9 @@ jobs:
           "$work/hearth" user create --username synce2e --display-name "Sync end to end" < "$RUNNER_TEMP/e2e/password" >/dev/null
           winpath() { wslpath -w "$1"; }
           status=0
-          "$WIN_PYTHON" -I "$(winpath "$GITHUB_WORKSPACE/tools/e2e/sync_e2e.py")" \
+          # UTF-8 for every text the script reads and writes (the client's
+          # JSON, names), not the runner's code page.
+          "$WIN_PYTHON" -I -X utf8 "$(winpath "$GITHUB_WORKSPACE/tools/e2e/sync_e2e.py")" \
             --url "http://localhost:$port" --user synce2e \
             --password-file "$(winpath "$RUNNER_TEMP/e2e/password")" \
             --bin "$(winpath "$GITHUB_WORKSPACE/target/release/hearth-sync.exe")" \
