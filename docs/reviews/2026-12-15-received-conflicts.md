@@ -13,7 +13,7 @@ Run on the bench machine (the bench runner, head 41de322): `cargo test -p hearth
 55 passed, 1 ignored; `cargo clippy -p hearth-sync-cli --all-targets
 -- -D warnings` clean; `cargo fmt --all -- --check` clean.
 
-Verdict: not approved yet. Findings 1 and 2 block the merge; 3 to 5 are
+Verdict (first reading): not approved. Findings 1 and 2 block the merge; 3 to 5 are
 to be fixed or answered before it; the notes need no answer.
 
 ## Blocking
@@ -111,3 +111,41 @@ to be fixed or answered before it; the notes need no answer.
   displayed. With finding 2 the name is read from the store anyway.
 - A false positive is shown, never acted on: the module says the name
   decides nothing about sync, and nothing in the change does.
+
+## The re-reading (head a58a106): approved
+
+Read again: the whole diff from main, the answers beside this file, and
+now the core's part (`names::looks_like_conflict_copy`). Each finding is
+fixed with its test, as the answers say:
+
+1. The core reads the exact marker (`strip_marker`, before the
+   extension or at the end of a name without one). Every name
+   `conflict_name` makes is read back as a copy's (asserted in the
+   property `conflict_names_are_always_valid`), so the other caller,
+   I9's check of the engine's own copies, accepts what it accepted
+   before and only refuses names the engine never makes; no public type
+   changed. `finding_1_a_conflict_copy_is_known_by_its_exact_marker`.
+2. `copy_path` reads the node's present local name at every note,
+   listing and prune. Tests for the rename and for numbers naming plain
+   files.
+3. Finished moves are noted as downloads are; the name decides.
+4. A home without the list reads the store whole once; a damaged file
+   is read as none and scanned again.
+5. The temporary file is a state file, with the forget test.
+
+Run on the bench machine (the bench runner, head a58a106): cli 59 passed, core 1,058
+passed (release), clippy (cli and core, all targets, `-D warnings`) and
+fmt clean; `test --release -p hearth-sync-sim --features model` all
+passed; the quick set, seeds 0 to 199, 0 failed and no difference from
+its list. A fresh range, seeds 71000 to 71399: 4 failed (71053 I7, a
+hang; 71061 I1 and I2, the model alone; 71148 I1, the model alone;
+71282 I10, the model alone). main (dc16e22) on the same range fails the
+same four seeds with the same steps and requests counted (204,669 engine
+steps, 89,582 requests on both), so none comes from this change, which
+alters no engine decision. They are not classed here; they go to
+docs/todo.md in the Hearth repository for the simulator's owner.
+
+The mutation check was not run: the judge's change only narrows which
+names I9 accepts, and the unmutated engine passing the named scenarios,
+the archive and both quick ranges as on main shows it still accepts
+every copy the engine makes.
