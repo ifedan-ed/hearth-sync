@@ -92,7 +92,10 @@ pub fn check(path: &Path) -> io::Result<Result<(), String>> {
     }
     // SAFETY: the call succeeded: the buffer holds a valid descriptor.
     let text = unsafe { sid::to_sddl(buf.as_mut_ptr().cast(), OWNER | DACL) }?;
-    Ok(judge(&text, &user))
+    // The text form writes a well-known account by its short name (the
+    // built-in Administrator is `LA`), so the user is looked for in that
+    // form too.
+    Ok(judge(&text, &sid::as_written(&user)?).or_else(|_| judge(&text, &user)))
 }
 
 /// The judgement of `check` on a descriptor's text, for `user`.

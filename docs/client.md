@@ -179,6 +179,34 @@ hints. What it keeps, beside what the Linux layer keeps:
   once; a folder renamed in the quiet period carries its hints; the root
   removed is told at once, moved within `root_check`.
 
+## The host on Windows
+
+The client (crates/cli) is the same program on Windows; what differs is
+in one module, `system`, and Windows' own calls are in crates/system
+(the only place they need `unsafe`):
+
+- The home is `%LOCALAPPDATA%\hearth-sync` unless `--home` names one.
+  A home the client makes gets an access list with the user alone
+  (protected, inherited by every file in it). `connect` and `run` refuse
+  a home whose list lets another account in (besides `SYSTEM` and
+  `Administrators`, who can read anything on the computer, as root can),
+  naming that account; the token's file is checked the same way when it
+  is read.
+- Commands reach the running client over a named pipe,
+  `\\.\pipe\hearth-sync-<the home's folder name>-<FNV-1a of the home's
+  path>` (the name hearth-native's desktop app computes). Every instance
+  of it carries a descriptor that admits the user alone, refuses clients
+  on other computers, and the first is made so that a pipe of that name
+  made first by another program stops the client from starting rather
+  than sharing the name. A connection is served on a thread of its own.
+- The stop: Ctrl-C, Ctrl-Break, the console closed, signing out and
+  shutting down, as SIGINT and SIGTERM on Linux; a second one ends the
+  process at once.
+- The boot clock is the interrupt time (sleep included); the boot's id
+  is the system's count of boots.
+- The browser is opened through Explorer; the device's name is the
+  computer's name.
+
 ## crates/remote: Hearth over HTTP
 
 `HttpRemote` is the core's `Remote`: one method, one request of the
@@ -369,7 +397,8 @@ state database: crates/cli/src/host/tests.rs.
 
 - macOS.
 - On Windows: a symbolic link's target in the problem list (shown empty);
-  flushing many files in parallel (one after another today).
+  flushing many files in parallel (one after another today); the token
+  in Credential Manager (the file is the one store).
 - Mirroring a read-only share as read-only modes on disk.
 - Noticing a network change (the client finds a dead connection by its
   time-outs).

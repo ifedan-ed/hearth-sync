@@ -503,15 +503,26 @@ fn finding_5_a_download_takes_the_permissions_of_the_folder_it_lands_in() {
     }
 }
 
-/// A file's short (8.3) name, as Windows gives it.
+/// A file's short (8.3) name, as Windows gives it; none when it has none.
 fn short_name(path: &Path) -> Option<String> {
-    let out = Command::new("cmd")
-        .args(["/c", "for", "%I", "in", &format!("(\"{}\")", path.display()), "do", "@echo", "%~snxI"])
-        .output()
-        .unwrap();
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let long = path.file_name().unwrap().to_string_lossy().into_owned();
-    (!s.is_empty() && s != long).then_some(s)
+    use std::os::windows::ffi::OsStrExt as _;
+    let long: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: `long` is a live zero-ended path; the buffer is ours and its
+    // length in units is passed; the system writes within it.
+    let n = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(
+            long.as_ptr(),
+            buf.as_mut_ptr(),
+            u32::try_from(buf.len()).unwrap(),
+        )
+    };
+    let n = usize::try_from(n).unwrap();
+    assert!(n > 0 && n < buf.len(), "{}", std::io::Error::last_os_error());
+    let full = String::from_utf16_lossy(&buf[..n]);
+    let short = full.rsplit('\\').next().unwrap().to_string();
+    let own = path.file_name().unwrap().to_string_lossy().into_owned();
+    (short != own).then_some(short)
 }
 
 #[test]

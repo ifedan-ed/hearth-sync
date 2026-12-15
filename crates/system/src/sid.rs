@@ -179,3 +179,17 @@ pub(crate) unsafe fn to_sddl(sd: *mut c_void, what: u32) -> io::Result<String> {
     // SAFETY: the system wrote a zero-ended string there.
     Ok(unsafe { read_wide(text.0.cast()) })
 }
+
+/// A SID as the text form of a descriptor writes it: its short name for a
+/// well-known account (`LA` for the built-in Administrator, `SY` for
+/// `SYSTEM`), else the SID itself.
+///
+/// # Errors
+///
+/// The system's error.
+pub(crate) fn as_written(sid: &str) -> io::Result<String> {
+    let d = Descriptor::from_sddl(&format!("O:{sid}"))?;
+    // SAFETY: a valid descriptor, made just above.
+    let text = unsafe { to_sddl(d.as_ptr(), 0x1) }?;
+    Ok(text.strip_prefix("O:").unwrap_or(&text).to_string())
+}

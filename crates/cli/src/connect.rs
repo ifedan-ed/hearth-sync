@@ -367,7 +367,7 @@ fn ask_the_person(origin: &Origin, grant: &Grant) -> CliResult<()> {
         // The page is for this machine's browser only: it is never
         // offered as something to carry to another machine (3.1).
         let page = browser_page(origin, &grant.verify_url)?;
-        let opened = crate::system::open_browser(&page);
+        let opened = crate::system::open_browser(page);
         if !opened {
             return Err(CliError::new(
                 "no browser could be opened on this machine. Run connect again with --code \

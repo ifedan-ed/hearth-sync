@@ -782,6 +782,13 @@ pub(crate) fn take_folders_inheritance(file: &OwnedHandle, folder: &OwnedHandle)
     if ok == 0 {
         return Err(last());
     }
+    // The list is marked as one that inherits (`SE_DACL_AUTO_INHERITED`,
+    // asked for with `SE_DACL_AUTO_INHERIT_REQ`), as a file made in the
+    // folder has it: a later change of the folder's list reaches it.
+    const AUTO: u16 = 0x0100 | 0x0400;
+    // SAFETY: `made` is the valid, self-relative descriptor just made; the
+    // two control bits are the ones the call may set.
+    unsafe { windows_sys::Win32::Security::SetSecurityDescriptorControl(made, AUTO, AUTO) };
     // SAFETY: `made` is the valid descriptor just made; only its access
     // list is set on the open file.
     let set = unsafe { SetKernelObjectSecurity(file.as_raw_handle(), DACL, made) };

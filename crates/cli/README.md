@@ -1,8 +1,10 @@
 # hearth-sync, the command-line client
 
-Linux only so far. The folder to sync must exist; the client keeps its
+Linux and Windows. The folder to sync must exist; the client keeps its
 own files (settings, the device's token, its state) in
-`~/.local/share/hearth-sync`, or in the folder `--home` names.
+`~/.local/share/hearth-sync` (Linux) or `%LOCALAPPDATA%\hearth-sync`
+(Windows), or in the folder `--home` names. On Windows the folder must be
+on an NTFS drive.
 
     hearth-sync connect https://hearth.example ~/Hearth --token-store file
     hearth-sync run
@@ -29,7 +31,12 @@ instead. The client never sees your password. `run` syncs until stopped.
 | `disconnect [--forget]` | Removes the device from Hearth and forgets it here; the folder stays |
 
 The token is kept in a file only you can read, in the client's own
-folder, which must be yours alone (mode 0700). Symbolic links and
+folder, which must be yours alone (mode 0700; on Windows an access list
+with you alone, which the client gives the folder it makes). On Windows
+the running client listens on a named pipe only you may open
+(`\\.\pipe\hearth-sync-<home's folder name>-<hash of its path>`), and
+Ctrl-C, Ctrl-Break, closing the console, signing out and shutting down
+stop it between two steps. Symbolic links and
 special files are not synced and are listed by `status`. If the synced
 folder goes away (a disk not plugged in), nothing is deleted anywhere:
 the client waits and looks for it again every minute. The folder's
