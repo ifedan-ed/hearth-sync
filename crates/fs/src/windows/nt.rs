@@ -89,8 +89,6 @@ status! {
     NAME_TOO_LONG = 0xC000_0106,
     CANNOT_DELETE = 0xC000_0121,
     FILE_DELETED = 0xC000_0123,
-    TOO_MANY_LINKS = 0xC000_0265,
-    NOT_A_REPARSE_POINT = 0xC000_0275,
     VOLUME_DISMOUNTED = 0xC000_026E,
     NO_SUCH_DEVICE = 0xC000_000E,
     DEVICE_NOT_READY = 0xC000_00A3,
@@ -395,7 +393,10 @@ fn set_named(
     );
     let head = std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
     let name_bytes = name.len() * 2;
-    let total = head + name_bytes;
+    // The system refuses a record shorter than the structure itself
+    // (`STATUS_INFO_LENGTH_MISMATCH`), which a one-letter name would give:
+    // the record is padded to at least that size.
+    let total = (head + name_bytes).max(size_of::<FILE_RENAME_INFORMATION>());
     let mut buf = vec![0u64; total.div_ceil(8)];
     let rec = FILE_RENAME_INFORMATION {
         Anonymous: windows_sys::Wdk::Storage::FileSystem::FILE_RENAME_INFORMATION_0 {
@@ -508,25 +509,14 @@ pub(crate) fn unlink(h: &OwnedHandle) -> Result<(), Status> {
     if st.failed() { Err(st) } else { Ok(()) }
 }
 
-/// One entry of a folder's listing, as the system's directory record
-/// gives it: every field from the same record.
+/// One entry of a folder's listing: its name and attributes. (The rest
+/// of an entry is read through its own handle: `WindowsFs::list_dir`.)
 #[derive(Clone, Debug)]
 pub(crate) struct Listed {
     /// The name, as the volume holds it.
     pub(crate) name: Vec<u16>,
-    /// Creation, write and change times, in the system's 100 ns steps
-    /// since 1601.
-    pub(crate) creation_time: i64,
-    pub(crate) last_write_time: i64,
-    pub(crate) change_time: i64,
-    /// The size in bytes.
-    pub(crate) end_of_file: i64,
     /// The attributes (`ATTR_*`).
     pub(crate) attributes: u32,
-    /// The reparse tag, when `ATTR_REPARSE_POINT` is set.
-    pub(crate) reparse_tag: u32,
-    /// The 128-bit file id.
-    pub(crate) file_id: [u8; 16],
 }
 
 /// Every entry of the open folder `dir` but `.` and `..`, from the start.
@@ -599,13 +589,7 @@ pub(crate) fn list(dir: &OwnedHandle) -> Result<Vec<Listed>, Status> {
             if !dot {
                 out.push(Listed {
                     name,
-                    creation_time: rec.CreationTime,
-                    last_write_time: rec.LastWriteTime,
-                    change_time: rec.ChangeTime,
-                    end_of_file: rec.EndOfFile,
                     attributes: rec.FileAttributes,
-                    reparse_tag: rec.ReparsePointTag,
-                    file_id: rec.FileId.Identifier,
                 });
             }
             if rec.NextEntryOffset == 0 {

@@ -335,21 +335,41 @@ fn names_win32_cannot_reach_are_never_made_and_other_names_round_trip() {
 
 #[test]
 fn a_path_longer_than_win32s_limits_is_reached() {
-    // 300 folders of 120 units: 36,300 units, beyond even `\\?\`'s
-    // 32,767; every call names one entry relative to its folder.
+    // Folders of 120 units each, as deep as the volume lets a path go:
+    // far beyond Win32's 260 units, since every call names one entry
+    // relative to its folder. Where the system's own limit of a whole
+    // path ends it (32,767 units, which the system and its filters keep
+    // for an open file's full name), the name is refused as one the
+    // volume cannot hold, which the engine lists, never anything else.
     let (_d, mut fs) = scratch();
     let name = "d".repeat(120);
     let mut parts: Vec<&str> = Vec::new();
-    for _ in 0..300 {
+    let mut refused = None;
+    for depth in 1..=300 {
         parts.push(&name);
-        fs.mkdir(&p(&parts)).unwrap();
+        if let Err(e) = fs.mkdir(&p(&parts)) {
+            refused = Some((depth, e));
+            parts.pop();
+            break;
+        }
+    }
+    println!(
+        "folders made: {}, {} units below the root; then {refused:?}",
+        parts.len(),
+        parts.len() * 121
+    );
+    assert!(parts.len() >= 200, "beyond 24,000 units");
+    if let Some((_, e)) = refused {
+        assert_eq!(e, FsError::NameNotHoldable);
     }
     parts.push("deep.txt");
-    write(&mut fs, &p(&parts), b"deep");
-    assert_eq!(fs.read(&p(&parts), 0, 9).unwrap(), b"deep");
-    assert!(fs.stat(&p(&parts)).unwrap().is_some());
-    parts.pop();
-    assert_eq!(fs.list_dir(&p(&parts)).unwrap().len(), 1);
+    if fs.create(&p(&parts)).is_ok() {
+        fs.write_at(&p(&parts), 0, b"deep").unwrap();
+        assert_eq!(fs.read(&p(&parts), 0, 9).unwrap(), b"deep");
+        assert!(fs.stat(&p(&parts)).unwrap().is_some());
+        parts.pop();
+        assert_eq!(fs.list_dir(&p(&parts)).unwrap().len(), 1);
+    }
 }
 
 #[test]

@@ -58,7 +58,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath};
 use rustix::event::{EventfdFlags, PollFd, PollFlags};
@@ -73,27 +73,7 @@ use super::resolve;
 /// periodic scan carries part of the tree, and the list would only grow.
 const UNWATCHED_TOLD: usize = 1000;
 
-/// A hint for the host.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WatchEvent {
-    /// Something in this folder (relative to the root) changed.
-    Folder(LocalPath),
-    /// Events were lost: the host scans everything.
-    Overflow,
-    /// The system's limit of watches (`fs.inotify.max_user_watches`) is
-    /// reached; folders beyond it are seen only by the periodic scan.
-    /// Told once per start.
-    Limit,
-    /// This folder, and what is below it, cannot be watched for another
-    /// reason (no right to read it, no memory); it is seen only by the
-    /// periodic scan. Told once for each folder, for the first
-    /// `UNWATCHED_TOLD` of them.
-    Unwatched(LocalPath),
-    /// The watcher has ended: the root was removed, moved or unmounted,
-    /// or the system failed it. Nothing more is told. The host starts a
-    /// new watcher and has everything scanned.
-    Stopped,
-}
+pub use crate::watch::WatchEvent;
 
 /// The running watcher. Dropping it stops the thread.
 pub struct Watcher {
@@ -108,26 +88,7 @@ impl std::fmt::Debug for Watcher {
     }
 }
 
-/// The timing of hints.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Timing {
-    /// A folder is told once no event came for it this long (3.3: 500 ms).
-    pub quiet: Duration,
-    /// ...or once its first untold event is this old (3.3: 5 s).
-    pub max_delay: Duration,
-    /// How often the watcher looks whether the root's path still leads to
-    /// the folder it watches (see `State::run`).
-    pub root_check: Duration,
-}
-
-impl Timing {
-    /// The plan's values (docs/sync.md 3.3).
-    pub const PLAN: Timing = Timing {
-        quiet: Duration::from_millis(500),
-        max_delay: Duration::from_secs(5),
-        root_check: Duration::from_secs(5),
-    };
-}
+pub use crate::watch::Timing;
 
 impl Watcher {
     /// Starts watching the folder at `root` (absolute) and everything

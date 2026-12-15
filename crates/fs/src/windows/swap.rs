@@ -78,13 +78,6 @@ pub(crate) enum Failed {
 }
 
 impl Failed {
-    /// The status of the step that failed.
-    pub(crate) fn status(self) -> Status {
-        match self {
-            Failed::Step(s) | Failed::LeftForRepair(s) => s,
-        }
-    }
-
     /// The engine's kind of this failure. A call the volume does not offer
     /// is an `Io` with words that say so: the probe refuses such a volume
     /// at set-up, so meeting it here means the root moved to one since.

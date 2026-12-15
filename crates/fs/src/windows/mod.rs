@@ -46,20 +46,20 @@
 //!   as links or `Special` (`identity::from_windows`), so the engine skips
 //!   them (3.9).
 
-// The watcher lands in the next piece of the Windows layer; until then
-// a few of the system's records stand ready unused.
-#![allow(dead_code)]
-
 pub(crate) mod names;
 pub(crate) mod nt;
 pub(crate) mod swap;
+pub mod watch;
+
+pub use crate::watch::{Timing, WatchEvent};
+pub use watch::Watcher;
 
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{FileExt as _, OpenOptionsExt as _};
 use std::os::windows::io::OwnedHandle;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use hearth_sync_core::fs::{DirEntry, EntryKind, Fs, FsError, FsResult, Meta};
 use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath, TEMP_SUFFIX};
@@ -759,17 +759,9 @@ impl WindowsFs {
     }
 }
 
-/// Nanoseconds since 1970 as the time std sets.
-#[allow(dead_code)]
-fn time_of(ns: i64) -> SystemTime {
-    if ns >= 0 {
-        UNIX_EPOCH + Duration::from_nanos(ns.unsigned_abs())
-    } else {
-        UNIX_EPOCH - Duration::from_nanos(ns.unsigned_abs())
-    }
-}
-
 #[cfg(test)]
 mod fs_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watch_tests;

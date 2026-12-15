@@ -25,7 +25,8 @@ rustix = { version = "1.1", features = ["fs", "event", "std"] }
 # the probe asks about; and the system's own file calls the swap is made
 # of (`NtCreateFile` relative to an open folder, the POSIX forms of
 # rename, link and delete, the folder listing with file ids: the `Wdk`
-# features), which std and Win32 do not offer.
+# features), which std and Win32 do not offer; and the watcher's
+# overlapped `ReadDirectoryChangesW` with its events.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Wdk_Foundation",
@@ -34,6 +35,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    "Win32_System_Threading",
 ] }
 
 # macOS: `renameatx_np` with `RENAME_EXCL` and `RENAME_SWAP`, the calls
