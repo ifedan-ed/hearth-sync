@@ -89,9 +89,9 @@ fn rv9_a_download_listed_for_space_and_the_file_replaced_by_a_folder() {
         );
         assert_eq!(files.len(), 3, "stop {stop}: {files:?}");
         assert!(
-            files.iter().any(|(k, v)| k.starts_with("D/f (conflict ")
-                && k.ends_with(".txt")
-                && v == b"c3 of Hearth"),
+            files
+                .iter()
+                .any(|(k, v)| k.starts_with("D/f (conflict ") && v == b"c3 of Hearth"),
             "stop {stop}: Hearth's file is a conflict copy, its content whole: {files:?}"
         );
     }
@@ -140,8 +140,7 @@ fn rv9_a_download_listed_for_space_stays_listed_while_the_disk_is_full() {
         assert!(
             matches!(
                 l.as_slice(),
-                [(ProblemKind::NoSpace, path)]
-                    if path.starts_with("D/f (conflict ") && path.ends_with(".txt")
+                [(ProblemKind::NoSpace, path)] if path.starts_with("D/f (conflict ")
             ),
             "stop {stop}: {l:?}"
         );

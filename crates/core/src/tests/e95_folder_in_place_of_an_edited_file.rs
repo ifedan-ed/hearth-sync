@@ -87,11 +87,7 @@ fn folder_in_place_of_an_edited_file(seed: u64, rules: VolumeRules, at: &[&str],
 #[test]
 fn e95_a_folder_put_in_place_of_a_file_hearth_edited_keeps_the_name() {
     let mut seed = 90_343;
-    for rules in [
-        VolumeRules::LINUX,
-        VolumeRules::MACOS,
-        VolumeRules::WINDOWS,
-    ] {
+    for rules in [VolumeRules::LINUX, VolumeRules::MACOS, VolumeRules::WINDOWS] {
         for inside in [false, true] {
             seed += 1;
             folder_in_place_of_an_edited_file(seed, rules, &["d1", "f8.txt"], inside);
@@ -103,10 +99,5 @@ fn e95_a_folder_put_in_place_of_a_file_hearth_edited_keeps_the_name() {
 /// and no extension.
 #[test]
 fn e95_the_same_at_the_top_of_home_under_a_name_with_a_zero_width_space() {
-    folder_in_place_of_an_edited_file(
-        91_805,
-        VolumeRules::MACOS,
-        &["ZERO\u{200b}WIDTH"],
-        true,
-    );
+    folder_in_place_of_an_edited_file(91_805, VolumeRules::MACOS, &["ZERO\u{200b}WIDTH"], true);
 }
