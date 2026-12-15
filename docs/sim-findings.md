@@ -120,6 +120,49 @@ For the lead (the contract's stated limit):
   or the contract is to give the device a way to know, is not the
   engine's to settle.
 
+## The six of 74000 to 74399, classed (2026-12-15, branch engine-listed-below)
+
+Run again with their shrunk scenarios on this branch's engine (the same
+six as on main, each found by one judge only). None is archived yet.
+
+- 74193 (the world, R52; 1 op): the person makes a file in
+  `.hearthsync/` themselves, and the judge reads it as a copy the
+  engine keeps. The world judge's own, as 91809.
+- 74299 (the world, I8; 10 ops): two files whose names are one name on
+  an NTFS device (`K` with the Kelvin sign, and `kk`), in a folder
+  below one that Hearth renamed to a name NTFS cannot hold (a trailing
+  space), which the device therefore keeps under its old name. The
+  judge compares both of Hearth's files at one device path through
+  that pair and finds two items for one. The second spelling is a
+  clash its own listing answers for. The world judge's own (its pairing
+  of a clash below a folder held under another name), to be read with
+  the judge's code before it is changed.
+- 74357 (the run's scenario rule, with the model's runner rule, I8 and
+  I1; 8 ops): the disk is full, the root is replaced, and the person's
+  "go on" cannot write the new root's marker; the device stays stopped
+  and the scenario confirms no more. The plan's fourth piece (the host
+  says so; the runner and the generator answer it), with 90697, 92529
+  and 93787.
+- 74273 (the model, I7; 7 ops): offline, the person deletes a file in
+  a share and makes a new one of the same name; meanwhile Hearth moves
+  the file out of the share. The device sends the new content to the
+  moved file, at its new place, and nothing stands at the old name; the
+  model expects the new content at the old name as a new file. The
+  content is kept either way. The model's, or a ruling (whether a file
+  made again under its name is the same file edited).
+- 74038 (the model, I10; 6 ops): an NTFS device deletes a folder in
+  which Hearth holds a file with a name that device cannot hold (a
+  trailing space). The model expects the folder back on the device,
+  listed `kept_for_ignored`; the device does not list it so. The
+  model's by its judge, with a doubt: to be read against R21 part 3
+  and R49 before it is written up for the model's author.
+- 74345 (the model, I10; 8 ops): a share leaves, the root is replaced
+  and confirmed on two devices; one device then shows a listing
+  `no_longer_shared` with an empty path. The model holds that no mount
+  left that path. To be replayed: the path shown for a departed
+  share's folder that has no place on the new root looks like the
+  observation's, not a second listing.
+
 ## Seed 93806 of the fresh range 90000 to 93999 (2026-12-15)
 
 Of the 45 seeds that fail in 90000 to 93999 on main 478b5df (all
