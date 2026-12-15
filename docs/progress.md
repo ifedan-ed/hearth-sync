@@ -47,6 +47,17 @@ of release. This is its first piece. Built against the contract at the
   fmt and clippy clean, core 1,062 passed (6 ignored), the simulator's
   tests with the model all passed, quick 0 to 199, 0 failed, no
   difference from its list.
+- The second reader's review (docs/reviews/2026-12-15-engine-reliable.md)
+  did not approve it: two findings blocked, three to fix or answer.
+  Answered in docs/reviews/2026-12-15-engine-reliable-answers.md. Its
+  scenes of news told one folder at a time found one more fault (the
+  quiet period confirmed an item gone while its move stood in the
+  journal: a delete sent for the engine's own rename, of a file as of a
+  folder), fixed with the rest: `moving_in_the_journal`,
+  `folder_the_engine_moved`, `is_the_item_this_move_renamed`; the tests
+  go on after the cut in five ways, for a folder, a file and a share's
+  own folder, and three of the four fail with the step's half off.
+  RERUN
 - Cost: none on the common path. The journal is asked, by node, only
   for a folder found under a known number at a new place whose identity
   the disk's readings could not prove (docs/decisions.md).

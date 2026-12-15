@@ -22,6 +22,10 @@
 //!   3 would pair it (the store's (volume, file id) index); or
 //! - a full scan, begun after it went missing, has read every folder.
 //!
+//! An item with a move of the engine's own in the journal is not
+//! confirmed gone by the quiet period: that move's step looks first
+//! (`moving_in_the_journal`).
+//!
 //! When the index shows such a node (a pairing that the reads missed),
 //! the quiet rule does not decide: a full scan is queued and decides.
 //! Whichever way an item stops being missing (found, moved, confirmed
@@ -1382,7 +1386,59 @@ impl<S: Store> Engine<S> {
                     .as_ref()
                     .is_some_and(|n| &crate::names::key_of_str(n, &self.cfg.volume) == key)
         });
-        Ok(named && self.folder_known_here(env, l, path, meta)?)
+        if !named {
+            return Ok(false);
+        }
+        self.folder_the_engine_moved(env, l, path, meta)
+    }
+
+    /// Whether the folder at `path` is the pictured folder `l`, asked
+    /// where a row in the journal says the engine itself was moving `l`
+    /// to `path`: `folder_known_here`, with one difference. A mount's
+    /// folder noted gone from its old name by an earlier read
+    /// (`absent_roots`) was seen missing because the engine moved it, not
+    /// because the person removed it, so the note does not count against
+    /// the folder the row names. With it, an empty share's folder found
+    /// at the target was refused as "made after it was seen missing", and
+    /// the mount stopped, listed, over the engine's own rename (the
+    /// review of E90, finding 4). Found so, the folder is planned again
+    /// and read through, as one found back at its own place is.
+    pub(super) fn folder_the_engine_moved(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        path: &LocalPath,
+        meta: &Meta,
+    ) -> EngineResult<bool> {
+        let noted_gone = self.absent_roots.remove(&l.node);
+        let known = self.folder_known_here(env, l, path, meta)?;
+        if noted_gone {
+            if known {
+                self.scan_queue.insert(l.node, true);
+                self.commit(vec![Write::MarkDirty(l.node)])?;
+            } else {
+                self.absent_roots.insert(l.node);
+            }
+        }
+        Ok(known)
+    }
+
+    /// Whether a move of the engine's own on the disk is in the journal
+    /// for node `n`: an item read missing from its old name while such a
+    /// row stands is not confirmed gone by the quiet period
+    /// (`settle_missing`). The row's step looks at the target and
+    /// finishes the record, or drops the row, and only then is a missing
+    /// item the person's delete. Confirmed by the clock alone, news of
+    /// the folder left that came before news of the folder entered (the
+    /// watcher tells one folder at a time) turned the engine's own rename
+    /// into a delete on Hearth, of a file as of a folder, on every volume
+    /// (the review of E90, finding 5).
+    fn moving_in_the_journal(&self, n: NodeId) -> EngineResult<bool> {
+        Ok(self
+            .store
+            .ops_of_node(n)?
+            .iter()
+            .any(|op| op.kind == crate::tree::OpKind::MoveLocal))
     }
 
     /// Whether the folder of place `p`, the place of the known item `l`
@@ -1491,7 +1547,9 @@ impl<S: Store> Engine<S> {
             if self.full_scans_done > m.scans_begun {
                 gone.push(n);
             } else if now >= m.since_ns.saturating_add(quiet) {
-                if self.held_elsewhere(n)? {
+                if self.moving_in_the_journal(n)? {
+                    // The move's own step decides (above).
+                } else if self.held_elsewhere(n)? {
                     undecided = true;
                 } else {
                     gone.push(n);
@@ -2141,7 +2199,7 @@ pub(super) fn same_birth(known: i64, found: i64) -> bool {
     found <= known
 }
 
-fn same_file(l: &LocalRow, found: (Option<i64>, u64, i64)) -> bool {
+pub(super) fn same_file(l: &LocalRow, found: (Option<i64>, u64, i64)) -> bool {
     let (birth_ns, size, mtime_ns) = found;
     match (l.birth_ns, birth_ns) {
         (Some(known), Some(now)) => same_birth(known, now),

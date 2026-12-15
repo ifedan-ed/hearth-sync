@@ -27,6 +27,16 @@ the delete).
 - The move's step, finding nothing at the old name and the item itself
   at the target, finishes the record (`op_move_local`), whether or not a
   read came first.
+- While such a row stands, an item read missing from its old name is
+  not confirmed gone by the quiet period (`moving_in_the_journal`): the
+  move's step decides. The watcher tells one folder at a time, and news
+  of the folder left, alone, had the clock turn the engine's own rename
+  into a delete on Hearth, for a file as for a folder (the review's
+  finding 5).
+- A file at the target is the moved file by its number and by its size
+  and time, as a read knows a file at a new place (finding 3). A mount's
+  folder noted gone from its old name is still the mount's at the
+  target the row names (`folder_the_engine_moved`, finding 4).
 - Rejected: a new journal state written before every rename ("renaming").
   The row that is there is already durable before the rename and names
   both places; a second commit per move would add a flush and say
