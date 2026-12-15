@@ -1803,6 +1803,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 }
                 _ => Vec::new(),
             };
+            // The places of the files this act writes a new content into
+            // where they stand (an edit), for the new version below.
+            let mut written_over: Vec<Place> = Vec::new();
             for file in superseded(&trace.scenario.devices, &removal, &side, before) {
                 // The lead on the simulator's race scenes
                 // `crash-replace-file-*`: "After a crash the engine may
@@ -1874,6 +1877,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     continue;
                 }
                 let place = replaced_file(&side, &file, before, made_here, volume);
+                if matches!(removal, Act::Edit { .. }) {
+                    written_over.push(place.clone());
+                }
                 let item = item_places(&side, &file.path, before, made_here, volume);
                 let h = file.hash;
                 if let Side::Device(d) = &side {
@@ -2220,6 +2226,33 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         .entry(d.clone())
                         .or_default()
                         .insert((nfc_path(p), h.clone()));
+                }
+                // A content written into a file is a new version of that
+                // file, however often the same bytes were there before: a
+                // later replace retires it again (the simulator's quick
+                // seed 71148, M35: the web wrote `c0` into `n6` a second
+                // time, after `c8` and `c9`, and then `c10`; the first
+                // replace's record of `c0` there held the second for
+                // retired already, and `c0` was looked for at the settled
+                // point). "Retired once" is for two people replacing one
+                // version, never for two versions. The file is known as a
+                // later replace will know it: where the act wrote over a
+                // file, by that file's place; and by the place its new
+                // content has after the act.
+                let made_now = match &side {
+                    Side::Device(d) => made.get(d),
+                    Side::Web => None,
+                };
+                let landed = lands.map(|p| {
+                    let file = Replaced {
+                        hash: h.clone(),
+                        path: p.clone(),
+                        with_folder: None,
+                    };
+                    replaced_file(&side, &file, &step.after, made_now, volume)
+                });
+                for place in written_over.iter().chain(landed.iter()) {
+                    retired.remove(&(h.clone(), place.clone()));
                 }
                 *live.entry(h).or_insert(0) += 1;
             }

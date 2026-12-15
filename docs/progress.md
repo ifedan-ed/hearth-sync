@@ -2,6 +2,60 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: M34 to M36 merged (model-fix-71k)
+
+Merged after the second reader approved it with no finding to answer
+(docs/reviews/2026-12-15-model-fix-71k.md; notes 1 to 4 need no
+answer). The reader's runs on the bench machine at fb6ff91: the model's and the
+simulator's tests (archive included) passed; the new tests fail on main
+478b5df and pass on the branch; named 2,566 (1 failing, as listed),
+quick 0 to 199 (none failing), seeds 71061, 71148 and 71282 and
+`archive --model` pass; clippy clean; the mutation check: the
+unmutated engine NOT CAUGHT, 27 of 30 mutants CAUGHT AS MEANT, the same
+three MISSED ITS SCENARIO as on main 4478f3f (docs/sim-findings.md). The
+merge with E89 (sim-seeds-71k) took this branch's seed headers
+(`fixed`, outcome `pass`); the merged tree's tests and series were run
+again before the push (below in this entry's commit message). Built
+against the same `CONTRACT` pin. Open: the fresh range 74000 to 74399
+(six failures, the same on main's model) is not classed (Hearth
+docs/todo.md, Sync).
+
+## 2026-12-15: M34 to M36, the model's three seeds of the fresh range 71000 to 71399 (branch model-fix-71k)
+
+The three seeds that failed with the model alone on main 478b5df
+(71061, 71148, 71282; the world's judge passed them) were the model's,
+read against the plan and the contract; fixed in crates/model, written
+up in docs/sim-findings.md ("M34 to M36 fixed in the model") and
+docs/model.md. None is an engine finding (M36 was read against the
+permissions row, I10 and R55: the model was wrong). The shrunk seeds,
+first archived open on branch sim-seeds-71k, are carried here as
+`fixed` (the same files; whichever branch merges second takes these
+headers).
+
+- M34 (I1, I2): where no synced row holds a removed file's content
+  any more, the row the file stood for when its person moved it says
+  which entry it was (`Removal::rows_when_moved`; I2's
+  `unsynced_not_kept`). The seed 3852 companion now shows I2 still
+  judging a content no row ever held (`c99`).
+- M35 (the settled outcome): a content written into a file again is a
+  new version; the "retired once" record is cleared for it.
+- M36 (I10): a `read_only_create` folder lets go of a synced, unedited
+  item whose entry Hearth deleted, as `mount_place_taken` does.
+
+Tests: new `m34_...`, `m36_...` (check unit tests) and `m35_...`
+(regressions) fail on 478b5df with the seeds' own messages and pass
+here. On the bench machine: hearth-sync-model and hearth-sync-sim (feature
+model) tests all passed, the archive included; clippy -D warnings and
+fmt clean; the three seeds replay clean with `--model`. Built against
+the contract at the `CONTRACT` pin (unchanged). The simulator's series
+(named, quick 0 to 199, the range 71000 to 71399 and a fresh 74000 to
+74399, all `--model`), on the bench machine: named 2566 with 0 differences from
+known-failures.txt; quick 0 to 199 as quick-expected.txt; 71000 to
+71399 fails only 71053 (E89, the engine's, fixed on sim-seeds-71k, not
+on main); the fresh 74000 to 74399 fails six (74038, 74193, 74273,
+74299, 74345, 74357), the very same six with the same reports on main's
+model (478b5df): none comes from this change. They are not classed yet
+(not shrunk or archived): for whoever takes the range next.
 ## 2026-12-15: E89 and the fresh range 71000 to 71399 merged (sim-seeds-71k)
 
 Merged after the second reader's re-reading approved it
