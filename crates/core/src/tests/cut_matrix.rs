@@ -12,9 +12,10 @@
 //! For every scene, on every kind of volume: the scene is run once
 //! uncut, which says how many calls of the disk it takes and how it
 //! ends. Then it is run again once for every one of those calls, with
-//! that call failing, both with the same engine going on (the watcher
-//! telling of what the engine itself did) and with a new engine started
-//! on the store. A second test stops the engine inside a step instead:
+//! that call failing, with the same engine going on (the watcher
+//! telling of what the engine itself did, or telling nothing before the
+//! failed step is tried again) and with a new engine started on the
+//! store. A second test stops the engine inside a step instead:
 //! for every write to its store that the uncut run made, the scene is
 //! run with that write failing (the step ends there, whatever it had
 //! already done on the disk, and its record is lost), and a new engine
@@ -346,9 +347,22 @@ fn stopped(seed: u64, v: Volume, scene: &Scene, at: usize, power: bool) -> Optio
     Some(end_of(&w, &e, from))
 }
 
-/// The scene with the disk's call `at` failing; with `restart`, a new
-/// engine is started on the store right after the step that met it.
-fn cut(seed: u64, v: Volume, scene: &Scene, at: usize, restart: bool) -> End {
+/// What follows a failed call of the disk.
+#[derive(Clone, Copy, Debug)]
+enum AfterCut {
+    /// The same engine goes on, the watcher telling of everything.
+    News,
+    /// A new engine is started on the store.
+    Start,
+    /// The same engine goes on and nothing is told before the failed
+    /// step is tried again: the watcher lost the engine's own act, or
+    /// tells it late (the review of E90, finding 1).
+    NoNews,
+}
+
+/// The scene with the disk's call `at` failing, then going on as `after`
+/// says.
+fn cut(seed: u64, v: Volume, scene: &Scene, at: usize, after: AfterCut) -> End {
     let (mut w, mut e) = start(seed, v);
     let from = w.remote.log.len();
     (scene.change)(&mut w);
@@ -362,10 +376,19 @@ fn cut(seed: u64, v: Volume, scene: &Scene, at: usize, restart: bool) -> End {
         let _ = step_or_wake(&mut w, &mut e);
     }
     assert!(w.fs.fail_at.is_none(), "the cut at call {at} was met");
-    let mut e = if restart {
-        Engine::new(e.into_store(), World::config(v.rules)).expect("valid settings")
-    } else {
-        e
+    let mut e = match after {
+        AfterCut::Start => {
+            Engine::new(e.into_store(), World::config(v.rules)).expect("valid settings")
+        }
+        AfterCut::News => e,
+        AfterCut::NoNews => {
+            // The step's own retry comes before any read.
+            let mut e = e;
+            rest(&mut w, &mut e);
+            w.clock.advance(3_600_000_000_000);
+            rest(&mut w, &mut e);
+            e
+        }
     };
     come_to_rest(&mut w, &mut e);
     assert_converged(&w, &e);
@@ -404,15 +427,15 @@ fn every_disk_act_cut_at_every_call_ends_as_uncut() {
                 scene.name
             );
             for at in wanted.first..wanted.last {
-                for restart in [false, true] {
+                for after in [AfterCut::News, AfterCut::Start, AfterCut::NoNews] {
                     runs += 1;
                     let what = format!(
-                        "{} on {}, the scene's call {} of the disk failing, restart {restart}",
+                        "{} on {}, the scene's call {} of the disk failing, then {after:?}",
                         scene.name,
                         v.name,
                         at - wanted.first
                     );
-                    match std::panic::catch_unwind(|| cut(seed, *v, scene, at, restart)) {
+                    match std::panic::catch_unwind(|| cut(seed, *v, scene, at, after)) {
                         Ok(got) if got == wanted.end => {}
                         Ok(got) => wrong.push(format!("{what}: {}", wanted.end.difference(&got))),
                         Err(_) => {

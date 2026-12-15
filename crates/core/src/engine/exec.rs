@@ -2070,6 +2070,33 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// Whether the item at `to` is the one this move's own rename put
+    /// there, asked by the step that finds its source gone and no read's
+    /// picture at the target (E90). A file by its number, its birth time
+    /// where both readings have one, and its size and time
+    /// (`scan::same_file`, the read's own test of a file at a new place),
+    /// which the engine's rename leaves as they were: by the number
+    /// alone, a file the person made at the target under a freed number,
+    /// after deleting the one moved, was taken for the moved file, and
+    /// their delete became an edit of it (the review of E90, finding 3).
+    /// A folder by `folder_the_engine_moved`.
+    pub(in crate::engine) fn is_the_item_this_move_renamed(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        to: &LocalPath,
+        m: &crate::fs::Meta,
+    ) -> EngineResult<bool> {
+        match (l.kind, &m.kind) {
+            (Kind::File, crate::fs::EntryKind::File) => Ok(l.file_id == m.file_id
+                && super::scan::same_file(l, (m.birth_ns, m.size, m.mtime_ns))),
+            (Kind::Folder, crate::fs::EntryKind::Folder) => {
+                self.folder_the_engine_moved(env, l, to, m)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// After the engine's own rename of the item pictured as `l`, found
     /// with the birth time `found_birth` at its new name: a folder whose
     /// identity the disk could not prove is read, with everything below
@@ -4590,6 +4617,10 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         let finish = |me: &mut Self, env: &mut Env<'_>| -> EngineResult<Outcome> {
+            // Found: a read that saw its old name empty meanwhile noted it
+            // missing, and that note ends here (`settle_missing` left it
+            // to this step).
+            me.missing.remove(&op.node);
             me.make_durable()?;
             let mut new_l =
                 match me.fresh_local(env, op.node, op.target_parent, &name, &to, l.kind, l.hash) {
@@ -4696,7 +4727,7 @@ impl<S: Store> Engine<S> {
         if from != to
             && matches!(self.outside(env)?.fs.stat(&from), Ok(None))
             && let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
-            && self.is_the_pictured_item_after_its_rename(env, &l, &to, &m)?
+            && self.is_the_item_this_move_renamed(env, &l, &to, &m)?
         {
             if self.name_taken_locally(&op)? {
                 return fail(Fail::replan().rescan(op.target_parent));
