@@ -31,7 +31,13 @@ model) tests all passed, the archive included; clippy -D warnings and
 fmt clean; the three seeds replay clean with `--model`. Built against
 the contract at the `CONTRACT` pin (unchanged). The simulator's series
 (named, quick 0 to 199, the range 71000 to 71399 and a fresh 74000 to
-74399, all `--model`): see below when it finishes.
+74399, all `--model`), on the bench machine: named 2566 with 0 differences from
+known-failures.txt; quick 0 to 199 as quick-expected.txt; 71000 to
+71399 fails only 71053 (E89, the engine's, fixed on sim-seeds-71k, not
+on main); the fresh 74000 to 74399 fails six (74038, 74193, 74273,
+74299, 74345, 74357), the very same six with the same reports on main's
+model (478b5df): none comes from this change. They are not classed yet
+(not shrunk or archived): for whoever takes the range next.
 
 ## 2026-12-15: received conflict copies in the status (merged)
 

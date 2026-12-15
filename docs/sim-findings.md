@@ -71,7 +71,18 @@ read against the plan and the contract; none is an engine finding.
   `m36_hearths_delete_reaches_the_synced_files_of_a_read_only_create_folder`.
 
 Each new test fails on main 478b5df and passes on the branch; the three
-seeds replay clean with `--model`.
+seeds replay clean with `--model`. The quick set on the branch: 71000 to
+71399 fails only 71053 (E89, fixed on sim-seeds-71k). A fresh range,
+74000 to 74399, fails six seeds, the same six with the same reports on
+main's model, so none comes from this change; not classed yet:
+
+- 74038 (Sim generator): I10 by the model, at `N2.JPG`.
+- 74193: R52 by the world, at `.hearthsync/Straße`.
+- 74273: I7 by the model, at `Team/f6.txt`.
+- 74299: I8 by the world, at `d8/level-178/trailing /level-926/kk`.
+- 74345: I10 by the model, at the root.
+- 74357: the run's scenario rule, the model's runner rule, I8 and I1 by
+  the model.
 
 ## Transfers stepping together (branch fast-first-sync, 2026-12-10): classed after the review
 
