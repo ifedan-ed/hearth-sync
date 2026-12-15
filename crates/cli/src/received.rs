@@ -166,7 +166,11 @@ fn copy_path(store: &dyn Store, node: NodeId) -> StoreResult<Option<String>> {
     let named = store
         .node(node)?
         .and_then(|r| r.local)
-        .and_then(|l| l.name.as_str().map(hearth_sync_core::names::looks_like_conflict_copy))
+        .and_then(|l| {
+            l.name
+                .as_str()
+                .map(hearth_sync_core::names::looks_like_conflict_copy)
+        })
         .unwrap_or(false);
     if !named {
         return Ok(None);

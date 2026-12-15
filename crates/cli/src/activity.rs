@@ -132,11 +132,7 @@ impl Activity {
     ///
     /// The store's, from its reads; nothing was changed then, and the
     /// next look sees the same.
-    pub(crate) fn look(
-        &mut self,
-        store: &dyn Store,
-        now_s: i64,
-    ) -> StoreResult<Vec<NodeId>> {
+    pub(crate) fn look(&mut self, store: &dyn Store, now_s: i64) -> StoreResult<Vec<NodeId>> {
         let mut placed = Vec::new();
         let ops = store.ops()?;
         let mut paths = Paths::new(store);

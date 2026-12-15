@@ -1521,7 +1521,10 @@ fn finding_2_a_received_copy_renamed_to_a_plain_name_leaves_the_list() {
     rig.fs().rename(&[copy], &["notes.txt"]);
     rig.hint_root();
     rig.settle();
-    assert_eq!(rig.remote().files().get("notes.txt").map(Vec::as_slice), Some(&b"theirs"[..]));
+    assert_eq!(
+        rig.remote().files().get("notes.txt").map(Vec::as_slice),
+        Some(&b"theirs"[..])
+    );
     assert_eq!(rig.report().conflicts, Vec::<String>::new());
 }
 
@@ -1533,7 +1536,14 @@ fn finding_2_a_kept_number_naming_a_plain_file_lists_nothing() {
     remote.client_write(&["plain.txt"], b"x");
     let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
     rig.settle();
-    let mut nodes: Vec<u64> = rig.engine().store().all_nodes().unwrap().iter().map(|n| n.0).collect();
+    let mut nodes: Vec<u64> = rig
+        .engine()
+        .store()
+        .all_nodes()
+        .unwrap()
+        .iter()
+        .map(|n| n.0)
+        .collect();
     nodes.sort_unstable();
     std::fs::write(
         rig.home.dir().join(crate::received::FILE),
@@ -1541,7 +1551,10 @@ fn finding_2_a_kept_number_naming_a_plain_file_lists_nothing() {
     )
     .unwrap();
     let kept = Received::load(rig.home.dir());
-    assert_eq!(kept.listed(rig.engine().store()).unwrap(), Vec::<String>::new());
+    assert_eq!(
+        kept.listed(rig.engine().store()).unwrap(),
+        Vec::<String>::new()
+    );
 }
 
 /// Finding 3: a copy that arrives as a move (another device set a synced
@@ -1579,5 +1592,8 @@ fn finding_4_copies_already_here_are_found_once() {
     let mut fresh = Received::load(rig.home.dir());
     assert!(fresh.needs_scan());
     fresh.scan(rig.engine().store()).unwrap();
-    assert_eq!(fresh.listed(rig.engine().store()).unwrap(), vec![copy.to_string()]);
+    assert_eq!(
+        fresh.listed(rig.engine().store()).unwrap(),
+        vec![copy.to_string()]
+    );
 }
