@@ -4675,6 +4675,32 @@ impl<S: Store> Engine<S> {
         {
             return finish(self, env);
         }
+        // The rename was made and its record was not, and no read has
+        // found the item since: nothing is at the old name, and the item
+        // itself (`is_the_pictured_item_after_its_rename`) stands at the
+        // target. The operation's own row is the witness that the rename
+        // was this engine's: it was durable before the rename was asked
+        // (`Engine::outside`), and it names both places. So the record is
+        // finished from the journal, never left to the scanner's guess of
+        // who moved what. That guess needs an identity the disk cannot
+        // always give: a folder with no known child, on a volume without
+        // birth times, is never read as moved (E36), so after a stop
+        // between the rename and its record the scanner read the old name
+        // as the person's delete and the new one as a new folder, and the
+        // folder Hearth had just moved was deleted there (E90, the
+        // simulator's seed 93806). Whatever Hearth did since is the next
+        // plan's, from the place the item is really at, as above; a name
+        // the store gives another item is left to the read of its folder.
+        if from != to
+            && matches!(self.outside(env)?.fs.stat(&from), Ok(None))
+            && let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
+            && self.is_the_pictured_item_after_its_rename(env, &l, &to, &m)?
+        {
+            if self.name_taken_locally(&op)? {
+                return fail(Fail::replan().rescan(op.target_parent));
+            }
+            return finish(self, env);
+        }
         // A move that follows Hearth, not yet begun: Hearth must still
         // hold the entry in the folder the move takes it to (F3).
         if op.state == OpState::Planned

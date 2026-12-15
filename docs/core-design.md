@@ -1020,6 +1020,18 @@ other operation is dropped and its node marked dirty: the pictures still
 say what is to be done, and every remote write carries its condition, so
 one that had in fact succeeded is seen as such through the feed.
 
+A rename of the engine's own on the disk (a move that follows Hearth)
+is known again by its row, not by a guess. The row is durable before the
+rename and names both places. A read that comes between the rename and
+its record (after a stop every folder is read first; without one, the
+watcher tells of the rename) takes a folder found at the row's target
+under the moved folder's number for that folder
+(`moved_here_by_the_journal`), where the disk's readings cannot prove
+identity; and the step itself, finding the old name empty and the item
+at the target, finishes the record. Left to identity alone, an empty
+folder on a volume without birth times read as deleted and made anew,
+and was deleted on Hearth (E90; `tests/e90_own_move_after_a_stop.rs`).
+
 Remote writes cannot be written without a condition: the request types
 of the `Remote` trait have no "unconditional" form (I3 by the compiler).
 

@@ -70,6 +70,13 @@
 //! move (rule 3); anything else is new, and a node not found is deleted
 //! (4).
 //!
+//! The engine's own rename is never judged as the person's act: a folder
+//! found at the target of a move on the disk that is in the journal,
+//! under the moved folder's number, is that folder where the readings
+//! cannot prove identity (`moved_here_by_the_journal`, E90). The row was
+//! durable before the rename, so it is the witness a read lacks after a
+//! stop or a failed call between the rename and its record.
+//!
 //! The engine's moving names (`names::is_moving_name`: R15's parking name,
 //! a two-step rename's middle name) hold a person's item on its way. A
 //! read never leaves such an entry to the ignore list while a node's
@@ -870,11 +877,14 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
-        for (i, (e, _, kind)) in cands.iter().enumerate() {
+        for (i, (e, key, kind)) in cands.iter().enumerate() {
             if claimed[i].is_some() {
                 continue;
             }
-            if let Some(c) = self.find_moved(env, dir, &e.meta, *kind, &seen)? {
+            let found_at = path.join(&e.name);
+            if let Some(c) =
+                self.find_moved(env, dir, (key, &found_at), &e.meta, *kind, &seen)?
+            {
                 claimed[i] = Some(c);
                 seen.insert(c);
                 self.leave_missing(c, &mut batch)?;
@@ -1251,11 +1261,15 @@ impl<S: Store> Engine<S> {
     /// either reading has no birth time, the same size and mtime
     /// (`same_file`); a folder with the birth time it was known by, or,
     /// where either reading has no birth time, a known child still inside
-    /// (`same_folder`).
+    /// (`same_folder`); or, for a folder the disk cannot prove so, the
+    /// folder a move of the engine's own in the journal was taking to
+    /// this very name (`moved_here_by_the_journal`). `found` is the name
+    /// the entry was read under: its key and its path.
     fn find_moved(
         &mut self,
         env: &mut Env<'_>,
         dir: NodeId,
+        found: (&crate::names::NameKey, &LocalPath),
         meta: &Meta,
         kind: Kind,
         claimed: &BTreeSet<NodeId>,
@@ -1314,13 +1328,63 @@ impl<S: Store> Engine<S> {
             }
             let same = match kind {
                 Kind::File => same_file(&l, (meta.birth_ns, meta.size, meta.mtime_ns)),
-                Kind::Folder => self.same_folder(env, &l, dir, meta)?,
+                Kind::Folder => {
+                    self.same_folder(env, &l, dir, meta)?
+                        || self.moved_here_by_the_journal(env, &l, dir, found, meta)?
+                }
             };
             if same {
                 return Ok(Some(c));
             }
         }
         Ok(None)
+    }
+
+    /// Whether the folder found under the known folder `l`'s number, at
+    /// the name `found` of folder `dir`, is `l` moved there by the engine
+    /// itself: a move on the disk in the journal takes `l`'s node to that
+    /// folder and that name, and the folder is the pictured one by the
+    /// look every finished rename of the engine's is given
+    /// (`folder_known_here`, as `is_the_pictured_item_after_its_rename`).
+    ///
+    /// The journal is the witness the disk cannot be. The operation's row
+    /// was durable before the rename was asked (`Engine::outside`), so a
+    /// stop, or a failed call, between the rename and its record leaves
+    /// the row, the old name empty and the folder at the target. On a
+    /// volume without birth times a folder with no known child inside is
+    /// never read as moved (`same_folder`, E36): the old name read as the
+    /// person's delete, the target as a new folder, and the folder Hearth
+    /// had just moved was deleted on Hearth (E90, the simulator's seed
+    /// 93806). A read comes before the operation's next step (after a
+    /// start every folder is read first, and the watcher tells of the
+    /// engine's own rename), so the read itself must know the move.
+    ///
+    /// Asked only where `same_folder` could not say (its caller), and only
+    /// when the readings do not both hold a birth time: with both, the
+    /// birth time has decided, and a later one is a folder made again.
+    /// What the folder holds now is read by the step that records the move
+    /// (`read_a_folder_known_by_its_number_alone`).
+    fn moved_here_by_the_journal(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        dir: NodeId,
+        found: (&crate::names::NameKey, &LocalPath),
+        meta: &Meta,
+    ) -> EngineResult<bool> {
+        if l.birth_ns.is_some() && meta.birth_ns.is_some() {
+            return Ok(false);
+        }
+        let (key, path) = found;
+        let named = self.store.ops_of_node(l.node)?.iter().any(|op| {
+            op.kind == crate::tree::OpKind::MoveLocal
+                && op.target_parent == Some(dir)
+                && op
+                    .target_name
+                    .as_ref()
+                    .is_some_and(|n| &crate::names::key_of_str(n, &self.cfg.volume) == key)
+        });
+        Ok(named && self.folder_known_here(env, l, path, meta)?)
     }
 
     /// Whether the folder of place `p`, the place of the known item `l`
