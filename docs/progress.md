@@ -2,6 +2,32 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: E98, nothing journalled is sent into a share whose folder was removed (branch engine-removed-mount, off main)
+
+Taken ahead of the other branches at the coordinator's word: it loses
+data on Hearth. Built against the contract at the `CONTRACT` pin
+(unchanged). No public type of the core changed.
+
+- E98 (quick seed 144215, the world's I3, on main 4caeb20): offline, a
+  person replaces a file in a share with a folder, then removes the
+  share's folder from the device. The device had journalled the file's
+  delete when the file was replaced, and sent it after the folder was
+  gone. The planner plans nothing for a mount whose folder the person
+  removed (the ruling of 2026-12-02); an operation already in the
+  journal was not covered. In the seed the share keeps neither trash
+  nor versions: the content left Hearth for good, and the other
+  devices with it.
+- The fix (docs/decisions.md): a planned write to Hearth for an item
+  of a mount whose folder is removed is dropped at its step, before
+  any request, and the node planned again (`mount_folder_removed`,
+  crates/core/src/engine/exec.rs).
+- Regression test
+  `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`
+  (crates/core/src/tests/e98_write_into_a_removed_mount.rs): it fails
+  without the fix with `delete_file` sent. The shrunk seed is archived
+  `fixed`.
+- Not merged: it waits for its second reader.
+
 ## 2026-12-15: every act on the disk cut on purpose (branch engine-cuts, on engine-reliable)
 
 The plan's second piece (docs/plans/engine-reliable.md,

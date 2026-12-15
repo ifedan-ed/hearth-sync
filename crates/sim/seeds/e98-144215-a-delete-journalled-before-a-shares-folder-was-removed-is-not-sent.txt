@@ -1,0 +1,15 @@
+# found: quick seed 144215 (fresh range 144000-144399, model generator, shrunk), on main 4caeb20: a device replaces a file of a share with a folder and then removes the share's folder; the file is deleted on Hearth, in a share without trash or versions.
+# fixed: E98 (docs/sim-findings.md); the regression test e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent.
+# status: fixed
+hearth-sync-scenario 2
+seed 144215
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+device "Phone-1" ntfs +3600
+mount "Team" trash=no versions=no perms=31 at-start=yes kind=team
+---
+web create "Team/f6.txt" c3
+settle
+fault "Lap" offline
+"Lap" retype "Team/f6.txt" c12
+"Lap" delete "Team"
