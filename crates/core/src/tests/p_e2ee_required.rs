@@ -412,7 +412,11 @@ fn e94_a_refused_top_folder_at_a_place_a_mount_takes_is_listed_for_the_mount() {
         "{:?}",
         &w.remote.log[from..]
     );
-    assert!(writes_since(&w, from).is_empty(), "{:?}", writes_since(&w, from));
+    assert!(
+        writes_since(&w, from).is_empty(),
+        "{:?}",
+        writes_since(&w, from)
+    );
     assert_eq!(
         w.fs.read_file(&["p4", "f17.txt"]).as_deref(),
         Some(&b"the person's"[..])
