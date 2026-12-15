@@ -34,6 +34,23 @@ present HEAD). `--relay` (plain-HTTP servers only) puts the first
 device behind the script's own relay, which the `network` stage cuts
 and which lets the `large` stage count the bytes sent.
 
+The 7-day soak runs through `soak-run.sh DIR HOURS PEER_IMAGE` on the
+test machine (DIR holds the built server and client and a copy of this
+folder; see the script's head). With `HEARTH_E2E_NAME` (soak-run.sh sets
+it to DIR's name) the run's containers are `NAME-pg`, `NAME-kv` and
+`NAME-b`, labelled `hearth.keep=NAME`, instead of names with a process
+id that look like leftovers: the soak of 2026-12-10 was lost after two
+days to a clean-up that took its containers for those. `DIR/status`
+says whether it is running, passed or failed, with its planned end.
+
+`soak-watch.py` runs on the coordinator's server every hour (the
+`sync-soak-watch` timer) and reads that status over ssh. It mails once,
+the way the server's backup alerts are sent, when the soak fails, its
+launcher dies, no round comes for three hours, a container of the run
+goes missing or the machine stays silent for six hours; and once when
+it passes. The state it last saw is in
+`MARKER-FILE`.
+
 When the client's mass-change guard asks before many files are removed
 or overwritten at once, the script approves, as the person would, only
 what it did itself: at most as many files as the script removed or

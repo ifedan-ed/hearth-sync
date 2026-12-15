@@ -563,10 +563,19 @@ class DockerDevice(Device):
     not a power cut of the disk). Runs as the script's own user, so the
     script can change the folder as a person would."""
 
-    def __init__(self, name, binary, work, url, image, env=None):
+    def __init__(self, name, binary, work, url, image, env=None, run_name=None):
         super().__init__(name, binary, work, url, env)
         self.image = image
-        self.container = "hearth-e2e-%s-%d" % (name, os.getpid())
+        # A run that lasts days (the soak) names its machine after the run
+        # and labels it as with-hearth.sh labels the run's database
+        # containers (HEARTH_E2E_NAME there), so nobody takes it for a
+        # leftover; a short run's name carries the script's process id.
+        if run_name:
+            self.container = "%s-%s" % (run_name, name)
+            self.labels = ["--label", "hearth.keep=" + run_name, "--label", "hearth-ci.slot=" + run_name]
+        else:
+            self.container = "hearth-e2e-%s-%d" % (name, os.getpid())
+            self.labels = []
         # The client's home is its owner's alone (it refuses one others
         # can enter); made here because the container mounts it.
         os.makedirs(self.home, exist_ok=True)
@@ -595,7 +604,7 @@ class DockerDevice(Device):
         mounts = []
         for path, ro in ((self.root, ""), (self.home, ""), (self.binary, ":ro")):
             mounts += ["-v", "%s:%s%s" % (path, path, ro)]
-        self.docker("run", "-d", "--name", self.container, "--network", "host",
+        self.docker("run", "-d", "--name", self.container, *self.labels, "--network", "host",
                     "--user", "%d:%d" % (os.getuid(), os.getgid()), "-e", "HOME=/tmp",
                     *mounts, "--entrypoint", "sleep", self.image, "infinity")
 
@@ -761,7 +770,7 @@ class Run:
             env = dict(env or {}, HEARTH_SYNC_TRACE=os.path.join(where, name + ".trace"))
         if image:
             d = DockerDevice(name, os.path.abspath(self.args.bin), self.work, url or self.args.url,
-                             image, env)
+                             image, env, self.args.run_name)
         else:
             d = Device(name, os.path.abspath(self.args.bin), self.work, url or self.args.url, env)
         self.devices.append(d)
@@ -2063,6 +2072,9 @@ def main():
                         "compressing disk")
     p.add_argument("--peer-image",
                    help="run device b on a second machine: a container of this image (sudo docker)")
+    p.add_argument("--run-name", default=os.environ.get("HEARTH_E2E_NAME"),
+                   help="name the second machine's container RUN_NAME-b and label it (a run of "
+                        "days; with-hearth.sh names its containers after HEARTH_E2E_NAME, the default)")
     p.add_argument("--hearth-files", default=os.environ.get("HEARTH_E2E_FILES"),
                    help="Hearth's file store on its disk, to hash the account's files in the big "
                         "stage (with-hearth.sh sets HEARTH_E2E_FILES)")

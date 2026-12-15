@@ -14,6 +14,13 @@
 # one (several runs in a row then build once). A program built from
 # another commit than the checkout's HEAD is refused.
 #
+# HEARTH_E2E_NAME=NAME (for a run that lasts days, the soak): the two
+# containers are NAME-pg and NAME-kv instead of hs-e2e-pg-PID and
+# hs-e2e-kv-PID, labelled hearth.keep=NAME. They also carry the label
+# hearth-ci.slot=NAME: the bench runner's clean-up after a test-bed job removes
+# every unlabelled container made since that job began, and a long run
+# started during such a job must not go with it. Unset, nothing changes.
+#
 # COMMAND sees:
 #   HEARTH_E2E_URL            the server's address (http://localhost:PORT)
 #   HEARTH_E2E_USER           the account's username
@@ -46,7 +53,7 @@ build_server() {
 }
 
 if [ "${1:-}" = --build ]; then
-  [ "$#" -eq 3 ] || { sed -n '2,24p' "$0"; exit 2; }
+  [ "$#" -eq 3 ] || { sed -n '2,32p' "$0"; exit 2; }
   checkout=$(cd "$2" && pwd)
   scratch=$(mktemp -d "$(dirname "$3")/hearth-build.XXXXXX")
   trap 'rm -rf "$scratch"' EXIT
@@ -56,13 +63,19 @@ if [ "${1:-}" = --build ]; then
   exit 0
 fi
 
-[ "$#" -ge 4 ] && [ "$3" = -- ] || { sed -n '2,24p' "$0"; exit 2; }
+[ "$#" -ge 4 ] && [ "$3" = -- ] || { sed -n '2,32p' "$0"; exit 2; }
 checkout=$(cd "$1" && pwd)
 mkdir -p "$2"
 work=$(cd "$2" && pwd)/hearth.$$
 shift 3
 
-pg=hs-e2e-pg-$$ kv=hs-e2e-kv-$$
+if [ -n "${HEARTH_E2E_NAME:-}" ]; then
+  pg=$HEARTH_E2E_NAME-pg kv=$HEARTH_E2E_NAME-kv
+  labels=(--label "hearth.keep=$HEARTH_E2E_NAME" --label "hearth-ci.slot=$HEARTH_E2E_NAME")
+else
+  pg=hs-e2e-pg-$$ kv=hs-e2e-kv-$$
+  labels=()
+fi
 pid=
 cleanup() {
   [ -n "$pid" ] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null
@@ -83,12 +96,12 @@ else
 fi
 
 pass=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
-docker run -d --name "$pg" -e POSTGRES_PASSWORD="$pass" -e POSTGRES_DB=hearth -p 127.0.0.1::5432 \
+docker run -d --name "$pg" "${labels[@]}" -e POSTGRES_PASSWORD="$pass" -e POSTGRES_DB=hearth -p 127.0.0.1::5432 \
   --tmpfs /var/lib/postgresql --shm-size 256m \
   -v "$work/src/deploy/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro" \
   postgres:18.6-alpine postgres -c config_file=/etc/postgresql/postgresql.conf \
   -c shared_buffers=128MB >/dev/null
-docker run -d --name "$kv" -p 127.0.0.1::6379 valkey/valkey:9.1.2-alpine >/dev/null
+docker run -d --name "$kv" "${labels[@]}" -p 127.0.0.1::6379 valkey/valkey:9.1.2-alpine >/dev/null
 pgport=$(docker port "$pg" 5432/tcp | head -1 | sed 's/.*://')
 kvport=$(docker port "$kv" 6379/tcp | head -1 | sed 's/.*://')
 until docker exec "$pg" pg_isready -q -U postgres -d hearth 2>/dev/null; do sleep 0.5; done
