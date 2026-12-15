@@ -2,6 +2,42 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: every act on the disk cut on purpose (branch engine-cuts, on engine-reliable)
+
+The plan's second piece (docs/plans/engine-reliable.md,
+docs/decisions.md 2026-12-15). Built against the contract at the
+`CONTRACT` pin (unchanged). No public type of the core changed.
+
+- `tests::cut_matrix` (crates/core/src/tests/cut_matrix.rs): 15 scenes,
+  one for every way the engine changes the disk (a folder or a file
+  moved, renamed by case alone, a folder made, a file replaced, a file
+  or a folder deleted, and four where the person's change stands beside
+  Hearth's, so that an item steps aside or is looked at under a
+  temporary name), on four kinds of volume (with and without birth
+  times, numbers reused on both; the two that fold case). Each scene
+  runs uncut, then with every call of the disk failing in turn (the
+  same engine going on, and a new one started), and with the engine
+  stopped at every write to its store (as a process killed, and as a
+  power cut that loses what was not flushed). Every run must end as the
+  uncut run: the same files on both sides, the same listings, and no
+  request that removes, moves or makes anything on Hearth that the
+  uncut run did not send.
+- What it finds on main 478b5df: E90 again (16 of 3,880 call cuts, 8 of
+  3,214 stops, all on the volume without birth times), and one new
+  fault of the same kind, in a step aside: the copy's rename cut after
+  the rename and before its record is renamed a second time when the
+  step is tried again, so the copy ends under a second name and no
+  conflict is recorded (4 call cuts, one per volume; nothing lost).
+- The fix, by E90's rule: the copy's name is written into the
+  operation's row before the rename (`op_aside_local`), the step
+  finishes its record from the row (`aside_already_made`,
+  `aside_record`), a start and a resync keep such an operation
+  (`start_recover`, `begun_on_disk`), and the read's journal rule knows
+  it (`moved_here_by_the_journal`). The matrix is its regression test.
+- AGENTS.md has the rule for whoever adds a step that changes the disk.
+- RUNS
+- Not merged: it waits for engine-reliable's reading and then its own.
+
 ## 2026-12-15: E90, the journal as the witness of the engine's own renames (branch engine-reliable)
 
 The engine and the desktop sync have a new owner (the coordinator's
