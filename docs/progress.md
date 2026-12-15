@@ -79,7 +79,11 @@ docs/decisions.md 2026-12-15). Built against the contract at the
   to 143399: 4 of 400 fail (143094, 143189, 143213, 143267), the same
   four with the same findings, engine steps (190,926) and requests on
   main 5a63096 run beside it. Older, not classed.
-- Not merged: it waits for the re-reading.
+- Merged after the second reader's second reading approved it
+  (docs/reviews/2026-12-15-engine-cuts.md, "Second reading"): every
+  change it tried against the new matrix fails it, and its fresh
+  range, 144000 to 144399, fails the same seven seeds as main 5a63096
+  with the same lines and steps.
 
 ## 2026-12-15: E90, the journal as the witness of the engine's own renames (branch engine-reliable, merged)
 
