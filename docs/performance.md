@@ -6,6 +6,30 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-15: the looks through `at_name` (branch engine-looks; counts, not times)
+
+The looks before a request to Hearth now ask one function what a read
+would hold at a name (docs/decisions.md). Disk calls per look, counted
+from the code (crates/core/src/tests/at_name.rs and looks_and_bases.rs
+drive each path; `where_case_is_part_of_the_name_the_look_lists_no_folder`
+holds the first row):
+
+| look | case-sensitive volume (ext4) | volume that folds case (APFS, NTFS) |
+| --- | --- | --- |
+| before a delete on Hearth, the name free (the common delete) | 1 stat, as before | 1 stat, as before |
+| before a delete on Hearth, something at the name | 1 stat, as before | 1 stat + 1 listing, as before |
+| before a folder is made on Hearth | 1 stat, as before | 1 stat + 1 listing (was 1 stat) |
+| before a move is sent to Hearth | 1 stat, as before | 1 stat + 1 listing (was 1 stat) |
+| a case-only rename found made after a stop | 1 stat (was 1 stat + 1 listing) | 1 stat + 1 listing, as before |
+
+A listing reads the whole folder. On Linux nothing is added. On APFS and
+NTFS a folder's making and a move each list the folder the item is in:
+n renames in one folder of n entries read n times n entries (10,000
+renames in one folder: 10^8 entries read, beside 10,000 requests). No
+budget of the plan's 7.9 names that case; it is to be measured when the
+Mac and Windows disk layers run, and the remedy is written down (a
+held-name call of the disk layer inside `at_name`).
+
 ## 2026-12-15: the look before a delete on Hearth after E89 (branch sim-seeds-71k; counts, not times)
 
 The review of E89, finding 2. `back_at_its_name` looks at the disk just

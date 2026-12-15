@@ -2,6 +2,40 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: one answer to what a read holds at a name (branch engine-looks, on engine-listings)
+
+The plan's third piece (docs/plans/engine-reliable.md,
+docs/decisions.md). Built against the contract at the `CONTRACT` pin
+(unchanged). No public type of the core changed.
+
+- `Engine::at_name` (crates/core/src/engine/exec/at_name.rs): what a
+  read of a folder would hold at a name's key, under the name the disk
+  holds, and whether a read pictures it; the reader sorts by the same
+  `rank_among_spellings`. E89's rules (the name at the key, never a
+  hard link's other name; the ignore rules on the name held) are its
+  rules, for every look that asks.
+- Asked by: the look before a delete on Hearth (`back_at_its_name`),
+  the look before a folder is made on Hearth and before a move is sent
+  (`pictured_still_at_its_name`), and the check that a case-only rename
+  was made (`spelled_as_on_disk` is gone). The other looks are listed
+  in docs/decisions.md with why they need not.
+- Two faults of E89's kind closed by it, each with a regression test
+  (crates/core/src/tests/at_name.rs, on APFS's and NTFS's rules; both
+  fail on engine-listings 7800b0b and pass here): a new folder renamed
+  by case alone to an ignored name before its making was made on
+  Hearth under the name it had left and deleted there afterwards; a
+  moved file renamed so before its move was sent was moved on Hearth
+  first. Nothing was lost by either; Hearth was told of items the
+  device ignores.
+- Cost: docs/performance.md. Nothing added where case is part of the
+  name (a third test holds that no folder is listed); one listing per
+  folder made and per move sent on volumes that fold case.
+- On the test machine: core 1,071 passed, 6 ignored; clippy on the
+  workspace and fmt clean. The simulator's sets are run on this head
+  and again when the branches below it are merged.
+- Not merged: it waits for the three branches below it and then its
+  own second reader.
+
 ## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)
 
 The first step of the plan's fifth piece (docs/plans/engine-reliable.md).

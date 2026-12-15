@@ -2,6 +2,57 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-15: one answer to what a read holds at a name (branch engine-looks)
+
+A look before a write asks the disk about one name (`stat`); a read
+lists the folder and judges the names it holds. On a volume that takes
+several spellings for one name the two differ, and each look settled
+that for itself: E89 was one that judged the name asked for, and its
+first fix took a hard link's other name. The plan's third piece
+(docs/plans/engine-reliable.md).
+
+- One function says what a read of a folder would hold at a name's
+  key: `Engine::at_name` (crates/core/src/engine/exec/at_name.rs). It
+  answers for the entry whose key is the asked name's, under the name
+  the disk holds, never for another name of the same file; among
+  several spellings of one key it takes the one the reader takes
+  (`rank_among_spellings`, which the reader itself now sorts by); and it
+  says whether a read gives that entry a picture (a file or a folder the
+  ignore rules do not leave out).
+- The looks before a request to Hearth that rest on an item standing at
+  a name ask it: the look before a delete (`back_at_its_name`, as E89
+  left it, now through the function), before a folder is made on Hearth
+  and before a move is sent (`pictured_still_at_its_name`; both asked
+  the disk for the pictured spelling and took whatever answered by its
+  number, so an item renamed by case alone to an ignored name was told
+  to Hearth under the name it had left, and deleted there afterwards).
+  The check that a case-only rename was made (the spelling held at the
+  target) asks it too; `spelled_as_on_disk` is gone.
+- Not moved, and why. Looks at the engine's own names (temporary files,
+  moving names) ask about names no person and no folding rule changes.
+  Looks that take a file by the metadata a read compares
+  (`looked_at_file`, `looked_at` for a file: number, size and times)
+  already refuse a file renamed since its picture, by its change time,
+  whatever name answered. Looks for a free name (before a download
+  lands, a conflict copy's name) want the disk's own answer, which is
+  what a rename there would meet. The scanner's own looks (a move's old
+  place, the hold of E90) compare identity at a place the journal or the
+  tree names, not a name's rules.
+- Cost (docs/performance.md): where case is part of the name, one
+  `stat`, as before, and no listing. Where the volume folds case, one
+  listing of the folder besides, only when the `stat` found something.
+  A folder made on Hearth and a move sent now pay that listing on APFS
+  and NTFS; many renames in one large folder pay it once each. The
+  remedy, if a measurement on those systems asks for it, is a call of
+  the disk layer that gives the held name of one entry (both systems
+  have one); it would replace the listing inside `at_name` and nothing
+  else. Not done before it is measured, and not by a shortcut through
+  the change time, which FAT and exFAT do not keep.
+- Known limit, unchanged: where case is part of the name the answer is
+  for the asked spelling alone. Another Unicode form of the name (two
+  names on ext4 and NTFS, one key for sync) standing in the folder
+  without it is found by the folder's read, not by a look.
+
 ## 2026-12-15: every act on the disk is cut on purpose; a step aside names its copy in the journal first (branch engine-cuts)
 
 The plan's second piece (docs/plans/engine-reliable.md). E90 was found

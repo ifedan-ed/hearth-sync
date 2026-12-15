@@ -71,9 +71,7 @@ use crate::env::Env;
 use crate::failure::{Failure, backoff_ms, classify_fs, classify_remote};
 use crate::fs::{FsError, FsResult, layout};
 use crate::ids::{Hash, Kind, MountId, NodeId, Perms, RemoteId};
-use crate::names::{
-    CaseRule, LocalName, LocalPath, conflict_name, format_date, key_of_str, name_key, to_nfc,
-};
+use crate::names::{LocalName, LocalPath, conflict_name, format_date, key_of_str, to_nfc};
 use crate::remote::{
     ChunkSend, Entry, Epochs, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest,
     ReadAsk, RemoteError, RemoteResult, UploadStart, UploadState, UploadTarget, WholeUpload,
@@ -86,6 +84,7 @@ use crate::tree::{
 use crate::view;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) mod at_name;
 pub(super) mod blocks;
 pub(super) mod group;
 pub(super) mod looks;
@@ -2012,25 +2011,6 @@ impl<S: Store> Engine<S> {
             (Kind::Folder, crate::fs::EntryKind::Folder) => self.folder_known_here(env, l, path, m),
             _ => Ok(false),
         }
-    }
-
-    /// Whether the disk holds `path`'s last name spelled exactly so, byte
-    /// for byte, in its folder. A volume that takes case or form for one
-    /// name answers a `stat` of either spelling with the same item, so
-    /// that alone cannot tell a case-only rename made from one not made.
-    fn spelled_as_on_disk(
-        &mut self,
-        env: &mut Env<'_>,
-        path: &LocalPath,
-    ) -> EngineResult<FsResult<bool>> {
-        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-            return Ok(Ok(true));
-        };
-        Ok(self
-            .outside(env)?
-            .fs
-            .list_dir(&dir)
-            .map(|entries| entries.iter().any(|e| &e.name == name)))
     }
 
     /// The same question for an item the engine's own rename has moved
@@ -4558,13 +4538,12 @@ impl<S: Store> Engine<S> {
         // into a folder held out of sync (`mount_place_taken`) stayed there
         // for good (the simulator's seed 23466, the folder's half). Gone
         // from its place, or another item there, it is planned again once
-        // the folder it was in is read.
-        let here = match self.path(op.node)? {
-            Some(path) => self.outside(env)?.fs.stat(&path),
-            None => Ok(None),
-        };
-        match here {
-            Ok(Some(m)) if m.kind == crate::fs::EntryKind::Folder && m.file_id == l.file_id => {}
+        // the folder it was in is read. So is one a read would no longer
+        // picture there (`pictured_still_at_its_name`): a folder renamed
+        // by case alone to a name the device ignores is, for sync, gone,
+        // and is not made on Hearth under the name it left.
+        match self.pictured_still_at_its_name(env, &l)? {
+            Ok(Some(m)) if m.kind == crate::fs::EntryKind::Folder => {}
             Ok(_) => return fail(Fail::replan().rescan(l.parent)),
             Err(e) => return fail(Fail::fs(&e).rescan(l.parent)),
         }
@@ -4684,15 +4663,29 @@ impl<S: Store> Engine<S> {
             // and is not the rename made (the simulator's seed 22981: it
             // was recorded at the new spelling, listed nothing, and never
             // renamed). It is then renamed below, from where it is.
-            if let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
-                && self.is_the_pictured_item_after_its_rename(env, &l, &to, &m)?
+            // The spelling is the one the disk holds at the target's
+            // key (`at_name`): a `stat` of either spelling is answered
+            // with the same item there.
+            if let (Some(folder), Some(dir), Some(asked)) =
+                (op.target_parent, to.parent(), to.file_name())
             {
-                match self.spelled_as_on_disk(env, &to)? {
+                match self.at_name(env, folder, &dir, asked)? {
                     // The second rename was made before the crash; the
                     // picture `finish` writes says what is known of the
                     // item's content now.
-                    Ok(true) => return finish(self, env),
-                    Ok(false) => {}
+                    Ok(Some(held))
+                        if &held.name == asked
+                            && self.is_the_pictured_item_after_its_rename(
+                                env, &l, &to, &held.meta,
+                            )? =>
+                    {
+                        return finish(self, env);
+                    }
+                    // Not there, or not the item: the steps below look
+                    // for themselves, as they did when the `stat` here
+                    // failed.
+                    Ok(_) => {}
+                    Err(e) if not_there(&e) => {}
                     Err(e) => return fail(Fail::fs(&e)),
                 }
             }
@@ -4851,13 +4844,13 @@ impl<S: Store> Engine<S> {
         let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
         };
-        let here = match self.path(op.node)? {
-            Some(path) => self.outside(env)?.fs.stat(&path),
-            None => Ok(None),
-        };
-        match here {
-            Ok(Some(m)) if m.file_id == l.file_id => {}
-            Ok(_) => return fail(Fail::replan().rescan(l.parent)),
+        // And an item a read would no longer picture there (renamed by
+        // case alone to a name the device ignores, where the volume
+        // answers for the old spelling still) is not moved on Hearth: for
+        // sync it is gone from the device, and its folder's read says so.
+        match self.pictured_still_at_its_name(env, &l)? {
+            Ok(Some(_)) => {}
+            Ok(None) => return fail(Fail::replan().rescan(l.parent)),
             Err(e) => return fail(Fail::fs(&e).rescan(l.parent)),
         }
         let req = MoveRequest {
@@ -5376,6 +5369,31 @@ impl<S: Store> Engine<S> {
         Ok(Outcome::Done(b))
     }
 
+    /// The look at an item before a request that tells Hearth of it where
+    /// it stands (a folder made, a move): whether a read of its folder
+    /// would still picture, at the name the store pictures it under, an
+    /// item with its number. Its reading if so; none when the name is
+    /// free, holds another item, or holds this one under a spelling a
+    /// read leaves out (`at_name`). The pictures may not show yet what
+    /// the person did since the plan, and what is sent to Hearth on a
+    /// stale picture stands there as a change of this device's.
+    fn pictured_still_at_its_name(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+    ) -> EngineResult<FsResult<Option<crate::fs::Meta>>> {
+        let Some(folder) = l.parent else {
+            return Ok(Ok(None));
+        };
+        let Some(dir) = self.path(folder)? else {
+            return Ok(Ok(None));
+        };
+        Ok(self.at_name(env, folder, &dir, &l.name)?.map(|held| {
+            held.filter(|held| held.pictured && held.meta.file_id == l.file_id)
+                .map(|held| held.meta)
+        }))
+    }
+
     /// The look at the disk just before an item is deleted on Hearth: a
     /// stat of the name it had when both sides last agreed. The plan to
     /// delete rests on the scanner's "missing, confirmed" (a quiet period
@@ -5410,65 +5428,41 @@ impl<S: Store> Engine<S> {
         if self.store.local_child_by_key(folder, &key)?.is_some() {
             return Ok(Ok(None));
         }
-        let at = dir.join(&LocalName::from_str_nfc(&base.name));
-        let found = match self.outside(env)?.fs.stat(&at) {
-            Ok(found) => found,
+        // Only what a read of the folder would picture at this name's
+        // key as this kind of item counts (`at_name`): a file or a folder
+        // of the base's kind, under a name the ignore rules do not leave
+        // out. Anything else there (a symbolic link, a special file, an
+        // ignored item, an item of the other kind) never gets a picture
+        // at this name by a read, so waiting for one would turn the
+        // delete back for ever (the review of this look, blocking); the
+        // delete stands, as it did before this look.
+        //
+        // The ignore rules are judged on the name the disk holds, never
+        // on the name asked for. On a volume that takes names as one
+        // regardless of case (APFS, NTFS) the stat of `.ds_sTORE` answers
+        // with the item held as `.DS_Store`, which a read leaves out:
+        // judged on the asked name, that item turned the delete back at
+        // every try while no read ever pictured it, a loop without end
+        // (simulator seed 71053, E89). And the entry judged is the one
+        // whose key is this key, by name, not by file id: a file with
+        // hard links has other names in the same folder, and an ignored
+        // one of them would let the delete go while the synced file
+        // stands at its name (the review of E89, finding 1). Both are
+        // `at_name`'s rules now, for every look; its cost is there and in
+        // docs/performance.md.
+        let asked = LocalName::from_str_nfc(&base.name);
+        let back = match self.at_name(env, folder, &dir, &asked)? {
+            Ok(held) => held.is_some_and(|held| {
+                held.pictured
+                    && matches!(
+                        (base.kind, &held.meta.kind),
+                        (Kind::File, crate::fs::EntryKind::File)
+                            | (Kind::Folder, crate::fs::EntryKind::Folder)
+                    )
+            }),
             Err(e) => return Ok(Err(e)),
         };
-        // Only what a read of the folder would picture as this kind of
-        // item counts: a file or a folder of the base's kind, under a name
-        // the ignore rules do not leave out. Anything else there (a
-        // symbolic link, a special file, an ignored item, an item of the
-        // other kind) never gets a picture at this name by a read, so
-        // waiting for one would turn the delete back for ever (the
-        // review of this branch, blocking); the delete stands, as it did
-        // before this look.
-        let Some(found) = found.filter(|m| {
-            matches!(
-                (base.kind, &m.kind),
-                (Kind::File, crate::fs::EntryKind::File)
-                    | (Kind::Folder, crate::fs::EntryKind::Folder)
-            )
-        }) else {
-            return Ok(Ok(None));
-        };
-        // The ignore rules are judged on the name a read would picture at
-        // this key, never on the name asked for. On a volume that takes
-        // names as one regardless of case (APFS, NTFS) the stat of
-        // `.ds_sTORE` answers with the item held as `.DS_Store`, which a
-        // read leaves out: judged on the asked name, that item turned the
-        // delete back at every try while no read ever pictured it, a loop
-        // without end (simulator seed 71053, E89). There the folder is
-        // listed, and the entry judged is the one of the base's kind whose
-        // key is this key: by name, not by file id, since a file with hard
-        // links has other names in the same folder, and an ignored one of
-        // them would let the delete go while the synced file stands at its
-        // name (the review of E89, finding 1). None there: a read pictures
-        // nothing at the key (gone since the stat, or folded where the
-        // engine keeps names apart), so the delete stands, as a stat a
-        // moment later would give. On a volume where case is part of the
-        // name the stat answers only for the exact name asked, which is
-        // then the name held, and the folder is not listed: a put-back
-        // costs the one stat there (docs/performance.md).
-        let held_name = if self.cfg.volume.case == CaseRule::Sensitive {
-            LocalName::from_str_nfc(&base.name)
-        } else {
-            let entries = match self.outside(env)?.fs.list_dir(&dir) {
-                Ok(entries) => entries,
-                Err(e) => return Ok(Err(e)),
-            };
-            let held = entries.into_iter().find(|e| {
-                e.meta.kind == found.kind
-                    && name_key(&e.name, &self.cfg.volume).is_some_and(|k| k == key)
-            });
-            let Some(held) = held else {
-                return Ok(Ok(None));
-            };
-            held.name
-        };
-        let ignored = view::path_strs(&dir.join(&held_name))
-            .is_some_and(|parts| self.ignore.is_ignored(&parts, base.kind == Kind::Folder));
-        Ok(Ok((!ignored).then_some(folder)))
+        Ok(Ok(back.then_some(folder)))
     }
 
     fn op_delete_remote(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {
