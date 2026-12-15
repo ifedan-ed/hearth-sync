@@ -146,12 +146,22 @@ on this stack's engine; none is archived yet.
   vanishes twice around the making of a file on it. The model expects
   the file's content on Hearth or listed; the world passes. The
   model's, to be written up for its author with the replay.
-- 131249 (the model, I6; 9 ops): the root is replaced and the database
-  deleted; the person renames a synced file and then confirms. The
-  model finds a move sent to Hearth while the root is still the
-  replaced one. To be replayed before it is classed: a device without
-  its database has no base to know a rename by, so a move from it
-  needs explaining, whoever's it turns out to be.
+- 131249 (the model, I6; 9 ops): the root is replaced and then the
+  database deleted; the person renames a synced file and then says "go
+  on". Replayed (2026-12-15): after the database is deleted the device
+  starts as a new one on the folder that stands at the root's place,
+  brings Hearth's files down into it, and sends the person's rename to
+  Hearth as a move, all without a stop; only at a later step does it
+  stop for the root, and after the person's answer it compares again
+  and copies the file back to its old name on Hearth. Nothing is
+  removed on Hearth. The model holds the root to be the replaced one
+  throughout, and counts the move against I6. Open, and the first to
+  read of everything listed here: a device without its database has
+  no memory of the root it was set up on, so starting on the folder it
+  finds is I12's answer; but then it should not stop for that same
+  root later, and if it has reason to stop later it had it at the
+  start. One of the two is wrong, in the engine's root check after a
+  lost database or in the simulated disk's answer for a replaced root.
 
 ## The six of 74000 to 74399, classed (2026-12-15, branch engine-listed-below)
 
