@@ -31,6 +31,14 @@ No public type of the core changed.
   it does now (crates/core/src/testkit/remote.rs), and with that alone
   the scene fails as the seed does. The shrunk seed is archived
   `fixed` and passes with the model. Core 1,070 passed with it.
+- On the head with main 5a63096 and engine-cuts merged in, on the test
+  machine: fmt and clippy clean, core 1,071 passed (6 ignored), the
+  simulator's tests with the model all passed, quick 0 to 199, 0
+  failed, no difference from its list. A fresh range, 137000 to
+  137399: 5 of 400 fail (137023, 137089, 137258, 137283, 137376), the
+  same five with the same findings on main 5a63096 run beside it
+  (192,457 engine steps on both; one request fewer here). Older, not
+  classed; 137376 is the world's I2 and is read first.
 - Seeds of the same family still open: 90935 (a name clash listed below
   a refused top folder), 90133 (`e2ee_required` where
   `mount_place_taken` is true), 90132.
