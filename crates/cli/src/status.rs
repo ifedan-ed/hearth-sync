@@ -8,6 +8,12 @@
 //! knows of nothing to the contrary (crates/cli/src/host.rs has the
 //! conditions), and it is "as of the last look": a change younger than
 //! the watcher's quiet half second is known to nobody yet.
+//!
+//! The parts a desktop app draws (`stop_kind`, `activity`, `transfers`,
+//! the limits) are read from the same moment and claim no more: an
+//! activity line is an operation the engine finished without listing a
+//! problem for its item; a transfer's bytes are the durable progress the
+//! engine recorded, which can trail the bytes on the wire by one chunk.
 
 use std::fmt::Write as _;
 
@@ -70,12 +76,86 @@ pub(crate) struct MassChangeLine {
     pub(crate) examples: Vec<String>,
 }
 
+/// What kind of stop it is, by name, so an app can offer the one action
+/// each stop needs without reading the sentence (the engine's
+/// `PauseReason`, one name each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StopKind {
+    /// The synced folder is missing or is not the one set up.
+    RootUnavailable,
+    /// The server answers as another Hearth.
+    InstanceChanged,
+    /// A large removal waits for the person's word.
+    MassChange,
+    /// The device is no longer connected.
+    SignedOut,
+    /// Hearth refuses this version of the client.
+    ClientRefused,
+    /// No common version of the sync API.
+    ApiVersion,
+    /// Hearth does not let this account sync.
+    Forbidden,
+    /// The engine's own temporary folder cannot be read.
+    TempFolderUnreadable,
+    /// The folder is on another kind of volume than when it was set up.
+    VolumeChanged,
+}
+
+/// What a finished operation did, for the recent activity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ActivityKind {
+    /// Sent to Hearth (new or changed).
+    Uploaded,
+    /// Brought down from Hearth (new or changed).
+    Downloaded,
+    /// Removed, on this device or on Hearth.
+    Removed,
+    /// Moved or renamed, on this device or on Hearth.
+    Moved,
+    /// Set aside as a conflict copy.
+    Conflict,
+}
+
+/// One finished operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ActivityLine {
+    /// Where the item is (or was, for a removal), from the root.
+    pub(crate) path: String,
+    pub(crate) kind: ActivityKind,
+    /// When the host saw it finished, seconds since 1970 (UTC).
+    pub(crate) at: i64,
+}
+
+/// Which way a transfer goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Direction {
+    /// To Hearth.
+    Up,
+    /// From Hearth.
+    Down,
+}
+
+/// One file's content under way.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TransferLine {
+    pub(crate) path: String,
+    pub(crate) direction: Direction,
+    /// Bytes recorded as done (never above `size`).
+    pub(crate) done: u64,
+    pub(crate) size: u64,
+}
+
 /// Everything `status` shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StatusReport {
     pub(crate) state: State,
     /// Why it stopped and what to do, when `state` is `stopped`.
     pub(crate) stopped: Option<String>,
+    /// The stop's kind, with `stopped`.
+    pub(crate) stop_kind: Option<StopKind>,
     /// Whether the synced folder is being watched. When it is not,
     /// changes in it are found by the periodic scan only.
     pub(crate) watching: bool,
@@ -105,7 +185,30 @@ pub(crate) struct StatusReport {
     pub(crate) mass_removed_before: u64,
     /// Folders chosen as not synced that neither side has yet.
     pub(crate) exclude_pending: Vec<String>,
+    /// The latest finished operations, newest first (at most
+    /// `ACTIVITY_KEPT`), since this client started. A reply of a `run`
+    /// from before this field has none: `status` from a newer program
+    /// still reads it while the older service runs (the review of
+    /// 2026-12-15, finding 1); the `Option` fields beside it read as
+    /// none the same way.
+    #[serde(default)]
+    pub(crate) activity: Vec<ActivityLine>,
+    /// Files whose content is under way (at most `TRANSFERS_SHOWN`); none
+    /// in a reply from before this field, as above.
+    #[serde(default)]
+    pub(crate) transfers: Vec<TransferLine>,
+    /// The upload limit in force, KiB a second; none: no limit.
+    pub(crate) upload_kib: Option<u64>,
+    /// The download limit in force.
+    pub(crate) download_kib: Option<u64>,
 }
+
+/// How many finished operations a report carries.
+pub(crate) const ACTIVITY_KEPT: usize = 50;
+
+/// How many transfers a report lists: a first sync has up to the engine's
+/// operations in flight, more than any screen shows.
+pub(crate) const TRANSFERS_SHOWN: usize = 20;
 
 impl StatusReport {
     /// The report as text for a terminal.
@@ -215,6 +318,7 @@ mod tests {
         StatusReport {
             state,
             stopped: None,
+            stop_kind: None,
             watching: true,
             server: "https://hearth.example".into(),
             root: "/home/ada/Hearth".into(),
@@ -250,7 +354,31 @@ mod tests {
             mass_change: Vec::new(),
             mass_removed_before: 0,
             exclude_pending: Vec::new(),
+            activity: Vec::new(),
+            transfers: Vec::new(),
+            upload_kib: None,
+            download_kib: None,
         }
+    }
+
+    /// Finding 1 of the review of 2026-12-15: a `run` started from the
+    /// program before the desktop fields answers without them, and the
+    /// newer `status` reads that answer.
+    #[test]
+    fn finding_1_a_report_from_before_the_desktop_fields_is_read() {
+        let mut json = serde_json::to_value(report(State::UpToDate)).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        for key in [
+            "stop_kind",
+            "activity",
+            "transfers",
+            "upload_kib",
+            "download_kib",
+        ] {
+            assert!(fields.remove(key).is_some(), "{key}");
+        }
+        let old: StatusReport = serde_json::from_value(json).unwrap();
+        assert_eq!(old, report(State::UpToDate));
     }
 
     #[test]

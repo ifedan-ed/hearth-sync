@@ -60,6 +60,7 @@ use hearth_sync_core::ids::{Kind, MountId, NodeId};
 use hearth_sync_core::observe::{Observation, Phase, Side};
 use hearth_sync_core::remote::Remote;
 use hearth_sync_core::store::{MetaKey, Store, StoreError};
+use hearth_sync_core::tree::OpKind;
 use hearth_sync_core::view::local_node_at;
 use hearth_sync_core::volume::{Volume, VolumeFacts, changed_message};
 use hearth_sync_fs::linux::watch::Timing;
@@ -68,10 +69,14 @@ use hearth_sync_fs::probe::probe;
 use hearth_sync_remote::{FileTokenStore, HttpRemote, Origin, WaitGate, user_agent};
 use hearth_sync_store::SqliteStore;
 
+use crate::activity::{Activity, Paths};
 use crate::control::{self, Asked, LimitChange, Reply, Request};
 use crate::error::{CliError, CliResult, context};
 use crate::home::{Home, Settings, check_apart};
-use crate::status::{FolderLine, MassChangeLine, MountLine, ProblemLine, State, StatusReport};
+use crate::status::{
+    Direction, FolderLine, MassChangeLine, MountLine, ProblemLine, State, StatusReport, StopKind,
+    TRANSFERS_SHOWN, TransferLine,
+};
 
 /// The shortest an idle turn of the loop lasts when no news arrived.
 const IDLE_FLOOR: Duration = Duration::from_secs(1);
@@ -346,6 +351,21 @@ fn stop_words(reason: &PauseReason) -> String {
     }
 }
 
+/// The name of a stop's kind (status's `stop_kind`).
+fn stop_kind(reason: &PauseReason) -> StopKind {
+    match reason {
+        PauseReason::RootUnavailable => StopKind::RootUnavailable,
+        PauseReason::InstanceChanged { .. } => StopKind::InstanceChanged,
+        PauseReason::MassChange(_) => StopKind::MassChange,
+        PauseReason::SignedOut(_) => StopKind::SignedOut,
+        PauseReason::ClientRefused(_) => StopKind::ClientRefused,
+        PauseReason::ApiVersion => StopKind::ApiVersion,
+        PauseReason::Forbidden(_) => StopKind::Forbidden,
+        PauseReason::TempFolderUnreadable(_) => StopKind::TempFolderUnreadable,
+        PauseReason::VolumeChanged(_) => StopKind::VolumeChanged,
+    }
+}
+
 /// A path from the root as the person types it, as names.
 fn path_names(path: &str) -> Vec<String> {
     path.split('/')
@@ -547,6 +567,9 @@ pub(crate) struct Host<S: Store> {
     /// When the last fresh start after a database failure was made (on
     /// the inbox's clock).
     fresh_started_at: Option<Duration>,
+    /// The operations finished since this client started, for `status`
+    /// (`crate::activity`).
+    activity: Activity,
 }
 
 /// Runs the client in the foreground until it is stopped.
@@ -695,6 +718,7 @@ impl<S: Store> Host<S> {
             last_wait: WaitSeen::None,
             engine_transfers: hearth_sync_core::config::RECOMMENDED_PARALLEL_TRANSFERS,
             fresh_started_at: None,
+            activity: Activity::default(),
         };
         host.apply_limits();
         host.start_engine(false)
@@ -751,6 +775,7 @@ impl<S: Store> Host<S> {
             StepOutcome::Worked => {
                 self.stopped = None;
                 self.logged_stop = None;
+                self.look_at_activity()?;
                 // What the last wait said is no longer the latest word.
                 self.last_wait = WaitSeen::None;
                 if !self.settings.exclude_pending.is_empty() {
@@ -1340,12 +1365,15 @@ impl<S: Store> Host<S> {
 
     /// What the client is doing, from one observation and the host's own
     /// knowledge (see the module's invariant on "up to date").
-    fn state(&self, o: &Observation) -> (State, Option<String>) {
+    fn state(&self, o: &Observation) -> (State, Option<(String, StopKind)>) {
         if self.settings.paused {
             return (State::PausedByYou, None);
         }
         match &o.phase {
-            Phase::Paused(reason) => (State::Stopped, Some(stop_words(reason))),
+            Phase::Paused(reason) => (
+                State::Stopped,
+                Some((stop_words(reason), stop_kind(reason))),
+            ),
             Phase::Starting if self.remote.failing() => (State::Offline, None),
             Phase::Starting => (State::Starting, None),
             Phase::Running if self.last_wait == WaitSeen::Failing => (State::Offline, None),
@@ -1376,6 +1404,8 @@ impl<S: Store> Host<S> {
         }
         let o = self.summary()?;
         let (state, stopped) = self.state(&o);
+        let (stopped, stop_kind) = stopped.unzip();
+        let transfers = self.transfers(&o)?;
         let (files, folders) = self.engine()?.synced_counts()?;
         let engine = self.engine()?;
         let mut conflicts = Vec::new();
@@ -1387,6 +1417,7 @@ impl<S: Store> Host<S> {
         Ok(StatusReport {
             state,
             stopped,
+            stop_kind,
             watching: self.watcher.is_some(),
             server: self.settings.server.clone(),
             root: self.settings.root.display().to_string(),
@@ -1434,24 +1465,83 @@ impl<S: Store> Host<S> {
                 .collect(),
             mass_removed_before: o.mass_change.as_ref().map_or(0, |m| m.removed_before),
             exclude_pending: self.settings.exclude_pending.clone(),
+            activity: self.activity.lines(),
+            transfers,
+            upload_kib: self.settings.upload_kib,
+            download_kib: self.settings.download_kib,
         })
+    }
+
+    /// Reads the journal after a step that worked, for the recent
+    /// activity (`crate::activity`). A database that fails here is the
+    /// fresh start's case, as for a step.
+    fn look_at_activity(&mut self) -> CliResult<()> {
+        let now_s = self.clock.now_ns().div_euclid(1_000_000_000);
+        let Some(engine) = self.engine.as_ref() else {
+            return Ok(());
+        };
+        match self.activity.look(engine.store(), now_s) {
+            Ok(()) => Ok(()),
+            Err(e) => self.fresh_start(&e),
+        }
+    }
+
+    /// The files whose content is under way, from the operations in
+    /// flight of one observation and the progress each recorded: a
+    /// download's bytes written in order, an upload's chunks sent. An
+    /// operation that has not started its transfer is not listed.
+    fn transfers(&self, o: &Observation) -> Result<Vec<TransferLine>, Fault> {
+        let store = self.engine()?.store();
+        let mut paths = Paths::new(store);
+        let mut lines = Vec::new();
+        for op in &o.ops {
+            if lines.len() == TRANSFERS_SHOWN {
+                break;
+            }
+            let direction = match op.kind {
+                OpKind::Download => Direction::Down,
+                OpKind::Upload | OpKind::UploadNew => Direction::Up,
+                _ => continue,
+            };
+            let Some(t) = store.transfer(op.id).map_err(Fault::Store)? else {
+                continue;
+            };
+            let done = match direction {
+                Direction::Down => t.done,
+                // Hearth's status is trusted over the count after a
+                // restart; the count is what this client knows it sent.
+                Direction::Up => t.done.saturating_mul(t.chunk_size),
+            };
+            let Some(path) = paths.of(op.node).map_err(Fault::Store)? else {
+                continue;
+            };
+            lines.push(TransferLine {
+                path,
+                direction,
+                done: done.min(t.total),
+                size: t.total,
+            });
+        }
+        Ok(lines)
     }
 
     /// The status while there is no engine: the folder at the root's path
     /// is not known to be the root. Nothing is known of the trees then,
     /// and nothing is claimed.
     fn report_without_engine(&self) -> StatusReport {
-        let (state, stopped) = if self.settings.paused {
-            (State::PausedByYou, None)
+        let (state, stopped, stop_kind) = if self.settings.paused {
+            (State::PausedByYou, None, None)
         } else {
             (
                 State::Stopped,
                 Some(stop_words(&PauseReason::RootUnavailable)),
+                Some(StopKind::RootUnavailable),
             )
         };
         StatusReport {
             state,
             stopped,
+            stop_kind,
             watching: self.watcher.is_some(),
             server: self.settings.server.clone(),
             root: self.settings.root.display().to_string(),
@@ -1468,6 +1558,10 @@ impl<S: Store> Host<S> {
             mass_change: Vec::new(),
             mass_removed_before: 0,
             exclude_pending: self.settings.exclude_pending.clone(),
+            activity: self.activity.lines(),
+            transfers: Vec::new(),
+            upload_kib: self.settings.upload_kib,
+            download_kib: self.settings.download_kib,
         }
     }
 

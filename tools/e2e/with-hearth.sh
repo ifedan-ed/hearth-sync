@@ -109,6 +109,9 @@ until curl -fsS "http://localhost:$port/healthz" >/dev/null 2>&1; do
   kill -0 "$pid" 2>/dev/null || { cat "$work/server.log" >&2; exit 1; }
   sleep 0.2
 done
+# Hearth makes starter folders in every new account; the run's account
+# must start empty (the script stops at an account that holds anything).
+"$work/hearth" new-account-folders set --none >/dev/null
 head -c 18 /dev/urandom | base64 | tr -d '/+=' > "$work/password"
 "$work/hearth" user create --username synce2e --display-name "Sync end to end" < "$work/password" >/dev/null
 

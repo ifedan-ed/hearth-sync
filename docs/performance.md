@@ -6,6 +6,33 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-15: the desktop fields of the status (the journal read after each step; branch desktop-host)
+
+The review of 2026-12-15, finding 5: the host now reads the journal of
+operations after every step that worked (at most `max_ops_in_flight`,
+1,000 rows) for the recent activity, and a path for each operation when
+it is first seen and when it ends (the mounts read once per look, and
+only for an item not on disk).
+
+How: tools/e2e `--stage scale --scale-files 20000`, one run each, the
+same day on the bench machine (6 cores, shared with other helpers' jobs: load
+about 12 during both), against one throwaway Hearth build (Hearth's main
+1e8e5a63a, without the batch API, so one request a file), release
+builds: main 09f758b and this branch at 0548c2b.
+
+| client | first sync of 20,000 files, to both equal | files a second | peak memory a / b | restart and rescan |
+| --- | --- | --- | --- | --- |
+| main 09f758b | 242 s | 83 | 19 / 16 MiB | 6 s, 12 / 13 MiB |
+| desktop-host 0548c2b | 243 s | 82 | 22 / 18 MiB | 6 s, 13 / 13 MiB |
+
+The time is the same within one run's noise on a shared machine; the
+first sync is bound by one request a file here, not by the host. Peak
+memory is 3 MiB and 2 MiB higher: the operations seen in flight (at most
+1,000 small records) and the 50 lines kept. Not measured: the 200,000
+file stage (the soak has the bench machine's long slots), and a run with the
+batch API, where more operations end per step; the cost per step is
+bounded by the journal's 1,000 rows either way.
+
 ## 2026-12-10: a slow line, several requests at once (the review's M1; branch fast-first-sync)
 
 How: tools/e2e `--stage slowline --relay --trace` on the proof's

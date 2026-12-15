@@ -14,9 +14,9 @@ instead. The client never sees your password. `run` syncs until stopped.
 
 | Command | What it does |
 | --- | --- |
-| `connect SERVER FOLDER --token-store file` | Connects this device (`--name` for its name, `--code` to approve with a typed code, `--exclude PATH` for folders not to sync) |
+| `connect SERVER FOLDER --token-store file` | Connects this device (`--name` for its name, `--code` to approve with a typed code, `--exclude PATH` for folders not to sync, `--events` for a desktop app: the sign-in as JSON lines, no browser opened) |
 | `run` | Syncs in the foreground until Ctrl-C or `stop` (a second Ctrl-C ends it at once) |
-| `status [--json]` | What it is doing; what is not synced and why; conflict copies |
+| `status [--json]` | What it is doing; what is not synced and why; conflict copies; with `--json` also the stop's kind, the recent activity, the transfers under way and the limits |
 | `folders`, `folders exclude PATH`, `folders include PATH` | Chooses what is synced; a folder that is only on this device stays where it is |
 | `pause`, `resume` | Stops and starts syncing; kept across restarts |
 | `approve` | Lets a large removal that waits for you go on; the rest of that run's removals are carried by the same answer |

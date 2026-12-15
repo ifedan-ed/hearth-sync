@@ -201,6 +201,12 @@ it; the files in it are made 0600.
   more. The token is kept in a file only its owner can read, and only
   because `--token-store file` says so. `--exclude PATH` (repeatable)
   names folders not to sync from the start.
+- `connect --events` is for a desktop app that draws the sign-in
+  itself: standard output carries only JSON lines, `grant` (Hearth's
+  page, the code for a code grant, the seconds it lives), then one of
+  `connected` (user, device), `denied`, `expired` or `failed` (with the
+  reason), always last. No browser is opened; the app opens the page on
+  the same machine (a browser grant's page is checked as before).
 - `run` syncs in the foreground until Ctrl-C, SIGTERM or `stop`. Run it
   under the service manager to keep it running. It takes the home's
   lock: two clients never work in one home. A first Ctrl-C or SIGTERM
@@ -216,6 +222,18 @@ it; the files in it are made 0600.
   and the folder is being watched. It is "as of the last look": a
   change younger than the watcher's quiet half second is not known yet.
   When Hearth cannot be reached or answers "later", it says so.
+- `status --json` also carries what a desktop app draws: `stop_kind`
+  (the stop by name: `root_unavailable`, `instance_changed`,
+  `mass_change`, `signed_out`, `client_refused`, `api_version`,
+  `forbidden`, `temp_folder_unreadable`, `volume_changed`), `activity`
+  (the latest 50 finished operations since the client started, newest
+  first: path, `uploaded`, `downloaded`, `removed`, `moved` or
+  `conflict`, and when), `transfers` (up to 20 files under way, with the
+  bytes the engine recorded as done) and the limits in force. The
+  engine keeps no history: the host reads its journal of operations
+  after every step that worked, and an operation that left it is shown
+  only when its effect is in place and no problem is listed for its item
+  (crates/cli/src/activity.rs).
 - `folders` chooses what is synced. A path is looked for on Hearth's
   listing and on this device. What was synced of a folder Hearth has
   leaves this device and stays on Hearth; nothing is deleted on Hearth. A folder

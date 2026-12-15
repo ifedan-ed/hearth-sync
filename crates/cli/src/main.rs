@@ -19,6 +19,8 @@
 #![warn(clippy::pedantic)]
 
 #[cfg(target_os = "linux")]
+mod activity;
+#[cfg(target_os = "linux")]
 mod connect;
 #[cfg(target_os = "linux")]
 mod control;
@@ -85,6 +87,11 @@ enum Command {
         /// given several times. More can be chosen later with `folders`.
         #[arg(long, value_name = "PATH")]
         exclude: Vec<String>,
+        /// For a desktop app that drives the sign-in: the grant and its
+        /// outcome as JSON lines on standard output, and no browser opened
+        /// here (the app opens Hearth's page itself).
+        #[arg(long)]
+        events: bool,
     },
     /// Sync, in the foreground, until stopped (Ctrl-C, or `stop`).
     Run,
@@ -197,6 +204,7 @@ mod linux {
                 token_store: _,
                 code,
                 exclude,
+                events,
             } => connect::connect(
                 &home,
                 &ConnectArgs {
@@ -205,6 +213,7 @@ mod linux {
                     name: name.as_deref(),
                     typed_code: code,
                     exclude: &exclude,
+                    events,
                 },
             ),
             Command::Run => host::run(&home),

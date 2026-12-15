@@ -2,6 +2,39 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: the desktop host (branch desktop-host)
+
+What Hearth Desktop (hearth-native, docs/plans/desktop.md, asks 1, 3, 4
+and 7) needs of the service, in crates/cli only; the engine is not
+changed.
+
+- `connect --events`: the grant and its outcome as JSON lines on
+  standard output (`grant`, then `connected`, `denied`, `expired` or
+  `failed`, always last), no browser opened; a browser grant's page is
+  checked as before it is handed to the app on the same machine.
+- `status`: `stop_kind` (the engine's `PauseReason` by name), `activity`
+  (the latest 50 finished operations, crates/cli/src/activity.rs: the
+  journal read after every step that worked, a line only when the
+  operation's effect is in place and no problem is listed), `transfers`
+  (up to 20, with the progress the engine recorded) and the limits in
+  force.
+- Tests: cli 53 passed (the new ones: the events' form, the activity
+  newest first and kept to 50, a download's progress in ranges, the
+  limits in the report, the stop's kind beside its words, and the
+  review's regression tests for findings 1 to 3). Clippy and fmt clean.
+  The journal read per step on the scale stage: docs/performance.md
+  (20,000 files, 242 s on main, 243 s here).
+- Review: docs/reviews/2026-12-15-desktop-host.md, answered in
+  docs/reviews/2026-12-15-desktop-host-answers.md; the re-reading is
+  asked for.
+- tools/e2e/with-hearth.sh: the run's account starts with no starter
+  folders (Hearth now makes them for new accounts, and the script stops
+  at an account that holds anything).
+- End to end: hearth-native's ci/desktop-e2e/run.sh on the bench machine runs
+  this build under the desktop apps' shared crate against a throwaway
+  Hearth (hearth-native's docs/progress.md).
+- Not merged: it waits for the re-reading (AGENTS.md).
+
 ## 2026-12-13: the public mirror publishes again (branch public-docs-link)
 
 The mirror had refused 1,121 commits since 12-06. The systemd unit's
