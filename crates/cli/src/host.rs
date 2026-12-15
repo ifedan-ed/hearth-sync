@@ -1492,17 +1492,18 @@ impl<S: Store> Host<S> {
         let Some(engine) = self.engine.as_ref() else {
             return Ok(());
         };
-        let looked = self
-            .activity
-            .look(engine.store(), now_s)
-            .and_then(|downloads| {
-                let mut changed = false;
-                for (node, path) in downloads {
-                    let name = path.rsplit('/').next().unwrap_or(&path);
-                    changed |= self.received.note(node, name);
-                }
-                Ok(self.received.prune(engine.store())? || changed)
-            });
+        let store = engine.store();
+        let looked = self.activity.look(store, now_s).and_then(|placed| {
+            let mut changed = false;
+            if self.received.needs_scan() {
+                self.received.scan(store)?;
+                changed = true;
+            }
+            for node in placed {
+                changed |= self.received.note(store, node)?;
+            }
+            Ok(self.received.prune(store)? || changed)
+        });
         match looked {
             Ok(true) => {
                 if let Err(e) = self.received.save() {

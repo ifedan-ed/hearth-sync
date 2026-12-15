@@ -208,6 +208,30 @@ fn conflict_names_follow_the_plan() {
     assert!(c.contains("(conflict dev, "));
 }
 
+/// The review of 2026-12-15 (received conflict copies), finding 1: only
+/// the exact marker makes a conflict copy's name; the person's own
+/// brackets do not.
+#[test]
+fn finding_1_a_conflict_copy_is_known_by_its_exact_marker() {
+    for copy in [
+        "Budget (conflict Laptop (work), 2026-11-25 14.03.22 2).xlsx",
+        "p6 (conflict Lap, 2026-11-25 14.03.28)",
+        "notes (conflict desktop, 2026-12-14 23.50.41).txt",
+        ".bashrc (conflict d, 1970-01-01 00.00.00)",
+    ] {
+        assert!(looks_like_conflict_copy(copy), "{copy}");
+    }
+    for own in [
+        "Meeting (conflict with Bob).docx",
+        "a (conflict x).txt",
+        "Essay (conflict resolution notes).pdf",
+        "notes.txt",
+        "x (conflict , 2026-11-25 14.03.22).txt",
+    ] {
+        assert!(!looks_like_conflict_copy(own), "{own}");
+    }
+}
+
 /// I9, the simulator's seeds 21101 and 43: a conflict copy that loses a
 /// name again never becomes a copy of a copy. The new marker takes the
 /// old one's place (the caller's next number where that name is taken),
@@ -414,6 +438,8 @@ proptest! {
         prop_assume!(remote_refusal(&name, 250).is_none());
         let c = conflict_name(&s, "Laptop", t, number, 250).unwrap();
         prop_assert!(c.len() <= 250);
+        // Every copy's name is read back as a copy's.
+        prop_assert!(looks_like_conflict_copy(&c), "{}", c);
         prop_assert_eq!(remote_refusal(&LocalName(c.clone().into_bytes()), 250), None);
         for rules in [VolumeRules::LINUX, VolumeRules::MACOS, VolumeRules::WINDOWS] {
             if hold_refusal(&s, &rules, false).is_none() {

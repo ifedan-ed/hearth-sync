@@ -302,11 +302,12 @@ impl Home {
 
 /// The state database's files: the database and SQLite's two journal
 /// files beside it.
-const STATE_FILES: [&str; 4] = [
+const STATE_FILES: [&str; 5] = [
     "state.db",
     "state.db-wal",
     "state.db-shm",
     crate::received::FILE,
+    crate::received::FILE_TMP,
 ];
 
 /// Refuses a home inside the root or a root inside the home (both as the
@@ -432,6 +433,10 @@ mod tests {
         home.save(&settings(Path::new("/srv/files"))).unwrap();
         fs::write(home.state_path(), "db").unwrap();
         fs::write(home.dir().join("state.db-shm"), "shm").unwrap();
+        // The received conflict copies and a temporary file a crash left
+        // (the review of 2026-12-15, received conflict copies, finding 5).
+        fs::write(home.dir().join(crate::received::FILE), "[]").unwrap();
+        fs::write(home.dir().join(crate::received::FILE_TMP), "[").unwrap();
         // Something that cannot be removed where a journal file would be:
         // the removal fails part way.
         fs::create_dir(home.dir().join("state.db-wal")).unwrap();
@@ -444,6 +449,8 @@ mod tests {
         home.forget().unwrap();
         assert!(!home.is_connected());
         assert!(!home.dir().join("state.db-shm").exists());
+        assert!(!home.dir().join(crate::received::FILE).exists());
+        assert!(!home.dir().join(crate::received::FILE_TMP).exists());
         // What `connect` does first with a database it finds and no
         // settings (a `forget` of an older version, cut short).
         fs::write(home.state_path(), "another device's").unwrap();

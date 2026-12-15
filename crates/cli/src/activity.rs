@@ -125,7 +125,7 @@ impl Activity {
     /// Looks at the journal: notes the operations new since the last look
     /// and adds a line for each one that finished with its effect in
     /// place. `now_s` is the time stamped on new lines. Answers the
-    /// downloads that finished in this look, by node and path (for the
+    /// nodes a download or a move put in place in this look (for the
     /// received conflict copies, `crate::received`).
     ///
     /// # Errors
@@ -136,8 +136,8 @@ impl Activity {
         &mut self,
         store: &dyn Store,
         now_s: i64,
-    ) -> StoreResult<Vec<(NodeId, String)>> {
-        let mut downloads = Vec::new();
+    ) -> StoreResult<Vec<NodeId>> {
+        let mut placed = Vec::new();
         let ops = store.ops()?;
         let mut paths = Paths::new(store);
         let now: HashSet<OpId> = ops.iter().map(|o| o.id).collect();
@@ -154,8 +154,8 @@ impl Activity {
             if let Some(seen) = self.seen.remove(&id)
                 && let Some(line) = finished(store, &mut paths, &seen, now_s)?
             {
-                if line.kind == ActivityKind::Downloaded {
-                    downloads.push((seen.node, line.path.clone()));
+                if matches!(line.kind, ActivityKind::Downloaded | ActivityKind::Moved) {
+                    placed.push(seen.node);
                 }
                 self.push(line);
             }
@@ -168,7 +168,7 @@ impl Activity {
                 self.seen.insert(op.id, seen);
             }
         }
-        Ok(downloads)
+        Ok(placed)
     }
 
     /// Adds a line on top, dropping the oldest past the limit.
