@@ -218,6 +218,12 @@ pub struct FakeFs {
     /// The engine's renames and removals whose committing folder is not
     /// flushed yet, oldest first.
     unflushed: Vec<Pending>,
+    /// The files whose bytes the engine wrote and has not flushed
+    /// (`sync_file`), each with the content it had at its last flush
+    /// (none for a file the engine made since): what a power cut leaves
+    /// of it. Only the engine's own writes through `Fs`: what a test puts
+    /// on the disk as the person is taken as saved.
+    unflushed_content: BTreeMap<u128, Vec<u8>>,
     /// Folders that stand for another volume mounted inside the root: a
     /// rename or an exchange between a name at or below one of them and a
     /// name outside it answers `CrossVolume`, as EXDEV does.
@@ -287,6 +293,7 @@ impl FakeFs {
             birth_times: true,
             freed: None,
             unflushed: Vec::new(),
+            unflushed_content: BTreeMap::new(),
             other_volume: Vec::new(),
             edit_after_call: None,
             bitrot_next_read_under: None,
@@ -365,8 +372,24 @@ impl FakeFs {
     /// A power cut: every rename or exchange of the engine whose two
     /// folders were not both flushed since is undone, and every removal of
     /// a file whose folder was not flushed since, newest first (the item goes back to
-    /// the name it left, if that name is free). Returns how many.
+    /// the name it left, if that name is free); and every file the engine
+    /// wrote into and did not flush since has the content of its last
+    /// flush again (empty for one made since: the bytes never reached the
+    /// platter, the worst a disk may do with them). Returns how many
+    /// changes of names were undone.
+    ///
+    /// Its limits, which a test that leans on it should know: the names
+    /// are undone all or none, never some of them; and a file loses all
+    /// it was given since its flush, never a part.
     pub fn power_cut(&mut self) -> usize {
+        for (i, flushed) in std::mem::take(&mut self.unflushed_content) {
+            if matches!(
+                self.inodes.get(&i).map(|n| &n.content),
+                Some(Content::File(_))
+            ) {
+                self.set_file(i, flushed);
+            }
+        }
         let mut undone = 0;
         for p in std::mem::take(&mut self.unflushed).into_iter().rev() {
             match p.change {
@@ -1191,6 +1214,28 @@ impl FakeFs {
         out
     }
 
+    /// Folders outside the engine's own places, as text paths: what
+    /// `user_files` cannot show, an empty folder among them.
+    #[must_use]
+    pub fn user_folders(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut stack = vec![(self.root, LocalPath::root())];
+        while let Some((i, p)) = stack.pop() {
+            if let Content::Dir(m) = &self.inodes[&i].content {
+                if !p.0.is_empty() {
+                    if crate::guarantees::is_engine_path(&p) {
+                        continue;
+                    }
+                    out.insert(p.display());
+                }
+                for (n, c) in m {
+                    stack.push((*c, p.join(&LocalName(n.clone()))));
+                }
+            }
+        }
+        out
+    }
+
     /// Files outside the engine's own places, as text paths and contents.
     #[must_use]
     pub fn user_files(&self) -> BTreeMap<String, Vec<u8>> {
@@ -1313,7 +1358,9 @@ impl Fs for FakeFs {
         self.check_fault("create")?;
         self.check_writable(path)?;
         self.check_name(path)?;
-        self.insert(path, Content::File(Vec::new())).map(|_| ())
+        let i = self.insert(path, Content::File(Vec::new()))?;
+        self.unflushed_content.insert(i, Vec::new());
+        Ok(())
     }
 
     fn write_at(&mut self, path: &LocalPath, offset: u64, data: &[u8]) -> FsResult<()> {
@@ -1331,6 +1378,7 @@ impl Fs for FakeFs {
         if growth > free {
             return Err(FsError::NoSpace);
         }
+        self.unflushed_content.entry(i).or_insert_with(|| b.clone());
         if b.len() < off + data.len() {
             b.resize(off + data.len(), 0);
         }
@@ -1349,6 +1397,7 @@ impl Fs for FakeFs {
         let n = self.inodes.get_mut(&i).ok_or(FsError::NotFound)?;
         let mut sizes = (0, 0);
         if let Content::File(b) = &mut n.content {
+            self.unflushed_content.entry(i).or_insert_with(|| b.clone());
             let old = b.len() as u64;
             b.resize(usize::try_from(len).unwrap_or(0), 0);
             sizes = (old, b.len() as u64);
@@ -1376,7 +1425,9 @@ impl Fs for FakeFs {
     fn sync_file(&mut self, path: &LocalPath) -> FsResult<()> {
         self.check_call("sync_file", &[path], Some(path), false, false);
         self.check_fault("sync_file")?;
-        self.resolve(path)?.ok_or(FsError::NotFound).map(|_| ())
+        let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
+        self.unflushed_content.remove(&i);
+        Ok(())
     }
 
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
