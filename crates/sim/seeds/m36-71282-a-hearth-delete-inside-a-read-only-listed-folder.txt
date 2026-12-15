@@ -1,0 +1,15 @@
+# found: quick seed 71282 (fresh range 71000-71399, simulator generator, shrunk), on main 478b5df: in a read-only share Lap adds a file to a synced folder; the web makes the folder a file; Lap keeps its folder listed and removes the synced file the web deleted inside it.
+# open: M36 (docs/sim-findings.md): the model alone; for the model's author.
+# outcome: I10 unsyncable items listed and untouched[Model] @"Team/n2.txt/p1"
+# status: open
+hearth-sync-scenario 2
+seed 71282
+hearth blocks
+device "Lap" ntfs +3600
+mount "Team" trash=yes versions=yes perms=1 at-start=yes kind=share
+---
+web mkdir "Team/n2.txt"
+web create "Team/n2.txt/p1" c1
+settle
+"Lap" create "Team/n2.txt/p3" c4
+web retype "Team/n2.txt" c6

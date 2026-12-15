@@ -83,6 +83,35 @@ fn r21_a_local_rename_to_an_ignored_name_is_a_delete_for_hearth() {
     assert_eq!(obs(&e).ignored, 1);
 }
 
+/// E89 (simulator seed 71053): as R21 (a), on a volume that takes names
+/// as one regardless of case, by a rename that changes only the case,
+/// into an ignored name (`.ds_sTORE` to `.DS_Store`). The look just
+/// before the delete on Hearth asks the disk for the old name and is
+/// answered with the item now held under the ignored one; that item is
+/// no longer synced, so the delete goes to Hearth once, and the engine
+/// settles. It used to turn the delete back at every try and never rest.
+#[test]
+fn e89_a_case_only_rename_to_an_ignored_name_is_a_delete_for_hearth() {
+    let (mut w, mut e) = synced(213, VolumeRules::MACOS, &[(&[".ds_sTORE"], b"notes")]);
+    w.fs.rename(&[".ds_sTORE"], &[".DS_Store"]);
+    let before = w.remote.log.len();
+    run(&mut w, &mut e);
+    assert!(remote_names(&w).is_empty(), "{:?}", remote_names(&w));
+    assert!(w.remote.keeps(&Hash::of(b"notes")), "in the trash");
+    assert_eq!(
+        count(&w, before, "delete_file"),
+        1,
+        "{:?}",
+        &w.remote.log[before..]
+    );
+    assert_eq!(
+        w.fs.read_file(&[".DS_Store"]).as_deref(),
+        Some(&b"notes"[..])
+    );
+    assert_eq!(kinds(&e), vec![]);
+    assert_eq!(obs(&e).ignored, 1);
+}
+
 /// R21 (b): renamed on Hearth to a name this device ignores, the file is
 /// for this device deleted on Hearth: it leaves the device, and the entry
 /// under the ignored name is never downloaded.

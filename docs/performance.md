@@ -6,6 +6,26 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-15: the look before a delete on Hearth after E89 (branch sim-seeds-71k; counts, not times)
+
+The review of E89, finding 2. `back_at_its_name` looks at the disk just
+before a delete on Hearth. Its disk calls per delete, by what it finds,
+counted from the code (the core's tests drive each path):
+
+| what the stat finds at the old name | 478b5df | E89 first (1e0d14c) | now |
+| --- | --- | --- | --- |
+| nothing (the common delete) | 1 stat | 1 stat | 1 stat |
+| an item of the base's kind, case-sensitive volume (ext4) | 1 stat | 1 stat + 1 listing | 1 stat |
+| an item of the base's kind, volume that folds case (APFS, NTFS) | 1 stat | 1 stat + 1 listing | 1 stat + 1 listing |
+
+The listing reads the whole folder (on Linux a statx per entry), and is
+made only when a put-back or a case-only rename is found, on a volume
+that folds case: rare, and followed by a read of the same folder by the
+planner in any case. No budget of the plan's 7.9 moves. The named set,
+quick 0 to 199 and the archive gave no difference from their lists with
+the listing on every volume (sim-findings, the fresh range 71000 to
+71399).
+
 ## 2026-12-15: the desktop fields of the status (the journal read after each step; branch desktop-host)
 
 The review of 2026-12-15, finding 5: the host now reads the journal of
