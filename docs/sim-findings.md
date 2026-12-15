@@ -123,6 +123,36 @@ For the lead (the contract's stated limit):
   or the contract is to give the device a way to know, is not the
   engine's to settle.
 
+## The five of 131000 to 131399, classed (2026-12-15, branch engine-folder-keeps-name)
+
+The range the second reader of E90 ran; the same five on main. Shrunk
+on this stack's engine; none is archived yet.
+
+- 131107 (the world, R52; 1 op): a file the person makes in
+  `.hearthsync/`. The world judge's own, the third seed of this kind
+  (91809, 74193).
+- 131187 (the world, I8; 5 ops): on ext4, offline, the person renames
+  a folder, deletes it, and makes another folder; the volume gives the
+  new folder the freed number. The device deletes the first folder on
+  Hearth, as the person did. The judge reads the new folder as the old
+  one moved. The world judge's own (a number handed out again read as
+  a move), as 90225.
+- 131150 (the world, the edge of the primary store): a file moved by
+  the person into outside storage, which Hearth's backend then renames
+  there. The judge looks for the content at the path the person gave
+  it and holds the delete at the old place against its absence there.
+  The world judge's own (the edge judged by path), as 92142.
+- 131111 (the model, I1; 8 ops): a device's root is replaced and then
+  vanishes twice around the making of a file on it. The model expects
+  the file's content on Hearth or listed; the world passes. The
+  model's, to be written up for its author with the replay.
+- 131249 (the model, I6; 9 ops): the root is replaced and the database
+  deleted; the person renames a synced file and then confirms. The
+  model finds a move sent to Hearth while the root is still the
+  replaced one. To be replayed before it is classed: a device without
+  its database has no base to know a rename by, so a move from it
+  needs explaining, whoever's it turns out to be.
+
 ## The six of 74000 to 74399, classed (2026-12-15, branch engine-listed-below)
 
 Run again with their shrunk scenarios on this branch's engine (the same
