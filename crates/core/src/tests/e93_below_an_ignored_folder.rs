@@ -16,15 +16,10 @@ use super::*;
 /// At a place the device syncs, the same name is still listed (R14).
 #[test]
 fn e93_an_engine_named_file_below_an_ignored_folder_is_not_listed() {
-    for rules in [
-        VolumeRules::LINUX,
-        VolumeRules::MACOS,
-        VolumeRules::WINDOWS,
-    ] {
+    for rules in [VolumeRules::LINUX, VolumeRules::MACOS, VolumeRules::WINDOWS] {
         let (mut w, mut e) = setup(90_132, rules);
         w.remote.client_mkdir(&[".DS_Store"]);
-        w.remote
-            .client_write(&[".DS_Store", "n2.hearthtmp"], b"c1");
+        w.remote.client_write(&[".DS_Store", "n2.hearthtmp"], b"c1");
         w.remote.client_write(&[".DS_Store", "plain.txt"], b"c2");
         w.remote.client_mkdir(&["kept"]);
         w.remote.client_write(&["kept", "n3.hearthtmp"], b"c3");
