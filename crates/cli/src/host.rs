@@ -70,10 +70,10 @@ use hearth_sync_remote::{FileTokenStore, HttpRemote, Origin, WaitGate, user_agen
 use hearth_sync_store::SqliteStore;
 
 use crate::activity::{Activity, Paths};
-use crate::received::Received;
 use crate::control::{self, Asked, LimitChange, Reply, Request};
 use crate::error::{CliError, CliResult, context};
 use crate::home::{Home, Settings, check_apart};
+use crate::received::Received;
 use crate::status::{
     Direction, FolderLine, MassChangeLine, MountLine, ProblemLine, State, StatusReport, StopKind,
     TRANSFERS_SHOWN, TransferLine,
@@ -701,6 +701,7 @@ impl<S: Store> Host<S> {
     /// A host from its parts: starts the engine where the folder is known
     /// to be the root (`start_engine`), and the watcher.
     pub(crate) fn new(parts: Parts<S>) -> CliResult<Host<S>> {
+        let received = Received::load(parts.home.dir());
         let mut host = Host {
             home: parts.home,
             settings: parts.settings,
@@ -723,7 +724,7 @@ impl<S: Store> Host<S> {
             engine_transfers: hearth_sync_core::config::RECOMMENDED_PARALLEL_TRANSFERS,
             fresh_started_at: None,
             activity: Activity::default(),
-            received: Received::load(parts.home.dir()),
+            received,
         };
         host.apply_limits();
         host.start_engine(false)
@@ -1491,18 +1492,23 @@ impl<S: Store> Host<S> {
         let Some(engine) = self.engine.as_ref() else {
             return Ok(());
         };
-        let looked = self.activity.look(engine.store(), now_s).and_then(|downloads| {
-            let mut changed = false;
-            for (node, path) in downloads {
-                let name = path.rsplit('/').next().unwrap_or(&path);
-                changed |= self.received.note(node, name);
-            }
-            Ok(self.received.prune(engine.store())? || changed)
-        });
+        let looked = self
+            .activity
+            .look(engine.store(), now_s)
+            .and_then(|downloads| {
+                let mut changed = false;
+                for (node, path) in downloads {
+                    let name = path.rsplit('/').next().unwrap_or(&path);
+                    changed |= self.received.note(node, name);
+                }
+                Ok(self.received.prune(engine.store())? || changed)
+            });
         match looked {
             Ok(true) => {
                 if let Err(e) = self.received.save() {
-                    log(&format!("the list of received conflict copies was not saved: {e}"));
+                    log(&format!(
+                        "the list of received conflict copies was not saved: {e}"
+                    ));
                 }
                 Ok(())
             }

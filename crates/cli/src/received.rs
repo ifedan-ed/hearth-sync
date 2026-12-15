@@ -117,8 +117,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut r = Received::load(home.path());
         assert!(!r.note(NodeId(7), "report.txt"));
-        assert!(r.note(NodeId(8), "report (conflict laptop, 2026-12-14 23.50.41).txt"));
-        assert!(!r.note(NodeId(8), "report (conflict laptop, 2026-12-14 23.50.41).txt"));
+        assert!(r.note(
+            NodeId(8),
+            "report (conflict laptop, 2026-12-14 23.50.41).txt"
+        ));
+        assert!(!r.note(
+            NodeId(8),
+            "report (conflict laptop, 2026-12-14 23.50.41).txt"
+        ));
         r.save().unwrap();
         let again = Received::load(home.path());
         assert_eq!(again.nodes, BTreeSet::from([8]));

@@ -2,6 +2,21 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: received conflict copies in the status (branch received-conflicts)
+
+The desktop's end-to-end run showed a gap: a conflict copy another
+computer made was listed only on that computer (the engine lists the
+copies it made), so the receiving computer's Conflicts page was empty.
+The host now notes each finished download whose name is a conflict
+copy's (`names::looks_like_conflict_copy`), by node, in
+`received-conflicts.json` beside the state database (forgotten with it),
+and `status` lists those still on the device after its own. crates/cli
+only; the engine is not changed. Tests: cli 55 passed (new:
+`a_conflict_copy_made_elsewhere_is_listed_here_until_it_is_gone`,
+`only_a_conflict_copys_name_is_noted_once_and_the_set_is_kept`), clippy
+and fmt clean; hearth-native's desktop end-to-end run checks both
+computers list the copy. Waits for its second reader.
+
 ## 2026-12-15: the desktop host (branch desktop-host)
 
 What Hearth Desktop (hearth-native, docs/plans/desktop.md, asks 1, 3, 4

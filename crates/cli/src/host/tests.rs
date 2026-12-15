@@ -21,6 +21,7 @@ use hearth_sync_core::names::{LocalPath, VolumeRules};
 use hearth_sync_core::volume::VolumeFacts;
 
 use super::*;
+use crate::received::Received;
 use crate::status::ActivityKind;
 
 thread_local! {
@@ -1478,13 +1479,31 @@ fn a_conflict_copy_made_elsewhere_is_listed_here_until_it_is_gone() {
     assert_eq!(rig.report().conflicts, vec![copy.to_string()]);
     // Kept in the home: a new host on the same home lists it at once.
     let kept = Received::load(rig.home.dir());
-    assert_eq!(kept.listed(rig.engine().store()).unwrap(), vec![copy.to_string()]);
+    assert_eq!(
+        kept.listed(rig.engine().store()).unwrap(),
+        vec![copy.to_string()]
+    );
     // Resolved on another device: removed there, then here.
     rig.remote().client_delete(&[copy]);
+    // Hearth's change arrives through its wait: turns until it is here.
+    for _ in 0..300 {
+        if rig.fs().read_file(&[copy]).is_none() {
+            break;
+        }
+        assert!(!rig.turn(), "the loop stopped");
+    }
     rig.settle();
+    assert_eq!(
+        rig.fs().read_file(&[copy]),
+        None,
+        "{}",
+        rig.report().render()
+    );
     assert_eq!(rig.report().conflicts, Vec::<String>::new());
     assert_eq!(
-        Received::load(rig.home.dir()).listed(rig.engine().store()).unwrap(),
+        Received::load(rig.home.dir())
+            .listed(rig.engine().store())
+            .unwrap(),
         Vec::<String>::new()
     );
 }

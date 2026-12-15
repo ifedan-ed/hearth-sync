@@ -234,6 +234,12 @@ it; the files in it are made 0600.
   after every step that worked, and an operation that left it is shown
   only when its effect is in place and no problem is listed for its item
   (crates/cli/src/activity.rs).
+- `status`'s conflict copies are those this client made, then those other
+  devices made that arrived here: a finished download whose name is a
+  conflict copy's (the name the engine gives one; the contract marks
+  nothing else), kept by node beside the state database
+  (`received-conflicts.json`) and listed while the file is on this
+  device (crates/cli/src/received.rs).
 - `folders` chooses what is synced. A path is looked for on Hearth's
   listing and on this device. What was synced of a folder Hearth has
   leaves this device and stays on Hearth; nothing is deleted on Hearth. A folder
