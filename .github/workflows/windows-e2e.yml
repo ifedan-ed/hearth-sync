@@ -8,7 +8,7 @@
 #
 # Hearth is built from the public mirror of its main branch on a Linux
 # runner (its server program; the web app is not needed by these runs, so
-# a placeholder page stands in for it). The Windows runner has no Linux
+# the page's unbuilt source stands in for it). The Windows runner has no Linux
 # containers, so the server, its Postgres and its Valkey (Redis) run in
 # WSL there, on the same network as the Windows programs, all inside one
 # step so that WSL keeps them up for the whole run.
@@ -39,10 +39,11 @@ jobs:
         working-directory: hearth
         run: |
           # The server will not start without its web app's page; these
-          # runs never open it, so a placeholder is enough (with-hearth.sh:
-          # "any build will do here").
+          # runs never open it, so the page's unbuilt source (which has the
+          # markers the server fills in) stands in for the built app
+          # (with-hearth.sh: "any build will do here").
           mkdir -p internal/web/dist
-          echo '<!doctype html><title>Hearth</title>' > internal/web/dist/index.html
+          cp web/index.html internal/web/dist/index.html
           mkdir -p ../out
           CGO_ENABLED=0 go build -trimpath -o ../out/hearth ./cmd/hearth
           git rev-parse HEAD > ../out/hearth.commit

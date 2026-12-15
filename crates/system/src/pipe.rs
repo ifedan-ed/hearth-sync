@@ -218,7 +218,12 @@ mod tests {
         assert_ne!(ok, 0, "{}", io::Error::last_os_error());
         // SAFETY: the call succeeded: a valid descriptor.
         let text = unsafe { sid::to_sddl(buf.as_mut_ptr().cast(), 0x1 | 0x4) }.unwrap();
+        // The owner and the one entry are the user (as SIDs: the text may
+        // write the user by a short name), the list protected.
         let user = sid::user_sid().unwrap();
-        assert_eq!(text, format!("O:{user}D:P(A;;FA;;;{user})"));
+        let (owner, dacl) = text.strip_prefix("O:").unwrap().split_once("D:").unwrap();
+        assert!(sid::same_account(owner, &user), "{text}");
+        let ace = dacl.strip_prefix("P(A;;FA;;;").and_then(|r| r.strip_suffix(')'));
+        assert!(ace.is_some_and(|a| sid::same_account(a, &user)), "{text}");
     }
 }

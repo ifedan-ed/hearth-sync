@@ -180,16 +180,23 @@ pub(crate) unsafe fn to_sddl(sd: *mut c_void, what: u32) -> io::Result<String> {
     Ok(unsafe { read_wide(text.0.cast()) })
 }
 
-/// A SID as the text form of a descriptor writes it: its short name for a
-/// well-known account (`LA` for the built-in Administrator, `SY` for
-/// `SYSTEM`), else the SID itself.
-///
-/// # Errors
-///
-/// The system's error.
-pub(crate) fn as_written(sid: &str) -> io::Result<String> {
-    let d = Descriptor::from_sddl(&format!("O:{sid}"))?;
-    // SAFETY: a valid descriptor, made just above.
-    let text = unsafe { to_sddl(d.as_ptr(), 0x1) }?;
-    Ok(text.strip_prefix("O:").unwrap_or(&text).to_string())
+/// Whether two accounts written in a descriptor's text form are one: a
+/// SID (`S-1-5-...`) or a well-known short name (`LA`, `SY`, `BA`), which
+/// the system writes for some accounts, compared as the SIDs they stand
+/// for. A text that names no account is no match.
+pub(crate) fn same_account(a: &str, b: &str) -> bool {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::EqualSid;
+    let sid = |t: &str| -> Option<Local> {
+        let w = wide(t);
+        let mut p: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `w` is a live zero-ended string; on success the system
+        // allocates the SID with `LocalAlloc` and gives it to us.
+        (unsafe { ConvertStringSidToSidW(w.as_ptr(), &raw mut p) } != 0).then(|| Local(p))
+    };
+    match (sid(a), sid(b)) {
+        // SAFETY: both are valid SIDs the system just made, live for the call.
+        (Some(x), Some(y)) => unsafe { EqualSid(x.0, y.0) } != 0,
+        _ => false,
+    }
 }

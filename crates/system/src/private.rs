@@ -29,8 +29,8 @@ const DACL: u32 = 0x4;
 const PROTECTED_DACL: u32 = 0x8000_0000;
 
 /// The accounts besides the user that may hold an entry: `SYSTEM` and
-/// `Administrators`, by their text names and their SIDs.
-const SYSTEM_ACCOUNTS: [&str; 4] = ["SY", "S-1-5-18", "BA", "S-1-5-32-544"];
+/// `Administrators`.
+const SYSTEM_ACCOUNTS: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
 
 /// A path as the zero-ended string the system reads (`\\?\` for a long
 /// one is std's business; these are short paths in the user's profile).
@@ -92,19 +92,25 @@ pub fn check(path: &Path) -> io::Result<Result<(), String>> {
     }
     // SAFETY: the call succeeded: the buffer holds a valid descriptor.
     let text = unsafe { sid::to_sddl(buf.as_mut_ptr().cast(), OWNER | DACL) }?;
-    // The text form writes a well-known account by its short name (the
-    // built-in Administrator is `LA`), so the user is looked for in that
-    // form too.
-    Ok(judge(&text, &sid::as_written(&user)?).or_else(|_| judge(&text, &user)))
+    // Accounts are compared as SIDs: the text form writes some by a short
+    // name (the built-in Administrator is `LA`).
+    Ok(judge(&text, &|a| sid::same_account(a, &user), &|a| {
+        SYSTEM_ACCOUNTS.iter().any(|s| sid::same_account(a, s))
+    }))
 }
 
-/// The judgement of `check` on a descriptor's text, for `user`.
-fn judge(sddl: &str, user: &str) -> Result<(), String> {
+/// The judgement of `check` on a descriptor's text: `user` says whether
+/// an account is the user, `system` whether it is one of the system's own.
+fn judge(
+    sddl: &str,
+    user: &dyn Fn(&str) -> bool,
+    system: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
     let owner = sddl
         .strip_prefix("O:")
         .and_then(|rest| rest.split("D:").next())
         .ok_or_else(|| format!("no owner in {sddl}"))?;
-    if owner != user && owner != "BA" && owner != "S-1-5-32-544" {
+    if !user(owner) && !sid::same_account(owner, "S-1-5-32-544") {
         return Err(format!("it belongs to another account ({owner})"));
     }
     let dacl = sddl
@@ -130,7 +136,7 @@ fn judge(sddl: &str, user: &str) -> Result<(), String> {
         if kind != "A" {
             return Err(format!("an entry of a kind it does not know: ({ace})"));
         }
-        if account != user && !SYSTEM_ACCOUNTS.contains(&account) {
+        if !user(account) && !system(account) {
             return Err(format!("another account may enter it ({account})"));
         }
     }
@@ -143,24 +149,30 @@ mod tests {
 
     const U: &str = "S-1-5-21-1-2-3-1001";
 
+    fn j(sddl: &str) -> Result<(), String> {
+        judge(sddl, &|a| sid::same_account(a, U), &|a| {
+            SYSTEM_ACCOUNTS.iter().any(|s| sid::same_account(a, s))
+        })
+    }
+
     #[test]
     fn the_user_alone_and_the_systems_accounts_pass() {
-        assert_eq!(judge(&format!("O:{U}D:P(A;OICI;FA;;;{U})"), U), Ok(()));
+        assert_eq!(j(&format!("O:{U}D:P(A;OICI;FA;;;{U})")), Ok(()));
         assert_eq!(
-            judge(&format!("O:{U}D:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;{U})"), U),
+            j(&format!("O:{U}D:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;{U})")),
             Ok(())
         );
-        assert_eq!(judge(&format!("O:BAD:P(A;;FA;;;{U})(D;;FA;;;WD)"), U), Ok(()));
+        assert_eq!(j(&format!("O:BAD:P(A;;FA;;;{U})(D;;FA;;;WD)")), Ok(()));
     }
 
     #[test]
     fn anyone_else_is_named() {
-        let other = judge(&format!("O:{U}D:(A;OICI;FA;;;{U})(A;OICI;0x1200a9;;;BU)"), U);
+        let other = j(&format!("O:{U}D:(A;OICI;FA;;;{U})(A;OICI;0x1200a9;;;BU)"));
         assert_eq!(other, Err("another account may enter it (BU)".into()));
-        assert!(judge(&format!("O:S-1-5-21-9D:(A;;FA;;;{U})"), U).is_err());
-        assert!(judge(&format!("O:{U}D:NO_ACCESS_CONTROL"), U).is_err());
-        assert!(judge(&format!("O:{U}D:(A;;FA;;;WD)"), U).is_err());
-        assert!(judge(&format!("O:{U}D:(OA;;FA;;;{U})"), U).is_err());
+        assert!(j(&format!("O:S-1-5-21-9D:(A;;FA;;;{U})")).is_err());
+        assert!(j(&format!("O:{U}D:NO_ACCESS_CONTROL")).is_err());
+        assert!(j(&format!("O:{U}D:(A;;FA;;;WD)")).is_err());
+        assert!(j(&format!("O:{U}D:(OA;;FA;;;{U})")).is_err());
     }
 
     #[test]
