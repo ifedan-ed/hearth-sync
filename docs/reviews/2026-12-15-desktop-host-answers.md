@@ -50,7 +50,7 @@ One by one, to docs/reviews/2026-12-15-desktop-host.md.
 6. Done in the merge commit: README.md checked (one page; it needs
    nothing: the desktop fields are in crates/cli/README.md and
    docs/client.md), AGENTS.md has no new rule, the progress entry names
-   this review and these answers. Hearth's docs/sync.md state line,
-   docs/roadmap.md and docs/todo.md are changed on Hearth's branch
-   sync-desktop-host (a Hearth merge deploys, so the coordinator merges
-   it with this one).
+   this review and these answers. Hearth's docs/sync.md (a dated note
+   under its opening) and docs/todo.md are changed on Hearth's branch
+   sync-desktop-host; docs/roadmap.md is not changed (its sync
+   paragraph points to "Across all phases", which this does not alter).
