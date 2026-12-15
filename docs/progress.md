@@ -2,6 +2,37 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: M34 to M36, the model's three seeds of the fresh range 71000 to 71399 (branch model-fix-71k, waiting for its second reader)
+
+The three seeds that failed with the model alone on main 478b5df
+(71061, 71148, 71282; the world's judge passed them) were the model's,
+read against the plan and the contract; fixed in crates/model, written
+up in docs/sim-findings.md ("M34 to M36 fixed in the model") and
+docs/model.md. None is an engine finding (M36 was read against the
+permissions row, I10 and R55: the model was wrong). The shrunk seeds,
+first archived open on branch sim-seeds-71k, are carried here as
+`fixed` (the same files; whichever branch merges second takes these
+headers).
+
+- M34 (I1, I2): where no synced row holds a removed file's content
+  any more, the row the file stood for when its person moved it says
+  which entry it was (`Removal::rows_when_moved`; I2's
+  `unsynced_not_kept`). The seed 3852 companion now shows I2 still
+  judging a content no row ever held (`c99`).
+- M35 (the settled outcome): a content written into a file again is a
+  new version; the "retired once" record is cleared for it.
+- M36 (I10): a `read_only_create` folder lets go of a synced, unedited
+  item whose entry Hearth deleted, as `mount_place_taken` does.
+
+Tests: new `m34_...`, `m36_...` (check unit tests) and `m35_...`
+(regressions) fail on 478b5df with the seeds' own messages and pass
+here. On the bench machine: hearth-sync-model and hearth-sync-sim (feature
+model) tests all passed, the archive included; clippy -D warnings and
+fmt clean; the three seeds replay clean with `--model`. Built against
+the contract at the `CONTRACT` pin (unchanged). The simulator's series
+(named, quick 0 to 199, the range 71000 to 71399 and a fresh 74000 to
+74399, all `--model`): see below when it finishes.
+
 ## 2026-12-15: received conflict copies in the status (merged)
 
 Merged after the second reader's re-reading approved it

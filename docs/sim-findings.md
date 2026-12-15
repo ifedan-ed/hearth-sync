@@ -25,6 +25,54 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## M34 to M36 fixed in the model (branch model-fix-71k, 2026-12-15)
+
+Three seeds of the fresh range 71000 to 71399 on main 478b5df failed
+with the model alone; the world's judge passed them. Their shrunk
+scenarios are archived in crates/sim/seeds/ (`m34-71061-...`,
+`m35-71148-...`, `m36-71282-...`), now `fixed`. Each was the model's,
+read against the plan and the contract; none is an engine finding.
+
+- M34, seed 71061 (I1 and I2, "entries []"). Desk, offline, moves the
+  synced `d1/f2.txt` out of `d1`; the web deletes the file (Hearth's
+  trash keeps c1 for it) and Phone-1 deletes `d1`. Back online, Desk
+  takes Hearth's delete (R55): it forgets `d1` and its synced rows one
+  step before it removes the moved file. The model then found no synced
+  row with c1 and judged the file as content Hearth never received. A
+  file the person only moved is still the synced file of its entry
+  (the model's I2 text): where the device has let go of the row, I1 and
+  I2 now read the row the file stood for when its person moved it, with
+  the same content. Tests: the checker test
+  `m34_a_file_moved_out_of_a_folder_hearth_deleted_stands_for_its_entry`
+  (with its edited twin, which is still a loss).
+- M35, seed 71148 (I1 at the settled point, "which no person replaced").
+  The web writes c0 into `n6` a second time (after c8 and c9), then c10.
+  The settled outcome retires a file's content once however many people
+  replace it, and its record of the first replace held the second c0, a
+  new version, for retired already. A content written into a file is a
+  new version, which a later replace retires again; "once" stays for two
+  people replacing one version. Test:
+  `m35_seed_71148_content_written_again_is_a_new_version` (with a twin:
+  offline, a synced file deleted, made again with the same content and
+  deleted again).
+- M36, seed 71282 (I10). In a read-only share Lap adds `p3` to the
+  synced folder `Team/n2.txt` (listed `read_only_create`); the web makes
+  the folder a file, deleting the synced `p1` in it, and Lap removes
+  `p1`. Read against the plan: the permissions row is "local create in a
+  read-only folder: stays local, listed", which names the new item; I10
+  holds "items the engine cannot sync", and `p1` syncs (its delete); I1
+  and R55 take Hearth's delete of synced, unedited content as it is. The
+  lead ruled the same for `mount_place_taken` ("the unedited rest of the
+  folder leaves by the ordinary rows", review 7 finding 2) and for
+  `e2ee_required` (seed 20137). The model was wrong: a `read_only_create`
+  folder now lets go of a synced item at its row, with the row's
+  content, whose entry Hearth no longer has; the new item, and an edited
+  synced file, stay held. Test:
+  `m36_hearths_delete_reaches_the_synced_files_of_a_read_only_create_folder`.
+
+Each new test fails on main 478b5df and passes on the branch; the three
+seeds replay clean with `--model`.
+
 ## Transfers stepping together (branch fast-first-sync, 2026-12-10): classed after the review
 
 The review of the branch (docs/reviews/2026-12-10-fast-first-sync.md)
