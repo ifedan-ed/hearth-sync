@@ -35,12 +35,18 @@ docs/decisions.md 2026-12-15). Built against the contract at the
   (`start_recover`, `begun_on_disk`), and the read's journal rule knows
   it (`moved_here_by_the_journal`). The matrix is its regression test.
 - AGENTS.md has the rule for whoever adds a step that changes the disk.
-- On the test machine, at this head (main 2926cf3 merged in): both
-  matrices pass (about 3,900 call cuts and 6,400 stops, half of them
-  power cuts); core 1,064 passed, 6 ignored; clippy on the workspace
-  and fmt clean. Not run yet on this branch: the simulator's tests, the
-  quick set and a fresh range (the step aside's row gains a target, so
-  the named scenarios' armed faults must be shown not to move).
+- On the test machine, at the head with engine-reliable's answered
+  review merged in: both matrices pass (every call failing, then news
+  of everything, a start, or no news before the retry; every write
+  stopped, as a kill and as a power cut); core 1,067 passed, 6 ignored;
+  clippy on the workspace and fmt clean. Before that merge: the
+  simulator's tests with the model all passed and quick 0 to 199 had 0
+  failed, no difference from its list; a fresh range, 121000 to 121399,
+  fails ten seeds (121011, 121017, 121019, 121055, 121099, 121122,
+  121171, 121190, 121350, 121373), the same ten with the same findings
+  on main 2926cf3 run beside it, so this branch changes no outcome
+  there; they are older, not classed. The simulator's sets are run
+  again on the merged head before its reading.
 - Not merged: it waits for engine-reliable's reading and then its own.
 
 ## 2026-12-15: E90, the journal as the witness of the engine's own renames (branch engine-reliable)
