@@ -49,6 +49,11 @@ No public type of the core changed.
   engine steps (190,250) and requests on main run beside it. Older,
   not classed; 144215 (the world's I3) and 144352 (the engine's own I8
   and I10) are read first.
+- Reviewed by a second reader at f66e5f7
+  (docs/reviews/2026-12-16-engine-listings.md): approved, three notes
+  needing no answer; its fresh range, 147200 to 147599, 4 of 400 fail, the
+  same four with the same steps and requests on main 4caeb20; merged
+  by the reader.
 - Seeds of the same family still open: 90935 (a name clash listed below
   a refused top folder), 90133 (`e2ee_required` where
   `mount_place_taken` is true), 90132.
