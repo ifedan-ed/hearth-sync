@@ -176,6 +176,11 @@ pub struct FakeFs {
     /// one of them or anything below is refused `PermissionDenied`, as a
     /// system's access rules refuse it, until it is taken out again.
     pub denied: Vec<LocalPath>,
+    /// Folders the engine may not list (`chmod u-r` with search left): a
+    /// listing of one of them is refused `PermissionDenied`, while a look
+    /// at an item in it by its name, and everything below it, still
+    /// works, until it is taken out again.
+    pub unlistable: Vec<LocalPath>,
     /// Folders whose entries the system will not let the engine change, as
     /// a folder without write permission (`chmod a-w`): making, renaming or
     /// removing an entry directly in one of them is refused
@@ -274,6 +279,7 @@ impl FakeFs {
             fail_call: None,
             refuse_calls: Vec::new(),
             denied: Vec::new(),
+            unlistable: Vec::new(),
             read_only: Vec::new(),
             in_use: Vec::new(),
             locked: Vec::new(),
@@ -1235,6 +1241,9 @@ impl Fs for FakeFs {
         self.check_call("list_dir", &[dir], None, false, false);
         self.check_fault("list_dir")?;
         self.check_denied(dir)?;
+        if self.unlistable.contains(dir) {
+            return Err(FsError::PermissionDenied);
+        }
         let i = self.resolve(dir)?.ok_or(FsError::NotFound)?;
         let Content::Dir(m) = &self.inodes[&i].content else {
             return Err(FsError::NotAFolder);

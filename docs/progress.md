@@ -49,13 +49,23 @@ No public type of the core changed.
   Regression test in crates/core/src/tests/p_e2ee_required.rs (fails
   before the fix with both paths listed; the 11 tests of the policy
   pass). Both shrunk seeds archived `fixed`.
-- Seed 91527 (a file below a folder the person replaced by a file,
-  listed `stuck` after the folder's delete was refused 423) was not
-  reproduced in the core's test kit: the scene written for it passes on
-  the unfixed engine, so it was taken out. It needs a replay with the
-  simulator's own refusal (a lock on a path below the folder). Open.
-- Not run yet: the whole core, clippy, fmt, the simulator's sets.
-  Seeds of the same family still open: 90935 (a name clash listed below
+- E92 (quick seed 91527; the new owner's, 2026-12-15): a folder the
+  person deleted whose delete Hearth refuses for a lock (423, a lock on
+  the folder or on anything below it). Everything in the folder waited
+  for the folder's one request; with that refused nothing was coming,
+  and a file the person had deleted stayed on Hearth, listed `stuck`.
+  Now what is below a folder listed `locked` for its delete goes on its
+  own (`Planner::under_whole_delete`, crates/core/src/plan/mod.rs), each
+  behind its own condition; the folder stays listed and goes when the
+  lock ends. Two regression tests
+  (crates/core/src/tests/e92_retyped_folder_delete_refused.rs: the
+  seed's scene, and a lock on one file of the folder). The first scene
+  written for it passed on the unfixed engine because the test kit's
+  Hearth did not refuse a locked folder's delete (nor a locked file's):
+  it does now (crates/core/src/testkit/remote.rs), and with that alone
+  the scene fails as the seed does. The shrunk seed is archived
+  `fixed` and passes with the model. Core 1,070 passed with it.
+- Seeds of the same family still open: 90935 (a name clash listed below
   a refused top folder), 90133 (`e2ee_required` where
   `mount_place_taken` is true), 90132.
 
@@ -164,7 +174,24 @@ of release. This is its first piece. Built against the contract at the
   On the head with the answers: the four E90 tests pass, fmt and
   clippy clean, core 1,065 passed (6 ignored), the simulator's tests
   with the model all passed, quick 0 to 199, 0 failed, no difference
-  from its list. A fresh range on this head is still to run.
+  from its list. A fresh range on this head, 122000 to 122399: 4 of
+  400 fail (122174, 122234, 122291, 122379), the same four with the
+  same findings on main 2926cf3 run beside it; older, not classed.
+- The second reading (same file, "Second reading") accepted answers 1
+  to 5 and blocked on one new finding, 6: the hold of an item at its
+  move's target asked for the target folder's read at every settle, and
+  when that folder could not be listed the engine never rested and
+  synced nothing else. Fixed (`held_at_its_moves_target`,
+  docs/decisions.md): the read is asked once per missing note; while
+  the folder is listed as not readable or under a moving name the item
+  stays held and nothing is queued (the folder's slow timer reads it);
+  the hold comes before a full scan's confirmation too; after a read
+  that was made and left the item missing, the rules as they were
+  decide. Regression test
+  `e90_an_item_held_at_a_target_that_cannot_be_listed_is_neither_spun_on_nor_deleted`
+  (fails on a1b5482 with no rest in 200 steps; passes here, the five
+  E90 tests together). The test kit's disk has `unlistable` (a folder
+  whose listing alone is refused). No public type of the core changed.
 - Cost: none on the common path. The journal is asked, by node, only
   for a folder found under a known number at a new place whose identity
   the disk's readings could not prove (docs/decisions.md).

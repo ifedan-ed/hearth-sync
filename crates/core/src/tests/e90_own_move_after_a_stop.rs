@@ -254,6 +254,102 @@ fn e90_a_file_the_engine_moved_is_not_deleted_on_hearth_after_a_cut_before_the_r
     }
 }
 
+/// Steps the engine, the clock standing still, until it rests; panics
+/// when it has not rested within `bound` steps.
+fn rests_within(w: &mut World, e: &mut Engine<MemStore>, bound: usize, what: &str) {
+    for _ in 0..bound {
+        match e.step(&mut w.env()).expect("no store failure") {
+            crate::engine::StepOutcome::Worked => {}
+            crate::engine::StepOutcome::Idle { .. } => return,
+            crate::engine::StepOutcome::Paused(p) => panic!("{what}: paused: {p:?}"),
+        }
+    }
+    panic!(
+        "{what}: no rest in {bound} steps, {} listings asked",
+        w.fs.calls.iter().filter(|c| **c == "list_dir").count()
+    );
+}
+
+/// The second reading's finding 6: the file's scene, the cut, news of
+/// the folder left alone, and then the folder entered cannot be listed
+/// (`chmod u-r`, search left: a look at the file by its name still
+/// answers). The item is held from the quiet period's confirmation while
+/// it stands at the target; the hold asked for the target folder's read
+/// at every settle, the read failed every time, and the engine never
+/// rested (10,007 listings in 20,000 steps), syncing nothing else. Now
+/// the read is asked once, the folder waits listed for its slow timer,
+/// the engine rests, another file's change goes through meanwhile, no
+/// delete is sent for the engine's own rename, and when the folder can
+/// be listed again the record is finished.
+#[test]
+fn e90_an_item_held_at_a_target_that_cannot_be_listed_is_neither_spun_on_nor_deleted() {
+    let mut seed = 93_950;
+    for birth_times in [false, true] {
+        seed += 1;
+        let what = format!("birth times {birth_times}");
+        let to: &[&str] = &["home-dir", "moved.txt"];
+        let (mut w, mut e, from) = cut_after_the_rename(
+            seed,
+            birth_times,
+            false,
+            |w| {
+                w.remote
+                    .client_move(&["top.txt"], &["home-dir", "moved.txt"]);
+            },
+            &["top.txt"],
+            to,
+        );
+        // News of the folder left: its read finds the file missing.
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        w.fs.unlistable.push(LocalPath::from_strs(&["home-dir"]));
+        rests_within(&mut w, &mut e, 200, &what);
+        // Past the quiet period: the hold asks for the target's read,
+        // which the disk refuses, and the engine must rest again.
+        w.clock.advance(11_000_000_000);
+        rests_within(&mut w, &mut e, 200, &what);
+        w.clock.advance(11_000_000_000);
+        rests_within(&mut w, &mut e, 200, &what);
+        let sent = &w.remote.log[from..];
+        assert!(
+            !sent.iter().any(|r| r.starts_with("delete")),
+            "{what}: a delete was sent while the file stands at the target: {sent:?}"
+        );
+        assert!(w.fs.exists(to), "{what}: the file stands at the target");
+        // Nothing else is blocked (I10): a new file elsewhere goes up.
+        w.fs.write(&["n1", "other.txt"], b"another change");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["n1"])));
+        w.clock.advance(11_000_000_000);
+        rests_within(&mut w, &mut e, 2_000, &what);
+        assert_eq!(
+            w.remote.read_path(&["n1", "other.txt"]).as_deref(),
+            Some(&b"another change"[..]),
+            "{what}: the other change went up meanwhile"
+        );
+        let sent = &w.remote.log[from..];
+        assert!(
+            !sent.iter().any(|r| r.starts_with("delete")),
+            "{what}: {sent:?}"
+        );
+        // The folder can be listed again: its slow timer's read finds
+        // the file, and the record is finished.
+        w.fs.unlistable.clear();
+        let e = go_on(&mut w, e, After::NoNews, &[], &["home-dir"]);
+        let sent = &w.remote.log[from..];
+        assert!(
+            !sent.iter().any(|r| r.starts_with("delete")),
+            "{what}: a delete was sent to Hearth: {sent:?}"
+        );
+        assert!(w.remote.id_at(to).is_some(), "{what}: Hearth holds it");
+        assert!(w.fs.exists(to), "{what}: the device holds it");
+        assert!(
+            e.observe().expect("observable").problems.is_empty(),
+            "{what}: nothing is listed: {:#?}",
+            e.observe().expect("observable").problems
+        );
+        assert_converged(&w, &e);
+    }
+}
+
 /// The review's finding 3: after the cut, and before anything is read,
 /// the person deletes the moved file and makes another at the target,
 /// which the volume gives the freed number. It is not the moved file (its

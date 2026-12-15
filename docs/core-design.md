@@ -279,6 +279,10 @@ between two looks:
    say what "emptied" and "a name it had" cost. A file is not taken so:
    the step asks a file at the target for its size and time as well
    (`same_file`), as a read does.
+   An item held at such a target because its folder cannot be listed
+   stays held for as long as that lasts (`held_at_its_moves_target`):
+   its move is not recorded until the folder is readable, and the
+   folder's listing says why.
 
 7. On a volume with birth times: an item whose birth time under its
    number is the known one or EARLIER is the same item (`same_birth`);

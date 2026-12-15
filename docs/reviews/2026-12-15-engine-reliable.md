@@ -166,3 +166,72 @@ reused, a reused number. What the reader found:
 - The archived seed file follows the format and is `fixed`; the finding
   in docs/sim-findings.md is written as observed, without the planner's
   reasoning.
+
+## Second reading (head 01fefc8, answers in 2026-12-15-engine-reliable-answers.md)
+
+Run on the bench machine (the bench runner, 01fefc8, main 2926cf3 merged in):
+fmt clean; clippy on the workspace and on the simulator with the model
+(`-D warnings`) clean; `cargo test -p hearth-sync-core` 1,065 passed, 6
+ignored; `cargo test --release -p hearth-sync-sim --features model` all
+passed (lib 184, the archive, the names corpus, determinism, the
+judges); the quick set 0 to 199, 0 of 200 failed, no difference from
+its list. A fresh range of the reader's own, 131000 to 131399: 5 of 400
+fail (131107 R52, 131111 I1, 131150 edge, 131187 I8, 131249 I6), and
+main 2926cf3 on the same range fails the same five seeds with the same
+findings (180,236 engine steps there, 180,230 here), so E90 changes no
+outcome in it. They are older faults, not classed here (for Hearth's
+docs/todo.md with the others of 90000 to 93999).
+
+Answers 1 to 4: accepted. The step's half is now held by the "no news"
+scenes; core-design's identity section names the witness and limit 9;
+a file at the target needs `same_file`; a mount's folder noted gone is
+the mount's at the row's target. Read against the question asked of
+this branch: none of them lets the witness take a person's change for
+the engine's beyond limit 9 (the reused number at exactly the target,
+between two looks), which is written down.
+
+Answer 5, whether the hold can keep back a person's real delete: it
+cannot. The hold needs the item itself at the row's target by the
+step's look; a person who deletes it leaves the target empty (or another
+item there, refused by number, and for a file by size and time), and
+the quiet period decides as before. The one way is limit 9's.
+
+Verdict: not approved. One new finding blocks the merge.
+
+### Blocking
+
+6. The hold has no end when the folder entered cannot be read. An item
+   held by `moved_to_by_the_journal` leaves the hold only by a read of
+   the target folder that finds it. If that read does not (the folder's
+   listing refused, `chmod u-r` with search left, or any other failure
+   of `list_dir` there; a folder under a moving name, which
+   `scan_folder` skips), every `settle_missing` queues the same read
+   again, the read fails again (listed `unread`, meant for the slow
+   timer), and the queue is never empty. `scan_work` comes before
+   planning and every operation in `step`, so the whole engine spins
+   and never rests, and nothing else syncs: I7, and I10 ("blocks nothing
+   else").
+   The reader's probe (a test kept out of the tree: the file test's
+   scene, the cut, news of the folder left, one step, then only
+   `home-dir`'s listing refused `PermissionDenied`, the clock past the
+   quiet period, then steps without moving the clock): at 01fefc8 no
+   rest in 20,000 steps, 10,007 listings of `home-dir`, nothing sent.
+   With `moved_to_by_the_journal` off, the same scene rests in 7 steps
+   (and sends `delete_file`, E90's fault the hold is there to stop).
+   Wanted: the hold bounded, so that a target that cannot be read is
+   waited for on the listing's own slow timer and not re-queued at every
+   settle (for example: hold only while the target folder is not listed
+   `unread`, or hold once per item's missing note and then fall to the
+   rules as they were, a full scan included), and the regression test
+   of this scene asserting both that the engine rests and that no delete
+   is sent while the item stands at the target.
+
+### Note (no answer needed)
+
+- `folder_the_engine_moved` is a question with effects (it takes the
+  node out of `absent_roots`, commits `MarkDirty` and queues a read),
+  and `moved_to_by_the_journal` asks it from inside `settle_missing` at
+  every settle while an item is held. It is correct as far as the
+  scenes show, but the next change that asks it "just to see" will
+  change state; a name or a comment at the function that says so would
+  help.
