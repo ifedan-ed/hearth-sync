@@ -141,3 +141,63 @@ compares, or point to the module's text that says it.
 - Cost in CI: the two matrices take 96 s in the debug profile on 5
   CPUs (each is one test thread; they run beside the rest of the core
   suite), 13 to 21 s in release. Light enough for ci.yml as they are.
+
+## Second reading, at 877aae3: approved
+
+Read: the answers (2026-12-15-engine-cuts-answers.md) and the diff
+from the first reading (9a0a890) to 877aae3: the wider `End`, the
+sixteenth scene, `stopped` over every surviving suffix of the store's
+pending batches, `FakeFs`'s content at a power cut, `user_folders` and
+`FakeRemote::folders`, `conflict_copy_record_after_a_cut`, the
+finishing branch and the row before the request in `op_aside_remote`,
+its line in `start_recover`, and the AGENTS.md rule. Each of findings
+1 to 4 is fixed as asked; 5 needed nothing.
+
+The two new fixes: `conflict_copy_record_after_a_cut` finishes the
+record from the transfer's row (written before the rename, as before),
+takes the node a read gave the copy if there is one, writes the
+conflict once (it looks for one recorded for the same node and name)
+and records nothing when the copy is gone; the conflict's row is the
+uncut step's (node, copy, name; the hash read from the disk where the
+uncut step has the one it recorded, the same bytes). `op_aside_remote`
+writes the copy's name into its row before the request (durable by
+`outside`, the step's own row) and, when Hearth's picture already
+shows the entry under that name, finishes with the uncut step's
+conflict row and a re-plan. It trusts a name match alone; a conflict
+copy's name carries the device and the time, so another hand making
+exactly that name is not a real case. A resync after `epoch` still
+drops such an operation (`begun_on_disk` has no line for it), as R22
+asks of anything held from Hearth.
+
+Runs on the bench machine at 877aae3 (the bench runner): fmt clean; clippy
+on the workspace and with the simulator's model clean; core 1,068
+passed, 6 ignored; both matrices pass (debug, the longer 149 s; still
+one thread beside the rest of the suite, acceptable for ci.yml); the
+simulator's tests with the model all passed (lib 184); quick 0 to
+199, 0 of 200 failed, 0 differences from its list. The reader's fresh
+range, 144000 to 144399: 7 of 400 fail (144075, 144170, 144210, 144215,
+144239, 144352, 144397); main 5a63096 run beside it fails the same
+seven with the same lines and the same count of engine steps (190,250).
+Older, not classed.
+
+The reader's changes against the new matrix (release, each a copy of
+877aae3 with one change):
+
+| | Change | Result |
+|---|---|---|
+| M1 | the step aside's after-cut finish off | caught: 24 of 7,020 call cuts, 249 of 8,703 stops |
+| M3 | the after-cut finish without the conflict's row | caught: 24 call cuts, 249 stops |
+| M4 | the step aside's rename never flushed | caught: 104 stops |
+| M5 | a download's file never flushed | caught: 4,693 stops |
+| M7 | the read's journal rule without the step aside | caught: 3 call cuts, 22 stops |
+| M8 | a start and a resync without the step aside's lines | caught: 8 call cuts, 249 stops |
+| R1 | `conflict_copy_record_after_a_cut` never asked | caught: 60 call cuts, 100 stops |
+| R2 | `op_aside_remote`'s after-cut finish off (the row still written) | caught: 128 stops |
+| R3 | M5 with the power cut's content restore off (the old model) | passes: so the new content model is what catches M5 |
+
+Notes, nothing to answer: the content model covers `create`,
+`write_at` and `truncate`, not `write_marker` (no scene writes the
+marker; its own tests are crates/fs's). The limits the module's text
+names (names and content all or none, no torn batch) stand as written.
+
+Verdict: approved. Merged by the reader.
