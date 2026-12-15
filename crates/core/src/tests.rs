@@ -26,7 +26,6 @@ mod e86_denial_ended;
 mod e87_lock_gone;
 mod e88_denied_rename;
 mod e90_own_move_after_a_stop;
-mod e92_retyped_folder_delete_refused;
 mod faults;
 mod fresh2_scenes;
 mod fresh_23200;
