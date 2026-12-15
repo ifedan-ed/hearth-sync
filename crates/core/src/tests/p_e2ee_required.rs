@@ -314,3 +314,63 @@ fn p_a_name_hearth_would_refuse_below_a_folder_listed_for_its_name_is_not_listed
     assert_eq!(listed, vec![(ProblemKind::NameRefused, long.clone())]);
     assert!(w.remote.files().is_empty());
 }
+
+/// E91 (the simulator's seeds 90363 and 92155). With the policy on, the
+/// person makes the folder `d8` with a file, and the folder `d10`, at
+/// the top of home; Hearth refuses both, and each is listed. Then they
+/// move `d8` into `d10`, as `d10/d11`. The policy refuses folders at the
+/// top of home: `d10` is still one, and is listed once, as the folder;
+/// `d10/d11` waits inside it and is not listed on its own. Before, the
+/// moved folder kept the listing it had at the top for good. The same
+/// when the move is made before the device first rests, and with a
+/// start after the move. When the policy lifts, everything goes up.
+#[test]
+fn e91_a_refused_top_folder_moved_into_another_is_no_longer_listed_on_its_own() {
+    let listed = |e: &Engine<MemStore>| -> Vec<(ProblemKind, String)> {
+        let problems = e.observe().expect("observable").problems;
+        problems.into_iter().map(|p| (p.kind, p.path)).collect()
+    };
+    for (rest_first, restart) in [(true, false), (true, true), (false, false), (false, true)] {
+        let what = format!("rested before the move {rest_first}, restart {restart}");
+        let (mut w, mut e) = setup(90_363, VolumeRules::LINUX);
+        w.remote.e2ee_required = true;
+        w.fs.mkdir_all(&["d8"]);
+        w.fs.write(&["d8", "f9.txt"], b"c7");
+        w.fs.mkdir_all(&["d10"]);
+        e.notify(Event::WatcherOverflow);
+        if rest_first {
+            settle(&mut w, &mut e);
+            assert_eq!(
+                listed(&e),
+                vec![
+                    (ProblemKind::E2eeRequired, "d10".to_owned()),
+                    (ProblemKind::E2eeRequired, "d8".to_owned()),
+                ],
+                "{what}"
+            );
+        }
+        w.fs.rename(&["d8"], &["d10", "d11"]);
+        if restart {
+            e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX))
+                .expect("valid settings");
+        }
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_eq!(
+            listed(&e),
+            vec![(ProblemKind::E2eeRequired, "d10".to_owned())],
+            "{what}"
+        );
+        assert!(w.remote.files().is_empty(), "{what}: nothing was sent");
+        assert_eq!(
+            w.fs.read_file(&["d10", "d11", "f9.txt"]).as_deref(),
+            Some(&b"c7"[..]),
+            "{what}: the person's file is where they put it"
+        );
+        w.remote.set_e2ee_policy("off", true);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_converged(&w, &e);
+    }
+}

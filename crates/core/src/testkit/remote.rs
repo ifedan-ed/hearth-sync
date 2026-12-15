@@ -2411,6 +2411,8 @@ impl Remote for FakeRemote {
             if s.perms_of(i) & 8 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
             }
+            // A locked file is not deleted (423), as it is not replaced.
+            s.refuse_locked(i)?;
             Ok(s.trash(i))
         })
     }
@@ -2434,6 +2436,14 @@ impl Remote for FakeRemote {
             s.refuse_kept(i)?;
             if s.perms_of(i) & 8 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
+            }
+            // A lock on the folder or on anything below it refuses the
+            // whole delete (9.7: "the entry or anything below it"). This
+            // stand-in let a locked folder go until E92, which is why the
+            // simulator met that fault and the core's tests did not.
+            s.refuse_locked(i)?;
+            for x in s.below(i) {
+                s.refuse_locked(x)?;
             }
             // An expired or foreign cursor is 412 as well, never 410 (9.7).
             let changed = match s.cursor_seq(m, unchanged_since) {

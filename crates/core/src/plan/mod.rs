@@ -2782,6 +2782,18 @@ impl<'a> Planner<'a> {
 
     /// Whether a folder above this node (on Hearth) will be deleted in one
     /// request: then this node waits for it instead of going alone.
+    ///
+    /// Not when Hearth has refused that folder's delete for a lock (423:
+    /// a lock on the folder or on anything below it, contract 9.7) and
+    /// the folder is listed for it. The lock holds the folder, not every
+    /// item in it: what the person deleted with the folder then goes on
+    /// its own, each behind its own condition, and an item that is
+    /// itself locked is refused and listed by its own delete. Left to
+    /// wait for the folder, a file the person had deleted stayed on
+    /// Hearth for as long as the lock lasted, waiting for an operation
+    /// that would not come, and was listed `stuck` (E92, the simulator's
+    /// seed 91527; I8, I10). The folder itself is asked for again by its
+    /// listing's own retry, in one request, and goes when the lock ends.
     fn under_whole_delete(&self, rec: &NodeRecord) -> StoreResult<bool> {
         let mut cur = rec.remote.as_ref().and_then(|r| r.parent.clone());
         let mut guard = 0;
@@ -2794,7 +2806,7 @@ impl<'a> Planner<'a> {
                 return Ok(false);
             };
             if self.deletable_whole(pn)? {
-                return Ok(true);
+                return Ok(self.problems.get(&pn) != Some(&ProblemKind::Locked));
             }
             let Some(prec) = self.store.node(pn)? else {
                 return Ok(false);

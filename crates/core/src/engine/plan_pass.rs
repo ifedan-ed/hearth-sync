@@ -46,7 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Engine, EngineResult, PauseReason};
 use crate::env::Env;
-use crate::ids::{MountId, NodeId};
+use crate::ids::{Kind, MountId, NodeId};
 use crate::observe::{MassChangeItem, MassChangeView, Side};
 use crate::plan::{Decision, PlannedOp, Planner};
 use crate::store::{Store, Write};
@@ -624,6 +624,10 @@ impl<S: Store> Engine<S> {
     /// kept for a listed item (R44, `holds_listed`): one that waits holds
     /// none any more (E86).
     ///
+    /// So is a listing for the encryption policy (`e2ee_required`) of an
+    /// item that is no longer a folder at the top of home that Hearth
+    /// does not hold (E91).
+    ///
     /// And an item that waits for its mount's folder, which the person
     /// removed from the disk, went with that folder: its own listing ends,
     /// and the folder's one listing (`mount_root_missing`) stands for the
@@ -652,6 +656,24 @@ impl<S: Store> Engine<S> {
         }
         if noted {
             return Ok(false);
+        }
+        // A folder is listed for the person's encryption policy where the
+        // policy refuses it: on the device at the top of home, not on
+        // Hearth (contract (q)). One that waits anywhere else has left
+        // that place (the person moved it into another folder, which
+        // waits for its own making or is listed itself): what it waits
+        // for covers it, and a refusal that is no longer true of it is
+        // not shown (I10: listed once, as the folder at the top; E91, the
+        // simulator's seeds 90363 and 92155).
+        if *kind == ProblemKind::E2eeRequired
+            && !store.node(n)?.is_some_and(|rec| {
+                rec.remote.is_none()
+                    && rec
+                        .local
+                        .is_some_and(|l| l.kind == Kind::Folder && l.parent == Some(planner.root))
+            })
+        {
+            return Ok(true);
         }
         if let Some(rec) = store.node(n)?
             && let Some(m) = mounts.get(&rec.mount)
