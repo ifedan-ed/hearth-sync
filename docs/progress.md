@@ -82,7 +82,7 @@ docs/decisions.md 2026-12-15). Built against the contract at the
   again on the merged head before its reading.
 - Not merged: it waits for engine-reliable's reading and then its own.
 
-## 2026-12-15: E90, the journal as the witness of the engine's own renames (branch engine-reliable)
+## 2026-12-15: E90, the journal as the witness of the engine's own renames (branch engine-reliable, merged)
 
 The engine and the desktop sync have a new owner (the coordinator's
 hand-over of 2026-12-16). The plan for reliable sync on Linux, Mac and
@@ -168,7 +168,16 @@ of release. This is its first piece. Built against the contract at the
 - Cost: none on the common path. The journal is asked, by node, only
   for a folder found under a known number at a new place whose identity
   the disk's readings could not prove (docs/decisions.md).
-- Not merged: it waits for a second reader (AGENTS.md).
+- Merged after the second reader's third reading approved it
+  (docs/reviews/2026-12-15-engine-reliable.md, answers beside it). The
+  reader's runs at a84c3be: fmt and clippy clean, core 1,066 passed,
+  the simulator's tests with the model all passed, quick 0 to 199, 0
+  failed; a fresh range of the reader's, 133000 to 133399, fails five
+  seeds (133184, 133194, 133277, 133359, 133389), the same five with the
+  same findings on main fcacdc6; older, not classed (Hearth
+  docs/todo.md, Sync). The reader's earlier fresh range, 131000 to
+  131399 at 01fefc8, failed five alike on main 2926cf3 (131107, 131111,
+  131150, 131187, 131249).
 - Next, on branch engine-cuts (on top of this one): the plan's piece 2,
   one test that cuts every act on the disk at every call and at every
   write to the store (`tests::cut_matrix`). On main it finds E90 again
