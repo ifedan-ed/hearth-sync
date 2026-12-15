@@ -331,7 +331,12 @@ class: looks before acting and records after a crash).
   delete rests on the scanner's "missing, confirmed", which may be
   minutes old. If something stands at the name the item left and the
   store pictures no item there, nothing is removed: the folder is read
-  and the planner decides again.
+  and the planner decides again. What stands there counts only as a
+  read would picture it: of the item's kind, and under a name the ignore
+  rules keep, judged on the name the disk holds, read from the folder's
+  listing (2026-12-15, E89): a volume that folds case answers the stat of
+  the old name with an item now under an ignored name, and judging the
+  asked name turned the delete back for ever.
 - So that this look changes the end and not only the order: an item the
   scan finds at the name a known item left (its base in that folder, its
   local picture gone, its entry still on Hearth, the same kind) is that

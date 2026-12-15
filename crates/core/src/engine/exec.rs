@@ -5364,16 +5364,38 @@ impl<S: Store> Engine<S> {
         // waiting for one would turn the delete back for ever (the
         // review of this branch, blocking); the delete stands, as it did
         // before this look.
-        let same_kind = found.as_ref().is_some_and(|m| {
+        let Some(found) = found.filter(|m| {
             matches!(
                 (base.kind, &m.kind),
                 (Kind::File, crate::fs::EntryKind::File)
                     | (Kind::Folder, crate::fs::EntryKind::Folder)
             )
-        });
-        let ignored = view::path_strs(&at)
+        }) else {
+            return Ok(Ok(None));
+        };
+        // The ignore rules are judged on the name the disk holds, as a
+        // read judges them, never on the name asked for: a volume that
+        // takes names as one regardless of case (APFS, NTFS) answers the
+        // stat of `.ds_sTORE` with the item it holds as `.DS_Store`, which
+        // a read leaves out. Judged on the asked name, that item turned
+        // the delete back at every try while no read ever pictured it: a
+        // loop without end (simulator seed 71053, E89). The folder is
+        // listed only here, when an item of the base's kind answered the
+        // stat, so a delete whose name is free still costs the one call.
+        let held = match self.outside(env)?.fs.list_dir(&dir) {
+            Ok(entries) => entries
+                .into_iter()
+                .find(|e| e.meta.file_id == found.file_id && e.meta.kind == found.kind),
+            Err(e) => return Ok(Err(e)),
+        };
+        // Gone between the stat and the listing: the folder is read and
+        // the planner decides again, as for an item found there.
+        let Some(held) = held else {
+            return Ok(Ok(Some(folder)));
+        };
+        let ignored = view::path_strs(&dir.join(&held.name))
             .is_some_and(|parts| self.ignore.is_ignored(&parts, base.kind == Kind::Folder));
-        Ok(Ok((same_kind && !ignored).then_some(folder)))
+        Ok(Ok((!ignored).then_some(folder)))
     }
 
     fn op_delete_remote(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {
