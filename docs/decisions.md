@@ -2,6 +2,32 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-15: a file held in the window whose folder has gone goes to `recovered/` (E96, branch engine-folder-gone)
+
+Between a download's swap or a removal's take and the check of the file
+taken aside, nothing else runs (R24), and the window must end (the
+ruling of 2026-12-06 on seed 23768: after three tries the file goes
+back at a free name). "Back" needs the folder it came from. If the
+person moves or removes that folder while the file is under the
+temporary name, no read can say where it went, because the window
+holds the reads too: the put-back was refused for good, the file stayed
+under the engine's name, and the device synced nothing more.
+
+- When the third try's put-back fails and the folder the tree has for
+  the item is not on the disk, the file is moved to
+  `.hearthsync/recovered/`, recorded and listed `recovered`
+  (`hold_recovered`, the same path a lost database's leftovers take),
+  the operation ends, and the folders are read. Never unlinked, never
+  left unlisted (I2).
+- Rejected: letting reads run during the window. The window's rule is
+  that nothing comes between the look and the check; a read would be
+  harmless here but the rule is kept whole, and this case is rare.
+- Rejected: making the folder again to put the file back in it. The
+  person removed or moved it; a folder appearing again at the old path
+  would go up to Hearth as theirs.
+- A disk that does not answer about the folder is not "gone": the
+  window waits, as before.
+
 ## 2026-12-15: a folder put in place of a file Hearth edited keeps the name (the lead's ruling; seeds 90343 and 91805; branch engine-folder-keeps-name)
 
 The case: a file is synced; it is edited on Hearth; on the device,

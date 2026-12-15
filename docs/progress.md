@@ -22,10 +22,25 @@ pin (unchanged). No public type of the core changed.
   `e96_a_folder_to_be_made_in_a_folder_replaced_by_a_file_does_not_spin`
   (four scenes; it fails before the fix, not settled, for the folder
   and for the file each). The shrunk seed is archived `fixed`.
-- Not looked at: the two other places that move a file out of the
-  engine's temporary name (a conflict copy's placing, a removal's
-  put-back) when their folder is gone. No scene reaches them yet; the
-  cut matrix's next volume kind (a folder removed under a step) would.
+- The two other places that move a file out of the engine's temporary
+  name, looked at with scenes (the coordinator's ask): a replaced
+  file's conflict copy, and a file a removal puts back, each with a
+  save landing in it under the temporary name, the placing cut, and
+  the folder then moved away or removed by the person. Both ended the
+  same way, and badly: the window (R24) holds every read, so nothing
+  ever learned where the folder had gone; every try asked for a place
+  in a folder that was not there; the person's file stayed under
+  `.hearthsync/tmp/` listed `refused`, and nothing else synced on the
+  device, for good (2,499 tries in the test's 5,000 steps). Now, when
+  the forced put-back of the third try fails and the item's folder is
+  not on the disk, the file goes to `.hearthsync/recovered/`, listed
+  `recovered`, never unlinked, the window closes and the folders are
+  read (`fail_op`, `window_folder_gone`). Tests:
+  crates/core/src/tests/e96_window_folder_gone.rs (two scenes, the
+  folder moved and removed; both fail before, not settled, and pass
+  now).
+- Seeds 133277 and 131249 read to their ends: both the model's
+  (docs/sim-findings.md); 133277 leaves one question for the contract.
 - Not merged: it waits for the branches below it and its own reader.
 
 ## 2026-12-15: where the engine's branches stand (evening)

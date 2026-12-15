@@ -1006,6 +1006,37 @@ impl<S: Store> Engine<S> {
                         return self.after_outcome(env, &op, out);
                     }
                 }
+                // It cannot go back by name, and the folder it was in is
+                // not on the disk any more (the person moved or removed
+                // it while the file was under the temporary name). The
+                // window holds every read, so no read will ever say
+                // where the folder went, and no later try can do better:
+                // the file stayed under the temporary name and nothing
+                // else synced, for good (E96). The file goes to
+                // `.hearthsync/recovered/`, listed, never unlinked (the
+                // one place left that is surely there), the window
+                // closes, and the folders are read.
+                if self.window_folder_gone(env, &op)? {
+                    let temp = layout::temp_for(op.id);
+                    let original = self.path(op.node)?.unwrap_or_else(|| temp.clone());
+                    let why = "its folder was moved or removed while sync held this file for a \
+                               check; kept here";
+                    if self.hold_recovered(env, &temp, original, None, why)? {
+                        self.runtime.remove(&op.id);
+                        let parent = self
+                            .rec(op.node)?
+                            .and_then(|r| r.local)
+                            .and_then(|l| l.parent);
+                        for n in parent.into_iter().chain(self.root) {
+                            self.scan_queue.entry(n).or_insert(false);
+                        }
+                        return self.commit(vec![
+                            Write::DelOp(op.id),
+                            Write::DelProblem(Subject::Node(op.node)),
+                            Write::MarkDirty(op.node),
+                        ]);
+                    }
+                }
                 cap_ms = self.cfg.problem_retry_s.saturating_mul(1000);
             }
             let ms = backoff_ms(
@@ -5389,6 +5420,22 @@ impl<S: Store> Engine<S> {
             b.push(Write::MarkDirty(p));
         }
         Ok(Outcome::Done(b))
+    }
+
+    /// Whether the folder that the item of a window's operation stands in,
+    /// as the tree has it, is not on the disk: nothing is at its path, or
+    /// something that is no folder. True also when the tree has no place
+    /// for the item any more. A disk that does not answer says nothing,
+    /// and the window waits.
+    fn window_folder_gone(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<bool> {
+        let Some(dir) = self.path(op.node)?.and_then(|p| p.parent()) else {
+            return Ok(true);
+        };
+        Ok(match self.outside(env)?.fs.stat(&dir) {
+            Ok(Some(m)) => m.kind != crate::fs::EntryKind::Folder,
+            Ok(None) => true,
+            Err(e) => not_there(&e),
+        })
     }
 
     /// The look at an item before a request that tells Hearth of it where

@@ -31,6 +31,7 @@ mod e92_retyped_folder_delete_refused;
 mod e93_below_an_ignored_folder;
 mod e95_folder_in_place_of_an_edited_file;
 mod e96_folder_made_in_a_folder_now_a_file;
+mod e96_window_folder_gone;
 mod faults;
 mod fresh2_scenes;
 mod fresh_23200;
