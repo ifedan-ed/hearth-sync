@@ -66,9 +66,9 @@ fixed; three are the model's alone and are open for the model's author.
   with `Budget.xlsx` fails alike. With the move kept inside `d1` (to
   `d1/f2 (conflict ...).txt`) it passes. What decides it is a move out
   of a folder that leaves the device in the same settle as the moved
-  file. The device forgets the folder and its synced rows one step
-  before it removes the moved file, so at that step no synced row points
-  at the file. The model's I2 text says that a file the person only
+  file. As observed, Desk removes `d1` from its disk two steps before it
+  removes the moved file (the model's steps 165 and 167); the model's
+  finding is at the second. The model's I2 text says that a file the person only
   renamed is still the synced file.
 - M35, seed 71148 (the model alone, I1 at the settled point). Open, for
   the model's author.

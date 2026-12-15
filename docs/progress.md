@@ -2,6 +2,70 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: handed over unfinished (branch sim-seeds-71k)
+
+Stopped at the coordinator's word, mid-work. Where it stands:
+
+- E89's review (docs/reviews/2026-12-15-sim-seeds-71k.md) blocked on
+  finding 1: E89 picked a hard link's other, ignored name by file id
+  and let a delete go to Hearth (a regression from 478b5df). Fixed in
+  this commit, not re-read: the look judges the entry whose key is the
+  asked name's, lists the folder only on volumes that fold case
+  (performance.md has the counts), M34 reworded, answers beside the
+  review. Proven: the reviewer's test
+  (`e89r_a_file_linked_back_...`) fails on 1e0d14c; core 1,061 passed
+  and clippy clean with the fix. Not run yet: the second test
+  (`e89r_on_a_folding_volume_...`) with its final link name `a.txt` on
+  1e0d14c and on the fix, fmt, and the named/quick/archive sets. Run
+  those, then ask for the re-reading.
+- Hearth's todo lists the 45 seeds (main 03845193d).
+- Fresh range 90000 to 93999: 45 of 4,000 fail, all alike on 478b5df.
+  All 45 shrunk; each replays (a shrunk quick seed needs a `# status:`
+  line). Classed by root cause so far (from the replays; not yet written
+  up per finding, nothing archived, no engine fix started):
+  - Engine, likely (4 causes, 6 seeds): a crash right after a download
+    followed a move between mounts deletes the moved folder on Hearth
+    (93806, the world's I8 and the model's I1); listings below a top
+    folder refused `e2ee_required` (90363, 92155 a refused folder moved
+    into another keeps its own listing; 90935 a name clash listed
+    inside); a mount moved on Hearth onto the person's refused folder
+    gets `e2ee_required`, not `mount_place_taken` (90133);
+    `confirm_replaced_root` returns Ok and keeps the pause when the
+    marker cannot be written (a full disk), silently dropping the
+    person's "go on" (90697, 92529, 93787; the runner side as well, see
+    below).
+  - Simulator's runner (2 causes, 2 seeds): a crash inside the confirm
+    of a replaced root, then the runner answers the next "go on" with
+    `resume`, not `confirm_replaced_root` (90973); a store cut during a
+    confirm counted as a run failure (90740).
+  - The world's judge alone (6 causes, 9 seeds): after a lost database,
+    the mount's folder held to rules the device cannot know (90977,
+    93985; phase2-31061's open finding); rule G (a folder moved on one
+    side, deleted on the other) read as R8's survivor (92941); the edge
+    judged by path when the person edited after the move or the backend
+    renamed (93446, 92142); number reuse on ext4 read as a move (90225);
+    a restore under a write read as the engine undoing a move (92745);
+    the engine's `.hearthsync` taken for a refused top folder (90159).
+  - For the lead (2 causes, 3 seeds): M21, a synced item moved into a
+    folder out of sync (`name_refused`, `mount_place_taken`) keeps
+    Hearth's entry with no listing (92452 both judges, 92149 the world);
+    a move into a share that left before it went up, then deleted on
+    Hearth (91107).
+  - The model alone (4 causes, 11 seeds): 31159's open I7 (content
+    replaced after seen is on Hearth again: 91050, 91451, 92319, 93158);
+    R6, a departed share's folder changed by a move out of the share
+    made before it left (90997, 91397); after a lost database the
+    device uploads a departed share's folder it cannot know (90019,
+    90161); I12 judged against a restore under the write the device had
+    not read (90147, 92655).
+  - Not classed yet (14): 90132 90166 90343 90531 90556 90757 91100
+    91405 91527 91805 91809 91871 91887 93955.
+- Logs and shrunk texts (this server):
+  ../hearth-sync-wt/sim-seeds-71k-out/ (fresh-90000.log,
+  fresh-92000.log, main-90k.log and main-92k.log on 478b5df, shrink-90k.log,
+  shrink-92k.log, shrunk/<seed>.txt, replay-all.log and rep/<seed>.log, the
+  replays with the model's trace).
+
 ## 2026-12-15: the fresh range 71000 to 71399 classed (branch sim-seeds-71k)
 
 The four seeds main failed in the fresh range 71000 to 71399

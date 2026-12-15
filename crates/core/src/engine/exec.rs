@@ -71,7 +71,9 @@ use crate::env::Env;
 use crate::failure::{Failure, backoff_ms, classify_fs, classify_remote};
 use crate::fs::{FsError, FsResult, layout};
 use crate::ids::{Hash, Kind, MountId, NodeId, Perms, RemoteId};
-use crate::names::{LocalName, LocalPath, conflict_name, format_date, key_of_str, to_nfc};
+use crate::names::{
+    CaseRule, LocalName, LocalPath, conflict_name, format_date, key_of_str, name_key, to_nfc,
+};
 use crate::remote::{
     ChunkSend, Entry, Epochs, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest,
     ReadAsk, RemoteError, RemoteResult, UploadStart, UploadState, UploadTarget, WholeUpload,
@@ -5373,27 +5375,41 @@ impl<S: Store> Engine<S> {
         }) else {
             return Ok(Ok(None));
         };
-        // The ignore rules are judged on the name the disk holds, as a
-        // read judges them, never on the name asked for: a volume that
-        // takes names as one regardless of case (APFS, NTFS) answers the
-        // stat of `.ds_sTORE` with the item it holds as `.DS_Store`, which
-        // a read leaves out. Judged on the asked name, that item turned
-        // the delete back at every try while no read ever pictured it: a
-        // loop without end (simulator seed 71053, E89). The folder is
-        // listed only here, when an item of the base's kind answered the
-        // stat, so a delete whose name is free still costs the one call.
-        let held = match self.outside(env)?.fs.list_dir(&dir) {
-            Ok(entries) => entries
-                .into_iter()
-                .find(|e| e.meta.file_id == found.file_id && e.meta.kind == found.kind),
-            Err(e) => return Ok(Err(e)),
+        // The ignore rules are judged on the name a read would picture at
+        // this key, never on the name asked for. On a volume that takes
+        // names as one regardless of case (APFS, NTFS) the stat of
+        // `.ds_sTORE` answers with the item held as `.DS_Store`, which a
+        // read leaves out: judged on the asked name, that item turned the
+        // delete back at every try while no read ever pictured it, a loop
+        // without end (simulator seed 71053, E89). There the folder is
+        // listed, and the entry judged is the one of the base's kind whose
+        // key is this key: by name, not by file id, since a file with hard
+        // links has other names in the same folder, and an ignored one of
+        // them would let the delete go while the synced file stands at its
+        // name (the review of E89, finding 1). None there: a read pictures
+        // nothing at the key (gone since the stat, or folded where the
+        // engine keeps names apart), so the delete stands, as a stat a
+        // moment later would give. On a volume where case is part of the
+        // name the stat answers only for the exact name asked, which is
+        // then the name held, and the folder is not listed: a put-back
+        // costs the one stat there (docs/performance.md).
+        let held_name = if self.cfg.volume.case == CaseRule::Sensitive {
+            LocalName::from_str_nfc(&base.name)
+        } else {
+            let entries = match self.outside(env)?.fs.list_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) => return Ok(Err(e)),
+            };
+            let held = entries.into_iter().find(|e| {
+                e.meta.kind == found.kind
+                    && name_key(&e.name, &self.cfg.volume).is_some_and(|k| k == key)
+            });
+            let Some(held) = held else {
+                return Ok(Ok(None));
+            };
+            held.name
         };
-        // Gone between the stat and the listing: the folder is read and
-        // the planner decides again, as for an item found there.
-        let Some(held) = held else {
-            return Ok(Ok(Some(folder)));
-        };
-        let ignored = view::path_strs(&dir.join(&held.name))
+        let ignored = view::path_strs(&dir.join(&held_name))
             .is_some_and(|parts| self.ignore.is_ignored(&parts, base.kind == Kind::Folder));
         Ok(Ok((!ignored).then_some(folder)))
     }
