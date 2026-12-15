@@ -235,3 +235,36 @@ Verdict: not approved. One new finding blocks the merge.
   scenes show, but the next change that asks it "just to see" will
   change state; a name or a comment at the function that says so would
   help.
+
+## Third reading (head a84c3be, main fcacdc6 merged in)
+
+Run on the bench machine (the bench runner, a84c3be): fmt clean; clippy on
+the workspace and on the simulator with the model (`-D warnings`)
+clean; `cargo test -p hearth-sync-core` 1,066 passed, 6 ignored; `cargo
+test --release -p hearth-sync-sim --features model` all passed (lib 184,
+the archive, the names corpus, determinism, the judges); the quick set
+0 to 199, 0 of 200 failed, no difference from its list. A fresh range of
+the reader's own, 133000 to 133399: 5 of 400 fail (133184 I7, a hang;
+133194 I10; 133277 I3 and I7; 133359 I7; 133389 I10), and main fcacdc6
+on the same range fails the same five seeds with the same findings
+(208,201 engine steps there, 208,200 here), so E90 changes no outcome in
+it. Older faults, not classed here (for Hearth's docs/todo.md).
+
+Answer 6: accepted. The hold asks for the target folder's read once per
+missing note (`Missing::entered_read`), waits without queueing while
+that folder is listed unread or under a moving name, and comes before a
+full scan's confirmation; after a read that was made and left the item
+missing, the rules as they were decide. The regression test rests
+across the quiet period with the listing refused, sends no delete, lets
+another file go up meanwhile, and finishes the record once the folder
+can be listed. The reader's own probe (kept out of the tree) ran the
+same scene for a share's own folder and for a plain folder moved by
+Hearth into the unlistable folder: both rest within the bound through
+an hour of clock, send nothing, list nothing for the share, and
+converge with no delete or `make_folder` once the listing is given
+back. The waiting answer is safe for a person's delete: a delete at the
+target leaves the look empty, so the hold ends and the quiet period
+decides; only limit 9's reused number at exactly the target is held,
+as written.
+
+Verdict: approved. Every finding is fixed or answered.
