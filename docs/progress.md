@@ -18,15 +18,22 @@ changed.
   operation's effect is in place and no problem is listed), `transfers`
   (up to 20, with the progress the engine recorded) and the limits in
   force.
-- Tests: cli 50 passed (the new ones: the events' form, the activity
+- Tests: cli 53 passed (the new ones: the events' form, the activity
   newest first and kept to 50, a download's progress in ranges, the
-  limits in the report, the stop's kind beside its words). Clippy and
-  fmt clean. Not measured: the journal read per step on the scale stage
-  (at most 1,000 rows of `ops`).
+  limits in the report, the stop's kind beside its words, and the
+  review's regression tests for findings 1 to 3). Clippy and fmt clean.
+  The journal read per step on the scale stage: docs/performance.md
+  (20,000 files, 242 s on main, 243 s here).
+- Review: docs/reviews/2026-12-15-desktop-host.md, answered in
+  docs/reviews/2026-12-15-desktop-host-answers.md; the re-reading is
+  asked for.
+- tools/e2e/with-hearth.sh: the run's account starts with no starter
+  folders (Hearth now makes them for new accounts, and the script stops
+  at an account that holds anything).
 - End to end: hearth-native's ci/desktop-e2e/run.sh on the bench machine runs
   this build under the desktop apps' shared crate against a throwaway
   Hearth (hearth-native's docs/progress.md).
-- Not merged: it waits for its second reader (AGENTS.md).
+- Not merged: it waits for the re-reading (AGENTS.md).
 
 ## 2026-12-13: the public mirror publishes again (branch public-docs-link)
 
