@@ -123,6 +123,39 @@ For the lead (the contract's stated limit):
   or the contract is to give the device a way to know, is not the
   engine's to settle.
 
+## The five of 133000 to 133399, classed (2026-12-15, branch engine-folder-gone)
+
+The range the third reader of E90 ran; the same five on main fcacdc6.
+
+- E96, seed 133184 (the world and the model, I7: one device never
+  rests). Fixed.
+  `seeds/e96-133184-a-folder-made-in-a-folder-replaced-by-a-file-does-not-spin.txt`
+  (5 ops). A folder that came from Hearth is on a device. Its person
+  replaces it with a file of the same name, and the device's watcher
+  misses it. Another device then makes a folder inside that folder on
+  Hearth. The first device tried to make the new folder on its disk,
+  was refused by the disk (a file stands where the folder was), and
+  tried again at every step for ever, doing nothing else. With a file
+  arriving in the folder instead of a folder, it read that file from
+  Hearth again at every round, as endlessly. Nothing was lost. The
+  device now reads the place that refused it, finds the person's file
+  there, and goes on from what is there. Regression test:
+  `e96_a_folder_to_be_made_in_a_folder_replaced_by_a_file_does_not_spin`
+  (a folder and a file arriving; ext4's and APFS's rules).
+- 133194 (the model, I10): an entry bearing one of the engine's names
+  in a folder the device ignores (`Team/~$n2.docx/n5.hearthtmp`). E93's
+  fault; it passes on the branches that hold E93.
+- 133277 (the model, I3 and I7): a move of a folder between two mounts
+  of the primary store sent with one mount's epoch where the model
+  expects both (plan 4.3). The world passes. To be read against the
+  contract's 8.1 before it is classed: if a move between mounts is to
+  carry both epochs, this is the engine's.
+- 133359 (the model, I7): content the model holds deleted by a person
+  is on Hearth again, deep in a tree of folders. The family of 31159's
+  open I7 (91050, 91451, 92319, 93158): the model's.
+- 133389 (the model, I10): a folder `Team` listed `mount_place_taken`
+  that the model does not expect listed so. To be replayed.
+
 ## The five of 131000 to 131399, classed (2026-12-15, branch engine-folder-keeps-name)
 
 The range the second reader of E90 ran; the same five on main. Shrunk

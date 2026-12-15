@@ -2,6 +2,32 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: E96, a folder gone from under a step (branch engine-folder-gone, on engine-folder-keeps-name)
+
+From the range the third reader of E90 ran (133000 to 133399, classed
+in docs/sim-findings.md). Built against the contract at the `CONTRACT`
+pin (unchanged). No public type of the core changed.
+
+- E96 (quick seed 133184, a hang): a folder to be made on the disk, or
+  a downloaded file to be put in place, inside a folder that is no
+  longer there (the person removed it or put a file in its place, with
+  no word from the watcher). The disk's refusal was answered by
+  planning again from the same pictures, so the same step ran at every
+  round for ever (the making tried again; the file read from Hearth
+  again), and nothing else synced. Now the folder that refused is read
+  first (`op_mkdir_local`, `download_land`, crates/core/src/engine/exec.rs:
+  `Fail::replan().rescan(..)` for `not_there`, as an upload's read has
+  had since E57).
+- Regression test
+  `e96_a_folder_to_be_made_in_a_folder_replaced_by_a_file_does_not_spin`
+  (four scenes; it fails before the fix, not settled, for the folder
+  and for the file each). The shrunk seed is archived `fixed`.
+- Not looked at: the two other places that move a file out of the
+  engine's temporary name (a conflict copy's placing, a removal's
+  put-back) when their folder is gone. No scene reaches them yet; the
+  cut matrix's next volume kind (a folder removed under a step) would.
+- Not merged: it waits for the branches below it and its own reader.
+
 ## 2026-12-15: where the engine's branches stand (evening)
 
 Six branches, each on the one before, none merged, each waiting for its

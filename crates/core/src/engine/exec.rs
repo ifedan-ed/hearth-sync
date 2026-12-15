@@ -3119,6 +3119,16 @@ impl<S: Store> Engine<S> {
                 self.commit(vec![Write::PutOp(op)])?;
                 fail(Fail::fs(&FsError::InUse))
             }
+            // The folder the file goes into is not where the tree has it
+            // (removed, or a file put in its place, unseen): it is read
+            // before the file is planned again (E96, as `op_mkdir_local`).
+            // Planned again from the same pictures, the file was read
+            // from Hearth again and refused its place at every round,
+            // without end.
+            Err(e) if not_there(&e) => {
+                self.landing_over(&op);
+                fail(Fail::replan().rescan(op.target_parent))
+            }
             Err(e) => {
                 self.landing_over(&op);
                 fail(Fail::fs(&e))
@@ -3421,6 +3431,18 @@ impl<S: Store> Engine<S> {
         match mkdir_durably(self.outside(env)?, &path) {
             Ok(()) => {}
             Err(FsError::Exists) => return fail(Fail::replan().rescan(op.target_parent)),
+            // The folder it goes into is not where the tree has it (the
+            // person removed it, or put a file in its place, with no
+            // word from the watcher): that folder is read before this
+            // one is planned again, and its read finds what stands there
+            // (a folder gone is looked for in its own folder). Planned
+            // again from the same pictures, the same making was tried
+            // and refused at every step, without end and with nothing
+            // else done (E96, the simulator's seed 133184; I7), as an
+            // upload's read was before E57.
+            Err(e) if not_there(&e) => {
+                return fail(Fail::replan().rescan(op.target_parent));
+            }
             Err(e) => return fail(Fail::fs(&e)),
         }
         let Some(name) = path.file_name().cloned() else {
