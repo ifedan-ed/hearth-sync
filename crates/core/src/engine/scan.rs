@@ -882,9 +882,7 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             let found_at = path.join(&e.name);
-            if let Some(c) =
-                self.find_moved(env, dir, (key, &found_at), &e.meta, *kind, &seen)?
-            {
+            if let Some(c) = self.find_moved(env, dir, (key, &found_at), &e.meta, *kind, &seen)? {
                 claimed[i] = Some(c);
                 seen.insert(c);
                 self.leave_missing(c, &mut batch)?;

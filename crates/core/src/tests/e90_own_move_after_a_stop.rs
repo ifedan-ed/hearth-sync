@@ -99,7 +99,7 @@ fn assert_moved_not_deleted(w: &World, e: &Engine<MemStore>, from: usize, to: &[
         "{what}: a delete was sent to Hearth: {sent:?}"
     );
     assert!(
-        !sent.iter().any(|r| r.starts_with("mkdir")),
+        !sent.iter().any(|r| r.starts_with("make_folder")),
         "{what}: the folder was made again on Hearth: {sent:?}"
     );
     assert!(
