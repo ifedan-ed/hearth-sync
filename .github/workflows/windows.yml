@@ -20,14 +20,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: rustup show active-toolchain
-      # Short (8.3) names on for the volumes the tests run on, as the
-      # system drive has them by default (crates/fs: finding 6 of the
-      # review of 2026-12-15).
+      # Short (8.3) names on for every volume (the system-wide setting; a
+      # volume's own then cannot be set), as the system drive has them by
+      # default (crates/fs: finding 6 of the review of 2026-12-15).
       - name: Short names on
         run: |
           fsutil 8dot3name set 0
-          fsutil 8dot3name set C: 0
-          fsutil 8dot3name set D: 0
       - name: Lints
         run: cargo clippy -p hearth-sync-fs -p hearth-sync-core -p hearth-sync-system -p hearth-sync-remote -p hearth-sync-cli --all-targets --locked -- -D warnings
       # The tests run whatever the lints said, so one round answers both.
