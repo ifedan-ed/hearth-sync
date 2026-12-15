@@ -69,9 +69,44 @@ One by one, to docs/reviews/2026-12-15-engine-reliable.md.
    never settled. It was never pushed.) The two orders
    (`After::TargetOnly`, `After::OldThenTarget`) are in all three tests.
 
+6. (Second reading.) Confirmed: the hold asked for the read of the
+   folder entered at every settle, with no end when that read failed.
+   Fixed (`held_at_its_moves_target`, crates/core/src/engine/scan.rs;
+   docs/decisions.md): the folder is queued once for each time the item
+   is noted missing (`Missing::entered_read`); while it is listed as
+   not readable (`unread`) or stands under a moving name nothing is
+   queued, and the item stays held, since the look still finds it at
+   the target: the folder's read comes by the slow timer of unread
+   folders, a hint, or its leaving the moving name. After a read that
+   was made and left the item missing the hold ends and the rules as
+   they were decide. The hold now also comes before the full scan's
+   confirmation: a full scan that could not list the folder entered
+   would otherwise confirm the item gone and send the delete the hold
+   is there to stop. Of the two forms offered, the first in spirit
+   (wait on the listing's own slow timer), with the second's bound of
+   one queued read; "fall to the rules as they were" is kept for a read
+   that was made, never for one refused, so that no refused listing
+   turns the engine's rename into a delete.
+   Regression test:
+   `e90_an_item_held_at_a_target_that_cannot_be_listed_is_neither_spun_on_nor_deleted`
+   (the file's scene, the cut, news of the folder left, then only
+   `home-dir`'s listing refused, the test kit's new `unlistable`): the
+   engine rests within 200 steps with the clock standing still, three
+   times across the quiet period; no delete is sent while the file
+   stands at the target; a new file elsewhere goes up meanwhile; with
+   the listing given back the record is finished, nothing listed. On
+   the head before the fix (a1b5482) it fails with no rest (below).
+   The note on `folder_the_engine_moved`: its text now says it is a
+   question with effects and where alone it is asked.
+
 ## Tests run
 
 On the test machine: the four tests of e90_own_move_after_a_stop.rs
 pass at this head, and three of them fail with the step's half off
 (above). The whole set on this head (fmt, clippy, core, the simulator's
 tests with the model, quick 0 to 199) is in docs/progress.md.
+
+After the second reading: the new test fails on a1b5482 ("no rest in
+200 steps, 108 listings asked", the four others passing) and all five
+pass with the fix. The whole set on the fixed head is in
+docs/progress.md.
