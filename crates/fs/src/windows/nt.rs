@@ -709,7 +709,10 @@ pub(crate) const WRITE_DAC: u32 = 0x0004_0000;
 /// # Errors
 ///
 /// The system's status (`ACCESS_DENIED` when either right is missing).
-pub(crate) fn take_folders_inheritance(file: &OwnedHandle, folder: &OwnedHandle) -> Result<(), Status> {
+pub(crate) fn take_folders_inheritance(
+    file: &OwnedHandle,
+    folder: &OwnedHandle,
+) -> Result<(), Status> {
     use windows_sys::Win32::Security::{
         CreatePrivateObjectSecurityEx, DestroyPrivateObjectSecurity, GENERIC_MAPPING,
         GetKernelObjectSecurity, SEF_AVOID_OWNER_CHECK, SEF_AVOID_PRIVILEGE_CHECK,
@@ -731,7 +734,13 @@ pub(crate) fn take_folders_inheritance(file: &OwnedHandle, folder: &OwnedHandle)
     let mut need = 0u32;
     // SAFETY: asking the size only (no buffer, length 0); `folder` is open.
     unsafe {
-        GetKernelObjectSecurity(folder.as_raw_handle(), PARENT_PARTS, std::ptr::null_mut(), 0, &raw mut need)
+        GetKernelObjectSecurity(
+            folder.as_raw_handle(),
+            PARENT_PARTS,
+            std::ptr::null_mut(),
+            0,
+            &raw mut need,
+        )
     };
     if need == 0 {
         return Err(ACCESS_DENIED);
@@ -809,13 +818,25 @@ pub(crate) fn sddl_of(h: &OwnedHandle) -> String {
     let mut need = 0u32;
     // SAFETY: the buffer is ours and its size is passed; `h` is open.
     let ok = unsafe {
-        GetKernelObjectSecurity(h.as_raw_handle(), 0x1 | 0x4, buf.as_mut_ptr().cast(), 8192, &raw mut need)
+        GetKernelObjectSecurity(
+            h.as_raw_handle(),
+            0x1 | 0x4,
+            buf.as_mut_ptr().cast(),
+            8192,
+            &raw mut need,
+        )
     };
     assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
     let mut text: *mut u16 = std::ptr::null_mut();
     // SAFETY: a valid descriptor (above); the system allocates the text.
     let ok = unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(buf.as_mut_ptr().cast(), 1, 0x1 | 0x4, &raw mut text, std::ptr::null_mut())
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            buf.as_mut_ptr().cast(),
+            1,
+            0x1 | 0x4,
+            &raw mut text,
+            std::ptr::null_mut(),
+        )
     };
     assert_ne!(ok, 0);
     let mut len = 0;
@@ -860,7 +881,11 @@ pub(crate) fn own_name(h: &OwnedHandle) -> Result<Vec<u16>, Status> {
     let len = (buf[0] as usize / 2).min((buf.len() - 1) * 2);
     // SAFETY: the system wrote `len` units after the length field, within
     // the buffer (bounded above); they are copied out.
-    let units: Vec<u16> = unsafe { std::slice::from_raw_parts(buf.as_ptr().add(1).cast::<u16>(), len) }.to_vec();
-    let last = units.rsplit(|&u| u == u16::from(b'\\')).next().unwrap_or(&[]);
+    let units: Vec<u16> =
+        unsafe { std::slice::from_raw_parts(buf.as_ptr().add(1).cast::<u16>(), len) }.to_vec();
+    let last = units
+        .rsplit(|&u| u == u16::from(b'\\'))
+        .next()
+        .unwrap_or(&[]);
     Ok(last.to_vec())
 }

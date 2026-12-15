@@ -23,7 +23,9 @@ pub fn since_boot_ns() -> u64 {
 /// as "cannot tell".
 #[must_use]
 pub fn boot_id() -> String {
-    let key = wide(r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters");
+    let key = wide(
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters",
+    );
     let value = wide("BootId");
     let mut n = 0u32;
     let mut len = 4u32;
@@ -40,7 +42,11 @@ pub fn boot_id() -> String {
             &raw mut len,
         )
     };
-    if r == 0 { format!("boot-{n}") } else { String::new() }
+    if r == 0 {
+        format!("boot-{n}")
+    } else {
+        String::new()
+    }
 }
 
 #[cfg(test)]

@@ -446,12 +446,19 @@ fn finding_2_a_repair_that_fails_at_the_first_call_is_tried_again_at_the_next() 
     std::fs::write(tmp.join("9.swapping"), b"N").unwrap();
     // A scanner holds the link without sharing deletion: the repair
     // cannot remove it now.
-    let scanner = OpenOptions::new().read(true).share_mode(1).open(tmp.join("9")).unwrap();
+    let scanner = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(tmp.join("9"))
+        .unwrap();
     assert!(fs.stat(&p(&["b"])).is_err(), "the repair could not finish");
     drop(scanner);
     // The next call repairs, before anything else.
     assert!(fs.stat(&p(&["b"])).unwrap().is_some());
-    assert_eq!(fs.read(&p(&[".hearthsync", "tmp", "9"]), 0, 9).unwrap(), b"N");
+    assert_eq!(
+        fs.read(&p(&[".hearthsync", "tmp", "9"]), 0, 9).unwrap(),
+        b"N"
+    );
     assert_eq!(std::fs::read(root.join("b")).unwrap(), b"O");
     assert!(!tmp.join("9.swapping").exists());
 }
@@ -477,16 +484,23 @@ fn finding_5_a_download_takes_the_permissions_of_the_folder_it_lands_in() {
     let user = std::env::var("USERNAME").unwrap();
     run(
         "icacls",
-        &[root.join("narrow").to_str().unwrap(), "/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")],
+        &[
+            root.join("narrow").to_str().unwrap(),
+            "/inheritance:r",
+            "/grant:r",
+            &format!("{user}:(OI)(CI)F"),
+        ],
     );
     let narrow = sddl(&root.join("narrow"));
     // A new file lands there from the temporary folder.
     write(&mut fs, &p(&[".hearthsync", "tmp", "1"]), b"new");
-    fs.rename_noreplace(&p(&[".hearthsync", "tmp", "1"]), &p(&["narrow", "new.txt"])).unwrap();
+    fs.rename_noreplace(&p(&[".hearthsync", "tmp", "1"]), &p(&["narrow", "new.txt"]))
+        .unwrap();
     // A file there is replaced by a download.
     std::fs::write(root.join("narrow").join("old.txt"), b"old").unwrap();
     write(&mut fs, &p(&[".hearthsync", "tmp", "2"]), b"replacing");
-    fs.exchange(&p(&[".hearthsync", "tmp", "2"]), &p(&["narrow", "old.txt"])).unwrap();
+    fs.exchange(&p(&[".hearthsync", "tmp", "2"]), &p(&["narrow", "old.txt"]))
+        .unwrap();
     // Each has the one entry the folder hands down, inherited, and none
     // of the root's.
     let made_there = {
@@ -518,7 +532,11 @@ fn short_name(path: &Path) -> Option<String> {
         )
     };
     let n = usize::try_from(n).unwrap();
-    assert!(n > 0 && n < buf.len(), "{}", std::io::Error::last_os_error());
+    assert!(
+        n > 0 && n < buf.len(),
+        "{}",
+        std::io::Error::last_os_error()
+    );
     let full = String::from_utf16_lossy(&buf[..n]);
     let short = full.rsplit('\\').next().unwrap().to_string();
     let own = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -544,12 +562,17 @@ fn finding_6_a_short_name_never_reaches_another_file() {
     assert_eq!(fs.mkdir(&p(&[&short])), Err(FsError::NameNotHoldable));
     assert_eq!(fs.read(&p(&[&short]), 0, 9), Err(FsError::NotFound));
     write(&mut fs, &p(&["x"]), b"x");
-    assert_eq!(fs.rename_noreplace(&p(&["x"]), &p(&[&short])), Err(FsError::NameNotHoldable));
+    assert_eq!(
+        fs.rename_noreplace(&p(&["x"]), &p(&[&short])),
+        Err(FsError::NameNotHoldable)
+    );
     // A folder reached by its short name is not entered.
     assert_eq!(fs.stat(&p(&[&short_dir, "anything"])).unwrap(), None);
     assert_eq!(fs.list_dir(&p(&[&short_dir])), Err(FsError::NotFound));
     // The long names are as before.
     assert!(fs.stat(&p(&["Report for 2026.txt"])).unwrap().is_some());
-    assert_eq!(std::fs::read(root.join("Report for 2026.txt")).unwrap(), b"the person's");
+    assert_eq!(
+        std::fs::read(root.join("Report for 2026.txt")).unwrap(),
+        b"the person's"
+    );
 }
-

@@ -428,9 +428,9 @@ impl State {
     /// gone, only where it is there); none when a folder on the way
     /// cannot be read so.
     fn long_names(&self, parts: Vec<LocalName>) -> Option<Vec<LocalName>> {
-        let shorts = parts.iter().any(|p| {
-            super::names::to_wide(p).is_ok_and(|w| super::names::may_be_short_name(&w))
-        });
+        let shorts = parts
+            .iter()
+            .any(|p| super::names::to_wide(p).is_ok_and(|w| super::names::may_be_short_name(&w)));
         if !shorts {
             return Some(parts);
         }

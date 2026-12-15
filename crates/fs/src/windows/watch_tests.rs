@@ -126,10 +126,17 @@ fn changes_the_system_could_not_keep_are_told_as_lost_and_the_watch_goes_on() {
     }
     release_tx.send(()).unwrap();
     let told = told_within(&rx, Duration::from_secs(3));
-    assert!(told.contains(&WatchEvent::Overflow), "{:?}", &told[..told.len().min(5)]);
+    assert!(
+        told.contains(&WatchEvent::Overflow),
+        "{:?}",
+        &told[..told.len().min(5)]
+    );
     std::fs::write(d.path().join("after").join("f.txt"), b"x").unwrap();
     let told = told_within(&rx, Duration::from_secs(2));
-    assert!(told.contains(&WatchEvent::Folder(p(&["after"]))), "{told:?}");
+    assert!(
+        told.contains(&WatchEvent::Folder(p(&["after"]))),
+        "{told:?}"
+    );
 }
 
 #[test]

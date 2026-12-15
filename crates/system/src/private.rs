@@ -71,7 +71,15 @@ pub fn check(path: &Path) -> io::Result<Result<(), String>> {
     let p = wide_path(path);
     let mut need = 0u32;
     // SAFETY: asking the size only (no buffer, length 0).
-    unsafe { GetFileSecurityW(p.as_ptr(), OWNER | DACL, std::ptr::null_mut(), 0, &raw mut need) };
+    unsafe {
+        GetFileSecurityW(
+            p.as_ptr(),
+            OWNER | DACL,
+            std::ptr::null_mut(),
+            0,
+            &raw mut need,
+        )
+    };
     if need == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -159,7 +167,9 @@ mod tests {
     fn the_user_alone_and_the_systems_accounts_pass() {
         assert_eq!(j(&format!("O:{U}D:P(A;OICI;FA;;;{U})")), Ok(()));
         assert_eq!(
-            j(&format!("O:{U}D:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;{U})")),
+            j(&format!(
+                "O:{U}D:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;{U})"
+            )),
             Ok(())
         );
         assert_eq!(j(&format!("O:BAD:P(A;;FA;;;{U})(D;;FA;;;WD)")), Ok(()));

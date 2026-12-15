@@ -257,8 +257,7 @@ impl Home {
             .map_err(|e| io("cannot write", &fresh, &e))?;
         drop(file);
         fs::rename(&fresh, &path).map_err(|e| io("cannot replace", &path, &e))?;
-        system::flush_dir(&self.dir)
-            .map_err(|e| io("cannot flush", &self.dir, &e))
+        system::flush_dir(&self.dir).map_err(|e| io("cannot flush", &self.dir, &e))
     }
 
     /// Removes the state database and whatever else a running client
@@ -289,8 +288,7 @@ impl Home {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io("cannot remove", &p, &e)),
         }
-        system::flush_dir(&self.dir)
-            .map_err(|e| io("cannot flush", &self.dir, &e))
+        system::flush_dir(&self.dir).map_err(|e| io("cannot flush", &self.dir, &e))
     }
 }
 

@@ -24,8 +24,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CliError, CliResult, context};
-use crate::system::Endpoint;
 use crate::status::{FolderLine, StatusReport};
+use crate::system::Endpoint;
 
 /// How long a command waits for the running client's reply. The loop
 /// answers between two steps, and one step can be a large chunk on a slow
@@ -121,7 +121,10 @@ pub(crate) type Asked = (Request, Sender<Reply>);
 /// Listens at `endpoint` and hands each request to `deliver` (which
 /// queues it for the loop and wakes the loop). Runs on its own thread
 /// until the process ends.
-pub(crate) fn serve(endpoint: &Endpoint, deliver: impl Fn(Asked) + Send + 'static) -> CliResult<()> {
+pub(crate) fn serve(
+    endpoint: &Endpoint,
+    deliver: impl Fn(Asked) + Send + 'static,
+) -> CliResult<()> {
     let listener = Listener::bind(endpoint)?;
     // Shared by the connections' threads; held only while a request is
     // handed over, never while its reply is awaited.
@@ -353,7 +356,9 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::MetadataExt as _;
-            let mode = std::fs::metadata(d.path().join("control.sock")).unwrap().mode();
+            let mode = std::fs::metadata(d.path().join("control.sock"))
+                .unwrap()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
         let asked = Request::Exclude {

@@ -26,7 +26,6 @@ jobs:
       - name: Short names on
         run: |
           fsutil 8dot3name set 0
-          fsutil 8dot3name query
           fsutil 8dot3name set C: 0
           fsutil 8dot3name set D: 0
       - name: Lints

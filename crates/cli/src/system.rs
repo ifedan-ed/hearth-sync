@@ -15,9 +15,9 @@
 use std::io;
 use std::path::Path;
 
-pub(crate) use hearth_sync_fs::watch::{Timing, WatchEvent};
 #[cfg(target_os = "linux")]
 pub(crate) use hearth_sync_fs::linux::{LinuxFs as SystemFs, Watcher};
+pub(crate) use hearth_sync_fs::watch::{Timing, WatchEvent};
 #[cfg(windows)]
 pub(crate) use hearth_sync_fs::windows::{Watcher, WindowsFs as SystemFs};
 
@@ -125,7 +125,10 @@ pub(crate) fn open_browser(page: &str) -> bool {
 #[cfg(target_os = "linux")]
 pub(crate) fn make_private_dir(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
 }
 
 /// Makes the home folder (and its parents); the home itself, when made
@@ -174,7 +177,10 @@ pub(crate) fn check_private(dir: &Path, _meta: &std::fs::Metadata) -> Option<Str
              other entries of its access list",
             dir.display()
         )),
-        Err(e) => Some(format!("{}: its access list cannot be read: {e}", dir.display())),
+        Err(e) => Some(format!(
+            "{}: its access list cannot be read: {e}",
+            dir.display()
+        )),
     }
 }
 
@@ -289,7 +295,13 @@ mod tests {
     fn the_pipe_names_hash_is_fnv_1a() {
         // FNV-1a of the empty string is its offset basis; of "a",
         // 0xaf63dc4c8601ec8c (the published test vector).
-        assert_eq!(pipe_name(Path::new("")), r"\\.\pipe\hearth-sync--cbf29ce484222325");
-        assert_eq!(pipe_name(Path::new("a")), r"\\.\pipe\hearth-sync-a-af63dc4c8601ec8c");
+        assert_eq!(
+            pipe_name(Path::new("")),
+            r"\\.\pipe\hearth-sync--cbf29ce484222325"
+        );
+        assert_eq!(
+            pipe_name(Path::new("a")),
+            r"\\.\pipe\hearth-sync-a-af63dc4c8601ec8c"
+        );
     }
 }

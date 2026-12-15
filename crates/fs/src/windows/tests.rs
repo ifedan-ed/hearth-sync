@@ -405,15 +405,19 @@ fn finding_1_a_save_that_renames_the_persons_file_away_during_the_swap_is_refuse
     let s = Arc::new(Scene::new(b"N", b"O"));
     let refused = Arc::new(AtomicBool::new(false));
     let (s2, r2) = (Arc::clone(&s), Arc::clone(&refused));
-    swap_with_act_after_link(&s, move || {
-        match fs::rename(s2.at("b"), s2.at("b.bak")) {
-            Err(_) => r2.store(true, Ordering::SeqCst),
-            Ok(()) => fs::write(s2.at("b"), b"P").unwrap(),
-        }
+    swap_with_act_after_link(&s, move || match fs::rename(s2.at("b"), s2.at("b.bak")) {
+        Err(_) => r2.store(true, Ordering::SeqCst),
+        Ok(()) => fs::write(s2.at("b"), b"P").unwrap(),
     })
     .unwrap();
-    assert!(refused.load(Ordering::SeqCst), "the rename of b went through during the swap");
-    assert_eq!((s.content("a"), s.content("b")), (b"O".to_vec(), b"N".to_vec()));
+    assert!(
+        refused.load(Ordering::SeqCst),
+        "the rename of b went through during the swap"
+    );
+    assert_eq!(
+        (s.content("a"), s.content("b")),
+        (b"O".to_vec(), b"N".to_vec())
+    );
     assert_eq!(s.names(), ["a", "b"]);
 }
 
@@ -430,10 +434,16 @@ fn finding_1_a_file_renamed_onto_the_persons_name_during_the_swap_is_refused() {
         }
     })
     .unwrap();
-    assert!(refused.load(Ordering::SeqCst), "a file took b during the swap");
+    assert!(
+        refused.load(Ordering::SeqCst),
+        "a file took b during the swap"
+    );
     // Nothing lost: P is still at its own name, O at a, N at b.
     assert_eq!(s.content("p"), b"P");
-    assert_eq!((s.content("a"), s.content("b")), (b"O".to_vec(), b"N".to_vec()));
+    assert_eq!(
+        (s.content("a"), s.content("b")),
+        (b"O".to_vec(), b"N".to_vec())
+    );
 }
 
 #[test]
@@ -462,4 +472,3 @@ fn finding_1_a_program_that_holds_the_file_sharing_deletion_may_still_write_it_d
     assert_eq!(s.content("a"), b"o");
     assert_eq!(s.content("b"), b"N");
 }
-

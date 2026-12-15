@@ -100,7 +100,12 @@ fn instance(name: &[u16], sd: &Descriptor, first: bool) -> io::Result<OwnedHandl
         lpSecurityDescriptor: sd.as_ptr(),
         bInheritHandle: 0,
     };
-    let open = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+    let open = PIPE_ACCESS_DUPLEX
+        | if first {
+            FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            0
+        };
     // SAFETY: `name` is a live zero-ended string, `attrs` and the
     // descriptor it points to are live for the call, which only reads
     // them; on success the system returns a new handle that we own.
@@ -135,13 +140,20 @@ pub fn connect(name: &str, wait: Duration) -> io::Result<Option<File>> {
     let end = Instant::now() + wait;
     let wide = sid::wide(name);
     loop {
-        match std::fs::OpenOptions::new().read(true).write(true).open(name) {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name)
+        {
             Ok(f) => return Ok(Some(f)),
             Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) => return Ok(None),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                 let left = end.saturating_duration_since(Instant::now());
                 if left.is_zero() {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "the pipe stayed busy"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "the pipe stayed busy",
+                    ));
                 }
                 let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
                 // SAFETY: `wide` is a live zero-ended string for the call.
@@ -175,7 +187,9 @@ mod tests {
             }
         });
         for i in 0..3 {
-            let mut c = connect(&n, Duration::from_secs(5)).unwrap().expect("served");
+            let mut c = connect(&n, Duration::from_secs(5))
+                .unwrap()
+                .expect("served");
             c.write_all(format!("{i}\n").as_bytes()).unwrap();
             let mut line = String::new();
             BufReader::new(&c).read_line(&mut line).unwrap();
@@ -186,7 +200,11 @@ mod tests {
 
     #[test]
     fn nobody_serving_is_not_running() {
-        assert!(connect(&name("none"), Duration::from_secs(1)).unwrap().is_none());
+        assert!(
+            connect(&name("none"), Duration::from_secs(1))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -223,7 +241,9 @@ mod tests {
         let user = sid::user_sid().unwrap();
         let (owner, dacl) = text.strip_prefix("O:").unwrap().split_once("D:").unwrap();
         assert!(sid::same_account(owner, &user), "{text}");
-        let ace = dacl.strip_prefix("P(A;;FA;;;").and_then(|r| r.strip_suffix(')'));
+        let ace = dacl
+            .strip_prefix("P(A;;FA;;;")
+            .and_then(|r| r.strip_suffix(')'));
         assert!(ace.is_some_and(|a| sid::same_account(a, &user)), "{text}");
     }
 }
