@@ -196,7 +196,7 @@ pub(crate) fn same_account(a: &str, b: &str) -> bool {
     };
     match (sid(a), sid(b)) {
         // SAFETY: both are valid SIDs the system just made, live for the call.
-        (Some(x), Some(y)) => unsafe { EqualSid(x.0, y.0) } != 0,
+        (Some(x), Some(y)) => (unsafe { EqualSid(x.0, y.0) }) != 0,
         _ => false,
     }
 }
