@@ -47,7 +47,17 @@ docs/decisions.md 2026-12-15). Built against the contract at the
   on main 2926cf3 run beside it, so this branch changes no outcome
   there; they are older, not classed. The simulator's sets are run
   again on the merged head before its reading.
-- Not merged: it waits for engine-reliable's reading and then its own.
+- After engine-reliable merged (main 5a63096, which is in this branch;
+  the code under test is the same as at bb06fe4, the merge after it
+  brought documents only), on the test machine: both matrices pass,
+  fmt and clippy clean, core 1,068 passed (6 ignored), the simulator's
+  tests with the model all passed, quick 0 to 199, 0 failed, no
+  difference from its list. A fresh range, 136000 to 136399: 6 of 400
+  fail (136025, 136140, 136209, 136287, 136352, 136381), the same six
+  with the same findings and the same count of engine steps (192,676)
+  on main 5a63096 run beside it: this branch changes no outcome there.
+  They are older, not classed yet.
+- Not merged: it waits for its second reader.
 
 ## 2026-12-15: E90, the journal as the witness of the engine's own renames (branch engine-reliable, merged)
 
