@@ -35,13 +35,17 @@ What was observed, by class.
 The engine's:
 
 - 91527: fixed as E92 (the next section).
-- 90935 (the world and the model, I10). The encryption policy is on.
-  The person makes a folder at the top of home and, in it, two files
-  whose names are one name on the device's volume (two spellings).
-  The folder is listed `e2ee_required`, rightly; the second spelling is
-  listed `name_clash` below it as well. Both judges hold that a refused
-  top folder is listed once, as the folder. Nothing is sent or lost.
-  Open, for the listings piece.
+- 90935 (the world and the model, I10). Fixed as E97.
+  `seeds/e97-90935-a-second-spelling-below-a-refused-top-folder-is-not-listed.txt`.
+  The encryption policy is on. The person makes a folder at the top of
+  home and, in it, two files whose names are one name on the device's
+  volume (two spellings). The folder is listed `e2ee_required`,
+  rightly; the second spelling was listed `name_clash` below it as
+  well, where a refused top folder is listed once, as the folder.
+  Nothing was sent or lost. The device now lists the folder alone;
+  when the policy lifts and the folder goes up, the second spelling is
+  listed for its name. Regression test:
+  `e97_a_second_spelling_below_a_refused_top_folder_is_not_listed_on_its_own`.
 - 90133 (the world, I10 and I8; the model, I10). Fixed as E94.
   `seeds/e94-90133-a-refused-top-folder-where-a-mount-arrives-is-listed-for-the-mount.txt`.
   The policy is on; the person makes a folder `p4` with a file at the

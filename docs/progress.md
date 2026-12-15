@@ -32,11 +32,18 @@ guard never finds). Built against the contract at the `CONTRACT` pin
   `e94_a_refused_top_folder_at_a_place_a_mount_takes_is_listed_for_the_mount`
   (fails before the fix, listed `e2ee_required`; the 12 tests of the
   policy pass). The shrunk seed is archived `fixed`.
-- Still open of this family: 90935 (a second spelling listed
-  `name_clash` below a refused top folder). It needs the reader's path
-  listings held back below such a folder, taken away when the folder
-  is listed and read again when its listing ends: three places, not
-  started.
+- E97 (quick seed 90935): a second spelling inside a folder listed
+  `e2ee_required` was listed `name_clash` beside it. The listings by
+  path below such a folder now follow the folder's listing
+  (`Engine::path_listings_follow_a_policy_listing`, asked of every
+  batch in `commit`): they go when the folder is listed, the reads hold
+  them back while it is (`below_a_folder_listed_for_the_policy`), and
+  the folder is read through again when its listing ends, so that they
+  are said then. Regression test
+  `e97_a_second_spelling_below_a_refused_top_folder_is_not_listed_on_its_own`
+  (NTFS's rules; before and after the policy lifts). The shrunk seed
+  is archived `fixed` and passes with the model; core 1,077 passed.
+  The listings' family of 90000 to 93999 has no open seed left.
 - Not merged: it waits for the branches below it and its own reader.
 
 ## 2026-12-15: one answer to what a read holds at a name (branch engine-looks, on engine-listings)
