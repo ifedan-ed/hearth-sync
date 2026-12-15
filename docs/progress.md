@@ -43,6 +43,10 @@ of release. This is its first piece. Built against the contract at the
   on main 478b5df run beside it, so E90 changes no outcome there; they
   are older faults, not classed yet (for Hearth's docs/todo.md with the
   45 of 90000 to 93999).
+- After main 2926cf3 (E89) was merged in (head af03f34), run again:
+  fmt and clippy clean, core 1,062 passed (6 ignored), the simulator's
+  tests with the model all passed, quick 0 to 199, 0 failed, no
+  difference from its list.
 - Cost: none on the common path. The journal is asked, by node, only
   for a folder found under a known number at a new place whose identity
   the disk's readings could not prove (docs/decisions.md).
