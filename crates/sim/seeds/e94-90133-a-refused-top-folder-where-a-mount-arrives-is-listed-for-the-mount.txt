@@ -1,0 +1,17 @@
+# found: quick seed 90133 (fresh range 90000-93999, model generator, shrunk), on main 478b5df: with the encryption policy on, a folder of the person at the top of home is refused and listed e2ee_required; a mount is then moved onto its place and the folder stays listed for the policy.
+# fixed: E94 (docs/sim-findings.md); the regression test e94_a_refused_top_folder_at_a_place_a_mount_takes_is_listed_for_the_mount.
+# status: fixed
+hearth-sync-scenario 2
+seed 90133
+device "Lap" ext4 -18000
+device "Phone-1" apfs +19800
+mount "Team" trash=yes versions=no perms=1 at-start=yes kind=team
+---
+"Lap" edit "d1/f5.txt" c12
+admin e2ee-required on
+fault "Phone-1" crash 1
+"Phone-1" edit "d1/f3.txt" c18
+"Lap" mkdir "p4"
+"Lap" create "p4/f17.txt" c19
+admin mount-move "Team" "p4"
+

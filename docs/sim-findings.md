@@ -42,13 +42,16 @@ The engine's:
   listed `name_clash` below it as well. Both judges hold that a refused
   top folder is listed once, as the folder. Nothing is sent or lost.
   Open, for the listings piece.
-- 90133 (the world, I10 and I8; the model, I10). The policy is on; the
-  person makes a folder `p4` with a file at the top of home (listed
-  `e2ee_required`); then a team folder is moved on Hearth onto the
-  place `p4`. The person's folder stays listed `e2ee_required`, which
-  is no longer what keeps it from syncing: a folder of the person's at
-  a mount's place is to be listed `mount_place_taken`. Nothing is sent
-  or lost. Open, for the listings piece.
+- 90133 (the world, I10 and I8; the model, I10). Fixed as E94.
+  `seeds/e94-90133-a-refused-top-folder-where-a-mount-arrives-is-listed-for-the-mount.txt`.
+  The policy is on; the person makes a folder `p4` with a file at the
+  top of home (listed `e2ee_required`); then a team folder is moved on
+  Hearth onto the place `p4`. The person's folder stayed listed
+  `e2ee_required`, which was no longer what kept it from syncing: a
+  folder of the person's at a mount's place is listed
+  `mount_place_taken`. Nothing was sent or lost. The device now lists
+  it for the mount, once, and leaves it untouched. Regression test:
+  `e94_a_refused_top_folder_at_a_place_a_mount_takes_is_listed_for_the_mount`.
 - 90132 (the model, I10; the world passes). Fixed as E93.
   `seeds/e93-90132-a-file-below-an-ignored-folder-is-not-listed.txt`
   (2 ops). Hearth holds a folder `.DS_Store` with a file `n2.hearthtmp`
