@@ -15,13 +15,23 @@ No public type of the core changed.
   Regression test in crates/core/src/tests/p_e2ee_required.rs (fails
   before the fix with both paths listed; the 11 tests of the policy
   pass). Both shrunk seeds archived `fixed`.
-- Seed 91527 (a file below a folder the person replaced by a file,
-  listed `stuck` after the folder's delete was refused 423) was not
-  reproduced in the core's test kit: the scene written for it passes on
-  the unfixed engine, so it was taken out. It needs a replay with the
-  simulator's own refusal (a lock on a path below the folder). Open.
-- Not run yet: the whole core, clippy, fmt, the simulator's sets.
-  Seeds of the same family still open: 90935 (a name clash listed below
+- E92 (quick seed 91527; the new owner's, 2026-12-15): a folder the
+  person deleted whose delete Hearth refuses for a lock (423, a lock on
+  the folder or on anything below it). Everything in the folder waited
+  for the folder's one request; with that refused nothing was coming,
+  and a file the person had deleted stayed on Hearth, listed `stuck`.
+  Now what is below a folder listed `locked` for its delete goes on its
+  own (`Planner::under_whole_delete`, crates/core/src/plan/mod.rs), each
+  behind its own condition; the folder stays listed and goes when the
+  lock ends. Two regression tests
+  (crates/core/src/tests/e92_retyped_folder_delete_refused.rs: the
+  seed's scene, and a lock on one file of the folder). The first scene
+  written for it passed on the unfixed engine because the test kit's
+  Hearth did not refuse a locked folder's delete (nor a locked file's):
+  it does now (crates/core/src/testkit/remote.rs), and with that alone
+  the scene fails as the seed does. The shrunk seed is archived
+  `fixed` and passes with the model. Core 1,070 passed with it.
+- Seeds of the same family still open: 90935 (a name clash listed below
   a refused top folder), 90133 (`e2ee_required` where
   `mount_place_taken` is true), 90132.
 

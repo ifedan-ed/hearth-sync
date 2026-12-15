@@ -65,6 +65,23 @@ taken first because a device deletes on Hearth what no person deleted.
   lifts, everything goes up. Regression test:
   `e91_a_refused_top_folder_moved_into_another_is_no_longer_listed_on_its_own`
   (it fails on the engine before the fix with both paths listed).
+- E92, seed 91527 (the world, I8 and I10; the model, I7 and I10).
+  Fixed. `seeds/e92-91527-a-file-below-a-folder-whose-delete-is-locked-is-not-listed-stuck.txt`
+  (5 ops). A folder with one synced file; a lock is put on Hearth on a
+  path inside the folder; the device's person replaces the folder with
+  a file of its name. The device asks Hearth to delete the folder and
+  is refused 423. From then on the file the person had deleted with
+  the folder stayed on Hearth, and the device listed it `stuck`
+  ("waiting for another item that cannot change; reported as a fault"),
+  beside the folder listed `locked`. Nothing was lost. The device now
+  deletes that file on Hearth by itself (it is not the locked path),
+  lists the folder alone, `locked`, and deletes it when the lock ends.
+  Regression tests:
+  `e92_a_file_below_a_retyped_folder_whose_delete_is_refused_is_not_listed_stuck`
+  and `e92_a_lock_on_one_file_holds_that_file_and_the_folder_not_the_rest`.
+  The core's stand-in for Hearth did not refuse the delete of a locked
+  folder, nor of a locked file, which is why only the simulator met
+  this; it refuses both now.
 ## The fresh range 71000 to 71399 on main 478b5df (2026-12-15)
 
 Four seeds failed, the same on dc16e22 and 478b5df (found when
