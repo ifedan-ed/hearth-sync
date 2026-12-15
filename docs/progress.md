@@ -35,7 +35,12 @@ docs/decisions.md 2026-12-15). Built against the contract at the
   (`start_recover`, `begun_on_disk`), and the read's journal rule knows
   it (`moved_here_by_the_journal`). The matrix is its regression test.
 - AGENTS.md has the rule for whoever adds a step that changes the disk.
-- RUNS
+- On the test machine, at this head (main 2926cf3 merged in): both
+  matrices pass (about 3,900 call cuts and 6,400 stops, half of them
+  power cuts); core 1,064 passed, 6 ignored; clippy on the workspace
+  and fmt clean. Not run yet on this branch: the simulator's tests, the
+  quick set and a fresh range (the step aside's row gains a target, so
+  the named scenarios' armed faults must be shown not to move).
 - Not merged: it waits for engine-reliable's reading and then its own.
 
 ## 2026-12-15: E90, the journal as the witness of the engine's own renames (branch engine-reliable)
