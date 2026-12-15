@@ -25,6 +25,32 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## Seed 93806 of the fresh range 90000 to 93999 (2026-12-15)
+
+Of the 45 seeds that fail in 90000 to 93999 on main 478b5df (all
+shrunk; Hearth's docs/todo.md lists them), the first classed and fixed,
+taken first because a device deletes on Hearth what no person deleted.
+
+- E90, seed 93806 (the world, I8; the model, I1). Fixed.
+  `seeds/e90-93806-a-folder-moved-by-hearth-is-not-deleted-after-a-stop.txt`,
+  5 ops. Two devices on volumes that keep no birth times (NFS), and a
+  share `Team`. The web moves the empty folder `n1.md` of home into the
+  share, to `Team/n4.txt/n7.pdf`. Lap follows the move on its disk and
+  is stopped before its next step ends. After its start it sends
+  `delete-folder` for `Team/n4.txt/n7.pdf`: the folder the web had just
+  moved is deleted on Hearth, and no person of that device took it away.
+  On the device the folder stands at its new name throughout. Only a
+  folder that holds nothing the device knows goes this way, and only on
+  a volume without birth times; with a file in the folder, or on ext4,
+  APFS or NTFS, the same stop ends with the folder at its new place on
+  both sides. No file's content is involved. The device now keeps the
+  folder where Hearth moved it, sends no delete and lists nothing. Its
+  regression test is the core's
+  `e90_a_folder_the_engine_moved_is_not_deleted_on_hearth_after_a_cut_before_the_record`
+  (volumes with and without birth times, the folder empty and not, a
+  move inside home and into a share, with a start after the stop and
+  without one).
+
 ## Transfers stepping together (branch fast-first-sync, 2026-12-10): classed after the review
 
 The review of the branch (docs/reviews/2026-12-10-fast-first-sync.md)
