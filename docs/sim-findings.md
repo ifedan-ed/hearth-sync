@@ -220,13 +220,71 @@ taken first because a device deletes on Hearth what no person deleted.
   The core's stand-in for Hearth did not refuse the delete of a locked
   folder, nor of a locked file, which is why only the simulator met
   this; it refuses both now.
+## M34 to M36 fixed in the model (branch model-fix-71k, 2026-12-15)
+
+Three seeds of the fresh range 71000 to 71399 on main 478b5df failed
+with the model alone; the world's judge passed them. Their shrunk
+scenarios are archived in crates/sim/seeds/ (`m34-71061-...`,
+`m35-71148-...`, `m36-71282-...`), now `fixed`. Each was the model's,
+read against the plan and the contract; none is an engine finding.
+
+- M34, seed 71061 (I1 and I2, "entries []"). Desk, offline, moves the
+  synced `d1/f2.txt` out of `d1`; the web deletes the file (Hearth's
+  trash keeps c1 for it) and Phone-1 deletes `d1`. Back online, Desk
+  takes Hearth's delete (R55): it forgets `d1` and its synced rows one
+  step before it removes the moved file. The model then found no synced
+  row with c1 and judged the file as content Hearth never received. A
+  file the person only moved is still the synced file of its entry
+  (the model's I2 text): where the device has let go of the row, I1 and
+  I2 now read the row the file stood for when its person moved it, with
+  the same content. Tests: the checker test
+  `m34_a_file_moved_out_of_a_folder_hearth_deleted_stands_for_its_entry`
+  (with its edited twin, which is still a loss).
+- M35, seed 71148 (I1 at the settled point, "which no person replaced").
+  The web writes c0 into `n6` a second time (after c8 and c9), then c10.
+  The settled outcome retires a file's content once however many people
+  replace it, and its record of the first replace held the second c0, a
+  new version, for retired already. A content written into a file is a
+  new version, which a later replace retires again; "once" stays for two
+  people replacing one version. Test:
+  `m35_seed_71148_content_written_again_is_a_new_version` (with a twin:
+  offline, a synced file deleted, made again with the same content and
+  deleted again).
+- M36, seed 71282 (I10). In a read-only share Lap adds `p3` to the
+  synced folder `Team/n2.txt` (listed `read_only_create`); the web makes
+  the folder a file, deleting the synced `p1` in it, and Lap removes
+  `p1`. Read against the plan: the permissions row is "local create in a
+  read-only folder: stays local, listed", which names the new item; I10
+  holds "items the engine cannot sync", and `p1` syncs (its delete); I1
+  and R55 take Hearth's delete of synced, unedited content as it is. The
+  lead ruled the same for `mount_place_taken` ("the unedited rest of the
+  folder leaves by the ordinary rows", review 7 finding 2) and for
+  `e2ee_required` (seed 20137). The model was wrong: a `read_only_create`
+  folder now lets go of a synced item at its row, with the row's
+  content, whose entry Hearth no longer has; the new item, and an edited
+  synced file, stay held. Test:
+  `m36_hearths_delete_reaches_the_synced_files_of_a_read_only_create_folder`.
+
+Each new test fails on main 478b5df and passes on the branch; the three
+seeds replay clean with `--model`. The quick set on the branch: 71000 to
+71399 fails only 71053 (E89, fixed on sim-seeds-71k). A fresh range,
+74000 to 74399, fails six seeds, the same six with the same reports on
+main's model, so none comes from this change; not classed yet:
+
+- 74038 (Sim generator): I10 by the model, at `N2.JPG`.
+- 74193: R52 by the world, at `.hearthsync/Straße`.
+- 74273: I7 by the model, at `Team/f6.txt`.
+- 74299: I8 by the world, at `d8/level-178/trailing /level-926/kk`.
+- 74345: I10 by the model, at the root.
+- 74357: the run's scenario rule, the model's runner rule, I8 and I1 by
+  the model.
 ## The fresh range 71000 to 71399 on main 478b5df (2026-12-15)
 
 Four seeds failed, the same on dc16e22 and 478b5df (found when
 received-conflicts was read again). Each was run again on the bench machine,
 shrunk, and archived in crates/sim/seeds/. Variants of the shrunk texts
 (below) show what each failure depends on. One is the engine's and is
-fixed; three are the model's alone and are open for the model's author.
+fixed; three are the model's alone, fixed since in the model (M34 to M36 above).
 
 - E89, seed 71053 (the world and the model, I7: a hang). Fixed.
   `seeds/e89-71053-a-case-only-rename-to-an-ignored-name-rests.txt`,
@@ -246,8 +304,8 @@ fixed; three are the model's alone and are open for the model's author.
   `e89_a_case_only_rename_to_an_ignored_name_is_a_delete_for_hearth`
   (it fails on 478b5df with "did not settle"). The archived seed hangs
   on 478b5df and passes with the fix, and so does the whole seed 71053.
-- M34, seed 71061 (the model alone, I1 and I2). Open, for the model's
-  author.
+- M34, seed 71061 (the model alone, I1 and I2). Fixed in the
+  model (M34 to M36 above).
   `seeds/m34-71061-a-file-moved-out-of-a-folder-both-deleted-on-hearth.txt`,
   10 ops. Desk is offline. The web deletes `d1/f2.txt` (Hearth's trash
   keeps c1). Desk moves the file out of `d1` to the top
@@ -265,8 +323,8 @@ fixed; three are the model's alone and are open for the model's author.
   removes the moved file (the model's steps 165 and 167); the model's
   finding is at the second. The model's I2 text says that a file the person only
   renamed is still the synced file.
-- M35, seed 71148 (the model alone, I1 at the settled point). Open, for
-  the model's author.
+- M35, seed 71148 (the model alone, I1 at the settled point). Fixed in the model (M34 to M36
+  above).
   `seeds/m35-71148-content-written-again-then-replaced.txt`, 8 ops. Work
   makes `n6` with c0, and it goes up. The web then writes c8, c9, c0
   again, and c10. Both devices end with c10, Hearth holds c10, and its
@@ -276,7 +334,7 @@ fixed; three are the model's alone and are open for the model's author.
   without c8 and c9 (c0, then c0 again, then c10). The failure needs one
   content written by people twice, with another content between, before
   the last replace.
-- M36, seed 71282 (the model alone, I10). Open, for the model's author.
+- M36, seed 71282 (the model alone, I10). Fixed in the model (above).
   `seeds/m36-71282-a-hearth-delete-inside-a-read-only-listed-folder.txt`,
   5 ops. The share Team is read-only for Lap (`perms=1`). Lap adds
   `Team/n2.txt/p3` (listed `read_only_create`). The web turns the folder
@@ -292,9 +350,10 @@ fixed; three are the model's alone and are open for the model's author.
   listing as covering the folder's synced files too, this becomes an
   engine finding instead.
 
-None of the three model findings is listed in an expected list: the
-fresh range has no list of its own, and the archive holds each one
-`open` with its outcome.
+None of the three model findings was listed in an expected list: the
+fresh range has no list of its own. The archive held each one `open`
+until branch model-fix-71k fixed them in the model (above); they are
+`fixed` there now, outcome `pass`.
 
 With E89 the named set (1 of 2,566 failing, as listed), quick 0 to 199
 (none failing) and the archive gave no difference from their lists: the

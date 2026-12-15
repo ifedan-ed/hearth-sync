@@ -3911,3 +3911,173 @@ fn mr2_a_pause_that_names_an_empty_window_is_reported() {
     assert!(found[0].found.contains("nothing was counted"), "{found:?}");
     assert_eq!(found[0].path.as_deref(), Some("Team"), "{found:?}");
 }
+
+/// M34 (the simulator's quick seed 71061): offline, the person moves the
+/// synced `d1/f2.txt` (`c1`, entry 2) out of its folder to `g.txt`, while
+/// the web deletes the file (Hearth's trash keeps `c1` for entry 2) and
+/// then the folder. Back online the device forgets `d1` and its synced
+/// rows, and one step later removes the moved file. The file is still
+/// entry 2's synced file (I2: "a file the person only renamed is still
+/// the synced file"), so its removal follows Hearth's delete of that
+/// entry, whose content Hearth's trash keeps: no loss (I1) and no unsynced
+/// content overwritten (I2). `edited`: the person edited the moved file
+/// to `c3` first, which Hearth never received; taking it away is a loss.
+fn moved_out_of_a_folder_both_deleted_on_hearth(edited: bool) -> Trace {
+    let start = World {
+        hearth: vec![("d1", "", 1), ("d1/f2.txt", "c1", 2)],
+        disk: vec![("d1", ""), ("d1/f2.txt", "c1")],
+        synced: vec![("d1", "", 1), ("d1/f2.txt", "c1", 2)],
+        ..World::default()
+    };
+    let file_deleted = World {
+        hearth: vec![("d1", "", 1)],
+        kept: vec![(2, "c1")],
+        ..start.clone()
+    };
+    let moved = World {
+        disk: vec![("d1", ""), ("g.txt", "c1")],
+        ..file_deleted.clone()
+    };
+    let content = if edited { "c3" } else { "c1" };
+    let edited_there = World {
+        disk: vec![("d1", ""), ("g.txt", content)],
+        ..moved.clone()
+    };
+    let folder_deleted = World {
+        hearth: Vec::new(),
+        ..edited_there.clone()
+    };
+    let forgotten = World {
+        disk: vec![("g.txt", content)],
+        synced: Vec::new(),
+        ..folder_deleted.clone()
+    };
+    let removed = World {
+        disk: Vec::new(),
+        ..forgotten.clone()
+    };
+    let person = |act| Event::Person {
+        side: Side::Device(DEVICE.into()),
+        act,
+        applied: true,
+    };
+    let mut steps = vec![
+        (web_delete("d1/f2.txt"), file_deleted),
+        (
+            person(Act::Rename {
+                from: "d1/f2.txt".into(),
+                to: "g.txt".into(),
+            }),
+            moved,
+        ),
+    ];
+    if edited {
+        steps.push((
+            person(Act::Edit {
+                path: "g.txt".into(),
+                content: content.into(),
+            }),
+            edited_there,
+        ));
+    }
+    steps.extend([
+        (web_delete("d1"), folder_deleted),
+        (disk_step("forget d1"), forgotten),
+        (disk_step("remove g.txt"), removed),
+    ]);
+    trace(&start, steps)
+}
+
+#[test]
+fn m34_a_file_moved_out_of_a_folder_hearth_deleted_stands_for_its_entry() {
+    let taken = moved_out_of_a_folder_both_deleted_on_hearth(false);
+    clean(&taken, Guarantee::I1);
+    clean(&taken, Guarantee::I2);
+    let edited = moved_out_of_a_folder_both_deleted_on_hearth(true);
+    assert!(
+        !found(&edited, Guarantee::I1).is_empty() && !found(&edited, Guarantee::I2).is_empty(),
+        "{:?}",
+        check_trace(&edited, &CheckConfig::plan_defaults())
+    );
+}
+
+/// M36 (the simulator's quick seed 71282): in a read-only share the
+/// person adds `p3` to the synced folder `Team/n2.txt`; the device keeps
+/// the folder listed `read_only_create`. The web makes the folder a file,
+/// deleting the synced `p1` in it. The listing holds the new item and the
+/// folder it needs; the folder's synced, unedited `p1` is no item that
+/// cannot sync, and Hearth's delete of it is taken (R55). `which` names
+/// what the device takes away instead: the person's new `p3`, or `p1`
+/// after an edit Hearth never received; either touches the listed item.
+fn hearth_delete_inside_a_read_only_create_folder(which: &'static str) -> Trace {
+    let p1 = if which == "edited p1" { "c5" } else { "c1" };
+    let start = World {
+        hearth: vec![
+            ("Team", "", 10),
+            ("Team/n2.txt", "", 11),
+            ("Team/n2.txt/p1", "c1", 12),
+        ],
+        disk: vec![
+            ("Team", ""),
+            ("Team/n2.txt", ""),
+            ("Team/n2.txt/p1", p1),
+            ("Team/n2.txt/p3", "c4"),
+        ],
+        synced: vec![
+            ("Team", "", 10),
+            ("Team/n2.txt", "", 11),
+            ("Team/n2.txt/p1", "c1", 12),
+        ],
+        listed: vec![(ListedAt::Device("Team/n2.txt".into()), "read_only_create")],
+        team: Some((true, true)),
+        ..World::default()
+    };
+    let retyped = World {
+        hearth: vec![("Team", "", 10), ("Team/n2.txt", "c6", 13)],
+        kept: vec![(12, "c1")],
+        ..start.clone()
+    };
+    let gone = if which == "p3" {
+        "Team/n2.txt/p3"
+    } else {
+        "Team/n2.txt/p1"
+    };
+    let taken = World {
+        disk: start
+            .disk
+            .iter()
+            .copied()
+            .filter(|(p, _)| *p != gone)
+            .collect(),
+        synced: vec![("Team", "", 10), ("Team/n2.txt", "", 11)],
+        ..retyped.clone()
+    };
+    trace(
+        &start,
+        vec![
+            (
+                web(Act::Retype {
+                    path: "Team/n2.txt".into(),
+                    content: "c6".into(),
+                }),
+                retyped,
+            ),
+            (disk_step("take away"), taken),
+        ],
+    )
+}
+
+#[test]
+fn m36_hearths_delete_reaches_the_synced_files_of_a_read_only_create_folder() {
+    clean(
+        &hearth_delete_inside_a_read_only_create_folder("p1"),
+        Guarantee::I10,
+    );
+    for which in ["p3", "edited p1"] {
+        one(
+            &hearth_delete_inside_a_read_only_create_folder(which),
+            Guarantee::I10,
+            "listed item (read_only_create) left untouched",
+        );
+    }
+}

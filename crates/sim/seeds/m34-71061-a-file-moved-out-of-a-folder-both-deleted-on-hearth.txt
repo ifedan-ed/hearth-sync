@@ -1,7 +1,7 @@
 # found: quick seed 71061 (fresh range 71000-71399, model generator, shrunk), on main 478b5df: offline, Desk moves a synced file out of its folder (to a name shaped like a conflict copy; a plain name fails alike) while the web deletes the file and another device the folder; online, Desk takes the delete.
-# open: M34 (docs/sim-findings.md): the model alone; for the model's author.
-# outcome: I1 no saved bytes lost[Model]+I2 no overwrite of unsynced local content[Model] @"Budget (conflict Lap, 2026-11-24 14.03.22).xlsx"
-# status: open
+# fixed: M34 (docs/sim-findings.md), in the model's checkers on branch model-fix-71k; passes every judge.
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 2
 seed 71061
 device "Lap" ntfs +0

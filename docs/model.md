@@ -592,6 +592,29 @@ edit before Hearth's replace keeping its conflict copy). Earlier tests
 that pinned the trash on primary storage now pin "follow Hearth, no
 copy"; those about the `no_trash` listing's truth run on outside storage.
 
+### The simulator's fresh range 71000 to 71399 on 478b5df: M34 to M36 (2026-12-15)
+
+Three readings of the model's own, each the model's fault by the plan
+and the contract (docs/sim-findings.md has the scenarios):
+
+- M34, seed 71061: a file the person moved out of a folder, whose
+  entry and folder Hearth deleted, removed by the device after it had
+  already let go of the folder's synced rows. I1 (`Removal::rows_when_moved`)
+  and I2 (`unsynced_not_kept`) read, where no synced row holds the
+  content any more, the row the file stood for when its person moved
+  it, with that content: the file is still that entry's synced file.
+- M35, seed 71148: the settled outcome's "retired once" record
+  (`check_versions`, `retired`) is cleared for a file when a person or
+  the backend writes a content into it again: that is a new version,
+  and a later replace retires it again. "Once" is for two people
+  replacing one version.
+- M36, seed 71282: a synced folder kept for a new item the rights
+  refuse (`read_only_create`) lets go of a synced, unedited item whose
+  entry Hearth deleted, as `mount_place_taken` does by the lead's ruling
+  on the seventh review's finding 2 (`touched_listed_items`). The
+  permissions row lists the new item; I10 covers what cannot sync, and
+  Hearth's delete of synced content syncs (R55).
+
 ### Seeds of span 68000 and the simulator's model-only list on a98d893 (2026-12-06)
 
 - Seed 69578 (a stand-in fault): a share left and came back at another

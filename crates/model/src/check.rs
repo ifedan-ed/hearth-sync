@@ -2682,22 +2682,6 @@ impl Removal<'_> {
             if now.contains(h) || self.by_program == Some(h) {
                 continue;
             }
-            // The entries the device held this content for: its synced
-            // rows with that content, by id (R50, R52: "for that entry").
-            let entries: Vec<(EntryId, &String)> = b
-                .synced
-                .entries
-                .iter()
-                .filter(|(_, k)| k.hash() == Some(h))
-                .filter_map(|(p, _)| b.synced.id_at(p).map(|id| (id, p)))
-                .collect();
-            if self.on_hearth(h, &entries, before)
-                || entries
-                    .iter()
-                    .any(|(id, _)| after.server.kept.get(id).is_some_and(|k| k.contains(h)))
-            {
-                continue;
-            }
             // Where the file was on this disk.
             let paths: Vec<&String> = b
                 .tree
@@ -2706,6 +2690,28 @@ impl Removal<'_> {
                 .filter(|(_, k)| k.hash() == Some(h))
                 .map(|(p, _)| p)
                 .collect();
+            // The entries the device held this content for: its synced
+            // rows with that content, by id (R50, R52: "for that entry").
+            // Where none is left, the rows the file stood for when its
+            // person moved it, with that content ([`Self::rows_when_moved`]).
+            let moved_rows = self.rows_when_moved(h, &paths);
+            let mut entries: Vec<(EntryId, &String)> = b
+                .synced
+                .entries
+                .iter()
+                .filter(|(_, k)| k.hash() == Some(h))
+                .filter_map(|(p, _)| b.synced.id_at(p).map(|id| (id, p)))
+                .collect();
+            if entries.is_empty() {
+                entries = moved_rows.iter().map(|(id, row)| (*id, row)).collect();
+            }
+            if self.on_hearth(h, &entries, before)
+                || entries
+                    .iter()
+                    .any(|(id, _)| after.server.kept.get(id).is_some_and(|k| k.contains(h)))
+            {
+                continue;
+            }
             if self.has_trash && in_the_trash(a, b, h, &paths, &entries, volume) {
                 continue;
             }
@@ -2946,6 +2952,30 @@ impl Removal<'_> {
         })
     }
 
+    /// The synced rows (Hearth's entry, the place it was synced at) that a
+    /// file holding content `h`, at one of `paths` or taken from them into
+    /// the engine's temporary place, stood for when its person moved it,
+    /// with that very content: the file is still that entry's synced file
+    /// (I2: "a file the person only renamed is still the synced file").
+    /// They tell which entry the content was held for once the device has
+    /// let go of the row itself, because Hearth deleted the entry (the
+    /// simulator's quick seed 71061, M34: offline, Desk moved `d1/f2.txt`
+    /// out of `d1` while the web deleted it and another device deleted
+    /// `d1`; back online, Desk forgot `d1` and its rows one step before it
+    /// removed the moved file, whose content Hearth's trash keeps for that
+    /// entry).
+    fn rows_when_moved(&self, h: &Hash, paths: &[&String]) -> Vec<(EntryId, String)> {
+        let mut rows: Vec<(EntryId, String)> = Vec::new();
+        for q in paths.iter().copied().chain(self.taken_into_temporary(h)) {
+            for (place, id, held) in self.history.rows_and_places_when_moved(self.device, q) {
+                if held == *h && !rows.iter().any(|(known, _)| *known == id) {
+                    rows.push((id, place));
+                }
+            }
+        }
+        rows
+    }
+
     /// The names on this device that content `h` was taken from in the
     /// step at which it last entered the engine's temporary place, when
     /// it is there before this step; empty otherwise. A file the engine
@@ -3139,6 +3169,9 @@ pub fn check_i2(trace: &Trace) -> Vec<Violation> {
     // Per device, the content of a program's write under a temporary name
     // that is set and has not fired yet (`fault edit-after-rename`).
     let mut program_writes: BTreeMap<String, Hash> = BTreeMap::new();
+    // The persons' renames so far, for the synced row a moved file stands
+    // for once its device has let go of the row.
+    let mut history = History::default();
     for (i, step) in trace.steps.iter().enumerate() {
         match &step.event {
             Event::Fault {
@@ -3218,10 +3251,12 @@ pub fn check_i2(trace: &Trace) -> Vec<Violation> {
                     &step.after.server,
                     &ever,
                     by_program.as_ref(),
+                    &history,
                 ));
             }
         }
         ever.note(&step.after);
+        history.note(&step.event, trace.before(i), &step.after);
     }
     out
 }
@@ -3254,7 +3289,7 @@ fn parked_at_settle(step: usize, after: &Snapshot, ever: &EverHeld<'_>) -> Vec<V
 /// a real name, or out of the temporary places, without keeping them
 /// where R24 allows. `by_program` is the content a program's write
 /// overwrote in this step ([`overwritten_by_program`]): the program's
-/// act, not the engine's.
+/// act, not the engine's. `history` is the run before this step.
 fn unsynced_not_kept(
     step: usize,
     dev: &str,
@@ -3262,6 +3297,7 @@ fn unsynced_not_kept(
     hearth: &ServerView,
     ever: &EverHeld<'_>,
     by_program: Option<&Hash>,
+    history: &History,
 ) -> Vec<Violation> {
     let mut out = Vec::new();
     // Where an unsynced content may be after the step.
@@ -3290,8 +3326,19 @@ fn unsynced_not_kept(
         // applied"; 3.7 step 5 compares the file with the synced tree by
         // file id, and by hash when in doubt). A path cannot follow the
         // move, so the content is looked for in the whole synced tree
-        // (seed 3852).
-        if was.synced.holds(old) || kept(old) {
+        // (seed 3852). And where the device has let go of that row,
+        // because Hearth deleted the entry, the file is still the one its
+        // person moved, with the content the row held then (the
+        // simulator's quick seed 71061, M34: Desk forgot the deleted
+        // folder's rows one step before it removed the file moved out of
+        // it).
+        let moved_synced = || {
+            history
+                .rows_when_moved(dev, path)
+                .iter()
+                .any(|(_, held)| held == old)
+        };
+        if was.synced.holds(old) || kept(old) || moved_synced() {
             continue;
         }
         out.push(violation(
@@ -7874,9 +7921,22 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                         // ordinary rows." An item still at its synced
                         // row, with the row's content, whose entry
                         // Hearth no longer has, may be taken away.
+                        // The same holds in a synced folder kept on the
+                        // device for a new item the rights refuse
+                        // (`read_only_create`, 3.5 Permissions: the new
+                        // item "stays local, listed"): the listing holds
+                        // the person's new item and the folder it needs,
+                        // and the folder's synced, unedited files are no
+                        // items that cannot sync. Hearth's delete of them
+                        // is taken as it is (R55; sync.md 2, I1: the
+                        // engine removes the synced content when "Hearth's
+                        // entry ... is gone"). The simulator's quick seed
+                        // 71282, M36: in a read-only share Lap added `p3`
+                        // to `Team/n2.txt`, the web made the folder a
+                        // file, and Lap took the synced `p1` away.
                         .filter(|(touched, kind)| {
                             let row = nfc_path(touched);
-                            !(reason == Reason::MountPlaceTaken
+                            !(matches!(reason, Reason::MountPlaceTaken | Reason::ReadOnlyCreate)
                                 && *touched != path
                                 && now.tree.get(touched).is_none()
                                 && was.synced.get(&row).is_some_and(|r| r.same_content(kind))
