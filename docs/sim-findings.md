@@ -127,6 +127,29 @@ For the lead (the contract's stated limit):
   or the contract is to give the device a way to know, is not the
   engine's to settle.
 
+## Seed 137376, the world's I2 on main (2026-12-15)
+
+One of the five that fail alike on main 5a63096 and on engine-listings
+in 137000 to 137399, read first because of its guarantee. Shrunk (6
+ops) and replayed on main: not a loss, and not the engine's.
+
+- A file is synced on four devices; one edits it. On another device
+  the disk gives one read of a file altered bytes (`bitrot 1`), and the
+  person moves the file into a folder just before the step that brings
+  Hearth's new version down; the engine reads the folder before that
+  step. The new version then replaces the file at its new place. The
+  judge reports the content that was there as "not recorded as synced"
+  and gone. That content is the version every device had synced and
+  Hearth still keeps as the file's earlier version. The read that was
+  altered left the device's picture of the moved file with another
+  hash than the file's real content; the step's own check, which reads
+  the file under its temporary name, found the synced content and took
+  it away, as it may. The judge compares with the picture, not with
+  what the check read. The world judge's own (a replace judged against
+  a picture made from an altered read), to be fixed there.
+- The other four of that range (137023, a file made in `.hearthsync/`;
+  137089; 137258 and 137283, the run's scenario rule) are not read yet.
+
 ## The five of 133000 to 133399, classed (2026-12-15, branch engine-folder-gone)
 
 The range the third reader of E90 ran; the same five on main fcacdc6.
