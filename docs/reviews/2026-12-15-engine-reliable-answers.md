@@ -56,11 +56,17 @@ One by one, to docs/reviews/2026-12-15-engine-reliable.md.
    step was tried again or the folder entered was told, and the device
    sent a delete (`delete_file`, `create_file` for a file). A read of
    the folder left alone cannot know the engine's rename; the journal
-   can. Fixed: an item with a move of the engine's own in the journal
-   is not confirmed gone by the quiet period (`moving_in_the_journal`,
-   `settle_missing`); the move's step looks at the target and finishes
-   the record (which ends the note of it missing), or drops the row,
-   and only then is a missing item the person's delete. The two orders
+   can. Fixed: an item read missing that a move of the engine's own
+   in the journal took to its target, and that stands there by the look
+   the step gives it, is not confirmed gone by the quiet period
+   (`moved_to_by_the_journal`, `settle_missing`): the folder it entered
+   is read, and the read finds it (a file by size and time, a folder by
+   the witness). With nothing of the item at the target the row changes
+   nothing, and the quiet period decides as ever. (A first form held
+   every item with a move in the journal back; the named scenarios
+   races/local-move-*-delete-then-scan and crash-move-file-edit-04-nfs
+   caught it, 11 of them: the person's delete before the move was made
+   never settled. It was never pushed.) The two orders
    (`After::TargetOnly`, `After::OldThenTarget`) are in all three tests.
 
 ## Tests run

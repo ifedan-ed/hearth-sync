@@ -22,9 +22,10 @@
 //!   3 would pair it (the store's (volume, file id) index); or
 //! - a full scan, begun after it went missing, has read every folder.
 //!
-//! An item with a move of the engine's own in the journal is not
-//! confirmed gone by the quiet period: that move's step looks first
-//! (`moving_in_the_journal`).
+//! An item that a move of the engine's own in the journal took to its
+//! target, and that stands there, is not confirmed gone by the quiet
+//! period: the folder it entered is read, and the read finds it
+//! (`moved_to_by_the_journal`).
 //!
 //! When the index shows such a node (a pairing that the reads missed),
 //! the quiet rule does not decide: a full scan is queued and decides.
@@ -1423,22 +1424,45 @@ impl<S: Store> Engine<S> {
         Ok(known)
     }
 
-    /// Whether a move of the engine's own on the disk is in the journal
-    /// for node `n`: an item read missing from its old name while such a
-    /// row stands is not confirmed gone by the quiet period
-    /// (`settle_missing`). The row's step looks at the target and
-    /// finishes the record, or drops the row, and only then is a missing
-    /// item the person's delete. Confirmed by the clock alone, news of
-    /// the folder left that came before news of the folder entered (the
+    /// The folder a move of the engine's own in the journal took the
+    /// missing node `n` into, when the item stands there now: the row's
+    /// target holds the item itself, by the look the move's step gives it
+    /// (`is_the_item_this_move_renamed`). Such an item is not confirmed
+    /// gone by the quiet period (`settle_missing`): that folder is read,
+    /// and the read finds it (a file by its size and time, a folder by
+    /// the journal's witness). Confirmed by the clock alone, news of the
+    /// folder left that came before news of the folder entered (the
     /// watcher tells one folder at a time) turned the engine's own rename
     /// into a delete on Hearth, of a file as of a folder, on every volume
-    /// (the review of E90, finding 5).
-    fn moving_in_the_journal(&self, n: NodeId) -> EngineResult<bool> {
-        Ok(self
-            .store
-            .ops_of_node(n)?
-            .iter()
-            .any(|op| op.kind == crate::tree::OpKind::MoveLocal))
+    /// (the review of E90, finding 5). With nothing of the item at the
+    /// target, the row changes nothing: the person removed the item
+    /// before the move was made, and the quiet period decides as ever.
+    fn moved_to_by_the_journal(
+        &mut self,
+        env: &mut Env<'_>,
+        n: NodeId,
+    ) -> EngineResult<Option<NodeId>> {
+        let Some(l) = self.store.node(n)?.and_then(|r| r.local) else {
+            return Ok(None);
+        };
+        for op in self.store.ops_of_node(n)? {
+            if op.kind != crate::tree::OpKind::MoveLocal {
+                continue;
+            }
+            let (Some(folder), Some(name)) = (op.target_parent, &op.target_name) else {
+                continue;
+            };
+            let Some(dir) = view::local_path(&self.store, folder)? else {
+                continue;
+            };
+            let to = dir.join(&crate::names::LocalName::from_str_nfc(name));
+            if let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
+                && self.is_the_item_this_move_renamed(env, &l, &to, &m)?
+            {
+                return Ok(Some(folder));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether the folder of place `p`, the place of the known item `l`
@@ -1543,18 +1567,31 @@ impl<S: Store> Engine<S> {
         let quiet = secs(self.cfg.missing_confirm_s);
         let mut gone = Vec::new();
         let mut undecided = false;
-        for (&n, m) in &self.missing {
-            if self.full_scans_done > m.scans_begun {
+        // Where the engine's own move took an item read missing: read
+        // there before anything is confirmed (`moved_to_by_the_journal`).
+        let mut entered = Vec::new();
+        let due: Vec<(NodeId, bool)> = self
+            .missing
+            .iter()
+            .map(|(&n, m)| (n, self.full_scans_done > m.scans_begun))
+            .filter(|&(n, scanned)| {
+                scanned || now >= self.missing[&n].since_ns.saturating_add(quiet)
+            })
+            .collect();
+        for (n, scanned) in due {
+            if scanned {
                 gone.push(n);
-            } else if now >= m.since_ns.saturating_add(quiet) {
-                if self.moving_in_the_journal(n)? {
-                    // The move's own step decides (above).
-                } else if self.held_elsewhere(n)? {
-                    undecided = true;
-                } else {
-                    gone.push(n);
-                }
+            } else if let Some(folder) = self.moved_to_by_the_journal(env, n)? {
+                entered.push(folder);
+            } else if self.held_elsewhere(n)? {
+                undecided = true;
+            } else {
+                gone.push(n);
             }
+        }
+        let reads = !entered.is_empty();
+        for folder in entered {
+            self.scan_queue.entry(folder).or_insert(false);
         }
         if undecided {
             // Settling runs only with the queue empty, so no full scan is
@@ -1563,7 +1600,7 @@ impl<S: Store> Engine<S> {
             self.queue_full_scan();
         }
         if gone.is_empty() {
-            return Ok(undecided);
+            return Ok(undecided || reads);
         }
         // I6: what a read missed is taken as gone only from the root set
         // up. A read of a subfolder never looks at the marker, so a root

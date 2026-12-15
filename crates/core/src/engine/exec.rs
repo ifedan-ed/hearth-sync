@@ -2080,7 +2080,7 @@ impl<S: Store> Engine<S> {
     /// after deleting the one moved, was taken for the moved file, and
     /// their delete became an edit of it (the review of E90, finding 3).
     /// A folder by `folder_the_engine_moved`.
-    fn is_the_item_this_move_renamed(
+    pub(in crate::engine) fn is_the_item_this_move_renamed(
         &mut self,
         env: &mut Env<'_>,
         l: &LocalRow,

@@ -204,8 +204,9 @@ fn e90_a_folder_the_engine_moved_is_not_deleted_on_hearth_after_a_cut_before_the
             for (change, to, entered) in [into_share, inside_home] {
                 for after in AFTERS {
                     seed += 1;
-                    let what =
-                        format!("birth times {birth_times}, full {full}, to {to:?}, then {after:?}");
+                    let what = format!(
+                        "birth times {birth_times}, full {full}, to {to:?}, then {after:?}"
+                    );
                     let (mut w, e, from) =
                         cut_after_the_rename(seed, birth_times, full, change, &["n1"], to);
                     let e = go_on(&mut w, e, after, &[], entered);
@@ -276,8 +277,7 @@ fn e90_a_file_made_at_the_target_under_the_freed_number_is_not_the_moved_file() 
     let moved_entry = w.remote.id_at(to).expect("Hearth moved the file there");
     let number = w.fs.file_id_at(to).expect("the file is at the target");
     w.fs.remove(to);
-    w.fs
-        .write_reusing_id(to, number, b"the person's own new file, of another size");
+    w.fs.write_reusing_id(to, number, b"the person's own new file, of another size");
     assert_eq!(w.fs.file_id_at(to), Some(number), "the number was reused");
     let e = go_on(&mut w, e, After::NoNews, &[], &["home-dir"]);
     assert_converged(&w, &e);
@@ -326,12 +326,17 @@ fn e90_an_empty_shares_folder_the_engine_moved_is_not_taken_for_the_persons() {
         };
         let (_, _, at) = rename(None);
         let (mut w, e, _) = rename(Some(at));
-        assert!(w.fs.exists(&["home-dir", "team"]), "{what}: the rename was made");
+        assert!(
+            w.fs.exists(&["home-dir", "team"]),
+            "{what}: the rename was made"
+        );
         let from = w.remote.log.len();
         let e = go_on(&mut w, e, after, &[], &["home-dir"]);
         let sent = &w.remote.log[from..];
         assert!(
-            !sent.iter().any(|r| r.starts_with("delete") || r.starts_with("make_folder")),
+            !sent
+                .iter()
+                .any(|r| r.starts_with("delete") || r.starts_with("make_folder")),
             "{what}: {sent:?}"
         );
         assert!(
