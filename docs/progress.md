@@ -117,6 +117,21 @@ No public type of the core changed.
   same five with the same findings on main 5a63096 run beside it
   (192,457 engine steps on both; one request fewer here). Older, not
   classed; 137376 is the world's I2 and is read first.
+- After engine-cuts merged (main 4caeb20, in this branch; the kit's
+  power cut now loses unflushed content, and the cut matrix runs here
+  too), on the test machine: fmt and clippy clean, core 1,071 passed
+  (6 ignored), the simulator's tests with the model all passed, quick
+  0 to 199, 0 failed, no difference from its list. A fresh range,
+  144000 to 144399: 7 of 400 fail (144075, 144170, 144210, 144215,
+  144239, 144352, 144397), the same seven with the same findings,
+  engine steps (190,250) and requests on main run beside it. Older,
+  not classed; 144215 (the world's I3) and 144352 (the engine's own I8
+  and I10) are read first.
+- Reviewed by a second reader at f66e5f7
+  (docs/reviews/2026-12-16-engine-listings.md): approved, three notes
+  needing no answer; its fresh range, 147200 to 147599, 4 of 400 fail, the
+  same four with the same steps and requests on main 4caeb20; merged
+  by the reader.
 - Seeds of the same family still open: 90935 (a name clash listed below
   a refused top folder), 90133 (`e2ee_required` where
   `mount_place_taken` is true), 90132.
