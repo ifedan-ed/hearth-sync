@@ -32,7 +32,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use hearth_sync_remote::{
-    Approval, FileTokenStore, Grant, GrantError, HttpRemote, Origin, Poll, SignIn, TokenStore,
+    Approval, Connected, FileTokenStore, Grant, GrantError, HttpRemote, Origin, Poll, SignIn,
+    TokenStore,
 };
 
 use crate::error::{CliError, CliResult, context};
@@ -201,39 +202,11 @@ fn connect_device(home: &Home, args: &ConnectArgs<'_>) -> Result<(), Ended> {
             })
         })?;
     if args.events {
-        // The page goes to the app on this machine, which opens it here;
-        // it is checked as it would be before this program opened it.
-        let page = if grant.code.is_some() {
-            grant.verify_url.as_str()
-        } else {
-            browser_page(&origin, &grant.verify_url)?
-        };
-        tell(&ConnectEvent::Grant {
-            verify_url: page.to_owned(),
-            code: grant.code.clone().unwrap_or_default(),
-            expires_in: grant.expires_in_s,
-        });
+        tell_grant(&origin, &grant)?;
     } else {
         ask_the_person(&origin, &grant)?;
     }
-    let deadline = Instant::now() + Duration::from_secs(grant.expires_in_s);
-    let connected = loop {
-        std::thread::sleep(grant.interval());
-        match sign_in.poll(&grant) {
-            Ok(Poll::Connected(c)) => break c,
-            Ok(Poll::Pending) if Instant::now() < deadline => {}
-            Ok(Poll::Pending) | Err(GrantError::Expired) => {
-                return Err(Ended::Expired(approval));
-            }
-            Err(GrantError::Denied) => return Err(Ended::Denied),
-            // A poll that got no answer is asked again: the grant is
-            // spent only by an answer that carried the token.
-            Err(GrantError::Remote(e)) if e.code().is_none() && Instant::now() < deadline => {
-                eprintln!("(no answer from Hearth, trying again: {e})");
-            }
-            Err(e) => return Err(CliError::new(e.to_string()).into()),
-        }
-    };
+    let connected = wait_for_the_person(&sign_in, &grant, approval)?;
 
     FileTokenStore::new(&home.token_path())
         .save(&connected.token)
@@ -274,6 +247,48 @@ fn connect_device(home: &Home, args: &ConnectArgs<'_>) -> Result<(), Ended> {
         println!("Start syncing with: hearth-sync run");
     }
     Ok(())
+}
+
+/// Hands the grant to the desktop app as its event. The page goes to the
+/// app on this machine, which opens it here; a browser grant's page is
+/// checked as it is before this program opens it itself.
+fn tell_grant(origin: &Origin, grant: &Grant) -> CliResult<()> {
+    let page = if grant.code.is_some() {
+        grant.verify_url.as_str()
+    } else {
+        browser_page(origin, &grant.verify_url)?
+    };
+    tell(&ConnectEvent::Grant {
+        verify_url: page.to_owned(),
+        code: grant.code.clone().unwrap_or_default(),
+        expires_in: grant.expires_in_s,
+    });
+    Ok(())
+}
+
+/// Polls the grant at its interval until the person decided or its time
+/// ran out.
+fn wait_for_the_person(
+    sign_in: &SignIn,
+    grant: &Grant,
+    approval: Approval,
+) -> Result<Box<Connected>, Ended> {
+    let deadline = Instant::now() + Duration::from_secs(grant.expires_in_s);
+    loop {
+        std::thread::sleep(grant.interval());
+        match sign_in.poll(grant) {
+            Ok(Poll::Connected(c)) => return Ok(c),
+            Ok(Poll::Pending) if Instant::now() < deadline => {}
+            Ok(Poll::Pending) | Err(GrantError::Expired) => return Err(Ended::Expired(approval)),
+            Err(GrantError::Denied) => return Err(Ended::Denied),
+            // A poll that got no answer is asked again: the grant is
+            // spent only by an answer that carried the token.
+            Err(GrantError::Remote(e)) if e.code().is_none() && Instant::now() < deadline => {
+                eprintln!("(no answer from Hearth, trying again: {e})");
+            }
+            Err(e) => return Err(CliError::new(e.to_string()).into()),
+        }
+    }
 }
 
 /// The words when nobody approved in time. A browser grant's page is

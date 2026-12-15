@@ -113,13 +113,16 @@ impl Activity {
             .collect();
         ended.sort_unstable();
         for id in ended {
-            if let Some(seen) = self.seen.remove(&id) {
-                if let Some(line) = finished(store, &seen, now_s)? {
-                    self.push(line);
-                }
+            if let Some(seen) = self.seen.remove(&id)
+                && let Some(line) = finished(store, &seen, now_s)?
+            {
+                self.push(line);
             }
         }
-        for op in ops.iter().filter(|o| !self.seen.contains_key(&o.id)) {
+        for op in &ops {
+            if self.seen.contains_key(&op.id) {
+                continue;
+            }
             if let Some(seen) = first_sight(store, op)? {
                 self.seen.insert(op.id, seen);
             }
@@ -160,16 +163,16 @@ fn finished(store: &dyn Store, seen: &Seen, now_s: i64) -> StoreResult<Option<Ac
     let rec = store.node(seen.node)?;
     let in_place = match seen.kind {
         OpKind::Upload | OpKind::UploadNew | OpKind::Download => {
-            rec.as_ref().and_then(|r| r.synced.as_ref()).is_some_and(|s| {
-                // An operation that names its content is done when that
-                // content is the synced one; one that names none (a copy
-                // on Hearth's side) when there is a synced record at all.
-                seen.hash.is_none() || s.hash == seen.hash
-            })
+            rec.as_ref()
+                .and_then(|r| r.synced.as_ref())
+                .is_some_and(|s| {
+                    // An operation that names its content is done when that
+                    // content is the synced one; one that names none (a copy
+                    // on Hearth's side) when there is a synced record at all.
+                    seen.hash.is_none() || s.hash == seen.hash
+                })
         }
-        OpKind::MoveLocal | OpKind::MoveRemote => {
-            rec.as_ref().is_some_and(|r| r.synced.is_some())
-        }
+        OpKind::MoveLocal | OpKind::MoveRemote => rec.as_ref().is_some_and(|r| r.synced.is_some()),
         OpKind::DeleteLocal => rec.as_ref().is_none_or(|r| r.local.is_none()),
         OpKind::DeleteRemote | OpKind::DeleteRemoteFolder => {
             rec.as_ref().is_none_or(|r| r.remote.is_none())

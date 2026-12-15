@@ -1404,7 +1404,10 @@ fn the_activity_lists_what_was_finished_newest_first() {
 fn the_activity_keeps_the_latest_fifty() {
     let mut remote = FakeRemote::new();
     for i in 0..60 {
-        remote.client_write(&["Many", &format!("f{i:02}.txt")], format!("{i}").as_bytes());
+        remote.client_write(
+            &["Many", &format!("f{i:02}.txt")],
+            format!("{i}").as_bytes(),
+        );
     }
     let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
     rig.settle();
@@ -1437,13 +1440,16 @@ fn a_download_under_way_is_listed_with_its_progress() {
         }
     }
     assert!(!seen.is_empty(), "the transfer was never listed");
-    assert!(seen.iter().all(|(path, direction, done, size)| path == "big.bin"
-        && *direction == Direction::Down
-        && *size == big.len() as u64
-        && done <= size));
+    assert!(
+        seen.iter()
+            .all(|(path, direction, done, size)| path == "big.bin"
+                && *direction == Direction::Down
+                && *size == big.len() as u64
+                && done <= size)
+    );
     // Progress never goes back while one transfer runs.
     assert!(seen.windows(2).all(|w| w[0].2 <= w[1].2), "{seen:?}");
-    assert!(rig.report().transfers.is_empty());
+    assert_eq!(rig.report().transfers, Vec::new());
 }
 
 /// The limits in force are in the report, as a settings screen shows them.

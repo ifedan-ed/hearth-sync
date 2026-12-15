@@ -69,10 +69,10 @@ use hearth_sync_fs::probe::probe;
 use hearth_sync_remote::{FileTokenStore, HttpRemote, Origin, WaitGate, user_agent};
 use hearth_sync_store::SqliteStore;
 
+use crate::activity::{Activity, item_path};
 use crate::control::{self, Asked, LimitChange, Reply, Request};
 use crate::error::{CliError, CliResult, context};
 use crate::home::{Home, Settings, check_apart};
-use crate::activity::{Activity, item_path};
 use crate::status::{
     Direction, FolderLine, MassChangeLine, MountLine, ProblemLine, State, StatusReport, StopKind,
     TRANSFERS_SHOWN, TransferLine,
@@ -568,7 +568,7 @@ pub(crate) struct Host<S: Store> {
     /// the inbox's clock).
     fresh_started_at: Option<Duration>,
     /// The operations finished since this client started, for `status`
-    /// (crate::activity).
+    /// (`crate::activity`).
     activity: Activity,
 }
 
@@ -1473,7 +1473,7 @@ impl<S: Store> Host<S> {
     }
 
     /// Reads the journal after a step that worked, for the recent
-    /// activity (crate::activity). A database that fails here is the
+    /// activity (`crate::activity`). A database that fails here is the
     /// fresh start's case, as for a step.
     fn look_at_activity(&mut self) -> CliResult<()> {
         let now_s = self.clock.now_ns().div_euclid(1_000_000_000);
