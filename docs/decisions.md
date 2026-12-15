@@ -62,9 +62,10 @@ record. Every such point is now visited on purpose
 each kind of volume, the scene runs uncut, then once for every call of
 the disk with that call failing (the same engine going on, and a new
 one started), and once for every write to the store with the engine
-stopped there. Each run must end as the uncut run: the same files on
-both sides, nothing more listed, and no request that removes, moves or
-makes anything on Hearth beyond the uncut run's.
+stopped there. Each run must end as the uncut run: the same files and
+folders on both sides, nothing more listed, the same conflicts and
+recovered files recorded, and no request that removes, moves or makes
+anything on Hearth beyond the uncut run's.
 
 - The rule the matrix holds the engine to: an act of the engine's own
   is known again by its row in the journal, never by what a read makes
@@ -80,6 +81,35 @@ makes anything on Hearth beyond the uncut run's.
   from it (`aside_already_made`), a start and a resync keep such an
   operation (`start_recover`, `begun_on_disk`), and the read's journal
   rule knows it (`moved_here_by_the_journal`).
+- After the second reader's findings (docs/reviews/2026-12-15-engine-cuts.md):
+  - The matrix compares more: the folders of both sides, the conflicts
+    the store records (where the item is, where the copy is, its
+    content) and the recovered files. With the conflicts compared it
+    found two more faults of the same kind, both now fixed by the same
+    rule. A download's conflict copy (the replaced file kept beside
+    the new one) whose rename was made and whose record a cut lost was
+    left for the scanner to find as a new file: the copy went up, and
+    no conflict was recorded (I9). The row already named the copy's
+    place before the rename; the step now finishes the record from it
+    (`conflict_copy_record_after_a_cut`). And a step aside made on
+    Hearth (R11, a rename of Hearth's file by this device): a stop
+    between Hearth's answer and its record left the file under its
+    conflict copy's name everywhere with no conflict recorded. The
+    copy's name now goes into the row before the request, a start keeps
+    such an operation, and its step, finding Hearth's entry under that
+    name, finishes the record (`op_aside_remote`, `start_recover`).
+  - The power cut is honest for content and for the store's log too:
+    the fake disk gives every file the engine wrote and did not flush
+    the content of its last flush, and each stop is tried once for
+    every number of the store's pending batches that may survive. What
+    it still does not model is in the module's text (some of the
+    pending changes of names undone and others not; a part of a file's
+    unflushed bytes kept; a torn batch).
+  - Each part of the step aside's fix is held by a run that fails
+    without it; the answers list the seven changes tried and what
+    caught each. A sixteenth scene was added for the two parts nothing
+    held (an empty folder that steps aside, in a share that will not
+    delete the file it replaced).
 - Rejected: a new operation state for "renaming". The target columns
   were unused by this kind; a state would need a schema version and
   says no more.
