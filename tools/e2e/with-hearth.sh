@@ -55,7 +55,9 @@ build_server() {
 if [ "${1:-}" = --build ]; then
   [ "$#" -eq 3 ] || { sed -n '2,32p' "$0"; exit 2; }
   checkout=$(cd "$2" && pwd)
-  scratch=$(mktemp -d "$(dirname "$3")/hearth-build.XXXXXX")
+  # Absolute: the build runs inside the sources, and a relative PROGRAM
+  # (`hearth`) would put the program there instead.
+  scratch=$(mktemp -d "$(cd "$(dirname "$3")" && pwd)/hearth-build.XXXXXX")
   trap 'rm -rf "$scratch"' EXIT
   build_server "$checkout" "$scratch"
   mv "$scratch/hearth" "$3"

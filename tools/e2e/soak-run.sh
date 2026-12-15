@@ -20,12 +20,13 @@
 # written before the run and again when it ends, whatever ends it but a
 # SIGKILL or the machine going down (the watcher catches those: a dead
 # pid, or no new round for too long). DIR/results.txt keeps its one line
-# a run as before; DIR/soak.log is the script's log.
+# a run as before; DIR/soak.log is the script's log. The run's folder is kept
+# (--keep) whatever the end, so its soak.csv is copied to DIR/soak.csv.
 #
 # Start it detached, so a closed ssh session does not end it:
 #   setsid nohup tools/e2e/soak-run.sh ~/sync-soak 168 IMAGE </dev/null >/dev/null 2>&1 &
 set -uo pipefail
-[ "$#" -eq 3 ] || { sed -n '2,25p' "$0"; exit 2; }
+[ "$#" -eq 3 ] || { sed -n '2,27p' "$0"; exit 2; }
 dir=$(cd "$1" && pwd) hours=$2 image=$3
 cd "$dir" || exit 1
 for f in hearth hearth.commit hearth-sync hearth-sync.commit e2e/sync_e2e.py e2e/with-hearth.sh; do
@@ -40,7 +41,9 @@ export PATH="$dir/shim:$PATH" HEARTH_E2E_PREBUILT=$dir/hearth HEARTH_E2E_NAME=$n
 
 # One status file, replaced whole, so a reader never sees half of it.
 started=$(date -Iseconds)
-ends=$(date -Iseconds -d "+${hours} hours")
+# HOURS may be a fraction (a short trial run); date's "+N hours" takes
+# whole numbers only.
+ends=$(date -Iseconds -d "@$(awk -v now="$(date +%s)" -v h="$hours" 'BEGIN { printf "%d", now + h * 3600 }')")
 status() {
   { echo "state=$1"
     echo "pid=$$"
@@ -63,7 +66,7 @@ echo "soak start $(date +%F_%H:%M) server $(cat hearth.commit) client $(cat hear
   exec python3 -I "$0" --url "$HEARTH_E2E_URL" --user "$HEARTH_E2E_USER" \
     --password-file "$HEARTH_E2E_PASSWORD_FILE" "$@"' "$dir/e2e/sync_e2e.py" \
   --bin "$dir/hearth-sync" --work "$dir/work/run" \
-  --stage soak --relay --peer-image "$image" --soak-hours "$hours" > soak.log 2>&1 &
+  --stage soak --relay --peer-image "$image" --soak-hours "$hours" --keep > soak.log 2>&1 &
 run=$!
 trap 'kill -TERM "$run" 2>/dev/null' TERM INT HUP
 code=0

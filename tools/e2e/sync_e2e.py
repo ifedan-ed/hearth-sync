@@ -936,6 +936,25 @@ class Run:
         self.approvals += 1
         device.cmd("approve")
 
+    def adopt_new_account_folders(self, snaps):
+        """At the first settle: Hearth makes a few empty folders in every new
+        account (Documents, Photos, ...; Hearth's starter folders, since
+        main 37c7a55da). Those, empty, at the top and the same on every
+        device, are taken into the record as if the script had made them.
+        Anything else (a file, a folder below another, devices that
+        differ) means the account is not the empty one made for this run,
+        and the run stops before it changes anything."""
+        files = set().union(*(set(s[0]) for s in snaps))
+        folders = set().union(*(s[1] for s in snaps))
+        if files or any(os.sep in f for f in folders) or any(s[1] != folders for s in snaps):
+            raise Failure(
+                "the account is not the empty one made for this run: the devices hold %s"
+                % sorted(files | folders)[:8]
+            )
+        for f in sorted(folders):
+            self.expected.made_folder(f)
+        log("the new account's own folders, taken into the record: %s" % ", ".join(sorted(folders)))
+
     def settle(self, devices, timeout=None, expect_problems=False, expect_conflicts=False):
         """Waits until every device says it is up to date and holds exactly
         the expected tree; then checks that nothing is left out. What the
@@ -959,10 +978,8 @@ class Run:
                 want = without(self.expected.tree(), self.self_checked)
                 snaps = [snapshot(d.root) for d in devices]
                 if self.first_settle and any(s != ({}, set()) for s in snaps):
-                    raise Failure(
-                        "the account is not the empty one made for this run: the devices hold %s"
-                        % sorted(set().union(*(set(s[0]) | s[1] for s in snaps)))[:8]
-                    )
+                    self.adopt_new_account_folders(snaps)
+                    want = without(self.expected.tree(), self.self_checked)
                 agree = all(s == snaps[0] for s in snaps[1:])
                 as_expected = all(without(s, self.self_checked) == want for s in snaps)
                 if agree and as_expected:

@@ -47,7 +47,9 @@ echo "now $(date +%s)"
 pid=$(sed -n 's/^pid=//p' status 2>/dev/null)
 [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && echo "alive yes"
 csv=$(ls -t work/run/*/soak.csv 2>/dev/null | head -1)
-[ -n "$csv" ] && echo "csv_mtime $(stat -c %Y "$csv")" && echo "last_round $(tail -1 "$csv")"
+# The file's time is that of its last round (or of its header, written at
+# the start); the header is not a round.
+[ -n "$csv" ] && echo "csv_mtime $(stat -c %Y "$csv")" && tail -1 "$csv" | grep -v '^time,' | sed 's/^/last_round /'
 for c in $(sed -n 's/^containers=//p' status 2>/dev/null); do
   echo "container $c $(sudo -n docker inspect -f '{{{{.State.Status}}}}' "$c" 2>/dev/null || echo missing)"
 done
