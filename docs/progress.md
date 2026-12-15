@@ -2,6 +2,40 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: where the engine's branches stand (evening)
+
+Six branches, each on the one before, none merged, each waiting for its
+own second reader in this order: engine-reliable (E90; its second
+reading's finding 6 answered, the re-reading asked for), engine-cuts
+(the cut matrix), engine-listings (E91, E92), engine-looks (the plan's
+third piece, `Engine::at_name`), engine-listed-below (E93, E94, the
+classing of the unread seeds), engine-folder-keeps-name (E95, the
+lead's ruling). All hold main fcacdc6.
+
+- Running on the test machine when this was written: the whole set of
+  each of the five upper branches on its merged head, one after
+  another, each with a fresh range of 400 seeds (136000, 137000,
+  138000, 139000, 140000) and main beside it on the same range
+  (hearth-sync-wt/engine-reliable-out/final-chain.sh; logs
+  fin-<branch>-*.log and main-fresh-<range>.log there). A branch's
+  entry gets its figures when its set ends; a failure in a fresh range
+  that main does not share is read before its reader is asked for.
+- Next, in order: the readers one at a time as each branch below
+  merges; then 90935 (the last open seed of the listings family; what
+  it needs is in the entry below), seed 131249's open question (the
+  root after a deleted database; docs/sim-findings.md), the world
+  judge's own faults found by the classing (a person's file in
+  `.hearthsync/` read as the engine's copy: 91809, 74193, 131107; a
+  number handed out again read as a move: 131187; the edge judged by
+  path: 131150; a conflict copy held against a folder's delete: 90556;
+  a clash below a folder held under another name: 74299), the plan's
+  fourth piece (74357 with 90697, 92529, 93787), and the write-ups for
+  the model's author (90757, 91100, 91405, 91871, 74273, 74038, 74345,
+  131111).
+- Not started: the Linux desktop's end-to-end run and Flatpak build on
+  the merged engine (they wait for the merges), the Mac disk layer, the
+  Windows branch's remaining items.
+
 ## 2026-12-15: a folder put in place of a file Hearth edited keeps the name (branch engine-folder-keeps-name, on engine-listed-below)
 
 The lead's ruling on quick seeds 90343 and 91805 (docs/decisions.md,
