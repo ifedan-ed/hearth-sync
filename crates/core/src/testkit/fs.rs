@@ -1117,7 +1117,10 @@ impl FakeFs {
             .flatten()
             .expect("the file exists");
         assert!(
-            matches!(self.inodes.get(&id).map(|n| &n.content), Some(Content::File(_))),
+            matches!(
+                self.inodes.get(&id).map(|n| &n.content),
+                Some(Content::File(_))
+            ),
             "only a file is linked"
         );
         let path = LocalPath::from_strs(to);

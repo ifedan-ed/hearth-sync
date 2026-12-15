@@ -2,6 +2,25 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: E89 after its review, the runs made (branch sim-seeds-71k)
+
+The hand-over's open runs are done; nothing of the engine changed since
+dd05b14 (one line of the test kit formatted).
+
+- The two regression tests of the review's finding 1
+  (`e89r_a_file_linked_back_...`, `e89r_on_a_folding_volume_...` with
+  its link named `a.txt`) fail on 1e0d14c, each with `delete_file` sent,
+  and pass here.
+- On the bench machine: core 1,061 passed (6 ignored); clippy clean; the
+  simulator's tests with the model all passed (named scenarios, corpus,
+  archive, determinism, judges); quick 0 to 199, 0 failed, no difference
+  from the list.
+- The answers (docs/reviews/2026-12-15-sim-seeds-71k-answers.md) say so.
+  Waiting for the second reader's re-reading.
+- The classing of 90000 to 93999 goes on under the plan
+  docs/plans/engine-reliable.md (branch engine-reliable), where seed
+  93806 is fixed as E90.
+
 ## 2026-12-15: handed over unfinished (branch sim-seeds-71k)
 
 Stopped at the coordinator's word, mid-work. Where it stands:
