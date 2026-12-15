@@ -94,11 +94,18 @@ guard never finds). Built against the contract at the `CONTRACT` pin
   `e94_a_refused_top_folder_at_a_place_a_mount_takes_is_listed_for_the_mount`
   (fails before the fix, listed `e2ee_required`; the 12 tests of the
   policy pass). The shrunk seed is archived `fixed`.
-- Still open of this family: 90935 (a second spelling listed
-  `name_clash` below a refused top folder). It needs the reader's path
-  listings held back below such a folder, taken away when the folder
-  is listed and read again when its listing ends: three places, not
-  started.
+- E97 (quick seed 90935): a second spelling inside a folder listed
+  `e2ee_required` was listed `name_clash` beside it. The listings by
+  path below such a folder now follow the folder's listing
+  (`Engine::path_listings_follow_a_policy_listing`, asked of every
+  batch in `commit`): they go when the folder is listed, the reads hold
+  them back while it is (`below_a_folder_listed_for_the_policy`), and
+  the folder is read through again when its listing ends, so that they
+  are said then. Regression test
+  `e97_a_second_spelling_below_a_refused_top_folder_is_not_listed_on_its_own`
+  (NTFS's rules; before and after the policy lifts). The shrunk seed
+  is archived `fixed` and passes with the model; core 1,077 passed.
+  The listings' family of 90000 to 93999 has no open seed left.
 - Not merged: it waits for the branches below it and its own reader.
 
 ## 2026-12-15: one answer to what a read holds at a name (branch engine-looks, on engine-listings)
@@ -164,6 +171,14 @@ No public type of the core changed.
   it does now (crates/core/src/testkit/remote.rs), and with that alone
   the scene fails as the seed does. The shrunk seed is archived
   `fixed` and passes with the model. Core 1,070 passed with it.
+- On the head with main 5a63096 and engine-cuts merged in, on the test
+  machine: fmt and clippy clean, core 1,071 passed (6 ignored), the
+  simulator's tests with the model all passed, quick 0 to 199, 0
+  failed, no difference from its list. A fresh range, 137000 to
+  137399: 5 of 400 fail (137023, 137089, 137258, 137283, 137376), the
+  same five with the same findings on main 5a63096 run beside it
+  (192,457 engine steps on both; one request fewer here). Older, not
+  classed; 137376 is the world's I2 and is read first.
 - Seeds of the same family still open: 90935 (a name clash listed below
   a refused top folder), 90133 (`e2ee_required` where
   `mount_place_taken` is true), 90132.
