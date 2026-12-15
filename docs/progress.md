@@ -191,7 +191,18 @@ docs/decisions.md 2026-12-15). Built against the contract at the
   a cut between the act and its record (I9; nothing lost). Seven
   changes of the engine were tried against it, the review's five and
   two more: each fails it. No public type of the core changed.
-- Not merged: it waits for the re-reading.
+  On the answered head, on the test machine: both matrices pass (7,020
+  call cuts, 8,703 stops), fmt and clippy clean, core 1,068 passed (6
+  ignored), the simulator's tests with the model all passed, quick 0
+  to 199, 0 failed, no difference from its list. A fresh range, 143000
+  to 143399: 4 of 400 fail (143094, 143189, 143213, 143267), the same
+  four with the same findings, engine steps (190,926) and requests on
+  main 5a63096 run beside it. Older, not classed.
+- Merged after the second reader's second reading approved it
+  (docs/reviews/2026-12-15-engine-cuts.md, "Second reading"): every
+  change it tried against the new matrix fails it, and its fresh
+  range, 144000 to 144399, fails the same seven seeds as main 5a63096
+  with the same lines and steps.
 
 ## 2026-12-15: E90, the journal as the witness of the engine's own renames (branch engine-reliable, merged)
 

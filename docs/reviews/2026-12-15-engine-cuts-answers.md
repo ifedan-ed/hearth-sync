@@ -101,10 +101,14 @@ Each is a copy of the head with one change, the two matrices run on it
 | M7 | the read's journal rule without the step aside | 3 of 7,020 call cuts, 22 of 8,703 stops |
 | M8 | a start and a resync do not keep a step aside named in its row | 8 of 7,020 call cuts, 249 of 8,703 stops |
 | N2 | a start does not keep a step aside on Hearth named in its row | 128 of 8,703 stops |
-| N3 | the copy's name not written into the row before the request to Hearth | 21 call cuts and 128 stops (run on the tree before the last scene) |
+| N3 | the copy's name not written into the row before the request to Hearth | 128 of 8,683 stops |
 
 ## Tests run
 
 On the test machine, on the answered head: both matrices pass (7,020
-call cuts, 8,703 stops; 22 s in release); the whole set is in
-docs/progress.md.
+call cuts, 8,703 stops; 22 s in release); fmt and clippy clean; core
+1,068 passed (6 ignored); the simulator's tests with the model all
+passed; quick 0 to 199, 0 failed, no difference from its list; a fresh
+range, 143000 to 143399, 4 of 400 fail (143094, 143189, 143213,
+143267), the same four with the same findings and counts on main
+5a63096 run beside it.
