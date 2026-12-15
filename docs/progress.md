@@ -60,7 +60,9 @@ of release. This is its first piece. Built against the contract at the
   On the head with the answers: the four E90 tests pass, fmt and
   clippy clean, core 1,065 passed (6 ignored), the simulator's tests
   with the model all passed, quick 0 to 199, 0 failed, no difference
-  from its list. A fresh range on this head is still to run.
+  from its list. A fresh range on this head, 122000 to 122399: 4 of
+  400 fail (122174, 122234, 122291, 122379), the same four with the
+  same findings on main 2926cf3 run beside it; older, not classed.
 - Cost: none on the common path. The journal is asked, by node, only
   for a folder found under a known number at a new place whose identity
   the disk's readings could not prove (docs/decisions.md).
