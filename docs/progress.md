@@ -78,6 +78,13 @@ of release. This is its first piece. Built against the contract at the
   (fails on a1b5482 with no rest in 200 steps; passes here, the five
   E90 tests together). The test kit's disk has `unlistable` (a folder
   whose listing alone is refused). No public type of the core changed.
+  On the test machine at the head with main fcacdc6 merged in (the
+  model's M34 to M36): fmt and clippy clean, core 1,066 passed (6
+  ignored), the simulator's tests with the model all passed, quick 0
+  to 199, 0 failed, no difference from its list. A fresh range,
+  132000 to 132399: 2 of 400 fail (132010, the model's I3; 132179, the
+  world's I8), the same two with the same findings on main fcacdc6 run
+  beside it; older, not classed.
 - Cost: none on the common path. The journal is asked, by node, only
   for a folder found under a known number at a new place whose identity
   the disk's readings could not prove (docs/decisions.md).
