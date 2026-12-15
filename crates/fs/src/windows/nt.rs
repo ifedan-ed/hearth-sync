@@ -65,6 +65,7 @@ macro_rules! status {
 
 status! {
     NO_MORE_FILES = 0x8000_0006,
+    UNSUCCESSFUL = 0xC000_0001,
     INVALID_PARAMETER = 0xC000_000D,
     INVALID_DEVICE_REQUEST = 0xC000_0010,
     ACCESS_DENIED = 0xC000_0022,
@@ -260,14 +261,18 @@ pub(crate) enum Share {
     /// Read, write and delete: the handle never makes another program's
     /// open, rename or removal fail. Every look and every act of the
     /// engine's asks this, so no program sees a sharing violation because
-    /// of the engine.
+    /// of the engine, but one: the swap's hold of the person's file.
     All,
+    /// Read and write, not deletion: while the handle is open nobody can
+    /// rename, remove or replace the item (the swap's hold, `swap`).
+    ReadWrite,
 }
 
 impl Share {
     fn bits(self) -> u32 {
         match self {
             Share::All => FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            Share::ReadWrite => FILE_SHARE_READ | FILE_SHARE_WRITE,
         }
     }
 }
@@ -492,7 +497,10 @@ pub(crate) fn link(h: &OwnedHandle, dir: &OwnedHandle, name: &[u16]) -> Result<(
 /// The system's status: `DIRECTORY_NOT_EMPTY`, `CANNOT_DELETE` (read-only).
 pub(crate) fn unlink(h: &OwnedHandle) -> Result<(), Status> {
     let rec = FILE_DISPOSITION_INFORMATION_EX {
-        Flags: 0x1 | FILE_DISPOSITION_POSIX_SEMANTICS, // FILE_DISPOSITION_DELETE
+        // DELETE; IGNORE_READONLY_ATTRIBUTE (0x10): the engine removes
+        // only its own temporary names and empty folders through this,
+        // and a read-only mark on one is no reason to keep it.
+        Flags: 0x1 | FILE_DISPOSITION_POSIX_SEMANTICS | 0x10,
     };
     let mut io = IO_STATUS_BLOCK::default();
     // SAFETY: `h` is open; the record is a live value of ours whose size
@@ -680,4 +688,172 @@ pub(crate) fn set_attributes(h: &OwnedHandle, attributes: u32) -> Result<(), Sta
         )
     });
     if st.failed() { Err(st) } else { Ok(()) }
+}
+
+/// `READ_CONTROL` and `WRITE_DAC`: the rights to read an item's security
+/// descriptor and to set its access list.
+pub(crate) const READ_CONTROL: u32 = 0x0002_0000;
+pub(crate) const WRITE_DAC: u32 = 0x0004_0000;
+
+/// Gives the open file `file` the access list a file made in the open
+/// folder `folder` gets there (that folder's inheritable entries, marked
+/// inherited), in place of the one it has. `folder` needs `READ_CONTROL`,
+/// `file` `WRITE_DAC`. The owner and the rest of the file's descriptor
+/// stay as they are.
+///
+/// Why: NTFS keeps a file's descriptor through a rename, so a download
+/// made in the engine's temporary folder would carry that folder's list
+/// (the root's) into a folder whose list the person narrowed (finding 5
+/// of the review of 2026-12-15).
+///
+/// # Errors
+///
+/// The system's status (`ACCESS_DENIED` when either right is missing).
+pub(crate) fn take_folders_inheritance(file: &OwnedHandle, folder: &OwnedHandle) -> Result<(), Status> {
+    use windows_sys::Win32::Security::{
+        CreatePrivateObjectSecurityEx, DestroyPrivateObjectSecurity, GENERIC_MAPPING,
+        GetKernelObjectSecurity, SEF_AVOID_OWNER_CHECK, SEF_AVOID_PRIVILEGE_CHECK,
+        SEF_DACL_AUTO_INHERIT, SEF_DEFAULT_GROUP_FROM_PARENT, SEF_DEFAULT_OWNER_FROM_PARENT,
+        SetKernelObjectSecurity,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    };
+    /// `OWNER_`, `GROUP_` and `DACL_SECURITY_INFORMATION`.
+    const PARENT_PARTS: u32 = 0x1 | 0x2 | 0x4;
+    const DACL: u32 = 0x4;
+    // These calls answer Win32's error numbers: a refusal is told as the
+    // status the engine reads as one, anything else as a failure of its own.
+    let last = || match std::io::Error::last_os_error().raw_os_error() {
+        Some(5) => ACCESS_DENIED,
+        _ => UNSUCCESSFUL,
+    };
+    let mut need = 0u32;
+    // SAFETY: asking the size only (no buffer, length 0); `folder` is open.
+    unsafe {
+        GetKernelObjectSecurity(folder.as_raw_handle(), PARENT_PARTS, std::ptr::null_mut(), 0, &raw mut need)
+    };
+    if need == 0 {
+        return Err(ACCESS_DENIED);
+    }
+    let mut parent = vec![0u64; (need as usize).div_ceil(8)];
+    // SAFETY: the buffer is ours, aligned and at least `need` bytes; its
+    // size is passed; `folder` is open.
+    let ok = unsafe {
+        GetKernelObjectSecurity(
+            folder.as_raw_handle(),
+            PARENT_PARTS,
+            parent.as_mut_ptr().cast(),
+            u32::try_from(parent.len() * 8).unwrap_or(u32::MAX),
+            &raw mut need,
+        )
+    };
+    if ok == 0 {
+        return Err(last());
+    }
+    let mapping = GENERIC_MAPPING {
+        GenericRead: FILE_GENERIC_READ,
+        GenericWrite: FILE_GENERIC_WRITE,
+        GenericExecute: FILE_GENERIC_EXECUTE,
+        GenericAll: FILE_ALL_ACCESS,
+    };
+    let mut made: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: `parent` holds a valid descriptor (the call above
+    // succeeded); no creator descriptor or object type (null); the owner
+    // and group are taken from the parent, so no token is read (null);
+    // `mapping` lives for the call. On success the system allocates the
+    // new descriptor and gives it to us, freed below.
+    let ok = unsafe {
+        CreatePrivateObjectSecurityEx(
+            parent.as_mut_ptr().cast(),
+            std::ptr::null_mut(),
+            &raw mut made,
+            std::ptr::null(),
+            0,
+            SEF_DACL_AUTO_INHERIT
+                | SEF_DEFAULT_OWNER_FROM_PARENT
+                | SEF_DEFAULT_GROUP_FROM_PARENT
+                | SEF_AVOID_OWNER_CHECK
+                | SEF_AVOID_PRIVILEGE_CHECK,
+            std::ptr::null_mut(),
+            &raw const mapping,
+        )
+    };
+    if ok == 0 {
+        return Err(last());
+    }
+    // SAFETY: `made` is the valid descriptor just made; only its access
+    // list is set on the open file.
+    let set = unsafe { SetKernelObjectSecurity(file.as_raw_handle(), DACL, made) };
+    let result = if set == 0 { Err(last()) } else { Ok(()) };
+    // SAFETY: `made` came from `CreatePrivateObjectSecurityEx` and is
+    // freed once, here.
+    unsafe { DestroyPrivateObjectSecurity(&raw mut made) };
+    result
+}
+
+/// The owner and the access list of the open item in their text form
+/// (`O:...D:...`), for the tests. The handle needs `READ_CONTROL`.
+#[cfg(test)]
+pub(crate) fn sddl_of(h: &OwnedHandle) -> String {
+    use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+    use windows_sys::Win32::Security::GetKernelObjectSecurity;
+    let mut buf = vec![0u64; 1024];
+    let mut need = 0u32;
+    // SAFETY: the buffer is ours and its size is passed; `h` is open.
+    let ok = unsafe {
+        GetKernelObjectSecurity(h.as_raw_handle(), 0x1 | 0x4, buf.as_mut_ptr().cast(), 8192, &raw mut need)
+    };
+    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+    let mut text: *mut u16 = std::ptr::null_mut();
+    // SAFETY: a valid descriptor (above); the system allocates the text.
+    let ok = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(buf.as_mut_ptr().cast(), 1, 0x1 | 0x4, &raw mut text, std::ptr::null_mut())
+    };
+    assert_ne!(ok, 0);
+    let mut len = 0;
+    // SAFETY: the system wrote a zero-ended string at `text`.
+    while unsafe { *text.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: `len` units of the string, then the buffer freed once.
+    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
+    // SAFETY: allocated by the system for us with LocalAlloc.
+    unsafe { windows_sys::Win32::Foundation::LocalFree(text.cast()) };
+    s
+}
+
+/// The open item's own name in its folder, as the volume holds it (the
+/// last part of its normalized path, `FileNormalizedNameInformation`):
+/// the long name, also when it was opened by its short (8.3) name.
+///
+/// # Errors
+///
+/// The system's status.
+pub(crate) fn own_name(h: &OwnedHandle) -> Result<Vec<u16>, Status> {
+    /// `FileNormalizedNameInformation`.
+    const NORMALIZED_NAME: FILE_INFORMATION_CLASS = 48;
+    // A length in bytes, then the path: 64 KiB holds any path NTFS has.
+    let mut buf = vec![0u32; 16 * 1024 + 1];
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: `h` is open; the buffer is ours, u32-aligned as the record's
+    // length field needs, and its size in bytes is passed.
+    let st = Status(unsafe {
+        NtQueryInformationFile(
+            h.as_raw_handle(),
+            &raw mut io,
+            buf.as_mut_ptr().cast(),
+            u32::try_from(buf.len() * 4).unwrap_or(u32::MAX),
+            NORMALIZED_NAME,
+        )
+    });
+    if st.failed() {
+        return Err(st);
+    }
+    let len = (buf[0] as usize / 2).min((buf.len() - 1) * 2);
+    // SAFETY: the system wrote `len` units after the length field, within
+    // the buffer (bounded above); they are copied out.
+    let units: Vec<u16> = unsafe { std::slice::from_raw_parts(buf.as_ptr().add(1).cast::<u16>(), len) }.to_vec();
+    let last = units.rsplit(|&u| u == u16::from(b'\\')).next().unwrap_or(&[]);
+    Ok(last.to_vec())
 }

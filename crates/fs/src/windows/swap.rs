@@ -78,6 +78,13 @@ pub(crate) enum Failed {
 }
 
 impl Failed {
+    /// The status of the step that failed.
+    pub(crate) fn status(self) -> Status {
+        match self {
+            Failed::Step(s) | Failed::LeftForRepair(s) => s,
+        }
+    }
+
     /// The engine's kind of this failure. A call the volume does not offer
     /// is an `Io` with words that say so: the probe refuses such a volume
     /// at set-up, so meeting it here means the root moved to one since.
@@ -112,6 +119,26 @@ fn crash_point(step: u32) {
     let _ = step;
 }
 
+/// A test's own act at a step of the swap (`windows::tests`): only in the
+/// crate's test build, set by a test for its own thread.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PAUSE: std::cell::RefCell<Option<Box<dyn Fn(u32)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the test's act for `step`, if one is set (test build only).
+fn pause_point(step: u32) {
+    #[cfg(test)]
+    PAUSE.with(|p| {
+        if let Some(f) = p.borrow().as_ref() {
+            f(step);
+        }
+    });
+    #[cfg(not(test))]
+    let _ = step;
+}
+
 /// How long a sharing violation on the engine's own temporary file is
 /// waited out before it is reported (`InUse`): an antivirus scanner opens
 /// a file just written for a few milliseconds, without sharing deletion.
@@ -137,12 +164,16 @@ fn waiting_out_scanners<T>(mut f: impl FnMut() -> Result<T, Failed>) -> Result<T
 
 /// Opens an item of a swap by its name in its folder, for renaming or
 /// linking it, and checks that it is a plain file.
-fn open_file(dir: &OwnedHandle, name: &[u16]) -> Result<(OwnedHandle, TagInfo), Failed> {
+fn open_file(
+    dir: &OwnedHandle,
+    name: &[u16],
+    share: Share,
+) -> Result<(OwnedHandle, TagInfo), Failed> {
     let h = nt::open(
         Some(dir),
         name,
         DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
-        Share::All,
+        share,
         Disposition::Open,
         Kind::Any,
     )
@@ -165,7 +196,9 @@ fn id_of(h: &OwnedHandle) -> Result<IdInfo, Failed> {
 /// afterwards `a` holds the file that was at `b` and `b` the one that was
 /// at `a`, each the same file as before (the module's text says how).
 /// `a` must be a temporary name of the engine's: its swap name is made
-/// beside it.
+/// beside it. `before_name`, when given, is done to the download's open
+/// handle before it takes any name but `a` (the permissions it is to have
+/// at `b`: `WindowsFs::exchange`).
 ///
 /// # Errors
 ///
@@ -176,28 +209,57 @@ pub(crate) fn exchange(
     a: &[u16],
     bdir: &OwnedHandle,
     b: &[u16],
+    before_name: Option<&dyn Fn(&OwnedHandle) -> Result<(), Status>>,
 ) -> Result<(), Failed> {
     let x = swap_name(a);
-    // The person's file, held asking for deletion: fails now, before
-    // anything moved, if a program holds it without sharing deletion.
-    let (hb, tag) = open_file(bdir, b)?;
-    if tag.file_attributes & ATTR_READONLY != 0 {
-        // A read-only file is not replaced, as Windows itself would not
-        // (the rename refuses it): the engine lists it as refused.
-        return Err(Failed::Step(nt::ACCESS_DENIED));
+    // The download first, with the scanners' waits: no wait falls inside
+    // the time the person's file is held (below).
+    let (ha, _) = waiting_out_scanners(|| open_file(adir, a, Share::All))?;
+    if let Some(f) = before_name {
+        f(&ha).map_err(Failed::Step)?;
     }
-    let b_id = id_of(&hb)?;
-    let (ha, _) = waiting_out_scanners(|| open_file(adir, a))?;
 
     // 1. a -> x.
     waiting_out_scanners(|| nt::rename(&ha, adir, &x, Replace::Never).map_err(Failed::Step))?;
     crash_point(1);
 
+    // The person's file, held asking for deletion and sharing everything
+    // but deletion (finding 1 of the review of 2026-12-15): the open
+    // fails at once, before anything of the person's moved, if a program
+    // holds the file without sharing deletion; and while it is held, no
+    // program can rename, remove or replace `b` (each needs deletion of
+    // its name), so the file step 3 takes the name from is the one looked
+    // at. A program that holds it sharing deletion goes on undisturbed.
+    let (hb, tag) = match open_file(bdir, b, Share::ReadWrite) {
+        Ok(opened) => opened,
+        Err(f) => return Err(undo_to_start(&ha, adir, a, None, f.status())),
+    };
+    if tag.file_attributes & ATTR_READONLY != 0 {
+        // A read-only file is not replaced, as Windows itself would not
+        // (the rename refuses it): the engine lists it as refused.
+        drop(hb);
+        return Err(undo_to_start(&ha, adir, a, None, nt::ACCESS_DENIED));
+    }
+    let b_id = match id_of(&hb) {
+        Ok(id) => id,
+        Err(f) => return Err(undo_to_start(&ha, adir, a, None, f.status())),
+    };
+
     // 2. O gets the second name a.
     if let Err(st) = nt::link(&hb, adir, a) {
+        drop(hb);
         return Err(undo_to_start(&ha, adir, a, None, st));
     }
     crash_point(2);
+    pause_point(2);
+
+    // The hold ends here: a POSIX replace of a file held without shared
+    // deletion is refused, ours included. From the close to step 3 is one
+    // call, the one moment a program could put another file at `b`; Linux
+    // has none (`RENAME_EXCHANGE` takes whatever is there). A file put
+    // there then would lose its name to the download (docs/core-design.md,
+    // "The swap on Windows", says so plainly).
+    drop(hb);
 
     // 3. x -> b, replacing O's name b in one step.
     if let Err(st) = nt::rename(&ha, bdir, b, Replace::Posix) {
@@ -207,7 +269,7 @@ pub(crate) fn exchange(
     Ok(())
 }
 
-/// Puts a swap that failed at step 2 or 3 back as it began: the link made
+/// Puts a swap that failed after step 1 back as it began: the link made
 /// at `a` (when `linked` names its file) removed, then the download moved
 /// from its swap name back to `a`. Returns the failure to report: the
 /// step's own when the undoing worked, else an `Io` saying what is left
@@ -221,7 +283,7 @@ fn undo_to_start(
 ) -> Failed {
     let undone = (|| -> Result<(), Failed> {
         if let Some(id) = linked {
-            let (h, _) = open_file(adir, a)?;
+            let (h, _) = open_file(adir, a, Share::All)?;
             // Only the link this call made: the same file as the person's.
             if id_of(&h)?.file_id != id.file_id {
                 return Err(Failed::Step(nt::OBJECT_NAME_COLLISION));
@@ -267,7 +329,7 @@ pub(crate) fn repair(dir: &OwnedHandle) -> FsResult<usize> {
         if a.is_empty() || entry.attributes & ATTR_DIRECTORY != 0 {
             continue;
         }
-        let (hx, _) = open_file(dir, &entry.name).map_err(Failed::to_fs)?;
+        let (hx, _) = open_file(dir, &entry.name, Share::All).map_err(Failed::to_fs)?;
         match nt::open(
             Some(dir),
             a,

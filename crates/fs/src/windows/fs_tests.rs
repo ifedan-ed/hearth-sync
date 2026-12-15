@@ -432,3 +432,113 @@ fn a_half_made_swap_is_repaired_before_the_first_call() {
         b"download"
     );
 }
+
+#[test]
+fn finding_2_a_repair_that_fails_at_the_first_call_is_tried_again_at_the_next() {
+    let (d, mut fs) = scratch();
+    let root = d.path().join("root");
+    let tmp = root.join(".hearthsync").join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    // A process died after step 2: the person's file `b` also named 9,
+    // the download under its swap name.
+    std::fs::write(root.join("b"), b"O").unwrap();
+    std::fs::hard_link(root.join("b"), tmp.join("9")).unwrap();
+    std::fs::write(tmp.join("9.swapping"), b"N").unwrap();
+    // A scanner holds the link without sharing deletion: the repair
+    // cannot remove it now.
+    let scanner = OpenOptions::new().read(true).share_mode(1).open(tmp.join("9")).unwrap();
+    assert!(fs.stat(&p(&["b"])).is_err(), "the repair could not finish");
+    drop(scanner);
+    // The next call repairs, before anything else.
+    assert!(fs.stat(&p(&["b"])).unwrap().is_some());
+    assert_eq!(fs.read(&p(&[".hearthsync", "tmp", "9"]), 0, 9).unwrap(), b"N");
+    assert_eq!(std::fs::read(root.join("b")).unwrap(), b"O");
+    assert!(!tmp.join("9.swapping").exists());
+}
+
+/// The text form of an item's owner and access list.
+fn sddl(path: &Path) -> String {
+    let f = OpenOptions::new()
+        .access_mode(0x0002_0000) // READ_CONTROL
+        .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+        .open(path)
+        .unwrap();
+    super::nt::sddl_of(&std::os::windows::io::OwnedHandle::from(f))
+}
+
+#[test]
+fn finding_5_a_download_takes_the_permissions_of_the_folder_it_lands_in() {
+    let (d, mut fs) = scratch();
+    let root = d.path().join("root");
+    fs.mkdir(&p(&[".hearthsync"])).unwrap();
+    fs.mkdir(&p(&[".hearthsync", "tmp"])).unwrap();
+    fs.mkdir(&p(&["narrow"])).unwrap();
+    // The person narrows the folder: inheritance cut, the user alone.
+    let user = std::env::var("USERNAME").unwrap();
+    run(
+        "icacls",
+        &[root.join("narrow").to_str().unwrap(), "/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")],
+    );
+    let narrow = sddl(&root.join("narrow"));
+    // A new file lands there from the temporary folder.
+    write(&mut fs, &p(&[".hearthsync", "tmp", "1"]), b"new");
+    fs.rename_noreplace(&p(&[".hearthsync", "tmp", "1"]), &p(&["narrow", "new.txt"])).unwrap();
+    // A file there is replaced by a download.
+    std::fs::write(root.join("narrow").join("old.txt"), b"old").unwrap();
+    write(&mut fs, &p(&[".hearthsync", "tmp", "2"]), b"replacing");
+    fs.exchange(&p(&[".hearthsync", "tmp", "2"]), &p(&["narrow", "old.txt"])).unwrap();
+    // Each has the one entry the folder hands down, inherited, and none
+    // of the root's.
+    let made_there = {
+        std::fs::write(root.join("narrow").join("made-there.txt"), b"x").unwrap();
+        sddl(&root.join("narrow").join("made-there.txt"))
+    };
+    let acl = |s: &str| s.split_once("D:").map(|(_, d)| d.to_string()).unwrap();
+    for f in ["new.txt", "old.txt"] {
+        assert_eq!(
+            acl(&sddl(&root.join("narrow").join(f))),
+            acl(&made_there),
+            "{f} (the folder: {narrow})"
+        );
+    }
+}
+
+/// A file's short (8.3) name, as Windows gives it.
+fn short_name(path: &Path) -> Option<String> {
+    let out = Command::new("cmd")
+        .args(["/c", "for", "%I", "in", &format!("(\"{}\")", path.display()), "do", "@echo", "%~snxI"])
+        .output()
+        .unwrap();
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let long = path.file_name().unwrap().to_string_lossy().into_owned();
+    (!s.is_empty() && s != long).then_some(s)
+}
+
+#[test]
+fn finding_6_a_short_name_never_reaches_another_file() {
+    // Short names on for this volume (the system drive has them by
+    // default; the runner's work drive is set so for the test).
+    let (d, mut fs) = scratch();
+    let root = d.path().join("root");
+    std::fs::write(root.join("Report for 2026.txt"), b"the person's").unwrap();
+    std::fs::create_dir(root.join("A folder with a long name")).unwrap();
+    let Some(short) = short_name(&root.join("Report for 2026.txt")) else {
+        panic!("this volume makes no short names: run `fsutil 8dot3name set <drive> 0` first");
+    };
+    let short_dir = short_name(&root.join("A folder with a long name")).unwrap();
+    println!("short names: {short}, {short_dir}");
+    // Nothing is at the short name for the engine; it cannot be made.
+    assert_eq!(fs.stat(&p(&[&short])).unwrap(), None);
+    assert_eq!(fs.create(&p(&[&short])), Err(FsError::NameNotHoldable));
+    assert_eq!(fs.mkdir(&p(&[&short])), Err(FsError::NameNotHoldable));
+    assert_eq!(fs.read(&p(&[&short]), 0, 9), Err(FsError::NotFound));
+    write(&mut fs, &p(&["x"]), b"x");
+    assert_eq!(fs.rename_noreplace(&p(&["x"]), &p(&[&short])), Err(FsError::NameNotHoldable));
+    // A folder reached by its short name is not entered.
+    assert_eq!(fs.stat(&p(&[&short_dir, "anything"])).unwrap(), None);
+    assert_eq!(fs.list_dir(&p(&[&short_dir])), Err(FsError::NotFound));
+    // The long names are as before.
+    assert!(fs.stat(&p(&["Report for 2026.txt"])).unwrap().is_some());
+    assert_eq!(std::fs::read(root.join("Report for 2026.txt")).unwrap(), b"the person's");
+}
+

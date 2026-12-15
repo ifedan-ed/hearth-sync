@@ -203,6 +203,14 @@ enum Woken {
     Failed,
 }
 
+impl Drop for State {
+    /// The read under way is cancelled and waited for before the buffer
+    /// and the record are freed (finding 3 of the review of 2026-12-15).
+    fn drop(&mut self) {
+        self.disarm();
+    }
+}
+
 /// What the system is asked to tell: names made, removed and renamed,
 /// files and folders, sizes, writes, attributes and creation times.
 const FILTER: u32 = FILE_NOTIFY_CHANGE_FILE_NAME
@@ -222,7 +230,8 @@ impl State {
         // SAFETY: `dir` is open for overlapped listing; the buffer and the
         // overlapped record are ours and stay at their addresses, unread
         // and unmoved, until the read is done or cancelled and waited for
-        // (`armed` says so; `disarm` waits). The bytes-returned pointer is
+        // (`armed` says so; `disarm` waits, and `State`'s drop calls it on
+        // every way the state ends, an unwinding panic included). The bytes-returned pointer is
         // null, as an overlapped call allows; no completion routine.
         let ok = unsafe {
             ReadDirectoryChangesW(
@@ -383,6 +392,18 @@ impl State {
                 .map(names::from_wide)
                 .collect();
             if !Self::is_engines(&parts) && !parts.is_empty() {
+                // A record may carry an item's short (8.3) name (the
+                // system's documented behaviour): read as the long names
+                // the engine knows, or, where that cannot be done (the
+                // item is gone), everything is scanned (finding 6).
+                let Some(parts) = self.long_names(parts) else {
+                    (self.sink)(WatchEvent::Overflow);
+                    if rec.NextEntryOffset == 0 {
+                        break;
+                    }
+                    at += rec.NextEntryOffset as usize;
+                    continue;
+                };
                 match rec.Action {
                     FILE_ACTION_RENAMED_OLD_NAME => renamed_from = Some(parts.clone()),
                     FILE_ACTION_RENAMED_NEW_NAME => {
@@ -400,6 +421,45 @@ impl State {
             }
             at += rec.NextEntryOffset as usize;
         }
+    }
+
+    /// The path with every component that may be a short name read as
+    /// its item's long name (the item's last component, which may be
+    /// gone, only where it is there); none when a folder on the way
+    /// cannot be read so.
+    fn long_names(&self, parts: Vec<LocalName>) -> Option<Vec<LocalName>> {
+        let shorts = parts.iter().any(|p| {
+            super::names::to_wide(p).is_ok_and(|w| super::names::may_be_short_name(&w))
+        });
+        if !shorts {
+            return Some(parts);
+        }
+        let mut out = Vec::with_capacity(parts.len());
+        let mut at: Option<OwnedHandle> = None;
+        let last = parts.len() - 1;
+        for (i, p) in parts.into_iter().enumerate() {
+            let w = super::names::to_wide(&p).ok()?;
+            let opened = super::nt::open(
+                Some(at.as_ref().unwrap_or(&self.dir)),
+                &w,
+                FILE_LIST_DIRECTORY | 0x80, // FILE_READ_ATTRIBUTES
+                super::nt::Share::All,
+                super::nt::Disposition::Open,
+                super::nt::Kind::Any,
+            );
+            match opened {
+                Ok(h) => {
+                    out.push(names::from_wide(&super::nt::own_name(&h).ok()?));
+                    at = Some(h);
+                }
+                // The last item may be gone (a removal, a rename's old
+                // name): its folder is what is hinted, so its own name as
+                // told will do unless it may be short.
+                Err(_) if i == last && !super::names::may_be_short_name(&w) => out.push(p),
+                Err(_) => return None,
+            }
+        }
+        Some(out)
     }
 
     /// Whether a changed path is in the engine's own folder at the root.

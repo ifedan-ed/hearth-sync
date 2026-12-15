@@ -212,17 +212,20 @@ impl WindowsFs {
     fn open_root(&mut self) -> FsResult<&OwnedHandle> {
         let now = open_folder(&self.root).map_err(|_| FsError::RootUnavailable)?;
         let (at_path, _) = Self::identity_of(&now).ok_or(FsError::RootUnavailable)?;
-        let fresh = if let Some((held, id)) = &self.held {
+        if let Some((held, id)) = &self.held {
             let (ours, removing) = Self::identity_of(held).ok_or(FsError::RootUnavailable)?;
             if removing || ours != *id || at_path != *id {
                 return Err(FsError::RootUnavailable);
             }
-            false
         } else {
             self.held = Some((now, at_path));
-            true
-        };
-        if fresh || self.repair_due {
+            // A root newly taken is repaired before anything else is
+            // done; only a repair that finished clears this (finding 2 of
+            // the review of 2026-12-15: one that failed was never tried
+            // again).
+            self.repair_due = true;
+        }
+        if self.repair_due {
             self.repair_tmp()?;
         }
         Ok(&self.held.as_ref().ok_or(FsError::RootUnavailable)?.0)
@@ -289,6 +292,13 @@ impl WindowsFs {
                 Kind::Folder,
             )
             .map_err(Status::to_fs)?;
+            // A folder reached by its short name is not the folder the
+            // engine named (finding 6): nothing is there.
+            if names::may_be_short_name(&name)
+                && !names::same_name(&nt::own_name(&next).map_err(Status::to_fs)?, &name)
+            {
+                return Err(FsError::NotFound);
+            }
             let tag: nt::TagInfo =
                 nt::query(&next, nt::FILE_ATTRIBUTE_TAG_INFORMATION).map_err(Status::to_fs)?;
             let id: nt::IdInfo =
@@ -317,6 +327,9 @@ impl WindowsFs {
     /// reparse point of any kind).
     fn open_file(&mut self, path: &LocalPath, access: u32) -> FsResult<File> {
         let (parent, name) = self.parent_of(path, false)?;
+        if Self::alias(&parent, &name)? {
+            return Err(FsError::NotFound);
+        }
         let h = nt::open(
             Some(&parent),
             &name,
@@ -366,6 +379,13 @@ impl WindowsFs {
             Kind::Any,
         ) {
             Ok(h) => {
+                // A name that reaches an item only as its short name is no
+                // name of the engine's: nothing is there (finding 6).
+                if names::may_be_short_name(name)
+                    && !names::same_name(&nt::own_name(&h).map_err(Status::to_fs)?, name)
+                {
+                    return Ok(None);
+                }
                 let w = item_of(&h).map_err(Status::to_fs)?;
                 Ok(Some(Self::meta(&w, root_serial)))
             }
@@ -534,6 +554,9 @@ impl Fs for WindowsFs {
     fn create(&mut self, path: &LocalPath) -> FsResult<()> {
         let (parent, name) = self.parent_of(path, false)?;
         let name = reachable(name)?;
+        if Self::alias(&parent, &name)? {
+            return Err(FsError::NameNotHoldable);
+        }
         let h = nt::open(
             Some(&parent),
             &name,
@@ -604,6 +627,14 @@ impl Fs for WindowsFs {
         let (fdir, fname) = self.parent_of(from, false)?;
         let (tdir, tname) = self.parent_of(to, false)?;
         let tname = reachable(tname)?;
+        if Self::alias(&tdir, &tname)? {
+            return Err(FsError::NameNotHoldable);
+        }
+        // A download leaving the engine's temporary folder for its place
+        // takes the permissions a file made there gets (finding 5).
+        if in_tmp(from) && !in_tmp(to) {
+            Self::inherit_in(&fdir, &fname, &tdir).map_err(Status::to_fs)?;
+        }
         let h = nt::open(
             Some(&fdir),
             &fname,
@@ -632,7 +663,13 @@ impl Fs for WindowsFs {
         }
         let (adir, aname) = self.parent_of(a, false)?;
         let (bdir, bname) = self.parent_of(b, false)?;
-        swap::exchange(&adir, &aname, &bdir, &bname).map_err(|f| {
+        if Self::alias(&bdir, &bname)? {
+            return Err(FsError::NotFound);
+        }
+        // The download takes the permissions a file made in `b`'s folder
+        // gets there, before it takes any other name (finding 5).
+        let inherit = || Self::inherit_in(&adir, &aname, &bdir);
+        swap::exchange(&adir, &aname, &bdir, &bname, Some(&inherit)).map_err(|f| {
             if matches!(f, swap::Failed::LeftForRepair(_)) {
                 self.repair_due = true;
             }
@@ -643,6 +680,9 @@ impl Fs for WindowsFs {
     fn mkdir(&mut self, path: &LocalPath) -> FsResult<()> {
         let (parent, name) = self.parent_of(path, false)?;
         let name = reachable(name)?;
+        if Self::alias(&parent, &name)? {
+            return Err(FsError::NameNotHoldable);
+        }
         let h = nt::open(
             Some(&parent),
             &name,
@@ -705,6 +745,56 @@ impl Fs for WindowsFs {
 }
 
 impl WindowsFs {
+    /// Gives the file `name` in the open folder `dir` the access list a
+    /// file made in the open folder `to` gets there (`nt::take_folders_inheritance`).
+    fn inherit_in(dir: &OwnedHandle, name: &[u16], to: &OwnedHandle) -> Result<(), Status> {
+        let file = nt::open(
+            Some(dir),
+            name,
+            nt::WRITE_DAC | FILE_READ_ATTRIBUTES,
+            Share::All,
+            Disposition::Open,
+            Kind::NotFolder,
+        )?;
+        let folder = nt::open(
+            Some(to),
+            &[],
+            nt::READ_CONTROL | FILE_READ_ATTRIBUTES,
+            Share::All,
+            Disposition::Open,
+            Kind::Folder,
+        )?;
+        nt::take_folders_inheritance(&file, &folder)
+    }
+
+    /// Whether `name` in the open folder `dir` reaches an item only as
+    /// that item's short (8.3) name: NTFS opens an item by either name,
+    /// and the engine knows items by their long names alone (finding 6
+    /// of the review of 2026-12-15). False when nothing is there.
+    fn alias(dir: &OwnedHandle, name: &[u16]) -> FsResult<bool> {
+        if !names::may_be_short_name(name) {
+            return Ok(false);
+        }
+        let h = match nt::open(
+            Some(dir),
+            name,
+            FILE_READ_ATTRIBUTES,
+            Share::All,
+            Disposition::Open,
+            Kind::Any,
+        ) {
+            Ok(h) => h,
+            Err(st) => {
+                return match st.to_fs() {
+                    FsError::NotFound | FsError::NotAFolder => Ok(false),
+                    e => Err(e),
+                };
+            }
+        };
+        let long = nt::own_name(&h).map_err(Status::to_fs)?;
+        Ok(!names::same_name(&long, name))
+    }
+
     /// Up to `len` bytes from `offset` of an open file; fewer only at its
     /// end.
     fn read_file(f: &File, offset: u64, len: u64) -> FsResult<Vec<u8>> {

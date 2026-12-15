@@ -110,8 +110,8 @@ fn decode_one(b: &[u8]) -> Option<(u32, usize)> {
 /// The device names Win32 takes as devices in every folder, with or
 /// without an extension (`CON`, `con.txt`): a file of that name cannot be
 /// opened by its path in any Win32 program.
-const DEVICES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+const DEVICES: [&str; 24] = [
+    "CON", "CONIN$", "CONOUT$", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
@@ -145,6 +145,31 @@ pub(crate) fn win32_reachable(units: &[u16]) -> bool {
             })
         });
     !device
+}
+
+/// Whether two names are one name to NTFS's lookups: the same units, each
+/// compared through its simple upper case (a letter whose upper case is
+/// more than one letter, as `ß`, stays itself, as NTFS's table keeps it).
+pub(crate) fn same_name(a: &[u16], b: &[u16]) -> bool {
+    let up = |u: u16| -> u16 {
+        char::from_u32(u32::from(u))
+            .map(|c| {
+                let mut it = c.to_uppercase();
+                match (it.next(), it.next()) {
+                    (Some(one), None) => u16::try_from(u32::from(one)).unwrap_or(u),
+                    _ => u,
+                }
+            })
+            .unwrap_or(u)
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| up(*x) == up(*y))
+}
+
+/// Whether a name could be another item's short (8.3) name: NTFS makes
+/// one only for a long name that does not fit 8.3, always with a `~` in
+/// it, and never longer than 12 units.
+pub(crate) fn may_be_short_name(name: &[u16]) -> bool {
+    name.len() <= 12 && name.contains(&u16::from(b'~'))
 }
 
 #[cfg(test)]
@@ -198,6 +223,16 @@ mod tests {
             to_wide(&LocalName(halves.to_vec())),
             Err(FsError::NameNotHoldable)
         );
+    }
+
+    #[test]
+    fn one_name_to_ntfs() {
+        assert!(same_name(&w("Report.TXT"), &w("report.txt")));
+        assert!(!same_name(&w("REPORT~1.TXT"), &w("Report for 2026.txt")));
+        assert!(!same_name(&w("stra\u{df}e"), &w("STRASSE")));
+        assert!(may_be_short_name(&w("REPORT~1.TXT")));
+        assert!(!may_be_short_name(&w("a-long~name-of-more.txt")));
+        assert!(!may_be_short_name(&w("plain.txt")));
     }
 
     #[test]

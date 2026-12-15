@@ -94,23 +94,42 @@ fn a_folder_renamed_in_the_quiet_period_is_hinted_at_its_new_path() {
 }
 
 #[test]
-fn many_changes_at_once_are_hinted_or_told_as_lost() {
-    // Thousands of names made faster than the watcher reads: every folder
-    // is hinted, or the loss is told (`Overflow`); never silence.
+fn changes_the_system_could_not_keep_are_told_as_lost_and_the_watch_goes_on() {
+    // The sink blocks at the first hint, as a slow host would: the
+    // watcher reads no changes meanwhile, so the system's own buffer of
+    // them (as large as the watcher's, 64 KiB) fills with the names made
+    // here and the system drops the rest. That loss must be told
+    // (`Overflow`), and a change after it hinted: the watch went on
+    // (finding 4 of the review of 2026-12-15).
     let d = tempfile::tempdir().unwrap();
-    let (_w, rx) = start(d.path());
-    for i in 0..5000 {
-        std::fs::write(
-            d.path().join(format!("file-with-a-long-name-{i:05}.txt")),
-            b"x",
-        )
-        .unwrap();
+    std::fs::create_dir(d.path().join("after")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
+    let _w = Watcher::start(
+        d.path(),
+        fast(),
+        Box::new(move |e| {
+            if let Some(r) = release_rx.lock().unwrap().take() {
+                let _ = r.recv();
+            }
+            let _ = tx.send(e);
+        }),
+    )
+    .unwrap();
+    std::fs::write(d.path().join("first.txt"), b"x").unwrap();
+    // The first hint is due after the quiet time; then the sink blocks.
+    std::thread::sleep(Duration::from_millis(400));
+    for i in 0..4000 {
+        let name = format!("a-name-long-enough-to-fill-the-buffer-quickly-{i:05}.txt");
+        std::fs::write(d.path().join(name), b"x").unwrap();
     }
+    release_tx.send(()).unwrap();
     let told = told_within(&rx, Duration::from_secs(3));
-    assert!(
-        told.contains(&WatchEvent::Folder(p(&[]))) || told.contains(&WatchEvent::Overflow),
-        "{told:?}"
-    );
+    assert!(told.contains(&WatchEvent::Overflow), "{:?}", &told[..told.len().min(5)]);
+    std::fs::write(d.path().join("after").join("f.txt"), b"x").unwrap();
+    let told = told_within(&rx, Duration::from_secs(2));
+    assert!(told.contains(&WatchEvent::Folder(p(&["after"]))), "{told:?}");
 }
 
 #[test]

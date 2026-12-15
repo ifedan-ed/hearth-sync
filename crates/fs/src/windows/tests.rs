@@ -53,7 +53,7 @@ impl Scene {
 
     fn swap(&self) -> Result<(), Failed> {
         let dir = open_folder(self.dir.path()).unwrap();
-        swap::exchange(&dir, &w("a"), &dir, &w("b"))
+        swap::exchange(&dir, &w("a"), &dir, &w("b"), None)
     }
 
     fn repair(&self) -> usize {
@@ -98,7 +98,7 @@ fn the_swap_works_between_two_folders() {
     fs::rename(s.at("a"), s.at("tmp").join("a")).unwrap();
     let tmp = open_folder(&s.at("tmp")).unwrap();
     let dir = open_folder(s.dir.path()).unwrap();
-    swap::exchange(&tmp, &w("a"), &dir, &w("b")).unwrap();
+    swap::exchange(&tmp, &w("a"), &dir, &w("b"), None).unwrap();
     assert_eq!(fs::read(s.at("tmp").join("a")).unwrap(), b"O");
     assert_eq!(s.content("b"), b"N");
 }
@@ -297,7 +297,7 @@ fn killed_after(step: u32, dir: &Path) {
 fn child_swap() {
     let dir = PathBuf::from(std::env::var_os("HEARTH_SWAP_DIR").unwrap());
     let folder = open_folder(&dir).unwrap();
-    let _ = swap::exchange(&folder, &w("a"), &folder, &w("b"));
+    let _ = swap::exchange(&folder, &w("a"), &folder, &w("b"), None);
     // Not reached when the crash point fired.
     std::process::exit(0);
 }
@@ -380,3 +380,86 @@ fn the_status_table_names_what_the_engine_acts_on() {
     assert!(nt::NOT_SUPPORTED.is_not_offered());
     assert!(matches!(nt::Status(-1).to_fs(), FsError::Io(_)));
 }
+
+/// The swap with `act` done after step 2 (the test's pause point), on
+/// this thread.
+fn swap_with_act_after_link(s: &Scene, act: impl Fn() + 'static) -> Result<(), Failed> {
+    swap::PAUSE.with(|p| {
+        *p.borrow_mut() = Some(Box::new(move |step| {
+            if step == 2 {
+                act();
+            }
+        }));
+    });
+    let r = s.swap();
+    swap::PAUSE.with(|p| *p.borrow_mut() = None);
+    r
+}
+
+#[test]
+fn finding_1_a_save_that_renames_the_persons_file_away_during_the_swap_is_refused() {
+    // An editor's save: the old file renamed to a backup name, the new
+    // one written at the name. While the swap holds `b` (step 0 to the end
+    // of step 2) the rename is refused, so no new file can stand at `b`
+    // when step 3 takes the name.
+    let s = Arc::new(Scene::new(b"N", b"O"));
+    let refused = Arc::new(AtomicBool::new(false));
+    let (s2, r2) = (Arc::clone(&s), Arc::clone(&refused));
+    swap_with_act_after_link(&s, move || {
+        match fs::rename(s2.at("b"), s2.at("b.bak")) {
+            Err(_) => r2.store(true, Ordering::SeqCst),
+            Ok(()) => fs::write(s2.at("b"), b"P").unwrap(),
+        }
+    })
+    .unwrap();
+    assert!(refused.load(Ordering::SeqCst), "the rename of b went through during the swap");
+    assert_eq!((s.content("a"), s.content("b")), (b"O".to_vec(), b"N".to_vec()));
+    assert_eq!(s.names(), ["a", "b"]);
+}
+
+#[test]
+fn finding_1_a_file_renamed_onto_the_persons_name_during_the_swap_is_refused() {
+    // A POSIX rename (std's) of another file onto `b` during the swap.
+    let s = Arc::new(Scene::new(b"N", b"O"));
+    fs::write(s.at("p"), b"P").unwrap();
+    let refused = Arc::new(AtomicBool::new(false));
+    let (s2, r2) = (Arc::clone(&s), Arc::clone(&refused));
+    swap_with_act_after_link(&s, move || {
+        if fs::rename(s2.at("p"), s2.at("b")).is_err() {
+            r2.store(true, Ordering::SeqCst);
+        }
+    })
+    .unwrap();
+    assert!(refused.load(Ordering::SeqCst), "a file took b during the swap");
+    // Nothing lost: P is still at its own name, O at a, N at b.
+    assert_eq!(s.content("p"), b"P");
+    assert_eq!((s.content("a"), s.content("b")), (b"O".to_vec(), b"N".to_vec()));
+}
+
+#[test]
+fn finding_1_a_program_that_holds_the_file_sharing_deletion_may_still_write_it_during_the_swap() {
+    let s = Arc::new(Scene::new(b"N", b"O"));
+    let held = OpenOptions::new()
+        .write(true)
+        .share_mode(SHARE_READ | SHARE_WRITE | SHARE_DELETE)
+        .open(s.at("b"))
+        .unwrap();
+    let held = std::cell::RefCell::new(Some(held));
+    let wrote = Arc::new(AtomicBool::new(false));
+    let w2 = Arc::clone(&wrote);
+    let held = std::rc::Rc::new(held);
+    let h2 = std::rc::Rc::clone(&held);
+    swap_with_act_after_link(&s, move || {
+        if let Some(f) = h2.borrow_mut().as_mut() {
+            f.write_all(b"o").unwrap();
+            w2.store(true, Ordering::SeqCst);
+        }
+    })
+    .unwrap();
+    drop(held.borrow_mut().take());
+    assert!(wrote.load(Ordering::SeqCst));
+    // The write landed in the file taken out, now at the temporary name.
+    assert_eq!(s.content("a"), b"o");
+    assert_eq!(s.content("b"), b"N");
+}
+
