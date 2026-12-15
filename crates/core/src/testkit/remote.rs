@@ -1770,6 +1770,41 @@ impl FakeRemote {
         out
     }
 
+    /// Every current folder of the listed mounts below a mount's own
+    /// folder, by its path in the person's tree (`a/b`): what `files`
+    /// cannot show, an empty folder among them.
+    #[must_use]
+    pub fn folders(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for e in self.entries.values() {
+            if e.kind != Kind::Folder || e.parent.is_none() || !self.alive(e.id) {
+                continue;
+            }
+            let Some(m) = self.mount_of(e.id).map(|m| &self.mounts[m]) else {
+                continue;
+            };
+            if !m.listed {
+                continue;
+            }
+            let mut parts = vec![e.name.clone()];
+            let mut cur = e.parent;
+            while let Some(p) = cur {
+                let pe = &self.entries[&p];
+                if pe.parent.is_none() {
+                    break;
+                }
+                parts.push(pe.name.clone());
+                cur = pe.parent;
+            }
+            if !m.path.is_empty() {
+                parts.push(m.path.clone());
+            }
+            parts.reverse();
+            out.insert(parts.join("/"));
+        }
+        out
+    }
+
     /// Every content Hearth holds now: its files, the versions of its
     /// entries (in place or in the trash) and the trash (I1).
     #[must_use]

@@ -3254,8 +3254,16 @@ impl<S: Store> Engine<S> {
         let mut b: Batch = Vec::new();
         let aside = match (old_meta, t.aside.clone()) {
             (None, Some(a)) => {
-                // Resumed after a crash between the conflict copy's rename
-                // and the commit: the scanner finds the copy as a new file.
+                // Resumed after a cut between the conflict copy's rename
+                // and its record (a stop, or a flush that failed): the
+                // row names the copy's place, written before the rename,
+                // so the record is finished from it
+                // (`conflict_copy_record_after_a_cut`). Left to the
+                // scanner, the copy was found as a new file and went up,
+                // but no conflict was recorded for the version that lost
+                // (I9; found by the cut matrix once it compared the
+                // conflicts).
+                b.extend(self.conflict_copy_record_after_a_cut(env, &op, &l, &a)?);
                 if let Some(p) = l.parent {
                     self.scan_queue.entry(p).or_insert(false);
                 }
@@ -3370,6 +3378,78 @@ impl<S: Store> Engine<S> {
             Err(e) => return fail(Fail::fs(&e)),
         }
         Ok(Outcome::Done(b))
+    }
+
+    /// The record of a replaced file's conflict copy whose rename to
+    /// `place` was made and whose record a cut lost: the copy's node (the
+    /// one a read gave it meanwhile, or a new one with the copy's picture
+    /// as the disk shows it now) and the conflict's row, as the uncut step
+    /// writes them. Nothing when the copy is not there any more (the
+    /// person took it away: there is no copy to record), or when the
+    /// conflict is recorded already.
+    fn conflict_copy_record_after_a_cut(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        l: &LocalRow,
+        place: &LocalPath,
+    ) -> EngineResult<Batch> {
+        let (Some(parent), Some(held)) = (l.parent, place.file_name().cloned()) else {
+            return Ok(Vec::new());
+        };
+        let Some(name) = held.as_str().map(to_nfc) else {
+            return Ok(Vec::new());
+        };
+        if self
+            .store
+            .conflicts()?
+            .iter()
+            .any(|c| c.node == op.node && c.name == name)
+        {
+            return Ok(Vec::new());
+        }
+        let found = match self.outside(env)?.fs.stat(place) {
+            Ok(Some(m)) if m.kind == crate::fs::EntryKind::File => m,
+            _ => return Ok(Vec::new()),
+        };
+        let hash = read_hash(self.outside(env)?, place, found.size, self.cfg.range_size).ok();
+        let key = key_of_str(&name, &self.cfg.volume);
+        let mut b = Vec::new();
+        let copy = if let Some(read) = self.store.local_child_by_key(parent, &key)? {
+            read
+        } else {
+            let copy = self.alloc_node();
+            let Some(rec) = self.rec(op.node)? else {
+                return Ok(Vec::new());
+            };
+            b.push(Write::PutNode(copy, rec.mount));
+            b.push(Write::PutLocal(LocalRow {
+                node: copy,
+                parent: Some(parent),
+                name: held,
+                key,
+                kind: Kind::File,
+                file_id: found.file_id,
+                size: found.size,
+                mtime_ns: found.mtime_ns,
+                ctime_ns: found.ctime_ns,
+                exec: found.exec,
+                hash,
+                birth_ns: found.birth_ns,
+            }));
+            b.push(Write::MarkDirty(copy));
+            copy
+        };
+        let id = self.alloc_conflict();
+        b.push(Write::PutConflict(ConflictRow {
+            id,
+            node: op.node,
+            copy,
+            hash,
+            name,
+            at_ns: env.clock.now_ns(),
+        }));
+        Ok(b)
     }
 
     /// The pictures' change when a download is in place: the new file's
@@ -5797,6 +5877,38 @@ impl<S: Store> Engine<S> {
         let Some(r) = rec.remote.clone() else {
             return fail(Fail::replan());
         };
+        // The rename was asked for before and its record was lost (a stop
+        // between Hearth's answer and the batch that records it), and
+        // Hearth holds the entry under the copy's name, which the row
+        // names: by this step's own request, whose answer or whose echo
+        // in the feed put it into the picture. The record is finished
+        // from the row. Without it the file stood under its conflict
+        // copy's name on every device and no conflict was recorded for
+        // it (I9; found by the cut matrix once it compared the
+        // conflicts).
+        if let Some(asked) = &op.target_name
+            && r.name == *asked
+        {
+            let mut b = Vec::new();
+            let recorded = self
+                .store
+                .conflicts()?
+                .iter()
+                .any(|c| c.copy == op.node && c.name == *asked);
+            if !recorded {
+                let cid = self.alloc_conflict();
+                b.push(Write::PutConflict(ConflictRow {
+                    id: cid,
+                    node: op.node,
+                    copy: op.node,
+                    hash: r.hash,
+                    name: asked.clone(),
+                    at_ns: env.clock.now_ns(),
+                }));
+            }
+            b.push(Write::MarkDirty(op.node));
+            return Ok(Outcome::Done(b));
+        }
         let (Some(parent), Some(cond)) = (r.parent.clone(), file_condition(op.condition.as_ref()))
         else {
             return fail(Fail::replan());
@@ -5831,6 +5943,15 @@ impl<S: Store> Engine<S> {
         let Some(name) = name else {
             return fail(Fail::new(Failure::Retry { after_s: None }));
         };
+        // The copy's name goes into the row before the request, as a
+        // step aside on the disk writes it before its rename: the row is
+        // durable before the request leaves (`outside`), and says after a
+        // cut what this step asked Hearth for.
+        if op.target_name.as_deref() != Some(name.as_str()) {
+            let mut named = op.clone();
+            named.target_name = Some(name.clone());
+            self.commit(vec![Write::PutOp(named)])?;
+        }
         let req = MoveRequest {
             parent,
             name: name.clone(),
