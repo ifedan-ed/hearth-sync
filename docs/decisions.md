@@ -2,6 +2,44 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-15: every act on the disk is cut on purpose; a step aside names its copy in the journal first (branch engine-cuts)
+
+The plan's second piece (docs/plans/engine-reliable.md). E90 was found
+when a random seed happened to stop a device between a rename and its
+record. Every such point is now visited on purpose
+(`tests::cut_matrix`): for each way the engine changes the disk, on
+each kind of volume, the scene runs uncut, then once for every call of
+the disk with that call failing (the same engine going on, and a new
+one started), and once for every write to the store with the engine
+stopped there. Each run must end as the uncut run: the same files on
+both sides, nothing more listed, and no request that removes, moves or
+makes anything on Hearth beyond the uncut run's.
+
+- The rule the matrix holds the engine to: an act of the engine's own
+  is known again by its row in the journal, never by what a read makes
+  of the disk afterwards. A new step that changes the disk and records
+  afterwards gets a scene there.
+- What it found beyond E90: a step aside (a conflict copy's rename) cut
+  after its rename. Its row named no target, so the read after the cut
+  took the copy for an item the person had renamed, and the step tried
+  again renamed it a second time: the copy ended under a second name
+  (`... 2`) and no conflict was recorded. Nothing was lost. The copy's
+  name is now written into the operation's row before the rename
+  (`op_aside_local`; the row's target), the step finishes the record
+  from it (`aside_already_made`), a start and a resync keep such an
+  operation (`start_recover`, `begun_on_disk`), and the read's journal
+  rule knows it (`moved_here_by_the_journal`).
+- Rejected: a new operation state for "renaming". The target columns
+  were unused by this kind; a state would need a schema version and
+  says no more.
+- The cost: one more batch per conflict copy made on the device (the
+  row with its name, durable before the rename as every row is before a
+  call outside). Conflict copies are rare; no figure of
+  docs/performance.md moves.
+- The matrix's volumes are the fake disk's: with and without birth
+  times (numbers reused), and the two that fold case. What a real disk
+  answers is the real-disk tests' part (crates/fs), not this one's.
+
 ## 2026-12-15: the journal is the witness of the engine's own renames (E90, branch engine-reliable)
 
 A rename the engine makes on the disk and the batch that records it are

@@ -1031,6 +1031,15 @@ identity; and the step itself, finding the old name empty and the item
 at the target, finishes the record. Left to identity alone, an empty
 folder on a volume without birth times read as deleted and made anew,
 and was deleted on Hearth (E90; `tests/e90_own_move_after_a_stop.rs`).
+A step aside (a conflict copy's rename) follows the same rule: the
+copy's name is written into its row before the rename, and the step
+after a cut finishes the record from the row (`aside_already_made`).
+
+Every act on the disk is cut on purpose (`tests/cut_matrix.rs`): each
+way the engine changes the disk, on each kind of volume, with every
+call of the disk failing in turn and with the engine stopped at every
+write to the store, must end as the uncut run ends. A new step that
+changes the disk and records afterwards gets a scene there.
 
 Remote writes cannot be written without a condition: the request types
 of the `Remote` trait have no "unconditional" form (I3 by the compiler).

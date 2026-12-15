@@ -71,8 +71,9 @@
 //! (4).
 //!
 //! The engine's own rename is never judged as the person's act: a folder
-//! found at the target of a move on the disk that is in the journal,
-//! under the moved folder's number, is that folder where the readings
+//! found at the target of a move on the disk that is in the journal (or
+//! of a step aside begun), under the moved folder's number, is that
+//! folder where the readings
 //! cannot prove identity (`moved_here_by_the_journal`, E90). The row was
 //! durable before the rename, so it is the witness a read lacks after a
 //! stop or a failed call between the rename and its record.
@@ -882,9 +883,7 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             let found_at = path.join(&e.name);
-            if let Some(c) =
-                self.find_moved(env, dir, (key, &found_at), &e.meta, *kind, &seen)?
-            {
+            if let Some(c) = self.find_moved(env, dir, (key, &found_at), &e.meta, *kind, &seen)? {
                 claimed[i] = Some(c);
                 seen.insert(c);
                 self.leave_missing(c, &mut batch)?;
@@ -1342,7 +1341,9 @@ impl<S: Store> Engine<S> {
 
     /// Whether the folder found under the known folder `l`'s number, at
     /// the name `found` of folder `dir`, is `l` moved there by the engine
-    /// itself: a move on the disk in the journal takes `l`'s node to that
+    /// itself: a move on the disk in the journal, or a step aside whose
+    /// rename was begun (its row names the copy's name from then on,
+    /// `op_aside_local`), takes `l`'s node to that
     /// folder and that name, and the folder is the pictured one by the
     /// look every finished rename of the engine's is given
     /// (`folder_known_here`, as `is_the_pictured_item_after_its_rename`).
@@ -1377,8 +1378,10 @@ impl<S: Store> Engine<S> {
         }
         let (key, path) = found;
         let named = self.store.ops_of_node(l.node)?.iter().any(|op| {
-            op.kind == crate::tree::OpKind::MoveLocal
-                && op.target_parent == Some(dir)
+            matches!(
+                op.kind,
+                crate::tree::OpKind::MoveLocal | crate::tree::OpKind::ConflictAsideLocal
+            ) && op.target_parent == Some(dir)
                 && op
                     .target_name
                     .as_ref()

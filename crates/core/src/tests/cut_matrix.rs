@@ -1,0 +1,464 @@
+//! Every act of the engine's own on the disk, cut at every call
+//! (docs/plans/engine-reliable.md, piece 2).
+//!
+//! The engine follows a change of Hearth's by acting on the disk: a
+//! rename, a folder made or removed, a file taken away, a download put
+//! in place. Each act is several calls of the disk and one record, and
+//! any call may fail, or the engine may stop right after it. A fault at
+//! one such point used to be found only when a random seed happened to
+//! land on it (E90 was found at seed 93806). Here each point is visited
+//! on purpose.
+//!
+//! For every scene, on every kind of volume: the scene is run once
+//! uncut, which says how many calls of the disk it takes and how it
+//! ends. Then it is run again once for every one of those calls, with
+//! that call failing, both with the same engine going on (the watcher
+//! telling of what the engine itself did) and with a new engine started
+//! on the store. A second test stops the engine inside a step instead:
+//! for every write to its store that the uncut run made, the scene is
+//! run with that write failing (the step ends there, whatever it had
+//! already done on the disk, and its record is lost), and a new engine
+//! is started on the store, once as after a process killed and once as
+//! after a power cut (the disk and the store lose what was not flushed). Every such run must end as the uncut run
+//! ended:
+//!
+//! - Hearth holds the same files and the device the same files;
+//! - nothing is listed that the uncut run did not list;
+//! - no request that removes or moves anything on Hearth, and no folder
+//!   made there, that the uncut run did not send: an act of the engine's
+//!   own is never read as the person's (the journal is its witness).
+//!
+//! The volumes are the ones whose answers differ for these acts: with
+//! birth times and without (freed numbers handed out again on both, as
+//! ext4 and NFS do), and the two that take names as one regardless of
+//! case.
+
+use super::*;
+use crate::engine::Event;
+use crate::testkit::{Settled, run_to_idle};
+use crate::tree::ProblemKind;
+
+/// A kind of volume a scene runs on.
+#[derive(Clone, Copy, Debug)]
+struct Volume {
+    /// What it stands for, for a failure's text.
+    name: &'static str,
+    /// How it compares names.
+    rules: VolumeRules,
+    /// Whether it keeps birth times.
+    birth_times: bool,
+}
+
+/// The volumes of the matrix.
+const VOLUMES: [Volume; 4] = [
+    Volume {
+        name: "ext4",
+        rules: VolumeRules::LINUX,
+        birth_times: true,
+    },
+    Volume {
+        name: "nfs (no birth times)",
+        rules: VolumeRules::LINUX,
+        birth_times: false,
+    },
+    Volume {
+        name: "apfs",
+        rules: VolumeRules::MACOS,
+        birth_times: true,
+    },
+    Volume {
+        name: "ntfs",
+        rules: VolumeRules::WINDOWS,
+        birth_times: true,
+    },
+];
+
+/// One change of Hearth's that the engine follows on the disk, alone or
+/// beside a change of the person's.
+struct Scene {
+    /// What it is, for a failure's text.
+    name: &'static str,
+    /// The change, made after the first sync.
+    change: fn(&mut World),
+}
+
+/// The scenes: one for every way the engine changes the disk.
+const SCENES: [Scene; 15] = [
+    Scene {
+        name: "an empty folder moved into a share",
+        change: |w| w.remote.client_move(&["empty"], &["team", "sub", "moved"]),
+    },
+    Scene {
+        name: "a full folder moved into a share",
+        change: |w| w.remote.client_move(&["full"], &["team", "sub", "moved"]),
+    },
+    Scene {
+        name: "an empty folder moved inside home",
+        change: |w| w.remote.client_move(&["empty"], &["other", "moved"]),
+    },
+    Scene {
+        name: "a full folder renamed",
+        change: |w| w.remote.client_move(&["full"], &["renamed"]),
+    },
+    Scene {
+        name: "a file moved to another folder",
+        change: |w| {
+            w.remote
+                .client_move(&["full", "a.txt"], &["other", "a2.txt"]);
+        },
+    },
+    Scene {
+        name: "a folder renamed by case alone",
+        change: |w| w.remote.client_move(&["full"], &["FULL"]),
+    },
+    Scene {
+        name: "a file renamed by case alone",
+        change: |w| w.remote.client_move(&["full", "a.txt"], &["full", "A.txt"]),
+    },
+    Scene {
+        name: "a folder made, with a file in it",
+        change: |w| w.remote.client_write(&["new", "n.txt"], b"new file"),
+    },
+    Scene {
+        name: "a file replaced",
+        change: |w| {
+            w.remote
+                .client_write(&["full", "a.txt"], b"a, second version");
+        },
+    },
+    Scene {
+        name: "a file deleted",
+        change: |w| w.remote.client_delete(&["full", "a.txt"]),
+    },
+    Scene {
+        name: "a folder deleted with what it holds",
+        change: |w| w.remote.client_delete(&["full"]),
+    },
+    // The scenes below have the person's change beside Hearth's: the
+    // person's item steps aside as a conflict copy, or is looked at under
+    // a temporary name before anything replaces or removes it (R24).
+    Scene {
+        name: "a file edited on both sides",
+        change: |w| {
+            w.fs.write(&["full", "a.txt"], b"a, the person's version");
+            w.remote
+                .client_write(&["full", "a.txt"], b"a, second version");
+        },
+    },
+    Scene {
+        name: "a file edited here and deleted on Hearth",
+        change: |w| {
+            w.fs.write(&["full", "a.txt"], b"a, the person's version");
+            w.remote.client_delete(&["full", "a.txt"]);
+        },
+    },
+    Scene {
+        name: "a file made here where Hearth makes a folder",
+        change: |w| {
+            w.fs.write(&["clash"], b"the person's file");
+            w.remote
+                .client_write(&["clash", "in.txt"], b"in the folder");
+        },
+    },
+    Scene {
+        name: "a folder made here where Hearth makes a file",
+        change: |w| {
+            w.fs.write(&["clash", "mine.txt"], b"the person's file");
+            w.remote.client_write(&["clash"], b"Hearth's file");
+        },
+    },
+];
+
+/// The synced start of every scene: in home an empty folder, a folder
+/// with two files and another folder; a share with a folder in it.
+fn start(seed: u64, v: Volume) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, v.rules);
+    w.fs.reuse_freed_ids();
+    w.fs.birth_times = v.birth_times;
+    w.remote
+        .add_mount("team:1", "share", "team:1", "team", "ada");
+    w.remote.client_mkdir(&["team", "sub"]);
+    w.remote.client_mkdir(&["empty"]);
+    w.remote.client_mkdir(&["other"]);
+    w.remote
+        .client_write(&["full", "a.txt"], b"a, first version");
+    w.remote.client_write(&["full", "b.txt"], b"b");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// How a run ended, as far as the matrix compares it.
+#[derive(Debug, PartialEq, Eq)]
+struct End {
+    /// Hearth's files.
+    hearth: BTreeMap<String, Vec<u8>>,
+    /// The device's files.
+    device: BTreeMap<String, Vec<u8>>,
+    /// What is listed.
+    listed: Vec<(ProblemKind, String)>,
+    /// The requests sent since the change that remove, move or make
+    /// something on Hearth.
+    changes_sent: Vec<String>,
+}
+
+impl End {
+    /// Where another end differs from this one, in a few words.
+    fn difference(&self, got: &End) -> String {
+        let mut out = Vec::new();
+        if self.hearth != got.hearth {
+            out.push(format!(
+                "Hearth holds {:?}, not {:?}",
+                got.hearth.keys().collect::<Vec<_>>(),
+                self.hearth.keys().collect::<Vec<_>>()
+            ));
+        }
+        if self.device != got.device {
+            out.push(format!(
+                "the device holds {:?}, not {:?}",
+                got.device.keys().collect::<Vec<_>>(),
+                self.device.keys().collect::<Vec<_>>()
+            ));
+        }
+        if self.listed != got.listed {
+            out.push(format!("listed {:?}, not {:?}", got.listed, self.listed));
+        }
+        if self.changes_sent != got.changes_sent {
+            out.push(format!(
+                "sent {:?}, not {:?}",
+                got.changes_sent, self.changes_sent
+            ));
+        }
+        out.join("; ")
+    }
+}
+
+/// Reads the end of a run whose requests since the change begin at `from`.
+fn end_of(w: &World, e: &Engine<MemStore>, from: usize) -> End {
+    End {
+        hearth: w.remote.files(),
+        device: w.fs.user_files(),
+        listed: e
+            .observe()
+            .expect("observable")
+            .problems
+            .into_iter()
+            .map(|p| (p.kind, p.path))
+            .collect(),
+        changes_sent: w.remote.log[from..]
+            .iter()
+            .filter(|r| {
+                r.starts_with("delete") || r.starts_with("move") || r.starts_with("make_folder")
+            })
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Runs the engine until it rests. A stop for the root is answered as a
+/// host answers it once the disk is well again (a failed look at the
+/// root's marker or its volume stops the engine, I6): the engine is told
+/// to go on.
+fn rest(w: &mut World, e: &mut Engine<MemStore>) {
+    for _ in 0..8 {
+        match run_to_idle(e, w, BOUND).expect("no store failure") {
+            Settled::Idle { .. } => return,
+            Settled::Paused(crate::engine::PauseReason::RootUnavailable) => e.resume(),
+            other => panic!("did not settle: {other:?}"),
+        }
+    }
+    panic!("stopped for the root again and again");
+}
+
+/// Lets the engine come to rest after a fault: the step that failed is
+/// tried again when its wait is over, and the watcher tells once more of
+/// everything, as it does of the engine's own acts.
+fn come_to_rest(w: &mut World, e: &mut Engine<MemStore>) {
+    for _ in 0..3 {
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        rest(w, e);
+        w.clock.advance(3_600_000_000_000);
+        rest(w, e);
+    }
+}
+
+/// What the uncut run of a scene took and how it ended.
+struct Uncut {
+    /// The index of its first call of the disk.
+    first: usize,
+    /// The index after its last call of the disk.
+    last: usize,
+    /// How many rows it wrote to the store.
+    writes: usize,
+    /// Its end.
+    end: End,
+}
+
+/// The scene uncut.
+fn uncut(seed: u64, v: Volume, scene: &Scene) -> Uncut {
+    let (mut w, mut e) = start(seed, v);
+    let first = w.fs.calls.len();
+    let from = w.remote.log.len();
+    let written = e.store().writes_applied();
+    (scene.change)(&mut w);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    rest(&mut w, &mut e);
+    let last = w.fs.calls.len();
+    let writes = usize::try_from(e.store().writes_applied() - written).expect("few writes");
+    come_to_rest(&mut w, &mut e);
+    assert_converged(&w, &e);
+    Uncut {
+        first,
+        last,
+        writes,
+        end: end_of(&w, &e, from),
+    }
+}
+
+/// The scene with the engine stopped at its `at`-th write to the store
+/// after the change: that write and its whole batch fail, the step ends
+/// there, and a new engine is started on the store as it stands. With
+/// `power`, the stop is a power cut: the disk loses what it had not
+/// flushed and the store every batch not yet durable. None when the run
+/// made fewer writes than that before it rested.
+fn stopped(seed: u64, v: Volume, scene: &Scene, at: usize, power: bool) -> Option<End> {
+    use crate::store::Store;
+    let (mut w, mut e) = start(seed, v);
+    let from = w.remote.log.len();
+    (scene.change)(&mut w);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    e.store_mut().fail_writes_after(Some(at));
+    if run_to_idle(&mut e, &mut w, BOUND).is_ok() {
+        return None;
+    }
+    let mut store = e.into_store();
+    store.fail_writes_after(None);
+    if power {
+        w.fs.power_cut();
+        store.lose_unsynced(0);
+    }
+    let mut e = Engine::new(store, World::config(v.rules)).expect("valid settings");
+    come_to_rest(&mut w, &mut e);
+    assert_converged(&w, &e);
+    Some(end_of(&w, &e, from))
+}
+
+/// The scene with the disk's call `at` failing; with `restart`, a new
+/// engine is started on the store right after the step that met it.
+fn cut(seed: u64, v: Volume, scene: &Scene, at: usize, restart: bool) -> End {
+    let (mut w, mut e) = start(seed, v);
+    let from = w.remote.log.len();
+    (scene.change)(&mut w);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    w.fs.fail_at = Some((at, crate::fs::FsError::Io("cut".into())));
+    for _ in 0..BOUND {
+        if w.fs.fail_at.is_none() {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert!(w.fs.fail_at.is_none(), "the cut at call {at} was met");
+    let mut e = if restart {
+        Engine::new(e.into_store(), World::config(v.rules)).expect("valid settings")
+    } else {
+        e
+    };
+    come_to_rest(&mut w, &mut e);
+    assert_converged(&w, &e);
+    end_of(&w, &e, from)
+}
+
+/// The seed of a scene on a volume: every pair has its own.
+fn seed_of(scene: usize, volume: usize) -> u64 {
+    70_000 + 100 * u64::try_from(scene).expect("small") + u64::try_from(volume).expect("small")
+}
+
+/// Fails when any run differed, with every difference in the text.
+fn assert_none_wrong(wrong: &[String], runs: usize) {
+    assert!(runs > 0, "the matrix ran");
+    assert!(
+        wrong.is_empty(),
+        "{} of {runs} cut runs did not end as uncut:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The matrix of failed calls. Every difference from the uncut end is
+/// collected, so one run shows all of them.
+#[test]
+fn every_disk_act_cut_at_every_call_ends_as_uncut() {
+    let mut wrong = Vec::new();
+    let mut runs = 0_usize;
+    for (s, scene) in SCENES.iter().enumerate() {
+        for (i, v) in VOLUMES.iter().enumerate() {
+            let seed = seed_of(s, i);
+            let wanted = uncut(seed, *v, scene);
+            assert!(
+                wanted.last > wanted.first,
+                "{}: the scene acts on the disk",
+                scene.name
+            );
+            for at in wanted.first..wanted.last {
+                for restart in [false, true] {
+                    runs += 1;
+                    let what = format!(
+                        "{} on {}, the scene's call {} of the disk failing, restart {restart}",
+                        scene.name,
+                        v.name,
+                        at - wanted.first
+                    );
+                    match std::panic::catch_unwind(|| cut(seed, *v, scene, at, restart)) {
+                        Ok(got) if got == wanted.end => {}
+                        Ok(got) => wrong.push(format!("{what}: {}", wanted.end.difference(&got))),
+                        Err(_) => {
+                            wrong.push(format!("{what}: the run failed (its panic is above)"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_none_wrong(&wrong, runs);
+}
+
+/// The matrix of stops inside a step: the engine stopped at every write
+/// to its store, then started again (E90's cut, the simulator's seed
+/// 93806, is one of these: the write that records a rename already made).
+#[test]
+fn every_step_stopped_at_every_write_ends_as_uncut() {
+    let mut wrong = Vec::new();
+    let mut runs = 0_usize;
+    for (s, scene) in SCENES.iter().enumerate() {
+        for (i, v) in VOLUMES.iter().enumerate() {
+            let seed = seed_of(s, i);
+            let wanted = uncut(seed, *v, scene);
+            assert!(wanted.writes > 0, "{}: the scene writes rows", scene.name);
+            for at in 0..wanted.writes {
+                for power in [false, true] {
+                    let what = format!(
+                        "{} on {}, stopped at the scene's write {at} to the store, power cut {power}",
+                        scene.name, v.name
+                    );
+                    match std::panic::catch_unwind(|| stopped(seed, *v, scene, at, power)) {
+                        Ok(None) => {}
+                        Ok(Some(got)) if got == wanted.end => runs += 1,
+                        Ok(Some(got)) => {
+                            runs += 1;
+                            wrong.push(format!("{what}: {}", wanted.end.difference(&got)));
+                        }
+                        Err(_) => {
+                            runs += 1;
+                            wrong.push(format!("{what}: the run failed (its panic is above)"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_none_wrong(&wrong, runs);
+}
