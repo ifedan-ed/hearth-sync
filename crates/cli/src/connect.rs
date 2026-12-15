@@ -19,9 +19,17 @@
 //! - The token is kept in a file only when the person said so
 //!   (`--token-store file`): there is no silent choice of where a secret
 //!   lives (docs/sync.md 4.6).
+//! - With `--events` (a desktop app drives the sign-in) standard output
+//!   carries JSON lines only, one `ConnectEvent` each, and the last line
+//!   is always a final one (`connected`, `denied`, `expired`, `failed`):
+//!   the app never has to guess from words how the sign-in ended. No
+//!   browser is opened by this program then; the app opens the page on
+//!   this same machine.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use serde::Serialize;
 
 use hearth_sync_remote::{
     Approval, FileTokenStore, Grant, GrantError, HttpRemote, Origin, Poll, SignIn, TokenStore,
@@ -39,6 +47,41 @@ pub(crate) struct ConnectArgs<'a> {
     /// Approve with a typed code instead of in this machine's browser.
     pub(crate) typed_code: bool,
     pub(crate) exclude: &'a [String],
+    /// Tell a desktop app the grant and its outcome as JSON lines
+    /// (`ConnectEvent`), and open no browser here.
+    pub(crate) events: bool,
+}
+
+/// One line of `connect --events`: what a desktop app reads to draw the
+/// sign-in. The form is the desktop's protocol (hearth-native,
+/// core/crates/desktop, `protocol::ConnectEvent`), field for field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub(crate) enum ConnectEvent {
+    /// The grant started: Hearth's page, and the code to type there for
+    /// a code grant (empty for an approval in the browser).
+    Grant {
+        verify_url: String,
+        code: String,
+        expires_in: u64,
+    },
+    /// Allowed: the token and the settings are stored.
+    Connected { user: String, device: String },
+    /// The person pressed Cancel on Hearth's page.
+    Denied,
+    /// Nobody decided in time.
+    Expired,
+    /// Anything else, with the reason.
+    Failed { text: String },
+}
+
+/// Writes one event line. Standard output is the app's pipe; a line that
+/// cannot be written means the app is gone, and nothing is left to tell.
+fn tell(event: &ConnectEvent) {
+    // Serialising these plain enums cannot fail.
+    if let Ok(line) = serde_json::to_string(event) {
+        println!("{line}");
+    }
 }
 
 /// The device's name when none is given: the machine's host name.
@@ -71,15 +114,53 @@ fn absolute_folder(folder: &Path) -> CliResult<PathBuf> {
 
 /// Connects this device: starts a grant, has the person approve it (in
 /// this machine's browser, or by a typed code), stores the token and the
-/// settings.
+/// settings. With `--events` every way it ends is also told as the last
+/// event line, so a refusal before the grant (a folder that is not there,
+/// a server that is not a Hearth) reaches the app as `failed`.
 pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
+    let result = connect_device(home, args);
+    if args.events {
+        match &result {
+            Ok(()) => {}
+            Err(Ended::Denied) => tell(&ConnectEvent::Denied),
+            Err(Ended::Expired(_)) => tell(&ConnectEvent::Expired),
+            Err(Ended::Failed(e)) => tell(&ConnectEvent::Failed {
+                text: e.to_string(),
+            }),
+        }
+    }
+    result.map_err(|e| match e {
+        Ended::Failed(e) => e,
+        Ended::Denied => CliError::new(GrantError::Denied.to_string()),
+        Ended::Expired(approval) => CliError::new(ran_out(approval)),
+    })
+}
+
+/// How a sign-in that did not connect ended: the two outcomes a desktop
+/// app shows on their own, and everything else with its reason.
+enum Ended {
+    Denied,
+    /// With the kind of grant, whose words differ.
+    Expired(Approval),
+    Failed(CliError),
+}
+
+impl From<CliError> for Ended {
+    fn from(e: CliError) -> Self {
+        Ended::Failed(e)
+    }
+}
+
+/// `connect`'s work; see `connect`.
+fn connect_device(home: &Home, args: &ConnectArgs<'_>) -> Result<(), Ended> {
     home.create()?;
     let _lock = home.lock()?;
     if home.is_connected() {
         return Err(CliError::new(format!(
             "a device is already connected in {} (hearth-sync disconnect first, or use another --home)",
             home.dir().display()
-        )));
+        ))
+        .into());
     }
     // A database without settings is what a disconnect cut short left: it
     // is another device's state, and it goes before anything else is done.
@@ -103,7 +184,9 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
     } else if sign_in.offers_browser_approval() {
         Approval::Browser
     } else {
-        println!("This Hearth has no approval in the browser yet; a code is used instead.");
+        if !args.events {
+            println!("This Hearth has no approval in the browser yet; a code is used instead.");
+        }
         Approval::Code
     };
     let grant = sign_in
@@ -117,7 +200,22 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
                 Approval::Code => format!("Hearth did not start the sign-in: {e}"),
             })
         })?;
-    ask_the_person(&origin, &grant)?;
+    if args.events {
+        // The page goes to the app on this machine, which opens it here;
+        // it is checked as it would be before this program opened it.
+        let page = if grant.code.is_some() {
+            grant.verify_url.as_str()
+        } else {
+            browser_page(&origin, &grant.verify_url)?
+        };
+        tell(&ConnectEvent::Grant {
+            verify_url: page.to_owned(),
+            code: grant.code.clone().unwrap_or_default(),
+            expires_in: grant.expires_in_s,
+        });
+    } else {
+        ask_the_person(&origin, &grant)?;
+    }
     let deadline = Instant::now() + Duration::from_secs(grant.expires_in_s);
     let connected = loop {
         std::thread::sleep(grant.interval());
@@ -125,14 +223,15 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
             Ok(Poll::Connected(c)) => break c,
             Ok(Poll::Pending) if Instant::now() < deadline => {}
             Ok(Poll::Pending) | Err(GrantError::Expired) => {
-                return Err(CliError::new(ran_out(approval)));
+                return Err(Ended::Expired(approval));
             }
+            Err(GrantError::Denied) => return Err(Ended::Denied),
             // A poll that got no answer is asked again: the grant is
             // spent only by an answer that carried the token.
             Err(GrantError::Remote(e)) if e.code().is_none() && Instant::now() < deadline => {
                 eprintln!("(no answer from Hearth, trying again: {e})");
             }
-            Err(e) => return Err(CliError::new(e.to_string())),
+            Err(e) => return Err(CliError::new(e.to_string()).into()),
         }
     };
 
@@ -160,13 +259,20 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
         download_kib: None,
         transfers: None,
     })?;
-    println!(
-        "Connected as {} ({}). {} will be synced with their files.",
-        connected.display_name,
-        connected.username,
-        root.display()
-    );
-    println!("Start syncing with: hearth-sync run");
+    if args.events {
+        tell(&ConnectEvent::Connected {
+            user: connected.username.clone(),
+            device: connected.device_name.clone(),
+        });
+    } else {
+        println!(
+            "Connected as {} ({}). {} will be synced with their files.",
+            connected.display_name,
+            connected.username,
+            root.display()
+        );
+        println!("Start syncing with: hearth-sync run");
+    }
     Ok(())
 }
 
@@ -325,6 +431,34 @@ mod tests {
             let e = browser_page(&origin, other).unwrap_err().to_string();
             assert!(e.contains("--code"), "{other}: {e}");
         }
+    }
+
+    /// The lines a desktop app reads (hearth-native's
+    /// `protocol::ConnectEvent`), in exactly their form.
+    #[test]
+    fn events_are_one_json_line_each_in_the_desktop_form() {
+        let line = |e: ConnectEvent| serde_json::to_string(&e).unwrap();
+        assert_eq!(
+            line(ConnectEvent::Grant {
+                verify_url: "https://hearth.example/connect/g_1".into(),
+                code: String::new(),
+                expires_in: 600,
+            }),
+            r#"{"event":"grant","verify_url":"https://hearth.example/connect/g_1","code":"","expires_in":600}"#
+        );
+        assert_eq!(
+            line(ConnectEvent::Connected {
+                user: "ada".into(),
+                device: "laptop".into(),
+            }),
+            r#"{"event":"connected","user":"ada","device":"laptop"}"#
+        );
+        assert_eq!(line(ConnectEvent::Denied), r#"{"event":"denied"}"#);
+        assert_eq!(line(ConnectEvent::Expired), r#"{"event":"expired"}"#);
+        assert_eq!(
+            line(ConnectEvent::Failed { text: "no".into() }),
+            r#"{"event":"failed","text":"no"}"#
+        );
     }
 
     #[test]

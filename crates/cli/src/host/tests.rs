@@ -21,6 +21,7 @@ use hearth_sync_core::names::{LocalPath, VolumeRules};
 use hearth_sync_core::volume::VolumeFacts;
 
 use super::*;
+use crate::status::ActivityKind;
 
 thread_local! {
     /// What the fake Hearth says of its latest request (`HostRemote`).
@@ -1015,7 +1016,10 @@ fn a_root_on_another_kind_of_volume_stops_until_it_is_back() {
     // A new engine (as after a stop for the root) with the other facts.
     rig.host.restart_engine().unwrap();
     assert!(matches!(rig.until_stopped(), PauseReason::VolumeChanged(_)));
-    let words = rig.report().stopped.unwrap();
+    let report = rig.report();
+    // The kind an app offers Confirm Folder for, beside the words.
+    assert_eq!(report.stop_kind, Some(StopKind::VolumeChanged));
+    let words = report.stopped.unwrap();
     assert!(words.contains("another kind of volume"), "{words}");
     assert!(words.contains("time_grain_ns"), "{words}");
     // Still the other volume a minute later: still stopped.
@@ -1355,4 +1359,101 @@ fn the_transfers_at_once_are_saved_and_used_from_the_next_start() {
             || said == "transfers at once: 8",
         "{said}"
     );
+}
+
+// ----- what a desktop app draws -----
+
+/// The recent activity: each finished operation once, newest first, with
+/// its item's path and the time the host saw it done.
+#[test]
+fn the_activity_lists_what_was_finished_newest_first() {
+    let mut fs = FakeFs::new(VolumeRules::LINUX);
+    fs.write(&["Docs", "mine.txt"], b"from the device");
+    let mut remote = FakeRemote::new();
+    remote.client_write(&["Photos", "theirs.jpg"], b"from Hearth");
+    let mut rig = Rig::with(fs, remote, |_| {});
+    let started_s = rig.clock.now_ns() / 1_000_000_000;
+    rig.settle();
+    let report = rig.report();
+    assert_eq!(report.stop_kind, None);
+    let lines: Vec<(String, ActivityKind)> = report
+        .activity
+        .iter()
+        .map(|a| (a.path.clone(), a.kind))
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.contains(&("Docs/mine.txt".into(), ActivityKind::Uploaded)));
+    assert!(lines.contains(&("Photos/theirs.jpg".into(), ActivityKind::Downloaded)));
+    assert!(report.activity.iter().all(|a| a.at >= started_s));
+    // A removal on Hearth comes down and lands on top, with the path the
+    // file had.
+    rig.remote().client_delete(&["Photos", "theirs.jpg"]);
+    rig.settle();
+    let top = &rig.report().activity[0];
+    assert_eq!(
+        (top.path.as_str(), top.kind),
+        ("Photos/theirs.jpg", ActivityKind::Removed)
+    );
+    assert_eq!(rig.report().activity.len(), 3);
+    // Asking again adds nothing: a report only reads.
+    assert_eq!(rig.report().activity.len(), 3);
+}
+
+/// At most `ACTIVITY_KEPT` lines are kept, the oldest dropped.
+#[test]
+fn the_activity_keeps_the_latest_fifty() {
+    let mut remote = FakeRemote::new();
+    for i in 0..60 {
+        remote.client_write(&["Many", &format!("f{i:02}.txt")], format!("{i}").as_bytes());
+    }
+    let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
+    rig.settle();
+    let activity = rig.report().activity;
+    assert_eq!(activity.len(), crate::status::ACTIVITY_KEPT);
+    assert!(
+        activity
+            .iter()
+            .all(|a| a.kind == ActivityKind::Downloaded && a.path.starts_with("Many/f"))
+    );
+}
+
+/// A download in ranges is listed with the bytes it wrote so far, and is
+/// gone from the list once done.
+#[test]
+fn a_download_under_way_is_listed_with_its_progress() {
+    let big = vec![7u8; 20 << 20];
+    let mut remote = FakeRemote::new();
+    remote.client_write(&["big.bin"], &big);
+    let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
+    let mut seen = Vec::new();
+    for _ in 0..3000 {
+        assert!(!rig.turn());
+        let report = rig.report();
+        if let Some(t) = report.transfers.first() {
+            seen.push((t.path.clone(), t.direction, t.done, t.size));
+        }
+        if report.state == State::UpToDate {
+            break;
+        }
+    }
+    assert!(!seen.is_empty(), "the transfer was never listed");
+    assert!(seen.iter().all(|(path, direction, done, size)| path == "big.bin"
+        && *direction == Direction::Down
+        && *size == big.len() as u64
+        && done <= size));
+    // Progress never goes back while one transfer runs.
+    assert!(seen.windows(2).all(|w| w[0].2 <= w[1].2), "{seen:?}");
+    assert!(rig.report().transfers.is_empty());
+}
+
+/// The limits in force are in the report, as a settings screen shows them.
+#[test]
+fn the_report_carries_the_limits_in_force() {
+    let mut rig = Rig::new();
+    rig.ask(&Request::Limits {
+        upload: LimitChange::To(512),
+        download: LimitChange::Keep,
+    });
+    let report = rig.report();
+    assert_eq!((report.upload_kib, report.download_kib), (Some(512), None));
 }
