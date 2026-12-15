@@ -71,7 +71,9 @@ use crate::env::Env;
 use crate::failure::{Failure, backoff_ms, classify_fs, classify_remote};
 use crate::fs::{FsError, FsResult, layout};
 use crate::ids::{Hash, Kind, MountId, NodeId, Perms, RemoteId};
-use crate::names::{LocalName, LocalPath, conflict_name, format_date, key_of_str, to_nfc};
+use crate::names::{
+    CaseRule, LocalName, LocalPath, conflict_name, format_date, key_of_str, name_key, to_nfc,
+};
 use crate::remote::{
     ChunkSend, Entry, Epochs, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest,
     ReadAsk, RemoteError, RemoteResult, UploadStart, UploadState, UploadTarget, WholeUpload,
@@ -5390,16 +5392,52 @@ impl<S: Store> Engine<S> {
         // waiting for one would turn the delete back for ever (the
         // review of this branch, blocking); the delete stands, as it did
         // before this look.
-        let same_kind = found.as_ref().is_some_and(|m| {
+        let Some(found) = found.filter(|m| {
             matches!(
                 (base.kind, &m.kind),
                 (Kind::File, crate::fs::EntryKind::File)
                     | (Kind::Folder, crate::fs::EntryKind::Folder)
             )
-        });
-        let ignored = view::path_strs(&at)
+        }) else {
+            return Ok(Ok(None));
+        };
+        // The ignore rules are judged on the name a read would picture at
+        // this key, never on the name asked for. On a volume that takes
+        // names as one regardless of case (APFS, NTFS) the stat of
+        // `.ds_sTORE` answers with the item held as `.DS_Store`, which a
+        // read leaves out: judged on the asked name, that item turned the
+        // delete back at every try while no read ever pictured it, a loop
+        // without end (simulator seed 71053, E89). There the folder is
+        // listed, and the entry judged is the one of the base's kind whose
+        // key is this key: by name, not by file id, since a file with hard
+        // links has other names in the same folder, and an ignored one of
+        // them would let the delete go while the synced file stands at its
+        // name (the review of E89, finding 1). None there: a read pictures
+        // nothing at the key (gone since the stat, or folded where the
+        // engine keeps names apart), so the delete stands, as a stat a
+        // moment later would give. On a volume where case is part of the
+        // name the stat answers only for the exact name asked, which is
+        // then the name held, and the folder is not listed: a put-back
+        // costs the one stat there (docs/performance.md).
+        let held_name = if self.cfg.volume.case == CaseRule::Sensitive {
+            LocalName::from_str_nfc(&base.name)
+        } else {
+            let entries = match self.outside(env)?.fs.list_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) => return Ok(Err(e)),
+            };
+            let held = entries.into_iter().find(|e| {
+                e.meta.kind == found.kind
+                    && name_key(&e.name, &self.cfg.volume).is_some_and(|k| k == key)
+            });
+            let Some(held) = held else {
+                return Ok(Ok(None));
+            };
+            held.name
+        };
+        let ignored = view::path_strs(&dir.join(&held_name))
             .is_some_and(|parts| self.ignore.is_ignored(&parts, base.kind == Kind::Folder));
-        Ok(Ok((same_kind && !ignored).then_some(folder)))
+        Ok(Ok((!ignored).then_some(folder)))
     }
 
     fn op_delete_remote(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {

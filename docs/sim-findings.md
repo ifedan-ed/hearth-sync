@@ -25,6 +25,117 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## Seed 93806 of the fresh range 90000 to 93999 (2026-12-15)
+
+Of the 45 seeds that fail in 90000 to 93999 on main 478b5df (all
+shrunk; Hearth's docs/todo.md lists them), the first classed and fixed,
+taken first because a device deletes on Hearth what no person deleted.
+
+- E90, seed 93806 (the world, I8; the model, I1). Fixed.
+  `seeds/e90-93806-a-folder-moved-by-hearth-is-not-deleted-after-a-stop.txt`,
+  5 ops. Two devices on volumes that keep no birth times (NFS), and a
+  share `Team`. The web moves the empty folder `n1.md` of home into the
+  share, to `Team/n4.txt/n7.pdf`. Lap follows the move on its disk and
+  is stopped before its next step ends. After its start it sends
+  `delete-folder` for `Team/n4.txt/n7.pdf`: the folder the web had just
+  moved is deleted on Hearth, and no person of that device took it away.
+  On the device the folder stands at its new name throughout. Only a
+  folder that holds nothing the device knows goes this way, and only on
+  a volume without birth times; with a file in the folder, or on ext4,
+  APFS or NTFS, the same stop ends with the folder at its new place on
+  both sides. No file's content is involved. The device now keeps the
+  folder where Hearth moved it, sends no delete and lists nothing. Its
+  regression test is the core's
+  `e90_a_folder_the_engine_moved_is_not_deleted_on_hearth_after_a_cut_before_the_record`
+  (volumes with and without birth times, the folder empty and not, a
+  move inside home and into a share, with a start after the stop and
+  without one).
+## The fresh range 71000 to 71399 on main 478b5df (2026-12-15)
+
+Four seeds failed, the same on dc16e22 and 478b5df (found when
+received-conflicts was read again). Each was run again on the bench machine,
+shrunk, and archived in crates/sim/seeds/. Variants of the shrunk texts
+(below) show what each failure depends on. One is the engine's and is
+fixed; three are the model's alone and are open for the model's author.
+
+- E89, seed 71053 (the world and the model, I7: a hang). Fixed.
+  `seeds/e89-71053-a-case-only-rename-to-an-ignored-name-rests.txt`,
+  14 ops. On an APFS device (names are one regardless of case) the
+  person renames the synced file `d3/.ds_sTORE` to `d3/.DS_Store`: same
+  file, only the case changes, and the new name is one sync ignores
+  (R21 (a): a delete for Hearth). The device plans the delete on Hearth
+  and turns it back at every step. It never sends the request, never
+  rests, and its last 19,997 steps all report work done. Only a volume
+  that folds case (APFS, NTFS) can meet this, and only through a rename
+  that changes nothing but case, into a name on the ignore list
+  (`report.TMP` to `report.tmp` on a Mac or on Windows is the same
+  case). A Linux volume that does not fold case never meets it. The
+  engine now deletes the file on Hearth once (it goes to Hearth's
+  trash), keeps the file under its ignored name on the device, and
+  rests. Its regression test is the core's
+  `e89_a_case_only_rename_to_an_ignored_name_is_a_delete_for_hearth`
+  (it fails on 478b5df with "did not settle"). The archived seed hangs
+  on 478b5df and passes with the fix, and so does the whole seed 71053.
+- M34, seed 71061 (the model alone, I1 and I2). Open, for the model's
+  author.
+  `seeds/m34-71061-a-file-moved-out-of-a-folder-both-deleted-on-hearth.txt`,
+  10 ops. Desk is offline. The web deletes `d1/f2.txt` (Hearth's trash
+  keeps c1). Desk moves the file out of `d1` to the top
+  (`Budget (conflict Lap, ...).xlsx`), and Phone-1 deletes `d1`. When Desk
+  is back, its move is refused 404. It takes Hearth's delete (R55):
+  `d1` goes, and the moved file with content c1 is removed. The model
+  finds c1 lost, and "unsynced" content removed, with "entries []": it
+  does not tie the removed file to the entry the web deleted. The
+  world's judge holds c1 in Hearth's trash for that entry and passes. The
+  name that looks like a conflict copy plays no part: the same scenario
+  with `Budget.xlsx` fails alike. With the move kept inside `d1` (to
+  `d1/f2 (conflict ...).txt`) it passes. What decides it is a move out
+  of a folder that leaves the device in the same settle as the moved
+  file. As observed, Desk removes `d1` from its disk two steps before it
+  removes the moved file (the model's steps 165 and 167); the model's
+  finding is at the second. The model's I2 text says that a file the person only
+  renamed is still the synced file.
+- M35, seed 71148 (the model alone, I1 at the settled point). Open, for
+  the model's author.
+  `seeds/m35-71148-content-written-again-then-replaced.txt`, 8 ops. Work
+  makes `n6` with c0, and it goes up. The web then writes c8, c9, c0
+  again, and c10. Both devices end with c10, Hearth holds c10, and its
+  versions keep the rest. The model reports c0 "which no person replaced
+  or deleted" as lost, though the web replaced it twice. With the
+  web's second c0 changed to a fresh c11 it passes, and so it does
+  without c8 and c9 (c0, then c0 again, then c10). The failure needs one
+  content written by people twice, with another content between, before
+  the last replace.
+- M36, seed 71282 (the model alone, I10). Open, for the model's author.
+  `seeds/m36-71282-a-hearth-delete-inside-a-read-only-listed-folder.txt`,
+  5 ops. The share Team is read-only for Lap (`perms=1`). Lap adds
+  `Team/n2.txt/p3` (listed `read_only_create`). The web turns the folder
+  `Team/n2.txt` into a file, so the synced `p1` inside it is deleted on
+  Hearth, and Hearth's trash keeps c1. Lap lists its folder
+  `read_only_create` and Hearth's file `name_clash`. It keeps `p3`, and
+  takes Hearth's delete of `p1` (R55). The model holds `p1` as part of
+  the listed item, to be left untouched. The world's judge excuses only
+  what is on the device for the refusal (the folder and `p3`) and
+  passes. With the share writable (`perms=31`) the scenario passes. The
+  reading to follow is R55 and the world's (a listing does not stop
+  Hearth's removal of synced content below it). If the lead reads the
+  listing as covering the folder's synced files too, this becomes an
+  engine finding instead.
+
+None of the three model findings is listed in an expected list: the
+fresh range has no list of its own, and the archive holds each one
+`open` with its outcome.
+
+With E89 the named set (1 of 2,566 failing, as listed), quick 0 to 199
+(none failing) and the archive gave no difference from their lists: the
+extra folder listing of the look moved no fault armed at the n-th disk
+call into another outcome.
+
+The next fresh range, 90000 to 93999, on this branch: 45 of 4,000 fail,
+30 in 90000 to 91999 and 15 in 92000 to 93999. Each of the 45 fails on
+478b5df (before E89) with the same invariant, at the same step and in
+the same words, so none comes from E89. They are classed on their own.
+
 ## Transfers stepping together (branch fast-first-sync, 2026-12-10): classed after the review
 
 The review of the branch (docs/reviews/2026-12-10-fast-first-sync.md)

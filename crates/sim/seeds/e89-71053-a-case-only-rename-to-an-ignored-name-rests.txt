@@ -1,0 +1,23 @@
+# found: quick seed 71053 (fresh range 71000-71399, model generator, shrunk), on main 478b5df: on an APFS device a synced file is renamed by case only to a name sync ignores (d3/.ds_sTORE to d3/.DS_Store); the device never rests.
+# fixed: E89 (docs/sim-findings.md); the regression test e89_a_case_only_rename_to_an_ignored_name_is_a_delete_for_hearth.
+# status: fixed
+hearth-sync-scenario 2
+seed 71053
+device "Lap" ext4 +46800
+device "Desk" apfs +0
+device "Phone-1" ext4 +46800
+---
+web mkdir "d2"
+web mkdir "d3"
+web create "d2/f4.txt" c1
+web create "d3/f5.txt" c2
+settle
+web rename "d3/f5.txt" "d3/.DS_Store"
+admin empty-trash
+web rename "d3/.DS_Store" "d3/.ds_sTORE"
+"Lap" edit "d2/F4.TXT" c4
+confirm "Desk"
+confirm "Phone-1"
+"Phone-1" edit "d2/F4.TXT" c8
+web edit "d2/F4.TXT" c9
+"Desk" rename "d3/.ds_sTORE" "d3/.DS_Store"
