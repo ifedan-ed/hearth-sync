@@ -2,6 +2,18 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: E89 and the fresh range 71000 to 71399 merged (sim-seeds-71k)
+
+Merged after the second reader's re-reading approved it
+(docs/reviews/2026-12-15-sim-seeds-71k.md, answers beside it). The
+first reading blocked on a hard link's other name being judged; it is
+fixed, with two regression tests. Proof at 5ca26e9 on the test machine:
+core 1,061 passed, clippy and fmt clean, the simulator's tests 204
+passed, quick 0 to 199 with no difference from the list. Built against
+the same `CONTRACT` pin as main. Still open: Hearth's docs/todo.md line
+for 71000 to 71399 is to say merged; M34 to M36 wait for the model's
+author; 90000 to 93999 are being classed on branch engine-reliable.
+
 ## 2026-12-15: E89 after its review, the runs made (branch sim-seeds-71k)
 
 The hand-over's open runs are done; nothing of the engine changed since
