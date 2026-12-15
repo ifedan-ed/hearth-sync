@@ -2,6 +2,29 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)
+
+The first step of the plan's fifth piece (docs/plans/engine-reliable.md).
+No public type of the core changed.
+
+- E91 (quick seeds 90363 and 92155): a folder listed `e2ee_required` at
+  the top of home, moved by the person into another folder, kept that
+  listing under its new path for good. A wait now ends such a listing
+  when the item is no longer a folder at the top of home that Hearth
+  does not hold (`wait_ends_listing`, crates/core/src/engine/plan_pass.rs).
+  Regression test in crates/core/src/tests/p_e2ee_required.rs (fails
+  before the fix with both paths listed; the 11 tests of the policy
+  pass). Both shrunk seeds archived `fixed`.
+- Seed 91527 (a file below a folder the person replaced by a file,
+  listed `stuck` after the folder's delete was refused 423) was not
+  reproduced in the core's test kit: the scene written for it passes on
+  the unfixed engine, so it was taken out. It needs a replay with the
+  simulator's own refusal (a lock on a path below the folder). Open.
+- Not run yet: the whole core, clippy, fmt, the simulator's sets.
+  Seeds of the same family still open: 90935 (a name clash listed below
+  a refused top folder), 90133 (`e2ee_required` where
+  `mount_place_taken` is true), 90132.
+
 ## 2026-12-15: every act on the disk cut on purpose (branch engine-cuts, on engine-reliable)
 
 The plan's second piece (docs/plans/engine-reliable.md,

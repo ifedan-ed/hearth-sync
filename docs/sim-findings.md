@@ -50,6 +50,21 @@ taken first because a device deletes on Hearth what no person deleted.
   (volumes with and without birth times, the folder empty and not, a
   move inside home and into a share, with a start after the stop and
   without one).
+- E91, seeds 90363 and 92155 (the world, I10; 90363 the model too).
+  Fixed. `seeds/e91-90363-a-refused-top-folder-moved-into-another-is-listed-once.txt`
+  (5 ops) and
+  `seeds/e91-92155-a-refused-top-folder-moved-into-another-beside-outside-storage.txt`.
+  With the encryption policy on, the person makes two folders at the
+  top of home, one with a file in it; Hearth refuses both
+  (`e2ee_required`) and each is listed. The person then moves the first
+  into the second. The second is still listed, rightly; the moved one
+  stayed listed `e2ee_required` under its new path for good, though
+  the policy refuses folders at the top of home and it is no longer
+  one. Nothing is sent, removed or lost either way. The device now
+  lists the top folder once and nothing below it; when the policy
+  lifts, everything goes up. Regression test:
+  `e91_a_refused_top_folder_moved_into_another_is_no_longer_listed_on_its_own`
+  (it fails on the engine before the fix with both paths listed).
 ## The fresh range 71000 to 71399 on main 478b5df (2026-12-15)
 
 Four seeds failed, the same on dc16e22 and 478b5df (found when
