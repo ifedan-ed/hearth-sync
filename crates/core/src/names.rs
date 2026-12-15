@@ -931,11 +931,17 @@ fn strip_marker_time(s: &str) -> Option<&str> {
     fits.then(|| &s[..at])
 }
 
-/// Whether a name looks like one `conflict_name` makes. Used to tell the
-/// client's conflict list which files are copies; never to decide sync.
+/// Whether a name is one `conflict_name` makes: the marker read exactly
+/// from the end (`strip_marker`), before the extension or, for a name
+/// without one, at its end. "Meeting (conflict with Bob).docx" is the
+/// person's own name, not a copy's. Used to tell the client's conflict
+/// list which files are copies (the review of 2026-12-15, received
+/// conflict copies, finding 1: a plain `contains` took the person's names
+/// for copies); never to decide sync.
 #[must_use]
 pub fn looks_like_conflict_copy(name: &str) -> bool {
-    name.contains(" (conflict ")
+    let (stem, _) = split_extension(name);
+    strip_marker(stem, "conflict").is_some() || strip_marker(name, "conflict").is_some()
 }
 
 /// Splits `Budget.xlsx` into `Budget` and `.xlsx`. A leading dot is part of

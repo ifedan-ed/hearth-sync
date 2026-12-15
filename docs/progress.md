@@ -2,6 +2,35 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: received conflict copies in the status (merged)
+
+Merged after the second reader's re-reading approved it
+(docs/reviews/2026-12-15-received-conflicts.md, answers beside it). Built
+against the contract at the `CONTRACT` pin (unchanged). The reader's
+runs: cli 59, core 1,058, the simulator's tests and the quick set (seeds
+0 to 199, 0 failed) passed; a fresh range, 71000 to 71399, fails four
+seeds (71053, 71061, 71148, 71282) exactly as main did before the merge,
+not classed yet (Hearth docs/todo.md, Sync).
+
+The desktop's end-to-end run showed a gap: a conflict copy another
+computer made was listed only on that computer (the engine lists the
+copies it made), so the receiving computer's Conflicts page was empty.
+After the second reading (docs/reviews/2026-12-15-received-conflicts.md,
+answered beside it): the core's `looks_like_conflict_copy` reads the
+exact marker, a node is listed only while its present name is a copy's,
+moves count as downloads do, a home without the list reads the store
+once, and the temporary file is a state file. cli 59 and core 1,058
+tests passed.
+The host now notes each finished download whose name is a conflict
+copy's (`names::looks_like_conflict_copy`), by node, in
+`received-conflicts.json` beside the state database (forgotten with it),
+and `status` lists those still on the device after its own. crates/cli
+only, and the core's name test made exact. Tests: cli 55 passed (new:
+`a_conflict_copy_made_elsewhere_is_listed_here_until_it_is_gone`,
+`only_a_conflict_copys_name_is_noted_once_and_the_set_is_kept`), clippy
+and fmt clean; hearth-native's desktop end-to-end run checks both
+computers list the copy.
+
 ## 2026-12-15: the desktop host (branch desktop-host)
 
 What Hearth Desktop (hearth-native, docs/plans/desktop.md, asks 1, 3, 4

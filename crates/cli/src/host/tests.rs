@@ -21,6 +21,7 @@ use hearth_sync_core::names::{LocalPath, VolumeRules};
 use hearth_sync_core::volume::VolumeFacts;
 
 use super::*;
+use crate::received::Received;
 use crate::status::ActivityKind;
 
 thread_local! {
@@ -1462,4 +1463,137 @@ fn the_report_carries_the_limits_in_force() {
     });
     let report = rig.report();
     assert_eq!((report.upload_kib, report.download_kib), (Some(512), None));
+}
+
+/// A conflict copy another device made arrives as a new file; it is
+/// listed with the copies this client made, kept across a restart of the
+/// host, and leaves the list when it leaves the device.
+#[test]
+fn a_conflict_copy_made_elsewhere_is_listed_here_until_it_is_gone() {
+    let copy = "notes (conflict desktop, 2026-12-14 23.50.41).txt";
+    let mut remote = FakeRemote::new();
+    remote.client_write(&["notes.txt"], b"mine");
+    remote.client_write(&[copy], b"theirs");
+    let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
+    rig.settle();
+    assert_eq!(rig.report().conflicts, vec![copy.to_string()]);
+    // Kept in the home: a new host on the same home lists it at once.
+    let kept = Received::load(rig.home.dir());
+    assert_eq!(
+        kept.listed(rig.engine().store()).unwrap(),
+        vec![copy.to_string()]
+    );
+    // Resolved on another device: removed there, then here.
+    rig.remote().client_delete(&[copy]);
+    // Hearth's change arrives through its wait: turns until it is here.
+    for _ in 0..300 {
+        if rig.fs().read_file(&[copy]).is_none() {
+            break;
+        }
+        assert!(!rig.turn(), "the loop stopped");
+    }
+    rig.settle();
+    assert_eq!(
+        rig.fs().read_file(&[copy]),
+        None,
+        "{}",
+        rig.report().render()
+    );
+    assert_eq!(rig.report().conflicts, Vec::<String>::new());
+    assert_eq!(
+        Received::load(rig.home.dir())
+            .listed(rig.engine().store())
+            .unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+/// The review of 2026-12-15 (received conflict copies), finding 2 (a): a
+/// copy renamed to resolve the conflict leaves the list.
+#[test]
+fn finding_2_a_received_copy_renamed_to_a_plain_name_leaves_the_list() {
+    let copy = "notes (conflict desktop, 2026-12-14 23.50.41).txt";
+    let mut remote = FakeRemote::new();
+    remote.client_write(&[copy], b"theirs");
+    let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
+    rig.settle();
+    assert_eq!(rig.report().conflicts, vec![copy.to_string()]);
+    rig.fs().rename(&[copy], &["notes.txt"]);
+    rig.hint_root();
+    rig.settle();
+    assert_eq!(
+        rig.remote().files().get("notes.txt").map(Vec::as_slice),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(rig.report().conflicts, Vec::<String>::new());
+}
+
+/// Finding 2 (b): a kept number that names an item with a plain name (a
+/// database deleted by hand and made anew) lists nothing.
+#[test]
+fn finding_2_a_kept_number_naming_a_plain_file_lists_nothing() {
+    let mut remote = FakeRemote::new();
+    remote.client_write(&["plain.txt"], b"x");
+    let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
+    rig.settle();
+    let mut nodes: Vec<u64> = rig
+        .engine()
+        .store()
+        .all_nodes()
+        .unwrap()
+        .iter()
+        .map(|n| n.0)
+        .collect();
+    nodes.sort_unstable();
+    std::fs::write(
+        rig.home.dir().join(crate::received::FILE),
+        serde_json::to_vec(&nodes).unwrap(),
+    )
+    .unwrap();
+    let kept = Received::load(rig.home.dir());
+    assert_eq!(
+        kept.listed(rig.engine().store()).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+/// Finding 3: a copy that arrives as a move (another device set a synced
+/// file aside under a conflict copy's name) is listed.
+#[test]
+fn finding_3_a_copy_that_arrives_by_a_move_is_listed() {
+    let copy = "plan (conflict desktop, 2026-12-14 23.50.41).txt";
+    let mut remote = FakeRemote::new();
+    remote.client_write(&["plan.txt"], b"older");
+    let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
+    rig.settle();
+    assert_eq!(rig.report().conflicts, Vec::<String>::new());
+    rig.remote().client_move(&["plan.txt"], &[copy]);
+    for _ in 0..300 {
+        if rig.fs().read_file(&[copy]).is_some() {
+            break;
+        }
+        assert!(!rig.turn(), "the loop stopped");
+    }
+    rig.settle();
+    assert_eq!(rig.report().conflicts, vec![copy.to_string()]);
+}
+
+/// Finding 4: copies already on the device when this version first runs
+/// (no list kept yet) are found by the one read of the whole store.
+#[test]
+fn finding_4_copies_already_here_are_found_once() {
+    let copy = "notes (conflict desktop, 2026-12-14 23.50.41).txt";
+    let mut remote = FakeRemote::new();
+    remote.client_write(&[copy], b"theirs");
+    let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
+    rig.settle();
+    // As an older version would have left it: no list in the home.
+    std::fs::remove_file(rig.home.dir().join(crate::received::FILE)).unwrap();
+    let mut fresh = Received::load(rig.home.dir());
+    assert!(fresh.needs_scan());
+    fresh.scan(rig.engine().store()).unwrap();
+    assert_eq!(
+        fresh.listed(rig.engine().store()).unwrap(),
+        vec![copy.to_string()]
+    );
 }

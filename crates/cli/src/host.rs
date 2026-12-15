@@ -73,6 +73,7 @@ use crate::activity::{Activity, Paths};
 use crate::control::{self, Asked, LimitChange, Reply, Request};
 use crate::error::{CliError, CliResult, context};
 use crate::home::{Home, Settings, check_apart};
+use crate::received::Received;
 use crate::status::{
     Direction, FolderLine, MassChangeLine, MountLine, ProblemLine, State, StatusReport, StopKind,
     TRANSFERS_SHOWN, TransferLine,
@@ -570,6 +571,9 @@ pub(crate) struct Host<S: Store> {
     /// The operations finished since this client started, for `status`
     /// (`crate::activity`).
     activity: Activity,
+    /// The conflict copies other devices made that arrived here
+    /// (`crate::received`).
+    received: Received,
 }
 
 /// Runs the client in the foreground until it is stopped.
@@ -697,6 +701,7 @@ impl<S: Store> Host<S> {
     /// A host from its parts: starts the engine where the folder is known
     /// to be the root (`start_engine`), and the watcher.
     pub(crate) fn new(parts: Parts<S>) -> CliResult<Host<S>> {
+        let received = Received::load(parts.home.dir());
         let mut host = Host {
             home: parts.home,
             settings: parts.settings,
@@ -719,6 +724,7 @@ impl<S: Store> Host<S> {
             engine_transfers: hearth_sync_core::config::RECOMMENDED_PARALLEL_TRANSFERS,
             fresh_started_at: None,
             activity: Activity::default(),
+            received,
         };
         host.apply_limits();
         host.start_engine(false)
@@ -1414,6 +1420,12 @@ impl<S: Store> Host<S> {
                 hearth_sync_core::view::local_path(engine.store(), c.copy).map_err(Fault::Store)?;
             conflicts.push(path.map_or(c.name, |p| p.display()));
         }
+        // Beside the copies made here, those other devices made.
+        for path in self.received.listed(engine.store()).map_err(Fault::Store)? {
+            if !conflicts.contains(&path) {
+                conflicts.push(path);
+            }
+        }
         Ok(StatusReport {
             state,
             stopped,
@@ -1480,8 +1492,28 @@ impl<S: Store> Host<S> {
         let Some(engine) = self.engine.as_ref() else {
             return Ok(());
         };
-        match self.activity.look(engine.store(), now_s) {
-            Ok(()) => Ok(()),
+        let store = engine.store();
+        let looked = self.activity.look(store, now_s).and_then(|placed| {
+            let mut changed = false;
+            if self.received.needs_scan() {
+                self.received.scan(store)?;
+                changed = true;
+            }
+            for node in placed {
+                changed |= self.received.note(store, node)?;
+            }
+            Ok(self.received.prune(store)? || changed)
+        });
+        match looked {
+            Ok(true) => {
+                if let Err(e) = self.received.save() {
+                    log(&format!(
+                        "the list of received conflict copies was not saved: {e}"
+                    ));
+                }
+                Ok(())
+            }
+            Ok(false) => Ok(()),
             Err(e) => self.fresh_start(&e),
         }
     }
