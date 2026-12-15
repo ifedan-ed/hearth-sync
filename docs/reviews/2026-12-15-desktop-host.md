@@ -110,3 +110,32 @@ On the bench machine (the bench runner, the pinned toolchain 1.100.0), at
 hearth-sync-cli --all-targets -- -D warnings` clean; `cargo test -p
 hearth-sync-cli` 50 passed, 0 failed, 1 ignored. The tests pass; the
 findings above are what they do not cover.
+
+## Re-reading (head 36581a0): approved
+
+The answers (2026-12-15-desktop-host-answers.md) were read against
+the code, one by one, in `git diff 9474353..36581a0`.
+
+1 to 3 are fixed as asked, each with its regression test
+(`finding_1_a_report_from_before_the_desktop_fields_is_read`,
+`finding_2_the_app_is_handed_only_a_page_of_the_server`,
+`finding_3_a_closed_pipe_is_an_error_not_a_panic`). In events mode a
+code grant whose page is not at the server's address now ends as
+`failed`. Before, that page was only printed. This is the intended
+strictness. 4 is answered: the line was right, and the desktop's text
+changes. 5 is measured in docs/performance.md, with no change in time
+and 2 to 3 MiB more peak memory. The mounts are now read once per look.
+For 6, the progress entry names the review, and Hearth's docs/sync.md
+and docs/todo.md are on Hearth's branch sync-desktop-host.
+
+One remark needs no change here. The answer to 6 says Hearth's
+docs/roadmap.md was changed, but that branch changes only docs/sync.md
+and docs/todo.md. The roadmap's sync step does not change state with
+this merge, so nothing is missing. When Hearth's branch is merged, its
+todo line "merge: hearth-sync branch desktop-host" is done and goes.
+
+The tools/e2e/with-hearth.sh change uses `hearth new-account-folders
+set --none`, which is on Hearth's main.
+
+On the bench machine at 36581a0, fmt and clippy (`-D warnings`) are clean, and
+`cargo test -p hearth-sync-cli` gives 53 passed, 0 failed, 1 ignored.
