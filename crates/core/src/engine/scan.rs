@@ -22,6 +22,18 @@
 //!   3 would pair it (the store's (volume, file id) index); or
 //! - a full scan, begun after it went missing, has read every folder.
 //!
+//! An item that a move of the engine's own in the journal took to its
+//! target, and that stands there, is not confirmed gone by the quiet
+//! period, nor by a full scan: the folder it entered is read, once on
+//! the item's account, and the read finds it (`moved_to_by_the_journal`,
+//! `held_at_its_moves_target`). While that folder cannot be read (the
+//! disk refuses its listing, or it stands under one of the engine's
+//! moving names, which a read skips) the item stays held and nothing is
+//! queued: the folder is read again by the slow timer of unread folders,
+//! or when it leaves the moving name, and the engine rests meanwhile.
+//! After a read of that folder that was made and did not take the item,
+//! the read's answer stands and the two rules above decide as ever.
+//!
 //! When the index shows such a node (a pairing that the reads missed),
 //! the quiet rule does not decide: a full scan is queued and decides.
 //! Whichever way an item stops being missing (found, moved, confirmed
@@ -70,6 +82,13 @@
 //! move (rule 3); anything else is new, and a node not found is deleted
 //! (4).
 //!
+//! The engine's own rename is never judged as the person's act: a folder
+//! found at the target of a move on the disk that is in the journal,
+//! under the moved folder's number, is that folder where the readings
+//! cannot prove identity (`moved_here_by_the_journal`, E90). The row was
+//! durable before the rename, so it is the witness a read lacks after a
+//! stop or a failed call between the rename and its record.
+//!
 //! The engine's moving names (`names::is_moving_name`: R15's parking name,
 //! a two-step rename's middle name) hold a person's item on its way. A
 //! read never leaves such an entry to the ignore list while a node's
@@ -113,6 +132,24 @@ pub(super) struct Missing {
     /// `Engine::full_scans_begun` at that moment: a full scan with a
     /// higher number began after it went missing.
     pub(super) scans_begun: u64,
+    /// Whether the folder its own move in the journal took it into has
+    /// been queued for a read on this item's account
+    /// (`held_at_its_moves_target`): once per note, so that a read which
+    /// cannot be made, or does not find the item, is never asked for
+    /// again at every settle.
+    pub(super) entered_read: bool,
+}
+
+/// What `held_at_its_moves_target` says of an item read missing.
+enum HeldAtTarget {
+    /// Not held: the rules of the quiet period and the full scan decide.
+    No,
+    /// Held, and this folder, which it entered, is to be read now.
+    ReadNow(NodeId),
+    /// Held with nothing to do: the folder it entered is read by another
+    /// timer's turn (listed as not readable) or when it leaves the
+    /// engine's moving name.
+    Waiting,
 }
 
 impl<S: Store> Engine<S> {
@@ -234,6 +271,7 @@ impl<S: Store> Engine<S> {
         self.missing.entry(n).or_insert(Missing {
             since_ns: now,
             scans_begun,
+            entered_read: false,
         });
     }
 
@@ -870,11 +908,12 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
-        for (i, (e, _, kind)) in cands.iter().enumerate() {
+        for (i, (e, key, kind)) in cands.iter().enumerate() {
             if claimed[i].is_some() {
                 continue;
             }
-            if let Some(c) = self.find_moved(env, dir, &e.meta, *kind, &seen)? {
+            let found_at = path.join(&e.name);
+            if let Some(c) = self.find_moved(env, dir, (key, &found_at), &e.meta, *kind, &seen)? {
                 claimed[i] = Some(c);
                 seen.insert(c);
                 self.leave_missing(c, &mut batch)?;
@@ -1251,11 +1290,15 @@ impl<S: Store> Engine<S> {
     /// either reading has no birth time, the same size and mtime
     /// (`same_file`); a folder with the birth time it was known by, or,
     /// where either reading has no birth time, a known child still inside
-    /// (`same_folder`).
+    /// (`same_folder`); or, for a folder the disk cannot prove so, the
+    /// folder a move of the engine's own in the journal was taking to
+    /// this very name (`moved_here_by_the_journal`). `found` is the name
+    /// the entry was read under: its key and its path.
     fn find_moved(
         &mut self,
         env: &mut Env<'_>,
         dir: NodeId,
+        found: (&crate::names::NameKey, &LocalPath),
         meta: &Meta,
         kind: Kind,
         claimed: &BTreeSet<NodeId>,
@@ -1314,13 +1357,189 @@ impl<S: Store> Engine<S> {
             }
             let same = match kind {
                 Kind::File => same_file(&l, (meta.birth_ns, meta.size, meta.mtime_ns)),
-                Kind::Folder => self.same_folder(env, &l, dir, meta)?,
+                Kind::Folder => {
+                    self.same_folder(env, &l, dir, meta)?
+                        || self.moved_here_by_the_journal(env, &l, dir, found, meta)?
+                }
             };
             if same {
                 return Ok(Some(c));
             }
         }
         Ok(None)
+    }
+
+    /// Whether the folder found under the known folder `l`'s number, at
+    /// the name `found` of folder `dir`, is `l` moved there by the engine
+    /// itself: a move on the disk in the journal takes `l`'s node to that
+    /// folder and that name, and the folder is the pictured one by the
+    /// look every finished rename of the engine's is given
+    /// (`folder_known_here`, as `is_the_pictured_item_after_its_rename`).
+    ///
+    /// The journal is the witness the disk cannot be. The operation's row
+    /// was durable before the rename was asked (`Engine::outside`), so a
+    /// stop, or a failed call, between the rename and its record leaves
+    /// the row, the old name empty and the folder at the target. On a
+    /// volume without birth times a folder with no known child inside is
+    /// never read as moved (`same_folder`, E36): the old name read as the
+    /// person's delete, the target as a new folder, and the folder Hearth
+    /// had just moved was deleted on Hearth (E90, the simulator's seed
+    /// 93806). A read comes before the operation's next step (after a
+    /// start every folder is read first, and the watcher tells of the
+    /// engine's own rename), so the read itself must know the move.
+    ///
+    /// Asked only where `same_folder` could not say (its caller), and only
+    /// when the readings do not both hold a birth time: with both, the
+    /// birth time has decided, and a later one is a folder made again.
+    /// What the folder holds now is read by the step that records the move
+    /// (`read_a_folder_known_by_its_number_alone`).
+    fn moved_here_by_the_journal(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        dir: NodeId,
+        found: (&crate::names::NameKey, &LocalPath),
+        meta: &Meta,
+    ) -> EngineResult<bool> {
+        if l.birth_ns.is_some() && meta.birth_ns.is_some() {
+            return Ok(false);
+        }
+        let (key, path) = found;
+        let named = self.store.ops_of_node(l.node)?.iter().any(|op| {
+            op.kind == crate::tree::OpKind::MoveLocal
+                && op.target_parent == Some(dir)
+                && op
+                    .target_name
+                    .as_ref()
+                    .is_some_and(|n| &crate::names::key_of_str(n, &self.cfg.volume) == key)
+        });
+        if !named {
+            return Ok(false);
+        }
+        self.folder_the_engine_moved(env, l, path, meta)
+    }
+
+    /// Whether the folder at `path` is the pictured folder `l`, asked
+    /// where a row in the journal says the engine itself was moving `l`
+    /// to `path`: `folder_known_here`, with one difference. A mount's
+    /// folder noted gone from its old name by an earlier read
+    /// (`absent_roots`) was seen missing because the engine moved it, not
+    /// because the person removed it, so the note does not count against
+    /// the folder the row names. With it, an empty share's folder found
+    /// at the target was refused as "made after it was seen missing", and
+    /// the mount stopped, listed, over the engine's own rename (the
+    /// review of E90, finding 4). Found so, the folder is planned again
+    /// and read through, as one found back at its own place is.
+    ///
+    /// A question with effects: for a folder noted gone and found here
+    /// it takes the note away, marks the node and queues its read. It is
+    /// asked only where finding the folder is to have those effects (the
+    /// read's journal rule, the move's step, the hold of `settle_missing`),
+    /// never just to see.
+    pub(super) fn folder_the_engine_moved(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        path: &LocalPath,
+        meta: &Meta,
+    ) -> EngineResult<bool> {
+        let noted_gone = self.absent_roots.remove(&l.node);
+        let known = self.folder_known_here(env, l, path, meta)?;
+        if noted_gone {
+            if known {
+                self.scan_queue.insert(l.node, true);
+                self.commit(vec![Write::MarkDirty(l.node)])?;
+            } else {
+                self.absent_roots.insert(l.node);
+            }
+        }
+        Ok(known)
+    }
+
+    /// The folder a move of the engine's own in the journal took the
+    /// missing node `n` into, when the item stands there now: the row's
+    /// target holds the item itself, by the look the move's step gives it
+    /// (`is_the_item_this_move_renamed`). Such an item is not confirmed
+    /// gone by the quiet period (`settle_missing`): that folder is read,
+    /// and the read finds it (a file by its size and time, a folder by
+    /// the journal's witness). Confirmed by the clock alone, news of the
+    /// folder left that came before news of the folder entered (the
+    /// watcher tells one folder at a time) turned the engine's own rename
+    /// into a delete on Hearth, of a file as of a folder, on every volume
+    /// (the review of E90, finding 5). With nothing of the item at the
+    /// target, the row changes nothing: the person removed the item
+    /// before the move was made, and the quiet period decides as ever.
+    fn moved_to_by_the_journal(
+        &mut self,
+        env: &mut Env<'_>,
+        n: NodeId,
+    ) -> EngineResult<Option<NodeId>> {
+        let Some(l) = self.store.node(n)?.and_then(|r| r.local) else {
+            return Ok(None);
+        };
+        for op in self.store.ops_of_node(n)? {
+            if op.kind != crate::tree::OpKind::MoveLocal {
+                continue;
+            }
+            let (Some(folder), Some(name)) = (op.target_parent, &op.target_name) else {
+                continue;
+            };
+            let Some(dir) = view::local_path(&self.store, folder)? else {
+                continue;
+            };
+            let to = dir.join(&crate::names::LocalName::from_str_nfc(name));
+            if let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
+                && self.is_the_item_this_move_renamed(env, &l, &to, &m)?
+            {
+                return Ok(Some(folder));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether the missing item `n` is held from being confirmed gone
+    /// because it stands at the target of its own move in the journal
+    /// (`moved_to_by_the_journal`), and what is to be done for it now.
+    ///
+    /// The hold has a bound on the work it asks (the second reading of
+    /// E90, finding 6: asked at every settle, a folder whose listing the
+    /// disk refused was queued again for ever, and the engine never
+    /// rested nor synced anything else):
+    ///
+    /// - The folder entered is queued for a read once per missing note.
+    /// - While that folder is listed as not readable (`unread`) or stands
+    ///   under a moving name, nothing is queued: its read comes by the
+    ///   slow timer, a hint, or its leaving the moving name. The item
+    ///   stays held, since the look still finds it at the target: no
+    ///   delete goes to Hearth for the engine's own rename because a
+    ///   folder could not be listed. The folder's own listing says what
+    ///   is wrong (I10), and everything else syncs.
+    /// - After a read of that folder that was made and left the item
+    ///   missing, the hold ends: the read judged what stands at the
+    ///   target not to be this item, and the rules as they were decide.
+    fn held_at_its_moves_target(
+        &mut self,
+        env: &mut Env<'_>,
+        n: NodeId,
+    ) -> EngineResult<HeldAtTarget> {
+        let Some(folder) = self.moved_to_by_the_journal(env, n)? else {
+            return Ok(HeldAtTarget::No);
+        };
+        let under_a_moving_name = view::local_path(&self.store, folder)?.is_some_and(|dir| {
+            dir.0
+                .iter()
+                .any(|part| part.as_str().is_some_and(crate::names::is_moving_name))
+        });
+        if under_a_moving_name || self.unread.contains_key(&folder) {
+            return Ok(HeldAtTarget::Waiting);
+        }
+        match self.missing.get_mut(&n) {
+            Some(note) if !note.entered_read => {
+                note.entered_read = true;
+                Ok(HeldAtTarget::ReadNow(folder))
+            }
+            _ => Ok(HeldAtTarget::No),
+        }
     }
 
     /// Whether the folder of place `p`, the place of the known item `l`
@@ -1425,16 +1644,37 @@ impl<S: Store> Engine<S> {
         let quiet = secs(self.cfg.missing_confirm_s);
         let mut gone = Vec::new();
         let mut undecided = false;
-        for (&n, m) in &self.missing {
-            if self.full_scans_done > m.scans_begun {
-                gone.push(n);
-            } else if now >= m.since_ns.saturating_add(quiet) {
-                if self.held_elsewhere(n)? {
-                    undecided = true;
-                } else {
-                    gone.push(n);
+        // Where the engine's own move took an item read missing: read
+        // there before anything is confirmed (`moved_to_by_the_journal`).
+        let mut entered = Vec::new();
+        let due: Vec<(NodeId, bool)> = self
+            .missing
+            .iter()
+            .map(|(&n, m)| (n, self.full_scans_done > m.scans_begun))
+            .filter(|&(n, scanned)| {
+                scanned || now >= self.missing[&n].since_ns.saturating_add(quiet)
+            })
+            .collect();
+        for (n, scanned) in due {
+            match self.held_at_its_moves_target(env, n)? {
+                HeldAtTarget::ReadNow(folder) => {
+                    entered.push(folder);
+                    continue;
                 }
+                HeldAtTarget::Waiting => continue,
+                HeldAtTarget::No => {}
             }
+            if scanned {
+                gone.push(n);
+            } else if self.held_elsewhere(n)? {
+                undecided = true;
+            } else {
+                gone.push(n);
+            }
+        }
+        let reads = !entered.is_empty();
+        for folder in entered {
+            self.scan_queue.entry(folder).or_insert(false);
         }
         if undecided {
             // Settling runs only with the queue empty, so no full scan is
@@ -1443,7 +1683,7 @@ impl<S: Store> Engine<S> {
             self.queue_full_scan();
         }
         if gone.is_empty() {
-            return Ok(undecided);
+            return Ok(undecided || reads);
         }
         // I6: what a read missed is taken as gone only from the root set
         // up. A read of a subfolder never looks at the marker, so a root
@@ -2079,7 +2319,7 @@ pub(super) fn same_birth(known: i64, found: i64) -> bool {
     found <= known
 }
 
-fn same_file(l: &LocalRow, found: (Option<i64>, u64, i64)) -> bool {
+pub(super) fn same_file(l: &LocalRow, found: (Option<i64>, u64, i64)) -> bool {
     let (birth_ns, size, mtime_ns) = found;
     match (l.birth_ns, birth_ns) {
         (Some(known), Some(now)) => same_birth(known, now),

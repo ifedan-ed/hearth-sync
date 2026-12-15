@@ -2,6 +2,75 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-15: the journal is the witness of the engine's own renames (E90, branch engine-reliable)
+
+A rename the engine makes on the disk and the batch that records it are
+two things, and a stop or a failed call can fall between them. The
+operation's row is durable before the rename is asked and names both
+places. Until now the next read of the disk was left to work out what
+had happened from the item's identity alone (its number, its birth time,
+a known child inside): where the disk cannot prove identity (a volume
+without birth times, a folder with no known child) the read took the
+engine's own rename for the person's delete of the old name and a new
+folder at the target, and the folder Hearth had just moved was deleted
+on Hearth (the simulator's seed 93806; no file is lost so, since a
+folder's delete checks what is below it, R21, but no person asked for
+the delete).
+
+- A read that finds, at the target of a move on the disk in the journal,
+  a folder under the moved folder's number takes it for that folder
+  (`Engine::moved_here_by_the_journal`), when the look given to every
+  finished rename of the engine's passes (`folder_known_here`). Only
+  where the two readings do not both hold a birth time: with both, the
+  birth time decides alone, as before. A file needs no such rule: the
+  engine's rename leaves its size and times, which a read knows it by.
+- The move's step, finding nothing at the old name and the item itself
+  at the target, finishes the record (`op_move_local`), whether or not a
+  read came first.
+- An item read missing from its old name that stands at the target of
+  such a row is not confirmed gone by the quiet period
+  (`moved_to_by_the_journal`): the folder it entered is read, and the
+  read finds it. The watcher tells one folder at a time, and news
+  of the folder left, alone, had the clock turn the engine's own rename
+  into a delete on Hearth, for a file as for a folder (the review's
+  finding 5).
+- That hold is bounded in the work it asks, not in time (the second
+  reading's finding 6; `held_at_its_moves_target`). The folder entered
+  is queued for a read once for each time the item is noted missing.
+  While that folder cannot be read (its listing refused, so it is
+  listed as not readable and read again on the slow timer; or under one
+  of the engine's moving names, read when it leaves it) the item stays
+  held and nothing is queued, so the engine rests and syncs everything
+  else. It stays held through a full scan too: a scan that could not
+  list that folder says nothing of what stands in it. After a read of
+  the folder that was made and left the item missing, the hold ends and
+  the quiet period and the full scan decide as before.
+  The fallback chosen is the safe side: while the look finds the item
+  at the target and the folder cannot be listed, no delete goes to
+  Hearth for it, however long; what it costs is that the move's record
+  waits for the folder to be readable, with the folder's own listing
+  saying why. Rejected: ending the hold when the folder is not
+  readable ("hold only while not listed"): the clock would then send
+  the delete of the engine's own rename, E90's fault, because of a
+  refused listing.
+- A file at the target is the moved file by its number and by its size
+  and time, as a read knows a file at a new place (finding 3). A mount's
+  folder noted gone from its old name is still the mount's at the
+  target the row names (`folder_the_engine_moved`, finding 4).
+- Rejected: a new journal state written before every rename ("renaming").
+  The row that is there is already durable before the rename and names
+  both places; a second commit per move would add a flush and say
+  nothing more.
+- Rejected: finishing such moves at the start, before any read. The same
+  cut happens without a start (a call after the rename fails, the
+  watcher tells of the engine's own rename, the folders are read before
+  the step is tried again), so the read itself must know.
+- What it costs: nothing on the common path. The journal is asked (by
+  node, an indexed read) only for a folder found under a known number at
+  a new place whose identity the disk could not prove.
+
+The wider plan this is the first piece of: docs/plans/engine-reliable.md.
+
 ## 2026-12-10: Transfers advanced together: batches, parallel requests, grouped flushes (branch fast-first-sync)
 
 Maintainer approved the standard fix for a slow first sync of many small

@@ -2070,6 +2070,33 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// Whether the item at `to` is the one this move's own rename put
+    /// there, asked by the step that finds its source gone and no read's
+    /// picture at the target (E90). A file by its number, its birth time
+    /// where both readings have one, and its size and time
+    /// (`scan::same_file`, the read's own test of a file at a new place),
+    /// which the engine's rename leaves as they were: by the number
+    /// alone, a file the person made at the target under a freed number,
+    /// after deleting the one moved, was taken for the moved file, and
+    /// their delete became an edit of it (the review of E90, finding 3).
+    /// A folder by `folder_the_engine_moved`.
+    pub(in crate::engine) fn is_the_item_this_move_renamed(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        to: &LocalPath,
+        m: &crate::fs::Meta,
+    ) -> EngineResult<bool> {
+        match (l.kind, &m.kind) {
+            (Kind::File, crate::fs::EntryKind::File) => Ok(l.file_id == m.file_id
+                && super::scan::same_file(l, (m.birth_ns, m.size, m.mtime_ns))),
+            (Kind::Folder, crate::fs::EntryKind::Folder) => {
+                self.folder_the_engine_moved(env, l, to, m)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// After the engine's own rename of the item pictured as `l`, found
     /// with the birth time `found_birth` at its new name: a folder whose
     /// identity the disk could not prove is read, with everything below
@@ -4590,6 +4617,10 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         let finish = |me: &mut Self, env: &mut Env<'_>| -> EngineResult<Outcome> {
+            // Found: a read that saw its old name empty meanwhile noted it
+            // missing, and that note ends here (`settle_missing` left it
+            // to this step).
+            me.missing.remove(&op.node);
             me.make_durable()?;
             let mut new_l =
                 match me.fresh_local(env, op.node, op.target_parent, &name, &to, l.kind, l.hash) {
@@ -4675,6 +4706,32 @@ impl<S: Store> Engine<S> {
             && let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
             && self.is_the_pictured_item_after_its_rename(env, &l, &to, &m)?
         {
+            return finish(self, env);
+        }
+        // The rename was made and its record was not, and no read has
+        // found the item since: nothing is at the old name, and the item
+        // itself (`is_the_pictured_item_after_its_rename`) stands at the
+        // target. The operation's own row is the witness that the rename
+        // was this engine's: it was durable before the rename was asked
+        // (`Engine::outside`), and it names both places. So the record is
+        // finished from the journal, never left to the scanner's guess of
+        // who moved what. That guess needs an identity the disk cannot
+        // always give: a folder with no known child, on a volume without
+        // birth times, is never read as moved (E36), so after a stop
+        // between the rename and its record the scanner read the old name
+        // as the person's delete and the new one as a new folder, and the
+        // folder Hearth had just moved was deleted there (E90, the
+        // simulator's seed 93806). Whatever Hearth did since is the next
+        // plan's, from the place the item is really at, as above; a name
+        // the store gives another item is left to the read of its folder.
+        if from != to
+            && matches!(self.outside(env)?.fs.stat(&from), Ok(None))
+            && let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
+            && self.is_the_item_this_move_renamed(env, &l, &to, &m)?
+        {
+            if self.name_taken_locally(&op)? {
+                return fail(Fail::replan().rescan(op.target_parent));
+            }
             return finish(self, env);
         }
         // A move that follows Hearth, not yet begun: Hearth must still

@@ -2,6 +2,120 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: E90, the journal as the witness of the engine's own renames (branch engine-reliable, merged)
+
+The engine and the desktop sync have a new owner (the coordinator's
+hand-over of 2026-12-16). The plan for reliable sync on Linux, Mac and
+Windows is docs/plans/engine-reliable.md: where the engine is fragile as
+a whole (four weak spots), the pieces that rewrite them, and the order
+of release. This is its first piece. Built against the contract at the
+`CONTRACT` pin (unchanged). No public type of the core changed.
+
+- E90 (quick seed 93806, the first of the 45 failing seeds of 90000 to
+  93999 taken, because a device deleted on Hearth what no person had
+  deleted): a move on the disk that follows Hearth, cut off from its
+  record by a stop or a failed call, was found again only by the
+  folder's identity. On a volume without birth times an empty folder is
+  never read as moved, so the old name read as the person's delete and
+  the folder at the target as new, and the device sent `delete_folder`
+  and `make_folder`. Now the operation's row is the witness
+  (docs/decisions.md, 2026-12-15): a read takes a folder found at the
+  target of a move in the journal, under the moved folder's number, for
+  that folder (`Engine::moved_here_by_the_journal`,
+  crates/core/src/engine/scan.rs), and the move's step, finding the old
+  name empty and the item at the target, finishes the record
+  (`op_move_local`).
+- Regression test:
+  `e90_a_folder_the_engine_moved_is_not_deleted_on_hearth_after_a_cut_before_the_record`
+  (crates/core/src/tests/e90_own_move_after_a_stop.rs; 16 scenes: with
+  and without birth times, the folder empty and not, inside home and
+  into a share, with a start and without). On main 478b5df it fails
+  with `delete_folder`, `make_folder` sent; here it passes. The shrunk
+  seed is archived `fixed`
+  (crates/sim/seeds/e90-93806-a-folder-moved-by-hearth-is-not-deleted-after-a-stop.txt)
+  and written up in docs/sim-findings.md.
+- On the bench machine (the bench runner): core 1,059 passed, 6 ignored;
+  clippy on the workspace and fmt clean; the simulator's tests with the
+  model all passed (the named scenarios, the names corpus, the seed
+  archive with the new seed, determinism, the judges); the quick set 0
+  to 199, 0 of 200 failed, no difference from its list. A fresh range, 120000 to 120399: 5 of 400 fail
+  (120003, 120049, 120055, 120079, 120215), each with the same finding
+  on main 478b5df run beside it, so E90 changes no outcome there; they
+  are older faults, not classed yet (for Hearth's docs/todo.md with the
+  45 of 90000 to 93999).
+- After main 2926cf3 (E89) was merged in (head af03f34), run again:
+  fmt and clippy clean, core 1,062 passed (6 ignored), the simulator's
+  tests with the model all passed, quick 0 to 199, 0 failed, no
+  difference from its list.
+- The second reader's review (docs/reviews/2026-12-15-engine-reliable.md)
+  did not approve it: two findings blocked, three to fix or answer.
+  Answered in docs/reviews/2026-12-15-engine-reliable-answers.md. Its
+  scenes of news told one folder at a time found one more fault (the
+  quiet period confirmed an item gone while its move stood in the
+  journal: a delete sent for the engine's own rename, of a file as of a
+  folder), fixed with the rest: `moved_to_by_the_journal`,
+  `folder_the_engine_moved`, `is_the_item_this_move_renamed`; the tests
+  go on after the cut in five ways, for a folder, a file and a share's
+  own folder, and three of the four fail with the step's half off.
+  On the head with the answers: the four E90 tests pass, fmt and
+  clippy clean, core 1,065 passed (6 ignored), the simulator's tests
+  with the model all passed, quick 0 to 199, 0 failed, no difference
+  from its list. A fresh range on this head, 122000 to 122399: 4 of
+  400 fail (122174, 122234, 122291, 122379), the same four with the
+  same findings on main 2926cf3 run beside it; older, not classed.
+- The second reading (same file, "Second reading") accepted answers 1
+  to 5 and blocked on one new finding, 6: the hold of an item at its
+  move's target asked for the target folder's read at every settle, and
+  when that folder could not be listed the engine never rested and
+  synced nothing else. Fixed (`held_at_its_moves_target`,
+  docs/decisions.md): the read is asked once per missing note; while
+  the folder is listed as not readable or under a moving name the item
+  stays held and nothing is queued (the folder's slow timer reads it);
+  the hold comes before a full scan's confirmation too; after a read
+  that was made and left the item missing, the rules as they were
+  decide. Regression test
+  `e90_an_item_held_at_a_target_that_cannot_be_listed_is_neither_spun_on_nor_deleted`
+  (fails on a1b5482 with no rest in 200 steps; passes here, the five
+  E90 tests together). The test kit's disk has `unlistable` (a folder
+  whose listing alone is refused). No public type of the core changed.
+  On the test machine at the head with main fcacdc6 merged in (the
+  model's M34 to M36): fmt and clippy clean, core 1,066 passed (6
+  ignored), the simulator's tests with the model all passed, quick 0
+  to 199, 0 failed, no difference from its list. A fresh range,
+  132000 to 132399: 2 of 400 fail (132010, the model's I3; 132179, the
+  world's I8), the same two with the same findings on main fcacdc6 run
+  beside it; older, not classed.
+- Cost: none on the common path. The journal is asked, by node, only
+  for a folder found under a known number at a new place whose identity
+  the disk's readings could not prove (docs/decisions.md).
+- Merged after the second reader's third reading approved it
+  (docs/reviews/2026-12-15-engine-reliable.md, answers beside it). The
+  reader's runs at a84c3be: fmt and clippy clean, core 1,066 passed,
+  the simulator's tests with the model all passed, quick 0 to 199, 0
+  failed; a fresh range of the reader's, 133000 to 133399, fails five
+  seeds (133184, 133194, 133277, 133359, 133389), the same five with the
+  same findings on main fcacdc6; older, not classed (Hearth
+  docs/todo.md, Sync). The reader's earlier fresh range, 131000 to
+  131399 at 01fefc8, failed five alike on main 2926cf3 (131107, 131111,
+  131150, 131187, 131249).
+- Next, on branch engine-cuts (on top of this one): the plan's piece 2,
+  one test that cuts every act on the disk at every call and at every
+  write to the store (`tests::cut_matrix`). On main it finds E90 again
+  (16 of 3,880 call cuts, 8 of 3,214 stops) and one more of the same
+  kind: a step aside cut after its rename is renamed a second time.
+- The other seeds of 90000 to 93999 read so far, beyond the hand-over's
+  classing (nothing fixed yet, each still to be confirmed by a replay
+  before it is written up): 91527 looks like the engine's (after a
+  folder's delete is refused 423, the file below it ends on Hearth, not
+  on the device, listed `stuck`); 90132 is of the listings' family
+  (something listed below a folder that sync leaves alone); 90531 and
+  93955 look like the model's (the slow retry of a listed item after an
+  hour; a download in flight whose folder Hearth renamed to an ignored
+  name before the device had read the rename); 91887 looks like the
+  model's too (the file was removed behind Hearth's back, I1's accepted
+  risk); 90343 and 91805 need a ruling's reading (an item retyped on
+  the device while Hearth edited it: which side keeps the name).
+  Unread: 90166, 90556, 90757, 91100, 91405, 91809, 91871.
 ## 2026-12-15: M34 to M36 merged (model-fix-71k)
 
 Merged after the second reader approved it with no finding to answer

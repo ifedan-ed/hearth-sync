@@ -1,0 +1,16 @@
+# found: quick seed 93806 (fresh range 90000-93999, model generator, shrunk), on main 478b5df: on a volume without birth times a device stops between following Hearth's move of an empty folder into a share and recording it; after the start it deletes the folder on Hearth, which no person asked.
+# fixed: E90 (docs/sim-findings.md); the regression test e90_a_folder_the_engine_moved_is_not_deleted_on_hearth_after_a_cut_before_the_record.
+# status: fixed
+hearth-sync-scenario 2
+seed 93806
+hearth batch
+device "Lap" nfs +46800
+device "Tab" nfs +19800
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web mkdir "n1.md"
+web mkdir "Team/n4.txt"
+settle
+web rename "n1.md" "Team/n4.txt/n7.pdf"
+fault "Lap" crash 3
+

@@ -126,7 +126,9 @@ recognises a folder by what the disk reports:
 
 - at its own place (3.4 rule 1, and the look before a folder is read as
   itself): `Engine::folder_known_here`;
-- at a new place (rule 3, a move): `Engine::same_folder`;
+- at a new place (rule 3, a move): `Engine::same_folder`, and, for a
+  folder the engine itself was moving, the journal's witness
+  (`Engine::moved_here_by_the_journal`, below);
 - when the store is asked whether a missing folder is held elsewhere:
   `Engine::held_elsewhere`.
 
@@ -147,7 +149,16 @@ were kept: either reading without one). One rule, no guess:
 
 - At a new place (rule 3) a folder is the known one only while one of
   its known children is still inside it (E36). A folder with no known
-  child is never a move.
+  child is never a move of the person's. One exception, which is no
+  guess: a folder found at the very place a move on the disk in the
+  journal was taking it to, under the moved folder's number, is that
+  folder (`moved_here_by_the_journal`, E90). The operation's row was
+  durable before the engine's rename and names both places, so after a
+  stop or a failed call between the rename and its record the row says
+  what the disk cannot. The look is the one every finished rename of
+  the engine's is given (`folder_known_here` at the target; for a
+  mount's folder its rule below, except that a note of the folder gone
+  from its old name does not count against it: the engine moved it).
 - At its own place, a folder that is not a synced mount's folder is the
   known one by its number. Rule 2 would keep its node by the name
   anyway, so no answer could change which node it is, and no read is
@@ -243,6 +254,25 @@ between two looks:
    same number, no birth time, and nothing in it that the tree knew.
    A rule that refused it would refuse the first file anyone puts into
    an empty share.
+
+9. The journal's witness (E90): while a move on the disk is in the
+   journal, the person deletes the folder (at its old name, or at the
+   target after the engine's rename) and makes a folder at exactly the
+   target's name, between two looks, and the volume gives it the freed
+   number. It reads as the moved folder: it keeps its node, and so its
+   id, shares and versions on Hearth; what the old folder held reads as
+   deleted and what is new in it as new (the step that records the move
+   reads the folder through, `read_a_folder_known_by_its_number_alone`).
+   The person's delete of the folder itself is taken for "emptied".
+   Nothing is lost: every removal that follows is of a child read
+   missing, behind its own checks. For a mount's folder limits 1 to 5
+   say what "emptied" and "a name it had" cost. A file is not taken so:
+   the step asks a file at the target for its size and time as well
+   (`same_file`), as a read does.
+   An item held at such a target because its folder cannot be listed
+   stays held for as long as that lasts (`held_at_its_moves_target`):
+   its move is not recorded until the folder is readable, and the
+   folder's listing says why.
 
 7. On a volume with birth times: an item whose birth time under its
    number is the known one or EARLIER is the same item (`same_birth`);
@@ -1019,6 +1049,18 @@ old file was being put aside is written down before the rename. Every
 other operation is dropped and its node marked dirty: the pictures still
 say what is to be done, and every remote write carries its condition, so
 one that had in fact succeeded is seen as such through the feed.
+
+A rename of the engine's own on the disk (a move that follows Hearth)
+is known again by its row, not by a guess. The row is durable before the
+rename and names both places. A read that comes between the rename and
+its record (after a stop every folder is read first; without one, the
+watcher tells of the rename) takes a folder found at the row's target
+under the moved folder's number for that folder
+(`moved_here_by_the_journal`), where the disk's readings cannot prove
+identity; and the step itself, finding the old name empty and the item
+at the target, finishes the record. Left to identity alone, an empty
+folder on a volume without birth times read as deleted and made anew,
+and was deleted on Hearth (E90; `tests/e90_own_move_after_a_stop.rs`).
 
 Remote writes cannot be written without a condition: the request types
 of the `Remote` trait have no "unconditional" form (I3 by the compiler).
