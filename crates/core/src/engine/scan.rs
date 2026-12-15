@@ -265,6 +265,36 @@ impl<S: Store> Engine<S> {
             .min()
     }
 
+    /// Whether `dir` is, or is below, a folder at the top of home that is
+    /// listed for the encryption policy (`e2ee_required`): a folder of the
+    /// person's that Hearth refused, with everything in it waiting.
+    pub(super) fn below_a_folder_listed_for_the_policy(&self, dir: NodeId) -> EngineResult<bool> {
+        let Some(root) = self.root else {
+            return Ok(false);
+        };
+        let mut cur = dir;
+        // No tree is deeper than its nodes; the bound only ends a walk
+        // through pictures that are not a tree.
+        for _ in 0..10_000 {
+            let Some(parent) = self
+                .store
+                .node(cur)?
+                .and_then(|r| r.local)
+                .and_then(|l| l.parent)
+            else {
+                return Ok(false);
+            };
+            if parent == root {
+                return Ok(self
+                    .store
+                    .problem(&Subject::Node(cur))?
+                    .is_some_and(|p| p.kind == ProblemKind::E2eeRequired));
+            }
+            cur = parent;
+        }
+        Ok(false)
+    }
+
     /// Holds a node as missing from now, unless it already is (its quiet
     /// period runs from the first read that missed it).
     fn note_missing(&mut self, n: NodeId, now: i64) {
@@ -848,6 +878,16 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             cands.push((e, key, kind));
+        }
+        // Below a folder listed for the encryption policy nothing is listed
+        // by path: the folder is listed once, as the folder, and what is in
+        // it waits with it (I10; E97). The folder is read through again
+        // when that listing ends (`path_listings_follow_a_policy_listing`).
+        if self.below_a_folder_listed_for_the_policy(dir)? {
+            batch.retain(|w| {
+                !matches!(w, Write::PutProblem(p)
+                    if matches!(&p.subject, Subject::Path(at) if at.parent().as_ref() == Some(&path)))
+            });
         }
         // The items listed by their path have no node, so no row of theirs
         // wakes the planner: when the set of them here changes, the folder

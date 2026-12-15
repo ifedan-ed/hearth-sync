@@ -3640,7 +3640,7 @@ impl<'a> Planner<'a> {
         // Only where the mount allows the rename: where it does not, the
         // ruling on seed 21452 stands (the file keeps its name, and the
         // folder steps aside on the device).
-        if self.folder_put_in_place_of_hearths_file(&orec, rec)?
+        if self.folder_put_in_place_of_hearths_file(&orec, rec)
             && !self.cannot_sync(o, rec.node)
             && o_name.as_deref() == Some(place.name.as_str())
         {
@@ -4714,7 +4714,7 @@ impl<'a> Planner<'a> {
             // file's rename on Hearth (`check_local_target`). A file that
             // decided before this folder was read is woken to decide
             // again, as in E48.
-            if self.folder_put_in_place_of_hearths_file(rec, &orec)?
+            if self.folder_put_in_place_of_hearths_file(rec, &orec)
                 && !self.cannot_sync(o, rec.node)
             {
                 if self.store.waiters_on(rec.node)?.contains(&o) {
@@ -5133,19 +5133,22 @@ impl<'a> Planner<'a> {
         &self,
         folder: &NodeRecord,
         file: &NodeRecord,
-    ) -> StoreResult<bool> {
+    ) -> bool {
         let new_folder = folder.remote.is_none()
             && folder.synced.is_none()
-            && folder.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
+            && folder
+                .local
+                .as_ref()
+                .is_some_and(|l| l.kind == Kind::Folder);
         let replaced_file = file.local.is_none()
             && file.synced.as_ref().is_some_and(|s| s.kind == Kind::File)
             && file.remote.as_ref().is_some_and(|r| r.kind == Kind::File);
-        Ok(new_folder
+        new_folder
             && replaced_file
             && self
                 .mounts
                 .get(&file.mount)
-                .is_some_and(|m| m.perms.allows(Perms::DELETE | Perms::CREATE)))
+                .is_some_and(|m| m.perms.allows(Perms::DELETE | Perms::CREATE))
     }
 
     /// Hearth's file steps aside for a folder of its name on the device:

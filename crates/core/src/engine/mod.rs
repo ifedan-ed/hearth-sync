@@ -1323,6 +1323,62 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// The listings by path below a folder follow that folder's listing
+    /// for the encryption policy (I10: such a folder is listed once, as
+    /// the folder; E97, the simulator's seed 90935, where a second
+    /// spelling in it stayed listed `name_clash` beside it).
+    ///
+    /// - A batch that lists a folder `e2ee_required` takes away what is
+    ///   listed by path below it: an item there with no node (a second
+    ///   spelling, a link, a special file) waits with the folder.
+    /// - A batch that ends such a listing has the folder read through
+    ///   again, so that what the reads held back meanwhile
+    ///   (`scan::below_a_folder_listed_for_the_policy`) is listed.
+    ///
+    /// Done here, where every batch passes, because a listing is written
+    /// and ended in several places and each would have to remember.
+    fn path_listings_follow_a_policy_listing(&mut self, batch: &mut Batch) -> EngineResult<()> {
+        use crate::tree::{ProblemKind, Subject};
+        let mut ended = Vec::new();
+        for w in batch.iter() {
+            let (node, listed_now) = match w {
+                Write::PutProblem(p) => match p.subject {
+                    Subject::Node(n) => (n, p.kind == ProblemKind::E2eeRequired),
+                    Subject::Path(_) => continue,
+                },
+                Write::DelProblem(Subject::Node(n)) => (*n, false),
+                _ => continue,
+            };
+            let listed_before = self
+                .store
+                .problem(&Subject::Node(node))?
+                .is_some_and(|p| p.kind == ProblemKind::E2eeRequired);
+            if listed_now && !listed_before {
+                let Some(folder) = crate::view::local_path(&self.store, node)? else {
+                    continue;
+                };
+                for p in self.store.path_problems()? {
+                    if let Subject::Path(at) = &p.subject
+                        && at.0.len() > folder.0.len()
+                        && at.0.starts_with(&folder.0)
+                    {
+                        ended.push(Write::DelProblem(p.subject.clone()));
+                    }
+                }
+            } else if listed_before && !listed_now {
+                let listed_again = batch.iter().any(|x| {
+                    matches!(x, Write::PutProblem(p)
+                        if p.subject == Subject::Node(node) && p.kind == ProblemKind::E2eeRequired)
+                });
+                if !listed_again && self.store.node(node)?.is_some_and(|r| r.local.is_some()) {
+                    self.scan_queue.insert(node, true);
+                }
+            }
+        }
+        batch.extend(ended);
+        Ok(())
+    }
+
     /// Commits a batch, with the id counters it used, and wakes the nodes
     /// waiting for what it changes: a node marked dirty, listed or removed
     /// wakes those waiting for it; a completed operation wakes those
@@ -1338,6 +1394,7 @@ impl<S: Store> Engine<S> {
     fn commit(&mut self, mut batch: Batch) -> EngineResult<()> {
         let mut woken = Vec::new();
         self.locks_gone_with_their_entries(&mut batch)?;
+        self.path_listings_follow_a_policy_listing(&mut batch)?;
         let removed: BTreeSet<NodeId> = batch
             .iter()
             .filter_map(|w| match w {
