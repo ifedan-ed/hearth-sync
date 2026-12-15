@@ -101,6 +101,16 @@ None of the three model findings is listed in an expected list: the
 fresh range has no list of its own, and the archive holds each one
 `open` with its outcome.
 
+With E89 the named set (1 of 2,566 failing, as listed), quick 0 to 199
+(none failing) and the archive gave no difference from their lists: the
+extra folder listing of the look moved no fault armed at the n-th disk
+call into another outcome.
+
+The next fresh range, 90000 to 93999, on this branch: 45 of 4,000 fail,
+30 in 90000 to 91999 and 15 in 92000 to 93999. Each of the 45 fails on
+478b5df (before E89) with the same invariant, at the same step and in
+the same words, so none comes from E89. They are classed on their own.
+
 ## Transfers stepping together (branch fast-first-sync, 2026-12-10): classed after the review
 
 The review of the branch (docs/reviews/2026-12-10-fast-first-sync.md)

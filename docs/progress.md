@@ -2,6 +2,36 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: the fresh range 71000 to 71399 classed (branch sim-seeds-71k)
+
+The four seeds main failed in the fresh range 71000 to 71399
+(docs/sim-findings.md, "The fresh range 71000 to 71399 on main
+478b5df"), shrunk, archived in crates/sim/seeds/ and classed.
+
+- E89, seed 71053, the engine's, fixed: on a volume that folds case
+  (APFS, NTFS), a rename that changes only the case into an ignored name
+  (`.ds_sTORE` to `.DS_Store`) turned the delete on Hearth back at every
+  step and the device never rested. The look before a delete on Hearth
+  (`back_at_its_name`, crates/core/src/engine/exec.rs) now judges the
+  ignore rules on the name the disk holds, read from the folder's
+  listing, and only when an item of the base's kind answered the stat;
+  docs/decisions.md says so. Regression test:
+  `e89_a_case_only_rename_to_an_ignored_name_is_a_delete_for_hearth`
+  (crates/core/src/tests/rulings_r20_r41.rs; fails on 478b5df with "did
+  not settle"). No public type of the core changed.
+- M34 (71061), M35 (71148) and M36 (71282): the model's alone, written
+  up from what was observed for the model's author, archived `open`.
+- Tests on the bench machine: core 1,059 passed (6 ignored), the simulator's tests
+  204 passed, clippy and fmt clean. Named set 1 of 2,566 failed, as
+  listed; quick 0 to 199, 0 failed; the archive as expected (E89's seed
+  passes, M34 to M36 fail as written up): no difference from any list.
+- Fresh range 90000 to 93999 on this branch: 45 of 4,000 fail (30 in
+  90000 to 91999, 15 in 92000 to 93999). Every one fails the same way on
+  478b5df, before E89 (the same invariant, step and words), so E89 changes
+  no outcome there. They are classed on their own: engine bugs on
+  branches of their own, the model's written up for its author.
+- Not merged: it waits for a second reader (AGENTS.md).
+
 ## 2026-12-15: received conflict copies in the status (merged)
 
 Merged after the second reader's re-reading approved it
