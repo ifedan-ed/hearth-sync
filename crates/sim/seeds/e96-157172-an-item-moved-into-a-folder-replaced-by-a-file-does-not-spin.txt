@@ -1,0 +1,17 @@
+# found: quick seed 157172 (fresh range 157000-157399, simulator generator, shrunk), on main e4cde5a: a device replaces a folder with a file, unseen by its watcher, and Hearth moves a folder into that folder; the device never rests.
+# fixed: E96, the third form (docs/sim-findings.md); the regression test e96_an_item_hearth_moved_into_a_folder_replaced_by_a_file_does_not_spin.
+# status: fixed
+hearth-sync-scenario 2
+seed 157172
+device "Lap" nfs +3600
+device "Desk" ext4 +0
+device "Work" ntfs +19800
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "n1.txt" c0
+web mkdir "Team/n2.md"
+web mkdir "n3"
+settle
+web rename "n3" "Team/n2.md/n6.jpg"
+fault "Work" watcher-miss
+"Work" retype "Team/n2.md" c3
