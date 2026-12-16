@@ -100,3 +100,49 @@ then removes the share's folder from the disk and settles.
    the `mount_root_missing` listing, which the test asserts.
 6. Note. `mount_folder_removed` reads all mounts from the store on
    every planned write's step. Mounts are few; no budget is touched.
+
+## Re-reading at ce2108a (2026-12-16)
+
+The answers (docs/reviews/2026-12-16-engine-removed-mount-answers.md)
+read against the diff 8cd2b3f..ce2108a. Verdict: approved; findings 1
+and 2 are fixed. Notes 7 and 8 need no answer.
+
+- Finding 1: `Planner::moved_into_a_removed_mount` makes an item whose
+  picture's folder is of another mount, a present one with its folder
+  removed, wait on that mount's root, before its own mount is asked.
+  The regression test is the reader's P1, and P1 itself now settles
+  with nothing moved, deleted or made on Hearth.
+- Finding 2: `view::mount_folder_removed` is the one statement;
+  `Planner::root_absent` and `Engine::in_a_removed_mount` both call it.
+- 7. The step's check of a move's target, left out. Weighed with a
+  probe (P4, not committed): the move into the share is journalled,
+  then the person takes the file out, removes the share's folder, makes
+  a folder of their own at its name and puts the file back in it at the
+  same path. No move into the share is sent, on the branch or on main:
+  the new folder is a node of home's (E70), so the journalled move's
+  place is not the share's any more. With the planner's rule and the
+  move's own look no run reaches the share by that road; a second check
+  at the step would hold nothing a run shows. The choice stands.
+- 8. Seen in P4, the same on main 05cc1bf, not this branch's: the file
+  of home put into the person's own folder at the share's place
+  (listed `mount_place_taken`) is deleted from home on Hearth
+  (`delete_file`), the device keeping it in that folder and home's trash
+  holding it. Nothing is lost (I1); whether a held folder's content
+  should keep home's entry is for the lead, not for this merge.
+
+### Runs at ce2108a (the bench machine, the bench runner)
+
+- fmt clean; clippy for the workspace and for the simulator with the
+  model clean.
+- `cargo test -p hearth-sync-core`: 1,073 passed, 6 ignored (262 s), the
+  cut matrices and both tests of e98_write_into_a_removed_mount.rs
+  among them.
+- `cargo test --release -p hearth-sync-sim --features model`: all
+  passed (lib 184, the archive, the names corpus, determinism, the
+  judges).
+- Named set: 1 of 2,566 failed, the one listed, 0 differences. Quick 0
+  to 199: 0 of 200 failed, 0 differences.
+- The reader's fresh range, 152400 to 152799: 5 of 400 fail (152421,
+  152462, 152595, 152634, 152784); main 05cc1bf run beside it fails the
+  same five with the same lines, the same engine steps (181,682) and
+  requests (88,365). Not classed here.

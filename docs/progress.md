@@ -2,6 +2,16 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-16: E98 merged after its review
+
+- Read twice by the second reader (docs/reviews/2026-12-16-engine-removed-mount.md):
+  at 06a7188 not approved (a move into a removed share looped; the
+  rule was stated twice), at ce2108a approved, both fixed. The fresh
+  range 152400 to 152799 fails the same five seeds as main 05cc1bf.
+- Open for the lead (the review's note 8, also on main): a home file
+  put into the person's own folder at a removed share's place is
+  deleted from home on Hearth (its trash holds it; the device keeps it).
+
 ## 2026-12-15: E98, nothing journalled is sent into a share whose folder was removed (branch engine-removed-mount, off main)
 
 Taken ahead of the other branches at the coordinator's word: it loses
