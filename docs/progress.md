@@ -14,20 +14,29 @@ type of the core changed.
   crates/core/src/plan/mod.rs). The scanner drops the base of such an
   item deleted there, so Hearth's entry comes down again
   (`deleted_in_a_departed_folder`, crates/core/src/engine/scan.rs).
-- Tests: crates/core/src/tests/r6_move_into_a_departed_folder.rs, six:
+- Tests: crates/core/src/tests/r6_move_into_a_departed_folder.rs, seven:
   held and not deleted (ext4, APFS, NTFS rules; an edit there is not
   sent); moved out again is one move; deleted there comes down again;
   the mount returning sends the move; "keep in my files" sends the
   move; a move journalled before the share left is held too. Before
   the change the first sends `delete_file`.
-- The first form held every such item and failed twelve cases of the
-  property search (`known_copy_in_a_departed_mount`,
-  `known_share_back_cases`): items listed `stuck`, or unlisted and
-  unsynced. Two cases keep the old split for that reason (the entry
-  gone from Hearth; a folder of the departed mount standing outside
-  its folder), said in the decision.
-- Core 1,091 passed (6 ignored) before the sixth test was added. The
-  whole set, with the simulator and the model, is still to run.
+- A folder of the departed mount standing outside its folder (no
+  listing above it): an item moved into it is listed itself, with the
+  same kind, until that folder has gone up as an ordinary one and the
+  move is sent (the lead's word on the first form's limit, which
+  deleted the entry there). Test
+  `r6_a_move_into_a_departed_shares_folder_standing_outside_it_is_not_a_delete`:
+  one `make_folder` and one `move`, no delete. A plain wait there was
+  listed as a fault in twelve cases of the property search
+  (`known_copy_in_a_departed_mount`, `known_share_back_cases`), which
+  is why it has a listing of its own. Only an item whose entry is
+  already gone from Hearth keeps the old split.
+- On the question whether such a folder itself sits unsynced with no
+  listing: it does not. It is taken for the person's folder in the
+  mount it stands in and goes up there (E27); the test above shows
+  it.
+- Core 1,092 passed (6 ignored) before the seventh test was added.
+  The whole set, with the simulator and the model, is still to run.
 
 ## 2026-12-15: where the engine's branches stand (evening)
 

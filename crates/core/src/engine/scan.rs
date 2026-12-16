@@ -1798,7 +1798,12 @@ impl<S: Store> Engine<S> {
             let Some(c) = cur else {
                 return Ok(false);
             };
-            if mounts.iter().any(|m| m.root_node == c && m.has_left())
+            let Some(crec) = self.store.node(c)? else {
+                return Ok(false);
+            };
+            // The departed folder itself, or any folder of a mount that
+            // left, wherever it stands (`HELD_IN_A_DEPARTED_FOLDER`).
+            if mounts.iter().any(|m| m.has_left() && (m.root_node == c || m.id == crec.mount))
                 || self
                     .store
                     .problem(&Subject::Node(c))?
@@ -1806,7 +1811,7 @@ impl<S: Store> Engine<S> {
             {
                 return Ok(true);
             }
-            cur = self.store.node(c)?.and_then(|r| r.local).and_then(|l| l.parent);
+            cur = crec.local.and_then(|l| l.parent);
         }
         Ok(false)
     }

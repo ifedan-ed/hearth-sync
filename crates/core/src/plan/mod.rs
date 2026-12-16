@@ -439,6 +439,13 @@ pub const KEPT_FOR_IGNORED: &str = "kept: ignored files remain in it";
 pub const NO_LONGER_SHARED: &str =
     "no_longer_shared: the local folder is kept as it is and not synced";
 
+/// The words of an item of a mount still synced that the person moved
+/// into a folder of a mount that left, where that folder has no listing
+/// to cover it (the ruling of 2026-12-16 on R6): held, never deleted on
+/// Hearth.
+pub const HELD_IN_A_DEPARTED_FOLDER: &str = "no_longer_shared: moved into a folder of a share that is no longer shared; \
+     kept here and not synced, and kept on Hearth where it was";
+
 /// Why Hearth's side of a node is left out of the planner's input (R21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filtered {
@@ -950,21 +957,29 @@ impl<'a> Planner<'a> {
             // Hearth's entry comes down again: `scan`'s
             // `deleted_in_a_departed_folder`).
             //
-            // Held only where there is something to hold and a folder to
-            // hold it: Hearth still has the entry, and the item stands
-            // below the departed mount's folder itself. With the entry
-            // gone from Hearth nothing can be deleted there, and the item
-            // is simply a file of the folder's (unlisted, it would wait
-            // for nothing). In a folder that belongs to the departed
-            // mount but stands elsewhere (the person had moved it out of
-            // the share's folder before the share left), no listing
-            // covers a wait, and that folder is on its way to being an
-            // ordinary one of the mount it stands in. Both keep the rule
-            // above.
-            if rec.remote.is_some()
-                && let Some(folder) = self.departed_folder_above(&rec)?
-            {
-                return Ok(Decision::Wait(Some(folder)));
+            // Below the departed mount's folder itself, the item waits
+            // on that folder, inside its listing. A folder of the
+            // departed mount may also stand elsewhere, with no listing
+            // above it: Hearth had moved a folder of home into the share
+            // before the share left and the device had not yet followed,
+            // so the folder stands in home still, kept and not synced;
+            // or a folder of the share stands below one Hearth moved out
+            // of it whose new name the volume cannot hold. An item moved
+            // into such a folder is held the same way, under a listing
+            // of its own of the same kind (no folder's listing covers
+            // it, and a wait nothing covers would be listed as a fault).
+            //
+            // With the entry gone from Hearth there is nothing to hold
+            // and nothing that could be deleted there: the item is a
+            // file of the folder's, and the rule above stands.
+            if rec.remote.is_some() {
+                if let Some(folder) = self.departed_folder_above(&rec)? {
+                    return Ok(Decision::Wait(Some(folder)));
+                }
+                return Ok(Decision::Problem(
+                    ProblemKind::MountGone,
+                    HELD_IN_A_DEPARTED_FOLDER.into(),
+                ));
             }
             return self.split_local(&rec);
         }

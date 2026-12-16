@@ -24,14 +24,20 @@ because the place it landed in is not synced.
   entry is not deleted; the scanner drops the item's base with its
   picture (`deleted_in_a_departed_folder`) and the entry comes down
   again at its old place (the safe side, as R13).
-- Two cases keep F5's split, each said in the code. The entry is gone
-  from Hearth: nothing can be deleted there, and the item is a file of
-  the folder's. The item stands in a folder that belongs to the
-  departed mount but not below the departed folder itself (the person
-  had moved that folder out before the share left): no listing covers
-  a wait there. In that second case the entry is still deleted on
-  Hearth and the copy goes up as new when the folder becomes an
-  ordinary one; a known limit of this change, stated here.
+- A folder of the departed mount can stand outside the departed
+  folder, with no listing above it: Hearth moved a home folder into
+  the share and the share left before the device followed; or a
+  share's folder stands below one Hearth moved out of the share to a
+  name the volume cannot hold. An item moved into such a folder is
+  held the same way under a listing of its own of the same kind
+  (`HELD_IN_A_DEPARTED_FOLDER`), since a wait that no listing covers
+  would be listed as a fault. Such a folder does not stay as it is:
+  it is the person's in the mount it stands in and goes up there
+  (E27), and then the item's move is sent as a move. The listing is
+  there for the time between.
+- One case keeps F5's split: the item's entry is already gone from
+  Hearth. Nothing can be deleted there, and the item is a file of the
+  folder's.
 - The model may still expect the delete; seeds that differ only by
   that are the model's to follow (docs/sim-findings.md).
 
