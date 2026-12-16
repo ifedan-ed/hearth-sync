@@ -30,6 +30,15 @@ answers docs/reviews/2026-12-16-engine-held-after-removal-answers.md.
   `stuck` where the folder's `mount_place_taken` is meant; that
   listing missing at the end) are I10 faults of the same scenes, to be
   read with it.
+- The set on the answered head with main 8741582 merged in, on the
+  test machine: fmt and clippy clean, core 1,089 passed (6 ignored),
+  the simulator's tests with the model all passed, quick 0 to 199: 0
+  failed, no difference from its list. A fresh range, 159000 to
+  159399: 4 of 400 fail (159023, 159033, 159254, 159277), the same
+  four with the same lines on main 8741582 run beside it and the same
+  totals (191,278 engine steps, 91,357 requests). Not classed; two of
+  them (159023, 159033) are failures of the run itself, to be read
+  first.
 
 ## 2026-12-16: E100, a home file that went with a removed share's folder is not deleted on Hearth (branch engine-held-after-removal, off main)
 
