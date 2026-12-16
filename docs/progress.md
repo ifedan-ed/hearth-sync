@@ -69,6 +69,11 @@ answers docs/reviews/2026-12-16-engine-folder-gone-answers.md.
   taken for the world judge's; 157143 shrunk, not yet traced.
 - Still to class, from the readers' ranges: 188661, 188715, 188767
   (the same on main), 187425, and the six of 158000 above.
+- Re-read and approved at 0046860, merged: review in
+  docs/reviews/2026-12-16-engine-folder-gone.md (the re-reading's runs
+  at its end), answers beside it. The re-reading's range 159000 to
+  159399 adds four to class (159023, 159033, 159254, 159277), the same
+  on main 8741582; 159033 stops the engine on a store constraint.
 
 ## 2026-12-15: E96, a folder gone from under a step (branch engine-folder-gone, on engine-folder-keeps-name)
 
@@ -133,7 +138,7 @@ pin (unchanged). No public type of the core changed.
   with the same findings on main fd210f7 run beside it (193,035 engine
   steps here, 193,017 on main; not traced seed by seed). Older, not
   classed; 154256 is the model's I1.
-- Not merged: it waits for the branch below it and its own reader.
+- Reviewed, answered, re-read and merged: see the entry above.
 
 ## 2026-12-15: where the engine's branches stand (evening)
 
