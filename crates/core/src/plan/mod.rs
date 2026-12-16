@@ -4725,7 +4725,10 @@ impl<'a> Planner<'a> {
             // The ruling of 2026-12-15, the folder's half: the holder is
             // a file the person replaced with this folder, and it stays
             // on Hearth. The folder keeps the name and waits for the
-            // file's rename on Hearth (`check_local_target`). A file that
+            // file's rename on Hearth (`check_local_target`). The file's
+            // half compares the holder's name on the device with the
+            // place's; here the holder was found by Hearth's own name
+            // for this place, so there is no second name to compare. A file that
             // decided before this folder was read is woken to decide
             // again, as in E48.
             if self.folder_put_in_place_of_hearths_file(rec, &orec)

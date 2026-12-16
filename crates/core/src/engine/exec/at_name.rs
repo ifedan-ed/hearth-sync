@@ -108,7 +108,16 @@ impl<S: Store> Engine<S> {
                     pictured: false,
                 })));
             };
-            let entries = match self.outside(env)?.fs.list_dir(dir) {
+            // The listing waits for every batch committed, whatever
+            // step asks (`outside_for_another`): a transfer's step may
+            // make its own calls ahead of batches about other items,
+            // because those calls read and write nothing of them, but a
+            // folder's listing reads every name in it, and a batch
+            // about another item in that folder is then something the
+            // call depends on (the review of E95, finding 2; I11: the
+            // looks of uploads and downloads list folders since the
+            // review of the looks, and did so ahead of such batches).
+            let entries = match self.outside_for_another(env)?.fs.list_dir(dir) {
                 Ok(entries) => entries,
                 Err(e) => return Ok(Err(e)),
             };
