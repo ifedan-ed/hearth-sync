@@ -23,14 +23,17 @@ delete went to Hearth.
   at the share's place, say), the read of that place finds it as the
   person's, held or synced by that place's rules. The device may then
   hold the content twice.
-- Rejected for now: following the item by its number to where it stands
-  (the outcome of the held-folder ruling A, point 1, where Hearth's
-  entry is not downloaded again). It needs the dropped picture, or the
-  number, kept across reads and across a start, in the store; this
-  order of events (a move into a share, the file taken out, the folder
-  removed, another made and the file put in, all between two reads) is
-  rare enough to take the safe side first. Said to the lead with the
-  merge.
+- Known limit, accepted by the lead (2026-12-16): the device may hold
+  the content twice, in home again and where the person put it. The
+  held-folder ruling A, point 1, has such a file wait in the held
+  folder with Hearth's entry not downloaded again; that outcome needs
+  the item followed by its number to where it stands, which means the
+  dropped picture, or the number, kept in the store across reads and
+  across a start. Later work (Hearth's docs/todo.md has the line). A
+  duplicate is far better than a delete: nothing is deleted on Hearth
+  and nothing is lost. The order of events that meets it (a move into
+  a share, the file taken out, the folder removed, another made and
+  the file put in, all between two reads) is rare.
 - Rejected: leaving the item unplanned with a listing of its own. The
   listing would have no end the person could bring about: the item is
   not on the device to be deleted or moved.

@@ -31,7 +31,8 @@ coordinator's word. Built against the contract at the `CONTRACT` pin
   then one the device does not have and comes down again at its place;
   the file in the person's folder is read there as theirs, held with
   the folder. Nothing is deleted, moved or made on Hearth.
-- Where this stops short of ruling A, for the reader and the lead: the
+- Where this stops short of ruling A (accepted by the lead as a known
+  limit, 2026-12-16; docs/decisions.md and Hearth's docs/todo.md): the
   ruling has the moved file wait in the held folder with Hearth's
   entry "not downloaded again". Here the read that drops the pictures
   cannot know where the file went, so Hearth's file is brought down
