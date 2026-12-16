@@ -127,6 +127,32 @@ For the lead (the contract's stated limit):
   or the contract is to give the device a way to know, is not the
   engine's to settle.
 
+## Four seeds of 150000 to 151399 that fail on main, read first for their guarantees (2026-12-16)
+
+From the ranges run beside E98's and the looks' answered heads (the
+same failures on main 05cc1bf). Shrunk on main; the others of those
+ranges are not read yet.
+
+- 151314 (the world, I7: a loop; 6 ops). E96's fault, the second
+  form: a device's person renames a folder, its watcher misses it, and
+  Hearth holds a new file in that folder; the device read the file
+  from Hearth 1,000 times in a row, each time refused its place. On
+  this branch, which holds E96, the seed passes (393 steps, 0 failed).
+- 150304 (the model, I1; the world passes; 8 ops). On a volume without
+  birth times a folder holding nothing the device knows is renamed
+  twice by the person. The device cannot prove it is the same folder,
+  so the old one is deleted on Hearth and a new one made: the limit
+  docs/core-design.md states for such volumes (E36), an empty folder,
+  nothing lost. For the model's author.
+- 151136 (the world, I2; 9 ops). One read of a file gives altered
+  bytes (`bitrot`) and the person moves a file just before a step, as
+  in 137376 (below), which was the world judge's own. Taken as the
+  same; not replayed.
+- 151077 (the world, I9; 6 ops). A device's database is deleted while
+  another device's write meets a restore of Hearth; afterwards a
+  conflict copy holds the same content as the file beside it. Not
+  classed: to be replayed.
+
 ## Seed 144215, the world's I3 on main (2026-12-15): E98
 
 One of the seven that fail alike on main 4caeb20 and on engine-listings
