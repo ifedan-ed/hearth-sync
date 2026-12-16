@@ -35,8 +35,15 @@ type of the core changed.
   listing: it does not. It is taken for the person's folder in the
   mount it stands in and goes up there (E27); the test above shows
   it.
-- Core 1,092 passed (6 ignored) before the seventh test was added.
-  The whole set, with the simulator and the model, is still to run.
+- The set, on the test machine, with main 5b2be38 merged in: fmt and
+  clippy clean, core 1,108 passed (6 ignored), the simulator's tests
+  with the model all passed, quick 0 to 199: 0 failed, no difference
+  from its list. A fresh range, 163000 to 163399: 6 of 400 fail
+  (163001, 163041, 163097, 163203, 163253, 163305), the same six with
+  the same lines and the same totals on main 5b2be38 run beside it
+  (186,649 engine steps, 88,493 requests): no seed of the range meets
+  the change, in either direction. The model was expected to differ
+  where it still holds the withdrawn rule; in these sets it did not.
 ## 2026-12-16: E100 after its review (branch engine-held-after-removal)
 
 Approved by its second reader at the third reading, on the head with
