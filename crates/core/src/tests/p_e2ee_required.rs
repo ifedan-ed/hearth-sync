@@ -470,5 +470,8 @@ fn e97_a_second_spelling_below_a_refused_top_folder_is_not_listed_on_its_own() {
     assert!(w.remote.id_at(&["d5"]).is_some(), "the folder went up");
     assert_eq!(w.remote.files().len(), 2, "{:?}", w.remote.files());
     assert_eq!(w.fs.read_file(&["d5", first]).as_deref(), Some(&b"c68"[..]));
-    assert_eq!(w.fs.read_file(&["d5", second]).as_deref(), Some(&b"c69"[..]));
+    assert_eq!(
+        w.fs.read_file(&["d5", second]).as_deref(),
+        Some(&b"c69"[..])
+    );
 }
