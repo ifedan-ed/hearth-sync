@@ -2,6 +2,35 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-16: E100 after its review (branch engine-held-after-removal)
+
+The review is docs/reviews/2026-12-16-engine-held-after-removal.md, the
+answers docs/reviews/2026-12-16-engine-held-after-removal-answers.md.
+
+- Finding 1: the same delete went out by the other place that drops a
+  mount's pictures for a folder gone, a mount come back
+  (`forget_removed_folder_of_returned_mount`). Both places now drop
+  the base of another mount's items through one function
+  (`drop_bases_of_other_mounts_items`, crates/core/src/engine/scan.rs).
+  Regression test
+  `e100_the_same_when_the_share_leaves_and_returns_before_any_read`
+  (without the fix `delete_file` goes to Hearth).
+- Finding 2: docs/decisions.md names the two further effects, both
+  safe and both different from before (a file carried to another
+  folder of home ends twice on Hearth and on the device; a file
+  deleted with the folder comes back, and a second delete reaches
+  Hearth). Put to the lead for acceptance.
+- The review's note 5 (the same on main), read: a journalled move
+  into a share that still goes out after the person replaced the
+  share's folder with their own, when a call of the disk fails and
+  nothing is told before the retry, is a real fault (a file in the
+  person's own folder sent into the share, I3). Not this branch's: to
+  be fixed on a branch of its own with the reader's two scenes in the
+  cut matrix. The two listing differences beside it (a file listed
+  `stuck` where the folder's `mount_place_taken` is meant; that
+  listing missing at the end) are I10 faults of the same scenes, to be
+  read with it.
+
 ## 2026-12-16: E100, a home file that went with a removed share's folder is not deleted on Hearth (branch engine-held-after-removal, off main)
 
 The edge E98's reader found (its note 8), judged against the plan at the

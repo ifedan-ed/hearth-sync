@@ -34,6 +34,28 @@ delete went to Hearth.
   and nothing is lost. The order of events that meets it (a move into
   a share, the file taken out, the folder removed, another made and
   the file put in, all between two reads) is rare.
+- Two more effects of the same doubt (the review of E100, finding 2),
+  both safe, both different from what the engine did before, and both
+  put to the lead with the answers to that review:
+  - A file the person carried out of the share's folder to another
+    folder of home before the read goes up at its new place as a new
+    file, and Hearth's entry at the old place is kept: Hearth and the
+    device then hold it twice. Before, it was a delete and a creation,
+    which is the person's move. The read cannot tell this carry from
+    the file put into the held folder, so both get the safe side.
+  - A file the person deleted together with the share's folder comes
+    back in home. Deleting it again reaches Hearth: dropping the base
+    never stops a delete the person makes after the read that dropped
+    it.
+- The base is dropped at the two places that let go of a mount's
+  pictures because its folder is gone, through one function
+  (`drop_bases_of_other_mounts_items`): the read that finds the folder
+  gone or replaced, and a mount come back whose folder was removed
+  meanwhile (`forget_removed_folder_of_returned_mount`). A mount that
+  left is not such a place: its folder is shut out like an unselected
+  folder (R6), and a file moved into it is deleted on Hearth by that
+  rule as written; whether a left share's folder should hold such a
+  move is a ruling not made here.
 - Rejected: leaving the item unplanned with a listing of its own. The
   listing would have no end the person could bring about: the item is
   not on the device to be deleted or moved.
