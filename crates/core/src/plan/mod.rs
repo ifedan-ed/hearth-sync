@@ -5129,11 +5129,7 @@ impl<'a> Planner<'a> {
     /// mount that lets the device rename it: the two sides of a file the
     /// person replaced with a folder (the ruling of 2026-12-15). Whether
     /// they want one name is the caller's to know.
-    fn folder_put_in_place_of_hearths_file(
-        &self,
-        folder: &NodeRecord,
-        file: &NodeRecord,
-    ) -> bool {
+    fn folder_put_in_place_of_hearths_file(&self, folder: &NodeRecord, file: &NodeRecord) -> bool {
         let new_folder = folder.remote.is_none()
             && folder.synced.is_none()
             && folder

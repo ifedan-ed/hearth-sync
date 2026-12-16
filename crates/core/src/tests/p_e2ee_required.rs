@@ -449,11 +449,17 @@ fn e97_a_second_spelling_below_a_refused_top_folder_is_not_listed_on_its_own() {
     w.fs.write(&["d5", second], b"c69");
     e.notify(Event::WatcherOverflow);
     settle(&mut w, &mut e);
-    assert_eq!(listed(&e), vec![(ProblemKind::E2eeRequired, "d5".to_owned())]);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::E2eeRequired, "d5".to_owned())]
+    );
     // A later read of the folder lists nothing more.
     e.notify(Event::WatcherOverflow);
     settle(&mut w, &mut e);
-    assert_eq!(listed(&e), vec![(ProblemKind::E2eeRequired, "d5".to_owned())]);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::E2eeRequired, "d5".to_owned())]
+    );
     // The policy lifts: the folder is made, and the clash is said.
     w.remote.set_e2ee_policy("off", true);
     e.notify(Event::RemoteHint);
