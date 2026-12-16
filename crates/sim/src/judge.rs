@@ -2721,8 +2721,14 @@ fn listings(
                 // Followed by Hearth's entry, not by the path alone (review
                 // P11): only Hearth's side is left out, and only while the
                 // entry at that path is the item's own.
-                if listed_kind == ProblemKind::E2eeRequired
-                    && let Some(top) = l.as_ref()
+                // The same for a departed mount's folder (the lead's
+                // ruling of 2026-12-16 on R6): a synced item the person
+                // moved into it is held by the folder's one listing, and
+                // Hearth keeps its entry where it was.
+                if matches!(
+                    listed_kind,
+                    ProblemKind::E2eeRequired | ProblemKind::MountGone
+                ) && let Some(top) = l.as_ref()
                 {
                     let inside = format!("{top}/");
                     for n in &f.obs.nodes {

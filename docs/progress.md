@@ -35,6 +35,22 @@ type of the core changed.
   listing: it does not. It is taken for the person's folder in the
   mount it stands in and goes up there (E27); the test above shows
   it.
+- A named scenario reaches the rule in the simulator, with two
+  devices: crates/sim/scenarios/regressions/r6-a-file-moved-into-a-departed-shares-folder-is-held.txt
+  (the share leaves, the file is moved into its folder and held, then
+  moved out again: one move). The world's judge did not know the
+  ruling and found Hearth's entry "not on the device"; it now leaves
+  out, on Hearth's side and only while the entry is the item's own,
+  the old place of an item held in a departed mount's folder, as it
+  does for a folder the encryption policy refuses (crates/sim/src/judge.rs).
+  The scenario passes with the three judges.
+- The `CONTRACT` pin is moved to Hearth's f8c450a (the lead's word).
+  Between the old pin and it, docs/sync-api.md changed in wording only
+  (three commits: names in the examples, citations of working notes
+  and of source files taken out, the block-transfer and bundle
+  sections reworded); read through, no request, answer, code or rule
+  differs. The rulings of 2026-12-16 are in docs/sync.md at that
+  commit.
 - The set, on the test machine, with main 5b2be38 merged in: fmt and
   clippy clean, core 1,108 passed (6 ignored), the simulator's tests
   with the model all passed, quick 0 to 199: 0 failed, no difference
