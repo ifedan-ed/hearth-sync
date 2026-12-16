@@ -44,7 +44,18 @@ guard never finds). Built against the contract at the `CONTRACT` pin
   (NTFS's rules; before and after the policy lifts). The shrunk seed
   is archived `fixed` and passes with the model; core 1,077 passed.
   The listings' family of 90000 to 93999 has no open seed left.
-- Not merged: it waits for the branches below it and its own reader.
+- After the branches below it merged (main fd210f7, in this branch;
+  the code under test is that of 581a778, the merges since brought
+  one test's assertion and documents), on the test machine: fmt and
+  clippy clean, core 1,083 passed (6 ignored), the cut matrix among
+  them, the simulator's tests with the model all passed, quick 0 to
+  199, 0 failed, no difference from its list. A fresh range, 152000
+  to 152399: 4 of 400 fail (152035, 152119, 152146, 152203), the same
+  four with the same findings on main run beside it (main ec4af49
+  then, before the looks merged: 182,321 engine steps there, 183,187
+  here; main fd210f7 is run on the range again for the totals). Older,
+  not classed; 152203 is the model's I1.
+- Not merged: it waits for its second reader.
 
 ## 2026-12-15: one answer to what a read holds at a name (branch engine-looks, on engine-listings)
 
