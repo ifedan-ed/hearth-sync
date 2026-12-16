@@ -119,12 +119,29 @@ docs/decisions.md). Built against the contract at the `CONTRACT` pin
   151279, 151314, 151373, 151389), the same eight with the same
   findings on main 05cc1bf run beside it. The totals differ (192,170
   engine steps, 90,286 requests and 240 crashes here; 192,078, 90,282
-  and 237 on main): the looks now list a folder before more steps on
-  volumes that fold names, which moves the faults armed at the n-th
-  disk call, the kind the reader traced for 145358 and 145322. Not
-  traced seed by seed this time. Older failures, not classed; 151136
-  (the world's I2), 151077 (I9) and 151314 (a loop) are read first.
-- Not merged: it waits for the re-reading.
+  and 237 on main) in 15 seeds, all of which pass on both heads, as
+  the second reading traced (docs/reviews/2026-12-16-engine-looks.md,
+  "151000 to 151399, traced"). In 14 of them a `crash <n>` or
+  `power-cut <n>` fires at an earlier step here, because the looks
+  list folders before more steps; every interrupted act is finished
+  after the restart. In one, 151360, a look turns a step back, and
+  rightly: an upload waits offline, the person deletes the file and
+  makes a new one at the name, and the upload's look finds an item
+  that is not the pictured one, so the new file is planned as it is
+  (main sends the old operation once more and comes to the same file
+  later). No write is lost or held back in any of them. The eight
+  failures are older, not classed; 151136 (the world's I2), 151077
+  (I9) and 151314 (a loop) were read first (docs/sim-findings.md on
+  the branches above).
+- The second reading accepted findings 1 and 2 and asked for three
+  small things, done: `names_by_code_point`'s count is exactly one
+  listing again; the decision no longer says the held-name call waits
+  for a measurement; and the paragraph above is the reader's trace.
+- Reviewed a third time at ca69e8c (docs/reviews/2026-12-16-engine-looks.md):
+  approved; on the head with main ec4af49 merged, the simulator's
+  tests, quick 0 to 199 and the named set as listed, the archive
+  passed, and the reader's fresh range 163000 to 163399 fails the same
+  six as main; merged by the reader.
 
 ## 2026-12-16: E98 merged after its review
 
