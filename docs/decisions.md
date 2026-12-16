@@ -36,7 +36,7 @@ delete went to Hearth.
   the file put in, all between two reads) is rare.
 - Two more effects of the same doubt (the review of E100, finding 2),
   both safe, both different from what the engine did before, and both
-  put to the lead with the answers to that review:
+  accepted by the lead as known limits (2026-12-16; nothing is lost):
   - A file the person carried out of the share's folder to another
     folder of home before the read goes up at its new place as a new
     file, and Hearth's entry at the old place is kept: Hearth and the

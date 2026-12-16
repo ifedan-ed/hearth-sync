@@ -19,7 +19,7 @@ answers docs/reviews/2026-12-16-engine-held-after-removal-answers.md.
   safe and both different from before (a file carried to another
   folder of home ends twice on Hearth and on the device; a file
   deleted with the folder comes back, and a second delete reaches
-  Hearth). Put to the lead for acceptance.
+  Hearth). Accepted by the lead as known limits (2026-12-16).
 - The review's note 5 (the same on main), read: a journalled move
   into a share that still goes out after the person replaced the
   share's folder with their own, when a call of the disk fails and

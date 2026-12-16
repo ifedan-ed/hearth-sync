@@ -19,8 +19,8 @@ Each finding in its order.
 2. Stated in docs/decisions.md and docs/progress.md: the file carried
    to another folder of home ends twice on Hearth and on the device
    (before: the person's move); a file deleted with the folder comes
-   back, and a second delete reaches Hearth. Both put to the lead for
-   acceptance with these answers.
+   back, and a second delete reaches Hearth. Both accepted by the lead
+   as known limits (2026-12-16).
 
 3. Noted, and said in the decision.
 
