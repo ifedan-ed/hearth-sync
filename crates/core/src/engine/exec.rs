@@ -298,6 +298,21 @@ fn same_request(a: &OpRow, b: &OpRow) -> bool {
 }
 
 impl<S: Store> Engine<S> {
+    /// Whether an item belongs to a mount whose folder the person removed
+    /// from the device (`view::mount_folder_removed`, the planner's own
+    /// rule, asked of the item's mount). The mount's own root is not such
+    /// an item, and home has no folder to remove.
+    fn in_a_removed_mount(&self, n: NodeId) -> EngineResult<bool> {
+        let Some(rec) = self.store.node(n)? else {
+            return Ok(false);
+        };
+        let Some(mount) = self.store.mounts()?.into_iter().find(|m| m.id == rec.mount) else {
+            return Ok(false);
+        };
+        Ok(mount.root_node != n
+            && view::mount_folder_removed(&self.store, &self.absent_roots, &mount)?)
+    }
+
     /// Whether an item may send its write to Hearth: it is not listed for
     /// a cause R46's slow retry waits out, or that retry is due: a whole
     /// slow period since its listing was written (or a listing written
@@ -767,6 +782,27 @@ impl<S: Store> Engine<S> {
         {
             self.runtime.remove(&op.id);
             return self.commit(vec![Write::DelOp(op.id), Write::ClearDirty(op.node)]);
+        }
+        // The ruling of 2026-12-02, at the step: a mount whose folder the
+        // person removed from the device is not synced any more, and
+        // nothing of it is removed or changed on Hearth. The planner
+        // plans nothing for such a mount (`Planner::root_absent`); a
+        // write journalled before the folder went, for an item of that
+        // mount, is not sent either. (An item of another mount on its way
+        // into it is held by the planner, `moved_into_a_removed_mount`,
+        // and its journalled move by the move's own look, which finds
+        // nothing at the place.) It
+        // was: a file's delete planned while the folder still stood (the
+        // person had put a folder in the file's place) went out after
+        // they removed the share's folder, and took the file from a
+        // share that keeps neither trash nor versions (E98, the
+        // simulator's seed 144215; I3 by the world).
+        if op.state == OpState::Planned
+            && writes_to_hearth(op.kind)
+            && self.in_a_removed_mount(op.node)?
+        {
+            self.runtime.remove(&op.id);
+            return self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)]);
         }
         self.lock_ended.remove(&op.node);
         if op.state == OpState::Planned

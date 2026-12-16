@@ -25,6 +25,27 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## Seed 144215, the world's I3 on main (2026-12-15): E98
+
+One of the seven that fail on main 4caeb20 in 144000 to 144399 (the
+range engine-cuts' reader and engine-listings ran), read first because
+of its guarantee.
+
+- E98, seed 144215 (the world, I3). Fixed.
+  `seeds/e98-144215-a-delete-journalled-before-a-shares-folder-was-removed-is-not-sent.txt`
+  (5 ops). A file is synced in a team folder that keeps neither trash
+  nor versions. Offline, the device's person puts a folder in the
+  file's place, and then removes the team folder itself from the
+  device. Back online the device deleted the file on Hearth: a request
+  it had readied when the file was replaced, sent after the share's
+  folder was gone. A share whose folder the person removes from a
+  device is no longer synced there and nothing of it is removed on
+  Hearth (the ruling of 2026-12-02); the file's content was on Hearth
+  nowhere else, and the other devices then lost it too. The device
+  now sends nothing into such a share, lists its folder
+  `mount_root_missing`, and Hearth keeps the file. Regression test:
+  `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`.
+
 ## Seed 93806 of the fresh range 90000 to 93999 (2026-12-15)
 
 Of the 45 seeds that fail in 90000 to 93999 on main 478b5df (all
