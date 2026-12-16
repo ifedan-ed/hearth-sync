@@ -26,6 +26,14 @@ data on Hearth. Built against the contract at the `CONTRACT` pin
   (crates/core/src/tests/e98_write_into_a_removed_mount.rs): it fails
   without the fix with `delete_file` sent. The shrunk seed is archived
   `fixed`.
+- On the test machine, with main 05cc1bf merged in: the test fails on
+  main with `delete_file` sent and passes here; the seed passes with
+  the model; fmt and clippy clean; core 1,072 passed (6 ignored), the
+  cut matrix among them; the simulator's tests with the model all
+  passed; quick 0 to 199, 0 failed, no difference from its list. A
+  fresh range, 149000 to 149399: 3 of 400 fail (149015, 149017,
+  149387), the same three with the same findings, engine steps
+  (191,074) and requests on main 05cc1bf run beside it.
 - Not merged: it waits for its second reader.
 ## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)
 

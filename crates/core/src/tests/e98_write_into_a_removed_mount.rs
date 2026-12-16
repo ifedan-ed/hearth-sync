@@ -19,7 +19,8 @@ fn e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent() {
     let (mut w, mut e) = setup(144_215, VolumeRules::LINUX);
     w.remote
         .add_mount("team:1", "share", "team:1", "team", "ada");
-    w.remote.client_write(&["team", "f6.txt"], b"the share's file");
+    w.remote
+        .client_write(&["team", "f6.txt"], b"the share's file");
     w.remote.client_write(&["keep.txt"], b"k");
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
