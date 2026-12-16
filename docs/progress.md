@@ -2,6 +2,117 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-16, evening: hand-over of the sync engine (state of every branch, findings, seeds, rulings, test machine)
+
+Written at a stop asked for by the lead: the engine passes to another
+owner. Main is 5b2be38 when this is written. Every branch below is
+pushed; worktrees are under ../hearth-sync-wt/<branch>.
+Nothing here was merged by its author; each merge needs its reader.
+
+Merged today (on main): E95 (a folder put in place of a file Hearth
+edited keeps the name), E96 with E99 and E101 (a folder gone from
+under a step; a listing after a denial ends; an unreadable folder
+removed), E103 (the engine stopped when the other member of an
+interrupted swap was deleted), E100 (an item of another mount that
+goes with a removed share's folder is brought back, not deleted).
+
+Branches not merged:
+
+- engine-folder-delete-waits (E105, 8d22db5, off main 5b2be38): a
+  folder's delete on Hearth waits for a read of every folder. Its set
+  is green and recorded on the branch; a reader had started. Nothing
+  known to be wrong.
+- engine-departed-folder-holds (the ruling on R6, 905bf3a, main
+  5b2be38 merged in): a departed mount's folder holds a move into it.
+  A reader had started on 44fb7d3, whose set was green. 905bf3a adds a
+  named scenario, one widened condition in the world's judge
+  (crates/sim/src/judge.rs) and the CONTRACT pin moved to Hearth's
+  f8c450a. On 905bf3a: fmt clean, core 1,108 passed, clippy clean; the
+  simulator's tests, quick and the fresh range were stopped and are
+  NOT run. They must run before a merge, because the judge changed.
+- engine-folder-not-the-mounts (E102, d776b28, holds main 5b2be38):
+  NOT approved and UNFINISHED. The reader's blocking finding: a failed
+  look at the share's folder let the write go out. The last commit
+  makes a failed look hold the operation (`MountsFolder::NotKnown`,
+  `folder_known_or_unlistable`) and adds the test
+  `e102_a_failed_look_at_the_shares_folder_sends_nothing` and the
+  note in docs/performance.md. State of that commit: the core compiled
+  and passed except the new test, which paused for the root in its own
+  harness; the harness was changed for that and the test has not been
+  run since. fmt and clippy not run. Still owed to the reader: the
+  test seen failing without the fix, seed 163371 archived and written
+  up (below), an answers file, the whole set, then a fresh reader.
+- engine-waits-listed (E106, afca86f, off main 5b2be38): an item that
+  waits behind a listed item is listed too. UNFINISHED: both tests
+  pass and fail without the change; core 1,103 passed and clippy clean
+  on 13faf45; afca86f applies three format hunks and was not
+  rechecked; the simulator's tests, quick and the fresh range were
+  NOT run. No reader asked yet.
+- engine-node-listed-below-policy (43780d9, off main e05760f): docs
+  only, the classing of the readers' seeds in docs/sim-findings.md
+  (the name is from a fix that turned out not to be needed). To merge
+  with a reader when convenient; it will conflict in
+  docs/sim-findings.md with the E-branches' own entries (keep both).
+
+Open findings:
+
+- 163371 (the model alone, "no second upload of a content whose first
+  upload was answered"): fails on E102's branch and not on main. Read:
+  the guard never fires in it; with the guard made to look and never
+  drop, it fails the same way, step for step. The guard's looks shift
+  the scenario's numbered crash to between an upload's answer and its
+  record, where main also sends the upload again. Not archived, not
+  written up in docs/sim-findings.md; whether a second upload after
+  such a crash is acceptable (contract 8.5) is undecided.
+- 158366 (the world, I8; 7 ops): two devices, a file made a folder on
+  one while the web app edits and renames it; a conflict copy stays on
+  one device and not on Hearth. Not read.
+- 157143 (I8 by the engine's judge and the world's; 19 ops): shrunk,
+  not traced.
+- 163253 and 163305 (the world, I8: a conflict copy on Hearth after
+  the device's person deleted its folder), 163001, 163041 (the model),
+  163097 (the world judge's policy rule on `recovered/`, as 162197),
+  163203 (the generator's, as 159023): seen in the last fresh range on
+  main, not shrunk.
+- Not yet shrunk: 158095, 158145, 158177, 158241, 158285.
+- World-judge fixes owed in crates/sim, each written up in
+  docs/sim-findings.md on the classing branch: 157344 and 162230 (a
+  content another person replaced after the device's copy), 187425
+  and 162197 (a top folder not on Hearth taken for one the policy
+  refused), 157279 (a chain of two name waits taken for a pair),
+  174121, 188661, 188715 (classed from the scenario, not replayed).
+  The generator's: a pause at a settled point nobody confirms (159023,
+  162371, 163203).
+- The disk layer: `at_name` lists a folder per look on volumes that
+  fold names, and E102 adds a listing per write on volumes without
+  birth times (docs/performance.md); both want a held-name call in
+  crates/fs before Mac and Windows ship.
+- Not started: plan piece 4 (confirm on a full disk), the Linux
+  desktop end-to-end run and Flatpak on the merged engine, the Mac
+  disk layer, the Windows items.
+
+Rulings made on 2026-12-16 (the lead), each in docs/decisions.md on
+its branch and, where it changes the plan, in Hearth's docs/sync.md:
+E100's three known limits (a file twice on the device; a carried file
+twice on Hearth; a deleted file coming back); R6, a departed mount's
+folder holds a move into it, and a delete there brings Hearth's entry
+down again; a folder's delete waits for a read of every folder, files
+keep the quiet-period rule; an item waiting behind a listed item is
+listed with that item's kind and path, except behind a held folder's
+one listing; E102's guard is to hold on a failed look.
+
+The test machine (the bench runner, bench_KEEP names): the logs
+are on this server under
+../hearth-sync-wt/engine-reliable-out/ (the scripts
+there too: sets-full.sh, apply_fmt.py, keep_both.py). The last ones:
+e105s2-* (E105's set), r6s4-* and r6s5-* (the R6 branch, the second
+stopped), e102s3-* and e102-9.log, e102-10.log (E102; the last was
+stopped), e106s-* (E106, stopped), main-fresh-163000.log (main beside
+that range), class-<seed>.log and rep-<seed>.log (shrunk seeds and
+replays). The kept build folders on the test machine were dropped at
+the hand-over; a first run of any branch builds again from nothing.
+The soak (sync-soak-*) was not touched.
+
 ## 2026-12-16: E100 after its review (branch engine-held-after-removal)
 
 Approved by its second reader at the third reading, on the head with
