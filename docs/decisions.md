@@ -106,12 +106,11 @@ first fix took a hard link's other name. The plan's third piece
   folder pay it once each, which is not acceptable for a first sync on
   those systems as it stands: the held-name call below is to be in
   the Mac and Windows disk layers before either ships (Hearth's
-  docs/todo.md has the line). The
-  remedy, if a measurement on those systems asks for it, is a call of
-  the disk layer that gives the held name of one entry (both systems
-  have one); it would replace the listing inside `at_name` and nothing
-  else. Not done before it is measured, and not by a shortcut through
-  the change time, which FAT and exFAT do not keep.
+  docs/todo.md has the line). That call gives the held name of one
+  entry (both systems have one); it replaces the listing inside
+  `at_name` and nothing else, and is measured on real disks when it is
+  written. Not replaced by a shortcut through the change time, which
+  FAT and exFAT do not keep and the Windows layer does not report.
 - Known limit, unchanged: where two forms of a name can stand side by
   side (ext4, NTFS) and the asked form is absent while the other is
   there, the `stat` finds nothing and the look says the name is free.
