@@ -56,7 +56,16 @@ pin (unchanged). No public type of the core changed.
   with the model runs with the branch's set. Core 1,084 passed.
 - Seeds 133277 and 131249 read to their ends: both the model's
   (docs/sim-findings.md); 133277 leaves one question for the contract.
-- Not merged: it waits for the branches below it and its own reader.
+- On the head with main e4cde5a and the branch below merged in, on
+  the test machine: fmt and clippy clean, core 1,089 passed (6
+  ignored), the cut matrix among them, the simulator's tests with the
+  model all passed (the archive with E96's and E99's seeds), quick 0
+  to 199, 0 failed, no difference from its list. A fresh range, 154000
+  to 154399: 3 of 400 fail (154043, 154109, 154256), the same three
+  with the same findings on main fd210f7 run beside it (193,035 engine
+  steps here, 193,017 on main; not traced seed by seed). Older, not
+  classed; 154256 is the model's I1.
+- Not merged: it waits for the branch below it and its own reader.
 
 ## 2026-12-15: where the engine's branches stand (evening)
 
