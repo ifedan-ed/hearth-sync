@@ -312,6 +312,64 @@ impl<S: Store> Engine<S> {
             && view::mount_folder_removed(&self.store, &self.absent_roots, &mount)?)
     }
 
+    /// The folder of a synced mount that the item's place on the device
+    /// lies in, when what stands at that folder's place is not the
+    /// mount's own folder any more: nothing, a file, or another folder
+    /// (the person removed the mount's folder and made their own there,
+    /// which is theirs: E70). None for an item in home, for one whose
+    /// mount's folder stands as known, and where the disk does not
+    /// answer (the step's other looks decide then).
+    ///
+    /// The step's guard for a write to Hearth made from the device's
+    /// state (`sends_what_stands_in_a_mounts_folder`): the looks at the
+    /// item itself say that the file is the pictured one at its path,
+    /// not that the folder above it is still the share's. A move into a
+    /// share in the journal, the share's folder then replaced by the
+    /// person's own with the file put into it, went out when no read
+    /// came before the step's next try (a call of the disk failed, the
+    /// watcher silent): a file in the person's own folder was sent into
+    /// the share (E102; I3, the review of E100, note 5).
+    ///
+    /// Its cost: a walk up the item's folders in the store and one look
+    /// at the mount's folder; on a volume without birth times, where a
+    /// folder is known by what it holds, a listing of that one folder.
+    /// Nothing for an item in home.
+    fn mounts_folder_above_not_its_own(
+        &mut self,
+        env: &mut Env<'_>,
+        n: NodeId,
+    ) -> EngineResult<Option<NodeId>> {
+        let mut cur = self.store.node(n)?.and_then(|r| r.local).and_then(|l| l.parent);
+        // No tree is deeper than its nodes; the bound only ends a walk
+        // through pictures that are not a tree.
+        for _ in 0..10_000 {
+            let Some(folder) = cur else {
+                return Ok(None);
+            };
+            let Some(l) = self.store.node(folder)?.and_then(|r| r.local) else {
+                return Ok(None);
+            };
+            if !self.is_synced_mount_folder(folder)? {
+                cur = l.parent;
+                continue;
+            }
+            let Some(path) = view::local_path(&self.store, folder)? else {
+                return Ok(None);
+            };
+            return Ok(match self.outside(env)?.fs.stat(&path) {
+                Ok(Some(m))
+                    if m.kind == crate::fs::EntryKind::Folder
+                        && self.folder_known_here(env, &l, &path, &m)? =>
+                {
+                    None
+                }
+                Ok(_) => Some(folder),
+                Err(_) => None,
+            });
+        }
+        Ok(None)
+    }
+
     /// Whether an item may send its write to Hearth: it is not listed for
     /// a cause R46's slow retry waits out, or that retry is due: a whole
     /// slow period since its listing was written (or a listing written
@@ -333,6 +391,20 @@ impl<S: Store> Engine<S> {
             .saturating_add(super::secs(self.cfg.problem_retry_s));
         Ok(now >= due || p.last_ns > now)
     }
+}
+
+/// Whether an operation of this kind sends to Hearth what stands on the
+/// device at the item's place: a content, a new folder, or a move the
+/// person made. Such a write is the person's only while the mount's
+/// folder it stands in is the mount's own
+/// (`Engine::mounts_folder_above_not_its_own`). A removal is not one: it
+/// sends that something is gone, which no folder standing there now can
+/// make untrue.
+fn sends_what_stands_in_a_mounts_folder(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::Upload | OpKind::UploadNew | OpKind::MkdirRemote | OpKind::MoveRemote
+    )
 }
 
 /// Whether an operation of this kind sends a write to Hearth (the
@@ -801,6 +873,26 @@ impl<S: Store> Engine<S> {
             && self.in_a_removed_mount(op.node)?
         {
             self.runtime.remove(&op.id);
+            return self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)]);
+        }
+        // E102: nor is a write sent from what stands in a mount's folder
+        // when the folder at that place is no longer the mount's own. The
+        // operation goes, the folder above that place is read (its read
+        // finds the person's folder and stops the mount, E70), and the
+        // item is decided again from what the read finds.
+        if op.state == OpState::Planned
+            && sends_what_stands_in_a_mounts_folder(op.kind)
+            && let Some(folder) = self.mounts_folder_above_not_its_own(env, op.node)?
+        {
+            self.runtime.remove(&op.id);
+            let above = self
+                .store
+                .node(folder)?
+                .and_then(|r| r.local)
+                .and_then(|l| l.parent);
+            for d in above.into_iter().chain(self.root) {
+                self.scan_queue.entry(d).or_insert(false);
+            }
             return self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)]);
         }
         self.lock_ended.remove(&op.node);

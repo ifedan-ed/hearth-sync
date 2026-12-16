@@ -319,7 +319,7 @@ impl<S: Store> Engine<S> {
     /// same way, though its base went with the mount: only that very
     /// folder is taken up by content when the mount returns. One made
     /// at its place after it was removed is the person's own (E49).
-    fn is_synced_mount_folder(&self, n: NodeId) -> EngineResult<bool> {
+    pub(super) fn is_synced_mount_folder(&self, n: NodeId) -> EngineResult<bool> {
         if Some(n) == self.root {
             return Ok(false);
         }
