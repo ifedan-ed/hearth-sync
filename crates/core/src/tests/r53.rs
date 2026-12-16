@@ -528,3 +528,109 @@ fn rc21_a_held_circle_keeps_every_member_listed() {
     let o = obs(&e);
     assert!(o.ops.is_empty(), "{:?}", o.ops);
 }
+
+/// E103 (the simulator's seed 159033): the other member of an interrupted
+/// circle is deleted by the person. An interrupted operation keeps its
+/// first member alone (point 6), and the others are planned on their own;
+/// but their rows stayed in the store under the operation, so when the
+/// delete of one had been carried out on Hearth and its node was to be
+/// removed, the store refused the batch ("removed while an operation acts
+/// on it") and the engine stopped for good, syncing nothing more.
+#[test]
+fn e103_the_other_member_of_an_interrupted_swap_deleted_does_not_stop_the_engine() {
+    for restart in [false, true] {
+        let (mut w, mut e) = synced(
+            5313,
+            VolumeRules::LINUX,
+            &[
+                (&["x.txt"], b"x"),
+                (&["y.txt"], b"y"),
+                (&["keep.txt"], b"k"),
+            ],
+        );
+        w.fs.rename(&["x.txt"], &["t.txt"]);
+        w.fs.rename(&["y.txt"], &["x.txt"]);
+        w.fs.rename(&["t.txt"], &["y.txt"]);
+        e.notify(Event::WatcherOverflow);
+        let before = w.remote.log.len();
+        step_until_sent(&mut w, &mut e, before, "move", 1);
+        lock_next_move(&mut w);
+        lock_next_move(&mut w);
+        lock_next_move(&mut w);
+        step_until_sent(&mut w, &mut e, before, "move", 4);
+        let interrupted = |e: &Engine<MemStore>| {
+            obs(e)
+                .problems
+                .iter()
+                .any(|p| p.kind == ProblemKind::SwapInterrupted)
+        };
+        let mut steps = 0;
+        while !interrupted(&e) {
+            steps += 1;
+            assert!(steps < 100, "{:?}", obs(&e).problems);
+            e.step(&mut w.env()).expect("ok");
+        }
+        // The interrupted operation has the one member it keeps.
+        {
+            use crate::store::Store;
+            let ops = e.store().ops().expect("readable");
+            let swap = ops
+                .iter()
+                .find(|o| o.kind == crate::tree::OpKind::SwapRemote)
+                .expect("the interrupted operation");
+            let members = e.store().swap_members(swap.id).expect("readable");
+            assert_eq!(members.len(), 1, "{members:?}");
+            assert_eq!(members[0].node, swap.node);
+        }
+        let mut e = if restart {
+            // A store written before the fix: the interrupted operation
+            // still has the other member's row. The start gives it the
+            // one row it keeps.
+            use crate::store::Store;
+            let mut store = e.into_store();
+            let swap = store
+                .ops()
+                .expect("readable")
+                .into_iter()
+                .find(|o| o.kind == crate::tree::OpKind::SwapRemote)
+                .expect("the interrupted operation");
+            let mut other = store.swap_members(swap.id).expect("readable")[0].clone();
+            other.ord = 1;
+            let root = store.mounts().expect("readable")[0].root_node;
+            other.node = store
+                .local_child_by_key(
+                    root,
+                    &crate::names::key_of_str("x.txt", &VolumeRules::LINUX),
+                )
+                .expect("readable")
+                .expect("the other member");
+            store
+                .apply(vec![crate::store::Write::PutSwapMember(other)])
+                .expect("written");
+            Engine::new(store, World::config(VolumeRules::LINUX)).expect("valid settings")
+        } else {
+            e
+        };
+        // The person deletes the other member: the file now at `x.txt`
+        // (the content `y`).
+        w.fs.remove(&["x.txt"]);
+        for _ in 0..20 {
+            e.notify(Event::WatcherOverflow);
+            e.notify(Event::RemoteHint);
+            let r = run_to_idle(&mut e, &mut w, BOUND);
+            assert!(
+                matches!(r, Ok(Settled::Idle { .. })),
+                "a new engine {restart}: {r:?}"
+            );
+            w.clock.advance(600 * 1_000_000_000);
+        }
+        assert_converged(&w, &e);
+        // The deleted file is gone from Hearth, the other stands at the
+        // name the person gave it, and nothing is under a transient name.
+        assert_eq!(w.remote.read_path(&["y.txt"]).as_deref(), Some(&b"x"[..]));
+        assert!(w.remote.read_path(&["x.txt"]).is_none());
+        assert!(w.remote.files().keys().all(|n| !transient(n)));
+        assert!(obs(&e).problems.is_empty(), "{:?}", obs(&e).problems);
+        assert_nothing_lost(&w, &[b"x"]);
+    }
+}

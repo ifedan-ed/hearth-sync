@@ -105,6 +105,60 @@ coordinator's word. Built against the contract at the `CONTRACT` pin
   the same findings, engine steps (198,906) and requests on main
   e4cde5a run beside it. Older, not classed.
 - Not merged: it waits for its second reader.
+## 2026-12-16: E103, the engine stopped when the other member of an interrupted swap was deleted (branch engine-node-removed-under-op, off main)
+
+Merged after its review, docs/reviews/2026-12-16-engine-node-removed-under-op.md:
+the code approved at 8b03031 (each half fails its test when taken out;
+the scene stopped at every write and cut at every call of the disk;
+the start's repair stopped and repeated; the sets and the fresh range
+174000 to 174399 as on main). Its one required change, E103's entry in
+docs/sim-findings.md, is 1f1f3e5. Still open from it: the seeds listed
+there as still to class, and notes 3 to 5 of the review.
+
+The simulator's seed 159033, from the fresh range run beside E100's
+answered head (the same on main). Built against the contract at the
+`CONTRACT` pin (unchanged). No public type of the core changed.
+
+- What happened. Two files trade names on the device, sent as one
+  circle of moves on Hearth (R53). Hearth refuses the second move and
+  then the way back, so the first file stays under its transient name
+  and the operation is interrupted: it keeps that one member, and the
+  other is planned on its own again (R53 point 6). The other member's
+  row stayed in the store under the operation all the same. When the
+  person then deleted that other file (in the seed: put a folder in
+  its place), its delete went to Hearth, and the batch that removes
+  its node was refused by the store, "removed while an operation acts
+  on it". The engine stopped with that error and synced nothing more;
+  a restart met the same row.
+- The fix: an interrupted operation is written anew with the one
+  member it keeps, and the old operation goes with every member's row
+  (`interrupted_keeping_its_first_member`,
+  crates/core/src/engine/exec/swap.rs). A store written before the fix
+  is put right at the start (`start_recover`,
+  crates/core/src/engine/startup.rs). The stale rows had a second
+  effect, gone with them: the kept member's move counted the other
+  members' mounts among those it reads.
+- Regression test
+  `e103_the_other_member_of_an_interrupted_swap_deleted_does_not_stop_the_engine`
+  (crates/core/src/tests/r53.rs), the same engine going on and a new
+  one started on a store with the old rows. Without the first part the
+  first run stops with the store's error; without the start's part the
+  second does. The shrunk seed is archived `fixed`.
+- 159023 of the same range, read: a person deletes the engine's own
+  folder `.hearthsync` (one op). The engine pauses for the root, as it
+  must (I6), and the scenario has nobody confirm the root: the
+  generator's, not the engine's.
+- The set, on the test machine, with main 954c0b7 merged in: fmt and
+  clippy clean (the workspace, and the simulator with the model), core
+  1,097 passed (6 ignored), the simulator's tests with the model all
+  passed (the archive with this seed among them), quick 0 to 199: 0
+  failed, no difference from its list. A fresh range, 161000 to
+  161399: 1 of 400 fails (161087, the model's I1), the same one with
+  the same line and the same totals on main 954c0b7 run beside it
+  (192,305 engine steps, 91,841 requests). The simulator's tests, the
+  quick set and the fresh range ran before one format hunk in the test
+  and the move of the start's rewrite into a function of its own (for
+  its length); fmt, clippy and the core ran again after them.
 ## 2026-12-16: E96 after its review (branch engine-folder-gone)
 
 The review is docs/reviews/2026-12-16-engine-folder-gone.md, the
