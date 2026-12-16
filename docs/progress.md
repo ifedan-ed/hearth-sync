@@ -82,6 +82,67 @@ docs/decisions.md). Built against the contract at the `CONTRACT` pin
   (the world's I2), 151077 (I9) and 151314 (a loop) are read first.
 - Not merged: it waits for the re-reading.
 
+## 2026-12-16: E98 merged after its review
+
+- Read twice by the second reader (docs/reviews/2026-12-16-engine-removed-mount.md):
+  at 06a7188 not approved (a move into a removed share looped; the
+  rule was stated twice), at ce2108a approved, both fixed. The fresh
+  range 152400 to 152799 fails the same five seeds as main 05cc1bf.
+- Open for the lead (the review's note 8, also on main): a home file
+  put into the person's own folder at a removed share's place is
+  deleted from home on Hearth (its trash holds it; the device keeps it).
+
+## 2026-12-15: E98, nothing journalled is sent into a share whose folder was removed (branch engine-removed-mount, off main)
+
+Taken ahead of the other branches at the coordinator's word: it loses
+data on Hearth. Built against the contract at the `CONTRACT` pin
+(unchanged). No public type of the core changed.
+
+- E98 (quick seed 144215, the world's I3, on main 4caeb20): offline, a
+  person replaces a file in a share with a folder, then removes the
+  share's folder from the device. The device had journalled the file's
+  delete when the file was replaced, and sent it after the folder was
+  gone. The planner plans nothing for a mount whose folder the person
+  removed (the ruling of 2026-12-02); an operation already in the
+  journal was not covered. In the seed the share keeps neither trash
+  nor versions: the content left Hearth for good, and the other
+  devices with it.
+- The fix (docs/decisions.md): a planned write to Hearth for an item
+  of a mount whose folder is removed is dropped at its step, before
+  any request, and the node planned again (`mount_folder_removed`,
+  crates/core/src/engine/exec.rs).
+- Regression test
+  `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`
+  (crates/core/src/tests/e98_write_into_a_removed_mount.rs): it fails
+  without the fix with `delete_file` sent. The shrunk seed is archived
+  `fixed`.
+- On the test machine, with main 05cc1bf merged in: the test fails on
+  main with `delete_file` sent and passes here; the seed passes with
+  the model; fmt and clippy clean; core 1,072 passed (6 ignored), the
+  cut matrix among them; the simulator's tests with the model all
+  passed; quick 0 to 199, 0 failed, no difference from its list. A
+  fresh range, 149000 to 149399: 3 of 400 fail (149015, 149017,
+  149387), the same three with the same findings, engine steps
+  (191,074) and requests on main 05cc1bf run beside it.
+- The second reader did not approve it
+  (docs/reviews/2026-12-16-engine-removed-mount.md, answered beside
+  it): a file of another mount moved into the share before its folder
+  was removed had its move planned again without end (on main too),
+  and the step's rule was a copy of the planner's. Both done: the
+  planner holds such an item with the mount
+  (`moved_into_a_removed_mount`; test
+  `e98_a_move_into_a_share_whose_folder_was_then_removed_is_not_sent_and_settles`,
+  which does not settle without it), and one function says when a
+  mount's folder is removed (`view::mount_folder_removed`).
+  On the answered head, on the test machine: fmt and clippy clean,
+  core 1,073 passed (6 ignored), the simulator's tests with the model
+  all passed, quick 0 to 199, 0 failed, no difference from its list. A
+  fresh range, 150000 to 150399: 5 of 400 fail (150078, 150095,
+  150185, 150304, 150318), the same five with the same findings on
+  main 05cc1bf run beside it (191,622 engine steps here, 191,623 on
+  main; the same requests). Older, not classed; 150304 is the model's
+  I1 and is read first.
+- Not merged: it waits for the re-reading.
 ## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)
 
 The first step of the plan's fifth piece (docs/plans/engine-reliable.md).

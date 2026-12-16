@@ -75,6 +75,42 @@ first fix took a hard link's other name. The plan's third piece
   there, the `stat` finds nothing and the look says the name is free.
   That other form (two names on such a volume, one key for sync) is
   found by the folder's read, not by a look.
+## 2026-12-15: nothing journalled is sent into a share whose folder the person removed (E98, branch engine-removed-mount)
+
+The ruling of 2026-12-02 (below): a mount whose folder the person
+removes from the device stops syncing there, listed
+`mount_root_missing`, and nothing of it is removed on Hearth. The
+planner has kept that since. A write already in the journal when the
+folder went was not covered: it was planned on a true picture (the
+person had deleted or replaced one file in the share) and sent later.
+Seed 144215 is that order, and the share kept neither trash nor
+versions.
+
+- A planned write to Hearth (an upload, a folder's making, a move, a
+  delete, a step aside there, a circle's moves) whose item belongs to a
+  mount with its folder removed is dropped at its step, before any
+  request, and the node is planned again, which plans nothing while the
+  folder is gone. An upload whose session was started is not touched
+  here: it leaves by its abort, as ever (R26).
+- An item of another mount that the person moved into the share before
+  removing its folder (the review's finding 1; it looped on main as
+  well): its place on the disk is in a mount that is not synced any
+  more, so the planner plans nothing for it; it waits with the mount,
+  inside the mount's one listing (`Planner::moved_into_a_removed_mount`).
+  Its move, if already in the journal, is turned back by the move's own
+  look (nothing stands at the place) and is not planned again. Hearth
+  keeps the item where it was. A guard at the step for the target's
+  mount was tried and taken out: with the planner's rule no run needs
+  it.
+- One function says when a mount's folder is removed
+  (`view::mount_folder_removed`); the planner and the step both ask it.
+- Why the whole of it and not only removals: the ruling says the mount
+  is not synced on this device any more; a file sent into it, or moved
+  out of it, after that would be a change the person did not see go.
+- The person's earlier delete of one file is not carried out. That is
+  the safe side of a doubt the device cannot settle: removing the
+  folder is how a person stops a share on a computer, and what they
+  did in it a moment before is then theirs to do again elsewhere.
 
 ## 2026-12-15: every act on the disk is cut on purpose; a step aside names its copy in the journal first (branch engine-cuts)
 
