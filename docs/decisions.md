@@ -2,31 +2,6 @@
 
 Choices with lasting effect, and why. Newest first.
 
-## 2026-12-15: nothing journalled is sent into a share whose folder the person removed (E98, branch engine-folder-gone)
-
-The ruling of 2026-12-02 (below): a mount whose folder the person
-removes from the device stops syncing there, listed
-`mount_root_missing`, and nothing of it is removed on Hearth. The
-planner has kept that since. A write already in the journal when the
-folder went was not covered: it was planned on a true picture (the
-person had deleted or replaced one file in the share) and sent later.
-Seed 144215 is that order, and the share kept neither trash nor
-versions.
-
-- A planned write to Hearth (an upload, a folder's making, a move, a
-  delete, a step aside there, a circle's moves) whose item belongs to a
-  mount with its folder removed is dropped at its step, before any
-  request, and the node is planned again, which plans nothing while the
-  folder is gone. An upload whose session was started is not touched
-  here: it leaves by its abort, as ever (R26).
-- Why the whole of it and not only removals: the ruling says the mount
-  is not synced on this device any more; a file sent into it, or moved
-  out of it, after that would be a change the person did not see go.
-- The person's earlier delete of one file is not carried out. That is
-  the safe side of a doubt the device cannot settle: removing the
-  folder is how a person stops a share on a computer, and what they
-  did in it a moment before is then theirs to do again elsewhere.
-
 ## 2026-12-15: a file held in the window whose folder has gone goes to `recovered/` (E96, branch engine-folder-gone)
 
 Between a download's swap or a removal's take and the check of the file

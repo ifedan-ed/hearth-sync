@@ -39,18 +39,9 @@ pin (unchanged). No public type of the core changed.
   crates/core/src/tests/e96_window_folder_gone.rs (two scenes, the
   folder moved and removed; both fail before, not settled, and pass
   now).
-- E98 (quick seed 144215, the world's I3, on main too; real, and it
-  loses data on Hearth): a write journalled for a share was sent after
-  the person removed the share's folder from the device. The planner
-  plans nothing for such a mount (the ruling of 2026-12-02), but an
-  operation already in the journal went out: a file's delete, into a
-  share with neither trash nor versions. Now a planned write to Hearth
-  for an item of a mount whose folder is removed is dropped at its
-  step (`mount_folder_removed`, crates/core/src/engine/exec.rs) and
-  the planner's rule decides. Regression test
-  `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`;
-  it fails before the fix with `delete_file` sent. The shrunk seed is
-  archived `fixed` and passes with the model. Core 1,083 passed.
+- E98 (quick seed 144215) was first fixed here and then taken to a
+  branch of its own off main, where it merged (below); this branch
+  holds main's form of it.
 - E99 (quick seed 144352, the engine's own I8 and I10, on main too):
   an item has one listing, and a folder's "cannot be read" took the
   place of the reason it was listed for before (a name Hearth
