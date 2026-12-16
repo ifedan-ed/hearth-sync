@@ -44,7 +44,14 @@ coordinator's word. Built against the contract at the `CONTRACT` pin
   crates/core/src/tests/e100_moved_into_own_folder_at_a_removed_shares_place.rs
   (the plain order; and the reader's, which fails on main with
   `delete_file` sent). Core 1,085 passed, 6 ignored.
-- Not merged: it waits for its set and its second reader.
+- On the test machine (main e4cde5a merged in): fmt and clippy clean,
+  core 1,085 passed (6 ignored), the cut matrix among them, the
+  simulator's tests with the model all passed, quick 0 to 199, 0
+  failed, no difference from its list. A fresh range, 155000 to
+  155399: 3 of 400 fail (155008, 155039, 155103), the same three with
+  the same findings, engine steps (198,906) and requests on main
+  e4cde5a run beside it. Older, not classed.
+- Not merged: it waits for its second reader.
 
 ## 2026-12-15: listed below what the device leaves out (branch engine-listed-below, on engine-looks)
 

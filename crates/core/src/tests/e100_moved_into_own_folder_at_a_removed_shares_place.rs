@@ -21,7 +21,8 @@ fn e100_a_home_file_moved_into_the_persons_folder_at_a_removed_shares_place_stay
     let (mut w, mut e) = setup(100_001, VolumeRules::LINUX);
     w.remote
         .add_mount("team:1", "share", "team:1", "Team", "ada");
-    w.remote.client_write(&["Team", "theirs.txt"], b"the share's file");
+    w.remote
+        .client_write(&["Team", "theirs.txt"], b"the share's file");
     w.remote.client_write(&["h.txt"], b"a file of home");
     w.remote.client_write(&["keep.txt"], b"k");
     settle(&mut w, &mut e);
@@ -69,13 +70,16 @@ fn e100_a_home_file_moved_into_the_persons_folder_at_a_removed_shares_place_stay
         "the device keeps it where the person put it"
     );
     assert!(
-        listed
-            .iter()
-            .all(|(k, _)| matches!(k, ProblemKind::MountPlaceTaken | ProblemKind::MountRootMissing)),
+        listed.iter().all(|(k, _)| matches!(
+            k,
+            ProblemKind::MountPlaceTaken | ProblemKind::MountRootMissing
+        )),
         "only the folder's own listings: {listed:?}"
     );
     assert!(
-        listed.iter().any(|(k, _)| *k == ProblemKind::MountPlaceTaken),
+        listed
+            .iter()
+            .any(|(k, _)| *k == ProblemKind::MountPlaceTaken),
         "the person's folder is listed: {listed:?}"
     );
 }
@@ -92,7 +96,8 @@ fn e100_the_same_when_a_move_into_the_share_was_journalled_first() {
     let (mut w, mut e) = setup(100_002, VolumeRules::LINUX);
     w.remote
         .add_mount("team:1", "share", "team:1", "Team", "ada");
-    w.remote.client_write(&["Team", "theirs.txt"], b"the share's file");
+    w.remote
+        .client_write(&["Team", "theirs.txt"], b"the share's file");
     w.remote.client_write(&["h.txt"], b"a file of home");
     w.remote.client_write(&["keep.txt"], b"k");
     settle(&mut w, &mut e);
@@ -158,9 +163,10 @@ fn e100_the_same_when_a_move_into_the_share_was_journalled_first() {
         "Hearth's file is on the device at its place again"
     );
     assert!(
-        listed
-            .iter()
-            .all(|(k, _)| matches!(k, ProblemKind::MountPlaceTaken | ProblemKind::MountRootMissing)),
+        listed.iter().all(|(k, _)| matches!(
+            k,
+            ProblemKind::MountPlaceTaken | ProblemKind::MountRootMissing
+        )),
         "only the folder's own listings: {listed:?}"
     );
     assert_nothing_lost(&w, &[b"a file of home", b"the share's file"]);
