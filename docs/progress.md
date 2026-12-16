@@ -306,9 +306,7 @@ data on Hearth. Built against the contract at the `CONTRACT` pin
   main 05cc1bf run beside it (191,622 engine steps here, 191,623 on
   main; the same requests). Older, not classed; 150304 is the model's
   I1 and is read first.
-- Re-read and approved at 6971dd6, merged: review in
-  docs/reviews/2026-12-16-engine-folder-keeps-name.md (the re-reading's
-  runs at its end), answers beside it.
+- Not merged: it waits for the re-reading.
 ## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)
 
 The first step of the plan's fifth piece (docs/plans/engine-reliable.md).
