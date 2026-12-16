@@ -98,9 +98,7 @@ impl<S: Store> Engine<S> {
             Ok(None) => return Ok(Ok(None)),
             Err(e) => return Ok(Err(e)),
         };
-        let held = if !self.cfg.volume.answers_for_another_spelling() {
-            Some((asked.clone(), found))
-        } else {
+        let held = if self.cfg.volume.answers_for_another_spelling() {
             let Some(key) = name_key(asked, &self.cfg.volume) else {
                 // A name that is not text has no key: a read lists it as
                 // refused and pictures nothing.
@@ -139,6 +137,8 @@ impl<S: Store> Engine<S> {
                 )
             });
             at_key.into_iter().next().map(|e| (e.name, e.meta))
+        } else {
+            Some((asked.clone(), found))
         };
         Ok(Ok(held.map(|(name, meta)| {
             let pictured = self.read_pictures(dir, &name, &meta);
@@ -227,6 +227,10 @@ mod tests {
             .expect("the name is held");
         assert_eq!(held.name.as_str(), Some("caf\u{e9}.txt"));
         assert!(held.pictured);
-        assert_eq!(lists(&w), before + 1, "the folder is listed for the name held");
+        assert_eq!(
+            lists(&w),
+            before + 1,
+            "the folder is listed for the name held"
+        );
     }
 }

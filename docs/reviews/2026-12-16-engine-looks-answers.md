@@ -70,5 +70,10 @@ One by one, to docs/reviews/2026-12-16-engine-looks.md.
 
 ## Tests run
 
-On the test machine: core 1,078 passed (6 ignored); the whole set on
-the answered head is in docs/progress.md.
+On the test machine: fmt and clippy clean; core 1,078 passed (6
+ignored); the simulator's tests with the model all passed; quick 0 to
+199, 0 failed; a fresh range, 151000 to 151399, fails the same eight
+seeds as main 05cc1bf, with other totals (docs/progress.md says why).
+With finding 1's condition put back to case alone, the function's test
+fails; with `renamed_out_of_its_picture` answering "no", the three file
+tests fail.

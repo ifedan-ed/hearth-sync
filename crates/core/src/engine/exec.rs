@@ -4837,9 +4837,11 @@ impl<S: Store> Engine<S> {
                 // Not when the item is under one of the engine's own
                 // names (a parking name, a middle name): no person's
                 // rename is in question there.
-                if !from.file_name().and_then(LocalName::as_str).is_some_and(|n| {
-                    crate::names::is_engine_name(n, false, &self.cfg.volume)
-                }) {
+                if !from
+                    .file_name()
+                    .and_then(LocalName::as_str)
+                    .is_some_and(|n| crate::names::is_engine_name(n, false, &self.cfg.volume))
+                {
                     match self.renamed_out_of_its_picture(env, &l)? {
                         Ok(false) => {}
                         Ok(true) => return fail(Fail::replan().rescan(l.parent)),

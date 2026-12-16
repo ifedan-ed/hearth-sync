@@ -66,6 +66,20 @@ docs/decisions.md). Built against the contract at the `CONTRACT` pin
   allows the move's own look one listing), and what is below a folder
   parked under a moving name is not judged by the ignore rules (two
   kept regressions of the property tests looped when it was).
+  On the answered head, on the test machine: fmt and clippy clean
+  (after one more commit that only turns a condition round and
+  formats, with the looks' tests run again on it), core 1,078 passed
+  (6 ignored), the simulator's tests with the model all passed, quick
+  0 to 199, 0 failed, no difference from its list. A fresh range,
+  151000 to 151399: 8 of 400 fail (151077, 151136, 151149, 151229,
+  151279, 151314, 151373, 151389), the same eight with the same
+  findings on main 05cc1bf run beside it. The totals differ (192,170
+  engine steps, 90,286 requests and 240 crashes here; 192,078, 90,282
+  and 237 on main): the looks now list a folder before more steps on
+  volumes that fold names, which moves the faults armed at the n-th
+  disk call, the kind the reader traced for 145358 and 145322. Not
+  traced seed by seed this time. Older failures, not classed; 151136
+  (the world's I2), 151077 (I9) and 151314 (a loop) are read first.
 - Not merged: it waits for the re-reading.
 
 ## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)

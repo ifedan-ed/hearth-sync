@@ -134,6 +134,10 @@ pub enum NameCompare {
 }
 
 /// The fake disk.
+// Each switch is one way a real disk differs from another (it reports
+// birth times or not, change times or not, ...), set alone by the tests
+// that need it: they are not states of one machine.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug)]
 pub struct FakeFs {
     inodes: BTreeMap<u128, Inode>,
@@ -761,7 +765,11 @@ impl FakeFs {
             return entries
                 .iter()
                 .find(|(n, _)| {
-                    std::str::from_utf8(n).ok().map(crate::names::to_nfc).as_ref() == Some(&asked)
+                    std::str::from_utf8(n)
+                        .ok()
+                        .map(crate::names::to_nfc)
+                        .as_ref()
+                        == Some(&asked)
                 })
                 .map(|(n, i)| (n.clone(), *i));
         }
