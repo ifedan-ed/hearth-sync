@@ -2,6 +2,39 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-16: E102, a journalled write is not sent from the person's own folder at a share's place (branch engine-folder-not-the-mounts, on engine-folder-gone and engine-held-after-removal)
+
+From the review of E100, note 5, at the lead's word. Built against the
+contract at the `CONTRACT` pin (unchanged). No public type of the core
+changed.
+
+- The fault (on main too): a move into a share, or an upload in it,
+  in the journal; the person removes the share's folder, makes their
+  own at its place and puts the file in it; the step runs again before
+  any read (no word from the watcher, or a call of the disk failed and
+  nothing was told before the retry). The move, or the upload, went
+  out: the file in the person's own folder was in the share.
+- The fix (docs/decisions.md): the step looks at the mount's folder
+  above the item before an upload, a creation or a move is sent
+  (`mounts_folder_above_not_its_own`, `sends_what_stands_in_a_mounts_folder`,
+  crates/core/src/engine/exec.rs), drops the operation when that folder
+  is no longer the mount's own, and has the folder above read.
+- Tests: crates/core/src/tests/e102_folder_no_longer_the_mounts.rs (a
+  move and an upload, the rules of ext4, APFS and NTFS; without the
+  guard `move` and `create_file` are sent). The cut matrix has the
+  reader's two scenes for good (a scene may now have a step that comes
+  before its change with the engine going, and may end held), on the
+  three volumes with birth times: before the fix, with call 5 failing
+  and nothing told, the move went out on all three.
+- The two listing differences of those scenes are ended by E99, which
+  is why this branch stands on engine-folder-gone; it stands on
+  engine-held-after-removal for the scenes' uncut end (E100).
+- The matrix's uncut run now counts the disk's calls from after the
+  change: a rename by the person in a scene's change is a call too,
+  and was taken for one of the engine's to cut (never met).
+- Core 1,101 passed (6 ignored) before the two tests were added. The
+  set is to run when the branches below are merged.
+
 ## 2026-12-16: E100 after its review (branch engine-held-after-removal)
 
 The review is docs/reviews/2026-12-16-engine-held-after-removal.md, the

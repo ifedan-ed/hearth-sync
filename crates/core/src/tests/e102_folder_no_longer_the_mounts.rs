@@ -1,0 +1,147 @@
+//! E102: a write in the journal for an item in a share's folder, and the
+//! person then replaces the share's folder with a folder of their own.
+//!
+//! A folder of the person's own at a mount's place is theirs: listed
+//! `mount_place_taken`, nothing of it sent into the share (E70, the
+//! rulings on E49 and E62). The read of the folder above knows that. A
+//! step that runs before any such read did not: its looks said the file
+//! was the pictured one at its path, and the journalled move, or the
+//! upload, went out. A file in the person's own folder was sent into the
+//! share (I3).
+
+use super::*;
+use crate::engine::Event;
+use crate::store::Store;
+use crate::tree::{OpKind, ProblemKind};
+
+/// A synced home file, a share `Team` with a file and an empty folder.
+fn scene(seed: u64, rules: VolumeRules) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, rules);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote
+        .client_write(&["Team", "theirs.txt"], b"the share's file");
+    w.remote.client_write(&["h.txt"], b"a file of home");
+    w.remote.client_write(&["keep.txt"], b"k");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// Steps until an operation of `kind` is in the journal, not yet sent.
+fn until_journalled(w: &mut World, e: &mut Engine<MemStore>, kind: OpKind) {
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("readable")
+        .iter()
+        .any(|o| o.kind == kind)
+    {
+        steps += 1;
+        assert!(steps < BOUND, "never planned: {kind:?}");
+        if step_or_wake(w, e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+}
+
+/// The person removes the share's folder and makes their own at its
+/// place, with `file` (taken out first) put into it.
+fn the_shares_folder_replaced_keeping(w: &mut World, file: &str) {
+    w.fs.rename(&["Team", file], &[file]);
+    w.fs.remove(&["Team", "theirs.txt"]);
+    w.fs.remove(&["Team"]);
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.rename(&[file], &["Team", file]);
+}
+
+/// The engine goes on with no word from the watcher, then with it.
+fn go_on(w: &mut World, e: &mut Engine<MemStore>) {
+    settle(w, e);
+    w.clock.advance(3_600_000_000_000);
+    settle(w, e);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(w, e);
+    w.clock.advance(3_600_000_000_000);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(w, e);
+}
+
+#[test]
+fn e102_a_journalled_move_into_a_share_is_not_sent_from_the_persons_own_folder_at_its_place() {
+    for rules in [VolumeRules::LINUX, VolumeRules::MACOS, VolumeRules::WINDOWS] {
+        let (mut w, mut e) = scene(102_001, rules);
+        w.fs.rename(&["h.txt"], &["Team", "h.txt"]);
+        e.notify(Event::WatcherOverflow);
+        until_journalled(&mut w, &mut e, OpKind::MoveRemote);
+        let from = w.remote.log.len();
+        the_shares_folder_replaced_keeping(&mut w, "h.txt");
+        go_on(&mut w, &mut e);
+        let asked = &w.remote.log[from..];
+        assert!(
+            !asked
+                .iter()
+                .any(|r| r.starts_with("move") || r.starts_with("delete") || r.starts_with("create")),
+            "{rules:?}: {asked:?}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["h.txt"]).as_deref(),
+            Some(&b"a file of home"[..]),
+            "{rules:?}: Hearth keeps the file in home"
+        );
+        assert!(
+            w.remote.read_path(&["Team", "h.txt"]).is_none(),
+            "{rules:?}: nothing of the person's folder is in the share"
+        );
+        assert_eq!(
+            w.fs.read_file(&["Team", "h.txt"]).as_deref(),
+            Some(&b"a file of home"[..]),
+            "{rules:?}: the device keeps the file where the person put it"
+        );
+        let listed: Vec<_> = e
+            .observe()
+            .expect("observable")
+            .problems
+            .into_iter()
+            .map(|p| (p.kind, p.path))
+            .collect();
+        assert!(
+            listed.contains(&(ProblemKind::MountPlaceTaken, "Team".into())),
+            "{rules:?}: {listed:?}"
+        );
+        assert_nothing_lost(&w, &[b"a file of home", b"the share's file"]);
+    }
+}
+
+#[test]
+fn e102_a_journalled_upload_into_a_share_is_not_sent_from_the_persons_own_folder_at_its_place() {
+    for rules in [VolumeRules::LINUX, VolumeRules::MACOS, VolumeRules::WINDOWS] {
+        let (mut w, mut e) = scene(102_002, rules);
+        w.fs.write(&["Team", "new.txt"], b"made in the share");
+        e.notify(Event::WatcherOverflow);
+        until_journalled(&mut w, &mut e, OpKind::UploadNew);
+        let from = w.remote.log.len();
+        the_shares_folder_replaced_keeping(&mut w, "new.txt");
+        go_on(&mut w, &mut e);
+        let asked = &w.remote.log[from..];
+        assert!(
+            w.remote.read_path(&["Team", "new.txt"]).is_none(),
+            "{rules:?}: nothing of the person's folder is in the share: {asked:?}"
+        );
+        assert!(
+            !asked
+                .iter()
+                .any(|r| r.starts_with("move") || r.starts_with("delete")),
+            "{rules:?}: {asked:?}"
+        );
+        assert_eq!(
+            w.fs.read_file(&["Team", "new.txt"]).as_deref(),
+            Some(&b"made in the share"[..]),
+            "{rules:?}: the device keeps the file"
+        );
+        assert_nothing_lost(&w, &[b"made in the share", b"the share's file"]);
+    }
+}

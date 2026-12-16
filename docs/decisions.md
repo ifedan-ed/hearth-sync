@@ -2,6 +2,43 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-16: a write from what stands in a mount's folder is sent only while that folder is the mount's own (E102, branch engine-folder-not-the-mounts)
+
+A folder of the person's own standing where a share's folder was is
+theirs, and nothing of it goes into the share (E70; the rulings on E49
+and E62). The read of the folder above enforces that. A step that ran
+before any such read did not: an upload or a move already in the
+journal looked at the file, found the pictured file at its path, and
+was sent. The person had removed the share's folder, made their own
+and put the file in it; with no word from the watcher (or a failed
+call of the disk before the retry), the file went into the share
+(I3: a private file shown to everyone the share is shared with).
+
+- Before a planned upload, a new file's or folder's creation, or a
+  move is sent, the step looks at the mount's folder above the item's
+  place on the device (`Engine::mounts_folder_above_not_its_own`): by
+  its number and birth time, or, without birth times, by what it holds
+  (`folder_known_here`, the scanner's own rule). If it is not the
+  mount's folder, the operation is dropped, the folder above is read,
+  and the read stops the mount as it always did.
+- Removals are sent as before: they say something is gone, which no
+  folder standing there now makes untrue.
+- Home has no such folder, so nothing is asked for an item in home.
+  For an item in a share the cost is one look at the share's folder
+  per write; on a volume without birth times also one listing of that
+  one folder.
+- The limit that stays: a volume without birth times cannot tell a
+  folder made again under the same number, holding a name the share
+  had, from the share's own (docs/core-design.md). The two scenes of
+  the cut matrix are not run there for that reason.
+- The two differences in what was listed in those scenes (a file
+  listed `stuck` where the folder's `mount_place_taken` was meant, and
+  that listing missing at the end) were E99's fault, met by another
+  way in: a failed read listed the person's folder as not readable in
+  place of its first listing, and nothing listed it again. E99's fix
+  (engine-folder-gone, which this branch holds) ends both; the scenes
+  hold it in the matrix.
+
 ## 2026-12-16: an item of another mount that goes with a removed share's folder is brought back, not deleted (E100, branch engine-held-after-removal)
 
 When a read finds another folder standing where a share's folder was
