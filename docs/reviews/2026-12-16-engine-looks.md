@@ -165,3 +165,119 @@ other present the `stat` finds nothing and `at_name` says the name is
 free, as it does on ext4: the decision's "Known limit" names ext4 and
 NTFS, which is right, but the module's text puts it under "where case
 is part of the name" only; worth one line there.
+
+# Second reading at e788ce8 (2026-12-16)
+
+`git diff 996cf21..e788ce8` read whole against the answers
+(2026-12-16-engine-looks-answers.md), the contract at the `CONTRACT`
+pin (unchanged) and the 13 guarantees; crates/model not opened.
+
+Verdict: not approved, for three small changes (R1 to R3 below); the
+two blocking findings of the first reading are fixed. Once R1 to R3 are
+in, nothing else stands in the way of the merge.
+
+## Runs at e788ce8 (the bench machine, the bench runner)
+
+- `cargo fmt --all --check` clean; clippy on the workspace and on `-p
+  hearth-sync-sim --features model`, `-D warnings`, clean.
+- `cargo test -p hearth-sync-core`: 1,078 passed, 6 ignored (263 s);
+  the two cut matrices alone in release: 2 passed (22 s).
+- `cargo test --release -p hearth-sync-sim --features model`: all
+  passed.
+- Quick 0 to 199: 0 failed, 0 differences. Named set: 1 of 2,566
+  failed, the one listed, 0 differences. `archive --model`: passed.
+- The reader's fresh range, 162000 to 162399: 6 of 400 fail (162093,
+  162186, 162196, 162197, 162230, 162371); main 05cc1bf run beside it
+  fails the same six with the same lines. Totals 193,698 steps and
+  94,653 requests here, 193,755 and 94,735 on main.
+
+## The answers
+
+1. Fixed. `answers_for_another_spelling` is the right condition and
+   the test kit's disk now holds names as APFS formatted
+   case-sensitive does. On the scene not made: accepted. On such a
+   volume a key is the NFC of the name, the planner compares places in
+   NFC, and Hearth's names are NFC, so no rename of the form alone is
+   planned and the two-step branch is not entered there; the condition
+   closes the fault in any case, and the function's test holds it.
+2. Fixed by moving every look that takes a person's file from its name
+   onto `at_name`, with no reading of the item standing in for it. The
+   three tests run on APFS's rules, on NTFS's, and on NTFS's with no
+   change times; the answers say they fail with the look off. The rule
+   below a parked folder (nothing there judged by the ignore rules) is
+   what the reader does, which does not read such a folder.
+3. Fixed for 145000 to 145399. See R3 for 151000 to 151399.
+4. The todo line went to the coordinator; see R2.
+5. Done.
+
+## 151000 to 151399, traced
+
+Every seed alone on both heads: the sums are the progress entry's, and
+15 seeds differ (151006, 151017, 151024, 151144, 151157, 151176,
+151177, 151202, 151221, 151236, 151274, 151315, 151346, 151360,
+151388). All 15 pass on both heads; the eight failing seeds fail
+alike. Each was replayed on both heads with the disk calls and the
+journal written out after every step (a reader's patch to the
+simulator, not kept):
+
+- 14 seeds: a `crash <n>` or `power-cut <n>` fires at an earlier step
+  here, because the looks list folders (an upload's look is a `stat`,
+  a listing, and the look by readings). Examples: 151315, Desk on NTFS
+  is killed after its look and before the rename of `f4.txt` into
+  `d3` (main: after the rename), and makes the move after its restart;
+  151236, Desk's power cut falls after the folder `Team/n7` is made and
+  before its flush (main: after the flush), so the folder is lost with
+  the cut and made again after the restart, one step sooner than main
+  reads it. Every interrupted act is finished after the restart.
+- 151360: a look that turns a step back, and rightly. Lap's upload of
+  `n1.pdf/n2.jpg` waits offline; a `race remake` then has the person
+  delete the file and make a new one at the name (a new number). Here
+  the upload's look finds at the name an item that is not the pictured
+  one, plans again and reads the folder, and the new file is planned
+  as it is. Main sends the old operation again (it fails offline) and
+  comes to the same file later. What follows differs in timing (whose
+  conflict copy of `n1.pdf` is made), and both pass every judge.
+
+No write is lost or held back in any of them.
+
+## Required
+
+### R1. A loosened count (AGENTS.md: no loosened check)
+
+crates/core/src/tests/names_by_code_point.rs,
+`a_name_left_that_no_spelling_waits_for_reads_no_folder`: `assert_eq!(listed_dirs, 0)` became
+`assert!(listed_dirs <= 1)`. Each of the three moves pays exactly one
+listing (the move's own look); with `assert_eq!(listed_dirs, 1, ...)`
+the test passes at e788ce8 (the reader ran it on the bench machine). As
+written, a change that dropped the move's look and read a folder for
+the waiting spelling would pass. Pin it to 1, and bring the test's doc
+comment ("reads no folder of the disk") into line.
+
+### R2. The decision says two things about the cost's remedy
+
+docs/decisions.md, the cost bullet: the held-name call "is to be in
+the Mac and Windows disk layers before either ships", and in the next
+sentence the remedy comes "if a measurement on those systems asks for
+it ... Not done before it is measured". Keep the first (it is what
+docs/performance.md and the answers say) and drop the second.
+
+### R3. The progress entry on 151000 to 151399
+
+It says all the differences are moved faults, untraced. Replace that
+with the trace above: 14 seeds of moved `crash`/`power-cut` faults,
+and 151360, where the upload's look turns back an upload whose file
+the person deleted and made again, correctly.
+
+## Notes
+
+- The cost on APFS and NTFS is now a listing per file sent, replaced,
+  removed or moved. In 151360 the device Old, whose upload waits in its
+  group, looks again at every step it waits (here a `stat`, a listing
+  and a `stat`; main a `stat`): a parked step's look is paid at each
+  return. That belongs with the held-name call before the Mac and
+  Windows clients ship; nothing is required here, since neither
+  client exists yet and Linux pays nothing.
+- The upload's look is made in `Planned` only. A rename after the
+  session has started is the race any request has with the person; the
+  file goes up under the name it had, and the read after it sends the
+  delete. Nothing required.
