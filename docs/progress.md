@@ -4,6 +4,11 @@ Newest first. What was done, what is half done, what is next.
 
 ## 2026-12-16: E100 after its review (branch engine-held-after-removal)
 
+Approved by its second reader at the third reading, on the head with
+main e05760f merged in (docs/reviews/2026-12-16-engine-held-after-removal.md,
+"Third reading"): the sets as listed; the reader's fresh ranges 186000
+to 186399 and 187000 to 187399 fail the same seeds as main; merged.
+
 The review is docs/reviews/2026-12-16-engine-held-after-removal.md, the
 answers docs/reviews/2026-12-16-engine-held-after-removal-answers.md.
 
