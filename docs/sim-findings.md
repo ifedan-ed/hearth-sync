@@ -28,8 +28,9 @@ quick set's classes below are this tree's own.
 ## The seeds of 90000 to 93999 not read before, classed (2026-12-15, branch engine-looks)
 
 From the replays of the shrunk scenarios (on main 478b5df; logs with
-the hand-over). None is archived yet and no list changes: each gets its
-file when its fault is fixed or its write-up is taken by its owner.
+the hand-over). No list changes: each gets its file when its fault is
+fixed or its write-up is taken by its owner (so far 91527, 90132, 90133
+and 90935, archived `fixed`).
 What was observed, by class.
 
 The engine's:
