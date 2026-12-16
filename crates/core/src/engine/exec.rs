@@ -2898,6 +2898,11 @@ impl<S: Store> Engine<S> {
             let Some(l) = &rec.local else {
                 return fail(Fail::replan());
             };
+            match self.renamed_out_of_its_picture(env, l)? {
+                Ok(false) => {}
+                Ok(true) => return fail(Fail::replan().rescan(l.parent)),
+                Err(e) => return fail(Fail::fs(&e)),
+            }
             match now
                 .as_ref()
                 .and_then(|m| Self::looked_at_file(l, &target, m))
@@ -3702,6 +3707,19 @@ impl<S: Store> Engine<S> {
                     m.owner_name
                 ),
             )));
+        }
+        // A look at the name before anything of the file is sent: an
+        // upload reads the file by its path and knows it by its content,
+        // so a file renamed since the plan to another spelling of its
+        // name, one that the device ignores, was still read and sent to
+        // Hearth under the name it had left (the review of the looks,
+        // finding 2).
+        if op.state == OpState::Planned {
+            match self.renamed_out_of_its_picture(env, &l)? {
+                Ok(false) => {}
+                Ok(true) => return fail(Fail::replan().rescan(l.parent)),
+                Err(e) => return fail(Fail::fs(&e)),
+            }
         }
         let body_max = self
             .hello
@@ -4815,10 +4833,24 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         }
         let looked = match self.outside(env)?.fs.stat(&from) {
-            Ok(Some(m)) => match self.looked_at(env, &l, &from, &m)? {
-                Some(looked) => looked,
-                None => return fail(Fail::replan().rescan(l.parent)),
-            },
+            Ok(Some(m)) => {
+                // Not when the item is under one of the engine's own
+                // names (a parking name, a middle name): no person's
+                // rename is in question there.
+                if !from.file_name().and_then(LocalName::as_str).is_some_and(|n| {
+                    crate::names::is_engine_name(n, false, &self.cfg.volume)
+                }) {
+                    match self.renamed_out_of_its_picture(env, &l)? {
+                        Ok(false) => {}
+                        Ok(true) => return fail(Fail::replan().rescan(l.parent)),
+                        Err(e) => return fail(Fail::fs(&e)),
+                    }
+                }
+                match self.looked_at(env, &l, &from, &m)? {
+                    Some(looked) => looked,
+                    None => return fail(Fail::replan().rescan(l.parent)),
+                }
+            }
             Ok(None) => return fail(Fail::replan().rescan(l.parent)),
             Err(e) => return fail(Fail::fs(&e)),
         };
@@ -5138,12 +5170,20 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         }
         // It must be exactly what the base and the local picture say.
-        let looked = match self.outside(env)?.fs.stat(path) {
-            Ok(m) => match m.as_ref().and_then(|m| Self::looked_at_file(l, path, m)) {
-                Some(looked) => looked,
-                None => return fail(Fail::replan().rescan(l.parent)),
-            },
+        let found = match self.outside(env)?.fs.stat(path) {
+            Ok(m) => m,
             Err(e) => return fail(Fail::fs(&e)),
+        };
+        match self.renamed_out_of_its_picture(env, l)? {
+            Ok(false) => {}
+            Ok(true) => return fail(Fail::replan().rescan(l.parent)),
+            Err(e) => return fail(Fail::fs(&e)),
+        }
+        let Some(looked) = found
+            .as_ref()
+            .and_then(|m| Self::looked_at_file(l, path, m))
+        else {
+            return fail(Fail::replan().rescan(l.parent));
         };
         if l.hash.is_none() || l.hash != op.expect_hash {
             return fail(Fail::replan());
@@ -5449,6 +5489,40 @@ impl<S: Store> Engine<S> {
         Ok(Outcome::Done(b))
     }
 
+    /// Whether the item pictured as `l` has been renamed, since that
+    /// picture, to another spelling of its name under which a read no
+    /// longer pictures it (an ignored name, most of all), on a volume that
+    /// still answers for the pictured spelling
+    /// (`VolumeRules::answers_for_another_spelling`; never where names are
+    /// bytes, and then with no call of the disk). Asked by every step
+    /// that is about to take a person's file from its name, replace it,
+    /// move it or send its content: such an item is, for sync, gone from
+    /// the device (R16, R21 (a)), and its folder's read says so.
+    ///
+    /// The folder is asked what it holds at the name (`at_name`), always:
+    /// no reading of the item itself can stand in for that. Its number,
+    /// size and modification time are the same after a rename; its change
+    /// time moves with one on Linux and macOS, but the Windows disk layer
+    /// reports none (0), and a volume whose clock is coarse may give the
+    /// rename the time the picture has (the first form of this look
+    /// trusted an equal change time, and a rename made in the tick of the
+    /// last save went through). By the readings alone, a file renamed by
+    /// case to an ignored name was taken for the pictured file by every
+    /// look that compares them, and an upload, which compares content,
+    /// had no look at the name at all.
+    fn renamed_out_of_its_picture(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+    ) -> EngineResult<FsResult<bool>> {
+        if !self.cfg.volume.answers_for_another_spelling() {
+            return Ok(Ok(false));
+        }
+        Ok(self
+            .pictured_still_at_its_name(env, l)?
+            .map(|still| still.is_none()))
+    }
+
     /// The look at an item before a request that tells Hearth of it where
     /// it stands (a folder made, a move): whether a read of its folder
     /// would still picture, at the name the store pictures it under, an
@@ -5729,10 +5803,17 @@ impl<S: Store> Engine<S> {
         // of equal size with the old time put back would leave the copy
         // recorded with the hash of the content before it.
         let looked = match self.outside(env)?.fs.stat(&path) {
-            Ok(Some(m)) => match self.looked_at(env, &l, &path, &m)? {
-                Some(looked) => looked,
-                None => return fail(Fail::replan().rescan(Some(parent))),
-            },
+            Ok(Some(m)) => {
+                match self.renamed_out_of_its_picture(env, &l)? {
+                    Ok(false) => {}
+                    Ok(true) => return fail(Fail::replan().rescan(Some(parent))),
+                    Err(e) => return fail(Fail::fs(&e)),
+                }
+                match self.looked_at(env, &l, &path, &m)? {
+                    Some(looked) => looked,
+                    None => return fail(Fail::replan().rescan(Some(parent))),
+                }
+            }
             Ok(None) => return fail(Fail::replan().rescan(Some(parent))),
             Err(e) => return fail(Fail::fs(&e)),
         };

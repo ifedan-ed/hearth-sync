@@ -39,11 +39,34 @@ docs/decisions.md). Built against the contract at the `CONTRACT` pin
   with the model all passed, quick 0 to 199, 0 failed, no difference
   from its list. A fresh range, 145000 to 145399: 5 of 400 fail
   (145011, 145157, 145165, 145191, 145197), the same five with the
-  same findings on main 05cc1bf run beside it. The runs are not step
-  for step the same: 192,604 engine steps and 91,788 requests here,
-  192,642 and 91,806 on main, so in some seed a look now turns a step
-  back that main let through; no seed's outcome differs.
-- Not merged: it waits for its second reader.
+  same findings on main 05cc1bf run beside it. The totals differ
+  (192,604 engine steps and 91,788 requests here; 192,642 and 91,806
+  on main) in two seeds only, as the second reader traced: 145358 and
+  145322. In each a device on a volume that folds case makes a folder
+  on Hearth after a `crash <n>` fault is armed; the look before that
+  making now lists the folder, one disk call more, so the n-th call,
+  where the kill is armed, comes one call earlier, and the same work
+  follows at other times. No write is lost or held; it is AGENTS.md's
+  "a change to how many disk calls a step makes moves every fault a
+  scenario arms at the n-th call".
+- The second reader did not approve it
+  (docs/reviews/2026-12-16-engine-looks.md; answered beside it). Two
+  findings blocked. `at_name` chose not to list by case-sensitivity
+  alone, and APFS formatted case-sensitive still takes the forms of a
+  name for one: it lists now wherever the volume may answer for
+  another spelling (`VolumeRules::answers_for_another_spelling`, a new
+  method of a public type; no other public type changed). And the
+  looks by number, size and times were left out for a reason that does
+  not hold on NTFS (no change time there): the steps that upload,
+  replace, remove, move or step aside a file now ask the folder
+  (`renamed_out_of_its_picture`), with tests on APFS's and NTFS's
+  rules, the latter also with a disk that reports no change time (the
+  test kit's `change_times`). For the reader: one test's count changed
+  with it (`names_by_code_point::a_name_left_that_no_spelling_waits_for_reads_no_folder`
+  allows the move's own look one listing), and what is below a folder
+  parked under a moving name is not judged by the ignore rules (two
+  kept regressions of the property tests looped when it was).
+- Not merged: it waits for the re-reading.
 
 ## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)
 
