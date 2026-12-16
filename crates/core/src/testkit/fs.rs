@@ -482,7 +482,10 @@ impl FakeFs {
             }
             if let Some(Content::Dir(m)) = self.inodes.get(&d).map(|n| &n.content) {
                 stack.extend(m.values().copied().filter(|i| {
-                    matches!(self.inodes.get(i).map(|n| &n.content), Some(Content::Dir(_)))
+                    matches!(
+                        self.inodes.get(i).map(|n| &n.content),
+                        Some(Content::Dir(_))
+                    )
                 }));
             }
         }

@@ -5603,6 +5603,33 @@ impl<S: Store> Engine<S> {
         Ok(Outcome::Done(b))
     }
 
+    /// The nearest folder above the folder `own` that the disk still has
+    /// as a folder, with its path, by a look at each on the way up to the
+    /// sync root (`window_file_to_the_nearest_folder`). `own` itself is
+    /// not asked: it is the one that went.
+    fn nearest_folder_above(
+        &mut self,
+        env: &mut Env<'_>,
+        own: Option<NodeId>,
+    ) -> EngineResult<Option<(NodeId, LocalPath)>> {
+        let mut above = own;
+        // No tree is deeper than its nodes; the bound only ends a walk
+        // through pictures that are not a tree.
+        for _ in 0..10_000 {
+            let Some(n) = above else { break };
+            above = self.rec(n)?.and_then(|r| r.local).and_then(|pl| pl.parent);
+            let Some(up) = above else { break };
+            let Some(dir) = self.path(up)? else { continue };
+            if matches!(
+                self.outside(env)?.fs.stat(&dir),
+                Ok(Some(m)) if m.kind == crate::fs::EntryKind::Folder
+            ) {
+                return Ok(Some((up, dir)));
+            }
+        }
+        Ok(None)
+    }
+
     /// A file held in the window whose own folder is gone, put into the
     /// nearest folder above it that still stands, found by a look at each
     /// (no read: the window holds the reads): the review of E96's window,
@@ -5643,22 +5670,7 @@ impl<S: Store> Engine<S> {
         let Ok(Some(held)) = self.outside(env)?.fs.stat(&temp) else {
             return Ok(false);
         };
-        // The nearest folder above the item's own that the disk has.
-        let mut above = l.parent;
-        let mut found = None;
-        for _ in 0..10_000 {
-            let Some(n) = above else { break };
-            above = self.rec(n)?.and_then(|r| r.local).and_then(|pl| pl.parent);
-            let Some(up) = above else { break };
-            let Some(dir) = self.path(up)? else { continue };
-            if matches!(
-                self.outside(env)?.fs.stat(&dir),
-                Ok(Some(m)) if m.kind == crate::fs::EntryKind::Folder
-            ) {
-                found = Some((up, dir));
-                break;
-            }
-        }
+        let found = self.nearest_folder_above(env, l.parent)?;
         let Some((folder, dir)) = found else {
             return Ok(false);
         };
@@ -5670,7 +5682,9 @@ impl<S: Store> Engine<S> {
         let own_name_free = !replaced
             && self.store.local_child_by_key(folder, &key)?.is_none()
             && matches!(
-                self.outside(env)?.fs.stat(&dir.join(&LocalName::from_str_nfc(&original))),
+                self.outside(env)?
+                    .fs
+                    .stat(&dir.join(&LocalName::from_str_nfc(&original))),
                 Ok(None)
             );
         let name = if own_name_free {

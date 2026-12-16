@@ -135,7 +135,11 @@ fn the_edit_is_in_the_tree_and_on_hearth(w: &World) -> bool {
     };
     w.fs.user_files().values().any(|b| b == EDIT)
         && w.remote.files().values().any(|b| b == EDIT)
-        && !w.fs.files().iter().any(|f| below(f, "tmp") || below(f, "recovered"))
+        && !w
+            .fs
+            .files()
+            .iter()
+            .any(|f| below(f, "tmp") || below(f, "recovered"))
 }
 
 /// A removal's put-back: Hearth deleted the file; the removal takes it
@@ -215,7 +219,10 @@ fn e96_the_replaced_version_placed_above_is_a_recorded_conflict_copy() {
     );
     let conflicts = e.store().conflicts().expect("readable");
     assert_eq!(conflicts.len(), 1, "{conflicts:?}");
-    assert!(conflicts[0].name.starts_with("f (conflict "), "{conflicts:?}");
+    assert!(
+        conflicts[0].name.starts_with("f (conflict "),
+        "{conflicts:?}"
+    );
     let on_disk = w.fs.user_files();
     assert!(
         on_disk
@@ -240,24 +247,27 @@ fn e96_a_file_kept_in_recovered_keeps_its_name_and_is_listed_with_its_path() {
         Gone::Removed,
         true,
     );
-    let kept: Vec<String> = w
-        .fs
-        .files()
-        .iter()
-        .filter(|f| f.path.0.get(1).and_then(|n| n.as_str()) == Some("recovered"))
-        .map(|f| f.path.display())
-        .collect();
+    let kept: Vec<String> =
+        w.fs.files()
+            .iter()
+            .filter(|f| f.path.0.get(1).and_then(|n| n.as_str()) == Some("recovered"))
+            .map(|f| f.path.display())
+            .collect();
     assert_eq!(
         kept.len(),
         1,
         "{kept:?}; on the disk {:?}",
-        w.fs.files().iter().map(|f| f.path.display()).collect::<Vec<_>>()
+        w.fs.files()
+            .iter()
+            .map(|f| f.path.display())
+            .collect::<Vec<_>>()
     );
     assert!(kept[0].ends_with("-f.txt"), "under its own name: {kept:?}");
     let listed = e.observe().expect("observable").problems;
     assert!(
-        listed.iter().any(|p| p.kind == crate::tree::ProblemKind::Recovered
-            && p.reason.contains("d/f.txt")),
+        listed
+            .iter()
+            .any(|p| p.kind == crate::tree::ProblemKind::Recovered && p.reason.contains("d/f.txt")),
         "listed with the path it had: {listed:#?}"
     );
     assert_nothing_lost(&w, &[EDIT]);
@@ -277,9 +287,9 @@ fn come_to_rest(w: &mut World, e: &mut Engine<MemStore>, what: &str) {
         for _ in 0..8 {
             match crate::testkit::run_to_idle(e, w, BOUND).expect("no store failure") {
                 crate::testkit::Settled::Idle { .. } => return,
-                crate::testkit::Settled::Paused(
-                    crate::engine::PauseReason::RootUnavailable,
-                ) => e.resume(),
+                crate::testkit::Settled::Paused(crate::engine::PauseReason::RootUnavailable) => {
+                    e.resume()
+                }
                 other => {
                     use crate::store::Store;
                     let mut tail: Vec<&str> = w.fs.calls.iter().rev().take(30).copied().collect();
@@ -287,7 +297,10 @@ fn come_to_rest(w: &mut World, e: &mut Engine<MemStore>, what: &str) {
                     panic!(
                         "{what}: did not settle: {other:?}\nops {:?}\ncalls {tail:?}\non the disk {:?}\n{:#?}",
                         e.store().ops().expect("readable"),
-                        w.fs.files().iter().map(|f| f.path.display()).collect::<Vec<_>>(),
+                        w.fs.files()
+                            .iter()
+                            .map(|f| f.path.display())
+                            .collect::<Vec<_>>(),
                         e.observe().expect("observable").problems
                     )
                 }
@@ -341,7 +354,11 @@ fn assert_the_save_is_whole(w: &World, e: &Engine<MemStore>, what: &str) {
 /// The two scenes of the window: what Hearth did, the call that takes
 /// the file to the temporary name, and which placing is cut.
 const SCENES: [(fn(&mut World), &str, usize); 2] = [
-    (|w| w.remote.client_delete(&["d", "f.txt"]), "rename_noreplace", 1),
+    (
+        |w| w.remote.client_delete(&["d", "f.txt"]),
+        "rename_noreplace",
+        1,
+    ),
     (
         |w| {
             w.remote
