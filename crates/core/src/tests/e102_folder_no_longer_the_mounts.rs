@@ -179,6 +179,8 @@ fn e102_a_journalled_move_is_not_sent_after_the_file_was_carried_on_and_the_shar
     w.fs.rename(&["Team", "h.txt"], &["Club", "h.txt"]);
     w.fs.remove(&["Team", "theirs.txt"]);
     w.fs.remove(&["Team"]);
+    // The watcher tells of all of it before the move's next try.
+    e.notify(Event::WatcherOverflow);
     go_on(&mut w, &mut e);
     let asked = &w.remote.log[from..];
     assert!(

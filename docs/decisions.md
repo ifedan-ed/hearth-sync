@@ -21,6 +21,11 @@ call of the disk before the retry), the file went into the share
   (`folder_known_here`, the scanner's own rule). If it is not the
   mount's folder, the operation is dropped, the folder above is read,
   and the read stops the mount as it always did.
+- A move is also sent only while the item stands at the place the
+  move was planned to: a read since may have found it elsewhere (the
+  person carried it on, out of the share's folder), and the plan is
+  then made again. Without this a journalled move went out after the
+  read, with no failed call needed.
 - Removals are sent as before: they say something is gone, which no
   folder standing there now makes untrue.
 - Home has no such folder, so nothing is asked for an item in home.

@@ -26,6 +26,16 @@ changed.
   before its change with the engine going, and may end held), on the
   three volumes with birth times: before the fix, with call 5 failing
   and nothing told, the move went out on all three.
+- The second reading of E100, note 8: a journalled move also went out
+  with no cut at all, after the person carried the file on into a
+  folder of their own and removed the share's folder, and the read saw
+  it. The guard above does not see that (the file no longer stands in
+  the share's folder); the move's step now also asks that the item
+  still stands at the place the move was planned to
+  (`op_move_remote`), and plans again when a read has found it
+  elsewhere. Test
+  `e102_a_journalled_move_is_not_sent_after_the_file_was_carried_on_and_the_shares_folder_removed`
+  (with the guard alone `move` is sent).
 - The two listing differences of those scenes are ended by E99, which
   is why this branch stands on engine-folder-gone; it stands on
   engine-held-after-removal for the scenes' uncut end (E100).

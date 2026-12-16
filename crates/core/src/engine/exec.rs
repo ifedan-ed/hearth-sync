@@ -5162,6 +5162,19 @@ impl<S: Store> Engine<S> {
         let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
         };
+        // The move takes the entry to the place the device has the item
+        // at, as it was when the move was planned. A read since may have
+        // found the item somewhere else (the person carried it on): the
+        // plan is then of a place it has left, and is made again. Sent
+        // all the same, a file the person had carried out of a share's
+        // folder into a folder of their own, removing the share's folder
+        // after it, landed in the share on Hearth (E102, the second
+        // reading of E100, note 8; I3).
+        if l.parent != op.target_parent
+            || l.name.as_str().map(to_nfc).as_deref() != Some(&*to_nfc(&name))
+        {
+            return fail(Fail::replan());
+        }
         // And an item a read would no longer picture there (renamed by
         // case alone to a name the device ignores, where the volume
         // answers for the old spelling still) is not moved on Hearth: for
