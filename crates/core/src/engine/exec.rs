@@ -298,28 +298,19 @@ fn same_request(a: &OpRow, b: &OpRow) -> bool {
 }
 
 impl<S: Store> Engine<S> {
-    /// Whether the folder of the mount a node belongs to is gone from the
-    /// device by the person's doing (`Planner::root_absent`, the same
-    /// two signs): the scans noted it gone, or the mount's root has a
-    /// base and no picture on the disk. Never for home, which has no
-    /// folder of its own below the root.
-    fn mount_folder_removed(&self, n: NodeId) -> EngineResult<bool> {
+    /// Whether an item belongs to a mount whose folder the person removed
+    /// from the device (`view::mount_folder_removed`, the planner's own
+    /// rule, asked of the item's mount). The mount's own root is not such
+    /// an item, and home has no folder to remove.
+    fn in_a_removed_mount(&self, n: NodeId) -> EngineResult<bool> {
         let Some(rec) = self.store.node(n)? else {
             return Ok(false);
         };
         let Some(mount) = self.store.mounts()?.into_iter().find(|m| m.id == rec.mount) else {
             return Ok(false);
         };
-        if mount.local_path.is_empty() || mount.root_node == n {
-            return Ok(false);
-        }
-        if self.absent_roots.contains(&mount.root_node) {
-            return Ok(true);
-        }
-        Ok(self
-            .store
-            .node(mount.root_node)?
-            .is_some_and(|r| r.local.is_none() && r.synced.is_some()))
+        Ok(mount.root_node != n
+            && view::mount_folder_removed(&self.store, &self.absent_roots, &mount)?)
     }
 
     /// Whether an item may send its write to Hearth: it is not listed for
@@ -796,7 +787,11 @@ impl<S: Store> Engine<S> {
         // person removed from the device is not synced any more, and
         // nothing of it is removed or changed on Hearth. The planner
         // plans nothing for such a mount (`Planner::root_absent`); a
-        // write journalled before the folder went is not sent either. It
+        // write journalled before the folder went, for an item of that
+        // mount, is not sent either. (An item of another mount on its way
+        // into it is held by the planner, `moved_into_a_removed_mount`,
+        // and its journalled move by the move's own look, which finds
+        // nothing at the place.) It
         // was: a file's delete planned while the folder still stood (the
         // person had put a folder in the file's place) went out after
         // they removed the share's folder, and took the file from a
@@ -804,7 +799,7 @@ impl<S: Store> Engine<S> {
         // simulator's seed 144215; I3 by the world).
         if op.state == OpState::Planned
             && writes_to_hearth(op.kind)
-            && self.mount_folder_removed(op.node)?
+            && self.in_a_removed_mount(op.node)?
         {
             self.runtime.remove(&op.id);
             return self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)]);

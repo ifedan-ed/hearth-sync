@@ -19,6 +19,18 @@ versions.
   request, and the node is planned again, which plans nothing while the
   folder is gone. An upload whose session was started is not touched
   here: it leaves by its abort, as ever (R26).
+- An item of another mount that the person moved into the share before
+  removing its folder (the review's finding 1; it looped on main as
+  well): its place on the disk is in a mount that is not synced any
+  more, so the planner plans nothing for it; it waits with the mount,
+  inside the mount's one listing (`Planner::moved_into_a_removed_mount`).
+  Its move, if already in the journal, is turned back by the move's own
+  look (nothing stands at the place) and is not planned again. Hearth
+  keeps the item where it was. A guard at the step for the target's
+  mount was tried and taken out: with the planner's rule no run needs
+  it.
+- One function says when a mount's folder is removed
+  (`view::mount_folder_removed`); the planner and the step both ask it.
 - Why the whole of it and not only removals: the ruling says the mount
   is not synced on this device any more; a file sent into it, or moved
   out of it, after that would be a change the person did not see go.

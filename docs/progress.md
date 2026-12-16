@@ -34,7 +34,17 @@ data on Hearth. Built against the contract at the `CONTRACT` pin
   fresh range, 149000 to 149399: 3 of 400 fail (149015, 149017,
   149387), the same three with the same findings, engine steps
   (191,074) and requests on main 05cc1bf run beside it.
-- Not merged: it waits for its second reader.
+- The second reader did not approve it
+  (docs/reviews/2026-12-16-engine-removed-mount.md, answered beside
+  it): a file of another mount moved into the share before its folder
+  was removed had its move planned again without end (on main too),
+  and the step's rule was a copy of the planner's. Both done: the
+  planner holds such an item with the mount
+  (`moved_into_a_removed_mount`; test
+  `e98_a_move_into_a_share_whose_folder_was_then_removed_is_not_sent_and_settles`,
+  which does not settle without it), and one function says when a
+  mount's folder is removed (`view::mount_folder_removed`).
+- Not merged: it waits for the re-reading.
 ## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)
 
 The first step of the plan's fifth piece (docs/plans/engine-reliable.md).
