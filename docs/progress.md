@@ -77,9 +77,116 @@ docs/decisions.md). Built against the contract at the `CONTRACT` pin
 - On the test machine: core 1,071 passed, 6 ignored; clippy on the
   workspace and fmt clean. The simulator's sets are run on this head
   and again when the branches below it are merged.
-- Not merged: it waits for the three branches below it and then its
-  own second reader.
+- After engine-cuts and engine-listings merged (main 05cc1bf, in this
+  branch), on the test machine: fmt and clippy clean, core 1,074
+  passed (6 ignored), the cut matrix among them, the simulator's tests
+  with the model all passed, quick 0 to 199, 0 failed, no difference
+  from its list. A fresh range, 145000 to 145399: 5 of 400 fail
+  (145011, 145157, 145165, 145191, 145197), the same five with the
+  same findings on main 05cc1bf run beside it. The totals differ
+  (192,604 engine steps and 91,788 requests here; 192,642 and 91,806
+  on main) in two seeds only, as the second reader traced: 145358 and
+  145322. In each a device on a volume that folds case makes a folder
+  on Hearth after a `crash <n>` fault is armed; the look before that
+  making now lists the folder, one disk call more, so the n-th call,
+  where the kill is armed, comes one call earlier, and the same work
+  follows at other times. No write is lost or held; it is AGENTS.md's
+  "a change to how many disk calls a step makes moves every fault a
+  scenario arms at the n-th call".
+- The second reader did not approve it
+  (docs/reviews/2026-12-16-engine-looks.md; answered beside it). Two
+  findings blocked. `at_name` chose not to list by case-sensitivity
+  alone, and APFS formatted case-sensitive still takes the forms of a
+  name for one: it lists now wherever the volume may answer for
+  another spelling (`VolumeRules::answers_for_another_spelling`, a new
+  method of a public type; no other public type changed). And the
+  looks by number, size and times were left out for a reason that does
+  not hold on NTFS (no change time there): the steps that upload,
+  replace, remove, move or step aside a file now ask the folder
+  (`renamed_out_of_its_picture`), with tests on APFS's and NTFS's
+  rules, the latter also with a disk that reports no change time (the
+  test kit's `change_times`). For the reader: one test's count changed
+  with it (`names_by_code_point::a_name_left_that_no_spelling_waits_for_reads_no_folder`
+  allows the move's own look one listing), and what is below a folder
+  parked under a moving name is not judged by the ignore rules (two
+  kept regressions of the property tests looped when it was).
+  On the answered head, on the test machine: fmt and clippy clean
+  (after one more commit that only turns a condition round and
+  formats, with the looks' tests run again on it), core 1,078 passed
+  (6 ignored), the simulator's tests with the model all passed, quick
+  0 to 199, 0 failed, no difference from its list. A fresh range,
+  151000 to 151399: 8 of 400 fail (151077, 151136, 151149, 151229,
+  151279, 151314, 151373, 151389), the same eight with the same
+  findings on main 05cc1bf run beside it. The totals differ (192,170
+  engine steps, 90,286 requests and 240 crashes here; 192,078, 90,282
+  and 237 on main): the looks now list a folder before more steps on
+  volumes that fold names, which moves the faults armed at the n-th
+  disk call, the kind the reader traced for 145358 and 145322. Not
+  traced seed by seed this time. Older failures, not classed; 151136
+  (the world's I2), 151077 (I9) and 151314 (a loop) are read first.
+- Not merged: it waits for the re-reading.
 
+## 2026-12-16: E98 merged after its review
+
+- Read twice by the second reader (docs/reviews/2026-12-16-engine-removed-mount.md):
+  at 06a7188 not approved (a move into a removed share looped; the
+  rule was stated twice), at ce2108a approved, both fixed. The fresh
+  range 152400 to 152799 fails the same five seeds as main 05cc1bf.
+- Open for the lead (the review's note 8, also on main): a home file
+  put into the person's own folder at a removed share's place is
+  deleted from home on Hearth (its trash holds it; the device keeps it).
+
+## 2026-12-15: E98, nothing journalled is sent into a share whose folder was removed (branch engine-removed-mount, off main)
+
+Taken ahead of the other branches at the coordinator's word: it loses
+data on Hearth. Built against the contract at the `CONTRACT` pin
+(unchanged). No public type of the core changed.
+
+- E98 (quick seed 144215, the world's I3, on main 4caeb20): offline, a
+  person replaces a file in a share with a folder, then removes the
+  share's folder from the device. The device had journalled the file's
+  delete when the file was replaced, and sent it after the folder was
+  gone. The planner plans nothing for a mount whose folder the person
+  removed (the ruling of 2026-12-02); an operation already in the
+  journal was not covered. In the seed the share keeps neither trash
+  nor versions: the content left Hearth for good, and the other
+  devices with it.
+- The fix (docs/decisions.md): a planned write to Hearth for an item
+  of a mount whose folder is removed is dropped at its step, before
+  any request, and the node planned again (`mount_folder_removed`,
+  crates/core/src/engine/exec.rs).
+- Regression test
+  `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`
+  (crates/core/src/tests/e98_write_into_a_removed_mount.rs): it fails
+  without the fix with `delete_file` sent. The shrunk seed is archived
+  `fixed`.
+- On the test machine, with main 05cc1bf merged in: the test fails on
+  main with `delete_file` sent and passes here; the seed passes with
+  the model; fmt and clippy clean; core 1,072 passed (6 ignored), the
+  cut matrix among them; the simulator's tests with the model all
+  passed; quick 0 to 199, 0 failed, no difference from its list. A
+  fresh range, 149000 to 149399: 3 of 400 fail (149015, 149017,
+  149387), the same three with the same findings, engine steps
+  (191,074) and requests on main 05cc1bf run beside it.
+- The second reader did not approve it
+  (docs/reviews/2026-12-16-engine-removed-mount.md, answered beside
+  it): a file of another mount moved into the share before its folder
+  was removed had its move planned again without end (on main too),
+  and the step's rule was a copy of the planner's. Both done: the
+  planner holds such an item with the mount
+  (`moved_into_a_removed_mount`; test
+  `e98_a_move_into_a_share_whose_folder_was_then_removed_is_not_sent_and_settles`,
+  which does not settle without it), and one function says when a
+  mount's folder is removed (`view::mount_folder_removed`).
+  On the answered head, on the test machine: fmt and clippy clean,
+  core 1,073 passed (6 ignored), the simulator's tests with the model
+  all passed, quick 0 to 199, 0 failed, no difference from its list. A
+  fresh range, 150000 to 150399: 5 of 400 fail (150078, 150095,
+  150185, 150304, 150318), the same five with the same findings on
+  main 05cc1bf run beside it (191,622 engine steps here, 191,623 on
+  main; the same requests). Older, not classed; 150304 is the model's
+  I1 and is read first.
+- Not merged: it waits for the re-reading.
 ## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)
 
 The first step of the plan's fifth piece (docs/plans/engine-reliable.md).

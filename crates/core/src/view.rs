@@ -126,6 +126,38 @@ pub fn remote_place(
     }
 }
 
+/// Whether a mount's folder is gone from the device by the person's
+/// doing (the lead's ruling of 2026-12-02: such a mount is not synced on
+/// this device, nothing of it is planned or sent, until the person asks
+/// to sync the share again, the database is lost, or a replaced root is
+/// confirmed). Two signs: the scans noted the folder gone (`absent_roots`,
+/// the engine's memory), or the mount's root has a base and no picture on
+/// the disk, which a start does not forget (another item took its place,
+/// E70). Never for home, which has no folder of its own below the root.
+///
+/// The one statement of the rule: the planner (`Planner::root_absent`)
+/// and the step that drops a journalled write (`Engine::in_a_removed_mount`)
+/// both ask it, so they cannot come to differ (E98's review, finding 2).
+///
+/// # Errors
+///
+/// The store's own.
+pub fn mount_folder_removed(
+    store: &dyn Store,
+    absent_roots: &BTreeSet<NodeId>,
+    mount: &MountRow,
+) -> StoreResult<bool> {
+    if mount.local_path.is_empty() {
+        return Ok(false);
+    }
+    if absent_roots.contains(&mount.root_node) {
+        return Ok(true);
+    }
+    Ok(store
+        .node(mount.root_node)?
+        .is_some_and(|r| r.local.is_none() && r.synced.is_some()))
+}
+
 /// The path of a node under the sync root, by its local picture's parents.
 /// None if the node or a folder above has no local picture.
 ///

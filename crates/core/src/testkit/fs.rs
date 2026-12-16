@@ -134,6 +134,10 @@ pub enum NameCompare {
 }
 
 /// The fake disk.
+// Each switch is one way a real disk differs from another (it reports
+// birth times or not, change times or not, ...), set alone by the tests
+// that need it: they are not states of one machine.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug)]
 pub struct FakeFs {
     inodes: BTreeMap<u128, Inode>,
@@ -210,6 +214,11 @@ pub struct FakeFs {
     /// as on the usual systems; false for one that keeps none, where the
     /// engine falls back to the known-child test (3.4 rule 3).
     pub birth_times: bool,
+    /// Whether the volume reports a change time: true, as Linux and macOS
+    /// do; false for a disk layer that reports none (`Meta::ctime_ns` 0,
+    /// as the Windows layer does), where a rename leaves no trace in a
+    /// file's readings.
+    pub change_times: bool,
     /// The numbers a volume that reuses them has free, lowest first; none
     /// for a volume that never gives a number twice (NTFS and APFS in
     /// practice), which is what `new` makes. `reuse_freed_ids` turns the
@@ -292,6 +301,7 @@ impl FakeFs {
             open_files_pin_folders: rules.windows_names,
             birth_times: true,
             freed: None,
+            change_times: true,
             unflushed: Vec::new(),
             unflushed_content: BTreeMap::new(),
             other_volume: Vec::new(),
@@ -539,7 +549,9 @@ impl FakeFs {
             }
         };
         let folds = self.rules.case_insensitive();
-        let forms_one = folds && self.names == NameCompare::Folded;
+        // Also a volume that keeps case and compares names normalised
+        // (APFS formatted case-sensitive).
+        let forms_one = (folds && self.names == NameCompare::Folded) || !self.rules.forms_distinct;
         VolumeFacts {
             ascii_case_one_name: Fact::Measured(folds),
             accented_case_one_name: Fact::Measured(folds),
@@ -741,10 +753,25 @@ impl FakeFs {
         if let Some(i) = entries.get(name) {
             return Some((name.to_vec(), *i));
         }
-        // A case-sensitive volume (ext4) keeps names as bytes: two
-        // normalisations of one name are two files there.
+        // A case-sensitive volume that keeps names as bytes (ext4): two
+        // normalisations of one name are two files there. One that
+        // compares names normalised with case kept (APFS formatted
+        // case-sensitive) finds either form by the other.
         if !self.rules.case_insensitive() {
-            return None;
+            if self.rules.forms_distinct {
+                return None;
+            }
+            let asked = std::str::from_utf8(name).ok().map(crate::names::to_nfc)?;
+            return entries
+                .iter()
+                .find(|(n, _)| {
+                    std::str::from_utf8(n)
+                        .ok()
+                        .map(crate::names::to_nfc)
+                        .as_ref()
+                        == Some(&asked)
+                })
+                .map(|(n, i)| (n.clone(), *i));
         }
         if self.names == NameCompare::CodePoints {
             // NTFS and FAT: one upper-case table, no normalisation. A name
@@ -805,7 +832,7 @@ impl FakeFs {
             },
             size,
             mtime_ns: n.mtime_ns,
-            ctime_ns: n.ctime_ns,
+            ctime_ns: if self.change_times { n.ctime_ns } else { 0 },
             exec: n.exec,
             birth_ns: self.birth_times.then_some(n.birth_ns),
         }
