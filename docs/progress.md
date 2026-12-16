@@ -2,6 +2,43 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-16: E103, the engine stopped when the other member of an interrupted swap was deleted (branch engine-node-removed-under-op, off main)
+
+The simulator's seed 159033, from the fresh range run beside E100's
+answered head (the same on main). Built against the contract at the
+`CONTRACT` pin (unchanged). No public type of the core changed.
+
+- What happened. Two files trade names on the device, sent as one
+  circle of moves on Hearth (R53). Hearth refuses the second move and
+  then the way back, so the first file stays under its transient name
+  and the operation is interrupted: it keeps that one member, and the
+  other is planned on its own again (R53 point 6). The other member's
+  row stayed in the store under the operation all the same. When the
+  person then deleted that other file (in the seed: put a folder in
+  its place), its delete went to Hearth, and the batch that removes
+  its node was refused by the store, "removed while an operation acts
+  on it". The engine stopped with that error and synced nothing more;
+  a restart met the same row.
+- The fix: an interrupted operation is written anew with the one
+  member it keeps, and the old operation goes with every member's row
+  (`interrupted_keeping_its_first_member`,
+  crates/core/src/engine/exec/swap.rs). A store written before the fix
+  is put right at the start (`start_recover`,
+  crates/core/src/engine/startup.rs). The stale rows had a second
+  effect, gone with them: the kept member's move counted the other
+  members' mounts among those it reads.
+- Regression test
+  `e103_the_other_member_of_an_interrupted_swap_deleted_does_not_stop_the_engine`
+  (crates/core/src/tests/r53.rs), the same engine going on and a new
+  one started on a store with the old rows. Without the first part the
+  first run stops with the store's error; without the start's part the
+  second does. The shrunk seed is archived `fixed`.
+- 159023 of the same range, read: a person deletes the engine's own
+  folder `.hearthsync` (one op). The engine pauses for the root, as it
+  must (I6), and the scenario has nobody confirm the root: the
+  generator's, not the engine's.
+- The set is still to run.
+
 ## 2026-12-15: where the engine's branches stand (evening)
 
 Six branches, each on the one before, none merged, each waiting for its

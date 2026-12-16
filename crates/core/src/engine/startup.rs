@@ -630,6 +630,16 @@ impl<S: Store> Engine<S> {
                 {
                     op.attempt = op.attempt.max(1);
                 }
+                // An interrupted circle written by a run before E103
+                // still has every member's row: it is given the one row
+                // it keeps (`interrupted_keeping_its_first_member`).
+                if op.kind == OpKind::SwapRemote && op.state == OpState::Interrupted {
+                    let members = self.store.swap_members(op.id)?;
+                    if members.len() > 1 {
+                        self.interrupted_keeping_its_first_member(&op, &members[0], &mut batch);
+                        continue;
+                    }
+                }
                 if op.kind == OpKind::SwapRemote {
                     for mut m in self.store.swap_members(op.id)? {
                         if m.at != crate::tree::SwapAt::Elsewhere && !m.verify {
