@@ -1,0 +1,128 @@
+# Review of E100 (branch engine-held-after-removal, 2026-12-16)
+
+The second reader's findings on `git diff main...engine-held-after-removal`
+(main e4cde5a, head 4b895ca): the block in `scan_folder`
+(crates/core/src/engine/scan.rs, the E70 path), the regression tests
+crates/core/src/tests/e100_moved_into_own_folder_at_a_removed_shares_place.rs,
+docs/decisions.md and docs/progress.md. Read against the contract at the
+`CONTRACT` pin (unchanged by the branch), the 13 guarantees and
+AGENTS.md. The model (crates/model) was not opened.
+
+Verdict: not approved. The block is right for the place it covers and
+changes no outcome of the sets, but the same fault is reached by one of
+the other places that drop a mount's pictures (finding 1), and the
+decision understates what the block costs (finding 2). Notes 3 to 6 need
+no answer.
+
+## Runs at 4b895ca (the bench machine, the bench runner)
+
+- `cargo fmt --all --check` clean; `cargo clippy --workspace
+  --all-targets --locked -- -D warnings` and the same for `-p
+  hearth-sync-sim --features model` clean.
+- `cargo test -p hearth-sync-core`: 1,085 passed, 6 ignored (335 s), the
+  cut matrices and both E100 tests among them.
+- `cargo test --release -p hearth-sync-sim --features model`: all
+  passed (the archive, the names corpus, determinism, the judges).
+- Named set: 1 of 2,566 failed, the one listed, 0 differences. Quick 0
+  to 199: 0 of 200 failed, 0 differences.
+- The reader's fresh range, 184000 to 184399: 6 of 400 fail (184068,
+  184083, 184101, 184227, 184234, 184349); main e4cde5a run beside it
+  fails the same six with the same lines, the same engine steps
+  (198,747) and requests (92,717). This branch changes no outcome
+  there. Not classed here.
+
+## Probes (scratch tests, not committed; the branch and main)
+
+Each starts from a synced home file `h.txt`, `keep.txt` and a share
+`Team` with one file.
+
+| | Scene | Path that drops pictures | Branch | Main |
+|---|---|---|---|---|
+| P1 | share leaves; `h.txt` moved into its folder | none (R6) | `delete_file` at the move | the same |
+| P2 | move into `Team` journalled; share leaves; file carried to a new `Mine/`, `Team` removed | left mount | `Mine/h.txt` made, `h.txt` deleted (a move) | the same |
+| P3 | move into `Team` journalled; share leaves | none (R6) | `delete_file` after the leave | the same |
+| P4, P5 | share left, file moved in and settled; then folder replaced / file carried out; share returns | returned mount | nothing more (already deleted at the move) | the same |
+| P6 | move journalled; file carried to `Mine/`, `Team` replaced by the person's folder | E70 (this block) | `Mine/h.txt` made, `h.txt` kept: both on Hearth and on the device | `Mine/h.txt` made, `h.txt` deleted |
+| P7 | move journalled; `Team` removed with the file in it, the person's folder made | E70 (this block) | `h.txt` comes down again; the person's later delete of it reaches Hearth | `h.txt` deleted |
+| P8 | the move already done on Hearth, then the reader's order | none | nothing sent; the file stays in the share | the same |
+| P9 | move journalled; the reader's order (file out, `Team` removed, own folder made, file in); the share leaves and returns before any read of the disk | returned mount | `delete_file` for `h.txt`; the device holds it only in the person's folder, listed `mount_place_taken` | the same |
+| P10 | as P9, the file carried to `Mine/` and `Team` removed | returned mount | `Mine/h.txt` made, `h.txt` deleted (a move) | the same |
+
+P9 with the same base drop added in
+`Engine::forget_removed_folder_of_returned_mount` (for the nodes of
+other mounts in its `removed` set): nothing deleted, `h.txt` kept on
+Hearth (`tree`, `read` only).
+
+## The cut matrix with E100 scenes (scratch, not committed)
+
+The matrix of crates/core/src/tests/cut_matrix.rs was run with two
+scenes added, each after the move of `full/a.txt` into `team` has been
+journalled: (a) the reader's order, the file put into the person's
+folder at `team`; (b) `team` removed with the file in it and the
+person's folder made. Both matrices on the branch and on main.
+
+- Main's uncut end of (a) deletes `full/a.txt` on Hearth (E100 itself);
+  the branch's keeps it. The matrix reaches the fault.
+- Apart from that end, the branch's differences are main's, one for one
+  (30 of 1,374 stops and 63 of 1,083 failed calls on the branch): on
+  nfs (no birth times) only the order of `delete_folder` and `move`, the
+  accepted limit of a mount's folder made again without birth times;
+  some runs where the cut call is never met (a limit of the scratch
+  scene: the call indices of the person's prepared move). The rest is
+  note 5. The block adds no difference.
+
+## Findings
+
+1. Required. The same delete through the returned mount's path (P9).
+   `forget_removed_folder_of_returned_mount` drops the pictures below
+   the old folder exactly as the E70 path does, and an item of another
+   mount among them keeps its base: with no picture it reads as deleted
+   by the person, and `delete_file` goes to Hearth while the device holds
+   the file only in the person's held folder. The same on main, but it
+   is the case this branch exists for, reached by the order the brief
+   named. Wanted: the base dropped for such items there too, with one
+   function for both places (not a second copy of the block), a
+   regression test named after it (P9's scene), and the decision's
+   "the base is dropped only at this one place" made true of both. The
+   left mount's path (`note_root_absent` for a mount that left) did not
+   reach a delete that R6 does not already send (P1, P3: a file moved
+   into a left share's folder is deleted on Hearth at once, on main too;
+   note 4).
+2. Required. The decision's known limit names one duplicate (the file in
+   home again and in the person's folder) and says nothing is made on
+   Hearth. Two more consequences of the block, both safe and both
+   different from main:
+   - P6: a file carried out of the share's folder to another folder of
+     home before the read is sent up there and Hearth's entry is kept,
+     so Hearth and the device hold it twice. Main sent this as a delete
+     and a create, which is the person's move.
+   - P7: a file the person deleted together with the share's folder
+     comes back in home. A second delete reaches Hearth (checked).
+   Wanted: both stated in the decision and in progress as accepted
+   (or not) by the lead, beside the one already there.
+
+## Notes
+
+3. A later real delete by the person still reaches Hearth: after the
+   base is dropped and Hearth's entry has come down (P7), deleting the
+   file sends `delete_file`. Dropping the base never stops a delete the
+   person makes after the read that dropped it; it only undoes a delete
+   the read could not tell from a carry (finding 2).
+4. For the lead, not this merge: a home file moved into the folder of a
+   share that left (R6, shut out like an unselected folder) is deleted
+   on Hearth at once (P1, P3). The held-folder principle of 2026-12-03
+   names `e2ee_required` and `mount_place_taken` folders only, so this
+   follows the rules as written; whether a left share's folder should
+   hold such a move is a ruling.
+5. For the lead, not this merge (the same on main): in scene (a) of the
+   matrix, with the disk's call 5 failing and nothing told before the
+   retry (`NoNews`), on ext4, apfs and ntfs, the journalled move into the
+   share goes out: Hearth ends with `team/a.txt` in the share and
+   `full/a.txt` gone from home, a file in the person's folder sent into
+   the share (the E70 class, I3). With call 16 failing the same way the
+   file is listed `stuck` instead of the folder `mount_place_taken`; in
+   (b) with call 13 or 14 the `mount_place_taken` listing is missing at
+   the end. Worth a finding and the scenes kept in the matrix.
+6. The block reads the store row of every freed node (`store.node`), a
+   lookup per item below a removed mount's folder, once per such read.
+   No budget is touched.
