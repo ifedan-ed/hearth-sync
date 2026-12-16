@@ -37,7 +37,17 @@ answered head (the same on main). Built against the contract at the
   folder `.hearthsync` (one op). The engine pauses for the root, as it
   must (I6), and the scenario has nobody confirm the root: the
   generator's, not the engine's.
-- The set is still to run.
+- The set, on the test machine, with main 954c0b7 merged in: fmt and
+  clippy clean (the workspace, and the simulator with the model), core
+  1,097 passed (6 ignored), the simulator's tests with the model all
+  passed (the archive with this seed among them), quick 0 to 199: 0
+  failed, no difference from its list. A fresh range, 161000 to
+  161399: 1 of 400 fails (161087, the model's I1), the same one with
+  the same line and the same totals on main 954c0b7 run beside it
+  (192,305 engine steps, 91,841 requests). The simulator's tests, the
+  quick set and the fresh range ran before one format hunk in the test
+  and the move of the start's rewrite into a function of its own (for
+  its length); fmt, clippy and the core ran again after them.
 ## 2026-12-16: E96 after its review (branch engine-folder-gone)
 
 The review is docs/reviews/2026-12-16-engine-folder-gone.md, the

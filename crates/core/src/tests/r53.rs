@@ -542,7 +542,11 @@ fn e103_the_other_member_of_an_interrupted_swap_deleted_does_not_stop_the_engine
         let (mut w, mut e) = synced(
             5313,
             VolumeRules::LINUX,
-            &[(&["x.txt"], b"x"), (&["y.txt"], b"y"), (&["keep.txt"], b"k")],
+            &[
+                (&["x.txt"], b"x"),
+                (&["y.txt"], b"y"),
+                (&["keep.txt"], b"k"),
+            ],
         );
         w.fs.rename(&["x.txt"], &["t.txt"]);
         w.fs.rename(&["y.txt"], &["x.txt"]);
