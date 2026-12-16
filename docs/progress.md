@@ -39,6 +39,12 @@ answers docs/reviews/2026-12-16-engine-held-after-removal-answers.md.
   journalled move sent after the file was carried on and the share's
   folder removed, no cut needed) is a test on E102's branch, where the
   guard stops it.
+- The set on the head that answers the second reading, with main
+  954c0b7 merged in: fmt and clippy clean, core 1,100 passed (6
+  ignored), the simulator's tests with the model all passed, quick 0
+  to 199: 0 failed. A fresh range, 161000 to 161399: 1 of 400 fails
+  (161087, the model's I1), the same one with the same line and totals
+  on main 954c0b7 beside it (192,305 engine steps, 91,841 requests).
 - The set on the answered head with main 8741582 merged in, on the
   test machine: fmt and clippy clean, core 1,089 passed (6 ignored),
   the simulator's tests with the model all passed, quick 0 to 199: 0
