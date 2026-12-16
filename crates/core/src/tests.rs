@@ -6,6 +6,7 @@
 //! Each test builds a world from a seed, so a failure replays exactly; the
 //! random ones print their seed and case.
 
+mod at_name;
 mod blocks;
 mod case_rules;
 mod cells;
@@ -27,6 +28,7 @@ mod e87_lock_gone;
 mod e88_denied_rename;
 mod e90_own_move_after_a_stop;
 mod e92_retyped_folder_delete_refused;
+mod e93_below_an_ignored_folder;
 mod e98_write_into_a_removed_mount;
 mod e100_moved_into_own_folder_at_a_removed_shares_place;
 mod faults;

@@ -74,6 +74,8 @@ before) and a second reader before it merges.
    name's, under the name the disk holds. The half-done fix on
    `sim-seeds-71k` already has this shape for one look; it is finished,
    re-read, and the other looks are moved onto it.
+   Done on branch `engine-looks` (`Engine::at_name`; which looks ask
+   it and which do not is in docs/decisions.md).
 
 4. The host says when it could not do what the person asked
    (`confirm_replaced_root` on a full disk), and the simulator's runner

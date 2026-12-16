@@ -110,6 +110,16 @@ trim), and the only choice the engine makes between equals, which
 operation to step next, goes to the `Scheduler`. Everything else is
 determined by the store's rows, which are always read in key order.
 
+A step that looks at the disk before a write and a read of the folder
+give one answer about a name. Where a step is to tell Hearth of an item
+because of what stands at a name (a delete held back for an item put
+back, a folder made, a move sent), it asks `Engine::at_name`
+(`engine/exec/at_name.rs`): the entry a read would hold at that name's
+key, under the name the disk holds, and whether a read pictures it. The
+reader and the function choose among spellings of one key by the same
+rule (`rank_among_spellings`). docs/decisions.md (2026-12-15) lists the
+looks that ask it and those that need not.
+
 ## Planning
 
 The planner runs only when every followed mount has answered `more:

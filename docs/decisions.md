@@ -2,6 +2,78 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-15: one answer to what a read holds at a name (branch engine-looks)
+
+A look before a write asks the disk about one name (`stat`); a read
+lists the folder and judges the names it holds. On a volume that takes
+several spellings for one name the two differ, and each look settled
+that for itself: E89 was one that judged the name asked for, and its
+first fix took a hard link's other name. The plan's third piece
+(docs/plans/engine-reliable.md).
+
+- One function says what a read of a folder would hold at a name's
+  key: `Engine::at_name` (crates/core/src/engine/exec/at_name.rs). It
+  answers for the entry whose key is the asked name's, under the name
+  the disk holds, never for another name of the same file; among
+  several spellings of one key it takes the one the reader takes
+  (`rank_among_spellings`, which the reader itself now sorts by); and it
+  says whether a read gives that entry a picture (a file or a folder the
+  ignore rules do not leave out).
+- The looks before a request to Hearth that rest on an item standing at
+  a name ask it: the look before a delete (`back_at_its_name`, as E89
+  left it, now through the function), before a folder is made on Hearth
+  and before a move is sent (`pictured_still_at_its_name`; both asked
+  the disk for the pictured spelling and took whatever answered by its
+  number, so an item renamed by case alone to an ignored name was told
+  to Hearth under the name it had left, and deleted there afterwards).
+  The check that a case-only rename was made (the spelling held at the
+  target) asks it too; `spelled_as_on_disk` is gone.
+- After the second reader's findings
+  (docs/reviews/2026-12-16-engine-looks.md): the steps that take a
+  person's file from its name, replace it, move it, step it aside or
+  send its content ask too (`renamed_out_of_its_picture`: a download's
+  replace, a removal, a move and a step aside on the disk, an upload).
+  The first form left them out on the ground that a rename moves a
+  file's change time, which the looks by number, size and times
+  compare. That does not hold where it matters: the Windows disk layer
+  reports no change time, a coarse clock can give a rename the time
+  the picture has, and an upload has no look by readings at all. So
+  the folder is asked, always, wherever the volume may answer for
+  another spelling; no reading of the item stands in for it.
+- Where the folder is listed is decided by what the volume does with
+  names, not by case alone (`VolumeRules::answers_for_another_spelling`):
+  it takes case for one name, or the Unicode forms of a name. APFS
+  formatted case-sensitive keeps case and still compares names
+  normalised; taken as "case-sensitive, so the asked spelling is the
+  held one", a `stat` of one form answered for the other unseen.
+- Not moved, and why. Looks at the engine's own names (temporary files,
+  moving names) ask about names no person and no folding rule changes;
+  and nothing below a folder parked under a moving name is judged by
+  the ignore rules (the reader does not read there either). Looks for a
+  free name (before a download
+  lands, a conflict copy's name) want the disk's own answer, which is
+  what a rename there would meet. The scanner's own looks (a move's old
+  place, the hold of E90) compare identity at a place the journal or the
+  tree names, not a name's rules.
+- Cost (docs/performance.md): where names are bytes (ext4 and its
+  like), one `stat`, as before, and no listing. Where the volume may
+  answer for another spelling (APFS, NTFS), one listing of the folder
+  besides, when the `stat` found something: for a folder made on
+  Hearth, a move sent, and, since the review, every upload, replace,
+  removal, move and step aside of a file. Many files in one large
+  folder pay it once each, which is not acceptable for a first sync on
+  those systems as it stands: the held-name call below is to be in
+  the Mac and Windows disk layers before either ships (Hearth's
+  docs/todo.md has the line). That call gives the held name of one
+  entry (both systems have one); it replaces the listing inside
+  `at_name` and nothing else, and is measured on real disks when it is
+  written. Not replaced by a shortcut through the change time, which
+  FAT and exFAT do not keep and the Windows layer does not report.
+- Known limit, unchanged: where two forms of a name can stand side by
+  side (ext4, NTFS) and the asked form is absent while the other is
+  there, the `stat` finds nothing and the look says the name is free.
+  That other form (two names on such a volume, one key for sync) is
+  found by the folder's read, not by a look.
 ## 2026-12-15: nothing journalled is sent into a share whose folder the person removed (E98, branch engine-removed-mount)
 
 The ruling of 2026-12-02 (below): a mount whose folder the person

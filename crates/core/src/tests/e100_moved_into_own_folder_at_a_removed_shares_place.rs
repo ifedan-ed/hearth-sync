@@ -146,6 +146,22 @@ fn e100_the_same_when_a_move_into_the_share_was_journalled_first() {
     );
     assert_eq!(
         w.fs.read_file(&["Team", "h.txt"]).as_deref(),
-        Some(&b"a file of home"[..])
+        Some(&b"a file of home"[..]),
+        "the device keeps the file where the person put it"
     );
+    // The read that found another folder at the share's place could not
+    // know where the file had gone: Hearth's entry is brought down again
+    // at its place in home (the safe side, as after a lost database).
+    assert_eq!(
+        w.fs.read_file(&["h.txt"]).as_deref(),
+        Some(&b"a file of home"[..]),
+        "Hearth's file is on the device at its place again"
+    );
+    assert!(
+        listed
+            .iter()
+            .all(|(k, _)| matches!(k, ProblemKind::MountPlaceTaken | ProblemKind::MountRootMissing)),
+        "only the folder's own listings: {listed:?}"
+    );
+    assert_nothing_lost(&w, &[b"a file of home", b"the share's file"]);
 }

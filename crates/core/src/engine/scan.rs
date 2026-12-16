@@ -265,6 +265,36 @@ impl<S: Store> Engine<S> {
             .min()
     }
 
+    /// Whether `dir` is, or is below, a folder at the top of home that is
+    /// listed for the encryption policy (`e2ee_required`): a folder of the
+    /// person's that Hearth refused, with everything in it waiting.
+    pub(super) fn below_a_folder_listed_for_the_policy(&self, dir: NodeId) -> EngineResult<bool> {
+        let Some(root) = self.root else {
+            return Ok(false);
+        };
+        let mut cur = dir;
+        // No tree is deeper than its nodes; the bound only ends a walk
+        // through pictures that are not a tree.
+        for _ in 0..10_000 {
+            let Some(parent) = self
+                .store
+                .node(cur)?
+                .and_then(|r| r.local)
+                .and_then(|l| l.parent)
+            else {
+                return Ok(false);
+            };
+            if parent == root {
+                return Ok(self
+                    .store
+                    .problem(&Subject::Node(cur))?
+                    .is_some_and(|p| p.kind == ProblemKind::E2eeRequired));
+            }
+            cur = parent;
+        }
+        Ok(false)
+    }
+
     /// Holds a node as missing from now, unless it already is (its quiet
     /// period runs from the first read that missed it).
     fn note_missing(&mut self, n: NodeId, now: i64) {
@@ -727,15 +757,10 @@ impl<S: Store> Engine<S> {
         // is the one already synced, else the one already NFC on disk, else
         // the first by bytes (R4): it is taken first, the other is listed.
         let mut entries = entries;
+        // (`rank_among_spellings`, which the looks' `at_name` chooses by
+        // as well.)
         entries.sort_by_key(|e| {
-            let rank = if synced_names.contains(&e.name) {
-                0u8
-            } else if e.name.as_str().is_some_and(unicode_normalization::is_nfc) {
-                1
-            } else {
-                2
-            };
-            (rank, e.name.clone())
+            super::exec::at_name::rank_among_spellings(&e.name, synced_names.contains(&e.name))
         });
         let mut seen = BTreeSet::new();
         let mut used = BTreeSet::new();
@@ -853,6 +878,16 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             cands.push((e, key, kind));
+        }
+        // Below a folder listed for the encryption policy nothing is listed
+        // by path: the folder is listed once, as the folder, and what is in
+        // it waits with it (I10; E97). The folder is read through again
+        // when that listing ends (`path_listings_follow_a_policy_listing`).
+        if self.below_a_folder_listed_for_the_policy(dir)? {
+            batch.retain(|w| {
+                !matches!(w, Write::PutProblem(p)
+                    if matches!(&p.subject, Subject::Path(at) if at.parent().as_ref() == Some(&path)))
+            });
         }
         // The items listed by their path have no node, so no row of theirs
         // wakes the planner: when the set of them here changes, the folder
@@ -990,6 +1025,7 @@ impl<S: Store> Engine<S> {
                 // its folder, also after a start (the planner's
                 // `root_absent`).
                 if Some(x) != self.root {
+                    let before: BTreeSet<NodeId> = freed.clone();
                     let mut all = true;
                     for c in self.store.local_children(x)? {
                         all &= self.remove_local_subtree(c, &mut batch, &mut freed)?;
@@ -999,6 +1035,29 @@ impl<S: Store> Engine<S> {
                     }
                     self.note_root_absent(x, &mut batch)?;
                     seen.insert(x);
+                    // What stood in the mount's folder and is not the
+                    // mount's own (an item of another mount that the
+                    // person had moved in, its move not yet on Hearth)
+                    // is not covered by the mount's base, and with its
+                    // picture gone it would read as deleted by the
+                    // person and be deleted on Hearth, which nobody asked
+                    // (E100). Whether the person deleted it with the
+                    // folder or carried it elsewhere this read cannot
+                    // know, so its base goes with its picture: Hearth's
+                    // entry is then one the device does not have, and
+                    // comes down again at its place (the safe side of
+                    // that doubt, as after a lost database, R13). If the
+                    // item stands elsewhere on the disk, the read of that
+                    // place finds it as the person's.
+                    let mount_of_x = self.store.node(x)?.map(|r| r.mount);
+                    for n in freed.difference(&before) {
+                        if let Some(rec) = self.store.node(*n)?
+                            && Some(&rec.mount) != mount_of_x.as_ref()
+                            && rec.synced.is_some()
+                        {
+                            batch.push(Write::DelSynced(*n));
+                        }
+                    }
                 }
                 continue;
             }

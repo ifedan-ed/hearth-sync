@@ -374,3 +374,104 @@ fn e91_a_refused_top_folder_moved_into_another_is_no_longer_listed_on_its_own() 
         assert_converged(&w, &e);
     }
 }
+
+/// E94 (the simulator's seed 90133). With the policy on, the person's
+/// folder `p4` at the top of home, holding a file, is refused and listed
+/// `e2ee_required`. Then a shared folder arrives on Hearth at the place
+/// `p4`. What keeps the person's folder from syncing now is that it
+/// stands at a mount's place: it is listed `mount_place_taken`, once, and
+/// nothing of it is sent or touched. Before, it stayed listed for the
+/// policy, a reason no longer true of it.
+#[test]
+fn e94_a_refused_top_folder_at_a_place_a_mount_takes_is_listed_for_the_mount() {
+    let (mut w, mut e) = synced(1694, VolumeRules::LINUX, &[(&["keep.txt"], b"k")]);
+    w.remote.e2ee_required = true;
+    w.fs.mkdir_all(&["p4"]);
+    w.fs.write(&["p4", "f17.txt"], b"the person's");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    let listed = |e: &Engine<MemStore>| -> Vec<(ProblemKind, String)> {
+        e.observe()
+            .expect("observable")
+            .problems
+            .into_iter()
+            .map(|p| (p.kind, p.path))
+            .collect()
+    };
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::E2eeRequired, "p4".to_owned())]
+    );
+    w.remote.add_mount("team:1", "share", "team:1", "p4", "ada");
+    let from = w.remote.log.len();
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::MountPlaceTaken, "p4".to_owned())],
+        "{:?}",
+        &w.remote.log[from..]
+    );
+    assert!(
+        writes_since(&w, from).is_empty(),
+        "{:?}",
+        writes_since(&w, from)
+    );
+    assert_eq!(
+        w.fs.read_file(&["p4", "f17.txt"]).as_deref(),
+        Some(&b"the person's"[..])
+    );
+}
+
+/// E97 (the simulator's seed 90935). With the policy on, the person makes
+/// a folder at the top of home and in it two files whose names are one
+/// name for sync on this volume (a final sigma and a sigma). The folder
+/// is refused and listed, once; the second spelling in it is not listed
+/// beside it, whether it was read before the folder was refused or
+/// after. When the policy lifts, the folder goes up with the first
+/// spelling, and the second is then listed for its name.
+#[test]
+fn e97_a_second_spelling_below_a_refused_top_folder_is_not_listed_on_its_own() {
+    let listed = |e: &Engine<MemStore>| -> Vec<(ProblemKind, String)> {
+        e.observe()
+            .expect("observable")
+            .problems
+            .into_iter()
+            .map(|p| (p.kind, p.path))
+            .collect()
+    };
+    let first = "\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}";
+    let second = "\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}";
+    let (mut w, mut e) = synced(1697, VolumeRules::WINDOWS, &[(&["keep.txt"], b"k")]);
+    w.remote.e2ee_required = true;
+    w.fs.mkdir_all(&["d5"]);
+    w.fs.write(&["d5", first], b"c68");
+    w.fs.write(&["d5", second], b"c69");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::E2eeRequired, "d5".to_owned())]
+    );
+    // A later read of the folder lists nothing more.
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::E2eeRequired, "d5".to_owned())]
+    );
+    // The policy lifts: the folder is made, and the clash is said.
+    w.remote.set_e2ee_policy("off", true);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let now = listed(&e);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!(now[0].0, ProblemKind::NameClash, "{now:?}");
+    assert!(w.remote.id_at(&["d5"]).is_some(), "the folder went up");
+    assert_eq!(w.remote.files().len(), 2, "{:?}", w.remote.files());
+    assert_eq!(w.fs.read_file(&["d5", first]).as_deref(), Some(&b"c68"[..]));
+    assert_eq!(
+        w.fs.read_file(&["d5", second]).as_deref(),
+        Some(&b"c69"[..])
+    );
+}

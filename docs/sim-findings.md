@@ -25,6 +25,105 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The seeds of 90000 to 93999 not read before, classed (2026-12-15, branch engine-looks)
+
+From the replays of the shrunk scenarios (on main 478b5df; logs with
+the hand-over). No list changes: each gets its file when its fault is
+fixed or its write-up is taken by its owner (so far 91527, 90132, 90133
+and 90935, archived `fixed`).
+What was observed, by class.
+
+The engine's:
+
+- 91527: fixed as E92 (the next section).
+- 90935 (the world and the model, I10). Fixed as E97.
+  `seeds/e97-90935-a-second-spelling-below-a-refused-top-folder-is-not-listed.txt`.
+  The encryption policy is on. The person makes a folder at the top of
+  home and, in it, two files whose names are one name on the device's
+  volume (two spellings). The folder is listed `e2ee_required`,
+  rightly; the second spelling was listed `name_clash` below it as
+  well, where a refused top folder is listed once, as the folder.
+  Nothing was sent or lost. The device now lists the folder alone;
+  when the policy lifts and the folder goes up, the second spelling is
+  listed for its name. Regression test:
+  `e97_a_second_spelling_below_a_refused_top_folder_is_not_listed_on_its_own`.
+- 90133 (the world, I10 and I8; the model, I10). Fixed as E94.
+  `seeds/e94-90133-a-refused-top-folder-where-a-mount-arrives-is-listed-for-the-mount.txt`.
+  The policy is on; the person makes a folder `p4` with a file at the
+  top of home (listed `e2ee_required`); then a team folder is moved on
+  Hearth onto the place `p4`. The person's folder stayed listed
+  `e2ee_required`, which was no longer what kept it from syncing: a
+  folder of the person's at a mount's place is listed
+  `mount_place_taken`. Nothing was sent or lost. The device now lists
+  it for the mount, once, and leaves it untouched. Regression test:
+  `e94_a_refused_top_folder_at_a_place_a_mount_takes_is_listed_for_the_mount`.
+- 90132 (the model, I10; the world passes). Fixed as E93.
+  `seeds/e93-90132-a-file-below-an-ignored-folder-is-not-listed.txt`
+  (2 ops). Hearth holds a folder `.DS_Store` with a file `n2.hearthtmp`
+  in it. The device ignores the folder, brings nothing of it down, and
+  listed the file inside it, `engine_name`. A file below an ignored
+  folder is not synced whatever its own name, and what is outside sync
+  by the ignore rules is in no listing (R16). The device now lists
+  nothing there; a file of that name in a folder it does sync is
+  listed as before (R14). Regression test:
+  `e93_an_engine_named_file_below_an_ignored_folder_is_not_listed`.
+
+A ruling is asked for (two seeds, one question):
+
+- 90343 and 91805 (the model, I7; the world passes). A file is synced.
+  While the device is offline the file is edited on Hearth, and on the
+  device the person deletes it and makes a folder of the same name.
+  The device ends with Hearth's edited file at the name, on both sides,
+  and the person's folder beside it under a conflict copy's name. The
+  model expects the reverse: the folder at the name and Hearth's file
+  under the conflict copy's name. The plan's 3.5 says both that the
+  version on Hearth keeps the name, and, for a file and a folder
+  created at one name, that the folder keeps it and the file steps
+  aside (R11, R51); the ruling on seed 21452 (docs/decisions.md,
+  2026-12-04) has the folder step aside where the mount refuses the
+  file's delete. Which holds for a folder put in place of a file that
+  Hearth edited is for the lead. Nothing is lost either way.
+
+The model's alone (the world's judges pass), for its author:
+
+- 90757 (I10). Hearth's folder `d1` (with a file) is replaced on
+  Hearth by a file `d1` while the device is offline; on the device the
+  person renames the folder to a name of 255 letters.
+- 91100 (I10). A crash of the device falls between a download's
+  landing in a read-only share and its record; the person then edits
+  the file. After the start the device takes Hearth's file again and
+  keeps the person's edit beside it as a conflict copy, listed
+  `read_only_create`; the model expects the edit left at the name,
+  listed `read_only_edit`. Both contents are kept.
+- 91405 (I8, I10). One device moves a folder into a share; another
+  edits a file in that folder, its request's answer lost. The file ends
+  listed `read_only_edit` on the device that edited it.
+- 91871 (I3). A restore of Hearth, then the share is moved to another
+  name on Hearth: the model's rule for a base taken up after a restore.
+
+The world's judge alone (the simulator's own, to be fixed there):
+
+- 91809 (R52). The person makes a file in `.hearthsync/` themselves;
+  the judge reads it as a copy the engine keeps.
+- 90556 (I8, rule F). A device's person edits a file and deletes a
+  folder; meanwhile the file is edited on Hearth and moved, by another
+  device, into that folder. The device keeps the person's edit as a
+  conflict copy beside Hearth's file, in the folder, which stays for
+  the file moved into it. The judge holds the conflict copy against the
+  person's delete of the folder; it was made after that delete, of an
+  edit that must not be lost.
+
+For the lead (the contract's stated limit):
+
+- 90166 (the world, I8; the model does not judge it). A restore that
+  the guard never finds (6.8: a backup under a minute old). A device
+  that had made a file after the backup was taken, and whose cursor is
+  not above the restored head, is told nothing: it holds the file as
+  synced and Hearth no longer has it. No request of the device's is
+  refused and no answer says the past changed. Whether the world's
+  judge is to excuse a device after such a restore, as the model does,
+  or the contract is to give the device a way to know, is not the
+  engine's to settle.
 ## Seed 144215, the world's I3 on main (2026-12-15): E98
 
 One of the seven that fail on main 4caeb20 in 144000 to 144399 (the
@@ -45,6 +144,49 @@ of its guarantee.
   now sends nothing into such a share, lists its folder
   `mount_root_missing`, and Hearth keeps the file. Regression test:
   `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`.
+
+## The six of 74000 to 74399, classed (2026-12-15, branch engine-listed-below)
+
+Run again with their shrunk scenarios on this branch's engine (the same
+six as on main, each found by one judge only). None is archived yet.
+
+- 74193 (the world, R52; 1 op): the person makes a file in
+  `.hearthsync/` themselves, and the judge reads it as a copy the
+  engine keeps. The world judge's own, as 91809.
+- 74299 (the world, I8; 10 ops): two files whose names are one name on
+  an NTFS device (`K` with the Kelvin sign, and `kk`), in a folder
+  below one that Hearth renamed to a name NTFS cannot hold (a trailing
+  space), which the device therefore keeps under its old name. The
+  judge compares both of Hearth's files at one device path through
+  that pair and finds two items for one. The second spelling is a
+  clash its own listing answers for. The world judge's own (its pairing
+  of a clash below a folder held under another name), to be read with
+  the judge's code before it is changed.
+- 74357 (the run's scenario rule, with the model's runner rule, I8 and
+  I1; 8 ops): the disk is full, the root is replaced, and the person's
+  "go on" cannot write the new root's marker; the device stays stopped
+  and the scenario confirms no more. The plan's fourth piece (the host
+  says so; the runner and the generator answer it), with 90697, 92529
+  and 93787.
+- 74273 (the model, I7; 7 ops): offline, the person deletes a file in
+  a share and makes a new one of the same name; meanwhile Hearth moves
+  the file out of the share. The device sends the new content to the
+  moved file, at its new place, and nothing stands at the old name; the
+  model expects the new content at the old name as a new file. The
+  content is kept either way. The model's, or a ruling (whether a file
+  made again under its name is the same file edited).
+- 74038 (the model, I10; 6 ops): an NTFS device deletes a folder in
+  which Hearth holds a file with a name that device cannot hold (a
+  trailing space). The model expects the folder back on the device,
+  listed `kept_for_ignored`; the device does not list it so. The
+  model's by its judge, with a doubt: to be read against R21 part 3
+  and R49 before it is written up for the model's author.
+- 74345 (the model, I10; 8 ops): a share leaves, the root is replaced
+  and confirmed on two devices; one device then shows a listing
+  `no_longer_shared` with an empty path. The model holds that no mount
+  left that path. To be replayed: the path shown for a departed
+  share's folder that has no place on the new root looks like the
+  observation's, not a second listing.
 
 ## Seed 93806 of the fresh range 90000 to 93999 (2026-12-15)
 

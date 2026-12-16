@@ -1,0 +1,10 @@
+# found: quick seed 90132 (fresh range 90000-93999, model generator, shrunk), on main 478b5df: Hearth holds an ignored folder with a file bearing one of the engine names in it; the device lists the file engine_name.
+# fixed: E93 (docs/sim-findings.md); the regression test e93_an_engine_named_file_below_an_ignored_folder_is_not_listed.
+# status: fixed
+hearth-sync-scenario 2
+seed 90132
+device "Work" nfs -18000
+---
+web mkdir ".DS_Store"
+web create ".DS_Store/n2.hearthtmp" c1
+
