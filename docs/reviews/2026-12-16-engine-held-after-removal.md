@@ -208,3 +208,58 @@ those drops a picture of another mount's item while its base stays.
 9. Note: in docs/decisions.md the merge of main left the heading of
    2026-12-15 ("a folder put in place of a file Hearth edited keeps the
    name") directly after E100's last bullet, with no blank line.
+
+## Third reading at 262f2dd (2026-12-16)
+
+The answers to the re-reading (the same answers file, its second part)
+read against the diff c91c014..d99384c, then the head 262f2dd (main
+e05760f merged in; the E100 code unchanged since d99384c, the merge
+clean in the code). Verdict: approved.
+
+- Finding 7: `note_root_absent` calls `drop_bases_of_other_mounts_items`
+  for what it removes below a left mount's folder found gone; the
+  regression test is probe A's scene. The left mount's own nodes are
+  not dropped twice in effect: the store still names them the left
+  mount's when the function reads them, and a second `DelSynced` of
+  the same node in one batch (the E70 path that then calls
+  `note_root_absent`) is a no-op in both stores.
+- Note 8: on E102's branch, as the answers say. Note 9: fixed.
+- The decision names the three places and leaves R6's own deletion of
+  a file still in a left share's folder to the lead's ruling on its
+  own branch.
+
+### Probes at d99384c (scratch, not committed; the branch and main)
+
+A home file `h.txt` and a home folder `d/` with a file, both moved into
+`Team` (moves journalled); `Club` a share whose folder the person
+replaced with their own (held).
+
+| | Scene | Branch | Main |
+|---|---|---|---|
+| A | `Team` leaves; both carried into `Club`; `Team` removed; one read | nothing sent; Hearth keeps both; they come down again in home | `delete_file`, `delete_folder` |
+| F | as A, and the person's own folder made at `Team` | an empty `Team` made in home; nothing deleted | `delete_file`, `make_folder`, `delete_folder` |
+| G | as F, and both put into the new `Team` | the new folder synced as home's with both inside; Hearth's kept (twice, the accepted limit) | a move (delete and create) |
+| H | `Team` removed with both carried into `Club`, then the share leaves and returns before a read | nothing sent | `delete_folder`, `delete_file` |
+| I | as A, then a start before the first read | nothing sent | `delete_file`, `delete_folder` |
+| J | `Team` leaves; removed with both inside | both come back; the person's second delete of `h.txt` reaches Hearth | both deleted |
+
+The other places that drop pictures, read again: none drops the
+picture of another mount's item while its base stays (the re-reading's
+list stands).
+
+### Runs at 262f2dd (the bench machine, the bench runner)
+
+- fmt clean; clippy for the workspace and for the simulator with the
+  model clean.
+- `cargo test -p hearth-sync-core`: 1,101 passed, 6 ignored (288 s),
+  the cut matrices and the four E100 tests among them.
+- `cargo test --release -p hearth-sync-sim --features model`: all
+  passed. Named set: 1 of 2,567 failed, the one listed, 0 differences.
+  Quick 0 to 199: 0 of 200, 0 differences. Archive: passed.
+- The reader's fresh range, 187000 to 187399: 1 of 400 fails (187181,
+  the world's I10 at `Team`); main e05760f beside it fails the same one
+  with the same line, engine steps (187,571) and requests (87,037). Not
+  classed here.
+- At d99384c (main 954c0b7) before the merge, the same checks: core
+  1,100 passed; the sets as listed; 186000 to 186399 the same four
+  seeds as main (186117, 186183, 186289, 186398), same totals.

@@ -47,6 +47,11 @@ changed.
 
 ## 2026-12-16: E100 after its review (branch engine-held-after-removal)
 
+Approved by its second reader at the third reading, on the head with
+main e05760f merged in (docs/reviews/2026-12-16-engine-held-after-removal.md,
+"Third reading"): the sets as listed; the reader's fresh ranges 186000
+to 186399 and 187000 to 187399 fail the same seeds as main; merged.
+
 The review is docs/reviews/2026-12-16-engine-held-after-removal.md, the
 answers docs/reviews/2026-12-16-engine-held-after-removal-answers.md.
 
@@ -82,6 +87,13 @@ answers docs/reviews/2026-12-16-engine-held-after-removal-answers.md.
   journalled move sent after the file was carried on and the share's
   folder removed, no cut needed) is a test on E102's branch, where the
   guard stops it.
+- The same set again with main e05760f (E103) merged in: fmt and
+  clippy clean, core 1,101 passed (6 ignored), the simulator's tests
+  with the model all passed, quick 0 to 199: 0 failed. A fresh range,
+  162000 to 162399: 6 of 400 fail (162093, 162186, 162196, 162197,
+  162230, 162371), the same six with the same lines and totals on main
+  e05760f beside it (193,722 engine steps, 94,685 requests). Not
+  classed yet; 162230 is the world's I1 and is read first.
 - The set on the head that answers the second reading, with main
   954c0b7 merged in: fmt and clippy clean, core 1,100 passed (6
   ignored), the simulator's tests with the model all passed, quick 0
