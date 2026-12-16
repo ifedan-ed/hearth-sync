@@ -30,6 +30,15 @@ answers docs/reviews/2026-12-16-engine-held-after-removal-answers.md.
   `stuck` where the folder's `mount_place_taken` is meant; that
   listing missing at the end) are I10 faults of the same scenes, to be
   read with it.
+- The second reading's finding 7: the third place that drops a
+  mount's pictures, a mount that left whose folder is found gone
+  (`note_root_absent`), sent the same delete. It calls the one
+  function too. Regression test
+  `e100_the_same_when_a_share_that_left_has_its_folder_removed`
+  (without the call `delete_file` goes to Hearth). Its note 8 (a
+  journalled move sent after the file was carried on and the share's
+  folder removed, no cut needed) is a test on E102's branch, where the
+  guard stops it.
 - The set on the answered head with main 8741582 merged in, on the
   test machine: fmt and clippy clean, core 1,089 passed (6 ignored),
   the simulator's tests with the model all passed, quick 0 to 199: 0

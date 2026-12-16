@@ -47,15 +47,17 @@ delete went to Hearth.
     back in home. Deleting it again reaches Hearth: dropping the base
     never stops a delete the person makes after the read that dropped
     it.
-- The base is dropped at the two places that let go of a mount's
+- The base is dropped at the three places that let go of a mount's
   pictures because its folder is gone, through one function
   (`drop_bases_of_other_mounts_items`): the read that finds the folder
-  gone or replaced, and a mount come back whose folder was removed
-  meanwhile (`forget_removed_folder_of_returned_mount`). A mount that
-  left is not such a place: its folder is shut out like an unselected
-  folder (R6), and a file moved into it is deleted on Hearth by that
-  rule as written; whether a left share's folder should hold such a
-  move is a ruling not made here.
+  gone or replaced, a mount come back whose folder was removed
+  meanwhile (`forget_removed_folder_of_returned_mount`), and a mount
+  that left whose folder is found gone (`note_root_absent`: the person
+  had carried the file elsewhere and then removed the left share's
+  folder, before one read). What happens to a file still standing in
+  a left share's folder is another matter, R6's, and is not changed
+  on this branch (the lead ruled on it on 2026-12-16; branch
+  engine-departed-folder-holds).
 - Rejected: leaving the item unplanned with a listing of its own. The
   listing would have no end the person could bring about: the item is
   not on the device to be deleted or moved.

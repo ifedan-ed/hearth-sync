@@ -265,3 +265,86 @@ fn e100_the_same_when_the_share_leaves_and_returns_before_any_read() {
     );
     assert_nothing_lost(&w, &[b"a file of home", b"the share's file"]);
 }
+
+/// The third place that drops a mount's pictures (the second reading of
+/// E100, finding 7; its probe A): the share leaves, and before one read
+/// the person carries the file out of its folder into another folder
+/// held out of sync (their own folder at another share's place) and
+/// removes the left share's folder. The left mount's pictures went, the
+/// home file's among them with its base kept, and it read as deleted by
+/// the person: the delete went to Hearth while the device held the file
+/// only in the held folder.
+#[test]
+fn e100_the_same_when_a_share_that_left_has_its_folder_removed() {
+    let (mut w, mut e) = setup(100_004, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "bob");
+    w.remote
+        .client_write(&["Team", "theirs.txt"], b"the share's file");
+    w.remote
+        .client_write(&["Club", "club.txt"], b"the club's file");
+    w.remote.client_write(&["h.txt"], b"a file of home");
+    w.remote.client_write(&["keep.txt"], b"k");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    // `Club`'s folder replaced by a folder of the person's own: held.
+    w.fs.remove(&["Club", "club.txt"]);
+    w.fs.remove(&["Club"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    w.fs.mkdir_all(&["Club"]);
+    w.fs.write(&["Club", "mine.txt"], b"the person's own");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    // The file moved into `Team`, the move in the journal.
+    w.fs.rename(&["h.txt"], &["Team", "h.txt"]);
+    e.notify(Event::WatcherOverflow);
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("readable")
+        .iter()
+        .any(|o| o.kind == OpKind::MoveRemote)
+    {
+        steps += 1;
+        assert!(steps < BOUND, "the move was never planned");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    let from = w.remote.log.len();
+    // `Team` leaves.
+    w.remote.mount_mut("team:1").listed = false;
+    e.notify(Event::RemoteHint);
+    // The file carried into the held folder, the left share's folder
+    // removed, and then one read.
+    w.fs.rename(&["Team", "h.txt"], &["Club", "h.txt"]);
+    w.fs.remove(&["Team", "theirs.txt"]);
+    w.fs.remove(&["Team"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    w.clock.advance(3_600_000_000_000);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let asked = &w.remote.log[from..];
+    assert!(
+        !asked
+            .iter()
+            .any(|r| r.starts_with("delete") || r.starts_with("move") || r.starts_with("create")),
+        "{asked:?}"
+    );
+    assert_eq!(
+        w.remote.read_path(&["h.txt"]).as_deref(),
+        Some(&b"a file of home"[..]),
+        "Hearth keeps the file in home"
+    );
+    assert_eq!(
+        w.fs.read_file(&["Club", "h.txt"]).as_deref(),
+        Some(&b"a file of home"[..]),
+        "the device keeps the file where the person put it"
+    );
+}

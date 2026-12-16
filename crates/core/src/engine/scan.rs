@@ -369,6 +369,14 @@ impl<S: Store> Engine<S> {
         for c in self.store.local_children(root)? {
             all &= self.remove_local_subtree(c, batch, &mut removed)?;
         }
+        // An item of another mount among them (one the person had moved
+        // into the share, its move not yet on Hearth, and carried
+        // elsewhere before they removed this folder) keeps no base
+        // either: with no picture it read as deleted by the person, and
+        // its delete went to Hearth (the second reading of E100, finding
+        // 7). The mount's own nodes are not such items: the store still
+        // has them in the mount that left here, the batch not written.
+        self.drop_bases_of_other_mounts_items(root, &removed, batch)?;
         // A mount's folder inside it keeps its picture (its own mount
         // decides it), and then so does this one, above it.
         if all && self.store.node(root)?.is_some_and(|r| r.local.is_some()) {
@@ -1933,11 +1941,14 @@ impl<S: Store> Engine<S> {
     /// stands elsewhere on the disk, the read of that place finds it as
     /// the person's new item.
     ///
-    /// The one function for both places that drop a mount's pictures for
-    /// a folder gone: the read that finds it gone or replaced (the E70
-    /// path of `scan_folder`) and a mount come back whose folder was
-    /// removed meanwhile (`forget_removed_folder_of_returned_mount`; the
-    /// review of E100, finding 1: there the delete still went out).
+    /// The one function for the three places that drop a mount's
+    /// pictures for a folder gone: the read that finds it gone or
+    /// replaced (the E70 path of `scan_folder`), a mount come back whose
+    /// folder was removed meanwhile
+    /// (`forget_removed_folder_of_returned_mount`; the review of E100,
+    /// finding 1: there the delete still went out), and a mount that left
+    /// whose folder is found gone (`note_root_absent`; its second
+    /// reading, finding 7: the same).
     fn drop_bases_of_other_mounts_items(
         &self,
         root: NodeId,
