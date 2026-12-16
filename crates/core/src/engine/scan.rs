@@ -1759,8 +1759,56 @@ impl<S: Store> Engine<S> {
             self.leave_missing(n, &mut batch)?;
             self.remove_local_subtree(n, &mut batch, &mut removed)?;
         }
+        // The pictures are still in the store here (the batch is not
+        // written yet), so each item's last place can be asked.
+        for n in &removed {
+            if self.deleted_in_a_departed_folder(*n)? {
+                batch.push(Write::DelSynced(*n));
+            }
+        }
         self.commit(batch)?;
         Ok(true)
+    }
+
+    /// Whether the item `n`, read gone from the disk, is a synced item of
+    /// a mount still synced that stood in the folder of a mount that left
+    /// (R6): one the person had moved in there, held by that folder (the
+    /// ruling of 2026-12-16 on R6, `Planner::plan_node`). Deleted there,
+    /// it is not deleted on Hearth: the folder was not synced, and a
+    /// delete in it is no more a wish to remove the item everywhere than
+    /// the move into it was. Its base goes with its picture, so Hearth's
+    /// entry is one the device does not have and comes down again at its
+    /// old place (the safe side, as after a lost database, R13). The
+    /// departed mount's own items have no base and are not asked about.
+    fn deleted_in_a_departed_folder(&self, n: NodeId) -> EngineResult<bool> {
+        let Some(rec) = self.store.node(n)? else {
+            return Ok(false);
+        };
+        if rec.synced.is_none() {
+            return Ok(false);
+        }
+        let mounts = self.store.mounts()?;
+        if mounts.iter().any(|m| m.id == rec.mount && m.has_left()) {
+            return Ok(false);
+        }
+        let mut cur = rec.local.and_then(|l| l.parent);
+        // No tree is deeper than its nodes; the bound only ends a walk
+        // through pictures that are not a tree.
+        for _ in 0..10_000 {
+            let Some(c) = cur else {
+                return Ok(false);
+            };
+            if mounts.iter().any(|m| m.root_node == c && m.has_left())
+                || self
+                    .store
+                    .problem(&Subject::Node(c))?
+                    .is_some_and(|p| p.kind == ProblemKind::MountGone)
+            {
+                return Ok(true);
+            }
+            cur = self.store.node(c)?.and_then(|r| r.local).and_then(|l| l.parent);
+        }
+        Ok(false)
     }
 
     /// An item stops being missing, not yet confirmed: whatever the

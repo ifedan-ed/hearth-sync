@@ -2,6 +2,39 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-16: a departed mount's folder holds a move into it (the lead's ruling on R6; branch engine-departed-folder-holds)
+
+R6 shuts a departed mount's folder out of sync, and the engine read a
+synced item the person moved into it as leaving sync: its entry was
+deleted on Hearth, and so on every other device (the ruling on the
+fourteenth review's F5). The lead withdrew that for this case
+(2026-12-16; the text stands after R6 in Hearth's docs/sync.md): a
+person's move of a synced item never becomes a delete on Hearth
+because the place it landed in is not synced.
+
+- The folder holds the move, as a folder listed `e2ee_required` or
+  `mount_place_taken` does. The item keeps its node, its entry and its
+  base; nothing of it is sent, Hearth's entry is not brought down
+  again, and it waits inside the folder's one listing
+  (`no_longer_shared`). In the planner this is a wait on the departed
+  folder (`Planner::departed_folder_above`), where F5 split the node.
+- How it ends. Moved out to a synced place: the same item, a move on
+  Hearth. "Keep in my files", or the same mount returning: the move is
+  sent into the folder. Deleted inside the departed folder: Hearth's
+  entry is not deleted; the scanner drops the item's base with its
+  picture (`deleted_in_a_departed_folder`) and the entry comes down
+  again at its old place (the safe side, as R13).
+- Two cases keep F5's split, each said in the code. The entry is gone
+  from Hearth: nothing can be deleted there, and the item is a file of
+  the folder's. The item stands in a folder that belongs to the
+  departed mount but not below the departed folder itself (the person
+  had moved that folder out before the share left): no listing covers
+  a wait there. In that second case the entry is still deleted on
+  Hearth and the copy goes up as new when the folder becomes an
+  ordinary one; a known limit of this change, stated here.
+- The model may still expect the delete; seeds that differ only by
+  that are the model's to follow (docs/sim-findings.md).
+
 ## 2026-12-15: a folder put in place of a file Hearth edited keeps the name (the lead's ruling; seeds 90343 and 91805; branch engine-folder-keeps-name)
 
 The case: a file is synced; it is edited on Hearth; on the device,

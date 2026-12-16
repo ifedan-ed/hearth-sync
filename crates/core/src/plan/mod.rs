@@ -934,6 +934,38 @@ impl<'a> Planner<'a> {
             && self.local_place(&rec) != view::base_place(&rec)
             && self.base_mount(s)?.is_none_or(|bm| bm == rec.mount)
         {
+            // The ruling of 2026-12-16 on R6 (Hearth docs/sync.md, after
+            // R6), which withdraws the paragraph above for this case: a
+            // person's move of a synced item into a departed mount's
+            // folder never becomes a delete on Hearth because the place
+            // it landed in is not synced. The folder holds the move, as
+            // a folder listed `e2ee_required` or `mount_place_taken`
+            // does: the item keeps its node, its entry and its base,
+            // nothing of it is sent or brought down again, and it waits
+            // inside the folder's one listing (`no_longer_shared`). It is
+            // decided again when the person moves it out (the same item,
+            // moved on Hearth), when the folder becomes an ordinary one
+            // or its mount returns (the move is sent), or when it is
+            // deleted there (the scanner then drops its base, and
+            // Hearth's entry comes down again: `scan`'s
+            // `deleted_in_a_departed_folder`).
+            //
+            // Held only where there is something to hold and a folder to
+            // hold it: Hearth still has the entry, and the item stands
+            // below the departed mount's folder itself. With the entry
+            // gone from Hearth nothing can be deleted there, and the item
+            // is simply a file of the folder's (unlisted, it would wait
+            // for nothing). In a folder that belongs to the departed
+            // mount but stands elsewhere (the person had moved it out of
+            // the share's folder before the share left), no listing
+            // covers a wait, and that folder is on its way to being an
+            // ordinary one of the mount it stands in. Both keep the rule
+            // above.
+            if rec.remote.is_some()
+                && let Some(folder) = self.departed_folder_above(&rec)?
+            {
+                return Ok(Decision::Wait(Some(folder)));
+            }
             return self.split_local(&rec);
         }
         match self.exclusion(&rec)? {
@@ -1397,6 +1429,30 @@ impl<'a> Planner<'a> {
                 .and_then(|l| l.parent);
         }
         Ok(false)
+    }
+
+    /// The folder of a mount that left that the item is in on the disk:
+    /// the nearest folder above it, by the disk's pictures, that is one
+    /// (`departed_root`, or listed `no_longer_shared` and shut out).
+    fn departed_folder_above(&self, rec: &NodeRecord) -> StoreResult<Option<NodeId>> {
+        let mut cur = rec.local.as_ref().and_then(|l| l.parent);
+        for _ in 0..10_000 {
+            let Some(c) = cur else {
+                return Ok(None);
+            };
+            if self.departed_root(c)
+                || (self.unselected.contains(&c)
+                    && self.problems.get(&c) == Some(&ProblemKind::MountGone))
+            {
+                return Ok(Some(c));
+            }
+            cur = self
+                .store
+                .node(c)?
+                .and_then(|r| r.local)
+                .and_then(|l| l.parent);
+        }
+        Ok(None)
     }
 
     /// Whether a node stays, on the disk, in the folder of a share that has

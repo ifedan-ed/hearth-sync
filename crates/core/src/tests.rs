@@ -57,6 +57,7 @@ mod p_e2ee_required;
 mod props;
 mod q_policy_events;
 mod q_rulings;
+mod r6_move_into_a_departed_folder;
 mod r19_altered_read;
 mod r19_unhashed;
 mod r42_r51;
