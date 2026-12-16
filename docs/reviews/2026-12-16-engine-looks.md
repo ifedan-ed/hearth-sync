@@ -281,3 +281,24 @@ the person deleted and made again, correctly.
   session has started is the race any request has with the person; the
   file goes up under the name it had, and the read after it sends the
   delete. Nothing required.
+
+# Third reading at ca69e8c (2026-12-16)
+
+`git diff 1c1f682..ca69e8c` (main ec4af49, with E98, merged into the
+branch at 186eb64). R1: `names_by_code_point` holds exactly one
+listing, the move's own look. R2: the decision says one thing, the
+held-name call before the Mac and Windows clients ship. R3: the
+progress entry carries the trace of 151000 to 151399.
+
+Runs on the merged head (the bench machine): `cargo test --release -p
+hearth-sync-sim --features model` all passed (204); quick 0 to 199, 0
+failed, 0 differences; named set 1 of 2,566, the one listed, 0
+differences; `archive --model` passed. The reader's fresh range, 163000
+to 163399: 6 of 400 fail (163001, 163041, 163097, 163203, 163253,
+163305), and main ec4af49 run beside it fails the same six with the
+same lines; totals 186,540 steps and 88,449 requests here, 186,526 and
+88,443 on main, of the kind traced above (not traced seed by seed).
+
+Verdict: approved. A note needing no answer: the test's doc comment
+still ends "reads no folder of the disk"; the assertion's own comment
+says the look's one listing is counted. Merged by the reader.

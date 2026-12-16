@@ -93,7 +93,11 @@ docs/decisions.md). Built against the contract at the `CONTRACT` pin
   small things, done: `names_by_code_point`'s count is exactly one
   listing again; the decision no longer says the held-name call waits
   for a measurement; and the paragraph above is the reader's trace.
-- Not merged: it waits for the re-reading.
+- Reviewed a third time at ca69e8c (docs/reviews/2026-12-16-engine-looks.md):
+  approved; on the head with main ec4af49 merged, the simulator's
+  tests, quick 0 to 199 and the named set as listed, the archive
+  passed, and the reader's fresh range 163000 to 163399 fails the same
+  six as main; merged by the reader.
 
 ## 2026-12-16: E98 merged after its review
 
