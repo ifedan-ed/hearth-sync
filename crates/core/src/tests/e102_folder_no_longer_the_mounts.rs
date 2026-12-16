@@ -145,3 +145,60 @@ fn e102_a_journalled_upload_into_a_share_is_not_sent_from_the_persons_own_folder
         assert_nothing_lost(&w, &[b"made in the share", b"the share's file"]);
     }
 }
+
+/// The second reading of E100, note 8 (its probe B): no cut and no
+/// folder put in the share's place. The move into `Team` is in the
+/// journal; the person carries the file on into a folder held out of
+/// sync (their own folder at another share's place) and removes the
+/// share's folder. The journalled move went out all the same: the file
+/// landed in the share on Hearth while the device had it only in the
+/// held folder.
+#[test]
+fn e102_a_journalled_move_is_not_sent_after_the_file_was_carried_on_and_the_shares_folder_removed()
+{
+    let (mut w, mut e) = scene(102_003, VolumeRules::LINUX);
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "bob");
+    w.remote
+        .client_write(&["Club", "club.txt"], b"the club's file");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    // `Club`'s folder replaced by a folder of the person's own: held.
+    w.fs.remove(&["Club", "club.txt"]);
+    w.fs.remove(&["Club"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    w.fs.mkdir_all(&["Club"]);
+    w.fs.write(&["Club", "mine.txt"], b"the person's own");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    w.fs.rename(&["h.txt"], &["Team", "h.txt"]);
+    e.notify(Event::WatcherOverflow);
+    until_journalled(&mut w, &mut e, OpKind::MoveRemote);
+    let from = w.remote.log.len();
+    w.fs.rename(&["Team", "h.txt"], &["Club", "h.txt"]);
+    w.fs.remove(&["Team", "theirs.txt"]);
+    w.fs.remove(&["Team"]);
+    go_on(&mut w, &mut e);
+    let asked = &w.remote.log[from..];
+    assert!(
+        !asked
+            .iter()
+            .any(|r| r.starts_with("move") || r.starts_with("delete") || r.starts_with("create")),
+        "{asked:?}"
+    );
+    assert!(
+        w.remote.read_path(&["Team", "h.txt"]).is_none(),
+        "the file is not in the share"
+    );
+    assert_eq!(
+        w.remote.read_path(&["h.txt"]).as_deref(),
+        Some(&b"a file of home"[..]),
+        "Hearth keeps the file in home"
+    );
+    assert_eq!(
+        w.fs.read_file(&["Club", "h.txt"]).as_deref(),
+        Some(&b"a file of home"[..]),
+        "the device keeps the file where the person put it"
+    );
+}
