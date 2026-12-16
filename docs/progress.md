@@ -2,6 +2,96 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: where the engine's branches stand (evening)
+
+Six branches, each on the one before, none merged, each waiting for its
+own second reader in this order: engine-reliable (E90; its second
+reading's finding 6 answered, the re-reading asked for), engine-cuts
+(the cut matrix), engine-listings (E91, E92), engine-looks (the plan's
+third piece, `Engine::at_name`), engine-listed-below (E93, E94, the
+classing of the unread seeds), engine-folder-keeps-name (E95, the
+lead's ruling). All hold main fcacdc6.
+
+- Running on the test machine when this was written: the whole set of
+  each of the five upper branches on its merged head, one after
+  another, each with a fresh range of 400 seeds (136000, 137000,
+  138000, 139000, 140000) and main beside it on the same range
+  (hearth-sync-wt/engine-reliable-out/final-chain.sh; logs
+  fin-<branch>-*.log and main-fresh-<range>.log there). A branch's
+  entry gets its figures when its set ends; a failure in a fresh range
+  that main does not share is read before its reader is asked for.
+- Next, in order: the readers one at a time as each branch below
+  merges; then 90935 (the last open seed of the listings family; what
+  it needs is in the entry below), seed 131249's open question (the
+  root after a deleted database; docs/sim-findings.md), the world
+  judge's own faults found by the classing (a person's file in
+  `.hearthsync/` read as the engine's copy: 91809, 74193, 131107; a
+  number handed out again read as a move: 131187; the edge judged by
+  path: 131150; a conflict copy held against a folder's delete: 90556;
+  a clash below a folder held under another name: 74299), the plan's
+  fourth piece (74357 with 90697, 92529, 93787), and the write-ups for
+  the model's author (90757, 91100, 91405, 91871, 74273, 74038, 74345,
+  131111).
+- Not started: the Linux desktop's end-to-end run and Flatpak build on
+  the merged engine (they wait for the merges), the Mac disk layer, the
+  Windows branch's remaining items.
+
+## 2026-12-15: a folder put in place of a file Hearth edited keeps the name (branch engine-folder-keeps-name, on engine-listed-below)
+
+The lead's ruling on quick seeds 90343 and 91805 (docs/decisions.md,
+2026-12-15, citing the plan's 3.5 and R11): the model was right. Built
+against the contract at the `CONTRACT` pin (unchanged). No public type
+of the core changed.
+
+- E95: a file edited on Hearth while the device's person replaces it
+  with a folder of the same name. The folder now keeps the name, and
+  Hearth's file steps aside on Hearth under a conflict copy's name (a
+  rename with its condition, the operation R11 had), then comes down
+  there (`Planner::folder_put_in_place_of_hearths_file`, asked in
+  `check_local_target` and `check_remote_target`). Before, the folder
+  stepped aside on the device. Where the mount refuses the rename the
+  ruling on seed 21452 stands.
+- Regression tests: crates/core/src/tests/e95_folder_in_place_of_an_edited_file.rs
+  (both seeds' scenes; three kinds of volume; the folder empty and
+  not). They fail on engine-listed-below 9a04868 (the folder not at
+  its name) and pass here; core 1,078 passed, 6 ignored. Both shrunk
+  seeds are archived `fixed` and pass with the model.
+- For the reviewer, two tests that held the old outcome now hold the
+  ruling's (crates/core/src/tests/rv9.rs:
+  `rv9_a_download_listed_for_space_and_the_file_replaced_by_a_folder`,
+  `rv9_a_download_listed_for_space_stays_listed_while_the_disk_is_full`):
+  their scene is this case with a full disk, and their texts say what
+  they held before. No judge of the simulator changed.
+- After the branches below it merged (main e4cde5a, in this branch;
+  the code under test is that of the set's head, the merges since
+  brought documents and one test's assertion), on the test machine:
+  fmt and clippy clean, core 1,085 passed (6 ignored), the cut matrix
+  among them, the simulator's tests with the model all passed, quick 0
+  to 199, 0 failed, no difference from its list. A fresh range, 153000
+  to 153399: 0 of 400 fail. Main run beside it (ec4af49 then) failed
+  one, 153150, which is E93's fault (an engine-named file below an
+  ignored folder), merged since.
+- The second reader did not approve it
+  (docs/reviews/2026-12-16-engine-folder-keeps-name.md, answered beside
+  it), with two findings, both fixed at causes that were there before
+  this branch and that its scenes were the first to reach. A folder's
+  "cannot be read" listing was ended only by the run that remembered
+  the refusal, so after a start it stood for good where the folder
+  had no plan of its own: the read that succeeds now ends the listing
+  it finds. And the looks' listing of a folder (since the review of
+  the looks) was made by transfers' steps ahead of batches about other
+  items in the folder: it now waits for every batch committed (I11).
+  The reader's scene is the cut matrix's seventeenth; the two-device
+  scenario is a named regression with its `expect` lines. With either
+  fix out the matrix fails (and the named test, or the scenario's
+  I11). For the reviewer of the simulator: one scenario added
+  (`regressions/e95-two-devices-put-folders-in-place-of-a-file-hearth-edited`);
+  no judge changed. The test kit gained `FakeRemote::client_write_at`
+  (a file written on Hearth with a real modification time).
+- Re-read and approved at 6971dd6, merged: review in
+  docs/reviews/2026-12-16-engine-folder-keeps-name.md (the re-reading's
+  runs at its end), answers beside it.
+
 ## 2026-12-15: listed below what the device leaves out (branch engine-listed-below, on engine-looks)
 
 The seeds of 90000 to 93999 that the hand-over left unread are classed

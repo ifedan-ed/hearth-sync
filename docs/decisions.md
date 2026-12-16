@@ -2,6 +2,48 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-15: a folder put in place of a file Hearth edited keeps the name (the lead's ruling; seeds 90343 and 91805; branch engine-folder-keeps-name)
+
+The case: a file is synced; it is edited on Hearth; on the device,
+before that edit is seen, the person deletes the file and makes a
+folder of the same name. The engine renamed the person's folder to a
+conflict copy's name and let Hearth's file keep the name. The model
+expected the reverse.
+
+The ruling: the written plan is followed. A retype is a delete of the
+base node and a creation at the same name (Hearth docs/sync.md 3.5).
+The delete meets Hearth's edit, and the edit wins (row E): Hearth's file
+stays. The creation then meets it at one name, and for a file and a
+folder the folder keeps the name, the file becoming a conflict copy on
+its own side and syncing under that name (3.5, creations, "file and
+folder"). R11 says how when the file is Hearth's: a rename on Hearth by
+the device that meets the clash, conditional on the file's etag, so
+Hearth's edit is kept whole under the conflict copy's name. The model
+was right.
+
+In the engine (`Planner::folder_put_in_place_of_hearths_file`, asked in
+`check_local_target` for the file and in `check_remote_target` for the
+folder): the file that comes back to a name the person's new folder
+holds steps aside on Hearth (`aside_on_hearth`, the operation R11
+already had for a file new on Hearth), and the folder waits for that
+rename, then is made on Hearth under its name.
+
+What stands beside it:
+
+- The ruling on seed 21452 (2026-12-04, below): where the mount's rights
+  refuse the rename of Hearth's file, the file keeps its name and the
+  folder steps aside on the device. The new rule is asked only where
+  the mount allows the rename.
+- A file the person replaced with a folder that Hearth did not edit is
+  deleted on Hearth by the ordinary row, and the folder is made: no
+  clash, as before.
+- Nothing is removed on either side by this rule: one rename on Hearth
+  with its condition, one download.
+
+Tests: crates/core/src/tests/e95_folder_in_place_of_an_edited_file.rs
+(both seeds' scenes; ext4's, APFS's and NTFS's rules; the folder empty
+and not). Both shrunk seeds are archived `fixed`.
+
 ## 2026-12-15: one answer to what a read holds at a name (branch engine-looks)
 
 A look before a write asks the disk about one name (`stat`); a read

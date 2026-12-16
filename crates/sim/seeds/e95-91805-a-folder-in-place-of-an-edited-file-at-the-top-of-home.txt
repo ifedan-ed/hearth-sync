@@ -1,0 +1,15 @@
+# found: quick seed 91805 (fresh range 90000-93999, model generator, shrunk), on main 478b5df: a file edited on Hearth while the device's person replaces it with a folder of the same name; the folder was renamed to a conflict copy's name and Hearth's file kept the name.
+# fixed: E95, the ruling of 2026-12-15 (docs/decisions.md, docs/sim-findings.md); the regression tests of e95_folder_in_place_of_an_edited_file.rs.
+# status: fixed
+hearth-sync-scenario 2
+seed 91805
+device "Lap" apfs +3600
+---
+web create "p0" c10
+settle
+"Lap" rename "p0" "ZERO\u{200b}WIDTH"
+settle
+fault "Lap" offline
+web edit "ZERO\u{200b}WIDTH" c23
+"Lap" retype "ZERO\u{200b}WIDTH" c24
+
