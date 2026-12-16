@@ -2,6 +2,63 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: listed below what the device leaves out (branch engine-listed-below, on engine-looks)
+
+The seeds of 90000 to 93999 that the hand-over left unread are classed
+(docs/sim-findings.md, "The seeds of 90000 to 93999 not read before"):
+91527 fixed as E92 (branch engine-listings), 90132, 90133 and 90935
+here (E93, E94, E97), 90343 and 91805 one question for a
+ruling, 90757, 91100, 91405 and 91871 the model's, 91809 and 90556 the
+world judge's own, 90166 the contract's stated limit (a restore the
+guard never finds). Built against the contract at the `CONTRACT` pin
+(unchanged). No public type of the core changed.
+
+- E93 (quick seed 90132): an entry on Hearth bearing one of the
+  engine's names, in a folder the device ignores, was listed
+  `engine_name`. Hearth's side of an entry is now left out with an
+  ignored folder above it before its own name is judged
+  (`Planner::remote_filtered`). Regression test
+  `e93_an_engine_named_file_below_an_ignored_folder_is_not_listed`
+  (ext4's, APFS's and NTFS's rules; a file of that name where the
+  device does sync is still listed). The shrunk seed is archived
+  `fixed` and passes with the model (it fails on main 478b5df with
+  the listing); core 1,075 passed, 6 ignored. Clippy, fmt and the
+  simulator's sets run with the branch's set.
+- E94 (quick seed 90133): a folder of the person's at the top of
+  home, listed `e2ee_required`, stayed listed so when a mount came to
+  its place. The policy's hold in `Planner::mkdir_remote` no longer
+  applies at a pending mount's place, so the ordinary rule lists the
+  folder `mount_place_taken`. Regression test
+  `e94_a_refused_top_folder_at_a_place_a_mount_takes_is_listed_for_the_mount`
+  (fails before the fix, listed `e2ee_required`; the 12 tests of the
+  policy pass). The shrunk seed is archived `fixed`.
+- E97 (quick seed 90935): a second spelling inside a folder listed
+  `e2ee_required` was listed `name_clash` beside it. The listings by
+  path below such a folder now follow the folder's listing
+  (`Engine::path_listings_follow_a_policy_listing`, asked of every
+  batch in `commit`): they go when the folder is listed, the reads hold
+  them back while it is (`below_a_folder_listed_for_the_policy`), and
+  the folder is read through again when its listing ends, so that they
+  are said then. Regression test
+  `e97_a_second_spelling_below_a_refused_top_folder_is_not_listed_on_its_own`
+  (NTFS's rules; before and after the policy lifts). The shrunk seed
+  is archived `fixed` and passes with the model; core 1,077 passed.
+  The listings' family of 90000 to 93999 has no open seed left.
+- After the branches below it merged (main fd210f7, in this branch;
+  the code under test is that of 581a778, the merges since brought
+  one test's assertion and documents), on the test machine: fmt and
+  clippy clean, core 1,083 passed (6 ignored), the cut matrix among
+  them, the simulator's tests with the model all passed, quick 0 to
+  199, 0 failed, no difference from its list. A fresh range, 152000
+  to 152399: 4 of 400 fail (152035, 152119, 152146, 152203), the same
+  four with the same findings on main run beside it (main ec4af49
+  then, before the looks merged: 182,321 engine steps there, 183,187
+  here; main fd210f7 is run on the range again for the totals). Older,
+  not classed; 152203 is the model's I1.
+- Reviewed and approved (docs/reviews/2026-12-16-engine-listed-below.md;
+  the reader's fresh range 171000 to 171399 fails the same two seeds as
+  main fd210f7, with the same lines); merged.
+
 ## 2026-12-15: one answer to what a read holds at a name (branch engine-looks, on engine-listings)
 
 The plan's third piece (docs/plans/engine-reliable.md,

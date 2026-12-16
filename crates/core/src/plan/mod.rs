@@ -1258,6 +1258,20 @@ impl<'a> Planner<'a> {
         }) {
             return Ok(Some(Filtered::InsideEngineName));
         }
+        // A folder above that the ignore rules leave out leaves this entry
+        // out with it, whatever its own name: nothing below an ignored
+        // folder is synced, so nothing there is listed either (R16). An
+        // entry bearing one of the engine's names in such a folder was
+        // listed `engine_name`, a listing inside what the device ignores
+        // (E93, the simulator's seed 90132: `.DS_Store/n2.hearthtmp`).
+        if let Some(above) = &parts
+            && !above.is_empty()
+        {
+            let refs: Vec<&str> = above.iter().map(String::as_str).collect();
+            if self.ignore.is_ignored(&refs, true) {
+                return Ok(Some(Filtered::Ignored));
+            }
+        }
         if self.engine_names.matches(&r.name, pn == self.root) {
             return Ok(Some(Filtered::EngineName));
         }
@@ -3181,12 +3195,20 @@ impl<'a> Planner<'a> {
         // Hearth refuses: that refusal wins, and is what is listed
         // (`check_remote_target`; the lead's ruling on seed 23595, renamed
         // to `.htaccess` after its making was refused for the policy).
+        //
+        // Nor does it stay when a mount has since come to that place: the
+        // folder is then the person's own at a mount's place, which is
+        // what keeps it from syncing now and what is listed
+        // (`check_remote_target`, the rulings on E49 and E62). Left
+        // listed for the policy, it said a reason that was no longer the
+        // true one (E94, the simulator's seed 90133; I10).
         if self.problems.get(&rec.node) == Some(&ProblemKind::E2eeRequired)
             && place.parent == Some(self.root)
             && rec
                 .local
                 .as_ref()
                 .is_none_or(|l| remote_refusal(&l.name, self.name_bytes_max).is_none())
+            && !self.at_a_pending_mount_place(&place)?
         {
             return Ok(Decision::NotReady);
         }
@@ -4827,6 +4849,16 @@ impl<'a> Planner<'a> {
     /// `pending_mount_places` names).
     fn mount_folder_stands_elsewhere(&self, root: NodeId) -> StoreResult<bool> {
         Ok(self.store.node(root)?.is_some_and(|r| r.local.is_some()))
+    }
+
+    /// Whether a place on Hearth is the place of a mount whose folder the
+    /// device does not hold there yet (`pending_mount_places`).
+    fn at_a_pending_mount_place(&self, place: &Place) -> StoreResult<bool> {
+        let name = to_nfc(&place.name);
+        Ok(self
+            .pending_mount_places()?
+            .into_iter()
+            .any(|(dir, n, _)| Some(dir) == place.parent && n == name))
     }
 
     /// The places on disk of the mounts whose root is not at its place on
