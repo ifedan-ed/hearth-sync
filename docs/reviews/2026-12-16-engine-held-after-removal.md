@@ -126,3 +126,85 @@ person's folder made. Both matrices on the branch and on main.
 6. The block reads the store row of every freed node (`store.node`), a
    lookup per item below a removed mount's folder, once per such read.
    No budget is touched.
+
+## Re-reading at 073d7b8 (2026-12-16)
+
+The answers (docs/reviews/2026-12-16-engine-held-after-removal-answers.md)
+read against the diff 0c1efab..073d7b8 (main 8741582 merged in).
+Verdict: not approved. Findings 1 and 2 are done as asked, but the
+third place that drops a mount's pictures, the one the decision leaves
+out on purpose, reaches the same delete (finding 7).
+
+- Finding 1: `drop_bases_of_other_mounts_items` is the one function,
+  called by the E70 path of `scan_folder` and by
+  `forget_removed_folder_of_returned_mount`; the regression test is P9's
+  scene and passes.
+- Finding 2: both effects are in the decision and in progress, accepted
+  by the lead.
+
+### Runs at 073d7b8 (the bench machine, the bench runner)
+
+- fmt clean; clippy for the workspace and for the simulator with the
+  model clean.
+- `cargo test -p hearth-sync-core`: 1,089 passed, 6 ignored (285 s), the
+  cut matrices and the three E100 tests among them.
+- `cargo test --release -p hearth-sync-sim --features model`: all
+  passed. Named set: 1 of 2,567 failed, the one listed, 0 differences.
+  Quick 0 to 199: 0 of 200, 0 differences. Archive: passed.
+- The reader's fresh range, 185000 to 185399: 3 of 400 fail (185119,
+  185295, 185337); main 8741582 beside it fails the same three with the
+  same lines, engine steps (195,360) and requests (94,461). Not classed
+  here.
+
+### Probes at 073d7b8 (scratch, not committed; the branch and main)
+
+Each starts from a synced home file `h.txt`, a share `Team` and a share
+`Club` whose folder the person replaced with one of their own (held,
+listed `mount_place_taken`); `h.txt` is moved into `Team` and the move
+journalled.
+
+| | Scene | Path | Branch | Main |
+|---|---|---|---|---|
+| A | `Team` leaves (read); the person carries `h.txt` into the held `Club` folder and removes `Team`; one read | a mount that left (`note_root_absent`) | `delete_file`; the device holds the file only in `Club`, listed | the same |
+| B | `Team` present; the file carried into `Club`, `Team` removed | a present mount gone (no pictures dropped) | the journalled `move` goes out: the file lands in the share on Hearth, the device has it only in `Club` | the same |
+| C | as B, and the person's own folder made at `Team` | E70 (the function) | nothing sent; Hearth's `h.txt` comes down again (the accepted limit) | `delete_file` |
+| D | `Team` leaves; folder replaced with the file in it | a mount that left, E70 | the new folder is home's: made on Hearth with the file; `h.txt` kept (twice, nothing lost) | `make_folder`, `create_file`, `delete_file` (a move) |
+| E | the reader's order, then a start before the first read | E70 | nothing sent; `h.txt` kept | `delete_file` |
+
+A with `drop_bases_of_other_mounts_items(root, &removed, batch)` added
+in the left branch of `note_root_absent`, after its pictures are
+dropped: nothing sent, `h.txt` kept on Hearth and brought down; the
+other four probes unchanged.
+
+The other places that drop pictures were read again: the gone path of
+a present mount stops at the mount's folder and keeps every picture
+below it (B: no drop, but see note 8); a retype's
+`remove_local_subtree` stops at a mount's folder the same way;
+`Engine::forget` drops every picture and every base of the old root;
+the start's rebuild drops pictures of a root that is not ours. None of
+those drops a picture of another mount's item while its base stays.
+
+### Findings
+
+7. Required. A mount that left drops the pictures below its folder in
+   `note_root_absent` (the folder found gone), and an item of another
+   mount among them keeps its base: probe A sends `delete_file` for the
+   home file while the device holds it only in another held folder
+   (the person carried it there, then removed the left share's folder,
+   before one read). This is not R6's rule about a file moved into a
+   left share's folder: the file was no longer there. Without the
+   removal of `Team` the read follows the file into `Club` and holds
+   it. Wanted: the function called there too, a regression test of
+   A's scene, and the decision's sentence "A mount that left is not
+   such a place" made true (three places, R6's own deletion of a file
+   still in a left share's folder unchanged).
+8. Note, for the lead, not this branch's (the same on main): probe B
+   sends the journalled move into a share whose folder the person
+   removed, after they carried the file into a held folder of home. It
+   is the fault of note 5 reached without any cut: the step that sends
+   the move does not ask whether the file still stands where the move
+   was planned from. The branch of its own the answers name should take
+   B's scene too.
+9. Note: in docs/decisions.md the merge of main left the heading of
+   2026-12-15 ("a folder put in place of a file Hearth edited keeps the
+   name") directly after E100's last bullet, with no blank line.
