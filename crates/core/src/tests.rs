@@ -14,6 +14,7 @@ mod cut_matrix;
 mod delta_review;
 mod delta_review4;
 mod delta_review5;
+mod e100_moved_into_own_folder_at_a_removed_shares_place;
 mod e101_unreadable_folder_removed;
 mod e30;
 mod e36;

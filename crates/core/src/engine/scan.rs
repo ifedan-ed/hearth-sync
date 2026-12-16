@@ -369,6 +369,14 @@ impl<S: Store> Engine<S> {
         for c in self.store.local_children(root)? {
             all &= self.remove_local_subtree(c, batch, &mut removed)?;
         }
+        // An item of another mount among them (one the person had moved
+        // into the share, its move not yet on Hearth, and carried
+        // elsewhere before they removed this folder) keeps no base
+        // either: with no picture it read as deleted by the person, and
+        // its delete went to Hearth (the second reading of E100, finding
+        // 7). The mount's own nodes are not such items: the store still
+        // has them in the mount that left here, the batch not written.
+        self.drop_bases_of_other_mounts_items(root, &removed, batch)?;
         // A mount's folder inside it keeps its picture (its own mount
         // decides it), and then so does this one, above it.
         if all && self.store.node(root)?.is_some_and(|r| r.local.is_some()) {
@@ -1066,6 +1074,7 @@ impl<S: Store> Engine<S> {
                 // its folder, also after a start (the planner's
                 // `root_absent`).
                 if Some(x) != self.root {
+                    let before: BTreeSet<NodeId> = freed.clone();
                     let mut all = true;
                     for c in self.store.local_children(x)? {
                         all &= self.remove_local_subtree(c, &mut batch, &mut freed)?;
@@ -1075,6 +1084,8 @@ impl<S: Store> Engine<S> {
                     }
                     self.note_root_absent(x, &mut batch)?;
                     seen.insert(x);
+                    let freed_here: BTreeSet<NodeId> = freed.difference(&before).copied().collect();
+                    self.drop_bases_of_other_mounts_items(x, &freed_here, &mut batch)?;
                 }
                 continue;
             }
@@ -1902,12 +1913,57 @@ impl<S: Store> Engine<S> {
         for c in self.store.local_children(root)? {
             all &= self.remove_local_subtree(c, batch, &mut removed)?;
         }
+        // The same doubt as at the read that finds the folder gone (E100):
+        // an item of another mount among them keeps no base either.
+        self.drop_bases_of_other_mounts_items(root, &removed, batch)?;
         // A mount's folder inside it keeps its picture (its own mount
         // decides it), and then so does this one, above it.
         if all && self.store.node(root)?.is_some_and(|r| r.local.is_some()) {
             batch.push(Write::DelLocal(root));
         }
         batch.push(Write::MarkDirty(root));
+        Ok(())
+    }
+
+    /// The pictures of what stood in the folder of the mount `root` have
+    /// just been dropped (`freed`), because that folder is gone from the
+    /// disk: the base goes too for every item among them that is not the
+    /// mount's own (an item of another mount that the person had moved
+    /// in, its move not yet on Hearth).
+    ///
+    /// Such an item is not covered by the mount's base, and with its
+    /// picture gone it would read as deleted by the person and be deleted
+    /// on Hearth, which nobody asked (E100). Whether the person deleted
+    /// it with the folder or carried it elsewhere, the drop cannot know,
+    /// so its base goes with its picture: Hearth's entry is then one the
+    /// device does not have, and comes down again at its place (the safe
+    /// side of that doubt, as after a lost database, R13). If the item
+    /// stands elsewhere on the disk, the read of that place finds it as
+    /// the person's new item.
+    ///
+    /// The one function for the three places that drop a mount's
+    /// pictures for a folder gone: the read that finds it gone or
+    /// replaced (the E70 path of `scan_folder`), a mount come back whose
+    /// folder was removed meanwhile
+    /// (`forget_removed_folder_of_returned_mount`; the review of E100,
+    /// finding 1: there the delete still went out), and a mount that left
+    /// whose folder is found gone (`note_root_absent`; its second
+    /// reading, finding 7: the same).
+    fn drop_bases_of_other_mounts_items(
+        &self,
+        root: NodeId,
+        freed: &BTreeSet<NodeId>,
+        batch: &mut Vec<Write>,
+    ) -> EngineResult<()> {
+        let mount = self.store.node(root)?.map(|r| r.mount);
+        for n in freed {
+            if let Some(rec) = self.store.node(*n)?
+                && Some(&rec.mount) != mount.as_ref()
+                && rec.synced.is_some()
+            {
+                batch.push(Write::DelSynced(*n));
+            }
+        }
         Ok(())
     }
 

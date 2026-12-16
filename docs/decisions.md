@@ -2,6 +2,65 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-16: an item of another mount that goes with a removed share's folder is brought back, not deleted (E100, branch engine-held-after-removal)
+
+When a read finds another folder standing where a share's folder was
+(E70: the person removed the share's folder and made their own), it
+lets go of every picture below the share's folder. The share's own
+items are protected by the mount's base: the mount reads as missing on
+the disk, nothing of it as deleted. An item of another mount that the
+person had moved in, its move not yet on Hearth, had no such
+protection: without a picture it read as deleted by the person, and its
+delete went to Hearth.
+
+- Such an item loses its base together with its picture. Hearth's
+  entry is then, for this device, an entry it does not have: it comes
+  down again at its place. Whether the person deleted the item with
+  the folder or carried it elsewhere is not known to the read that
+  drops the pictures; bringing a file back is the safe side of that
+  doubt, the one the plan takes after a lost database (R13).
+- If the item stands elsewhere on the disk (in the person's own folder
+  at the share's place, say), the read of that place finds it as the
+  person's, held or synced by that place's rules. The device may then
+  hold the content twice.
+- Known limit, accepted by the lead (2026-12-16): the device may hold
+  the content twice, in home again and where the person put it. The
+  held-folder ruling A, point 1, has such a file wait in the held
+  folder with Hearth's entry not downloaded again; that outcome needs
+  the item followed by its number to where it stands, which means the
+  dropped picture, or the number, kept in the store across reads and
+  across a start. Later work (Hearth's docs/todo.md has the line). A
+  duplicate is far better than a delete: nothing is deleted on Hearth
+  and nothing is lost. The order of events that meets it (a move into
+  a share, the file taken out, the folder removed, another made and
+  the file put in, all between two reads) is rare.
+- Two more effects of the same doubt (the review of E100, finding 2),
+  both safe, both different from what the engine did before, and both
+  accepted by the lead as known limits (2026-12-16; nothing is lost):
+  - A file the person carried out of the share's folder to another
+    folder of home before the read goes up at its new place as a new
+    file, and Hearth's entry at the old place is kept: Hearth and the
+    device then hold it twice. Before, it was a delete and a creation,
+    which is the person's move. The read cannot tell this carry from
+    the file put into the held folder, so both get the safe side.
+  - A file the person deleted together with the share's folder comes
+    back in home. Deleting it again reaches Hearth: dropping the base
+    never stops a delete the person makes after the read that dropped
+    it.
+- The base is dropped at the three places that let go of a mount's
+  pictures because its folder is gone, through one function
+  (`drop_bases_of_other_mounts_items`): the read that finds the folder
+  gone or replaced, a mount come back whose folder was removed
+  meanwhile (`forget_removed_folder_of_returned_mount`), and a mount
+  that left whose folder is found gone (`note_root_absent`: the person
+  had carried the file elsewhere and then removed the left share's
+  folder, before one read). What happens to a file still standing in
+  a left share's folder is another matter, R6's, and is not changed
+  on this branch (the lead ruled on it on 2026-12-16; branch
+  engine-departed-folder-holds).
+- Rejected: leaving the item unplanned with a listing of its own. The
+  listing would have no end the person could bring about: the item is
+  not on the device to be deleted or moved.
 ## 2026-12-16: a file held in the window whose folder has gone goes to the nearest folder above, and only then to `recovered/` (E96's review, findings 1 and 2; changes the entry below)
 
 The entry below sent the file straight to `recovered/`. What the person

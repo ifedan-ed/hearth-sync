@@ -2,6 +2,121 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-16: E100 after its review (branch engine-held-after-removal)
+
+Approved by its second reader at the third reading, on the head with
+main e05760f merged in (docs/reviews/2026-12-16-engine-held-after-removal.md,
+"Third reading"): the sets as listed; the reader's fresh ranges 186000
+to 186399 and 187000 to 187399 fail the same seeds as main; merged.
+
+The review is docs/reviews/2026-12-16-engine-held-after-removal.md, the
+answers docs/reviews/2026-12-16-engine-held-after-removal-answers.md.
+
+- Finding 1: the same delete went out by the other place that drops a
+  mount's pictures for a folder gone, a mount come back
+  (`forget_removed_folder_of_returned_mount`). Both places now drop
+  the base of another mount's items through one function
+  (`drop_bases_of_other_mounts_items`, crates/core/src/engine/scan.rs).
+  Regression test
+  `e100_the_same_when_the_share_leaves_and_returns_before_any_read`
+  (without the fix `delete_file` goes to Hearth).
+- Finding 2: docs/decisions.md names the two further effects, both
+  safe and both different from before (a file carried to another
+  folder of home ends twice on Hearth and on the device; a file
+  deleted with the folder comes back, and a second delete reaches
+  Hearth). Accepted by the lead as known limits (2026-12-16).
+- The review's note 5 (the same on main), read: a journalled move
+  into a share that still goes out after the person replaced the
+  share's folder with their own, when a call of the disk fails and
+  nothing is told before the retry, is a real fault (a file in the
+  person's own folder sent into the share, I3). Not this branch's: to
+  be fixed on a branch of its own with the reader's two scenes in the
+  cut matrix. The two listing differences beside it (a file listed
+  `stuck` where the folder's `mount_place_taken` is meant; that
+  listing missing at the end) are I10 faults of the same scenes, to be
+  read with it.
+- The second reading's finding 7: the third place that drops a
+  mount's pictures, a mount that left whose folder is found gone
+  (`note_root_absent`), sent the same delete. It calls the one
+  function too. Regression test
+  `e100_the_same_when_a_share_that_left_has_its_folder_removed`
+  (without the call `delete_file` goes to Hearth). Its note 8 (a
+  journalled move sent after the file was carried on and the share's
+  folder removed, no cut needed) is a test on E102's branch, where the
+  guard stops it.
+- The same set again with main e05760f (E103) merged in: fmt and
+  clippy clean, core 1,101 passed (6 ignored), the simulator's tests
+  with the model all passed, quick 0 to 199: 0 failed. A fresh range,
+  162000 to 162399: 6 of 400 fail (162093, 162186, 162196, 162197,
+  162230, 162371), the same six with the same lines and totals on main
+  e05760f beside it (193,722 engine steps, 94,685 requests). Not
+  classed yet; 162230 is the world's I1 and is read first.
+- The set on the head that answers the second reading, with main
+  954c0b7 merged in: fmt and clippy clean, core 1,100 passed (6
+  ignored), the simulator's tests with the model all passed, quick 0
+  to 199: 0 failed. A fresh range, 161000 to 161399: 1 of 400 fails
+  (161087, the model's I1), the same one with the same line and totals
+  on main 954c0b7 beside it (192,305 engine steps, 91,841 requests).
+- The set on the answered head with main 8741582 merged in, on the
+  test machine: fmt and clippy clean, core 1,089 passed (6 ignored),
+  the simulator's tests with the model all passed, quick 0 to 199: 0
+  failed, no difference from its list. A fresh range, 159000 to
+  159399: 4 of 400 fail (159023, 159033, 159254, 159277), the same
+  four with the same lines on main 8741582 run beside it and the same
+  totals (191,278 engine steps, 91,357 requests). Not classed; two of
+  them (159023, 159033) are failures of the run itself, to be read
+  first.
+
+## 2026-12-16: E100, a home file that went with a removed share's folder is not deleted on Hearth (branch engine-held-after-removal, off main)
+
+The edge E98's reader found (its note 8), judged against the plan at the
+coordinator's word. Built against the contract at the `CONTRACT` pin
+(unchanged). No public type of the core changed.
+
+- The rule. A folder of the person's own at a mount's place is theirs,
+  listed `mount_place_taken`, sending nothing (the rulings on E49, E62
+  and of 2026-12-02), and a synced file moved into such a held folder
+  waits with it, Hearth's entry staying where it is (the held-folder
+  ruling A, point 1). The device must not delete the file from home on
+  Hearth; the plan and the coordinator's leaning agree.
+- What happened. In the plain order (the share's folder removed, the
+  person's folder made, then the file moved in) the engine already
+  held the file with the folder (the first test passes on main). In
+  the reader's order it deleted it on Hearth: the file was first moved
+  into the share while the share's folder stood, so its picture was
+  below that folder; then, before any read, the person took it out,
+  removed the share's folder, made their own at the place and put the
+  file in it. The read above found another folder at the share's name
+  (E70) and let go of every picture below the share's folder. The
+  share's own items are covered by the mount's base; the home file
+  was not, and with no picture it read as deleted by the person.
+- The fix (docs/decisions.md): an item of another mount whose picture
+  goes with a removed mount's folder loses its base with it
+  (`scan_folder`, crates/core/src/engine/scan.rs). Hearth's entry is
+  then one the device does not have and comes down again at its place;
+  the file in the person's folder is read there as theirs, held with
+  the folder. Nothing is deleted, moved or made on Hearth.
+- Where this stops short of ruling A (accepted by the lead as a known
+  limit, 2026-12-16; docs/decisions.md and Hearth's docs/todo.md): the
+  ruling has the moved file wait in the held folder with Hearth's
+  entry "not downloaded again". Here the read that drops the pictures
+  cannot know where the file went, so Hearth's file is brought down
+  again in home and the device holds it twice (once in home, once in
+  the person's folder). Following the file by its number into the held
+  folder would need the dropped picture kept across reads and starts;
+  not built.
+- Regression tests:
+  crates/core/src/tests/e100_moved_into_own_folder_at_a_removed_shares_place.rs
+  (the plain order; and the reader's, which fails on main with
+  `delete_file` sent). Core 1,085 passed, 6 ignored.
+- On the test machine (main e4cde5a merged in): fmt and clippy clean,
+  core 1,085 passed (6 ignored), the cut matrix among them, the
+  simulator's tests with the model all passed, quick 0 to 199, 0
+  failed, no difference from its list. A fresh range, 155000 to
+  155399: 3 of 400 fail (155008, 155039, 155103), the same three with
+  the same findings, engine steps (198,906) and requests on main
+  e4cde5a run beside it. Older, not classed.
+- Not merged: it waits for its second reader.
 ## 2026-12-16: E103, the engine stopped when the other member of an interrupted swap was deleted (branch engine-node-removed-under-op, off main)
 
 Merged after its review, docs/reviews/2026-12-16-engine-node-removed-under-op.md:
