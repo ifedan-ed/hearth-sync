@@ -25,6 +25,37 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## Seed 159033, a device that stops syncing (2026-12-16): E103
+
+- E103, seed 159033 (the run itself fails: one device stops; on main
+  too; shrunk 109 to 19 ops, archived `fixed`). On a device two files
+  in one folder trade names. The device sends that to Hearth as moves
+  through a transient name; Hearth refuses the second move and then
+  the move back (here because the person, meanwhile, put a folder in
+  place of one of the two files, and it reached Hearth first), so one
+  file stays on Hearth under the transient name, listed
+  `swap_interrupted`. The person's delete of the other file is then
+  carried out on Hearth, and at that moment the device stops with an
+  error of its own database and syncs nothing more, also after a
+  restart. Nothing is lost on Hearth or on the disk; the device simply
+  no longer syncs. Fixed: the device goes on, the deleted file is gone
+  from Hearth, the other file takes the name the person gave it, and
+  nothing stays under a transient name. Regression test
+  `e103_the_other_member_of_an_interrupted_swap_deleted_does_not_stop_the_engine`.
+- 159023 of the same range (the run itself fails; 1 op). A person
+  deletes the folder `.hearthsync` in the sync root. The device pauses
+  and asks about its root, as it must, and the scenario has nobody
+  answer. Not the device's: the generator makes a scenario that cannot
+  settle. To be fixed in the simulator's generator.
+
+## Still to class (2026-12-16)
+
+From the readers' and the sets' fresh ranges, each failing on main
+too: 174121, 174148, 174181, 161087 (the model alone, I1), 188661,
+188715, 188767, 187425, 157143 (shrunk to 19 ops, not traced), and the
+six of 158000 to 158399 (158095, 158145, 158177, 158241, 158285,
+158366).
+
 ## The seeds of 90000 to 93999 not read before, classed (2026-12-15, branch engine-looks)
 
 From the replays of the shrunk scenarios (on main 478b5df; logs with

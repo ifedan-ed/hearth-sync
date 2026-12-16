@@ -1,0 +1,27 @@
+# found: quick seed 159033 (fresh range 159000-159399, simulator generator, shrunk), on main 8741582: two files trade names on a device; Hearth refuses the circle half way and its way back; the person replaces the other file with a folder; the engine stopped on its store ("removed while an operation acts on it").
+# fixed: E103 (docs/progress.md); the regression test e103_the_other_member_of_an_interrupted_swap_deleted_does_not_stop_the_engine.
+# status: fixed
+hearth-sync-scenario 2
+seed 159033
+device "Lap" apfs +46800
+device "Desk" ext4 +0
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "d2/f3.txt" c1
+web create "d1/f4.txt" c2
+web create "d1/f5.txt" c3
+settle
+fault "Lap" offline
+fault "Desk" offline
+"Desk" create "d2/p8" c4
+"Desk" create "d2/p9" c5
+web create "d2/kk" c6
+web edit "d2/f3.txt" c7
+web edit "d2/f3.txt" c8
+fault "Lap" offline
+"Lap" rename "d1/f4.txt" "d1/swap-c9"
+"Lap" rename "d1/f5.txt" "d1/f4.txt"
+"Lap" rename "d1/swap-c9" "d1/f5.txt"
+fault "Lap" online
+"Lap" retype "d1/f4.txt" c10

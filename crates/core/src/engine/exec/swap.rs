@@ -676,11 +676,7 @@ impl<S: Store> Engine<S> {
             self.feed_round_before_planning(op.node, &mut b)?;
             return Ok(Outcome::Done(b));
         }
-        let mut op = op.clone();
-        op.state = OpState::Interrupted;
-        op.attempt = 0;
-        op.next_try_ns = None;
-        b.push(Write::PutOp(op.clone()));
+        let op = self.interrupted_keeping_its_first_member(op, &members[0], &mut b);
         b.push(
             self.problem_write(
                 Subject::Node(op.node),
@@ -692,6 +688,42 @@ impl<S: Store> Engine<S> {
             )?,
         );
         Ok(Outcome::Continue(b))
+    }
+
+    /// The operation that holds an interrupted circle's first member
+    /// alone (point 6), in place of `op`: a new row with that one member,
+    /// written into `b` with the removal of `op` and of all its member
+    /// rows.
+    ///
+    /// The other members are planned on their own from here on
+    /// (`nodes_in_flight`), so they must not stay written down as members
+    /// of anything. Left in the store under the interrupted operation,
+    /// they were still "acted on" for the store: when one of them was
+    /// then deleted by the person and its node was to be removed, the
+    /// store refused the batch ("removed while an operation acts on it")
+    /// and the engine stopped, syncing nothing more (E103, the
+    /// simulator's seed 159033). The rows of the others also named their
+    /// mounts among those the kept member's move reads
+    /// (`mounts_a_write_reads`).
+    pub(in crate::engine) fn interrupted_keeping_its_first_member(
+        &mut self,
+        op: &OpRow,
+        first: &SwapMemberRow,
+        b: &mut Vec<Write>,
+    ) -> OpRow {
+        self.runtime.remove(&op.id);
+        let mut kept = op.clone();
+        kept.id = self.alloc_op();
+        kept.state = OpState::Interrupted;
+        kept.attempt = 0;
+        kept.next_try_ns = None;
+        let mut member = first.clone();
+        member.op = kept.id;
+        member.ord = 0;
+        b.push(Write::DelOp(op.id));
+        b.push(Write::PutOp(kept.clone()));
+        b.push(Write::PutSwapMember(member));
+        kept
     }
 
     /// An interrupted circle's first member (point 6): moved by its
