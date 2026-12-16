@@ -42,8 +42,28 @@ changed.
 - The matrix's uncut run now counts the disk's calls from after the
   change: a rename by the person in a scene's change is a call too,
   and was taken for one of the engine's to cut (never met).
-- Core 1,101 passed (6 ignored) before the two tests were added. The
-  set is to run when the branches below are merged.
+- The set, on the test machine, with main 5b2be38 merged in: fmt and
+  clippy clean, core 1,104 passed (6 ignored) with the cut matrices,
+  the simulator's tests with the model all passed, quick 0 to 199: 0
+  failed, no difference from its list. A fresh range, 163000 to
+  163399: 7 of 400 fail; six are main's with the same lines (163001,
+  163041, 163097, 163203, 163253, 163305), and one is not main's:
+  163371, the model alone ("no second upload of a content whose first
+  upload was answered"; the world and the engine's own judge pass).
+  Read: the guard never fires in that seed. With the guard made to
+  look at the disk and never drop anything, the seed fails the same
+  way, step for step. The guard's looks are calls of the disk, the
+  scenario's faults are numbered by such calls, and the scenario's
+  crash now falls between an upload's answer and its record; the
+  engine then sends the upload again, as main does whenever a crash
+  falls there. So it is main's behaviour reached by another timing,
+  and the model's finding to class, not an operation this branch
+  drops. The simulator's tests, quick and the fresh range ran before
+  one format hunk and the move of one check into a function of its
+  own (for a function's length); fmt, clippy and the core ran again
+  after them. The totals differ from main's (186,635 engine steps and
+  88,496 requests here, 186,649 and 88,493 there), not traced seed by
+  seed.
 
 ## 2026-12-16: E100 after its review (branch engine-held-after-removal)
 
