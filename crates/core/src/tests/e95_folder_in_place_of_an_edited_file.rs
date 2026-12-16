@@ -155,9 +155,7 @@ fn e95_the_folder_listed_as_not_readable_before_a_start_is_read_and_keeps_the_na
         "the folder has the name on Hearth"
     );
     assert_eq!(
-        w.remote
-            .read_path(&["d1", "f8.txt", "new.txt"])
-            .as_deref(),
+        w.remote.read_path(&["d1", "f8.txt", "new.txt"]).as_deref(),
         Some(&b"the person's new file"[..])
     );
     assert_nothing_lost(&w, &[b"edited on Hearth"]);

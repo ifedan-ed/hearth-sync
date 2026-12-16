@@ -1202,11 +1202,6 @@ impl FakeRemote {
         cur
     }
 
-    /// Writes a file at a path (creating folders), as another device.
-    ///
-    /// # Panics
-    ///
-    /// When the path is empty, or a folder on it is a file.
     /// Another client replaces the content of the file at `path`, which
     /// is there, and gives it the modification time `mtime_us` (a real
     /// one: `client_write` dates its files in 1970, which the engine
@@ -1220,6 +1215,11 @@ impl FakeRemote {
         self.set_content(id, body, mtime_us);
     }
 
+    /// Writes a file at a path (creating folders), as another device.
+    ///
+    /// # Panics
+    ///
+    /// When the path is empty, or a folder on it is a file.
     pub fn client_write(&mut self, path: &[&str], body: &[u8]) {
         let (name, dirs) = path.split_last().expect("a path");
         let parent = self.folder_at(dirs);
