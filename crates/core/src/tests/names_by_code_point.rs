@@ -265,7 +265,11 @@ fn a_name_left_that_no_spelling_waits_for_reads_no_folder() {
             .iter()
             .filter(|c| **c == "list_dir")
             .count();
-        assert_eq!(listed_dirs, 0, "{from:?}: no folder read");
+        // One listing is the move's own look at the name it takes the
+        // file from (`renamed_out_of_its_picture`, since the review of
+        // the looks: this volume answers for other spellings); no folder
+        // is read for the spelling that waits.
+        assert!(listed_dirs <= 1, "{from:?}: no folder read: {listed_dirs}");
         assert_eq!(clashes(&e), 1, "{from:?}: the spelling still waits");
     }
 }

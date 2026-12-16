@@ -121,30 +121,89 @@ first fix took a hard link's other name. The plan's third piece
   to Hearth under the name it had left, and deleted there afterwards).
   The check that a case-only rename was made (the spelling held at the
   target) asks it too; `spelled_as_on_disk` is gone.
+- After the second reader's findings
+  (docs/reviews/2026-12-16-engine-looks.md): the steps that take a
+  person's file from its name, replace it, move it, step it aside or
+  send its content ask too (`renamed_out_of_its_picture`: a download's
+  replace, a removal, a move and a step aside on the disk, an upload).
+  The first form left them out on the ground that a rename moves a
+  file's change time, which the looks by number, size and times
+  compare. That does not hold where it matters: the Windows disk layer
+  reports no change time, a coarse clock can give a rename the time
+  the picture has, and an upload has no look by readings at all. So
+  the folder is asked, always, wherever the volume may answer for
+  another spelling; no reading of the item stands in for it.
+- Where the folder is listed is decided by what the volume does with
+  names, not by case alone (`VolumeRules::answers_for_another_spelling`):
+  it takes case for one name, or the Unicode forms of a name. APFS
+  formatted case-sensitive keeps case and still compares names
+  normalised; taken as "case-sensitive, so the asked spelling is the
+  held one", a `stat` of one form answered for the other unseen.
 - Not moved, and why. Looks at the engine's own names (temporary files,
-  moving names) ask about names no person and no folding rule changes.
-  Looks that take a file by the metadata a read compares
-  (`looked_at_file`, `looked_at` for a file: number, size and times)
-  already refuse a file renamed since its picture, by its change time,
-  whatever name answered. Looks for a free name (before a download
+  moving names) ask about names no person and no folding rule changes;
+  and nothing below a folder parked under a moving name is judged by
+  the ignore rules (the reader does not read there either). Looks for a
+  free name (before a download
   lands, a conflict copy's name) want the disk's own answer, which is
   what a rename there would meet. The scanner's own looks (a move's old
   place, the hold of E90) compare identity at a place the journal or the
   tree names, not a name's rules.
-- Cost (docs/performance.md): where case is part of the name, one
-  `stat`, as before, and no listing. Where the volume folds case, one
-  listing of the folder besides, only when the `stat` found something.
-  A folder made on Hearth and a move sent now pay that listing on APFS
-  and NTFS; many renames in one large folder pay it once each. The
+- Cost (docs/performance.md): where names are bytes (ext4 and its
+  like), one `stat`, as before, and no listing. Where the volume may
+  answer for another spelling (APFS, NTFS), one listing of the folder
+  besides, when the `stat` found something: for a folder made on
+  Hearth, a move sent, and, since the review, every upload, replace,
+  removal, move and step aside of a file. Many files in one large
+  folder pay it once each, which is not acceptable for a first sync on
+  those systems as it stands: the held-name call below is to be in
+  the Mac and Windows disk layers before either ships (Hearth's
+  docs/todo.md has the line). The
   remedy, if a measurement on those systems asks for it, is a call of
   the disk layer that gives the held name of one entry (both systems
   have one); it would replace the listing inside `at_name` and nothing
   else. Not done before it is measured, and not by a shortcut through
   the change time, which FAT and exFAT do not keep.
-- Known limit, unchanged: where case is part of the name the answer is
-  for the asked spelling alone. Another Unicode form of the name (two
-  names on ext4 and NTFS, one key for sync) standing in the folder
-  without it is found by the folder's read, not by a look.
+- Known limit, unchanged: where two forms of a name can stand side by
+  side (ext4, NTFS) and the asked form is absent while the other is
+  there, the `stat` finds nothing and the look says the name is free.
+  That other form (two names on such a volume, one key for sync) is
+  found by the folder's read, not by a look.
+## 2026-12-15: nothing journalled is sent into a share whose folder the person removed (E98, branch engine-removed-mount)
+
+The ruling of 2026-12-02 (below): a mount whose folder the person
+removes from the device stops syncing there, listed
+`mount_root_missing`, and nothing of it is removed on Hearth. The
+planner has kept that since. A write already in the journal when the
+folder went was not covered: it was planned on a true picture (the
+person had deleted or replaced one file in the share) and sent later.
+Seed 144215 is that order, and the share kept neither trash nor
+versions.
+
+- A planned write to Hearth (an upload, a folder's making, a move, a
+  delete, a step aside there, a circle's moves) whose item belongs to a
+  mount with its folder removed is dropped at its step, before any
+  request, and the node is planned again, which plans nothing while the
+  folder is gone. An upload whose session was started is not touched
+  here: it leaves by its abort, as ever (R26).
+- An item of another mount that the person moved into the share before
+  removing its folder (the review's finding 1; it looped on main as
+  well): its place on the disk is in a mount that is not synced any
+  more, so the planner plans nothing for it; it waits with the mount,
+  inside the mount's one listing (`Planner::moved_into_a_removed_mount`).
+  Its move, if already in the journal, is turned back by the move's own
+  look (nothing stands at the place) and is not planned again. Hearth
+  keeps the item where it was. A guard at the step for the target's
+  mount was tried and taken out: with the planner's rule no run needs
+  it.
+- One function says when a mount's folder is removed
+  (`view::mount_folder_removed`); the planner and the step both ask it.
+- Why the whole of it and not only removals: the ruling says the mount
+  is not synced on this device any more; a file sent into it, or moved
+  out of it, after that would be a change the person did not see go.
+- The person's earlier delete of one file is not carried out. That is
+  the safe side of a doubt the device cannot settle: removing the
+  folder is how a person stops a share on a computer, and what they
+  did in it a moment before is then theirs to do again elsewhere.
 
 ## 2026-12-15: every act on the disk is cut on purpose; a step aside names its copy in the journal first (branch engine-cuts)
 
