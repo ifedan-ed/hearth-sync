@@ -118,7 +118,16 @@ of the core changed.
   `rv9_a_download_listed_for_space_stays_listed_while_the_disk_is_full`):
   their scene is this case with a full disk, and their texts say what
   they held before. No judge of the simulator changed.
-- Not merged: it waits for the branches below it and its own reader.
+- After the branches below it merged (main e4cde5a, in this branch;
+  the code under test is that of the set's head, the merges since
+  brought documents and one test's assertion), on the test machine:
+  fmt and clippy clean, core 1,085 passed (6 ignored), the cut matrix
+  among them, the simulator's tests with the model all passed, quick 0
+  to 199, 0 failed, no difference from its list. A fresh range, 153000
+  to 153399: 0 of 400 fail. Main run beside it (ec4af49 then) failed
+  one, 153150, which is E93's fault (an engine-named file below an
+  ignored folder), merged since.
+- Not merged: it waits for its second reader.
 
 ## 2026-12-15: listed below what the device leaves out (branch engine-listed-below, on engine-looks)
 
