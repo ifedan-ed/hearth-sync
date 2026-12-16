@@ -215,3 +215,51 @@ next engine branch to archive and fix.
   one order where the second device comes back late.
 - No content lost in any order tried, finding 1's stall included
   (nothing is removed there; it only never converges).
+
+## Re-reading at 6971dd6 (2026-12-16)
+
+The answers (docs/reviews/2026-12-16-engine-folder-keeps-name-answers.md)
+read against `git diff 64e4c05..6971dd6`: the not-readable listing ended
+by the read that succeeds, whichever run wrote it
+(`UNREADABLE_FOLDER` in `scan_folder`); the listing inside `at_name`
+made through `outside_for_another`; the scene as the cut matrix's
+seventeenth with a real time for Hearth's edit
+(`FakeRemote::client_write_at`); the two-device scenario as a named
+regression with its `expect` lines; a sentence for note 5.
+
+Verdict: approved. Findings 1 and 2 are fixed at their causes and each
+fix is tested; notes 3, 5 and 6 are answered, note 4 left as said.
+
+Runs at 6971dd6 itself (the bench machine):
+
+- fmt clean; clippy with warnings as errors clean, the workspace and
+  `-p hearth-sync-sim --features model`.
+- Core 1,086 passed, 6 ignored; the cut matrices alone in release: 2
+  passed (with the seventeenth scene).
+- The simulator's tests with the model, release: passed.
+- Quick 0 to 199: 0 of 200 failed, 0 differences. Named set: 1 of 2,566
+  failed, the one listed, 0 differences (the new scenario passes).
+  `archive --model`: passed.
+- A fresh range, 188400 to 188799, on both heads: 3 of 400 fail
+  (188661 `I8[World]`, a web move read as undone; 188715 `I8[World]`,
+  a folder delete; 188767 `I7[Model]`), on main e4cde5a the same three
+  with the same lines; totals 192,661 steps and 95,032 requests here,
+  192,623 and 95,017 on main. Not this branch's; not traced seed by
+  seed, to be classed with their shrunk scenarios.
+
+Each fix without its change (the reader's worktrees):
+
+- `scan.rs` as at 64e4c05: the new
+  `e95_the_folder_listed_as_not_readable_before_a_start_is_read_and_keeps_the_name`
+  fails, and 4 of 7,914 call cuts of the matrix do not end as uncut.
+- `at_name` through `outside` again: both cut matrices fail with the
+  durability witness on `full/a.txt`, and the named scenario fails
+  `I11[Engine]` at step 299 on Desk, as found.
+
+On the price of finding 2's fix: the flush is made only where the
+`stat` found something at the asked name and the volume may answer for
+another spelling, with batches pending; Linux volumes never list there.
+Not measured.
+
+Note 7 (seed 187425, on main as well) is not in the answers: it stays
+for the next engine branch, as the review said.

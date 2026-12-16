@@ -207,7 +207,9 @@ of the core changed.
   (`regressions/e95-two-devices-put-folders-in-place-of-a-file-hearth-edited`);
   no judge changed. The test kit gained `FakeRemote::client_write_at`
   (a file written on Hearth with a real modification time).
-- Not merged: it waits for the re-reading.
+- Re-read and approved at 6971dd6, merged: review in
+  docs/reviews/2026-12-16-engine-folder-keeps-name.md (the re-reading's
+  runs at its end), answers beside it.
 
 ## 2026-12-15: listed below what the device leaves out (branch engine-listed-below, on engine-looks)
 
