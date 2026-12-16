@@ -845,7 +845,13 @@ database) is the person's item with nothing left to name it: each file
 in it goes to `.hearthsync/recovered/`, listed `recovered`
 (`recover_stray_moving`, R14 with R17), and the emptied folders under
 the engine's name are removed. A crash never leaves a person's file
-hidden under the engine's name. On Hearth's side (the
+hidden under the engine's name. A file held under the temporary
+name for a check (the window of R24) whose own folder the person moved
+or removed meanwhile is placed in the nearest folder above that the
+disk still has, a replaced version as a recorded conflict copy, a save
+of a deleted file under its own name; only when no folder above takes
+it does it go to `recovered/`, under its own name, listed with the
+path it had (E96; docs/decisions.md, 2026-12-16). On Hearth's side (the
 person swapped names, rotated them, or moved folders into new folders of
 their old names, so a new folder waits for an old one to leave its name
 there and the old one waits, through folders not yet made there, for the
@@ -1201,7 +1207,9 @@ operation goes back before that step in the same step (`Verified`,
 download left at `Swapping` was given up by the listing with its bytes
 under its temporary name, which the next start moved into `recovered/`
 (the simulator's seed 23157): `recovered/` is only for the temps of
-operations nobody knows after a lost database (R17, R24 (e)). A
+operations nobody knows after a lost database (R17, R24 (e)), and the
+last resort for a file of the window whose folder is gone and that no
+folder above takes (E96). A
 listed download stays in the journal with its verified bytes, its next
 try the swap alone at the slow timer's period, or at once when a read of
 its folder (a hint) finds the item; it never sends a request again (the

@@ -669,6 +669,21 @@ impl<S: Store> Engine<S> {
             Err(FsError::NotFound | FsError::NotAFolder) if dir != root => {
                 // The folder went; its own folder says where (a move).
                 self.mark_missing(dir, now)?;
+                // One the disk had refused the read of (`unread`) is not
+                // waited for any more: there is nothing to read. Its note
+                // kept, every read of the folder above queued this one
+                // again (E60's hint), this read found nothing and queued
+                // the folder above, and the two went round without end,
+                // nothing else done (E101; I7). Its "cannot be read"
+                // listing goes with the note: the folder is not there.
+                if self.unread.remove(&dir).is_some()
+                    && self
+                        .store
+                        .problem(&Subject::Node(dir))?
+                        .is_some_and(|p| p.reason.starts_with(UNREADABLE_FOLDER))
+                {
+                    self.commit(vec![Write::DelProblem(Subject::Node(dir))])?;
+                }
                 if let Some(p) = dir_rec.local.and_then(|l| l.parent) {
                     self.scan_queue.entry(p).or_insert(false);
                 }
@@ -717,6 +732,14 @@ impl<S: Store> Engine<S> {
             // Read at last: its listing goes, and a read that was to go
             // through everything below it still does.
             batch.push(Write::DelProblem(Subject::Node(dir)));
+            // An item has one listing, and "cannot be read" had taken the
+            // place of whatever the folder was listed for before (a name
+            // Hearth refuses, say). The folder is decided again, so that
+            // a reason that still stands is listed again. Without it the
+            // folder was left unsynced and unlisted, and what was in it
+            // waited for it, listed `stuck` (E99, the simulator's seed
+            // 144352; I10).
+            batch.push(Write::MarkDirty(dir));
         }
         // Path problems of this folder are listed afresh. One deeper down
         // stays only while the folder it is in can still be there: a
