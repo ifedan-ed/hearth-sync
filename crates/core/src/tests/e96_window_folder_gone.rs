@@ -163,7 +163,7 @@ fn e96_a_conflict_copy_to_be_placed_survives_its_folder_going() {
             96_002,
             |w| {
                 w.remote
-                    .client_write(&["d", "f.txt"], b"Hearth's new content")
+                    .client_write(&["d", "f.txt"], b"Hearth's new content");
             },
             "exchange",
             0,
