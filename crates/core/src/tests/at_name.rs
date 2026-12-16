@@ -149,3 +149,133 @@ fn where_case_is_part_of_the_name_the_look_lists_no_folder() {
 fn remote_names_of(w: &World) -> Vec<String> {
     w.remote.files().keys().cloned().collect()
 }
+
+/// The volumes of the review's second finding: APFS, which reports a
+/// change time, and NTFS as the Windows disk layer reads it, with none
+/// (`change_times` false: a rename leaves no trace in a file's readings).
+fn folding_volumes() -> [(VolumeRules, bool); 3] {
+    [
+        (VolumeRules::MACOS, true),
+        (VolumeRules::WINDOWS, true),
+        (VolumeRules::WINDOWS, false),
+    ]
+}
+
+/// A synced world on `rules`, whose disk reports change times or not.
+fn synced_on(
+    seed: u64,
+    rules: VolumeRules,
+    change_times: bool,
+    files: &[(&[&str], &[u8])],
+) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, rules);
+    w.fs.change_times = change_times;
+    for (p, b) in files {
+        w.remote.client_write(p, b);
+    }
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// The review's finding 2, the upload: a synced file `a.TMP` is edited,
+/// its upload planned, and then it is renamed by case alone to `a.tmp`,
+/// which the device ignores. An upload reads the file by its path and
+/// knows it by its content, so the edit went to Hearth under `a.TMP`,
+/// from a file the device no longer syncs. Now nothing of it is sent.
+#[test]
+fn a_file_renamed_by_case_to_an_ignored_name_before_its_upload_is_not_sent() {
+    for (rules, change_times) in folding_volumes() {
+        let what = format!("{:?}, change times {change_times}", rules.case);
+        let (mut w, mut e) = synced_on(
+            8904,
+            rules,
+            change_times,
+            &[(&["a.TMP"], b"notes"), (&["keep.txt"], b"k")],
+        );
+        w.fs.write(&["a.TMP"], b"notes, edited");
+        e.notify(Event::WatcherOverflow);
+        until_planned(&mut w, &mut e, OpKind::Upload);
+        w.fs.rename(&["a.TMP"], &["a.tmp"]);
+        let from = w.remote.log.len();
+        settle(&mut w, &mut e);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert!(
+            !w.remote.keeps(&Hash::of(b"notes, edited")),
+            "{what}: the edit of an ignored file reached Hearth: {:?}",
+            &w.remote.log[from..]
+        );
+        assert_eq!(
+            w.fs.read_file(&["a.tmp"]).as_deref(),
+            Some(&b"notes, edited"[..]),
+            "{what}"
+        );
+    }
+}
+
+/// The same finding, a download's replace: Hearth has a new version of
+/// `a.TMP`; after its download is planned the person renames the file by
+/// case alone to the ignored `a.tmp`. The look by number, size and times
+/// took the file for the pictured one where the disk reports no change
+/// time, moved it aside and put Hearth's content at `a.TMP`. Now the
+/// ignored file is left as it is, under the name the person gave it.
+#[test]
+fn a_file_renamed_by_case_to_an_ignored_name_before_its_replace_is_left_alone() {
+    for (rules, change_times) in folding_volumes() {
+        let what = format!("{:?}, change times {change_times}", rules.case);
+        let (mut w, mut e) = synced_on(
+            8905,
+            rules,
+            change_times,
+            &[(&["a.TMP"], b"notes"), (&["keep.txt"], b"k")],
+        );
+        w.remote.client_write(&["a.TMP"], b"Hearth's new version");
+        e.notify(Event::RemoteHint);
+        until_planned(&mut w, &mut e, OpKind::Download);
+        w.fs.rename(&["a.TMP"], &["a.tmp"]);
+        settle(&mut w, &mut e);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        let on_disk = w.fs.user_files();
+        assert_eq!(
+            w.fs.read_file(&["a.tmp"]).as_deref(),
+            Some(&b"notes"[..]),
+            "{what}: the ignored file was touched: {:?}",
+            on_disk.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            on_disk.keys().any(|k| k == "a.tmp"),
+            "{what}: held under the person's spelling: {:?}",
+            on_disk.keys().collect::<Vec<_>>()
+        );
+    }
+}
+
+/// And a removal: Hearth deletes `a.TMP`; after the removal is planned the
+/// person renames the file by case alone to the ignored `a.tmp`. It is
+/// not taken off the device.
+#[test]
+fn a_file_renamed_by_case_to_an_ignored_name_before_its_removal_is_left_alone() {
+    for (rules, change_times) in folding_volumes() {
+        let what = format!("{:?}, change times {change_times}", rules.case);
+        let (mut w, mut e) = synced_on(
+            8906,
+            rules,
+            change_times,
+            &[(&["a.TMP"], b"notes"), (&["keep.txt"], b"k")],
+        );
+        w.remote.client_delete(&["a.TMP"]);
+        e.notify(Event::RemoteHint);
+        until_planned(&mut w, &mut e, OpKind::DeleteLocal);
+        w.fs.rename(&["a.TMP"], &["a.tmp"]);
+        settle(&mut w, &mut e);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_eq!(
+            w.fs.read_file(&["a.tmp"]).as_deref(),
+            Some(&b"notes"[..]),
+            "{what}: the ignored file was removed"
+        );
+    }
+}

@@ -741,6 +741,20 @@ impl<'a> Planner<'a> {
         let Some(mount) = self.mounts.get(&rec.mount) else {
             return Ok(Decision::Clean);
         };
+        // The disk's picture has the item inside another mount, whose
+        // folder the person has removed from the device since (the
+        // pictures below a removed mount's folder are kept, so that
+        // nothing in it reads as deleted). By the ruling of 2026-12-02
+        // that mount is not synced here: nothing is sent into it, the
+        // move included, and the item waits with the mount, inside its
+        // one listing (`mount_root_missing`), until the folder is back or
+        // the share is asked for again. Planned as a move into the share,
+        // the step found nothing at the place and the same move was
+        // planned again at once, without end (E98's review, finding 1;
+        // I7).
+        if let Some(root) = self.moved_into_a_removed_mount(&rec)? {
+            return Ok(Decision::Wait(Some(root)));
+        }
         // A mount that left is shut out by R6 below, also when its folder
         // is gone from the disk: then nothing of it is listed (E55).
         let absent = self.root_absent(mount)?;
@@ -4738,16 +4752,27 @@ impl<'a> Planner<'a> {
     /// until the person asks to sync the share again, the database is lost,
     /// or a replaced root is confirmed (each drops the base).
     pub(crate) fn root_absent(&self, mount: &MountRow) -> StoreResult<bool> {
-        if mount.local_path.is_empty() {
-            return Ok(false);
+        view::mount_folder_removed(self.store, self.absent_roots, mount)
+    }
+
+    /// The root of the mount whose folder holds the place the disk's
+    /// picture has for this item, when that mount is another than the
+    /// item's own and its folder is removed (`root_absent`): the person
+    /// moved the item into a share and then removed the share's folder.
+    fn moved_into_a_removed_mount(&self, rec: &NodeRecord) -> StoreResult<Option<NodeId>> {
+        let Some(parent) = rec.local.as_ref().and_then(|l| l.parent) else {
+            return Ok(None);
+        };
+        let Some(prec) = self.store.node(parent)? else {
+            return Ok(None);
+        };
+        if prec.mount == rec.mount {
+            return Ok(None);
         }
-        if self.absent_roots.contains(&mount.root_node) {
-            return Ok(true);
-        }
-        Ok(self
-            .store
-            .node(mount.root_node)?
-            .is_some_and(|r| r.local.is_none() && r.synced.is_some()))
+        let Some(there) = self.mounts.get(&prec.mount) else {
+            return Ok(None);
+        };
+        Ok((!there.has_left() && self.root_absent(there)?).then_some(there.root_node))
     }
 
     /// Whether a mount's folder was never made on this device because its

@@ -275,6 +275,17 @@ impl VolumeRules {
         !matches!(self.case, CaseRule::Sensitive)
     }
 
+    /// Whether the volume may answer a question about one spelling of a
+    /// name with an entry it holds under another: it takes case for one
+    /// name, or the Unicode forms of a name (APFS formatted
+    /// case-sensitive still compares names normalised). Only where this
+    /// is false is the entry found under a name surely held under that
+    /// very name (ext4 and its like: names are bytes).
+    #[must_use]
+    pub const fn answers_for_another_spelling(&self) -> bool {
+        self.case_insensitive() || !self.forms_distinct
+    }
+
     /// The name of the rule the volume's name keys are built by, stored
     /// with the keys (`store::MetaKey::NameKeys`): when a start's rules
     /// build keys otherwise, every stored key is built again before
