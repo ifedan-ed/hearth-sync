@@ -1207,6 +1207,19 @@ impl FakeRemote {
     /// # Panics
     ///
     /// When the path is empty, or a folder on it is a file.
+    /// Another client replaces the content of the file at `path`, which
+    /// is there, and gives it the modification time `mtime_us` (a real
+    /// one: `client_write` dates its files in 1970, which the engine
+    /// takes for "no time given" and replaces by the clock's now).
+    ///
+    /// # Panics
+    ///
+    /// When no file is at `path`.
+    pub fn client_write_at(&mut self, path: &[&str], body: &[u8], mtime_us: i64) {
+        let id = self.locate(path).expect("a file to write");
+        self.set_content(id, body, mtime_us);
+    }
+
     pub fn client_write(&mut self, path: &[&str], body: &[u8]) {
         let (name, dirs) = path.split_last().expect("a path");
         let parent = self.folder_at(dirs);

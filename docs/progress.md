@@ -136,7 +136,24 @@ of the core changed.
   to 153399: 0 of 400 fail. Main run beside it (ec4af49 then) failed
   one, 153150, which is E93's fault (an engine-named file below an
   ignored folder), merged since.
-- Not merged: it waits for its second reader.
+- The second reader did not approve it
+  (docs/reviews/2026-12-16-engine-folder-keeps-name.md, answered beside
+  it), with two findings, both fixed at causes that were there before
+  this branch and that its scenes were the first to reach. A folder's
+  "cannot be read" listing was ended only by the run that remembered
+  the refusal, so after a start it stood for good where the folder
+  had no plan of its own: the read that succeeds now ends the listing
+  it finds. And the looks' listing of a folder (since the review of
+  the looks) was made by transfers' steps ahead of batches about other
+  items in the folder: it now waits for every batch committed (I11).
+  The reader's scene is the cut matrix's seventeenth; the two-device
+  scenario is a named regression with its `expect` lines. With either
+  fix out the matrix fails (and the named test, or the scenario's
+  I11). For the reviewer of the simulator: one scenario added
+  (`regressions/e95-two-devices-put-folders-in-place-of-a-file-hearth-edited`);
+  no judge changed. The test kit gained `FakeRemote::client_write_at`
+  (a file written on Hearth with a real modification time).
+- Not merged: it waits for the re-reading.
 
 ## 2026-12-15: listed below what the device leaves out (branch engine-listed-below, on engine-looks)
 

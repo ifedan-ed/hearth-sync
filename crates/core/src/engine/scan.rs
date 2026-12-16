@@ -124,6 +124,11 @@ use crate::store::{Store, Write};
 use crate::tree::{LocalRow, MountRow, ProblemKind, Subject};
 use crate::view;
 
+/// How the listing of a folder the disk refused to list begins: written
+/// by the read that was refused, and known again by the read that
+/// succeeds, across a start.
+const UNREADABLE_FOLDER: &str = "this folder cannot be read";
+
 /// An item a read found gone from its folder, not yet confirmed gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Missing {
@@ -688,14 +693,27 @@ impl<S: Store> Engine<S> {
                 let w = self.problem_write(
                     Subject::Node(dir),
                     kind,
-                    format!("this folder cannot be read: {e}"),
+                    format!("{UNREADABLE_FOLDER}: {e}"),
                     now,
                 )?;
                 self.commit(vec![w])?;
                 return Ok(());
             }
         };
-        if self.unread.remove(&dir).is_some() {
+        // Known as not readable by this run's memory (`unread`), or listed
+        // so by an earlier run: a start reads every folder and has no
+        // memory of the refusal, and the listing it left stood for good
+        // once the folder could be read again. Nothing ended it but a
+        // plan of the folder's own, and a folder that only waits (for
+        // Hearth's file to leave its name, E95) has none: it stayed
+        // listed `refused`, and the file listed against it, each for
+        // the other (the review of E95, finding 1; I7).
+        let listed_unreadable = self.unread.remove(&dir).is_some()
+            || self
+                .store
+                .problem(&Subject::Node(dir))?
+                .is_some_and(|p| p.reason.starts_with(UNREADABLE_FOLDER));
+        if listed_unreadable {
             // Read at last: its listing goes, and a read that was to go
             // through everything below it still does.
             batch.push(Write::DelProblem(Subject::Node(dir)));

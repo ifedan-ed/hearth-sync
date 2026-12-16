@@ -101,3 +101,65 @@ fn e95_a_folder_put_in_place_of_a_file_hearth_edited_keeps_the_name() {
 fn e95_the_same_at_the_top_of_home_under_a_name_with_a_zero_width_space() {
     folder_in_place_of_an_edited_file(91_805, VolumeRules::MACOS, &["ZERO\u{200b}WIDTH"], true);
 }
+
+/// The review of E95, finding 1: the person's new folder cannot be read
+/// for a while (it is listed for that), and the engine is started again
+/// before it can. A start has no memory of the refused read, and the
+/// folder, which only waits for Hearth's file to leave its name, has no
+/// plan of its own that would end its listing: it stayed listed
+/// `refused` and Hearth's file `name_clash` against it, each for the
+/// other, for good. Now the read that succeeds ends the listing it finds.
+#[test]
+fn e95_the_folder_listed_as_not_readable_before_a_start_is_read_and_keeps_the_name() {
+    let at: &[&str] = &["d1", "f8.txt"];
+    let (mut w, mut e) = synced(
+        90_350,
+        VolumeRules::LINUX,
+        &[(at, b"synced"), (&["keep.txt"], b"k")],
+    );
+    w.remote.client_write(at, b"edited on Hearth");
+    w.fs.remove(at);
+    w.fs.mkdir_all(at);
+    w.fs.write(&["d1", "f8.txt", "new.txt"], b"the person's new file");
+    // The disk refuses the folder's listing, and the engine is stopped.
+    w.fs.unlistable.push(crate::names::LocalPath::from_strs(at));
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let listed = |e: &Engine<MemStore>| -> Vec<(crate::tree::ProblemKind, String)> {
+        e.observe()
+            .expect("observable")
+            .problems
+            .into_iter()
+            .map(|p| (p.kind, p.path))
+            .collect()
+    };
+    assert!(
+        listed(&e).iter().any(|(_, p)| p == "d1/f8.txt"),
+        "the folder is listed while it cannot be read: {:?}",
+        listed(&e)
+    );
+    let mut e =
+        Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("valid settings");
+    w.fs.unlistable.clear();
+    for _ in 0..3 {
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        w.clock.advance(3_600_000_000_000);
+    }
+    settle(&mut w, &mut e);
+    assert!(listed(&e).is_empty(), "{:?}", listed(&e));
+    assert!(
+        w.remote.id_at(at).is_some() && w.remote.read_path(at).is_none(),
+        "the folder has the name on Hearth"
+    );
+    assert_eq!(
+        w.remote
+            .read_path(&["d1", "f8.txt", "new.txt"])
+            .as_deref(),
+        Some(&b"the person's new file"[..])
+    );
+    assert_nothing_lost(&w, &[b"edited on Hearth"]);
+    assert_converged(&w, &e);
+}
