@@ -2,6 +2,27 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-17: the hand-off page (docs only)
+
+docs/handoff-2026-12-17.md, for the engine's new owner: how the engine
+is built and tested, what is merged (E89 to E103, one line each), every
+open branch with what is left, the open findings and unread seeds, the
+rulings and where they are written, the accepted limits, the desktop
+apps per system, the soak, and an order of work. It is built on the
+entry below and links the files instead of repeating them. The README
+points to it. No code changed; nothing was run.
+
+Two things it says that the entry below does not:
+
+- E105's review exists as an uncommitted draft in the reader's worktree
+  (review-e105, docs/reviews/2026-12-16-engine-folder-delete-waits.md):
+  not approved, five findings, the first blocking (a full read that
+  could not list one folder still confirms a missing folder gone). The
+  hand-off page lists them.
+- The running soak is on the engine of main 09f758b (2026-12-13),
+  before every merge since E89. A pass speaks for that engine; the one
+  that ships needs a soak of its own.
+
 ## 2026-12-16, evening: hand-over of the sync engine (state of every branch, findings, seeds, rulings, test machine)
 
 Written at a stop asked for by the lead: the engine passes to another

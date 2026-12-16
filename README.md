@@ -76,6 +76,8 @@ run and the settings of the random tests.
 
 ## Documentation
 
+- docs/handoff-2026-12-17.md: where the engine stands and what is open,
+  for whoever takes it over; docs/progress.md has every step since.
 - docs/client.md: how the client's parts fit together and what each keeps.
 - docs/core-design.md: how the core is arranged and what a host must do.
 - docs/model.md, docs/model-needs.md, docs/observation.md: the model, its
