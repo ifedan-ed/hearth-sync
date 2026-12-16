@@ -59,6 +59,123 @@ delete went to Hearth.
 - Rejected: leaving the item unplanned with a listing of its own. The
   listing would have no end the person could bring about: the item is
   not on the device to be deleted or moved.
+## 2026-12-16: a file held in the window whose folder has gone goes to the nearest folder above, and only then to `recovered/` (E96's review, findings 1 and 2; changes the entry below)
+
+The entry below sent the file straight to `recovered/`. What the person
+lost by that, which the entry did not say:
+
+- For a download whose replaced file held a save, the person's version
+  became no conflict copy: none was made, none recorded, and it never
+  reached Hearth or another device. I9 promises one conflict copy for
+  a losing version, syncing as an ordinary file.
+- For a removal's put-back, the person's save of a file Hearth deleted
+  stayed on this one device, where I2 has it go back to its name and
+  3.5's row B has it go up again.
+- The kept file was named after the engine's temporary name (`1-op4`
+  for `f.txt`), and its listing did not say which file it was.
+
+Both were safe (the bytes kept and listed, never unlinked), and both
+narrowed I9 and I2 more than the case needs. Now:
+
+- The engine looks, by `stat` alone (no read: the window still holds
+  the reads), at each folder above the item's own, from the nearest
+  up to the sync root, and takes the first the disk has as a folder.
+  The version a download replaced is placed there under a conflict
+  copy's name, with its picture and the conflict's row, as the step
+  would have placed it beside the file; it syncs as an ordinary file
+  (I9). The save of a file a removal took is placed there under its
+  own name, or a conflict copy's name where its own is taken, and goes
+  up as the person's new file (`window_file_to_the_nearest_folder`).
+- Why it is sound. Only the file the engine itself holds under its
+  temporary name is moved; the rename refuses an existing name; the
+  name is checked against the tree and the disk first; the rename is
+  flushed before the operation ends. A stop between the rename and its
+  record leaves an ordinary file the next read finds as the person's
+  new file: it still goes up, and only the conflict's row is not
+  written (the file's name still says what it is). Stopped at every
+  write, as a kill and as a power cut, the save is whole every time
+  (`e96_the_window_with_its_folder_gone_stopped_at_every_write_keeps_the_save`).
+- What the person sees: the file is one or more folders above where it
+  was, because the folder it was in is gone or moved and nothing may
+  be read to find it. If they moved the folder, the file does not
+  follow it. That is the limit, and it is stated here plainly: the
+  file is in their tree and on Hearth, not beside its old neighbours.
+- `recovered/` remains the last resort, when no folder above answers
+  or takes the file (a folder that refuses a new entry). The kept file
+  then has its own name after the number that keeps two apart
+  (`1-f.txt`), and its listing starts with the path it had. There the
+  version is on this device only, as before: stated, not hidden.
+- Where the tree has no path for the item, the listing can only name
+  the temporary path; rare, since the window holds the reads that
+  would move the node.
+
+## 2026-12-15: a file held in the window whose folder has gone goes to `recovered/` (E96, branch engine-folder-gone)
+
+Between a download's swap or a removal's take and the check of the file
+taken aside, nothing else runs (R24), and the window must end (the
+ruling of 2026-12-06 on seed 23768: after three tries the file goes
+back at a free name). "Back" needs the folder it came from. If the
+person moves or removes that folder while the file is under the
+temporary name, no read can say where it went, because the window
+holds the reads too: the put-back was refused for good, the file stayed
+under the engine's name, and the device synced nothing more.
+
+- When the third try's put-back fails and the folder the tree has for
+  the item is not on the disk, the file is moved to
+  `.hearthsync/recovered/`, recorded and listed `recovered`
+  (`hold_recovered`, the same path a lost database's leftovers take),
+  the operation ends, and the folders are read. Never unlinked, never
+  left unlisted (I2).
+- Rejected: letting reads run during the window. The window's rule is
+  that nothing comes between the look and the check; a read would be
+  harmless here but the rule is kept whole, and this case is rare.
+- Rejected: making the folder again to put the file back in it. The
+  person removed or moved it; a folder appearing again at the old path
+  would go up to Hearth as theirs.
+- A disk that does not answer about the folder is not "gone": the
+  window waits, as before.
+
+## 2026-12-15: a folder put in place of a file Hearth edited keeps the name (the lead's ruling; seeds 90343 and 91805; branch engine-folder-keeps-name)
+
+The case: a file is synced; it is edited on Hearth; on the device,
+before that edit is seen, the person deletes the file and makes a
+folder of the same name. The engine renamed the person's folder to a
+conflict copy's name and let Hearth's file keep the name. The model
+expected the reverse.
+
+The ruling: the written plan is followed. A retype is a delete of the
+base node and a creation at the same name (Hearth docs/sync.md 3.5).
+The delete meets Hearth's edit, and the edit wins (row E): Hearth's file
+stays. The creation then meets it at one name, and for a file and a
+folder the folder keeps the name, the file becoming a conflict copy on
+its own side and syncing under that name (3.5, creations, "file and
+folder"). R11 says how when the file is Hearth's: a rename on Hearth by
+the device that meets the clash, conditional on the file's etag, so
+Hearth's edit is kept whole under the conflict copy's name. The model
+was right.
+
+In the engine (`Planner::folder_put_in_place_of_hearths_file`, asked in
+`check_local_target` for the file and in `check_remote_target` for the
+folder): the file that comes back to a name the person's new folder
+holds steps aside on Hearth (`aside_on_hearth`, the operation R11
+already had for a file new on Hearth), and the folder waits for that
+rename, then is made on Hearth under its name.
+
+What stands beside it:
+
+- The ruling on seed 21452 (2026-12-04, below): where the mount's rights
+  refuse the rename of Hearth's file, the file keeps its name and the
+  folder steps aside on the device. The new rule is asked only where
+  the mount allows the rename.
+- A file the person replaced with a folder that Hearth did not edit is
+  deleted on Hearth by the ordinary row, and the folder is made: no
+  clash, as before.
+- Nothing is removed on either side by this rule: one rename on Hearth
+  with its condition, one download.
+
+Tests: crates/core/src/tests/e95_folder_in_place_of_an_edited_file.rs
+(both seeds' scenes; ext4's, APFS's and NTFS's rules; the folder empty
+and not). Both shrunk seeds are archived `fixed`.
 
 ## 2026-12-15: one answer to what a read holds at a name (branch engine-looks)
 

@@ -81,6 +81,214 @@ coordinator's word. Built against the contract at the `CONTRACT` pin
   the same findings, engine steps (198,906) and requests on main
   e4cde5a run beside it. Older, not classed.
 - Not merged: it waits for its second reader.
+## 2026-12-16: E96 after its review (branch engine-folder-gone)
+
+The review is docs/reviews/2026-12-16-engine-folder-gone.md, the
+answers docs/reviews/2026-12-16-engine-folder-gone-answers.md.
+
+- Finding 2, taken further than asked: a file of the window whose
+  folder is gone is placed in the nearest folder above that the disk
+  still has (`window_file_to_the_nearest_folder`,
+  crates/core/src/engine/exec.rs): a version a download replaced as a
+  recorded conflict copy that syncs (I9), a save of a file Hearth
+  deleted under its own name, going up as the person's file.
+  `recovered/` is the last resort. docs/decisions.md says what the
+  first form cost and what the limit still is.
+- Finding 1: a file kept in `recovered/` has its own name after the
+  number (`1-f.txt`, `hold_recovered`, crates/core/src/engine/startup.rs),
+  and the window's listing starts with the path it had.
+- For crates/cli's owner: the status line counts every kept file as
+  "N recovered after a crash". Some are now kept for another reason
+  (a folder moved or removed during a check), and each row's reason
+  and original path say which; the wording and a way to show the
+  reason and the path are the client's to change.
+- E96's third form (the simulator's seed 157172, a hang, on main too):
+  Hearth moves an item into a folder the person has replaced with a
+  file, unseen. The disk refused the rename, only the item's own
+  folder was read, and the same move was planned at every step for
+  ever. The folder it goes into is read too now (`op_move_local`).
+  Regression test
+  `e96_an_item_hearth_moved_into_a_folder_replaced_by_a_file_does_not_spin`
+  (a file and a folder, the rules of ext4, APFS and NTFS; before the
+  fix it does not settle).
+- Tests: crates/core/src/tests/e96_window_folder_gone.rs, now six:
+  the two scenes end with the save in the tree and on Hearth; the
+  conflict copy is recorded; the last resort keeps the name and lists
+  the path; and the window stopped at every write after the folder
+  went, as a kill and as a power cut (the review's note 5).
+- E101, found by the new cut-at-every-call test (a hang, in main's
+  code too): a folder the disk refused the read of (listed "cannot be
+  read") and then removed by the person. Its note as not read stayed,
+  so every read of the folder above queued it again, its own read
+  found nothing and queued the folder above, and the two went round
+  for ever with nothing else synced. A folder read gone now loses the
+  note and that listing (`scan_folder`, crates/core/src/engine/scan.rs).
+  Regression test
+  `e101_a_folder_listed_as_not_readable_and_then_removed_does_not_spin`
+  (denied and failing reads; before the fix it does not settle).
+- The test kit's power cut put a file back into a folder the person
+  had removed since (the file was then nowhere): a rename is undone
+  only into a folder still reachable from the root
+  (`FakeFs::name_free`), found by the stop-at-every-write test.
+- The reader's five seeds of 157000 to 157399 are written up in
+  docs/sim-findings.md: 157172 fixed here; 157344 is the world
+  judge's, not a loss; 157123 the model's; 157143 and 157279 not yet
+  replayed.
+
+## 2026-12-15: E96, a folder gone from under a step (branch engine-folder-gone, on engine-folder-keeps-name)
+
+From the range the third reader of E90 ran (133000 to 133399, classed
+in docs/sim-findings.md). Built against the contract at the `CONTRACT`
+pin (unchanged). No public type of the core changed.
+
+- E96 (quick seed 133184, a hang): a folder to be made on the disk, or
+  a downloaded file to be put in place, inside a folder that is no
+  longer there (the person removed it or put a file in its place, with
+  no word from the watcher). The disk's refusal was answered by
+  planning again from the same pictures, so the same step ran at every
+  round for ever (the making tried again; the file read from Hearth
+  again), and nothing else synced. Now the folder that refused is read
+  first (`op_mkdir_local`, `download_land`, crates/core/src/engine/exec.rs:
+  `Fail::replan().rescan(..)` for `not_there`, as an upload's read has
+  had since E57).
+- Regression test
+  `e96_a_folder_to_be_made_in_a_folder_replaced_by_a_file_does_not_spin`
+  (four scenes; it fails before the fix, not settled, for the folder
+  and for the file each). The shrunk seed is archived `fixed`.
+- The two other places that move a file out of the engine's temporary
+  name, looked at with scenes (the coordinator's ask): a replaced
+  file's conflict copy, and a file a removal puts back, each with a
+  save landing in it under the temporary name, the placing cut, and
+  the folder then moved away or removed by the person. Both ended the
+  same way, and badly: the window (R24) holds every read, so nothing
+  ever learned where the folder had gone; every try asked for a place
+  in a folder that was not there; the person's file stayed under
+  `.hearthsync/tmp/` listed `refused`, and nothing else synced on the
+  device, for good (2,499 tries in the test's 5,000 steps). Now, when
+  the forced put-back of the third try fails and the item's folder is
+  not on the disk, the file goes to `.hearthsync/recovered/`, listed
+  `recovered`, never unlinked, the window closes and the folders are
+  read (`fail_op`, `window_folder_gone`). Tests:
+  crates/core/src/tests/e96_window_folder_gone.rs (two scenes, the
+  folder moved and removed; both fail before, not settled, and pass
+  now).
+- E98 (quick seed 144215) was first fixed here and then taken to a
+  branch of its own off main, where it merged (below); this branch
+  holds main's form of it.
+- E99 (quick seed 144352, the engine's own I8 and I10, on main too):
+  an item has one listing, and a folder's "cannot be read" took the
+  place of the reason it was listed for before (a name Hearth
+  refuses). When the folder could be read again that listing went and
+  nothing decided the folder anew: it stayed unsynced and unlisted,
+  and what was in it was listed `stuck`. The read that ends the
+  listing now marks the folder to be decided again
+  (`scan_folder`, crates/core/src/engine/scan.rs). Regression test
+  `e99_a_folder_listed_for_its_name_is_listed_so_again_after_a_denial_ends`
+  (ext4's and NTFS's rules; it fails before the fix with the file
+  listed `stuck`). The shrunk seed is archived `fixed`; its replay
+  with the model runs with the branch's set. Core 1,084 passed.
+- Seeds 133277 and 131249 read to their ends: both the model's
+  (docs/sim-findings.md); 133277 leaves one question for the contract.
+- On the head with main e4cde5a and the branch below merged in, on
+  the test machine: fmt and clippy clean, core 1,089 passed (6
+  ignored), the cut matrix among them, the simulator's tests with the
+  model all passed (the archive with E96's and E99's seeds), quick 0
+  to 199, 0 failed, no difference from its list. A fresh range, 154000
+  to 154399: 3 of 400 fail (154043, 154109, 154256), the same three
+  with the same findings on main fd210f7 run beside it (193,035 engine
+  steps here, 193,017 on main; not traced seed by seed). Older, not
+  classed; 154256 is the model's I1.
+- Not merged: it waits for the branch below it and its own reader.
+
+## 2026-12-15: where the engine's branches stand (evening)
+
+Six branches, each on the one before, none merged, each waiting for its
+own second reader in this order: engine-reliable (E90; its second
+reading's finding 6 answered, the re-reading asked for), engine-cuts
+(the cut matrix), engine-listings (E91, E92), engine-looks (the plan's
+third piece, `Engine::at_name`), engine-listed-below (E93, E94, the
+classing of the unread seeds), engine-folder-keeps-name (E95, the
+lead's ruling). All hold main fcacdc6.
+
+- Running on the test machine when this was written: the whole set of
+  each of the five upper branches on its merged head, one after
+  another, each with a fresh range of 400 seeds (136000, 137000,
+  138000, 139000, 140000) and main beside it on the same range
+  (hearth-sync-wt/engine-reliable-out/final-chain.sh; logs
+  fin-<branch>-*.log and main-fresh-<range>.log there). A branch's
+  entry gets its figures when its set ends; a failure in a fresh range
+  that main does not share is read before its reader is asked for.
+- Next, in order: the readers one at a time as each branch below
+  merges; then 90935 (the last open seed of the listings family; what
+  it needs is in the entry below), seed 131249's open question (the
+  root after a deleted database; docs/sim-findings.md), the world
+  judge's own faults found by the classing (a person's file in
+  `.hearthsync/` read as the engine's copy: 91809, 74193, 131107; a
+  number handed out again read as a move: 131187; the edge judged by
+  path: 131150; a conflict copy held against a folder's delete: 90556;
+  a clash below a folder held under another name: 74299), the plan's
+  fourth piece (74357 with 90697, 92529, 93787), and the write-ups for
+  the model's author (90757, 91100, 91405, 91871, 74273, 74038, 74345,
+  131111).
+- Not started: the Linux desktop's end-to-end run and Flatpak build on
+  the merged engine (they wait for the merges), the Mac disk layer, the
+  Windows branch's remaining items.
+
+## 2026-12-15: a folder put in place of a file Hearth edited keeps the name (branch engine-folder-keeps-name, on engine-listed-below)
+
+The lead's ruling on quick seeds 90343 and 91805 (docs/decisions.md,
+2026-12-15, citing the plan's 3.5 and R11): the model was right. Built
+against the contract at the `CONTRACT` pin (unchanged). No public type
+of the core changed.
+
+- E95: a file edited on Hearth while the device's person replaces it
+  with a folder of the same name. The folder now keeps the name, and
+  Hearth's file steps aside on Hearth under a conflict copy's name (a
+  rename with its condition, the operation R11 had), then comes down
+  there (`Planner::folder_put_in_place_of_hearths_file`, asked in
+  `check_local_target` and `check_remote_target`). Before, the folder
+  stepped aside on the device. Where the mount refuses the rename the
+  ruling on seed 21452 stands.
+- Regression tests: crates/core/src/tests/e95_folder_in_place_of_an_edited_file.rs
+  (both seeds' scenes; three kinds of volume; the folder empty and
+  not). They fail on engine-listed-below 9a04868 (the folder not at
+  its name) and pass here; core 1,078 passed, 6 ignored. Both shrunk
+  seeds are archived `fixed` and pass with the model.
+- For the reviewer, two tests that held the old outcome now hold the
+  ruling's (crates/core/src/tests/rv9.rs:
+  `rv9_a_download_listed_for_space_and_the_file_replaced_by_a_folder`,
+  `rv9_a_download_listed_for_space_stays_listed_while_the_disk_is_full`):
+  their scene is this case with a full disk, and their texts say what
+  they held before. No judge of the simulator changed.
+- After the branches below it merged (main e4cde5a, in this branch;
+  the code under test is that of the set's head, the merges since
+  brought documents and one test's assertion), on the test machine:
+  fmt and clippy clean, core 1,085 passed (6 ignored), the cut matrix
+  among them, the simulator's tests with the model all passed, quick 0
+  to 199, 0 failed, no difference from its list. A fresh range, 153000
+  to 153399: 0 of 400 fail. Main run beside it (ec4af49 then) failed
+  one, 153150, which is E93's fault (an engine-named file below an
+  ignored folder), merged since.
+- The second reader did not approve it
+  (docs/reviews/2026-12-16-engine-folder-keeps-name.md, answered beside
+  it), with two findings, both fixed at causes that were there before
+  this branch and that its scenes were the first to reach. A folder's
+  "cannot be read" listing was ended only by the run that remembered
+  the refusal, so after a start it stood for good where the folder
+  had no plan of its own: the read that succeeds now ends the listing
+  it finds. And the looks' listing of a folder (since the review of
+  the looks) was made by transfers' steps ahead of batches about other
+  items in the folder: it now waits for every batch committed (I11).
+  The reader's scene is the cut matrix's seventeenth; the two-device
+  scenario is a named regression with its `expect` lines. With either
+  fix out the matrix fails (and the named test, or the scenario's
+  I11). For the reviewer of the simulator: one scenario added
+  (`regressions/e95-two-devices-put-folders-in-place-of-a-file-hearth-edited`);
+  no judge changed. The test kit gained `FakeRemote::client_write_at`
+  (a file written on Hearth with a real modification time).
+- Re-read and approved at 6971dd6, merged: review in
+  docs/reviews/2026-12-16-engine-folder-keeps-name.md (the re-reading's
+  runs at its end), answers beside it.
 
 ## 2026-12-15: listed below what the device leaves out (branch engine-listed-below, on engine-looks)
 

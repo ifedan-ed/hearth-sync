@@ -1,0 +1,28 @@
+# The review of E95, finding 2: two devices, each offline, put a folder
+# in place of a file that Hearth edited meanwhile, and a file into it.
+# Hearth's file steps aside for the folder (the ruling of 2026-12-15),
+# the two folders become one, and every content is on Hearth. The
+# second device's look at its folder was made ahead of a batch it
+# depended on (I11 by the engine's own judge).
+hearth-sync-scenario 2
+seed 95007
+device "Lap" ext4 +0
+device "Desk" fat +0
+---
+web create "g.txt" c1
+settle
+fault "Lap" offline
+fault "Desk" offline
+web edit "g.txt" c2
+"Lap" retype "g.txt" c3
+"Lap" create "g.txt/in-Lap.txt" c3
+"Desk" retype "g.txt" c4
+"Desk" create "g.txt/in-Desk.txt" c4
+fault "Lap" online
+run 200
+fault "Desk" online
+settle
+expect hearth "g.txt" folder
+expect hearth-holds c2
+expect hearth-holds c3
+expect hearth-holds c4

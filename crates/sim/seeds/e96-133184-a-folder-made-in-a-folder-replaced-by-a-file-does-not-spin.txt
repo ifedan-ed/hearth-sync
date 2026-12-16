@@ -1,0 +1,18 @@
+# found: quick seed 133184 (fresh range 133000-133399, simulator generator, shrunk), on main fcacdc6: a device replaces a folder with a file, unseen by its watcher, and Hearth then holds a new folder inside that folder; the device never rests.
+# fixed: E96 (docs/sim-findings.md); the regression test e96_a_folder_to_be_made_in_a_folder_replaced_by_a_file_does_not_spin.
+# status: fixed
+hearth-sync-scenario 2
+seed 133184
+hearth blocks
+hearth batch
+device "Lap" apfs +46800
+device "Desk" apfs +0
+device "Work" apfs +3600
+mount "Team" trash=yes versions=yes perms=15 at-start=yes kind=share
+---
+settle
+fault "Work" watcher-miss
+"Lap" mkdir "Team/n2.jpg"
+"Lap" rename "Team/n2.jpg" "n4.jpg"
+"Lap" mkdir "n4.jpg/p4"
+"Work" retype "n4.jpg" c6

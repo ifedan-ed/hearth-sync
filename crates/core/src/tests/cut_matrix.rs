@@ -128,7 +128,7 @@ fn a_move_into_the_share_journalled(w: &mut World, e: &mut Engine<MemStore>) {
 }
 
 /// The scenes: one for every way the engine changes the disk.
-const SCENES: [Scene; 18] = [
+const SCENES: [Scene; 19] = [
     Scene {
         name: "an empty folder moved into a share",
         change: |w| w.remote.client_move(&["empty"], &["team", "sub", "moved"]),
@@ -238,6 +238,26 @@ const SCENES: [Scene; 18] = [
         change: |w| {
             w.fs.write(&["clash", "mine.txt"], b"the person's file");
             w.remote.client_write(&["clash"], b"Hearth's file");
+        },
+        before: None,
+        ends_held: false,
+    },
+    // E95, the lead's ruling of 2026-12-15: Hearth's edited file steps
+    // aside on Hearth for the person's folder (the scene of its review,
+    // which found two faults only by adding it). Hearth's edit has a
+    // real modification time, as every file of Hearth's has: the copy's
+    // name is dated by it (R11), so a run that makes the copy an hour
+    // later names it as the uncut run does.
+    Scene {
+        name: "a folder put in place of a file Hearth edited",
+        change: |w| {
+            use crate::env::Clock;
+            let saved_us = w.clock.now_ns() / 1000;
+            w.remote
+                .client_write_at(&["full", "a.txt"], b"a, edited on Hearth", saved_us);
+            w.fs.remove(&["full", "a.txt"]);
+            w.fs.mkdir_all(&["full", "a.txt"]);
+            w.fs.write(&["full", "a.txt", "in.txt"], b"in the person's folder");
         },
         before: None,
         ends_held: false,

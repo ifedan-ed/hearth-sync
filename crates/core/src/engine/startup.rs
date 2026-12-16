@@ -783,7 +783,18 @@ impl<S: Store> Engine<S> {
         let Ok(Some(meta)) = self.outside(env)?.fs.stat(place) else {
             return Ok(false);
         };
-        let Some(name) = place.file_name().cloned() else {
+        // Kept under the name it had where that is known (the original's
+        // last name; `recovered_place` puts its own number before it, so
+        // two of one name do not meet), and under the name it was found
+        // by otherwise. Named after the engine's temporary name, a kept
+        // document had lost its name and its ending (the review of E96's
+        // window, finding 1).
+        let Some(name) = original
+            .file_name()
+            .filter(|n| !n.as_str().is_some_and(crate::names::is_moving_name))
+            .or_else(|| place.file_name())
+            .cloned()
+        else {
             return Ok(false);
         };
         self.make_durable()?;

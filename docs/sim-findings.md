@@ -68,21 +68,24 @@ The engine's:
   listed as before (R14). Regression test:
   `e93_an_engine_named_file_below_an_ignored_folder_is_not_listed`.
 
-A ruling is asked for (two seeds, one question):
+Ruled, and fixed as E95 (two seeds, one question):
 
-- 90343 and 91805 (the model, I7; the world passes). A file is synced.
-  While the device is offline the file is edited on Hearth, and on the
-  device the person deletes it and makes a folder of the same name.
-  The device ends with Hearth's edited file at the name, on both sides,
-  and the person's folder beside it under a conflict copy's name. The
-  model expects the reverse: the folder at the name and Hearth's file
-  under the conflict copy's name. The plan's 3.5 says both that the
-  version on Hearth keeps the name, and, for a file and a folder
-  created at one name, that the folder keeps it and the file steps
-  aside (R11, R51); the ruling on seed 21452 (docs/decisions.md,
-  2026-12-04) has the folder step aside where the mount refuses the
-  file's delete. Which holds for a folder put in place of a file that
-  Hearth edited is for the lead. Nothing is lost either way.
+- 90343 and 91805 (the model, I7; the world passed).
+  `seeds/e95-90343-a-folder-in-place-of-a-file-hearth-edited-keeps-the-name.txt`,
+  `seeds/e95-91805-a-folder-in-place-of-an-edited-file-at-the-top-of-home.txt`.
+  A file is synced. While the device is offline the file is edited on
+  Hearth, and on the device the person deletes it and makes a folder of
+  the same name. The device ended with Hearth's edited file at the
+  name, on both sides, and the person's folder beside it under a
+  conflict copy's name. The lead's ruling (2026-12-15, docs/decisions.md):
+  the plan's 3.5 is followed, "file and folder": the folder keeps the
+  name and the file becomes a conflict copy on its own side, by a
+  rename on Hearth with the file's condition (R11). The device now
+  ends with the folder at the name and Hearth's edited file, whole,
+  under a conflict copy's name, on both sides. Where the mount refuses
+  that rename the ruling on seed 21452 stands. Regression tests:
+  `e95_a_folder_put_in_place_of_a_file_hearth_edited_keeps_the_name`,
+  `e95_the_same_at_the_top_of_home_under_a_name_with_a_zero_width_space`.
 
 The model's alone (the world's judges pass), for its author:
 
@@ -144,6 +147,192 @@ of its guarantee.
   now sends nothing into such a share, lists its folder
   `mount_root_missing`, and Hearth keeps the file. Regression test:
   `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`.
+
+## The second reader's five of 157000 to 157399, failing on main e4cde5a too (2026-12-16)
+
+- 157172 (the world, I7: a hang; 7 ops). A folder from Hearth is
+  replaced on one device by a file, unseen by its watcher; Hearth
+  moves a folder into that folder. The device stepped 19,950 times
+  without a request. The engine's: E96's third form, fixed on this
+  branch with a test in the core (docs/progress.md). The seed passes
+  here.
+- 157344 (the world's edge judge; 20 ops). Not a loss, and not the
+  engine's. A device's person moves a file from outside storage
+  (versions off) to home. The device sends its copy to home first, and
+  Hearth answers that it holds it (step 264 of the replay, `create
+  "a:b"` done). A person in the web app then replaces that new file
+  with a folder: the file goes to home's trash. Only after that does
+  the device delete the file at its old place on the outside storage
+  (step 280). The judge asks that Hearth hold the content at the new
+  place at the moment of the delete; it held it when the copy was
+  made and checked, and another person removed it since, into the
+  trash. Copy, check, then delete, each conditional, is what the
+  contract asks (9.5). Without the web person's act the finding is
+  gone. The judge's rule is to be narrowed: a content the device's own
+  finished copy put at the new place counts, whatever another person
+  did to it afterwards.
+- 157123 (the model alone, I7; 11 ops). In the model's view a conflict
+  copy is on Hearth again after a person deleted it. The world and
+  the engine's own judge pass. For the model's author.
+- 157143 (I8 by the engine's judge and the world's, I10 by the
+  model's; 19 ops): an item not converged at rest on one device. Not
+  classed: to be replayed.
+- 157279 (the world alone, I10; 6 ops): every item at `F7.TXT` listed
+  `name_clash` for another, none holding the name. Not classed: to be
+  replayed.
+
+## Four seeds of 150000 to 151399 that fail on main, read first for their guarantees (2026-12-16)
+
+From the ranges run beside E98's and the looks' answered heads (the
+same failures on main 05cc1bf). Shrunk on main; the others of those
+ranges are not read yet.
+
+- 151314 (the world, I7: a loop; 6 ops). E96's fault, the second
+  form: a device's person renames a folder, its watcher misses it, and
+  Hearth holds a new file in that folder; the device read the file
+  from Hearth 1,000 times in a row, each time refused its place. On
+  this branch, which holds E96, the seed passes (393 steps, 0 failed).
+- 150304 (the model, I1; the world passes; 8 ops). On a volume without
+  birth times a folder holding nothing the device knows is renamed
+  twice by the person. The device cannot prove it is the same folder,
+  so the old one is deleted on Hearth and a new one made: the limit
+  docs/core-design.md states for such volumes (E36), an empty folder,
+  nothing lost. For the model's author.
+- 151136 (the world, I2; 9 ops). One read of a file gives altered
+  bytes (`bitrot`) and the person moves a file just before a step, as
+  in 137376 (below), which was the world judge's own. Taken as the
+  same; not replayed.
+- 151077 (the world, I9; 6 ops). A device's database is deleted while
+  another device's write meets a restore of Hearth; afterwards a
+  conflict copy holds the same content as the file beside it. Not
+  classed: to be replayed.
+
+## Seed 144352, the engine's own I8 and I10 on main (2026-12-16): E99
+
+Another of the seven that fail on main in 144000 to 144399.
+
+- E99, seed 144352 (the engine's own I8 and I10, the world's too).
+  Fixed.
+  `seeds/e99-144352-a-folder-listed-for-its-name-is-listed-again-after-a-denial-ends.txt`
+  (9 ops). The person makes a folder under a name Hearth does not
+  take (255 letters of two bytes each); it is listed for its name.
+  The disk then refuses the device reading it for a while. When it
+  can be read again and the person makes a file in it, the folder is
+  on the device, not on Hearth, and listed for nothing; the file in it
+  is listed `stuck`. Nothing is sent or lost. The device now lists
+  the folder for its name again once it can read it, and the file
+  waits inside that listing. Regression test:
+  `e99_a_folder_listed_for_its_name_is_listed_so_again_after_a_denial_ends`.
+
+## Seed 137376, the world's I2 on main (2026-12-15)
+
+One of the five that fail alike on main 5a63096 and on engine-listings
+in 137000 to 137399, read first because of its guarantee. Shrunk (6
+ops) and replayed on main: not a loss, and not the engine's.
+
+- A file is synced on four devices; one edits it. On another device
+  the disk gives one read of a file altered bytes (`bitrot 1`), and the
+  person moves the file into a folder just before the step that brings
+  Hearth's new version down; the engine reads the folder before that
+  step. The new version then replaces the file at its new place. The
+  judge reports the content that was there as "not recorded as synced"
+  and gone. That content is the version every device had synced and
+  Hearth still keeps as the file's earlier version. The read that was
+  altered left the device's picture of the moved file with another
+  hash than the file's real content; the step's own check, which reads
+  the file under its temporary name, found the synced content and took
+  it away, as it may. The judge compares with the picture, not with
+  what the check read. The world judge's own (a replace judged against
+  a picture made from an altered read), to be fixed there.
+- The other four of that range (137023, a file made in `.hearthsync/`;
+  137089; 137258 and 137283, the run's scenario rule) are not read yet.
+
+## The five of 133000 to 133399, classed (2026-12-15, branch engine-folder-gone)
+
+The range the third reader of E90 ran; the same five on main fcacdc6.
+
+- E96, seed 133184 (the world and the model, I7: one device never
+  rests). Fixed.
+  `seeds/e96-133184-a-folder-made-in-a-folder-replaced-by-a-file-does-not-spin.txt`
+  (5 ops). A folder that came from Hearth is on a device. Its person
+  replaces it with a file of the same name, and the device's watcher
+  misses it. Another device then makes a folder inside that folder on
+  Hearth. The first device tried to make the new folder on its disk,
+  was refused by the disk (a file stands where the folder was), and
+  tried again at every step for ever, doing nothing else. With a file
+  arriving in the folder instead of a folder, it read that file from
+  Hearth again at every round, as endlessly. Nothing was lost. The
+  device now reads the place that refused it, finds the person's file
+  there, and goes on from what is there. Regression test:
+  `e96_a_folder_to_be_made_in_a_folder_replaced_by_a_file_does_not_spin`
+  (a folder and a file arriving; ext4's and APFS's rules).
+- 133194 (the model, I10): an entry bearing one of the engine's names
+  in a folder the device ignores (`Team/~$n2.docx/n5.hearthtmp`). E93's
+  fault; it passes on the branches that hold E93.
+- 133277 (the model, I3 and I7; 7 ops). Read against the contract
+  and replayed: not the engine's. Offline, a device's person moves a
+  folder inside home; Hearth meanwhile moves that folder into a team
+  folder. Back online the device sends its move before it has read the
+  feed, with the one epoch of the mount its plan read (home's), and
+  Hearth makes the move: the folder ends in home where the device's
+  person put it, on both sides. The model expects both mounts' epochs
+  on the request (I3) and the folder in the team folder (I7).
+  Contract 8.1 has this very case: a write names the epochs of the
+  storages its plan read, and a storage it touches without naming it
+  ("a file the device moves inside its home mount, which the web has
+  moved into a share") is judged by the write's ordinary conditions
+  only. So the I3 is the model's. What is left is a question for the
+  contract, not the engine: Hearth accepted a move planned before the
+  device knew of Hearth's own move of the same folder, because the
+  move's condition still held, so the later request won where the
+  plan's rule for a folder moved on both sides would have Hearth's
+  place win.
+- 133359 (the model, I7): content the model holds deleted by a person
+  is on Hearth again, deep in a tree of folders. The family of 31159's
+  open I7 (91050, 91451, 92319, 93158): the model's.
+- 133389 (the model, I10): a folder `Team` listed `mount_place_taken`
+  that the model does not expect listed so. To be replayed.
+
+## The five of 131000 to 131399, classed (2026-12-15, branch engine-folder-keeps-name)
+
+The range the second reader of E90 ran; the same five on main. Shrunk
+on this stack's engine; none is archived yet.
+
+- 131107 (the world, R52; 1 op): a file the person makes in
+  `.hearthsync/`. The world judge's own, the third seed of this kind
+  (91809, 74193).
+- 131187 (the world, I8; 5 ops): on ext4, offline, the person renames
+  a folder, deletes it, and makes another folder; the volume gives the
+  new folder the freed number. The device deletes the first folder on
+  Hearth, as the person did. The judge reads the new folder as the old
+  one moved. The world judge's own (a number handed out again read as
+  a move), as 90225.
+- 131150 (the world, the edge of the primary store): a file moved by
+  the person into outside storage, which Hearth's backend then renames
+  there. The judge looks for the content at the path the person gave
+  it and holds the delete at the old place against its absence there.
+  The world judge's own (the edge judged by path), as 92142.
+- 131111 (the model, I1; 8 ops): a device's root is replaced and then
+  vanishes twice around the making of a file on it. The model expects
+  the file's content on Hearth or listed; the world passes. The
+  model's, to be written up for its author with the replay.
+- 131249 (the model, I6; 9 ops). Replayed and read: the model's. An
+  empty folder takes the root's place (the volume unmounted), unseen
+  by the device, which is at rest; then the database is deleted. The
+  device starts as a new one on the folder that stands at the root's
+  place: it writes its marker there, brings Hearth's files down into
+  it, and sends the person's rename of one of them to Hearth as a
+  move. When the settled point gives the first volume back, the device
+  finds another folder than the one it marked, stops for the root, and
+  after the person's "go on" compares that folder with Hearth by
+  content: the file under its old name goes up again as a new file.
+  Nothing is removed on Hearth and nothing lost. Each step is what the
+  plan has for it: a device without its database has no memory of an
+  earlier root (I12), and a folder changed under a marked root is a
+  stop (I6). The model holds the root to be the replaced one from the
+  fault to the answer, through the deleted database, and so counts the
+  move against I6. For the model's author: a deleted database ends
+  what the device knew of its root.
 
 ## The six of 74000 to 74399, classed (2026-12-15, branch engine-listed-below)
 

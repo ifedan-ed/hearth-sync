@@ -1,0 +1,18 @@
+# found: quick seed 90343 (fresh range 90000-93999, model generator, shrunk), on main 478b5df: a file edited on Hearth while the device's person replaces it with a folder of the same name; the folder was renamed to a conflict copy's name and Hearth's file kept the name.
+# fixed: E95, the ruling of 2026-12-15 (docs/decisions.md, docs/sim-findings.md); the regression tests of e95_folder_in_place_of_an_edited_file.rs.
+# status: fixed
+hearth-sync-scenario 2
+seed 90343
+device "My:PC|with a name over thirty characters" apfs -18000
+---
+web mkdir "d1"
+web create "d1/f6.txt" c4
+admin backend-edit "f7.txt" c8
+"My:PC|with a name over thirty characters" edit "f5.txt" c9
+"My:PC|with a name over thirty characters" rename "d1/f6.txt" "d1/f8.txt"
+settle
+fault "My:PC|with a name over thirty characters" offline
+web edit "d1/f8.txt" c14
+"My:PC|with a name over thirty characters" delete "d1/f8.txt"
+"My:PC|with a name over thirty characters" mkdir "d1/f8.txt"
+
