@@ -38,3 +38,25 @@ Each finding in its order.
 ## Tests run
 
 See docs/progress.md for the set on the answered head.
+
+## Answers to the re-reading at 073d7b8
+
+7. Fixed. `note_root_absent` calls `drop_bases_of_other_mounts_items`
+   for what it removes below a left mount's folder found gone.
+   Regression test
+   `e100_the_same_when_a_share_that_left_has_its_folder_removed` (probe
+   A's scene: the move journalled, the share leaving, the file carried
+   into another held folder and the left share's folder removed, all
+   before one read). Without the call `delete_file` is sent; with it
+   nothing is deleted, moved or made on Hearth. The decision names the
+   three places and says that a file still standing in a left share's
+   folder is R6's matter, ruled on apart (branch
+   engine-departed-folder-holds).
+
+8. Taken on engine-folder-not-the-mounts (E102): probe B's scene is a
+   test there
+   (`e102_a_journalled_move_is_not_sent_after_the_file_was_carried_on_and_the_shares_folder_removed`)
+   and passes with E102's guard, which finds no folder of the mount's
+   at the place and drops the move.
+
+9. Fixed: the blank line is back before the heading of 2026-12-15.
