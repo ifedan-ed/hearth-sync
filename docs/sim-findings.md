@@ -173,25 +173,10 @@ ranges are not read yet.
   conflict copy holds the same content as the file beside it. Not
   classed: to be replayed.
 
-## Seed 144215, the world's I3 on main (2026-12-15): E98
+## Seed 144352, the engine's own I8 and I10 on main (2026-12-16): E99
 
-One of the seven that fail alike on main 4caeb20 and on engine-listings
-in 144000 to 144399, read first because of its guarantee.
+Another of the seven that fail on main in 144000 to 144399.
 
-- E98, seed 144215 (the world, I3). Fixed.
-  `seeds/e98-144215-a-delete-journalled-before-a-shares-folder-was-removed-is-not-sent.txt`
-  (5 ops). A file is synced in a team folder that keeps neither trash
-  nor versions. Offline, the device's person puts a folder in the
-  file's place, and then removes the team folder itself from the
-  device. Back online the device deleted the file on Hearth: a request
-  it had readied when the file was replaced, sent after the share's
-  folder was gone. A share whose folder the person removes from a
-  device is no longer synced there and nothing of it is removed on
-  Hearth (the ruling of 2026-12-02); the file's content was on Hearth
-  nowhere else, and the other devices then lost it too. The device
-  now sends nothing into such a share, lists its folder
-  `mount_root_missing`, and Hearth keeps the file. Regression test:
-  `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`.
 - E99, seed 144352 (the engine's own I8 and I10, the world's too).
   Fixed.
   `seeds/e99-144352-a-folder-listed-for-its-name-is-listed-again-after-a-denial-ends.txt`
