@@ -1053,11 +1053,21 @@ impl<S: Store> Engine<S> {
                 // one place left that is surely there), the window
                 // closes, and the folders are read.
                 if self.window_folder_gone(env, &op)? {
+                    // First to the nearest folder above that still
+                    // stands, as a file the person sees and that syncs
+                    // (`window_file_to_the_nearest_folder`); only when
+                    // that cannot be done, to `recovered/`.
+                    if self.window_file_to_the_nearest_folder(env, &op)? {
+                        return Ok(());
+                    }
                     let temp = layout::temp_for(op.id);
                     let original = self.path(op.node)?.unwrap_or_else(|| temp.clone());
-                    let why = "its folder was moved or removed while sync held this file for a \
-                               check; kept here";
-                    if self.hold_recovered(env, &temp, original, None, why)? {
+                    let why = format!(
+                        "{}: its folder was moved or removed while sync held this file for a \
+                         check; kept here",
+                        original.display()
+                    );
+                    if self.hold_recovered(env, &temp, original, None, &why)? {
                         self.runtime.remove(&op.id);
                         let parent = self
                             .rec(op.node)?
@@ -4997,6 +5007,19 @@ impl<S: Store> Engine<S> {
         match looks::rename_looked(self.outside(env)?.fs, looked, &to) {
             Ok(()) => finish(self, env),
             Err(FsError::Exists) => fail(Fail::replan().rescan(op.target_parent)),
+            // The item was at its old name a moment ago (the look above),
+            // so what is not there is the folder it goes into: the person
+            // removed it, or put a file in its place, with no word from
+            // the watcher. That folder is read before the move is planned
+            // again (a folder gone is looked for in its own folder), and
+            // the item's own folder with it. A read of the item's folder
+            // alone found nothing new, the same move was planned from the
+            // same pictures and refused at every step, without end (E96's
+            // third form, the simulator's seed 157172; I7), as the making
+            // of a folder was in `op_mkdir_local`.
+            Err(e) if not_there(&e) => {
+                fail(Fail::replan().rescan(op.target_parent).rescan(l.parent))
+            }
             Err(e) => fail(Fail::fs(&e).rescan(l.parent)),
         }
     }
@@ -5578,6 +5601,149 @@ impl<S: Store> Engine<S> {
             b.push(Write::MarkDirty(p));
         }
         Ok(Outcome::Done(b))
+    }
+
+    /// A file held in the window whose own folder is gone, put into the
+    /// nearest folder above it that still stands, found by a look at each
+    /// (no read: the window holds the reads): the review of E96's window,
+    /// finding 2. Sent to `recovered/` alone, the person's version of a
+    /// file that Hearth replaced became no conflict copy and reached
+    /// neither Hearth nor any other device (I9), and a save of a file
+    /// Hearth deleted stayed on this device only.
+    ///
+    /// - The version a download replaced is placed there under a conflict
+    ///   copy's name, with its picture and the conflict's row, as the
+    ///   step would have placed it beside the file: it then syncs as an
+    ///   ordinary file (I9).
+    /// - The save of a file a removal took is placed there under its own
+    ///   name where that is free, else under a conflict copy's name, and
+    ///   left for the folder's read to find: it goes up as the person's
+    ///   new file (the edit against Hearth's delete, row B).
+    ///
+    /// The folder is the one the tree has at that place; whether the
+    /// person has since put another folder there is its read's to find,
+    /// and a file put into it is theirs to see either way. Nothing is
+    /// written into the journal before the rename: a cut after it leaves
+    /// a file the next read finds as new (it still goes up; only the
+    /// conflict's row is not written then). False when no folder above
+    /// answers or the rename is refused: the caller keeps the file in
+    /// `recovered/`.
+    fn window_file_to_the_nearest_folder(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+    ) -> EngineResult<bool> {
+        let temp = layout::temp_for(op.id);
+        let Some(rec) = self.rec(op.node)? else {
+            return Ok(false);
+        };
+        let Some(l) = rec.local.clone() else {
+            return Ok(false);
+        };
+        let Ok(Some(held)) = self.outside(env)?.fs.stat(&temp) else {
+            return Ok(false);
+        };
+        // The nearest folder above the item's own that the disk has.
+        let mut above = l.parent;
+        let mut found = None;
+        for _ in 0..10_000 {
+            let Some(n) = above else { break };
+            above = self.rec(n)?.and_then(|r| r.local).and_then(|pl| pl.parent);
+            let Some(up) = above else { break };
+            let Some(dir) = self.path(up)? else { continue };
+            if matches!(
+                self.outside(env)?.fs.stat(&dir),
+                Ok(Some(m)) if m.kind == crate::fs::EntryKind::Folder
+            ) {
+                found = Some((up, dir));
+                break;
+            }
+        }
+        let Some((folder, dir)) = found else {
+            return Ok(false);
+        };
+        let Some(original) = l.name.as_str().map(to_nfc) else {
+            return Ok(false);
+        };
+        let replaced = op.kind == OpKind::Download;
+        let key = key_of_str(&original, &self.cfg.volume);
+        let own_name_free = !replaced
+            && self.store.local_child_by_key(folder, &key)?.is_none()
+            && matches!(
+                self.outside(env)?.fs.stat(&dir.join(&LocalName::from_str_nfc(&original))),
+                Ok(None)
+            );
+        let name = if own_name_free {
+            original
+        } else {
+            match self.local_conflict_name(env, folder, &dir, &original, held.mtime_ns)? {
+                Some(name) => name,
+                None => return Ok(false),
+            }
+        };
+        let place = dir.join(&LocalName::from_str_nfc(&name));
+        if let Some(mut t) = self.store.transfer(op.id)?
+            && t.aside.is_some()
+        {
+            // The place written down for it was in the folder that went.
+            t.aside = None;
+            self.commit(vec![Write::PutTransfer(t)])?;
+        }
+        if looks::move_own(self.outside(env)?.fs, &temp, &place).is_err() {
+            return Ok(false);
+        }
+        // Durable where it is before the operation that held it ends.
+        if flush_rename(self.outside(env)?, &temp, &place).is_err() {
+            // The rename stands and is not yet durable, so nothing is
+            // recorded (E28): the operation stays, waits its time, and
+            // its next try finds the file gone from the temporary name
+            // and the folders are read, as after a stop at this point.
+            return Ok(false);
+        }
+        let mut b = vec![
+            Write::DelOp(op.id),
+            Write::DelProblem(Subject::Node(op.node)),
+            Write::MarkDirty(op.node),
+            Write::MarkDirty(folder),
+        ];
+        if replaced
+            && let Ok(Some(m)) = self.outside(env)?.fs.stat(&place)
+            && let Some(folder_rec) = self.rec(folder)?
+        {
+            let hash = read_hash(self.outside(env)?, &place, m.size, self.cfg.range_size).ok();
+            let copy = self.alloc_node();
+            b.push(Write::PutNode(copy, folder_rec.mount));
+            b.push(Write::PutLocal(LocalRow {
+                node: copy,
+                parent: Some(folder),
+                name: LocalName::from_str_nfc(&name),
+                key: key_of_str(&name, &self.cfg.volume),
+                kind: Kind::File,
+                file_id: m.file_id,
+                size: m.size,
+                mtime_ns: m.mtime_ns,
+                ctime_ns: m.ctime_ns,
+                exec: m.exec,
+                hash,
+                birth_ns: m.birth_ns,
+            }));
+            b.push(Write::MarkDirty(copy));
+            let id = self.alloc_conflict();
+            b.push(Write::PutConflict(ConflictRow {
+                id,
+                node: op.node,
+                copy,
+                hash,
+                name,
+                at_ns: env.clock.now_ns(),
+            }));
+        }
+        self.runtime.remove(&op.id);
+        for n in l.parent.into_iter().chain([folder]).chain(self.root) {
+            self.scan_queue.entry(n).or_insert(false);
+        }
+        self.commit(b)?;
+        Ok(true)
     }
 
     /// Whether the folder that the item of a window's operation stands in,

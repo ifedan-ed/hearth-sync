@@ -459,12 +459,34 @@ impl FakeFs {
         }
     }
 
-    /// Whether a folder is there and holds nothing under this exact name.
+    /// Whether a folder is there, still reachable from the root, and
+    /// holds nothing under this exact name. A folder the person removed
+    /// since keeps its number here and is not a place a power cut can put
+    /// anything back into: a disk that kept the later removal kept the
+    /// earlier change of the name too (found by E96's window stopped at
+    /// every write: a file's rename out of a folder was undone into the
+    /// folder the person had removed, and the file was nowhere).
     fn name_free(&self, dir: u128, name: &[u8]) -> bool {
         match self.inodes.get(&dir).map(|n| &n.content) {
-            Some(Content::Dir(m)) => !m.contains_key(name),
+            Some(Content::Dir(m)) => !m.contains_key(name) && self.reachable(dir),
             _ => false,
         }
+    }
+
+    /// Whether a folder is the root or below it.
+    fn reachable(&self, dir: u128) -> bool {
+        let mut stack = vec![self.root];
+        while let Some(d) = stack.pop() {
+            if d == dir {
+                return true;
+            }
+            if let Some(Content::Dir(m)) = self.inodes.get(&d).map(|n| &n.content) {
+                stack.extend(m.values().copied().filter(|i| {
+                    matches!(self.inodes.get(i).map(|n| &n.content), Some(Content::Dir(_)))
+                }));
+            }
+        }
+        false
     }
 
     fn now(&mut self) -> i64 {

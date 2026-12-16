@@ -2,6 +2,60 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-16: E96 after its review (branch engine-folder-gone)
+
+The review is docs/reviews/2026-12-16-engine-folder-gone.md, the
+answers docs/reviews/2026-12-16-engine-folder-gone-answers.md.
+
+- Finding 2, taken further than asked: a file of the window whose
+  folder is gone is placed in the nearest folder above that the disk
+  still has (`window_file_to_the_nearest_folder`,
+  crates/core/src/engine/exec.rs): a version a download replaced as a
+  recorded conflict copy that syncs (I9), a save of a file Hearth
+  deleted under its own name, going up as the person's file.
+  `recovered/` is the last resort. docs/decisions.md says what the
+  first form cost and what the limit still is.
+- Finding 1: a file kept in `recovered/` has its own name after the
+  number (`1-f.txt`, `hold_recovered`, crates/core/src/engine/startup.rs),
+  and the window's listing starts with the path it had.
+- For crates/cli's owner: the status line counts every kept file as
+  "N recovered after a crash". Some are now kept for another reason
+  (a folder moved or removed during a check), and each row's reason
+  and original path say which; the wording and a way to show the
+  reason and the path are the client's to change.
+- E96's third form (the simulator's seed 157172, a hang, on main too):
+  Hearth moves an item into a folder the person has replaced with a
+  file, unseen. The disk refused the rename, only the item's own
+  folder was read, and the same move was planned at every step for
+  ever. The folder it goes into is read too now (`op_move_local`).
+  Regression test
+  `e96_an_item_hearth_moved_into_a_folder_replaced_by_a_file_does_not_spin`
+  (a file and a folder, the rules of ext4, APFS and NTFS; before the
+  fix it does not settle).
+- Tests: crates/core/src/tests/e96_window_folder_gone.rs, now six:
+  the two scenes end with the save in the tree and on Hearth; the
+  conflict copy is recorded; the last resort keeps the name and lists
+  the path; and the window stopped at every write after the folder
+  went, as a kill and as a power cut (the review's note 5).
+- E101, found by the new cut-at-every-call test (a hang, in main's
+  code too): a folder the disk refused the read of (listed "cannot be
+  read") and then removed by the person. Its note as not read stayed,
+  so every read of the folder above queued it again, its own read
+  found nothing and queued the folder above, and the two went round
+  for ever with nothing else synced. A folder read gone now loses the
+  note and that listing (`scan_folder`, crates/core/src/engine/scan.rs).
+  Regression test
+  `e101_a_folder_listed_as_not_readable_and_then_removed_does_not_spin`
+  (denied and failing reads; before the fix it does not settle).
+- The test kit's power cut put a file back into a folder the person
+  had removed since (the file was then nowhere): a rename is undone
+  only into a folder still reachable from the root
+  (`FakeFs::name_free`), found by the stop-at-every-write test.
+- The reader's five seeds of 157000 to 157399 are written up in
+  docs/sim-findings.md: 157172 fixed here; 157344 is the world
+  judge's, not a loss; 157123 the model's; 157143 and 157279 not yet
+  replayed.
+
 ## 2026-12-15: E96, a folder gone from under a step (branch engine-folder-gone, on engine-folder-keeps-name)
 
 From the range the third reader of E90 ran (133000 to 133399, classed

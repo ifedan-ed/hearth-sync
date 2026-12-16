@@ -2,6 +2,56 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-16: a file held in the window whose folder has gone goes to the nearest folder above, and only then to `recovered/` (E96's review, findings 1 and 2; changes the entry below)
+
+The entry below sent the file straight to `recovered/`. What the person
+lost by that, which the entry did not say:
+
+- For a download whose replaced file held a save, the person's version
+  became no conflict copy: none was made, none recorded, and it never
+  reached Hearth or another device. I9 promises one conflict copy for
+  a losing version, syncing as an ordinary file.
+- For a removal's put-back, the person's save of a file Hearth deleted
+  stayed on this one device, where I2 has it go back to its name and
+  3.5's row B has it go up again.
+- The kept file was named after the engine's temporary name (`1-op4`
+  for `f.txt`), and its listing did not say which file it was.
+
+Both were safe (the bytes kept and listed, never unlinked), and both
+narrowed I9 and I2 more than the case needs. Now:
+
+- The engine looks, by `stat` alone (no read: the window still holds
+  the reads), at each folder above the item's own, from the nearest
+  up to the sync root, and takes the first the disk has as a folder.
+  The version a download replaced is placed there under a conflict
+  copy's name, with its picture and the conflict's row, as the step
+  would have placed it beside the file; it syncs as an ordinary file
+  (I9). The save of a file a removal took is placed there under its
+  own name, or a conflict copy's name where its own is taken, and goes
+  up as the person's new file (`window_file_to_the_nearest_folder`).
+- Why it is sound. Only the file the engine itself holds under its
+  temporary name is moved; the rename refuses an existing name; the
+  name is checked against the tree and the disk first; the rename is
+  flushed before the operation ends. A stop between the rename and its
+  record leaves an ordinary file the next read finds as the person's
+  new file: it still goes up, and only the conflict's row is not
+  written (the file's name still says what it is). Stopped at every
+  write, as a kill and as a power cut, the save is whole every time
+  (`e96_the_window_with_its_folder_gone_stopped_at_every_write_keeps_the_save`).
+- What the person sees: the file is one or more folders above where it
+  was, because the folder it was in is gone or moved and nothing may
+  be read to find it. If they moved the folder, the file does not
+  follow it. That is the limit, and it is stated here plainly: the
+  file is in their tree and on Hearth, not beside its old neighbours.
+- `recovered/` remains the last resort, when no folder above answers
+  or takes the file (a folder that refuses a new entry). The kept file
+  then has its own name after the number that keeps two apart
+  (`1-f.txt`), and its listing starts with the path it had. There the
+  version is on this device only, as before: stated, not hidden.
+- Where the tree has no path for the item, the listing can only name
+  the temporary path; rare, since the window holds the reads that
+  would move the node.
+
 ## 2026-12-15: a file held in the window whose folder has gone goes to `recovered/` (E96, branch engine-folder-gone)
 
 Between a download's swap or a removal's take and the check of the file

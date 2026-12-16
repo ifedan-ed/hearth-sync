@@ -669,6 +669,21 @@ impl<S: Store> Engine<S> {
             Err(FsError::NotFound | FsError::NotAFolder) if dir != root => {
                 // The folder went; its own folder says where (a move).
                 self.mark_missing(dir, now)?;
+                // One the disk had refused the read of (`unread`) is not
+                // waited for any more: there is nothing to read. Its note
+                // kept, every read of the folder above queued this one
+                // again (E60's hint), this read found nothing and queued
+                // the folder above, and the two went round without end,
+                // nothing else done (E101; I7). Its "cannot be read"
+                // listing goes with the note: the folder is not there.
+                if self.unread.remove(&dir).is_some()
+                    && self
+                        .store
+                        .problem(&Subject::Node(dir))?
+                        .is_some_and(|p| p.reason.starts_with(UNREADABLE_FOLDER))
+                {
+                    self.commit(vec![Write::DelProblem(Subject::Node(dir))])?;
+                }
                 if let Some(p) = dir_rec.local.and_then(|l| l.parent) {
                     self.scan_queue.entry(p).or_insert(false);
                 }

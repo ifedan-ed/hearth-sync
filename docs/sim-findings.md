@@ -148,6 +148,39 @@ of its guarantee.
   `mount_root_missing`, and Hearth keeps the file. Regression test:
   `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`.
 
+## The second reader's five of 157000 to 157399, failing on main e4cde5a too (2026-12-16)
+
+- 157172 (the world, I7: a hang; 7 ops). A folder from Hearth is
+  replaced on one device by a file, unseen by its watcher; Hearth
+  moves a folder into that folder. The device stepped 19,950 times
+  without a request. The engine's: E96's third form, fixed on this
+  branch with a test in the core (docs/progress.md). The seed passes
+  here.
+- 157344 (the world's edge judge; 20 ops). Not a loss, and not the
+  engine's. A device's person moves a file from outside storage
+  (versions off) to home. The device sends its copy to home first, and
+  Hearth answers that it holds it (step 264 of the replay, `create
+  "a:b"` done). A person in the web app then replaces that new file
+  with a folder: the file goes to home's trash. Only after that does
+  the device delete the file at its old place on the outside storage
+  (step 280). The judge asks that Hearth hold the content at the new
+  place at the moment of the delete; it held it when the copy was
+  made and checked, and another person removed it since, into the
+  trash. Copy, check, then delete, each conditional, is what the
+  contract asks (9.5). Without the web person's act the finding is
+  gone. The judge's rule is to be narrowed: a content the device's own
+  finished copy put at the new place counts, whatever another person
+  did to it afterwards.
+- 157123 (the model alone, I7; 11 ops). In the model's view a conflict
+  copy is on Hearth again after a person deleted it. The world and
+  the engine's own judge pass. For the model's author.
+- 157143 (I8 by the engine's judge and the world's, I10 by the
+  model's; 19 ops): an item not converged at rest on one device. Not
+  classed: to be replayed.
+- 157279 (the world alone, I10; 6 ops): every item at `F7.TXT` listed
+  `name_clash` for another, none holding the name. Not classed: to be
+  replayed.
+
 ## Four seeds of 150000 to 151399 that fail on main, read first for their guarantees (2026-12-16)
 
 From the ranges run beside E98's and the looks' answered heads (the
