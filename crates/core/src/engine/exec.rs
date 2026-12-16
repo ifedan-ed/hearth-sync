@@ -339,7 +339,11 @@ impl<S: Store> Engine<S> {
         env: &mut Env<'_>,
         n: NodeId,
     ) -> EngineResult<Option<NodeId>> {
-        let mut cur = self.store.node(n)?.and_then(|r| r.local).and_then(|l| l.parent);
+        let mut cur = self
+            .store
+            .node(n)?
+            .and_then(|r| r.local)
+            .and_then(|l| l.parent);
         // No tree is deeper than its nodes; the bound only ends a walk
         // through pictures that are not a tree.
         for _ in 0..10_000 {
@@ -391,6 +395,12 @@ impl<S: Store> Engine<S> {
             .saturating_add(super::secs(self.cfg.problem_retry_s));
         Ok(now >= due || p.last_ns > now)
     }
+}
+
+/// Whether the item's place on the device is the place the move `op`
+/// takes its entry to on Hearth (`Engine::op_move_remote`).
+fn stands_where_its_move_goes(l: &LocalRow, op: &OpRow, name: &str) -> bool {
+    l.parent == op.target_parent && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(name))
 }
 
 /// Whether an operation of this kind sends to Hearth what stands on the
@@ -5170,9 +5180,7 @@ impl<S: Store> Engine<S> {
         // folder into a folder of their own, removing the share's folder
         // after it, landed in the share on Hearth (E102, the second
         // reading of E100, note 8; I3).
-        if l.parent != op.target_parent
-            || l.name.as_str().map(to_nfc).as_deref() != Some(&*to_nfc(&name))
-        {
+        if !stands_where_its_move_goes(&l, op, &name) {
             return fail(Fail::replan());
         }
         // And an item a read would no longer picture there (renamed by

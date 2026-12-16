@@ -82,9 +82,9 @@ fn e102_a_journalled_move_into_a_share_is_not_sent_from_the_persons_own_folder_a
         go_on(&mut w, &mut e);
         let asked = &w.remote.log[from..];
         assert!(
-            !asked
-                .iter()
-                .any(|r| r.starts_with("move") || r.starts_with("delete") || r.starts_with("create")),
+            !asked.iter().any(|r| r.starts_with("move")
+                || r.starts_with("delete")
+                || r.starts_with("create")),
             "{rules:?}: {asked:?}"
         );
         assert_eq!(
