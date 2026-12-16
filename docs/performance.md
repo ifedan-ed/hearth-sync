@@ -6,6 +6,35 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-15: the looks through `at_name` (branch engine-looks; counts, not times)
+
+The looks before a request to Hearth now ask one function what a read
+would hold at a name (docs/decisions.md). Disk calls per look, counted
+from the code (crates/core/src/tests/at_name.rs and looks_and_bases.rs
+drive each path; `where_case_is_part_of_the_name_the_look_lists_no_folder`
+holds the first row):
+
+| look | names are bytes (ext4) | volume that may answer for another spelling (APFS, also case-sensitive; NTFS) |
+| --- | --- | --- |
+| before a delete on Hearth, the name free (the common delete) | 1 stat, as before | 1 stat, as before |
+| before a delete on Hearth, something at the name | 1 stat, as before | 1 stat + 1 listing, as before |
+| before a folder is made on Hearth | 1 stat, as before | 1 stat + 1 listing (was 1 stat) |
+| before a move is sent to Hearth | 1 stat, as before | 1 stat + 1 listing (was 1 stat) |
+| a case-only rename found made after a stop | 1 stat (was 1 stat + 1 listing) | 1 stat + 1 listing, as before |
+| before a file's upload (since the review) | none, as before | 1 stat + 1 listing (was none) |
+| before a download's replace, a removal, a move or a step aside on the disk (since the review) | as before | 1 stat + 1 listing more |
+
+A listing reads the whole folder. On Linux nothing is added. On APFS and
+NTFS every step that sends, replaces, removes or moves a file, or makes
+a folder on Hearth, lists the folder the item is in: n files in one
+folder of n entries read n times n entries (a first sync of 10,000
+files in one folder: 10^8 entries read, beside 10,000 requests). That
+is correct and too slow, and it runs on no released system: the Mac
+and Windows disk layers are not shipped. Before either is, the listing
+inside `at_name` is to be replaced by the disk layer's own answer for
+the held name of one entry (both systems give it in one call), and
+measured on real disks (Hearth's docs/todo.md).
+
 ## 2026-12-15: the look before a delete on Hearth after E89 (branch sim-seeds-71k; counts, not times)
 
 The review of E89, finding 2. `back_at_its_name` looks at the disk just

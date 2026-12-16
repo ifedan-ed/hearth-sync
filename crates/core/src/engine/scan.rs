@@ -727,15 +727,10 @@ impl<S: Store> Engine<S> {
         // is the one already synced, else the one already NFC on disk, else
         // the first by bytes (R4): it is taken first, the other is listed.
         let mut entries = entries;
+        // (`rank_among_spellings`, which the looks' `at_name` chooses by
+        // as well.)
         entries.sort_by_key(|e| {
-            let rank = if synced_names.contains(&e.name) {
-                0u8
-            } else if e.name.as_str().is_some_and(unicode_normalization::is_nfc) {
-                1
-            } else {
-                2
-            };
-            (rank, e.name.clone())
+            super::exec::at_name::rank_among_spellings(&e.name, synced_names.contains(&e.name))
         });
         let mut seen = BTreeSet::new();
         let mut used = BTreeSet::new();

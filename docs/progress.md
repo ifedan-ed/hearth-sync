@@ -2,6 +2,103 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-15: one answer to what a read holds at a name (branch engine-looks, on engine-listings)
+
+The plan's third piece (docs/plans/engine-reliable.md,
+docs/decisions.md). Built against the contract at the `CONTRACT` pin
+(unchanged). No public type of the core changed.
+
+- `Engine::at_name` (crates/core/src/engine/exec/at_name.rs): what a
+  read of a folder would hold at a name's key, under the name the disk
+  holds, and whether a read pictures it; the reader sorts by the same
+  `rank_among_spellings`. E89's rules (the name at the key, never a
+  hard link's other name; the ignore rules on the name held) are its
+  rules, for every look that asks.
+- Asked by: the look before a delete on Hearth (`back_at_its_name`),
+  the look before a folder is made on Hearth and before a move is sent
+  (`pictured_still_at_its_name`), and the check that a case-only rename
+  was made (`spelled_as_on_disk` is gone). The other looks are listed
+  in docs/decisions.md with why they need not.
+- Two faults of E89's kind closed by it, each with a regression test
+  (crates/core/src/tests/at_name.rs, on APFS's and NTFS's rules; both
+  fail on engine-listings 7800b0b and pass here): a new folder renamed
+  by case alone to an ignored name before its making was made on
+  Hearth under the name it had left and deleted there afterwards; a
+  moved file renamed so before its move was sent was moved on Hearth
+  first. Nothing was lost by either; Hearth was told of items the
+  device ignores.
+- Cost: docs/performance.md. Nothing added where case is part of the
+  name (a third test holds that no folder is listed); one listing per
+  folder made and per move sent on volumes that fold case.
+- On the test machine: core 1,071 passed, 6 ignored; clippy on the
+  workspace and fmt clean. The simulator's sets are run on this head
+  and again when the branches below it are merged.
+- After engine-cuts and engine-listings merged (main 05cc1bf, in this
+  branch), on the test machine: fmt and clippy clean, core 1,074
+  passed (6 ignored), the cut matrix among them, the simulator's tests
+  with the model all passed, quick 0 to 199, 0 failed, no difference
+  from its list. A fresh range, 145000 to 145399: 5 of 400 fail
+  (145011, 145157, 145165, 145191, 145197), the same five with the
+  same findings on main 05cc1bf run beside it. The totals differ
+  (192,604 engine steps and 91,788 requests here; 192,642 and 91,806
+  on main) in two seeds only, as the second reader traced: 145358 and
+  145322. In each a device on a volume that folds case makes a folder
+  on Hearth after a `crash <n>` fault is armed; the look before that
+  making now lists the folder, one disk call more, so the n-th call,
+  where the kill is armed, comes one call earlier, and the same work
+  follows at other times. No write is lost or held; it is AGENTS.md's
+  "a change to how many disk calls a step makes moves every fault a
+  scenario arms at the n-th call".
+- The second reader did not approve it
+  (docs/reviews/2026-12-16-engine-looks.md; answered beside it). Two
+  findings blocked. `at_name` chose not to list by case-sensitivity
+  alone, and APFS formatted case-sensitive still takes the forms of a
+  name for one: it lists now wherever the volume may answer for
+  another spelling (`VolumeRules::answers_for_another_spelling`, a new
+  method of a public type; no other public type changed). And the
+  looks by number, size and times were left out for a reason that does
+  not hold on NTFS (no change time there): the steps that upload,
+  replace, remove, move or step aside a file now ask the folder
+  (`renamed_out_of_its_picture`), with tests on APFS's and NTFS's
+  rules, the latter also with a disk that reports no change time (the
+  test kit's `change_times`). For the reader: one test's count changed
+  with it (`names_by_code_point::a_name_left_that_no_spelling_waits_for_reads_no_folder`
+  allows the move's own look one listing), and what is below a folder
+  parked under a moving name is not judged by the ignore rules (two
+  kept regressions of the property tests looped when it was).
+  On the answered head, on the test machine: fmt and clippy clean
+  (after one more commit that only turns a condition round and
+  formats, with the looks' tests run again on it), core 1,078 passed
+  (6 ignored), the simulator's tests with the model all passed, quick
+  0 to 199, 0 failed, no difference from its list. A fresh range,
+  151000 to 151399: 8 of 400 fail (151077, 151136, 151149, 151229,
+  151279, 151314, 151373, 151389), the same eight with the same
+  findings on main 05cc1bf run beside it. The totals differ (192,170
+  engine steps, 90,286 requests and 240 crashes here; 192,078, 90,282
+  and 237 on main) in 15 seeds, all of which pass on both heads, as
+  the second reading traced (docs/reviews/2026-12-16-engine-looks.md,
+  "151000 to 151399, traced"). In 14 of them a `crash <n>` or
+  `power-cut <n>` fires at an earlier step here, because the looks
+  list folders before more steps; every interrupted act is finished
+  after the restart. In one, 151360, a look turns a step back, and
+  rightly: an upload waits offline, the person deletes the file and
+  makes a new one at the name, and the upload's look finds an item
+  that is not the pictured one, so the new file is planned as it is
+  (main sends the old operation once more and comes to the same file
+  later). No write is lost or held back in any of them. The eight
+  failures are older, not classed; 151136 (the world's I2), 151077
+  (I9) and 151314 (a loop) were read first (docs/sim-findings.md on
+  the branches above).
+- The second reading accepted findings 1 and 2 and asked for three
+  small things, done: `names_by_code_point`'s count is exactly one
+  listing again; the decision no longer says the held-name call waits
+  for a measurement; and the paragraph above is the reader's trace.
+- Reviewed a third time at ca69e8c (docs/reviews/2026-12-16-engine-looks.md):
+  approved; on the head with main ec4af49 merged, the simulator's
+  tests, quick 0 to 199 and the named set as listed, the archive
+  passed, and the reader's fresh range 163000 to 163399 fails the same
+  six as main; merged by the reader.
+
 ## 2026-12-16: E98 merged after its review
 
 - Read twice by the second reader (docs/reviews/2026-12-16-engine-removed-mount.md):
