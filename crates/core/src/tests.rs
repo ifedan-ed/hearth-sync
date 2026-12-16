@@ -28,6 +28,7 @@ mod e88_denied_rename;
 mod e90_own_move_after_a_stop;
 mod e92_retyped_folder_delete_refused;
 mod e98_write_into_a_removed_mount;
+mod e100_moved_into_own_folder_at_a_removed_shares_place;
 mod faults;
 mod fresh2_scenes;
 mod fresh_23200;

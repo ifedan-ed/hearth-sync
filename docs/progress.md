@@ -2,6 +2,47 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-16: E100, open: a home file put into the person's folder at a removed share's place (branch engine-held-after-removal, off main; not green)
+
+The edge E98's reader found (its note 8), judged against the plan at the
+coordinator's word. Work in progress: the branch holds the failing test
+and no fix yet.
+
+- The rule. A folder of the person's own at a mount's place is theirs,
+  listed `mount_place_taken`, left untouched and sending nothing (the
+  rulings on E49, E62 and of 2026-12-02), and a synced file moved into
+  such a held folder waits with it: Hearth's entry stays where it is,
+  nothing is uploaded, nothing deleted (the held-folder ruling A, point
+  1; `tests/held_folders.rs`, `held_a1_...`). So the device must not
+  delete the file from home on Hearth. The plan and the coordinator's
+  leaning agree.
+- What happens. In the plain order (the share's folder removed, the
+  person's folder made, then the file moved in) the engine already
+  does that: the first test of
+  crates/core/src/tests/e100_moved_into_own_folder_at_a_removed_shares_place.rs
+  passes on main. It fails in the reader's order (the second test,
+  `delete_file` sent): the file is first moved into the share while the
+  share's folder stands, so its picture is below the share's folder;
+  then, before any read, the person takes it out, removes the share's
+  folder, makes their own at the place and puts the file in it. The
+  read of the folder above finds another folder at the share's name
+  (E70) and lets go of every picture below the share's folder, the home
+  file's among them (`scan_folder`, the mount root whose place another
+  item took). The share's own items are covered by the mount's base;
+  the home file is not: with no picture it reads as deleted by the
+  person, and its delete goes to Hearth. The file in the person's
+  folder, read a step later, is then a new item.
+- The fix wanted: a node of another mount whose picture goes with a
+  removed mount's folder is not thereby deleted; it is found again by
+  its number where it stands now (here: in the held folder, where it
+  waits, by ruling A) or, found nowhere, waits with the mount as E98's
+  review settled for the file that went with the folder. Not written
+  yet: it touches the order in which one read lets go of pictures and
+  a later read finds the item, and the store's rule that a picture's
+  folder has a picture.
+- Nothing is lost by the fault as it stands: Hearth's trash holds the
+  file and the device keeps it in the person's folder.
+
 ## 2026-12-16: E98 merged after its review
 
 - Read twice by the second reader (docs/reviews/2026-12-16-engine-removed-mount.md):
