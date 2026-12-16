@@ -33,8 +33,17 @@ docs/decisions.md). Built against the contract at the `CONTRACT` pin
 - On the test machine: core 1,071 passed, 6 ignored; clippy on the
   workspace and fmt clean. The simulator's sets are run on this head
   and again when the branches below it are merged.
-- Not merged: it waits for the three branches below it and then its
-  own second reader.
+- After engine-cuts and engine-listings merged (main 05cc1bf, in this
+  branch), on the test machine: fmt and clippy clean, core 1,074
+  passed (6 ignored), the cut matrix among them, the simulator's tests
+  with the model all passed, quick 0 to 199, 0 failed, no difference
+  from its list. A fresh range, 145000 to 145399: 5 of 400 fail
+  (145011, 145157, 145165, 145191, 145197), the same five with the
+  same findings on main 05cc1bf run beside it. The runs are not step
+  for step the same: 192,604 engine steps and 91,788 requests here,
+  192,642 and 91,806 on main, so in some seed a look now turns a step
+  back that main let through; no seed's outcome differs.
+- Not merged: it waits for its second reader.
 
 ## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)
 
