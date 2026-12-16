@@ -6,8 +6,8 @@ Newest first. What was done, what is half done, what is next.
 
 The seeds of 90000 to 93999 that the hand-over left unread are classed
 (docs/sim-findings.md, "The seeds of 90000 to 93999 not read before"):
-91527 fixed as E92 (branch engine-listings), 90132 and 90133 here,
-90935 open for the listings piece, 90343 and 91805 one question for a
+91527 fixed as E92 (branch engine-listings), 90132, 90133 and 90935
+here (E93, E94, E97), 90343 and 91805 one question for a
 ruling, 90757, 91100, 91405 and 91871 the model's, 91809 and 90556 the
 world judge's own, 90166 the contract's stated limit (a restore the
 guard never finds). Built against the contract at the `CONTRACT` pin
@@ -55,7 +55,9 @@ guard never finds). Built against the contract at the `CONTRACT` pin
   then, before the looks merged: 182,321 engine steps there, 183,187
   here; main fd210f7 is run on the range again for the totals). Older,
   not classed; 152203 is the model's I1.
-- Not merged: it waits for its second reader.
+- Reviewed and approved (docs/reviews/2026-12-16-engine-listed-below.md;
+  the reader's fresh range 171000 to 171399 fails the same two seeds as
+  main fd210f7, with the same lines); merged.
 
 ## 2026-12-15: one answer to what a read holds at a name (branch engine-looks, on engine-listings)
 
