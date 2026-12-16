@@ -1826,7 +1826,9 @@ impl<S: Store> Engine<S> {
             };
             // The departed folder itself, or any folder of a mount that
             // left, wherever it stands (`HELD_IN_A_DEPARTED_FOLDER`).
-            if mounts.iter().any(|m| m.has_left() && (m.root_node == c || m.id == crec.mount))
+            if mounts
+                .iter()
+                .any(|m| m.has_left() && (m.root_node == c || m.id == crec.mount))
                 || self
                     .store
                     .problem(&Subject::Node(c))?
