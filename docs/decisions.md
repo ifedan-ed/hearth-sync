@@ -2,6 +2,39 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-16: an item of another mount that goes with a removed share's folder is brought back, not deleted (E100, branch engine-held-after-removal)
+
+When a read finds another folder standing where a share's folder was
+(E70: the person removed the share's folder and made their own), it
+lets go of every picture below the share's folder. The share's own
+items are protected by the mount's base: the mount reads as missing on
+the disk, nothing of it as deleted. An item of another mount that the
+person had moved in, its move not yet on Hearth, had no such
+protection: without a picture it read as deleted by the person, and its
+delete went to Hearth.
+
+- Such an item loses its base together with its picture. Hearth's
+  entry is then, for this device, an entry it does not have: it comes
+  down again at its place. Whether the person deleted the item with
+  the folder or carried it elsewhere is not known to the read that
+  drops the pictures; bringing a file back is the safe side of that
+  doubt, the one the plan takes after a lost database (R13).
+- If the item stands elsewhere on the disk (in the person's own folder
+  at the share's place, say), the read of that place finds it as the
+  person's, held or synced by that place's rules. The device may then
+  hold the content twice.
+- Rejected for now: following the item by its number to where it stands
+  (the outcome of the held-folder ruling A, point 1, where Hearth's
+  entry is not downloaded again). It needs the dropped picture, or the
+  number, kept across reads and across a start, in the store; this
+  order of events (a move into a share, the file taken out, the folder
+  removed, another made and the file put in, all between two reads) is
+  rare enough to take the safe side first. Said to the lead with the
+  merge.
+- Rejected: leaving the item unplanned with a listing of its own. The
+  listing would have no end the person could bring about: the item is
+  not on the device to be deleted or moved.
+
 ## 2026-12-15: one answer to what a read holds at a name (branch engine-looks)
 
 A look before a write asks the disk about one name (`stat`); a read

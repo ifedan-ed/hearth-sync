@@ -2,46 +2,49 @@
 
 Newest first. What was done, what is half done, what is next.
 
-## 2026-12-16: E100, open: a home file put into the person's folder at a removed share's place (branch engine-held-after-removal, off main; not green)
+## 2026-12-16: E100, a home file that went with a removed share's folder is not deleted on Hearth (branch engine-held-after-removal, off main)
 
 The edge E98's reader found (its note 8), judged against the plan at the
-coordinator's word. Work in progress: the branch holds the failing test
-and no fix yet.
+coordinator's word. Built against the contract at the `CONTRACT` pin
+(unchanged). No public type of the core changed.
 
 - The rule. A folder of the person's own at a mount's place is theirs,
-  listed `mount_place_taken`, left untouched and sending nothing (the
-  rulings on E49, E62 and of 2026-12-02), and a synced file moved into
-  such a held folder waits with it: Hearth's entry stays where it is,
-  nothing is uploaded, nothing deleted (the held-folder ruling A, point
-  1; `tests/held_folders.rs`, `held_a1_...`). So the device must not
-  delete the file from home on Hearth. The plan and the coordinator's
-  leaning agree.
-- What happens. In the plain order (the share's folder removed, the
+  listed `mount_place_taken`, sending nothing (the rulings on E49, E62
+  and of 2026-12-02), and a synced file moved into such a held folder
+  waits with it, Hearth's entry staying where it is (the held-folder
+  ruling A, point 1). The device must not delete the file from home on
+  Hearth; the plan and the coordinator's leaning agree.
+- What happened. In the plain order (the share's folder removed, the
   person's folder made, then the file moved in) the engine already
-  does that: the first test of
+  held the file with the folder (the first test passes on main). In
+  the reader's order it deleted it on Hearth: the file was first moved
+  into the share while the share's folder stood, so its picture was
+  below that folder; then, before any read, the person took it out,
+  removed the share's folder, made their own at the place and put the
+  file in it. The read above found another folder at the share's name
+  (E70) and let go of every picture below the share's folder. The
+  share's own items are covered by the mount's base; the home file
+  was not, and with no picture it read as deleted by the person.
+- The fix (docs/decisions.md): an item of another mount whose picture
+  goes with a removed mount's folder loses its base with it
+  (`scan_folder`, crates/core/src/engine/scan.rs). Hearth's entry is
+  then one the device does not have and comes down again at its place;
+  the file in the person's folder is read there as theirs, held with
+  the folder. Nothing is deleted, moved or made on Hearth.
+- Where this stops short of ruling A, for the reader and the lead: the
+  ruling has the moved file wait in the held folder with Hearth's
+  entry "not downloaded again". Here the read that drops the pictures
+  cannot know where the file went, so Hearth's file is brought down
+  again in home and the device holds it twice (once in home, once in
+  the person's folder). Following the file by its number into the held
+  folder would need the dropped picture kept across reads and starts;
+  not built.
+- Regression tests:
   crates/core/src/tests/e100_moved_into_own_folder_at_a_removed_shares_place.rs
-  passes on main. It fails in the reader's order (the second test,
-  `delete_file` sent): the file is first moved into the share while the
-  share's folder stands, so its picture is below the share's folder;
-  then, before any read, the person takes it out, removes the share's
-  folder, makes their own at the place and puts the file in it. The
-  read of the folder above finds another folder at the share's name
-  (E70) and lets go of every picture below the share's folder, the home
-  file's among them (`scan_folder`, the mount root whose place another
-  item took). The share's own items are covered by the mount's base;
-  the home file is not: with no picture it reads as deleted by the
-  person, and its delete goes to Hearth. The file in the person's
-  folder, read a step later, is then a new item.
-- The fix wanted: a node of another mount whose picture goes with a
-  removed mount's folder is not thereby deleted; it is found again by
-  its number where it stands now (here: in the held folder, where it
-  waits, by ruling A) or, found nowhere, waits with the mount as E98's
-  review settled for the file that went with the folder. Not written
-  yet: it touches the order in which one read lets go of pictures and
-  a later read finds the item, and the store's rule that a picture's
-  folder has a picture.
-- Nothing is lost by the fault as it stands: Hearth's trash holds the
-  file and the device keeps it in the person's folder.
+  (the plain order; and the reader's, which fails on main with
+  `delete_file` sent). Core 1,085 passed, 6 ignored.
+- Not merged: it waits for its set and its second reader.
+
 ## 2026-12-15: listed below what the device leaves out (branch engine-listed-below, on engine-looks)
 
 The seeds of 90000 to 93999 that the hand-over left unread are classed
