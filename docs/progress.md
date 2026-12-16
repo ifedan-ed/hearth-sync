@@ -51,10 +51,24 @@ answers docs/reviews/2026-12-16-engine-folder-gone-answers.md.
   had removed since (the file was then nowhere): a rename is undone
   only into a folder still reachable from the root
   (`FakeFs::name_free`), found by the stop-at-every-write test.
+- The set on the answered head, with main 8741582 merged in, on the
+  test machine: fmt clean, clippy clean (the workspace, and the
+  simulator with the model), core 1,096 passed (6 ignored) with the cut
+  matrices, the simulator's tests with the model all passed, quick 0
+  to 199: 0 failed, no difference from its list. A fresh range, 158000
+  to 158399: 6 of 400 fail (158095, 158145, 158177, 158241, 158285,
+  158366), the same six with the same lines on main 8741582 run beside
+  it, and the same totals (175,941 engine steps, 83,223 requests). Not
+  classed yet. The simulator's tests, the quick set and the fresh range
+  ran on the commit before two clippy items in the window's tests and
+  the split of one function for its length; fmt, clippy and the core
+  ran again after them.
 - The reader's five seeds of 157000 to 157399 are written up in
   docs/sim-findings.md: 157172 fixed here; 157344 is the world
-  judge's, not a loss; 157123 the model's; 157143 and 157279 not yet
-  replayed.
+  judge's, not a loss; 157123 the model's; 157279 replayed and
+  taken for the world judge's; 157143 shrunk, not yet traced.
+- Still to class, from the readers' ranges: 188661, 188715, 188767
+  (the same on main), 187425, and the six of 158000 above.
 
 ## 2026-12-15: E96, a folder gone from under a step (branch engine-folder-gone, on engine-folder-keeps-name)
 
