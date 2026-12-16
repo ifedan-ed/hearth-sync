@@ -68,21 +68,24 @@ The engine's:
   listed as before (R14). Regression test:
   `e93_an_engine_named_file_below_an_ignored_folder_is_not_listed`.
 
-A ruling is asked for (two seeds, one question):
+Ruled, and fixed as E95 (two seeds, one question):
 
-- 90343 and 91805 (the model, I7; the world passes). A file is synced.
-  While the device is offline the file is edited on Hearth, and on the
-  device the person deletes it and makes a folder of the same name.
-  The device ends with Hearth's edited file at the name, on both sides,
-  and the person's folder beside it under a conflict copy's name. The
-  model expects the reverse: the folder at the name and Hearth's file
-  under the conflict copy's name. The plan's 3.5 says both that the
-  version on Hearth keeps the name, and, for a file and a folder
-  created at one name, that the folder keeps it and the file steps
-  aside (R11, R51); the ruling on seed 21452 (docs/decisions.md,
-  2026-12-04) has the folder step aside where the mount refuses the
-  file's delete. Which holds for a folder put in place of a file that
-  Hearth edited is for the lead. Nothing is lost either way.
+- 90343 and 91805 (the model, I7; the world passed).
+  `seeds/e95-90343-a-folder-in-place-of-a-file-hearth-edited-keeps-the-name.txt`,
+  `seeds/e95-91805-a-folder-in-place-of-an-edited-file-at-the-top-of-home.txt`.
+  A file is synced. While the device is offline the file is edited on
+  Hearth, and on the device the person deletes it and makes a folder of
+  the same name. The device ended with Hearth's edited file at the
+  name, on both sides, and the person's folder beside it under a
+  conflict copy's name. The lead's ruling (2026-12-15, docs/decisions.md):
+  the plan's 3.5 is followed, "file and folder": the folder keeps the
+  name and the file becomes a conflict copy on its own side, by a
+  rename on Hearth with the file's condition (R11). The device now
+  ends with the folder at the name and Hearth's edited file, whole,
+  under a conflict copy's name, on both sides. Where the mount refuses
+  that rename the ruling on seed 21452 stands. Regression tests:
+  `e95_a_folder_put_in_place_of_a_file_hearth_edited_keeps_the_name`,
+  `e95_the_same_at_the_top_of_home_under_a_name_with_a_zero_width_space`.
 
 The model's alone (the world's judges pass), for its author:
 
@@ -144,6 +147,46 @@ of its guarantee.
   now sends nothing into such a share, lists its folder
   `mount_root_missing`, and Hearth keeps the file. Regression test:
   `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`.
+
+## The five of 131000 to 131399, classed (2026-12-15, branch engine-folder-keeps-name)
+
+The range the second reader of E90 ran; the same five on main. Shrunk
+on this stack's engine; none is archived yet.
+
+- 131107 (the world, R52; 1 op): a file the person makes in
+  `.hearthsync/`. The world judge's own, the third seed of this kind
+  (91809, 74193).
+- 131187 (the world, I8; 5 ops): on ext4, offline, the person renames
+  a folder, deletes it, and makes another folder; the volume gives the
+  new folder the freed number. The device deletes the first folder on
+  Hearth, as the person did. The judge reads the new folder as the old
+  one moved. The world judge's own (a number handed out again read as
+  a move), as 90225.
+- 131150 (the world, the edge of the primary store): a file moved by
+  the person into outside storage, which Hearth's backend then renames
+  there. The judge looks for the content at the path the person gave
+  it and holds the delete at the old place against its absence there.
+  The world judge's own (the edge judged by path), as 92142.
+- 131111 (the model, I1; 8 ops): a device's root is replaced and then
+  vanishes twice around the making of a file on it. The model expects
+  the file's content on Hearth or listed; the world passes. The
+  model's, to be written up for its author with the replay.
+- 131249 (the model, I6; 9 ops): the root is replaced and then the
+  database deleted; the person renames a synced file and then says "go
+  on". Replayed (2026-12-15): after the database is deleted the device
+  starts as a new one on the folder that stands at the root's place,
+  brings Hearth's files down into it, and sends the person's rename to
+  Hearth as a move, all without a stop; only at a later step does it
+  stop for the root, and after the person's answer it compares again
+  and copies the file back to its old name on Hearth. Nothing is
+  removed on Hearth. The model holds the root to be the replaced one
+  throughout, and counts the move against I6. Open, and the first to
+  read of everything listed here: a device without its database has
+  no memory of the root it was set up on, so starting on the folder it
+  finds is I12's answer; but then it should not stop for that same
+  root later, and if it has reason to stop later it had it at the
+  start. One of the two is wrong, in the engine's root check after a
+  lost database or in the simulated disk's answer for a replaced root.
 
 ## The six of 74000 to 74399, classed (2026-12-15, branch engine-listed-below)
 
