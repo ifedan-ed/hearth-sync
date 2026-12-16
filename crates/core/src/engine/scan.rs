@@ -699,6 +699,14 @@ impl<S: Store> Engine<S> {
             // Read at last: its listing goes, and a read that was to go
             // through everything below it still does.
             batch.push(Write::DelProblem(Subject::Node(dir)));
+            // An item has one listing, and "cannot be read" had taken the
+            // place of whatever the folder was listed for before (a name
+            // Hearth refuses, say). The folder is decided again, so that
+            // a reason that still stands is listed again. Without it the
+            // folder was left unsynced and unlisted, and what was in it
+            // waited for it, listed `stuck` (E99, the simulator's seed
+            // 144352; I10).
+            batch.push(Write::MarkDirty(dir));
         }
         // Path problems of this folder are listed afresh. One deeper down
         // stays only while the folder it is in can still be there: a

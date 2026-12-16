@@ -51,6 +51,18 @@ pin (unchanged). No public type of the core changed.
   `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`;
   it fails before the fix with `delete_file` sent. The shrunk seed is
   archived `fixed` and passes with the model. Core 1,083 passed.
+- E99 (quick seed 144352, the engine's own I8 and I10, on main too):
+  an item has one listing, and a folder's "cannot be read" took the
+  place of the reason it was listed for before (a name Hearth
+  refuses). When the folder could be read again that listing went and
+  nothing decided the folder anew: it stayed unsynced and unlisted,
+  and what was in it was listed `stuck`. The read that ends the
+  listing now marks the folder to be decided again
+  (`scan_folder`, crates/core/src/engine/scan.rs). Regression test
+  `e99_a_folder_listed_for_its_name_is_listed_so_again_after_a_denial_ends`
+  (ext4's and NTFS's rules; it fails before the fix with the file
+  listed `stuck`). The shrunk seed is archived `fixed`; its replay
+  with the model runs with the branch's set. Core 1,084 passed.
 - Seeds 133277 and 131249 read to their ends: both the model's
   (docs/sim-findings.md); 133277 leaves one question for the contract.
 - Not merged: it waits for the branches below it and its own reader.

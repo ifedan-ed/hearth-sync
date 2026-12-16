@@ -146,9 +146,18 @@ in 144000 to 144399, read first because of its guarantee.
   now sends nothing into such a share, lists its folder
   `mount_root_missing`, and Hearth keeps the file. Regression test:
   `e98_a_delete_journalled_before_the_shares_folder_was_removed_is_not_sent`.
-- 144352 (the engine's own I8 and I10, with the world's and the
-  model's; 9 ops): a name of 255 letters on an NTFS device, a denied
-  path and a draining server. Shrunk, not read yet; next.
+- E99, seed 144352 (the engine's own I8 and I10, the world's too).
+  Fixed.
+  `seeds/e99-144352-a-folder-listed-for-its-name-is-listed-again-after-a-denial-ends.txt`
+  (9 ops). The person makes a folder under a name Hearth does not
+  take (255 letters of two bytes each); it is listed for its name.
+  The disk then refuses the device reading it for a while. When it
+  can be read again and the person makes a file in it, the folder is
+  on the device, not on Hearth, and listed for nothing; the file in it
+  is listed `stuck`. Nothing is sent or lost. The device now lists
+  the folder for its name again once it can read it, and the file
+  waits inside that listing. Regression test:
+  `e99_a_folder_listed_for_its_name_is_listed_so_again_after_a_denial_ends`.
 
 ## Seed 137376, the world's I2 on main (2026-12-15)
 
