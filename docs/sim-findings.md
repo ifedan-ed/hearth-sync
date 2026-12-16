@@ -177,9 +177,19 @@ of its guarantee.
 - 157143 (I8 by the engine's judge and the world's, I10 by the
   model's; 19 ops): an item not converged at rest on one device. Not
   classed: to be replayed.
-- 157279 (the world alone, I10; 6 ops): every item at `F7.TXT` listed
-  `name_clash` for another, none holding the name. Not classed: to be
-  replayed.
+- 157279 (the world alone, I10; 6 ops). Replayed. Hearth holds
+  `f7.txt`, a file another device renamed to `F7.TXT`, and
+  `STRAẞE`; the device is on a volume that takes names as one
+  regardless of case, and still holds the renamed file under its old
+  name `Straße`. That file cannot take `F7.TXT` there while `f7.txt`
+  holds it, so it is listed `name_clash` and stays where it is; and
+  `STRAẞE` cannot come down while the first still stands at `Straße`,
+  one name with it on that volume, so it is listed `name_clash` too.
+  A chain of two waits, each behind a name really held (`f7.txt`
+  holds its own), not two items holding each other up: the judge
+  counts the items at `Straße` and finds both listed. Taken for the
+  world judge's; read from the requests and the finding's line, the
+  listings' own texts not printed.
 
 ## Four seeds of 150000 to 151399 that fail on main, read first for their guarantees (2026-12-16)
 

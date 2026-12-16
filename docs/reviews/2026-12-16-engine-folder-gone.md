@@ -234,3 +234,73 @@ re-read and come here with its next merge.
   are read.
 - No public type of the core changed; the archived seeds pass; the
   module texts' invariants are unchanged by the diff.
+
+## Re-reading at 0046860 (2026-12-16)
+
+The answers (docs/reviews/2026-12-16-engine-folder-gone-answers.md)
+read against `git diff f778c50 0046860` (main 8741582 merged in):
+`window_file_to_the_nearest_folder` and `nearest_folder_above` in
+`fail_op`'s window, the kept file's name in `hold_recovered`, the
+listing with the original path, E96's third form in `op_move_local`,
+E101 in `scan_folder`, the test kit's power cut (`FakeFs::name_free`
+and `reachable`), the new tests, docs/decisions.md (2026-12-16),
+docs/core-design.md, docs/sim-findings.md and docs/progress.md. The
+model was not opened.
+
+Verdict: approved. Findings 1 and 2 are fixed, finding 2 beyond what
+was asked; 3 is written up (157172 fixed here as E96's third form);
+notes 5 and 6 are answered.
+
+Read and found sound:
+
+- The window's file goes only into a folder the disk answers is a
+  folder, by `move_own` (no replace), under its own name only where
+  the tree and the disk both have nothing at that name, else a
+  conflict copy's name; the rename is flushed before the operation
+  ends; a version a download replaced is recorded as a conflict with
+  its picture, so it syncs (I9). `recovered/` stays the last resort,
+  and the kept file keeps its name and its listing names its path.
+- The step writes nothing into its row before the rename, against the
+  rule of E90 as AGENTS.md words it; docs/decisions.md says what a stop
+  there leaves. Checked rather than taken on trust: the conflict scene
+  stopped at every write to the store as a kill, the folder moved and
+  removed, records the one conflict the uncut run records in every
+  run, and the save is whole (the author's test adds the power cuts).
+  A removal's save is meant to be found by the read as the person's
+  file, so a read finding it after a stop is the uncut outcome. Taken
+  as answered.
+- The test kit's power cut no longer puts a rename back into a folder
+  removed since: a disk that kept the later removal kept the earlier
+  rename, as the module says. It narrows nothing the matrix needs.
+- E101: a folder read gone loses its "not read" note and that listing;
+  the folder above no longer queues it again.
+
+Runs at 0046860 itself (the bench machine):
+
+- fmt clean; clippy with warnings as errors clean, the workspace and
+  `-p hearth-sync-sim --features model`.
+- Core 1,096 passed, 6 ignored, the cut matrices among them.
+- The simulator's tests with the model, release: passed.
+- Named set: 1 of 2,567 failed, the one listed (M13), 0 differences.
+  Quick 0 to 199: 0 of 200 failed, 0 differences. `archive --model`:
+  passed.
+- A fresh range, 159000 to 159399, on both heads: 4 of 400 fail, on
+  main 8741582 the same four with the same lines: 159023 (the model
+  and the runner: a device paused at the settled point for the root,
+  which the scenario never confirms; the kind of 171269), 159033 (the
+  engine stopped: `Store(Constraint("n6 removed while an operation
+  acts on it"))`, the engine's, to be written up first), 159254 (the
+  world's edge judge on outside storage, the kind of 157344), 159277
+  (the world's I9: a conflict copy with the same content as its file).
+  Totals 191,257 steps and 91,352 requests here, 191,278 and 91,357 on
+  main. Not this branch's.
+
+Each fix without its change (the reader's worktree: exec.rs and scan.rs
+as at f778c50): `e96_an_item_hearth_moved_into_a_folder_replaced_by_a_file_does_not_spin`,
+`e101_a_folder_listed_as_not_readable_and_then_removed_does_not_spin`,
+the two window scenes, the recorded conflict copy, the kept name and
+the cut-at-every-call test all fail.
+
+The step totals of the first reading (154000 to 154399) were traced
+seed by seed at ecc26f7 above: the difference is E95's one move per
+seed, no write lost.

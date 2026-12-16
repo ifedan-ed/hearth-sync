@@ -288,7 +288,7 @@ fn come_to_rest(w: &mut World, e: &mut Engine<MemStore>, what: &str) {
             match crate::testkit::run_to_idle(e, w, BOUND).expect("no store failure") {
                 crate::testkit::Settled::Idle { .. } => return,
                 crate::testkit::Settled::Paused(crate::engine::PauseReason::RootUnavailable) => {
-                    e.resume()
+                    e.resume();
                 }
                 other => {
                     use crate::store::Store;
@@ -351,9 +351,13 @@ fn assert_the_save_is_whole(w: &World, e: &Engine<MemStore>, what: &str) {
     assert_nothing_lost(w, &[EDIT]);
 }
 
+/// One scene of the window: what Hearth did, the call of the disk that
+/// takes the file to the temporary name, and which placing is cut.
+type WindowScene = (fn(&mut World), &'static str, usize);
+
 /// The two scenes of the window: what Hearth did, the call that takes
 /// the file to the temporary name, and which placing is cut.
-const SCENES: [(fn(&mut World), &str, usize); 2] = [
+const SCENES: [WindowScene; 2] = [
     (
         |w| w.remote.client_delete(&["d", "f.txt"]),
         "rename_noreplace",

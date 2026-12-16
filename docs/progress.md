@@ -63,6 +63,15 @@ answers docs/reviews/2026-12-16-engine-held-after-removal-answers.md.
   `stuck` where the folder's `mount_place_taken` is meant; that
   listing missing at the end) are I10 faults of the same scenes, to be
   read with it.
+- The set on the answered head with main 8741582 merged in, on the
+  test machine: fmt and clippy clean, core 1,089 passed (6 ignored),
+  the simulator's tests with the model all passed, quick 0 to 199: 0
+  failed, no difference from its list. A fresh range, 159000 to
+  159399: 4 of 400 fail (159023, 159033, 159254, 159277), the same
+  four with the same lines on main 8741582 run beside it and the same
+  totals (191,278 engine steps, 91,357 requests). Not classed; two of
+  them (159023, 159033) are failures of the run itself, to be read
+  first.
 
 ## 2026-12-16: E100, a home file that went with a removed share's folder is not deleted on Hearth (branch engine-held-after-removal, off main)
 
@@ -163,10 +172,29 @@ answers docs/reviews/2026-12-16-engine-folder-gone-answers.md.
   had removed since (the file was then nowhere): a rename is undone
   only into a folder still reachable from the root
   (`FakeFs::name_free`), found by the stop-at-every-write test.
+- The set on the answered head, with main 8741582 merged in, on the
+  test machine: fmt clean, clippy clean (the workspace, and the
+  simulator with the model), core 1,096 passed (6 ignored) with the cut
+  matrices, the simulator's tests with the model all passed, quick 0
+  to 199: 0 failed, no difference from its list. A fresh range, 158000
+  to 158399: 6 of 400 fail (158095, 158145, 158177, 158241, 158285,
+  158366), the same six with the same lines on main 8741582 run beside
+  it, and the same totals (175,941 engine steps, 83,223 requests). Not
+  classed yet. The simulator's tests, the quick set and the fresh range
+  ran on the commit before two clippy items in the window's tests and
+  the split of one function for its length; fmt, clippy and the core
+  ran again after them.
 - The reader's five seeds of 157000 to 157399 are written up in
   docs/sim-findings.md: 157172 fixed here; 157344 is the world
-  judge's, not a loss; 157123 the model's; 157143 and 157279 not yet
-  replayed.
+  judge's, not a loss; 157123 the model's; 157279 replayed and
+  taken for the world judge's; 157143 shrunk, not yet traced.
+- Still to class, from the readers' ranges: 188661, 188715, 188767
+  (the same on main), 187425, and the six of 158000 above.
+- Re-read and approved at 0046860, merged: review in
+  docs/reviews/2026-12-16-engine-folder-gone.md (the re-reading's runs
+  at its end), answers beside it. The re-reading's range 159000 to
+  159399 adds four to class (159023, 159033, 159254, 159277), the same
+  on main 8741582; 159033 stops the engine on a store constraint.
 
 ## 2026-12-15: E96, a folder gone from under a step (branch engine-folder-gone, on engine-folder-keeps-name)
 
@@ -231,7 +259,7 @@ pin (unchanged). No public type of the core changed.
   with the same findings on main fd210f7 run beside it (193,035 engine
   steps here, 193,017 on main; not traced seed by seed). Older, not
   classed; 154256 is the model's I1.
-- Not merged: it waits for the branch below it and its own reader.
+- Reviewed, answered, re-read and merged: see the entry above.
 
 ## 2026-12-15: where the engine's branches stand (evening)
 
