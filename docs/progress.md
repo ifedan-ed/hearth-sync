@@ -44,6 +44,14 @@ data on Hearth. Built against the contract at the `CONTRACT` pin
   `e98_a_move_into_a_share_whose_folder_was_then_removed_is_not_sent_and_settles`,
   which does not settle without it), and one function says when a
   mount's folder is removed (`view::mount_folder_removed`).
+  On the answered head, on the test machine: fmt and clippy clean,
+  core 1,073 passed (6 ignored), the simulator's tests with the model
+  all passed, quick 0 to 199, 0 failed, no difference from its list. A
+  fresh range, 150000 to 150399: 5 of 400 fail (150078, 150095,
+  150185, 150304, 150318), the same five with the same findings on
+  main 05cc1bf run beside it (191,622 engine steps here, 191,623 on
+  main; the same requests). Older, not classed; 150304 is the model's
+  I1 and is read first.
 - Not merged: it waits for the re-reading.
 ## 2026-12-15: E91, a listing that follows its item (branch engine-listings, on engine-cuts)
 

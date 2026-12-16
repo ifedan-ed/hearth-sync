@@ -91,7 +91,8 @@ fn e98_a_move_into_a_share_whose_folder_was_then_removed_is_not_sent_and_settles
     let (mut w, mut e) = setup(144_216, VolumeRules::LINUX);
     w.remote
         .add_mount("team:1", "share", "team:1", "team", "ada");
-    w.remote.client_write(&["team", "f6.txt"], b"the share's file");
+    w.remote
+        .client_write(&["team", "f6.txt"], b"the share's file");
     w.remote.client_write(&["h.txt"], b"a file of home");
     settle(&mut w, &mut e);
     assert_converged(&w, &e);

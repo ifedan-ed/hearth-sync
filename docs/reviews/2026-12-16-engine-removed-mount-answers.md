@@ -36,5 +36,7 @@ One by one, to docs/reviews/2026-12-16-engine-removed-mount.md.
 ## Tests run
 
 On the test machine: core 1,073 passed (6 ignored) with both tests of
-e98_write_into_a_removed_mount.rs; the whole set on the answered head
-is in docs/progress.md.
+e98_write_into_a_removed_mount.rs; fmt and clippy clean; the
+simulator's tests with the model all passed; quick 0 to 199, 0 failed;
+a fresh range, 150000 to 150399, fails the same five seeds as main
+05cc1bf (docs/progress.md).
