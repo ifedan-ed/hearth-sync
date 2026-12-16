@@ -56,18 +56,33 @@ fn the_shares_folder_replaced_keeping(w: &mut World, file: &str) {
     w.fs.rename(&[file], &["Team", file]);
 }
 
+/// Runs to rest. A failed read of the root's marker stops sync for the
+/// root; the person starts it again.
+fn rest(w: &mut World, e: &mut Engine<MemStore>) {
+    for _ in 0..8 {
+        match crate::testkit::run_to_idle(e, w, BOUND).expect("no store failure") {
+            crate::testkit::Settled::Idle { .. } => return,
+            crate::testkit::Settled::Paused(crate::engine::PauseReason::RootUnavailable) => {
+                e.resume();
+            }
+            other => panic!("did not settle: {other:?}"),
+        }
+    }
+    panic!("stopped for the root again and again");
+}
+
 /// The engine goes on with no word from the watcher, then with it.
 fn go_on(w: &mut World, e: &mut Engine<MemStore>) {
-    settle(w, e);
+    rest(w, e);
     w.clock.advance(3_600_000_000_000);
-    settle(w, e);
+    rest(w, e);
     e.notify(Event::WatcherOverflow);
     e.notify(Event::RemoteHint);
-    settle(w, e);
+    rest(w, e);
     w.clock.advance(3_600_000_000_000);
     e.notify(Event::WatcherOverflow);
     e.notify(Event::RemoteHint);
-    settle(w, e);
+    rest(w, e);
 }
 
 #[test]
@@ -203,4 +218,57 @@ fn e102_a_journalled_move_is_not_sent_after_the_file_was_carried_on_and_the_shar
         Some(&b"a file of home"[..]),
         "the device keeps the file where the person put it"
     );
+}
+
+/// The review of E102: the look at the share's folder fails once (the
+/// disk does not answer), with the folder replaced and no word from the
+/// watcher. A look that failed says nothing about whose folder it is,
+/// and nothing may be sent on it: the move, and the upload, were sent.
+/// Each of the first calls of the disk after the replacement fails in
+/// its own run, so the guard's own look is among them whatever comes
+/// before it.
+#[test]
+fn e102_a_failed_look_at_the_shares_folder_sends_nothing() {
+    for rules in [VolumeRules::LINUX, VolumeRules::MACOS, VolumeRules::WINDOWS] {
+        for upload in [false, true] {
+            for birth_times in [true, false] {
+                for nth in 0..8 {
+                    let (mut w, mut e) = scene(102_004, rules);
+                    w.fs.birth_times = birth_times;
+                    let file = if upload {
+                        w.fs.write(&["Team", "new.txt"], b"made in the share");
+                        e.notify(Event::WatcherOverflow);
+                        until_journalled(&mut w, &mut e, OpKind::UploadNew);
+                        "new.txt"
+                    } else {
+                        w.fs.rename(&["h.txt"], &["Team", "h.txt"]);
+                        e.notify(Event::WatcherOverflow);
+                        until_journalled(&mut w, &mut e, OpKind::MoveRemote);
+                        "h.txt"
+                    };
+                    let from = w.remote.log.len();
+                    the_shares_folder_replaced_keeping(&mut w, file);
+                    w.fs.fail_at = Some((w.fs.calls.len() + nth, crate::fs::FsError::Io("cut".into())));
+                    go_on(&mut w, &mut e);
+                    w.fs.fail_at = None;
+                    go_on(&mut w, &mut e);
+                    let asked = &w.remote.log[from..];
+                    let what = format!(
+                        "{rules:?}, an upload {upload}, birth times {birth_times}, the disk's call {nth} failing"
+                    );
+                    assert!(
+                        w.remote.read_path(&["Team", file]).is_none(),
+                        "{what}: nothing of the person's folder is in the share: {asked:?}"
+                    );
+                    assert!(
+                        !asked
+                            .iter()
+                            .any(|r| r.starts_with("move") || r.starts_with("delete")),
+                        "{what}: {asked:?}"
+                    );
+                    assert!(w.fs.exists(&["Team", file]), "{what}: the device keeps the file");
+                }
+            }
+        }
+    }
 }

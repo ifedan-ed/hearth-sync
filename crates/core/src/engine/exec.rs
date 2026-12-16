@@ -316,9 +316,9 @@ impl<S: Store> Engine<S> {
     /// lies in, when what stands at that folder's place is not the
     /// mount's own folder any more: nothing, a file, or another folder
     /// (the person removed the mount's folder and made their own there,
-    /// which is theirs: E70). None for an item in home, for one whose
-    /// mount's folder stands as known, and where the disk does not
-    /// answer (the step's other looks decide then).
+    /// which is theirs: E70). `Own` for an item in home and for one whose
+    /// mount's folder stands as known; `NotKnown` where the disk does not
+    /// answer, and then nothing is sent either.
     ///
     /// The step's guard for a write to Hearth made from the device's
     /// state (`sends_what_stands_in_a_mounts_folder`): the looks at the
@@ -338,7 +338,7 @@ impl<S: Store> Engine<S> {
         &mut self,
         env: &mut Env<'_>,
         n: NodeId,
-    ) -> EngineResult<Option<NodeId>> {
+    ) -> EngineResult<MountsFolder> {
         let mut cur = self
             .store
             .node(n)?
@@ -348,30 +348,41 @@ impl<S: Store> Engine<S> {
         // through pictures that are not a tree.
         for _ in 0..10_000 {
             let Some(folder) = cur else {
-                return Ok(None);
+                return Ok(MountsFolder::Own);
             };
             let Some(l) = self.store.node(folder)?.and_then(|r| r.local) else {
-                return Ok(None);
+                return Ok(MountsFolder::Own);
             };
             if !self.is_synced_mount_folder(folder)? {
                 cur = l.parent;
                 continue;
             }
             let Some(path) = view::local_path(&self.store, folder)? else {
-                return Ok(None);
+                return Ok(MountsFolder::Own);
             };
-            return Ok(match self.outside(env)?.fs.stat(&path) {
-                Ok(Some(m))
-                    if m.kind == crate::fs::EntryKind::Folder
-                        && self.folder_known_here(env, &l, &path, &m)? =>
-                {
-                    None
-                }
-                Ok(_) => Some(folder),
-                Err(_) => None,
+            // Where the disk does not answer (the look, or the listing
+            // a volume without birth times needs to know the folder by),
+            // nothing says the folder is the mount's, so nothing is sent
+            // on that belief. (Taken for "the mount's own", one failed
+            // look sent the write the guard is there to hold: the review
+            // of E102.)
+            let m = match self.outside(env)?.fs.stat(&path) {
+                Ok(Some(m)) if m.kind == crate::fs::EntryKind::Folder => m,
+                Ok(_) => return Ok(MountsFolder::NotOwn(folder)),
+                Err(e) => return Ok(MountsFolder::NotKnown(folder, e)),
+            };
+            return Ok(match self.folder_known_or_unlistable(env, &l, &path, &m)? {
+                Ok(true) => MountsFolder::Own,
+                Ok(false) => MountsFolder::NotOwn(folder),
+                Err(e) => MountsFolder::NotKnown(folder, e),
             });
         }
-        Ok(None)
+        Ok(MountsFolder::Own)
+    }
+
+    /// The folder the folder `n` stands in on the device.
+    fn folder_above(&self, n: NodeId) -> EngineResult<Option<NodeId>> {
+        Ok(self.store.node(n)?.and_then(|r| r.local).and_then(|l| l.parent))
     }
 
     /// Whether an item may send its write to Hearth: it is not listed for
@@ -401,6 +412,17 @@ impl<S: Store> Engine<S> {
 /// takes its entry to on Hearth (`Engine::op_move_remote`).
 fn stands_where_its_move_goes(l: &LocalRow, op: &OpRow, name: &str) -> bool {
     l.parent == op.target_parent && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(name))
+}
+
+/// What a look at the mount's folder above an item said
+/// (`Engine::mounts_folder_above_not_its_own`).
+enum MountsFolder {
+    /// The item is in home, or the mount's folder stands as known.
+    Own,
+    /// Nothing, a file or another folder stands at the mount's place.
+    NotOwn(NodeId),
+    /// The disk did not answer about the folder.
+    NotKnown(NodeId, FsError),
 }
 
 /// Whether an operation of this kind sends to Hearth what stands on the
@@ -890,20 +912,26 @@ impl<S: Store> Engine<S> {
         // operation goes, the folder above that place is read (its read
         // finds the person's folder and stops the mount, E70), and the
         // item is decided again from what the read finds.
-        if op.state == OpState::Planned
-            && sends_what_stands_in_a_mounts_folder(op.kind)
-            && let Some(folder) = self.mounts_folder_above_not_its_own(env, op.node)?
-        {
-            self.runtime.remove(&op.id);
-            let above = self
-                .store
-                .node(folder)?
-                .and_then(|r| r.local)
-                .and_then(|l| l.parent);
-            for d in above.into_iter().chain(self.root) {
-                self.scan_queue.entry(d).or_insert(false);
+        if op.state == OpState::Planned && sends_what_stands_in_a_mounts_folder(op.kind) {
+            match self.mounts_folder_above_not_its_own(env, op.node)? {
+                MountsFolder::Own => {}
+                MountsFolder::NotOwn(folder) => {
+                    self.runtime.remove(&op.id);
+                    let above = self.folder_above(folder)?;
+                    for d in above.into_iter().chain(self.root) {
+                        self.scan_queue.entry(d).or_insert(false);
+                    }
+                    return self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)]);
+                }
+                // The look failed: the step fails as any step the disk
+                // refused does (tried again after its wait, listed if it
+                // goes on), and the folder above is read meanwhile.
+                MountsFolder::NotKnown(folder, e) => {
+                    let above = self.folder_above(folder)?;
+                    let out = Outcome::Fail(Box::new(Fail::fs(&e).rescan(above)));
+                    return self.after_outcome(env, &op, out);
+                }
             }
-            return self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)]);
         }
         self.lock_ended.remove(&op.node);
         if op.state == OpState::Planned

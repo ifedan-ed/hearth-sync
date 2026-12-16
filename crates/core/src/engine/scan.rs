@@ -441,24 +441,41 @@ impl<S: Store> Engine<S> {
         path: &LocalPath,
         meta: &Meta,
     ) -> EngineResult<bool> {
+        Ok(self.folder_known_or_unlistable(env, l, path, meta)?.unwrap_or(true))
+    }
+
+    /// `folder_known_here`, with the case it takes for "known" told
+    /// apart: `Err` when the answer needs a listing of the folder and the
+    /// disk will not give one. A read takes that for the known folder
+    /// (nothing in it is read, so nothing of it reads as deleted or new);
+    /// a step about to send something on the belief that the folder is
+    /// the mount's must not (`Engine::mounts_folder_above_not_its_own`).
+    pub(super) fn folder_known_or_unlistable(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        path: &LocalPath,
+        meta: &Meta,
+    ) -> EngineResult<Result<bool, FsError>> {
         if meta.file_id != l.file_id {
-            return Ok(false);
+            return Ok(Ok(false));
         }
         if let (Some(known), Some(found)) = (l.birth_ns, meta.birth_ns) {
-            return Ok(same_birth(known, found));
+            return Ok(Ok(same_birth(known, found)));
         }
         if !self.is_synced_mount_folder(l.node)? {
-            return Ok(true);
+            return Ok(Ok(true));
         }
         // Read gone and not found since: the scans' note, which a start
         // takes back from the mount's listing (`start_recover`).
         let seen_missing = self.absent_roots.contains(&l.node);
         let known = self.known_children(l.node)?;
         if known.is_empty() {
-            return Ok(!seen_missing);
+            return Ok(Ok(!seen_missing));
         }
-        let Ok(inside) = self.outside(env)?.fs.list_dir(path) else {
-            return Ok(true);
+        let inside = match self.outside(env)?.fs.list_dir(path) {
+            Ok(inside) => inside,
+            Err(e) => return Ok(Err(e)),
         };
         // What sync leaves alone (ignored names, the engine's own) says
         // nothing either way: a folder holding only that is empty here.
@@ -474,11 +491,11 @@ impl<S: Store> Engine<S> {
             if is_known_child(&known, &x.meta)
                 || (!seen_missing && has_known_name(&known, x, &self.cfg.volume))
             {
-                return Ok(true);
+                return Ok(Ok(true));
             }
             holds_something = true;
         }
-        Ok(!holds_something && !seen_missing)
+        Ok(Ok(!holds_something && !seen_missing))
     }
 
     /// The items whose base is in this folder, whose local picture is
