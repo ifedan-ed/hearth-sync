@@ -536,6 +536,26 @@ impl<S: Store> Engine<S> {
         Ok(vec![Write::PutMeta(MetaKey::SessionTag, tag)])
     }
 
+    /// An interrupted circle written by a run before E103 still has
+    /// every member's row: it is given the one row it keeps
+    /// (`interrupted_keeping_its_first_member`), into `batch`. True when
+    /// `op` was such a one and has been replaced.
+    fn interrupted_with_old_rows(
+        &mut self,
+        op: &crate::tree::OpRow,
+        batch: &mut Vec<Write>,
+    ) -> EngineResult<bool> {
+        if op.kind != OpKind::SwapRemote || op.state != OpState::Interrupted {
+            return Ok(false);
+        }
+        let members = self.store.swap_members(op.id)?;
+        if members.len() < 2 {
+            return Ok(false);
+        }
+        self.interrupted_keeping_its_first_member(op, &members[0], batch);
+        Ok(true)
+    }
+
     /// Recovery of every operation in the journal, then a full scan.
     // Each case keeps the reason written beside it.
     #[allow(clippy::match_same_arms)]
@@ -629,6 +649,9 @@ impl<S: Store> Engine<S> {
                 ) && op.state == OpState::Planned
                 {
                     op.attempt = op.attempt.max(1);
+                }
+                if self.interrupted_with_old_rows(&op, &mut batch)? {
+                    continue;
                 }
                 if op.kind == OpKind::SwapRemote {
                     for mut m in self.store.swap_members(op.id)? {
