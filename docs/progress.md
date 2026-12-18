@@ -2,6 +2,15 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-18: R6 simulator comparison at 905bf3a3
+
+On the bench machine, 204 simulator tests passed and seeds 0–199 had zero
+differences. The 400 scenarios starting at 231800 failed on 231925,
+231939, 231991, 232103, 232149, 232163 and 232167, the same seven as
+5b2be380. Both runs took 173,092 engine steps, 81,393 requests and
+243 crashes. The fresh range remains red. Mutation check and review
+still outstanding.
+
 ## 2026-12-16: a departed mount's folder holds a move into it (branch engine-departed-folder-holds, off main 8741582)
 
 The lead's ruling of 2026-12-16 on R6 (docs/decisions.md). No public
