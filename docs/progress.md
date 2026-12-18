@@ -2,6 +2,14 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-18: E102 failed lookup verified (engine-folder-not-the-mounts)
+
+The failed-lookup test from d776b285 failed against e8ab2844 on the
+Dell: a move was sent when disk call 2 failed. On d776b285 all four
+E102 tests passed. Applied the four formatting changes; workspace fmt
+and core clippy (all targets, warnings denied) passed. This does not
+resolve the model-only finding at seed 163371.
+
 ## 2026-12-16: E102, a journalled write is not sent from the person's own folder at a share's place (branch engine-folder-not-the-mounts, on engine-folder-gone and engine-held-after-removal)
 
 From the review of E100, note 5, at the lead's word. Built against the

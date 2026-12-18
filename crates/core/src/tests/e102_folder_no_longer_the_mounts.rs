@@ -248,7 +248,8 @@ fn e102_a_failed_look_at_the_shares_folder_sends_nothing() {
                     };
                     let from = w.remote.log.len();
                     the_shares_folder_replaced_keeping(&mut w, file);
-                    w.fs.fail_at = Some((w.fs.calls.len() + nth, crate::fs::FsError::Io("cut".into())));
+                    w.fs.fail_at =
+                        Some((w.fs.calls.len() + nth, crate::fs::FsError::Io("cut".into())));
                     go_on(&mut w, &mut e);
                     w.fs.fail_at = None;
                     go_on(&mut w, &mut e);
@@ -266,7 +267,10 @@ fn e102_a_failed_look_at_the_shares_folder_sends_nothing() {
                             .any(|r| r.starts_with("move") || r.starts_with("delete")),
                         "{what}: {asked:?}"
                     );
-                    assert!(w.fs.exists(&["Team", file]), "{what}: the device keeps the file");
+                    assert!(
+                        w.fs.exists(&["Team", file]),
+                        "{what}: the device keeps the file"
+                    );
                 }
             }
         }

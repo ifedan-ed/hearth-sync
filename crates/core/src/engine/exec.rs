@@ -382,7 +382,11 @@ impl<S: Store> Engine<S> {
 
     /// The folder the folder `n` stands in on the device.
     fn folder_above(&self, n: NodeId) -> EngineResult<Option<NodeId>> {
-        Ok(self.store.node(n)?.and_then(|r| r.local).and_then(|l| l.parent))
+        Ok(self
+            .store
+            .node(n)?
+            .and_then(|r| r.local)
+            .and_then(|l| l.parent))
     }
 
     /// Whether an item may send its write to Hearth: it is not listed for

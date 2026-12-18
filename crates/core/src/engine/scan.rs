@@ -441,7 +441,9 @@ impl<S: Store> Engine<S> {
         path: &LocalPath,
         meta: &Meta,
     ) -> EngineResult<bool> {
-        Ok(self.folder_known_or_unlistable(env, l, path, meta)?.unwrap_or(true))
+        Ok(self
+            .folder_known_or_unlistable(env, l, path, meta)?
+            .unwrap_or(true))
     }
 
     /// `folder_known_here`, with the case it takes for "known" told
