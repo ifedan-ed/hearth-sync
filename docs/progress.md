@@ -2,6 +2,45 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-22: the soak's failure, a new folder unwatched (branch watch-folder-renamed-above)
+
+The 7-day soak (engine 09f758b) failed in round 143, 2026-12-20 21:38
+(test machine time), a day before its end: "not settled after 900 s",
+both devices `up_to_date` with nothing in flight, and device a without
+six files that device b holds on its disk. b's state database does not
+know them either: b never saw them.
+
+What b did (acts.log): at 21:19:39.899 two folders were made in
+`.../item-200704/item-200718`, and at 21:19:39.900 `item-200704` was
+renamed. Files were written into the two folders from 21:19:45 on.
+
+The cause is in the Linux watcher (crates/fs/src/linux/watch.rs). The
+kernel tells the creation before the rename. The watcher computed the
+new folder's path from its tree as it was before the rename, found
+nothing there (ENOENT, then taken as "nothing to watch") and placed no
+watch. Its parent's hint was told under the new path, so the engine
+read the empty folders and sent them; the files made in them later were
+never hinted and would have waited for the six-hourly full scan. Not a
+loss of data on disk: a stuck upload, by up to six hours.
+
+The fix: a folder not found at its path (ENOENT only) is kept by
+(parent watch, name) and looked for again after each later read of the
+queue, under its parent's present path, for `Timing::max_delay`; found,
+it is watched with what it holds and hinted. The same for a folder below
+a new tree that a walk missed. An overflow clears the list (the walk
+from the root covers it). Regression test:
+`a_folder_made_just_before_a_folder_above_it_is_renamed_is_watched`
+(crates/fs/src/linux/tests.rs), which holds the watcher's thread so the
+creation and the rename are read in one batch.
+
+Not covered: the stale path leading to another folder that exists (a
+folder renamed away and another made at its old name before the events
+are read) watches that folder under the wrong row; older than this
+change, not seen in the soak.
+
+Contract: unchanged (CONTRACT as on main). Needs the second reader
+before it merges.
+
 ## 2026-12-17: the hand-off page (docs only)
 
 docs/handoff-2026-12-17.md, for the engine's new owner: how the engine

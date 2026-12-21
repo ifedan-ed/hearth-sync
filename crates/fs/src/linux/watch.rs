@@ -39,6 +39,14 @@
 //!   the engine's temporary and held files there are not the person's.
 //! - A watch is placed before its folder is listed, so what is made in a
 //!   folder while the walk passes is either listed or told.
+//! - A folder that appeared is looked for again when it was not found at
+//!   the path the tree gave it. The kernel tells a folder's creation
+//!   before the rename of a folder above it that followed at once, so
+//!   the path computed at its event may be the one from before that
+//!   rename. It is tried again after each later read of the queue (the
+//!   rename is told by then), for `Timing::max_delay` (see
+//!   `retry_unreached`). Without it the new folder had no watch and what
+//!   was made in it later reached Hearth only with the next full scan.
 //! - After lost events the tree is walked again from the root with every
 //!   existing watch left in place (a folder already watched keeps its
 //!   watch and takes its present place in `nodes`), watches of folders no
@@ -157,6 +165,7 @@ impl Watcher {
             nodes: BTreeMap::new(),
             by_name: BTreeMap::new(),
             pending: BTreeMap::new(),
+            unreached: BTreeMap::new(),
             limit_told: false,
             unwatched_told: BTreeSet::new(),
             timing,
@@ -166,7 +175,9 @@ impl Watcher {
             NotWatched::Limit => std::io::Error::other(
                 "the system's limit of watched folders is reached (fs.inotify.max_user_watches)",
             ),
-            NotWatched::Nothing => std::io::Error::from(std::io::ErrorKind::NotFound),
+            NotWatched::Nothing | NotWatched::Missing => {
+                std::io::Error::from(std::io::ErrorKind::NotFound)
+            }
             NotWatched::Failed(e) => std::io::Error::from(e),
         })?;
         let thread = std::thread::Builder::new()
@@ -205,6 +216,10 @@ struct State {
     by_name: BTreeMap<(i32, Vec<u8>), i32>,
     /// Folders to tell, by watch: (first untold event, last event).
     pending: BTreeMap<i32, (Instant, Instant)>,
+    /// Folders not found at the path the tree gave them, by (parent
+    /// watch, name), with when they were first missed: looked for again
+    /// after the next reads of the queue (`retry_unreached`).
+    unreached: BTreeMap<(i32, Vec<u8>), Instant>,
     limit_told: bool,
     /// The folders already told as `Unwatched`.
     unwatched_told: BTreeSet<LocalPath>,
@@ -215,9 +230,12 @@ struct State {
 /// Why a folder got no watch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NotWatched {
-    /// Nothing to watch there: gone meanwhile, not a folder, a link, or
-    /// another mounted file system.
+    /// Nothing to watch there: not a folder, a link, or another mounted
+    /// file system.
     Nothing,
+    /// No such path: the folder is gone, or a folder above it was renamed
+    /// and the event of that is still to be read.
+    Missing,
     /// The system's limit of watches.
     Limit,
     /// The system refused, with its error.
@@ -485,7 +503,7 @@ impl State {
     /// to know: the limit once, any other refusal once for that folder.
     fn tell_not_watched(&mut self, why: NotWatched, rel: &LocalPath) {
         match why {
-            NotWatched::Nothing => {}
+            NotWatched::Nothing | NotWatched::Missing => {}
             NotWatched::Limit => {
                 if !self.limit_told {
                     self.limit_told = true;
@@ -506,7 +524,8 @@ impl State {
     ) -> Result<(i32, OwnedFd), NotWatched> {
         let names: Vec<&[u8]> = rel.0.iter().map(|n| n.0.as_slice()).collect();
         let fd = resolve::open_dir(&self.root_fd, &names, OFlags::RDONLY).map_err(|e| match e {
-            Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::XDEV => NotWatched::Nothing,
+            Errno::NOENT => NotWatched::Missing,
+            Errno::NOTDIR | Errno::LOOP | Errno::XDEV => NotWatched::Nothing,
             e => NotWatched::Failed(e),
         })?;
         let through = format!("/proc/self/fd/{}", fd.as_raw_fd());
@@ -540,6 +559,7 @@ impl State {
                 Ok(found) => found,
                 Err(why) if top.is_none() => return Err(why),
                 Err(why) => {
+                    self.note_unreached(why, parent, &rel);
                     self.tell_not_watched(why, &rel);
                     continue;
                 }
@@ -612,11 +632,13 @@ impl State {
         if overflow {
             // The watches first, the word after: see the invariants.
             self.pending.clear();
+            self.unreached.clear();
             if self.watch_all().is_err() {
                 return Flow::Lost;
             }
             (self.sink)(WatchEvent::Overflow);
         }
+        self.retry_unreached();
         Flow::Go
     }
 
@@ -691,8 +713,54 @@ impl State {
         match self.watch_tree(Some(parent), name, rel.clone(), &mut seen) {
             Ok(wd) => Some(wd),
             Err(why) => {
+                self.note_unreached(why, Some(parent), rel);
                 self.tell_not_watched(why, rel);
                 None
+            }
+        }
+    }
+
+    /// Keeps a folder that was not found at its path to be looked for
+    /// again (see the invariants). The time it was first missed stays.
+    fn note_unreached(&mut self, why: NotWatched, parent: Option<i32>, rel: &LocalPath) {
+        if why != NotWatched::Missing {
+            return;
+        }
+        if let (Some(p), Some(name)) = (parent, rel.0.last()) {
+            self.unreached
+                .entry((p, name.0.clone()))
+                .or_insert_with(Instant::now);
+        }
+    }
+
+    /// Looks again for the folders not found at their path, under their
+    /// parent's path as the events read since have left it. One found is
+    /// watched with what it holds and hinted, as a new folder is. One
+    /// still missing is kept until `Timing::max_delay` after it was first
+    /// missed: by then the rename that hid it has long been told, so it
+    /// is gone (its parent was hinted at its event, and the engine reads
+    /// that folder). One whose parent's watch went away is dropped: the
+    /// folder that held the parent is hinted instead.
+    fn retry_unreached(&mut self) {
+        if self.unreached.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        for ((parent, name), since) in std::mem::take(&mut self.unreached) {
+            if now.saturating_duration_since(since) > self.timing.max_delay {
+                continue;
+            }
+            let Some(folder) = self.path_of(parent) else {
+                continue;
+            };
+            let rel = folder.join(&LocalName(name.clone()));
+            match self.add_tree(parent, name.clone(), &rel) {
+                Some(w) => self.hint(w),
+                None => {
+                    if let Some(t) = self.unreached.get_mut(&(parent, name)) {
+                        *t = since;
+                    }
+                }
             }
         }
     }
@@ -738,6 +806,7 @@ pub(super) mod tests_support {
             nodes: BTreeMap::new(),
             by_name: BTreeMap::new(),
             pending: BTreeMap::new(),
+            unreached: BTreeMap::new(),
             limit_told: false,
             unwatched_told: BTreeSet::new(),
             timing: Timing::PLAN,

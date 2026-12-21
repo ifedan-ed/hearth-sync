@@ -682,6 +682,57 @@ fn finding_4_changes_right_after_an_overflow_is_told_are_hinted() {
     drop(w);
 }
 
+/// The soak of 2026-12-14 failed in round 143 (2026-12-20): two folders
+/// were made in a folder and, a millisecond later, a folder above it was
+/// renamed. The kernel tells the creations first; the watcher looked for
+/// the new folders under the path from before the rename, found nothing
+/// and gave them no watch. The files made in them afterwards were never
+/// hinted, and reached Hearth only with the six-hourly full scan.
+#[test]
+fn a_folder_made_just_before_a_folder_above_it_is_renamed_is_watched() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    std::fs::create_dir_all(root.join("a/b")).unwrap();
+    std::fs::create_dir_all(root.join("held")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    // The watcher's thread is held at its first hint until the test lets
+    // it go, so that the creation and the rename are read together, as
+    // they were in the soak.
+    let (release, held) = mpsc::channel::<()>();
+    let mut first = true;
+    let w = Watcher::start(
+        &root,
+        fast(),
+        Box::new(move |e| {
+            if std::mem::take(&mut first) {
+                let _ = held.recv();
+            }
+            let _ = tx.send(e);
+        }),
+    )
+    .unwrap();
+    std::fs::write(root.join("held/first"), b"x").unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    std::fs::create_dir_all(root.join("a/b/new/deeper")).unwrap();
+    std::fs::rename(root.join("a"), root.join("c")).unwrap();
+    release.send(()).unwrap();
+    assert!(hints(&rx, &WatchEvent::Folder(p(&["c", "b"]))));
+    // Whatever the batch itself told is taken first: only a watch on the
+    // new folders can tell what is made in them from now on.
+    told_within(&rx, Duration::from_millis(600));
+    std::fs::write(root.join("c/b/new/f"), b"x").unwrap();
+    assert!(
+        hints(&rx, &WatchEvent::Folder(p(&["c", "b", "new"]))),
+        "a file made in the new folder was not hinted"
+    );
+    std::fs::write(root.join("c/b/new/deeper/f"), b"x").unwrap();
+    assert!(
+        hints(&rx, &WatchEvent::Folder(p(&["c", "b", "new", "deeper"]))),
+        "a file made in the folder below the new one was not hinted"
+    );
+    drop(w);
+}
+
 /// Finding 5 of the review of 2026-11-27: when the root went away the
 /// watcher ended for good and told nobody; the host went on believing it
 /// had a watcher.
