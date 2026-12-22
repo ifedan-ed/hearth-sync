@@ -690,6 +690,12 @@ impl<S: Store> Engine<S> {
                 if p.kind == crate::tree::ProblemKind::NameClash {
                     self.clash_not_decided.insert(n);
                 }
+                // Held as missing by the run before (`hold_missing`), which
+                // is memory: this start's scan finds it, or misses it and
+                // decides afresh.
+                if p.reason.starts_with(super::scan::HELD_MISSING) {
+                    batch.push(Write::DelProblem(p.subject.clone()));
+                }
                 // A mount's folder read gone and not found since: the
                 // scans' note of it (`absent_roots`) is memory, and comes
                 // back from its listing, so that a folder made at the

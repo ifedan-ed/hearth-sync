@@ -1,8 +1,9 @@
-//! An item moved into a folder the host cannot watch: the folder it left
-//! is told, the one it entered never. After the quiet period it read as
-//! deleted by the person: Hearth's entry was deleted, on every device, and
-//! the next full scan sent the item up again as a new entry, without its
-//! versions and shares.
+//! An item that left its folder for one of which no hint comes, or a late
+//! one, or which the disk refuses to list: the folder it left is told, the
+//! one it entered never. After the quiet period it read as deleted by the
+//! person: Hearth's entry was deleted, on every device, and the next full
+//! scan sent the item up again as a new entry, without its versions and
+//! shares.
 
 use super::*;
 use crate::engine::Event;
@@ -26,7 +27,7 @@ fn what_moves_into_an_unwatched_folder_is_moved_on_hearth_not_deleted() {
         w.remote.id_at(&["W", "d", "y.txt"]),
     ];
     assert!(ids.iter().all(Option::is_some));
-    e.notify(Event::PartlyUnwatched);
+    e.notify(Event::OnlyAFullScanConfirms);
     settle(&mut w, &mut e);
     let from = w.remote.log.len();
     w.fs.rename(&["W", "x.txt"], &["U", "x.txt"]);
@@ -54,10 +55,133 @@ fn a_delete_on_a_device_with_unwatched_folders_still_goes() {
         VolumeRules::LINUX,
         &[(&["W", "x.txt"], b"x"), (&["U", "keep.txt"], b"keep")],
     );
-    e.notify(Event::PartlyUnwatched);
+    e.notify(Event::OnlyAFullScanConfirms);
     w.fs.remove(&["W", "x.txt"]);
     e.notify(Event::FolderChanged(LocalPath::from_strs(&["W"])));
     settle(&mut w, &mut e);
     assert!(w.remote.id_at(&["W", "x.txt"]).is_none());
+    assert_converged(&w, &e);
+}
+
+/// Review 2026-12-22, F1: the folder the item entered is one the disk
+/// refuses to list, which is the first reason a folder is told as
+/// `Unwatched`. A full scan that could not read it has not read every
+/// folder, so it confirms nothing gone; with the event or without it.
+#[test]
+fn review_f1_what_moves_into_an_unreadable_folder_is_not_deleted_on_hearth() {
+    for told in [true, false] {
+        let (mut w, mut e) = synced(
+            61_003,
+            VolumeRules::LINUX,
+            &[(&["W", "x.txt"], b"x"), (&["U", "keep.txt"], b"keep")],
+        );
+        if told {
+            e.notify(Event::OnlyAFullScanConfirms);
+            settle(&mut w, &mut e);
+        }
+        let id = w.remote.id_at(&["W", "x.txt"]);
+        assert!(id.is_some());
+        let from = w.remote.log.len();
+        w.fs.rename(&["W", "x.txt"], &["U", "x.txt"]);
+        w.fs.unlistable.push(LocalPath::from_strs(&["U"]));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["W"])));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["U"])));
+        settle(&mut w, &mut e);
+        let deletes: Vec<&String> = w.remote.log[from..]
+            .iter()
+            .filter(|r| r.starts_with("delete"))
+            .collect();
+        assert!(deletes.is_empty(), "told {told}: {deletes:?}");
+        // Readable again: found there, and moved on Hearth.
+        w.fs.unlistable.clear();
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_eq!(w.remote.id_at(&["U", "x.txt"]), id, "told {told}: moved");
+    }
+}
+
+/// The item held for a folder that cannot be read is listed with the
+/// reason, once; the rest of the device syncs meanwhile, a delete that is
+/// one waits too; and with the folder readable again the listing ends and
+/// each item goes the way it went. Across a stop as well.
+#[test]
+fn an_item_held_for_an_unreadable_folder_is_listed_until_the_folder_is_read() {
+    for restart in [false, true] {
+        let (mut w, mut e) = synced(
+            61_005,
+            VolumeRules::LINUX,
+            &[
+                (&["W", "x.txt"], b"x"),
+                (&["W", "gone.txt"], b"gone"),
+                (&["U", "keep.txt"], b"keep"),
+            ],
+        );
+        e.notify(Event::OnlyAFullScanConfirms);
+        let id = w.remote.id_at(&["W", "x.txt"]);
+        w.fs.rename(&["W", "x.txt"], &["U", "x.txt"]);
+        w.fs.remove(&["W", "gone.txt"]);
+        w.fs.unlistable.push(LocalPath::from_strs(&["U"]));
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        w.fs.write(&["W", "other.txt"], b"other");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["W"])));
+        settle(&mut w, &mut e);
+        assert!(w.remote.read_path(&["W", "other.txt"]).is_some());
+        assert!(w.remote.id_at(&["W", "gone.txt"]).is_some());
+        let held: Vec<String> = e
+            .observe()
+            .expect("observable")
+            .problems
+            .into_iter()
+            .filter(|p| p.reason.contains("not deleted on Hearth"))
+            .map(|p| p.path)
+            .collect();
+        assert_eq!(held.len(), 2, "restart {restart}: {held:?}");
+        if restart {
+            e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("valid");
+            e.notify(Event::OnlyAFullScanConfirms);
+        }
+        w.fs.unlistable.clear();
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_eq!(w.remote.id_at(&["U", "x.txt"]), id, "restart {restart}");
+        assert!(w.remote.id_at(&["W", "gone.txt"]).is_none());
+        assert_empty(&e.observe().expect("observable").problems);
+        assert_converged(&w, &e);
+    }
+}
+
+/// Deletes that follow each other do not have the tree walked for each:
+/// between two scans made to confirm them lies `confirm_scan_gap_s`.
+#[test]
+fn steady_deletes_keep_a_gap_between_the_scans_that_confirm_them() {
+    use crate::env::Clock;
+    let names: Vec<String> = (0..8).map(|i| format!("f{i}.txt")).collect();
+    let (mut w, mut e) = synced(61_006, VolumeRules::LINUX, &[(&["keep.txt"], b"k")]);
+    for n in &names {
+        w.remote.client_write(&[n.as_str()], n.as_bytes());
+    }
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    e.notify(Event::OnlyAFullScanConfirms);
+    let gap = i64::try_from(e.config().confirm_scan_gap_s).expect("small") * 1_000_000_000;
+    let mut ends = Vec::new();
+    for n in &names {
+        w.fs.remove(&[n.as_str()]);
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        let mut steps = 0;
+        while w.remote.id_at(&[n.as_str()]).is_some() {
+            let _ = step_or_wake(&mut w, &mut e);
+            steps += 1;
+            assert!(steps < BOUND, "{n} was never deleted on Hearth");
+        }
+        ends.push(w.clock.now_ns());
+    }
+    for two in ends.windows(2) {
+        assert!(two[1] - two[0] >= gap / 2, "{ends:?}");
+    }
+    let took = ends[ends.len() - 1] - ends[0];
+    assert!(took >= gap * 6, "seven scans in {took} ns");
+    settle(&mut w, &mut e);
     assert_converged(&w, &e);
 }

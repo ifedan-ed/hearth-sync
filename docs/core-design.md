@@ -707,10 +707,19 @@ The condition. An item is confirmed gone when either holds:
    where either has none, a file with its size and mtime and a folder
    holding one of its known children; E67), asked of the store's (volume,
    file id) index. If one does, the quiet rule does not decide: a full
-   scan is queued and decides. Nor does it decide while the host has
-   folders it cannot watch (`Event::PartlyUnwatched`): the item may have
-   moved into one, of which no hint comes.
+   scan is queued and decides. Nor does it ever decide under a host with
+   a real watcher (`Event::OnlyAFullScanConfirms`, which such a host tells
+   every engine from its start): the folder the item entered may not be
+   watched, or be told late. A full scan is then queued when the quiet
+   period ends, `Config::confirm_scan_gap_s` (60 s) after the last one
+   made for this at the earliest. The simulator tells it only where a
+   scenario says so (`scans-confirm`).
 2. A full scan, begun after it went missing, has read every folder.
+
+Neither holds while a folder could not be read (`Engine::unread`): the
+item may stand in it. The unread folders are read once more; while one
+still cannot be, the item is held and listed `denied`, naming that folder
+(`hold_missing`), and everything else syncs.
 
 If a read finds it anywhere before that (rule 3, or rules 1 and 2 at its
 own place), it is a move (or nothing happened), it leaves `missing`, and
@@ -1649,7 +1658,7 @@ facts: the engine looks for itself.
 | --- | --- | --- |
 | `FolderChanged(path)` | the watcher names a folder, or an item in it (a path under the sync root, as name components) | reads that folder again (or the nearest folder it knows above it); an item no longer there is held as missing, not yet confirmed (above) |
 | `WatcherOverflow` | the watcher lost events, was restarted without a resume point, or the host was not watching for a while | scans everything |
-| `PartlyUnwatched` | the watcher says that folders cannot be watched (its limit is reached, or the system refused one); also told to every engine started while that holds | confirms nothing missing by the quiet rule any more: a full scan decides (above) |
+| `OnlyAFullScanConfirms` | at once after the engine is made, by every host whose hints come from a real watcher | confirms nothing missing by the quiet rule any more: a full scan decides (above) |
 | `RemoteHint` | the event stream sent `files` or `mounts`, or a push arrived (their data is not read: R36) | reads `/sync/changes` of every mount |
 | `NetworkChanged` | the network came back or changed | tries now what was backing off; a settled engine then sends its wait and nothing else (R25) |
 

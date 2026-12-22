@@ -954,6 +954,44 @@ fn a_move_into_an_unwatched_folder_is_no_delete_on_hearth() {
     }
 }
 
+/// Review 2026-12-22, F2: no watcher at all (the system's limit is used
+/// up when it starts), so nobody tells of any folder. A file moved, in
+/// the middle of a full scan, from a folder not yet read into one read
+/// already is missing from the first and told by nobody in the second:
+/// the quiet rule must not take it for a delete. Every count of steps
+/// into the scan is tried, and both directions.
+#[test]
+fn review_f2_a_move_during_a_scan_with_no_watcher_is_no_delete_on_hearth() {
+    let mut bad = Vec::new();
+    for (from, to) in [("P", "Q"), ("Q", "P")] {
+        for steps in 0..12 {
+            let mut fs = FakeFs::new(VolumeRules::LINUX);
+            fs.write(&["P", "keep.txt"], b"p");
+            fs.write(&["Q", "keep.txt"], b"q");
+            fs.write(&[from, "x.txt"], b"x");
+            let mut rig = Rig::with(fs, FakeRemote::new(), |_| {});
+            rig.settle();
+            let id = rig.remote().id_at(&[from, "x.txt"]);
+            assert!(id.is_some());
+            rig.knobs.watcher_fails.set(true);
+            // The watcher stops, none can be started: a full scan begins.
+            rig.push(News::Watch(WatchEvent::Stopped));
+            for _ in 0..steps {
+                assert!(!rig.turn(), "the loop stopped");
+            }
+            rig.fs().rename(&[from, "x.txt"], &[to, "x.txt"]);
+            let until = rig.script.mono.get() + Duration::from_secs(200);
+            while rig.script.mono.get() < until {
+                assert!(!rig.turn(), "the loop stopped");
+            }
+            if rig.remote().id_at(&[to, "x.txt"]) != id {
+                bad.push((from, steps));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "deleted on Hearth and made anew: {bad:?}");
+}
+
 #[test]
 fn a_watcher_that_cannot_be_started_is_tried_again_every_minute() {
     let dir = tempfile::tempdir().unwrap();

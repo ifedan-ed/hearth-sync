@@ -256,7 +256,10 @@ impl<S: Store> Engine<S> {
         // The engine would rest: nothing to plan, nothing in the journal,
         // no item missing whose removal is not yet confirmed (the scanner
         // finds it or confirms it gone, and that wakes what waits for it).
-        let nothing_to_plan = self.missing.is_empty() && self.store.dirty(None, 1)?.is_empty();
+        // One held for a folder that cannot be read waits for that folder,
+        // perhaps for good: the rest is decided without it.
+        let nothing_missing = self.missing.is_empty() || self.missing_is_held()?;
+        let nothing_to_plan = nothing_missing && self.store.dirty(None, 1)?.is_empty();
         let at_rest = ops.is_empty() && nothing_to_plan;
         // Nothing can run now: the journal holds only operations that wait
         // for their retry. The rest check runs then too (finding 2).

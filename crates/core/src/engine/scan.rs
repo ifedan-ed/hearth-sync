@@ -36,10 +36,19 @@
 //!
 //! When the index shows such a node (a pairing that the reads missed),
 //! the quiet rule does not decide: a full scan is queued and decides. The
-//! same for every missing item while the host has folders it cannot watch
-//! (`Event::PartlyUnwatched`): one of them may be the folder the item
-//! entered, and nobody tells of it. Confirmed by the clock, such a move
-//! was a delete on Hearth and a new entry hours later.
+//! same for every missing item under a host with a real watcher
+//! (`Event::OnlyAFullScanConfirms`): the folder the item entered may not
+//! be watched, or its hint may be late. Confirmed by the clock, such a
+//! move was a delete on Hearth and a new entry hours later. Such scans
+//! keep `Config::confirm_scan_gap_s` between them.
+//!
+//! Neither rule confirms anything while a folder could not be read
+//! (`Engine::unread`): the item may stand in that very folder, and a scan
+//! that could not list it has not read every folder. The unread folders
+//! are read once more on the item's account, and while one still cannot
+//! be, the item is held, listed with the folder that is in the way
+//! (`hold_missing`). A delete that waits for a folder's rights is worth
+//! less than one that is wrong.
 //! Whichever way an item stops being missing (found, moved, confirmed
 //! gone), it is marked dirty, which wakes what the planner left waiting
 //! for it, the item itself included (E38).
@@ -133,6 +142,12 @@ use crate::view;
 /// succeeds, across a start.
 const UNREADABLE_FOLDER: &str = "this folder cannot be read";
 
+/// How the listing of an item begins that is gone from its folder and not
+/// confirmed gone because a folder cannot be read (`hold_missing`). Known
+/// again by it when the hold ends, and at a start, whose own scan decides
+/// afresh.
+pub(super) const HELD_MISSING: &str = "gone from its folder, but not deleted on Hearth";
+
 /// An item a read found gone from its folder, not yet confirmed gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Missing {
@@ -148,6 +163,10 @@ pub(super) struct Missing {
     /// cannot be made, or does not find the item, is never asked for
     /// again at every settle.
     pub(super) entered_read: bool,
+    /// Whether the folders that could not be read have been queued for
+    /// another read on this item's account (`hold_missing`): once per
+    /// note, then their own timers and hints go on.
+    pub(super) unread_tried: bool,
 }
 
 /// What `held_at_its_moves_target` says of an item read missing.
@@ -248,7 +267,16 @@ impl<S: Store> Engine<S> {
             return Ok(true);
         }
         if let Some(k) = self.full_scan_running.take() {
-            self.full_scans_done = k;
+            // A scan that left a folder unread has not read every folder:
+            // it confirms nothing gone.
+            if !self.some_folder_is_unread()? {
+                self.full_scans_done = k;
+            }
+            if std::mem::take(&mut self.confirming_scan) {
+                let now = self.timeline.now(env.clock);
+                let gap = secs(self.cfg.confirm_scan_gap_s);
+                self.next_confirm_scan_ns = Some(now.saturating_add(gap));
+            }
             self.forget_moves_read_by_a_full_scan(k);
         }
         if let Some(&n) = self.hash_queue.iter().next() {
@@ -265,13 +293,105 @@ impl<S: Store> Engine<S> {
         self.settle_missing(env)
     }
 
-    /// When the first missing item's quiet period ends, for the host's
-    /// timer (`Idle { wake_at }`).
-    pub(super) fn next_missing_confirm_ns(&self) -> Option<i64> {
+    /// When the next missing item can be settled, for the host's timer
+    /// (`Idle { wake_at }`): its quiet period ends, and, where only a scan
+    /// confirms, the next one may begin. Of the times still ahead: one
+    /// that passed belongs to an item held (`hold_missing`), and must not
+    /// hide the time of one that is not.
+    pub(super) fn next_missing_confirm_ns(&self, now: i64) -> Option<i64> {
+        let scan = self
+            .next_confirm_scan_ns
+            .filter(|_| self.only_scans_confirm)
+            .unwrap_or(i64::MIN);
         self.missing
             .values()
             .map(|m| m.since_ns.saturating_add(secs(self.cfg.missing_confirm_s)))
+            .map(|quiet_ends| quiet_ends.max(scan))
+            .filter(|t| *t > now)
             .min()
+    }
+
+    /// Whether a folder pictured on the disk could not be read and still
+    /// waits to be. A note of one whose picture has gone since says nothing
+    /// any more, and ends here: nothing would read it again.
+    fn some_folder_is_unread(&mut self) -> EngineResult<bool> {
+        let mut over = Vec::new();
+        for &dir in self.unread.keys() {
+            if self.store.node(dir)?.is_none_or(|r| r.local.is_none()) {
+                over.push(dir);
+            }
+        }
+        for dir in over {
+            self.unread.remove(&dir);
+        }
+        Ok(!self.unread.is_empty())
+    }
+
+    /// Whether every missing item is held for a folder that cannot be read
+    /// and listed so: nothing about them changes until a read of that
+    /// folder, so the engine rests as if none were missing.
+    pub(super) fn missing_is_held(&self) -> EngineResult<bool> {
+        if self.missing.is_empty() || self.unread.is_empty() {
+            return Ok(false);
+        }
+        for n in self.missing.keys() {
+            if !self.is_listed(*n)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The items due to be settled, while a folder cannot be read: none is
+    /// confirmed gone. The unread folders are read once more first (the
+    /// refusal may have passed: too many open files, an error of the
+    /// disk); then each item is listed with the folder in the way, unless
+    /// it is listed for a reason of its own. True when something was
+    /// queued or listed.
+    fn hold_missing(&mut self, due: &[NodeId], now: i64) -> EngineResult<bool> {
+        let mut again = false;
+        for n in due {
+            if let Some(m) = self.missing.get_mut(n) {
+                again |= !std::mem::replace(&mut m.unread_tried, true);
+            }
+        }
+        if again {
+            for (&dir, &recursive) in &self.unread {
+                self.scan_queue
+                    .entry(dir)
+                    .and_modify(|r| *r |= recursive)
+                    .or_insert(recursive);
+            }
+            return Ok(true);
+        }
+        let Some(&dir) = self.unread.keys().next() else {
+            return Ok(false);
+        };
+        let at = view::local_path(&self.store, dir)?.map_or_default(|p| p.display());
+        let why = format!("{HELD_MISSING}: it may be in {at:?}, which cannot be read");
+        let mut batch = Vec::new();
+        for n in due {
+            if !self.is_listed(*n)? {
+                let subject = Subject::Node(*n);
+                batch.push(self.problem_write(subject, ProblemKind::Denied, why.clone(), now)?);
+            }
+        }
+        let listed = !batch.is_empty();
+        self.commit(batch)?;
+        Ok(listed)
+    }
+
+    /// Ends the listing of an item held as missing (`hold_missing`), if
+    /// that is what it is listed for.
+    pub(super) fn end_hold(&self, n: NodeId, batch: &mut Vec<Write>) -> EngineResult<()> {
+        if self
+            .store
+            .problem(&Subject::Node(n))?
+            .is_some_and(|p| p.reason.starts_with(HELD_MISSING))
+        {
+            batch.push(Write::DelProblem(Subject::Node(n)));
+        }
+        Ok(())
     }
 
     /// Whether `dir` is, or is below, a folder at the top of home that is
@@ -312,6 +432,7 @@ impl<S: Store> Engine<S> {
             since_ns: now,
             scans_begun,
             entered_read: false,
+            unread_tried: false,
         });
     }
 
@@ -1751,6 +1872,13 @@ impl<S: Store> Engine<S> {
                 scanned || now >= self.missing[&n].since_ns.saturating_add(quiet)
             })
             .collect();
+        if due.is_empty() {
+            return Ok(false);
+        }
+        if self.some_folder_is_unread()? {
+            let due: Vec<NodeId> = due.into_iter().map(|(n, _)| n).collect();
+            return self.hold_missing(&due, now);
+        }
         for (n, scanned) in due {
             match self.held_at_its_moves_target(env, n)? {
                 HeldAtTarget::ReadNow(folder) => {
@@ -1762,7 +1890,7 @@ impl<S: Store> Engine<S> {
             }
             if scanned {
                 gone.push(n);
-            } else if self.partly_unwatched || self.held_elsewhere(n)? {
+            } else if self.only_scans_confirm || self.held_elsewhere(n)? {
                 undecided = true;
             } else {
                 gone.push(n);
@@ -1772,11 +1900,21 @@ impl<S: Store> Engine<S> {
         for folder in entered {
             self.scan_queue.entry(folder).or_insert(false);
         }
+        if undecided
+            && self.only_scans_confirm
+            && self.next_confirm_scan_ns.is_some_and(|t| now < t)
+        {
+            // The last such scan has only just ended: the items wait
+            // (`next_missing_confirm_ns` wakes for them), with whatever
+            // else goes missing meanwhile.
+            undecided = false;
+        }
         if undecided {
             // Settling runs only with the queue empty, so no full scan is
             // under way: this one begins after every such item went
             // missing, and decides it when it ends.
             self.queue_full_scan();
+            self.confirming_scan = true;
         }
         if gone.is_empty() {
             return Ok(undecided || reads);
@@ -1811,6 +1949,7 @@ impl<S: Store> Engine<S> {
     fn leave_missing(&mut self, n: NodeId, batch: &mut Vec<Write>) -> EngineResult<()> {
         if self.missing.remove(&n).is_some() && self.store.node(n)?.is_some() {
             batch.push(Write::MarkDirty(n));
+            self.end_hold(n, batch)?;
         }
         Ok(())
     }
@@ -2252,6 +2391,7 @@ impl<S: Store> Engine<S> {
             if p.kind != ProblemKind::Denied
                 || self.refused_reads.contains(&n)
                 || self.unread.contains_key(&n)
+                || self.missing.contains_key(&n)
             {
                 continue;
             }
