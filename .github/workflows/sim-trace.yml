@@ -40,8 +40,11 @@ jobs:
           mkdir -p out
           cargo build -q --release --locked -p hearth-sync-sim --features model
           for s in $SEEDS; do
-            target/release/hearth-sim seeds --model --tail "$TAIL" "$s" > "out/$s.txt" 2>&1 || true
-            head -40 "out/$s.txt"
+            # A seed names one scenario of each generator, the simulator's
+            # and the model's; a set takes one of the two. Both here.
+            target/release/hearth-sim seeds --model --tail "$TAIL" "$s" > "out/$s-sim.txt" 2>&1 || true
+            target/release/hearth-sim seeds --model --from-model --tail "$TAIL" "$s" > "out/$s-model.txt" 2>&1 || true
+            head -3 "out/$s-sim.txt" "out/$s-model.txt"
           done
       - name: Each seed shrunk
         run: |

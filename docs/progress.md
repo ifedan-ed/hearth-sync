@@ -24,8 +24,9 @@ was written: the runs are the coordinator's to start.
   kept; "not a folder" or "a link" met on a stale path inside a walk is
   looked at again (the entry below said this of every stale path; inside a
   walk it was not so); a folder moved out no longer lifts the 500 ms limit
-  of one read. F7 has no test: it needs events faster than they are read
-  for half a second, which no test can promise.
+  of one read. F7 has no test, accepted so (ruled 2026-12-22): it needs
+  events faster than they are read for half a second, which no test can
+  promise.
 - Simulator: `fault watcher-miss-entered`, `fault scans-confirm`, a named
   scene, and the workflow sim-trace.yml.
 
@@ -55,8 +56,21 @@ covered by either: the second folder is not watched, or its hint is later
 still. Only a second scan that agrees with the first would show that, at
 twice the walks for every group of deletes.
 
+First run (GitHub 50992885801): the scenes fail on the code before, the
+watcher's (F3), four of the engine's (F1, F5) and the host's (F2). Against
+that code the simulator differs in two seeds of the 1,000 compared (0 to
+199 against their list, 20400 to 20799 and 216000 to 216399 before and
+after): 20498 (two copies of one losing version, I9) passes now, by F5;
+185 failed, a fault of F5's first form, fixed: an item whose name another
+took kept its listing, which stood at the other's path. Looking for its
+neighbours by reading found a worse one, fixed with it: such a folder,
+unreadable, and the folder above queued each other without end. The
+reference model did not disagree about an item held for an unread folder
+in any of them, so nothing was changed in it.
+
 Seed 20427 and the seven others: not touched until their logs are read
-(sim-trace.yml).
+(sim-trace.yml). The first run's logs came out empty: `seeds` draws from
+the simulator's generator unless told `--from-model`.
 
 ## 2026-12-22: the watcher's other gaps (branch watch-folder-renamed-above)
 

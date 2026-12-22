@@ -8,6 +8,9 @@ device "Lap" ext4 +0
 device "Desk" ntfs +3600
 ---
 fault "Lap" scans-confirm
+"Lap" mkdir "from"
+"Lap" mkdir "from/d"
+"Lap" mkdir "to"
 "Lap" create "from/a.txt" c1
 "Lap" create "from/d/b.txt" c2
 "Lap" create "to/keep.txt" c3

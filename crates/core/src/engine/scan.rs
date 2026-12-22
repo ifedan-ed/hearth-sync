@@ -460,7 +460,11 @@ impl<S: Store> Engine<S> {
 
     /// The item `x` (no mount's root) has lost its name here to another
     /// item: it lets go of the name and is held as missing, its picture
-    /// and what is below it kept. Dropped at once, an item moved to a
+    /// and what is below it kept. Whatever it was listed for ends: its
+    /// path is the other item's now, and a listing there would be read as
+    /// that one's (the simulator's seed 185: a folder listed for the
+    /// encryption policy, replaced by a file). Found again, it is decided
+    /// afresh. Dropped at once, an item moved to a
     /// folder read later was deleted on Hearth and sent up as a new one
     /// (docs/decisions.md, 2026-12-06, item 6).
     fn displace(&mut self, x: NodeId, now: i64, batch: &mut Vec<Write>) -> EngineResult<()> {
@@ -468,6 +472,10 @@ impl<S: Store> Engine<S> {
             l.key = displaced_key(x);
             batch.push(Write::PutLocal(l));
             batch.push(Write::MarkDirty(x));
+            if self.is_listed(x)? {
+                batch.push(Write::DelProblem(Subject::Node(x)));
+            }
+            self.plan_listed.remove(&x);
             self.hash_queue.remove(&x);
             self.note_missing(x, now);
         }
@@ -836,6 +844,13 @@ impl<S: Store> Engine<S> {
             if let (Some(l), Ok(Some(m))) = (&dir_rec.local, here)
                 && (m.kind != EntryKind::Folder || !self.folder_known_here(env, l, &p, &m)?)
             {
+                // One the disk had refused the read of is not waited for
+                // here any more: it is not here. Its note kept, the folder
+                // above and this one queued each other without end where
+                // it is held as missing (`displace`; E101's loop), and no
+                // delete on the device was ever confirmed. Found again, it
+                // is read through.
+                self.unread.remove(&dir);
                 if let Some(up) = l.parent {
                     self.scan_queue.entry(up).or_insert(false);
                 }

@@ -299,3 +299,42 @@ fn a_deleted_item_whose_name_another_took_goes_and_leaves_the_name() {
         assert_converged(&w, &e);
     }
 }
+
+/// A folder listed because the disk would not list it, moved away, and a
+/// file made at its name: its listing goes from that path at once, the
+/// folder above and it do not queue each other without end, and it is
+/// found where it went.
+#[test]
+fn an_unreadable_folder_whose_name_a_file_took_neither_spins_nor_stays_listed() {
+    for to in ["A", "Z"] {
+        let (mut w, mut e) = synced(
+            61_009,
+            VolumeRules::LINUX,
+            &[
+                (&["M", "x", "in.txt"], b"x"),
+                (&["M", "keep.txt"], b"k"),
+                (&[to, "keep.txt"], b"keep"),
+            ],
+        );
+        let id = w.remote.id_at(&["M", "x", "in.txt"]);
+        w.fs.unlistable.push(LocalPath::from_strs(&["M", "x"]));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["M", "x"])));
+        settle(&mut w, &mut e);
+        assert_eq!(e.observe().expect("observable").problems.len(), 1);
+        w.fs.rename(&["M", "x"], &[to, "x"]);
+        w.fs.write(&["M", "x"], b"a file now");
+        w.fs.unlistable.clear();
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["M"])));
+        // Only the folder it left is told so far.
+        for _ in 0..200 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        assert_empty(&e.observe().expect("observable").problems);
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&[to])));
+        let r = crate::testkit::run_to_idle(&mut e, &mut w, 3_000).expect("no store failure");
+        assert!(matches!(r, Settled::Idle { .. }), "to {to}: {r:?}");
+        assert_eq!(w.remote.id_at(&[to, "x", "in.txt"]), id, "to {to}");
+        assert_empty(&e.observe().expect("observable").problems);
+        assert_converged(&w, &e);
+    }
+}
