@@ -586,3 +586,48 @@ fn review_g1_what_a_scan_could_not_see_is_not_gone_by_it() {
     assert_empty(&deletes(&w, from));
     assert_eq!(w.remote.id_at(&["to", "x.txt"]), id, "moved");
 }
+
+/// Sixth reading, S1: the engine's move of a folder stands in the journal,
+/// due, and the person moves away the folder it goes on in. The move is held
+/// for that missing folder (`not_held`), and the scan that is to decide about
+/// the missing folder does not begin while a move is due: each waits for the
+/// other until the periodic scan. Every moment of the person's act is tried;
+/// nothing may be left undecided when the engine rests.
+#[test]
+fn review_s1_a_move_held_for_a_missing_folder_does_not_hold_back_the_scan() {
+    let mut bad = Vec::new();
+    for steps in 0..60 {
+        let (mut w, mut e) = synced(
+            61_171,
+            VolumeRules::LINUX,
+            &[
+                (&["T", "A", "a.txt"], b"a"),
+                (&["T", "B", "b.txt"], b"b"),
+                (&["V", "keep.txt"], b"v"),
+                (&["W", "gone.txt"], b"gone"),
+                (&["W", "keep.txt"], b"keep"),
+            ],
+        );
+        e.notify(Event::OnlyAFullScanConfirms);
+        settle(&mut w, &mut e);
+        w.remote.client_move(&["T", "A"], &["T", "C"]);
+        w.remote.client_move(&["T", "B"], &["T", "A"]);
+        w.remote.client_move(&["T", "C"], &["T", "B"]);
+        e.notify(Event::RemoteHint);
+        for _ in 0..steps {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        // Only the folders they left are told.
+        w.fs.rename(&["T"], &["V", "T"]);
+        w.fs.remove(&["W", "gone.txt"]);
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["W"])));
+        settle(&mut w, &mut e);
+        let moved = w.remote.id_at(&["V", "T"]).is_some();
+        let deleted = w.remote.id_at(&["W", "gone.txt"]).is_none();
+        if !(moved && deleted) {
+            bad.push((steps, moved, deleted));
+        }
+    }
+    assert!(bad.is_empty(), "left waiting (steps, moved, deleted): {bad:?}");
+}
