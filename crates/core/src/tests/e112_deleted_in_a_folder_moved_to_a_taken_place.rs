@@ -61,7 +61,11 @@ fn e112_an_edited_file_stays_whenever_hearths_delete_is_heard() {
             assert_nothing_lost(&w, &[b"x", b"f4", b"mine", b"of ada"]);
             let there = w.fs.read_file(&["Team", "d8", "x"]);
             if still && edited {
-                assert_eq!(there.as_deref(), Some(&b"edited after the move"[..]), "{what}");
+                assert_eq!(
+                    there.as_deref(),
+                    Some(&b"edited after the move"[..]),
+                    "{what}"
+                );
                 let up = w.remote.files();
                 assert!(up.values().any(|v| v == b"edited after the move"), "{what}");
             } else {

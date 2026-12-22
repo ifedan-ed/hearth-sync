@@ -1864,7 +1864,10 @@ fn a_folders_number_of_another_storage_is_no_condition() {
     let Err(RemoteError::Api(e)) = from_lap(&mut h, Some(&home), &rename) else {
         panic!("home's number")
     };
-    assert_eq!((e.status, e.details.failed.as_deref()), (412, Some("ifSeq")));
+    assert_eq!(
+        (e.status, e.details.failed.as_deref()),
+        (412, Some("ifSeq"))
+    );
     assert_eq!(h.at_path("Team/d"), Some(at));
     let both = format!("{home}, {team}");
     assert!(from_lap(&mut h, Some(&both), &rename).is_ok());

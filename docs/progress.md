@@ -37,6 +37,14 @@ Not yet compiled or run when this was written.
   before. The simulator found the scan gap wrong: measured by the clock, it
   grew by the time a device was asleep or offline during a walk, and
   deletes waited for hours (eleven seeds). It counts the reads now.
+- Second run (GitHub 51144788598, commit d29862b9): Linux 2,823 and Windows
+  2,711 tests pass, but one new test that measured the runner's timers, not
+  the engine's; macOS was given no machine. N1's, N2's and the transfers'
+  scenes fail on the engine before. The simulator: all eleven seeds pass,
+  20701 and the lists hold but for 218051 (the model had no rule for the
+  item that took a held item's name) and 218031 (M41, more of it seen); the
+  fresh range 219000 ends the same on the engine before (219041, 219183,
+  219218).
 
 ## 2026-12-22: after the second reading of the fixes (branch watch-folder-renamed-above)
 

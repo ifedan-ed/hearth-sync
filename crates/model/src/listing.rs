@@ -3276,6 +3276,8 @@ fn in_a_folder_the_device_cannot_hold(
 }
 
 /// The truth of a Hearth item's listing.
+// One arm per reason code, as `device_listing_is_true` has it.
+#[allow(clippy::too_many_lines)]
 fn hearth_listing_is_true(
     path: &str,
     reason: Reason<'_>,

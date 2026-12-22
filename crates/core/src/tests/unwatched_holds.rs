@@ -397,8 +397,12 @@ fn a_sleep_during_the_walk_does_not_hold_the_next_delete_back() {
     w.fs.remove(&["b.txt"]);
     e.notify(Event::FolderChanged(LocalPath::root()));
     let began = w.clock.now_ns();
-    settle(&mut w, &mut e);
-    assert!(w.remote.id_at(&["b.txt"]).is_none());
+    let mut steps = 0;
+    while w.remote.id_at(&["b.txt"]).is_some() {
+        let _ = step_or_wake(&mut w, &mut e);
+        steps += 1;
+        assert!(steps < BOUND, "never deleted on Hearth");
+    }
     let took = w.clock.now_ns() - began;
     assert!(took < 600 * 1_000_000_000, "{} s", took / 1_000_000_000);
 }
