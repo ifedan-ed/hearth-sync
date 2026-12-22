@@ -29,6 +29,12 @@ quick set's classes below are this tree's own.
 
 From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
 217000 to 217399. None is caused by the changes of that branch but 185.
+Until 2026-12-22 the runs of these ranges, on the branch's GitHub copy,
+only printed the seeds that failed: they could not fail the job, so its
+green said nothing of them. Now each range is held to a list
+(`crates/sim/quick-expected-20400.txt`, `crates/sim/quick-expected-215000.txt`
+for 215000 to 218399): a seed that fails and is not listed, or fails
+otherwise than listed, fails the job, and so does a listed one that passes.
 
 - The simulator's own, fixed and archived: 20427 and 216395 (a folder the
   person deletes under the name the device had given it since the last
@@ -52,21 +58,25 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   device's database lost; the new engine sends the folder, the answer is
   lost, and it sends it again. It had heard of no refusal. Exactly that
   history allows the send; after a refusal the device did hear, or with no
-  database lost, a send again is still found.
+  database lost, a send again is still found. With that alone both seeds
+  still failed in full, for the world's judge (I7): it let the allowance
+  end at the new engine's first long wait. Its first send after the loss
+  is allowed too, as the reference model had it; the next run of the
+  ranges is to show both seeds passing, and they are in no list.
 - E107 (215019, the model alone; archived `open`): the person puts a file
   into a share's folder, the device's database is lost, and the share
   leaves before the file went up. The folder and the file then go up into
   the person's own home. Nothing is lost and nobody new sees it. The model
   is right to object, and keeps objecting. A known limit for now
   (docs/decisions.md, 2026-12-22): the folder is to be held and listed.
-- For a ruling, the model alone: 20701 and 217183. A person renames a
+- M38, for a ruling, the model alone: 20701 and 217183. A person renames a
   folder inside home while another device moves it into a share. The first
   device's move names home's epoch only, and Hearth makes it. The
   contract's change (m) allows that ("or the write is made"); the model
   asks for both epochs. For a file the changed etag refuses such a move;
   a folder's condition did not, so the later move wins, and the folder is
   back in home with nobody told. Nothing is lost.
-- For a ruling, the model alone: 216075. Hearth moves a file out of a
+- M39, for a ruling, the model alone: 216075. Hearth moves a file out of a
   share into a folder whose name the device cannot hold, under a name that
   is also ignored (`.DS_Store`). The device takes its copy away; the model
   expects it kept and listed. Hearth holds the file.
@@ -88,7 +98,13 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   changed there. Nothing was lost. (A first cause, found by reading and
   fixed as well, was not this seed's: a refused read noted for a file that
   is gone kept the slow look from the item.)
-- No log yet: 215073; and from the new range 218031, 218199, 218215.
+- E112 (218215): the person moves a synced folder into a folder of their
+  own that is listed `mount_place_taken`, and Hearth's delete of a file in
+  it and rename of it are carried out there. Only the synced, unedited copy
+  of what a person deleted on Hearth goes. Ruled 2026-12-22: the listed
+  folder is to be left alone; built on sync-engine-followups.
+- Not classed for good: M40 (215073), M41 (218031), M42 (218199), read so
+  far as the simulator's or the model's own.
 
 ## Seed 159033, a device that stops syncing (2026-12-16): E103
 

@@ -1008,6 +1008,9 @@ the order first found and the path of the first, for example
   20400 to 20799 of review 2026-12-01 P1, with the findings its seeds
   were classed under (`quick --model --first 20400 --count 400 --expect
   crates/sim/quick-expected-20400.txt`); not run in CI.
+- `crates/sim/quick-expected-215000.txt`: the same for the ranges 215000 to
+  218399 of the watcher's review (2026-12-22), run in parts by
+  sim-final.yml.
 - `crates/sim/seeds/*.txt`: an archived seed says `# status: open` with
   its `# outcome:`, or `# status: fixed`; the archive test fails on any
   other result. `# status: unreached` (with an `# unreached:` line) is a
