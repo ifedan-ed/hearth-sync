@@ -352,6 +352,7 @@ mod tests {
                     since_ns: 0,
                     scans_begun: 0,
                     entered_read: false,
+                    unread_tried: false,
                 },
             );
         }

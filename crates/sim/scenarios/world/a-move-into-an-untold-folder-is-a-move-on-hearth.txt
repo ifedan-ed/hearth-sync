@@ -13,10 +13,10 @@ fault "Lap" scans-confirm
 "Lap" create "to/keep.txt" c3
 settle
 fault "Lap" watcher-miss-entered
-"Lap" move "from/a.txt" "to/a.txt"
+"Lap" rename "from/a.txt" "to/a.txt"
 settle
 fault "Lap" watcher-miss-entered
-"Lap" move "from/d" "to/d"
+"Lap" rename "from/d" "to/d"
 settle
 expect hearth "to/a.txt" file c1
 expect hearth "to/d/b.txt" file c2
