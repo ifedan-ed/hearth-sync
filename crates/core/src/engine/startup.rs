@@ -678,16 +678,48 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::MarkDirty(op.node));
             }
         }
-        // Every listed item is planned again at a start: what the engine
-        // kept in memory about why it waits (the node holding its name, an
-        // owner's full quota) is gone, and the plan finds it again. Not an
-        // item listed for a lock, a full quota or a scan Hearth could not
-        // make (R46's slow retry): its write went out and was refused,
-        // nothing Hearth can tell says the refusal is over, and planning it
-        // now would send the same write again with no news between (E23;
-        // review 2026-11-29 delta, F3). It waits, durably listed, for the
-        // slow timer's period from this start, or for a change of the item
-        // on either side, as it did before the start.
+        self.listed_items_at_start(&mut batch)?;
+        self.commit(batch)?;
+        // Files in the temp folder that no operation names are taken in
+        // once the mounts are known (`adopt_orphan_temps`).
+        self.orphan_temps_pending = true;
+        self.stage = Stage::Window;
+        self.mounts_stale = true;
+        self.queue_full_scan();
+        let now = self.timeline.now(env.clock);
+        self.next_rescan_ns = Some(now + super::secs(self.cfg.rescan_interval_s));
+        self.next_problem_retry_ns = Some(now + super::secs(self.cfg.problem_retry_s));
+        // The space timer is due at once: it is memory, and for an item
+        // listed as waiting for space the plan made above measures only
+        // where it is a download again. Where it is not (the item now
+        // waits for another's name), nothing measured after a start and
+        // the listing stood for good. With nothing so listed the timer
+        // stops at its first look, without a call of the disk
+        // (`check_space`).
+        self.next_space_check_ns = Some(now);
+        // R46 across a start: an item listed for a lock, a full quota or a
+        // scan is tried a whole period after its own refusal (the
+        // listing's `last_ns`), as before the start, not only at the first
+        // tick a period after the start (review 2026-11-30 delta, G9). A
+        // lock's `until` within a period is kept in the listing's time
+        // (`problem_write`), so its retry falls due at that end here too
+        // (the fifteenth review's F3).
+        let due = self.slow_retries_due(now, false)?;
+        self.commit(due)?;
+        Ok(true)
+    }
+
+    /// Every listed item is planned again at a start: what the engine
+    /// kept in memory about why it waits (the node holding its name, an
+    /// owner's full quota) is gone, and the plan finds it again. Not an
+    /// item listed for a lock, a full quota or a scan Hearth could not
+    /// make (R46's slow retry): its write went out and was refused,
+    /// nothing Hearth can tell says the refusal is over, and planning it
+    /// now would send the same write again with no news between (E23;
+    /// review 2026-11-29 delta, F3). It waits, durably listed, for the
+    /// slow timer's period from this start, or for a change of the item
+    /// on either side, as it did before the start.
+    fn listed_items_at_start(&mut self, batch: &mut Vec<Write>) -> EngineResult<()> {
         for p in self.store.problems()? {
             if let crate::tree::Subject::Node(n) = p.subject {
                 if p.kind == crate::tree::ProblemKind::NameClash {
@@ -726,34 +758,7 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
-        self.commit(batch)?;
-        // Files in the temp folder that no operation names are taken in
-        // once the mounts are known (`adopt_orphan_temps`).
-        self.orphan_temps_pending = true;
-        self.stage = Stage::Window;
-        self.mounts_stale = true;
-        self.queue_full_scan();
-        let now = self.timeline.now(env.clock);
-        self.next_rescan_ns = Some(now + super::secs(self.cfg.rescan_interval_s));
-        self.next_problem_retry_ns = Some(now + super::secs(self.cfg.problem_retry_s));
-        // The space timer is due at once: it is memory, and for an item
-        // listed as waiting for space the plan made above measures only
-        // where it is a download again. Where it is not (the item now
-        // waits for another's name), nothing measured after a start and
-        // the listing stood for good. With nothing so listed the timer
-        // stops at its first look, without a call of the disk
-        // (`check_space`).
-        self.next_space_check_ns = Some(now);
-        // R46 across a start: an item listed for a lock, a full quota or a
-        // scan is tried a whole period after its own refusal (the
-        // listing's `last_ns`), as before the start, not only at the first
-        // tick a period after the start (review 2026-11-30 delta, G9). A
-        // lock's `until` within a period is kept in the listing's time
-        // (`problem_write`), so its retry falls due at that end here too
-        // (the fifteenth review's F3).
-        let due = self.slow_retries_due(now, false)?;
-        self.commit(due)?;
-        Ok(true)
+        Ok(())
     }
 
     /// R24 (d): every download caught between its swap and its check is
