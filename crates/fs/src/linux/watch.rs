@@ -39,14 +39,35 @@
 //!   the engine's temporary and held files there are not the person's.
 //! - A watch is placed before its folder is listed, so what is made in a
 //!   folder while the walk passes is either listed or told.
-//! - A folder that appeared is looked for again when it was not found at
-//!   the path the tree gave it. The kernel tells a folder's creation
-//!   before the rename of a folder above it that followed at once, so
-//!   the path computed at its event may be the one from before that
-//!   rename. It is tried again after each later read of the queue (the
-//!   rename is told by then), for `Timing::max_delay` (see
-//!   `retry_unreached`). Without it the new folder had no watch and what
-//!   was made in it later reached Hearth only with the next full scan.
+//! - The tree is changed by events, the disk is looked at after them. The
+//!   kernel tells what happened in its order, and by the time an event is
+//!   read the disk may be several changes further: a path computed from
+//!   the tree in the middle of a read may lead nowhere, or to another
+//!   folder that has taken the name. So an event about a folder only
+//!   changes the rows and notes the place it names (`places`: the holding
+//!   folder's watch and the name); the places are looked at when the queue
+//!   is empty and every rename in it is in the rows (`look_at_places`).
+//! - A folder is given a watch at a place only while it is in the folder
+//!   the place is in: the folder opened is asked for the folder above it
+//!   (`..`), which must be the one whose watch the row names (`add`). A
+//!   path that has gone stale since is thus never taken for the place, nor
+//!   a refusal met on it for a folder that cannot be watched, and the
+//!   place is looked at again.
+//! - A place where nothing was found, or where something other than its row
+//!   says is found, is kept and looked at again, at most once in
+//!   `Timing::quiet`. Nothing found for `Timing::max_delay`: the folder is
+//!   gone (its parent was hinted at its event). A row that twice does not agree
+//!   with the disk: the rows cannot be trusted, and the watcher does what
+//!   it does after lost events. Of places that nothing was found at,
+//!   `PLACES_KEPT` are kept; more, and the same is done.
+//! - What a folder held when its watch was placed may be news to the
+//!   engine at any depth (it may have read the folder before the watch was
+//!   there), so every folder watched after the start is hinted, not only
+//!   the top one of a tree that appeared.
+//! - Whatever is missed all the same is put right by `Timing::recheck`,
+//!   the interval of the engine's own full scan: the tree is walked as
+//!   after lost events, and only what was not watched, or under another
+//!   place, is hinted (`recheck`).
 //! - After lost events the tree is walked again from the root with every
 //!   existing watch left in place (a folder already watched keeps its
 //!   watch and takes its present place in `nodes`), watches of folders no
@@ -80,6 +101,16 @@ use super::resolve;
 /// that nothing more is told of them: the host knows by then that the
 /// periodic scan carries part of the tree, and the list would only grow.
 const UNWATCHED_TOLD: usize = 1000;
+
+/// How many places at which nothing was found are kept to be looked at
+/// again. A build that makes and removes folders fast leaves few (their
+/// removal is told and ends them); with more than this, one walk of the
+/// tree costs less than looking for each.
+const PLACES_KEPT: usize = 10_000;
+
+/// How long the queue is read without a pause when events come as fast as
+/// they are read: a folder made meanwhile gets its watch after this.
+const READ_AT_MOST: Duration = Duration::from_millis(500);
 
 /// A hint for the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,14 +157,20 @@ pub struct Timing {
     /// How often the watcher looks whether the root's path still leads to
     /// the folder it watches (see `State::run`).
     pub root_check: Duration,
+    /// How often every folder's watch is checked against the disk and put
+    /// right (`State::recheck`).
+    pub recheck: Duration,
 }
 
 impl Timing {
-    /// The plan's values (docs/sync.md 3.3).
+    /// The plan's values (docs/sync.md 3.3). The watches are checked as
+    /// often as the engine scans everything (`Config::rescan_interval_s`),
+    /// so a folder missed is unwatched for no longer than it is unread.
     pub const PLAN: Timing = Timing {
         quiet: Duration::from_millis(500),
         max_delay: Duration::from_secs(5),
         root_check: Duration::from_secs(5),
+        recheck: Duration::from_secs(6 * 3600),
     };
 }
 
@@ -150,32 +187,14 @@ impl Watcher {
         timing: Timing,
         sink: Box<dyn FnMut(WatchEvent) + Send>,
     ) -> std::io::Result<Watcher> {
-        let ino = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
         let stop = rustix::event::eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)?;
         let stop_rd = stop.try_clone()?;
-        let root_fd = rustix::fs::open(
-            root,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        let mut state = State {
-            root: root.to_path_buf(),
-            root_fd,
-            ino,
-            nodes: BTreeMap::new(),
-            by_name: BTreeMap::new(),
-            pending: BTreeMap::new(),
-            unreached: BTreeMap::new(),
-            limit_told: false,
-            unwatched_told: BTreeSet::new(),
-            timing,
-            sink,
-        };
+        let mut state = State::new(root, timing, sink)?;
         state.watch_all().map_err(|e| match e {
             NotWatched::Limit => std::io::Error::other(
                 "the system's limit of watched folders is reached (fs.inotify.max_user_watches)",
             ),
-            NotWatched::Nothing | NotWatched::Missing => {
+            NotWatched::Nothing | NotWatched::Missing | NotWatched::Elsewhere => {
                 std::io::Error::from(std::io::ErrorKind::NotFound)
             }
             NotWatched::Failed(e) => std::io::Error::from(e),
@@ -199,10 +218,45 @@ impl Drop for Watcher {
     }
 }
 
-/// One watched folder: its parent's watch (none for the root) and name.
+/// Which folder one is: its volume (major, minor) and number there. A
+/// watched folder keeps its number: the kernel holds it for the watch.
+type Identity = (u32, u32, u64);
+
+/// A folder's place: the watch of the folder that holds it, and its name.
+type PlaceKey = (i32, Vec<u8>);
+
+/// One watched folder: its parent's watch (none for the root), its name,
+/// and which folder it is.
+#[derive(Clone)]
 struct Node {
     parent: Option<i32>,
     name: Vec<u8>,
+    id: Identity,
+}
+
+/// A place to look at: an event named a folder there, or a walk did not
+/// find the folder it had read the name of.
+struct Place {
+    /// When it was noted.
+    since: Instant,
+    /// When it was last looked at; none for one just noted.
+    looked: Option<Instant>,
+    /// How often its row did not agree with the disk.
+    misses: u8,
+}
+
+/// What the events of one read of the queue leave open until its end.
+#[derive(Default)]
+struct Moves {
+    /// Folders moved away whose arrival has not been read yet, by cookie:
+    /// the watch the place had when the folder left it. Kept as the watch,
+    /// never as the place to be asked later: another folder may have
+    /// arrived there by then.
+    left: BTreeMap<u32, i32>,
+    /// Watches whose place a folder that arrived took, by that place. Two
+    /// folders exchanged are told as two renames, the first onto the
+    /// second's place: the second is still to be told as leaving it.
+    displaced: BTreeMap<PlaceKey, i32>,
 }
 
 struct State {
@@ -216,10 +270,8 @@ struct State {
     by_name: BTreeMap<(i32, Vec<u8>), i32>,
     /// Folders to tell, by watch: (first untold event, last event).
     pending: BTreeMap<i32, (Instant, Instant)>,
-    /// Folders not found at the path the tree gave them, by (parent
-    /// watch, name), with when they were first missed: looked for again
-    /// after the next reads of the queue (`retry_unreached`).
-    unreached: BTreeMap<(i32, Vec<u8>), Instant>,
+    /// The places to look at when the queue is empty (`look_at_places`).
+    places: BTreeMap<PlaceKey, Place>,
     limit_told: bool,
     /// The folders already told as `Unwatched`.
     unwatched_told: BTreeSet<LocalPath>,
@@ -236,6 +288,9 @@ enum NotWatched {
     /// No such path: the folder is gone, or a folder above it was renamed
     /// and the event of that is still to be read.
     Missing,
+    /// The path leads to a folder that is not in the folder its row would
+    /// name as its parent: the path is stale.
+    Elsewhere,
     /// The system's limit of watches.
     Limit,
     /// The system refused, with its error.
@@ -269,7 +324,39 @@ fn flags() -> WatchFlags {
         | WatchFlags::EXCL_UNLINK
 }
 
+/// Which folder an open one is, or, with `name` `..`, the one above it.
+fn identity(dir: &OwnedFd, name: &str) -> Result<Identity, Errno> {
+    let how = AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW;
+    let st = rustix::fs::statx(dir, name, how, StatxFlags::INO)?;
+    Ok((st.stx_dev_major, st.stx_dev_minor, st.stx_ino))
+}
+
 impl State {
+    /// A watcher of the folder at `root` with nothing watched yet.
+    fn new(
+        root: &Path,
+        timing: Timing,
+        sink: Box<dyn FnMut(WatchEvent) + Send>,
+    ) -> std::io::Result<State> {
+        Ok(State {
+            root: root.to_path_buf(),
+            root_fd: rustix::fs::open(
+                root,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?,
+            ino: inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?,
+            nodes: BTreeMap::new(),
+            by_name: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            places: BTreeMap::new(),
+            limit_told: false,
+            unwatched_told: BTreeSet::new(),
+            timing,
+            sink,
+        })
+    }
+
     /// The thread's loop: wait for events or the next due hint, until
     /// stopped. Whenever it ends by itself, `Stopped` is told first.
     ///
@@ -282,8 +369,12 @@ impl State {
     fn run(mut self, stop: &OwnedFd) {
         let mut buf = vec![MaybeUninit::<u8>::uninit(); 64 * 1024];
         let mut next_check = Instant::now() + self.timing.root_check;
+        let mut next_recheck = Instant::now() + self.timing.recheck;
         loop {
-            let wake = self.next_due().map_or(next_check, |d| d.min(next_check));
+            let wake = [self.next_due(), self.next_look(), Some(next_recheck)]
+                .into_iter()
+                .flatten()
+                .fold(next_check, Instant::min);
             let left = wake.saturating_duration_since(Instant::now());
             let timeout = rustix::fs::Timespec {
                 tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
@@ -307,7 +398,7 @@ impl State {
                 return;
             }
             let mut flow = Flow::Go;
-            if ino_ready {
+            if ino_ready || self.next_look().is_some_and(|t| t <= Instant::now()) {
                 flow = self.read_events(&mut buf);
             }
             if flow == Flow::Go && Instant::now() >= next_check {
@@ -315,6 +406,10 @@ impl State {
                 if !self.root_is_there() {
                     flow = Flow::Lost;
                 }
+            }
+            if flow == Flow::Go && Instant::now() >= next_recheck {
+                flow = self.recheck();
+                next_recheck = Instant::now() + self.timing.recheck;
             }
             if flow == Flow::Lost {
                 (self.sink)(WatchEvent::Stopped);
@@ -329,6 +424,14 @@ impl State {
         self.pending
             .values()
             .map(|(first, last)| (*last + self.timing.quiet).min(*first + self.timing.max_delay))
+            .min()
+    }
+
+    /// When the next place is to be looked at.
+    fn next_look(&self) -> Option<Instant> {
+        self.places
+            .values()
+            .map(|p| p.looked.map_or(p.since, |t| t + self.timing.quiet))
             .min()
     }
 
@@ -388,12 +491,14 @@ impl State {
 
     /// Puts a watch at (parent, name): a new watch, or one whose folder
     /// moved. A hint it has pending stays with it.
-    fn insert(&mut self, wd: i32, parent: Option<i32>, name: Vec<u8>) {
+    /// The watch whose place it took, if another had it.
+    fn insert(&mut self, wd: i32, node: Node) -> Option<i32> {
         self.unlink_row(wd);
-        if let Some(p) = parent {
-            self.by_name.insert((p, name.clone()), wd);
-        }
-        self.nodes.insert(wd, Node { parent, name });
+        let taken = node
+            .parent
+            .and_then(|p| self.by_name.insert((p, node.name.clone()), wd));
+        self.nodes.insert(wd, node);
+        taken
     }
 
     /// Takes one watch's row out of both maps and gives its parent.
@@ -510,28 +615,29 @@ impl State {
                     (self.sink)(WatchEvent::Limit);
                 }
             }
-            NotWatched::Failed(_) => self.unwatched(rel),
+            NotWatched::Elsewhere | NotWatched::Failed(_) => self.unwatched(rel),
         }
     }
 
     /// Adds the watch of one folder, reached beneath the root, and gives
-    /// the watch and the folder open for listing.
+    /// the watch and the folder open for listing. A folder that is not in
+    /// the parent's own folder is refused: the path was stale, and a row
+    /// made from it would name another folder.
     fn add(
         &mut self,
         parent: Option<i32>,
         name: Vec<u8>,
         rel: &LocalPath,
     ) -> Result<(i32, OwnedFd), NotWatched> {
-        let names: Vec<&[u8]> = rel.0.iter().map(|n| n.0.as_slice()).collect();
-        let fd = resolve::open_dir(&self.root_fd, &names, OFlags::RDONLY).map_err(|e| match e {
-            Errno::NOENT => NotWatched::Missing,
-            Errno::NOTDIR | Errno::LOOP | Errno::XDEV => NotWatched::Nothing,
-            e => NotWatched::Failed(e),
+        let (fd, id) = self.open_in(parent, rel).map_err(|why| match why {
+            // Refused on a stale path is no refusal of this folder.
+            NotWatched::Failed(_) if !self.parent_is_above(parent, rel) => NotWatched::Elsewhere,
+            why => why,
         })?;
         let through = format!("/proc/self/fd/{}", fd.as_raw_fd());
         match inotify::add_watch(&self.ino, through.as_str(), flags()) {
             Ok(wd) => {
-                self.insert(wd, parent, name);
+                self.insert(wd, Node { parent, name, id });
                 Ok((wd, fd))
             }
             Err(Errno::NOSPC) => Err(NotWatched::Limit),
@@ -539,32 +645,77 @@ impl State {
         }
     }
 
+    /// Opens the folder at `rel` for reading, and says which one it is.
+    /// `Elsewhere` when it is not in the folder watched as `parent`.
+    fn open_in(
+        &self,
+        parent: Option<i32>,
+        rel: &LocalPath,
+    ) -> Result<(OwnedFd, Identity), NotWatched> {
+        let names: Vec<&[u8]> = rel.0.iter().map(|n| n.0.as_slice()).collect();
+        let fd = resolve::open_dir(&self.root_fd, &names, OFlags::RDONLY)?;
+        if let Some(p) = parent {
+            let above = identity(&fd, "..").map_err(NotWatched::Failed)?;
+            if self.nodes.get(&p).is_none_or(|n| n.id != above) {
+                return Err(NotWatched::Elsewhere);
+            }
+        }
+        let id = identity(&fd, "").map_err(NotWatched::Failed)?;
+        Ok((fd, id))
+    }
+
+    /// Whether the path above `rel` leads to the folder watched as
+    /// `parent` (true of the root, which has none above).
+    fn parent_is_above(&self, parent: Option<i32>, rel: &LocalPath) -> bool {
+        let (Some(p), Some(above)) = (parent, rel.parent()) else {
+            return true;
+        };
+        let known = self.nodes.get(&p).map(|n| n.id);
+        self.folder_at(&above).is_ok_and(|id| Some(id) == known)
+    }
+
+    /// Which folder is at a path beneath the root now.
+    fn folder_at(&self, rel: &LocalPath) -> Result<Identity, NotWatched> {
+        let names: Vec<&[u8]> = rel.0.iter().map(|n| n.0.as_slice()).collect();
+        let fd = resolve::open_dir(&self.root_fd, &names, OFlags::PATH)?;
+        identity(&fd, "").map_err(NotWatched::Failed)
+    }
+
     /// Watches a folder and every folder below it: each is watched first
     /// and listed after, one open folder at a time. Links are not
     /// followed and other mounted file systems are not entered (the
-    /// kernel refuses them when a folder is opened). The watch of the
-    /// top folder, or why it has none; folders below that cannot be
-    /// watched are told and passed over.
+    /// kernel refuses them when a folder is opened). Every folder watched
+    /// is added to `seen`. An error when the top folder has no watch; one
+    /// below it that has none is looked at again later (`places`), or told
+    /// where that cannot help.
     fn watch_tree(
         &mut self,
         parent: Option<i32>,
         name: Vec<u8>,
         rel: LocalPath,
         seen: &mut BTreeSet<i32>,
-    ) -> Result<i32, NotWatched> {
-        let mut top = None;
+    ) -> Result<(), NotWatched> {
+        let mut top = true;
         let mut stack = vec![(parent, name, rel)];
         while let Some((parent, name, rel)) = stack.pop() {
-            let (wd, fd) = match self.add(parent, name, &rel) {
+            let (wd, fd) = match self.add(parent, name.clone(), &rel) {
                 Ok(found) => found,
-                Err(why) if top.is_none() => return Err(why),
+                Err(why) if top => return Err(why),
                 Err(why) => {
-                    self.note_unreached(why, parent, &rel);
-                    self.tell_not_watched(why, &rel);
+                    match (why, parent) {
+                        // Listed as a folder and not one now, or a mount
+                        // point: nothing of the root's is there.
+                        (NotWatched::Nothing, _) => {}
+                        (NotWatched::Limit | NotWatched::Failed(_), _) | (_, None) => {
+                            self.tell_not_watched(why, &rel);
+                        }
+                        (_, Some(_)) if self.places.len() >= PLACES_KEPT => self.unwatched(&rel),
+                        (_, Some(p)) => self.note_place(p, name),
+                    }
                     continue;
                 }
             };
-            top.get_or_insert(wd);
+            top = false;
             seen.insert(wd);
             match folders_in(&fd) {
                 Ok(children) => {
@@ -579,28 +730,42 @@ impl State {
                 Err(e) => self.tell_not_watched(NotWatched::Failed(e), &rel),
             }
         }
-        top.ok_or(NotWatched::Nothing)
+        Ok(())
     }
 
-    /// Reads and handles every queued event. `Lost` when the watcher
-    /// cannot go on.
+    /// Reads and handles the queued events, and looks at the places they
+    /// leave to be looked at. `Lost` when the watcher cannot go on.
+    ///
+    /// The queue is read to its end, unless events come faster than they
+    /// are read for `READ_AT_MOST`: the folders made meanwhile are then
+    /// watched before the rest is read. The end of a buffer is the only
+    /// place to stop (what is in it is read from the kernel already).
     fn read_events(&mut self, buf: &mut [MaybeUninit<u8>]) -> Flow {
-        // Folders moved away whose arrival elsewhere in the tree has not
-        // been seen yet, by cookie: (old parent watch, old name).
-        let mut moved_from: BTreeMap<u32, (i32, Vec<u8>)> = BTreeMap::new();
+        let mut moves = Moves::default();
         let mut overflow = false;
         let mut lost = false;
+        let mut to_the_end = false;
+        let begun = Instant::now();
         {
             let Ok(ino) = self.ino.try_clone() else {
                 return Flow::Lost;
             };
             let mut reader = inotify::Reader::new(&ino, buf);
             loop {
+                if reader.is_buffer_empty()
+                    && moves.left.is_empty()
+                    && begun.elapsed() > READ_AT_MOST
+                {
+                    break;
+                }
                 let ev = match reader.next() {
                     Ok(ev) => ev,
                     Err(Errno::INTR) => continue,
                     // The queue is read to its end.
-                    Err(Errno::AGAIN) => break,
+                    Err(Errno::AGAIN) => {
+                        to_the_end = true;
+                        break;
+                    }
                     Err(_) => {
                         lost = true;
                         break;
@@ -614,7 +779,7 @@ impl State {
                     overflow = true;
                     continue;
                 }
-                if self.handle(wd, mask, name, cookie, &mut moved_from) == Flow::Lost {
+                if self.handle(wd, mask, name, cookie, &mut moves) == Flow::Lost {
                     lost = true;
                 }
             }
@@ -622,23 +787,66 @@ impl State {
         if lost {
             return Flow::Lost;
         }
-        // A folder moved out of the tree: its watches would report under
-        // a path that is no longer the root's.
-        for (_, (parent, name)) in moved_from {
-            if let Some(&child) = self.by_name.get(&(parent, name)) {
-                self.forget_tree(child);
+        // Folders moved out of the tree: their watches would report under
+        // a path that is no longer the root's. And those whose place
+        // another folder took without their being told to leave it: a
+        // rename replaced them, empty as they were.
+        let left = moves.left.into_values();
+        for wd in left.chain(moves.displaced.into_values()) {
+            if self.nodes.contains_key(&wd) {
+                self.forget_tree(wd);
             }
         }
-        if overflow {
-            // The watches first, the word after: see the invariants.
-            self.pending.clear();
-            self.unreached.clear();
-            if self.watch_all().is_err() {
-                return Flow::Lost;
-            }
-            (self.sink)(WatchEvent::Overflow);
+        if overflow || !self.look_at_places(to_the_end) {
+            return self.start_over();
         }
-        self.retry_unreached();
+        Flow::Go
+    }
+
+    /// What is done when the rows cannot be trusted: events were lost, or
+    /// a row does not agree with the disk. The watches first, the word
+    /// after: see the invariants.
+    fn start_over(&mut self) -> Flow {
+        self.pending.clear();
+        self.places.clear();
+        if self.watch_all().is_err() {
+            return Flow::Lost;
+        }
+        (self.sink)(WatchEvent::Overflow);
+        Flow::Go
+    }
+
+    /// Checks every watch against the disk, and puts right what is wrong:
+    /// the net under everything above, run as often as the engine scans
+    /// everything (`Timing::recheck`). The tree is walked as after lost
+    /// events, but no event was lost: only a folder that had no watch, or
+    /// a row at another place, is hinted, and where a row led to nothing,
+    /// the folder that held it. (An event read afterwards about a change
+    /// the walk already saw moves a row at most until its place is looked
+    /// at.)
+    fn recheck(&mut self) -> Flow {
+        let before = self.nodes.clone();
+        if self.watch_all().is_err() {
+            return Flow::Lost;
+        }
+        let place = |n: &Node| (n.parent, n.name.clone());
+        let mut hints: BTreeSet<i32> = self
+            .nodes
+            .iter()
+            .filter(|(wd, n)| before.get(wd).map(place) != Some(place(n)))
+            .map(|(wd, _)| *wd)
+            .collect();
+        for (wd, n) in &before {
+            if let Some(p) = n.parent
+                && !self.nodes.contains_key(wd)
+                && self.nodes.contains_key(&p)
+            {
+                hints.insert(p);
+            }
+        }
+        for wd in hints {
+            self.hint(wd);
+        }
         Flow::Go
     }
 
@@ -649,7 +857,7 @@ impl State {
         mask: ReadFlags,
         name: Option<Vec<u8>>,
         cookie: u32,
-        moved_from: &mut BTreeMap<u32, (i32, Vec<u8>)>,
+        moves: &mut Moves,
     ) -> Flow {
         let is_root = self.nodes.get(&wd).is_some_and(|n| n.parent.is_none());
         if mask.contains(ReadFlags::IGNORED) {
@@ -667,9 +875,9 @@ impl State {
             return Flow::Lost;
         }
         let Some(name) = name else { return Flow::Go };
-        let Some(folder) = self.path_of(wd) else {
+        if self.path_of(wd).is_none() {
             return Flow::Go;
-        };
+        }
         if is_root && name == ENGINE_DIR.as_bytes() {
             return Flow::Go;
         }
@@ -677,91 +885,157 @@ impl State {
         if !mask.contains(ReadFlags::ISDIR) {
             return Flow::Go;
         }
-        let child = folder.join(&LocalName(name.clone()));
+        let place = (wd, name);
         if mask.contains(ReadFlags::MOVED_FROM) {
-            moved_from.insert(cookie, (wd, name));
-        } else if mask.contains(ReadFlags::MOVED_TO) {
-            let moved = moved_from
-                .remove(&cookie)
-                .and_then(|(old_parent, old_name)| {
-                    self.by_name.get(&(old_parent, old_name)).copied()
-                });
-            let watch = match moved {
-                // A folder moved inside the tree: its watches stay, under
-                // the new parent and name.
-                Some(cw) => {
-                    self.insert(cw, Some(wd), name);
-                    Some(cw)
+            // Nothing is to be looked for where a folder left. Its row
+            // keeps its place until the arrival is read, but the place no
+            // longer leads to it.
+            self.places.remove(&place);
+            let here = self.by_name.remove(&place);
+            let displaced = moves.displaced.remove(&place);
+            if let Some(d) = displaced.filter(|d| self.nodes.contains_key(d)) {
+                // The place was taken by the first half of an exchange,
+                // and this is the second: the folder leaving is the one
+                // that had the place, the one that took it stays.
+                if let Some(h) = here {
+                    self.by_name.insert(place, h);
                 }
-                None => self.add_tree(wd, name, &child),
-            };
-            if let Some(w) = watch {
-                self.hint(w);
+                moves.left.insert(cookie, d);
+            } else if let Some(h) = here {
+                moves.left.insert(cookie, h);
             }
-        } else if mask.contains(ReadFlags::CREATE)
-            && let Some(w) = self.add_tree(wd, name, &child)
-        {
-            self.hint(w);
+        } else if mask.contains(ReadFlags::MOVED_TO) {
+            // A folder moved inside the tree: its watches stay, under the
+            // new parent and name. One that had no watch is found when the
+            // place is looked at.
+            if let Some(moved) = moves.left.remove(&cookie)
+                && let Some(id) = self.nodes.get(&moved).map(|n| n.id)
+            {
+                let node = Node {
+                    parent: Some(wd),
+                    name: place.1.clone(),
+                    id,
+                };
+                if let Some(taken) = self.insert(moved, node) {
+                    moves.displaced.insert(place.clone(), taken);
+                }
+                self.hint(moved);
+            } else if let Some(taken) = self.by_name.remove(&place) {
+                moves.displaced.insert(place.clone(), taken);
+            }
+            self.note_place(place.0, place.1);
+        } else if mask.contains(ReadFlags::CREATE) {
+            self.note_place(place.0, place.1);
+        } else if mask.contains(ReadFlags::DELETE) {
+            // The folder is empty and gone. Its watch ends with it, but
+            // not before everyone has closed it, and by then another may
+            // stand at its place.
+            self.places.remove(&place);
+            if let Some(&gone) = self.by_name.get(&place) {
+                self.forget_one(gone);
+                let _ = inotify::remove_watch(&self.ino, gone);
+            }
         }
         Flow::Go
     }
 
-    /// Watches a folder that appeared, and what it already holds. Its
-    /// watch, if it could be watched.
-    fn add_tree(&mut self, parent: i32, name: Vec<u8>, rel: &LocalPath) -> Option<i32> {
-        let mut seen = BTreeSet::new();
-        match self.watch_tree(Some(parent), name, rel.clone(), &mut seen) {
-            Ok(wd) => Some(wd),
-            Err(why) => {
-                self.note_unreached(why, Some(parent), rel);
-                self.tell_not_watched(why, rel);
-                None
-            }
-        }
+    /// Notes a place to be looked at when the queue is empty. One noted
+    /// already starts anew: something else happened there.
+    fn note_place(&mut self, parent: i32, name: Vec<u8>) {
+        self.places.insert(
+            (parent, name),
+            Place {
+                since: Instant::now(),
+                looked: None,
+                misses: 0,
+            },
+        );
     }
 
-    /// Keeps a folder that was not found at its path to be looked for
-    /// again (see the invariants). The time it was first missed stays.
-    fn note_unreached(&mut self, why: NotWatched, parent: Option<i32>, rel: &LocalPath) {
-        if why != NotWatched::Missing {
-            return;
-        }
-        if let (Some(p), Some(name)) = (parent, rel.0.last()) {
-            self.unreached
-                .entry((p, name.0.clone()))
-                .or_insert_with(Instant::now);
-        }
-    }
-
-    /// Looks again for the folders not found at their path, under their
-    /// parent's path as the events read since have left it. One found is
-    /// watched with what it holds and hinted, as a new folder is. One
-    /// still missing is kept until `Timing::max_delay` after it was first
-    /// missed: by then the rename that hid it has long been told, so it
-    /// is gone (its parent was hinted at its event, and the engine reads
-    /// that folder). One whose parent's watch went away is dropped: the
-    /// folder that held the parent is hinted instead.
-    fn retry_unreached(&mut self) {
-        if self.unreached.is_empty() {
-            return;
-        }
+    /// Looks at the places that are due: whether the folder at each is
+    /// watched as that place. A folder without a watch is watched, with
+    /// what it holds, and every folder watched so is hinted. `to_the_end`:
+    /// the queue was read to its end, so the rows are as new as the disk;
+    /// otherwise nothing is concluded from what is not found.
+    ///
+    /// False when the rows cannot be trusted (see the invariants).
+    fn look_at_places(&mut self, to_the_end: bool) -> bool {
         let now = Instant::now();
-        for ((parent, name), since) in std::mem::take(&mut self.unreached) {
-            if now.saturating_duration_since(since) > self.timing.max_delay {
-                continue;
-            }
-            let Some(folder) = self.path_of(parent) else {
+        let due: Vec<PlaceKey> = self
+            .places
+            .iter()
+            .filter(|(_, p)| p.looked.is_none_or(|t| t + self.timing.quiet <= now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut trusted = true;
+        for key in due {
+            let Some(place) = self.places.remove(&key) else {
                 continue;
             };
-            let rel = folder.join(&LocalName(name.clone()));
-            match self.add_tree(parent, name.clone(), &rel) {
-                Some(w) => self.hint(w),
-                None => {
-                    if let Some(t) = self.unreached.get_mut(&(parent, name)) {
-                        *t = since;
+            // The folder that held it lost its watch: the one that held
+            // that folder is hinted.
+            let Some(folder) = self.path_of(key.0) else {
+                continue;
+            };
+            let rel = folder.join(&LocalName(key.1.clone()));
+            let row = self
+                .by_name
+                .get(&key)
+                .and_then(|wd| self.nodes.get(wd))
+                .map(|n| n.id);
+            let mut misses = place.misses;
+            if let Some(known) = row {
+                let agrees = match self.folder_at(&rel) {
+                    Ok(found) => found == known,
+                    // The way there is refused: nothing says the row is
+                    // wrong.
+                    Err(NotWatched::Failed(_)) => true,
+                    Err(_) => false,
+                };
+                if agrees {
+                    continue;
+                }
+                if to_the_end {
+                    misses += 1;
+                    trusted &= misses < 2;
+                }
+            } else {
+                let mut seen = BTreeSet::new();
+                match self.watch_tree(Some(key.0), key.1.clone(), rel.clone(), &mut seen) {
+                    Ok(()) => {
+                        for wd in seen {
+                            self.hint(wd);
+                        }
+                        continue;
+                    }
+                    Err(why) => {
+                        let age = now.saturating_duration_since(place.since);
+                        let refused = matches!(why, NotWatched::Limit | NotWatched::Failed(_));
+                        if refused || (to_the_end && age > self.timing.max_delay) {
+                            self.tell_not_watched(why, &rel);
+                            continue;
+                        }
                     }
                 }
             }
+            let kept = Place {
+                looked: Some(now),
+                misses,
+                ..place
+            };
+            self.places.insert(key, kept);
+        }
+        trusted && self.places.len() <= PLACES_KEPT
+    }
+}
+
+impl From<Errno> for NotWatched {
+    /// Why a folder could not be opened beneath the root.
+    fn from(e: Errno) -> NotWatched {
+        match e {
+            Errno::NOENT => NotWatched::Missing,
+            Errno::NOTDIR | Errno::LOOP | Errno::XDEV => NotWatched::Nothing,
+            e => NotWatched::Failed(e),
         }
     }
 }
@@ -794,24 +1068,12 @@ pub(super) mod tests_support {
     pub(in crate::linux) fn unwatched_twice(root: &Path) -> usize {
         let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = std::sync::Arc::clone(&told);
-        let mut state = State {
-            root: root.to_path_buf(),
-            root_fd: rustix::fs::open(
-                root,
-                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .unwrap(),
-            ino: inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap(),
-            nodes: BTreeMap::new(),
-            by_name: BTreeMap::new(),
-            pending: BTreeMap::new(),
-            unreached: BTreeMap::new(),
-            limit_told: false,
-            unwatched_told: BTreeSet::new(),
-            timing: Timing::PLAN,
-            sink: Box::new(move |e| log.lock().unwrap().push(e)),
-        };
+        let mut state = State::new(
+            root,
+            Timing::PLAN,
+            Box::new(move |e| log.lock().unwrap().push(e)),
+        )
+        .unwrap();
         let path = LocalPath::from_strs(&["closed"]);
         state.tell_not_watched(NotWatched::Failed(Errno::ACCESS), &path);
         state.tell_not_watched(NotWatched::Failed(Errno::NOMEM), &path);
@@ -823,5 +1085,182 @@ pub(super) mod tests_support {
                 .all(|e| *e == WatchEvent::Unwatched(path.clone()))
         );
         told.len()
+    }
+}
+
+/// The watcher's state driven by hand, without its thread: what the disk
+/// did is read when the test says so.
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    type Told = Arc<Mutex<Vec<WatchEvent>>>;
+
+    /// A state watching `root`, and what it tells. Every hint and every
+    /// second look is due at once.
+    fn watching(root: &Path, max_delay: Duration) -> (State, Told) {
+        let told = Told::default();
+        let log = Arc::clone(&told);
+        let timing = Timing {
+            quiet: Duration::ZERO,
+            max_delay,
+            ..Timing::PLAN
+        };
+        let sink = Box::new(move |e| log.lock().unwrap().push(e));
+        let mut state = State::new(root, timing, sink).unwrap();
+        state.watch_all().unwrap();
+        (state, told)
+    }
+
+    /// Reads the queue, looks at the places, and gives what was told.
+    fn read(state: &mut State, told: &Told) -> Vec<WatchEvent> {
+        let mut buf = vec![MaybeUninit::<u8>::uninit(); 64 * 1024];
+        assert_eq!(state.read_events(&mut buf), Flow::Go);
+        state.tell_due();
+        std::mem::take(&mut *told.lock().unwrap())
+    }
+
+    /// The watch at a path, by the rows.
+    fn watch_at(state: &State, path: &[&str]) -> Option<i32> {
+        let want = LocalPath::from_strs(path);
+        let mut all = state.nodes.keys().copied();
+        all.find(|wd| state.path_of(*wd).as_ref() == Some(&want))
+    }
+
+    /// A place noted long ago is still looked at before it is given up:
+    /// the thread may have been busy for all that time.
+    #[test]
+    fn an_old_place_is_looked_at_before_it_is_given_up() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut state, told) = watching(d.path(), Duration::ZERO);
+        std::fs::create_dir(d.path().join("late")).unwrap();
+        let root = watch_at(&state, &[]).unwrap();
+        state.note_place(root, b"late".to_vec());
+        state.note_place(root, b"never".to_vec());
+        std::thread::sleep(Duration::from_millis(5));
+        read(&mut state, &told);
+        assert!(watch_at(&state, &["late"]).is_some());
+        assert!(state.places.is_empty(), "looked at and not there: given up");
+    }
+
+    /// A path from before a rename not read yet leads to another folder,
+    /// one that may not be entered at that: the place takes neither that
+    /// folder's watch nor its refusal, and is right once the rename is
+    /// read.
+    #[test]
+    fn a_stale_path_gives_no_watch_and_no_refusal() {
+        use std::os::unix::fs::PermissionsExt;
+        for closed in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let at = |p: &str| d.path().join(p);
+            std::fs::create_dir_all(at("live/b")).unwrap();
+            std::fs::create_dir_all(at("staging/b/new")).unwrap();
+            let (mut state, told) = watching(d.path(), Duration::from_secs(60));
+            let b = watch_at(&state, &["live", "b"]).unwrap();
+            let theirs = watch_at(&state, &["staging", "b", "new"]);
+            std::fs::create_dir(at("live/b/new")).unwrap();
+            std::fs::rename(at("live"), at("old")).unwrap();
+            std::fs::rename(at("staging"), at("live")).unwrap();
+            let mode = |m| std::fs::Permissions::from_mode(m);
+            if closed {
+                std::fs::set_permissions(at("live/b"), mode(0o000)).unwrap();
+            }
+            // Looked at with the queue unread.
+            state.note_place(b, b"new".to_vec());
+            assert!(state.look_at_places(true));
+            assert!(told.lock().unwrap().is_empty());
+            assert_eq!(watch_at(&state, &["staging", "b", "new"]), theirs);
+            assert_eq!(state.places.len(), 1);
+            let told = read(&mut state, &told);
+            std::fs::set_permissions(at("live/b"), mode(0o700)).unwrap();
+            assert!(
+                told.iter().all(|e| matches!(e, WatchEvent::Folder(_))),
+                "{told:?}"
+            );
+            assert_eq!(watch_at(&state, &["live", "b", "new"]), theirs);
+            assert!(watch_at(&state, &["old", "b", "new"]).is_some());
+            assert!(state.places.is_empty());
+        }
+    }
+
+    /// A folder told as removed or moved away is not looked for.
+    #[test]
+    fn folders_that_went_leave_no_place_to_look_at() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let (mut state, told) = watching(&root, Duration::from_secs(60));
+        for i in 0..50 {
+            std::fs::create_dir(root.join(format!("gone{i}"))).unwrap();
+            std::fs::remove_dir(root.join(format!("gone{i}"))).unwrap();
+        }
+        std::fs::create_dir(root.join("left")).unwrap();
+        std::fs::rename(root.join("left"), d.path().join("out")).unwrap();
+        read(&mut state, &told);
+        assert!(state.places.is_empty());
+        assert_eq!(state.nodes.len(), 1);
+    }
+
+    /// More places with nothing at them than are kept: the tree is walked
+    /// once instead, and everything scanned.
+    #[test]
+    fn too_many_places_end_in_one_walk() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut state, told) = watching(d.path(), Duration::from_secs(60));
+        let root = watch_at(&state, &[]).unwrap();
+        for i in 0..PLACES_KEPT {
+            state.note_place(root, format!("n{i}").into_bytes());
+        }
+        assert_eq!(read(&mut state, &told), vec![]);
+        assert_eq!(state.places.len(), PLACES_KEPT);
+        state.note_place(root, b"one more".to_vec());
+        assert_eq!(read(&mut state, &told), vec![WatchEvent::Overflow]);
+        assert!(state.places.is_empty());
+    }
+
+    /// A row that does not agree with the disk, twice: everything is
+    /// watched afresh and `Overflow` told.
+    #[test]
+    fn a_row_that_stays_wrong_ends_in_a_walk() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("a")).unwrap();
+        std::fs::create_dir_all(d.path().join("b")).unwrap();
+        let (mut state, told) = watching(d.path(), Duration::from_secs(60));
+        let root = watch_at(&state, &[]).unwrap();
+        let (a, b) = (watch_at(&state, &["a"]), watch_at(&state, &["b"]));
+        // `b`'s row says it is at `a`, whose folder has none.
+        state.unlink_row(a.unwrap());
+        let mut node = state.nodes[&b.unwrap()].clone();
+        node.name = b"a".to_vec();
+        state.insert(b.unwrap(), node);
+        state.note_place(root, b"a".to_vec());
+        assert_eq!(read(&mut state, &told), vec![], "once may be a race");
+        assert_eq!(read(&mut state, &told), vec![WatchEvent::Overflow]);
+        assert_eq!(watch_at(&state, &["a"]), a);
+        assert_eq!(watch_at(&state, &["b"]), b);
+    }
+
+    /// The regular check finds a folder that lost its watch, with what is
+    /// below it, and hints those and nothing else.
+    #[test]
+    fn the_regular_check_puts_a_lost_watch_right() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("lost/below")).unwrap();
+        std::fs::create_dir_all(d.path().join("kept")).unwrap();
+        let (mut state, told) = watching(d.path(), Duration::from_secs(60));
+        state.forget_tree(watch_at(&state, &["lost"]).unwrap());
+        std::fs::write(d.path().join("lost/below/f"), b"x").unwrap();
+        assert_eq!(read(&mut state, &told), vec![], "nobody hears it");
+        assert_eq!(state.recheck(), Flow::Go);
+        let folder = |p: &[&str]| WatchEvent::Folder(LocalPath::from_strs(p));
+        let mut hinted = read(&mut state, &told);
+        hinted.sort_by_key(|e| format!("{e:?}").len());
+        assert_eq!(hinted, vec![folder(&["lost"]), folder(&["lost", "below"])]);
+        std::fs::write(d.path().join("lost/below/g"), b"x").unwrap();
+        assert_eq!(read(&mut state, &told), vec![folder(&["lost", "below"])]);
+        assert_eq!(state.recheck(), Flow::Go);
+        assert_eq!(read(&mut state, &told), vec![], "nothing was wrong");
     }
 }

@@ -2,6 +2,57 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-22: the watcher's other gaps (branch watch-folder-renamed-above)
+
+An independent reading of the fix below found that a folder could still
+be left without a watch, or watched under another folder's row, and what
+that costs: a move into such a folder is a delete on Hearth (the entry
+below, corrected). All in crates/fs/src/linux/watch.rs.
+
+The cause under all of them: the watcher looked at the disk in the middle
+of a read of the queue, with paths computed from rows older than the
+disk. Now events only change the rows and note the places they name; the
+places are looked at when the queue has been read, and a folder is taken
+for the one at a place only if the folder above it (`..`) is the one the
+row names. What that closes, each with its test (linux/tests.rs through
+the public watcher, the others in watch.rs on its state):
+
+- a place is looked at before it is given up for its age;
+- "not a folder" and "a link" on the way are looked at again like
+  "nothing there" (a file or a link at the old name above);
+- a refusal met on a stale path is not told as `Unwatched`;
+- a place ends with its folder's removal or departure, is looked at again
+  at most once in `Timing::quiet`, and 10,000 are kept at most (more: one
+  walk of the tree);
+- another tree at the old name (`live` to `old`, `staging` to `live`),
+  and folders made in turn under one working name;
+- a folder that takes the name of one moved out of the root in the same
+  read keeps its watches; two folders exchanged are each at the other's
+  place;
+- every folder watched after the start is hinted, at any depth;
+- a row that twice does not agree with the disk ends in what lost events
+  end in: everything watched afresh, `Overflow`;
+- every six hours, as often as the engine scans everything, the tree is
+  walked and the watches put right (`Timing::recheck`); before, a folder
+  missed stayed without a watch until the client started again.
+
+The engine's part: `Event::PartlyUnwatched` (new; a change of the core's
+public type, for whoever owns a host). The host sends it when the watcher
+says `Limit` or `Unwatched`, and to every engine it starts while that
+holds. From then on the quiet rule confirms nothing gone: a full scan
+decides (`Engine::settle_missing`), so a file moved into a folder that
+cannot be watched is found there and moved on Hearth. Only such devices
+pay for it, with a full scan for each group of deletes. The simulator
+never sends the event: its runs are unchanged.
+
+Open: a folder that is unwatched without the watcher knowing. Proposed,
+not built, because it changes the disk calls of every run with a delete
+(every armed fault moves, so the simulator's lists are to be classed
+again) and needs its own review: before the quiet rule confirms an item
+gone, compare each known folder's change and modification times with
+those of its last read, kept in memory, and read the ones that differ,
+once for each missing item. A folder an item entered has new times.
+
 ## 2026-12-22: the soak's failure, a new folder unwatched (branch watch-folder-renamed-above)
 
 The 7-day soak (engine 09f758b) failed in round 143, 2026-12-20 21:38
@@ -20,8 +71,14 @@ new folder's path from its tree as it was before the rename, found
 nothing there (ENOENT, then taken as "nothing to watch") and placed no
 watch. Its parent's hint was told under the new path, so the engine
 read the empty folders and sent them; the files made in them later were
-never hinted and would have waited for the six-hourly full scan. Not a
-loss of data on disk: a stuck upload, by up to six hours.
+never hinted and would have waited for the six-hourly full scan. In the
+soak that was a stuck upload. It can be worse (corrected after the
+review, entry above): a synced file moved from a watched folder into the
+unwatched one is read as gone from the first and never told in the
+second, so after `missing_confirm_s` (10 s) the engine deletes it on
+Hearth, and with it on every other device; the next full scan sends it
+up again as a new entry. The bytes are kept (on this disk, and in
+Hearth's trash), the entry's id, versions and share links are not.
 
 The fix: a folder not found at its path (ENOENT only) is kept by
 (parent watch, name) and looked for again after each later read of the
