@@ -206,6 +206,11 @@ mod imp {
     /// file times in.
     const EPOCH_1970: i128 = 116_444_736_000_000_000;
 
+    /// The size of `FILE_ID_INFO` in the form the system takes it.
+    // 24 bytes: nothing is cut off.
+    #[allow(clippy::cast_possible_truncation)]
+    const FILE_ID_INFO_SIZE: u32 = size_of::<FILE_ID_INFO>() as u32;
+
     /// Nanoseconds since 1970 from a Windows file time, saturating.
     fn ns(filetime: u64) -> i64 {
         let ns = (i128::from(filetime) - EPOCH_1970) * 100;
@@ -246,16 +251,15 @@ mod imp {
         let mut id = FILE_ID_INFO::default();
         // SAFETY: `file` is an open handle for the whole call; the buffer
         // is a live, writable `FILE_ID_INFO`, the structure this
-        // information class fills, and the size passed is its size (a
-        // small constant that fits `u32`), so the system writes nothing
-        // outside it. The structure is plain integers: any bytes written
-        // are a valid value.
+        // information class fills, and the size passed is its size, so
+        // the system writes nothing outside it. The structure is plain
+        // integers: any bytes written are a valid value.
         let ok = unsafe {
             GetFileInformationByHandleEx(
                 file.as_raw_handle(),
                 FileIdInfo,
                 (&raw mut id).cast(),
-                size_of::<FILE_ID_INFO>() as u32,
+                FILE_ID_INFO_SIZE,
             )
         };
         if ok == 0 {
