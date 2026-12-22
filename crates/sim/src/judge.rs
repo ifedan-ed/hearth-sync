@@ -3481,7 +3481,7 @@ fn held_for_a_reason(
     f: &SettledFacts<'_>,
 ) -> bool {
     let kind = f.disk.kind();
-    let folders: Vec<LocalPath> = f.disk.folders().into_iter().collect();
+    let folders = f.disk.folders();
     if folders.iter().any(|at| {
         let at = at.display();
         p.reason.contains(&format!("may be in {at:?}"))

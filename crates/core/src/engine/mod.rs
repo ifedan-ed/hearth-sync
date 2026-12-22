@@ -1861,7 +1861,11 @@ impl<S: Store> Engine<S> {
         take(self.next_slow_retry_ns);
         take(self.next_space_check_ns);
         take(self.next_missing_confirm_ns(now));
-        take(self.missing_rest.map(|r| r.until_ns).filter(|t| *t < i64::MAX));
+        take(
+            self.missing_rest
+                .map(|r| r.until_ns)
+                .filter(|t| *t < i64::MAX),
+        );
         take(self.remote_retry_at);
         take(self.lock_ends.values().min().copied());
         if self.orphan_temps_pending {

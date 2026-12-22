@@ -522,7 +522,8 @@ fn review_g2_a_folder_the_engine_moves_during_the_walk_is_read_by_it() {
             e.notify(Event::FolderChanged(LocalPath::from_strs(&["W"])));
             for i in 0..40 {
                 let name = format!("new{i}.txt");
-                w.remote.client_write(&["K", name.as_str()], name.as_bytes());
+                w.remote
+                    .client_write(&["K", name.as_str()], name.as_bytes());
             }
             w.remote.client_move(&[was, "D"], &[goes, "D"]);
             e.notify(Event::RemoteHint);
@@ -629,5 +630,8 @@ fn review_s1_a_move_held_for_a_missing_folder_does_not_hold_back_the_scan() {
             bad.push((steps, moved, deleted));
         }
     }
-    assert!(bad.is_empty(), "left waiting (steps, moved, deleted): {bad:?}");
+    assert!(
+        bad.is_empty(),
+        "left waiting (steps, moved, deleted): {bad:?}"
+    );
 }

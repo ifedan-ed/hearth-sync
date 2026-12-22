@@ -681,11 +681,7 @@ impl<S: Store> Engine<S> {
     /// The items among `gone` whose hold has just ended: what a scan said
     /// of them is forgotten, and a full scan begun from now on decides
     /// (`Missing::held`). Taken from `gone`; true when there was one.
-    fn start_again_after_a_hold(
-        &mut self,
-        gone: &mut Vec<NodeId>,
-        now: i64,
-    ) -> EngineResult<bool> {
+    fn start_again_after_a_hold(&mut self, gone: &mut Vec<NodeId>, now: i64) -> EngineResult<bool> {
         let begun = self.full_scans_begun;
         let mut batch = Vec::new();
         let mut any = false;

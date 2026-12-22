@@ -2358,8 +2358,8 @@ impl Remote for FakeRemote {
                     // only if that storage's epoch is named (changelog (x));
                     // a Hearth without epochs (none sent) had no such rule.
                     let here = s.mount_of(i).map(|m| s.epoch_of(&s.mounts[m].storage));
-                    let of_here = epochs.is_empty()
-                        || here.is_some_and(|h| epochs.as_slice().contains(&h));
+                    let of_here =
+                        epochs.is_empty() || here.is_some_and(|h| epochs.as_slice().contains(&h));
                     if *seq != e.seq || !of_here {
                         let mut d = s.details_entry(i);
                         d.failed = Some("ifSeq".into());

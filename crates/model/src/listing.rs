@@ -34,7 +34,7 @@ use crate::name::{Volume, device_refuses, hearth_refuses_local, one_name_key};
 use crate::reconcile::perms;
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
 use crate::trace::{DeviceView, Event, ListedAt, RequestKind, RootState, ServerView, Snapshot};
-use crate::tree::{EntryId, Hash, PathTree, base_name, is_within, nfc_path, parent_path};
+use crate::tree::{EntryId, Hash, Kind, PathTree, base_name, is_within, nfc_path, parent_path};
 
 /// A reason code, read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
