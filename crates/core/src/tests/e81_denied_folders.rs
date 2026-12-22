@@ -144,3 +144,38 @@ fn a_download_denied_after_a_refused_read_is_made_once_its_place_opens() {
     );
     assert_converged(&w, &e);
 }
+
+/// The simulator's seed 217048: the disk denies a folder while a new one in
+/// it is on its way to Hearth, and Hearth puts a file in the outer folder's
+/// place meanwhile. Once the denial has ended nothing stays listed for it
+/// after a slow period, whichever step of the engine the denial came at.
+/// Before, the outer folder stayed for the listed one in it and the listed
+/// one waited for the outer: no timer came for a new folder's denial.
+#[test]
+fn a_new_folder_denied_on_its_way_is_looked_at_again_once_the_denial_ends() {
+    let mut denied_alone = 0;
+    for steps in 0..12 {
+        let files: &[(&[&str], &[u8])] = &[(&["d", "a.txt"], b"a"), (&["keep.txt"], b"k")];
+        let (mut w, mut e) = synced(8104, VolumeRules::LINUX, files);
+        w.fs.mkdir_all(&["d", "new"]);
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+        for _ in 0..steps {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        w.fs.denied.push(LocalPath::from_strs(&["d"]));
+        for _ in 0..20 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        denied_alone += usize::from(listed(&e).iter().any(|(_, at)| at == "d/new"));
+        w.remote.client_delete(&["d"]);
+        w.remote.client_write(&["d"], b"a file now");
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        w.fs.denied.clear();
+        after_one_slow_period(&mut w, &mut e);
+        after_one_slow_period(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_converged(&w, &e);
+    }
+    assert!(denied_alone > 0, "the new folder was never listed itself");
+}

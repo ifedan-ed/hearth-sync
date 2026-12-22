@@ -74,11 +74,15 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   place and recording it. When Hearth changes the file again, the device
   takes the version it had put there for the person's edit and keeps it as
   a conflict copy, which goes up. A copy too many, nothing lost.
-- 217048 (only with `scans-confirm`, on one commit): a `denied` listing
-  that outlived its denial. A cause that fits was found by reading and
-  fixed (a refused read noted for a file that is gone keeps the slow look
-  from the item), with a test; whether it is this seed's is to be read
-  from its log on that commit.
+- E110 (217048; fixed, archived; older than the branch, met by the timing
+  of `scans-confirm` on one commit): the disk denies a folder while a new
+  folder the person made in it is on its way to Hearth, and Hearth puts a
+  file in the outer folder's place. After the denial had ended the new
+  folder stayed listed `denied`, the outer one stayed for it
+  (`holds_listed`), and Hearth's file waited for the name, until something
+  changed there. Nothing was lost. (A first cause, found by reading and
+  fixed as well, was not this seed's: a refused read noted for a file that
+  is gone kept the slow look from the item.)
 - No log yet: 215073; and from the new range 218031, 218199, 218215.
 
 ## Seed 159033, a device that stops syncing (2026-12-16): E103
