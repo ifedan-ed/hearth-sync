@@ -2279,10 +2279,14 @@ impl<S: Store> Engine<S> {
     /// after the read (3.3), else it is tried again, and listed as still
     /// being written after a few tries.
     fn hash_file(&mut self, env: &mut Env<'_>, n: NodeId) -> EngineResult<()> {
+        // With no file of it on the disk there is nothing to read, and the
+        // refusal of its read, if one was noted, is over.
         let Some(l) = self.store.node(n)?.and_then(|r| r.local) else {
+            self.refused_reads.remove(&n);
             return Ok(());
         };
         if l.kind != Kind::File {
+            self.refused_reads.remove(&n);
             return Ok(());
         }
         // What stands at its path may be another item, whose bytes are not
@@ -2529,9 +2533,14 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             if p.kind != ProblemKind::Denied
-                || self.refused_reads.contains(&n)
                 || self.unread.contains_key(&n)
                 || self.missing.contains_key(&n)
+            {
+                continue;
+            }
+            // Left to its read only while there is a file to read.
+            if self.refused_reads.contains(&n)
+                && self.store.node(n)?.is_some_and(|r| r.local.is_some())
             {
                 continue;
             }

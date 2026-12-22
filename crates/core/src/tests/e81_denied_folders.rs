@@ -102,3 +102,39 @@ fn e81_a_denied_mount_folder_is_made_on_the_slow_timer_once_its_place_opens() {
     assert_empty(&listed(&e));
     assert_converged(&w, &e);
 }
+
+/// A file whose read the disk refused, deleted by the person while Hearth
+/// edits it: Hearth's edit wins and comes down, into a folder the device
+/// may not write in by then, and is listed `denied`. Once the folder is
+/// open the slow look must find it. The note of the refused read outlived
+/// the file, the slow look left the item to that read, and there was
+/// nothing to read: it stayed listed until the full rescan.
+#[test]
+fn a_download_denied_after_a_refused_read_is_made_once_its_place_opens() {
+    let (mut w, mut e) = synced(8103, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    // The person's edit cannot be read: listed.
+    w.fs.write(&["d", "a.txt"], b"edited here");
+    w.fs.denied.push(LocalPath::from_strs(&["d", "a.txt"]));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e), vec![(ProblemKind::Denied, "d/a.txt".to_owned())]);
+    // Hearth edits it, and the person deletes it; nothing may be written
+    // in the folder.
+    w.fs.denied.clear();
+    w.fs.remove(&["d", "a.txt"]);
+    w.fs.read_only.push(LocalPath::from_strs(&["d"]));
+    w.remote.client_write(&["d", "a.txt"], b"edited on Hearth");
+    e.notify(Event::RemoteHint);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e), vec![(ProblemKind::Denied, "d/a.txt".to_owned())]);
+
+    w.fs.read_only.clear();
+    after_one_slow_period(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.fs.read_file(&["d", "a.txt"]).as_deref(),
+        Some(&b"edited on Hearth"[..])
+    );
+    assert_converged(&w, &e);
+}
