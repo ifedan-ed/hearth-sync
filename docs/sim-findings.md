@@ -100,14 +100,15 @@ otherwise than listed, fails the job, and so does a listed one that passes.
   changed there. Nothing was lost. (A first cause, found by reading and
   fixed as well, was not this seed's: a refused read noted for a file that
   is gone kept the slow look from the item.)
-- E112 (218215; fixed, archived; older than the branch). The person moves
-  a synced folder into a folder of their own that stands at a share's
-  place and is listed `mount_place_taken`. Hearth's changes to what was in
-  it were still carried out there: a file somebody deleted on Hearth went,
-  a folder somebody renamed left, though the listing says the folder is
-  left as it is. Ruled 2026-12-22: they wait until the person moves the
-  folder, or the item in it, away, or the share's place is free. Only the
-  synced, unedited copy of what a person had deleted ever went.
+- E112, now M44 (218215; the model's, fixed, archived). The person moves a
+  synced folder into a folder of their own that stands at a share's place
+  and is listed `mount_place_taken`. A file somebody deleted on Hearth
+  goes there, and a folder somebody renamed there leaves. That is right:
+  Hearth is the source of truth (the owner, 2026-12-06), and only synced,
+  unedited copies go. The model asked for the folder to be left untouched.
+  It allowed Hearth's delete only for an item still at its synced place;
+  now for one its person moved in as well. The listing's words told the
+  person more than is so, and are changed.
 - M43, 215273 (the model alone; open, no loss): an upload arrives at Hearth and
   its answer is lost; the web edits the file before the device has heard;
   the device keeps its own version beside it as a conflict copy, though

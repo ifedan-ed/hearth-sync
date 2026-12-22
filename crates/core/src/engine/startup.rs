@@ -728,7 +728,7 @@ impl<S: Store> Engine<S> {
                 // Held as missing by the run before (`hold_missing`), which
                 // is memory: this start's scan finds it, or misses it and
                 // decides afresh.
-                if p.reason.starts_with(super::scan::HELD_MISSING) {
+                if super::scan::is_hold(&p.reason) {
                     batch.push(Write::DelProblem(p.subject.clone()));
                 }
                 // A mount's folder read gone and not found since: the

@@ -6,7 +6,10 @@ Newest first. What was done, what is half done, what is next.
 
 Not yet compiled or run when this was written.
 
-- E108, E109, E112, and the corrections of both judges (docs/sim-findings.md).
+- E108, E109, and the corrections of both judges (docs/sim-findings.md).
+- E112's hold was built, run once and taken out again: it was ruled in
+  contradiction to the owner's decision of 2026-12-06 (docs/decisions.md).
+  What stays is the listing's words and the model's correction (M44).
 - What holds a delete back (docs/decisions.md, 2026-12-22): `lost+found`,
   a folder left out, items where nothing syncs (N1), folders under a moving
   name (N2), the listings' words (H2). Scenes: `tests/unwatched_holds.rs`.

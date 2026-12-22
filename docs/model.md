@@ -966,6 +966,12 @@ its entry and never into the mount. What stands of this ruling is the
 person's own new files in the folder, which stay on the device with it
 (the lead on the sixth review's note 7, below).
 
+"Left untouched" is narrowed by the owner's "Hearth is source of truth"
+(2026-12-06, above): an unedited synced item in the folder follows what
+Hearth does to its entry, at its synced place (the seventh review's
+finding 2) and where its person moved it into the folder (M44, the
+simulator's seed 218215, 2026-12-22; `follows_hearth_there`).
+
 With it, contract (o) (Hearth main f6fb4f35, sync-api 4, "A mount's
 name"): a mount's path is a name in its folder; a write onto it is 409
 `exists`; an arriving mount never takes a name a home entry holds and

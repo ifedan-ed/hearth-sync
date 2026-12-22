@@ -352,6 +352,11 @@ impl<S: Store> Engine<S> {
                         continue;
                     }
                     let decision = planner.plan(n)?;
+                    if self.missing.contains_key(&n) {
+                        // Something about it changed on Hearth, perhaps
+                        // what its hold is to say (`scan::list_held`).
+                        self.missing_rest = None;
+                    }
                     // An answer to the mass-removal question speaks for the
                     // removal it showed: decided otherwise (not merely
                     // waiting), the item's later removal is a new one.

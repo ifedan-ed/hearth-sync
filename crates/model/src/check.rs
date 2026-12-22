@@ -7979,6 +7979,14 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                                     .id_at(&row)
                                     .is_some_and(|id| server.path_of(id).is_none()))
                         })
+                        // The same of a synced item its person moved into
+                        // such a folder, for the owner's decision that
+                        // Hearth is the source of truth (M44, seed 218215).
+                        .filter(|(touched, kind)| {
+                            !(reason == Reason::MountPlaceTaken
+                                && *touched != path
+                                && follows_hearth_there(dev, was, history, server, touched, kind))
+                        })
                         // The lead's ruling on a file moved into the
                         // person's folder at a mount's place and edited
                         // there, whose entry the web deleted and made
@@ -8150,6 +8158,35 @@ fn waits_for_an_entry_hearth_deleted(
             .filter_map(|place| was.synced.id_at(place)),
     );
     !entries.is_empty() && entries.iter().all(|id| server.path_of(*id).is_none())
+}
+
+/// Whether the device item at `path`, inside the person's folder at a
+/// mount's place, is a synced item its person moved in that goes, or is
+/// replaced, because Hearth did so with its entry (the owner, 2026-12-06:
+/// "Hearth is source of truth"; M44): a file that still holds the content
+/// it was synced with, whose entry Hearth (`server`) no longer has or has
+/// with another content; a folder whose entries Hearth no longer has. A
+/// file edited on the device is not one: its content is the person's.
+fn follows_hearth_there(
+    dev: &str,
+    was: &DeviceView,
+    history: &History,
+    server: &PathTree,
+    path: &str,
+    kind: &Kind,
+) -> bool {
+    let Some(here) = kind.hash() else {
+        return waits_for_an_entry_hearth_deleted(dev, was, history, server, path);
+    };
+    history
+        .rows_when_moved(dev, path)
+        .into_iter()
+        .any(|(id, synced)| {
+            synced == *here
+                && server
+                    .path_of(id)
+                    .is_none_or(|at| server.hash_at(at) != Some(here))
+        })
 }
 
 /// The one write a waiting item may get from the device that lists it:

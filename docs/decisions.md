@@ -19,6 +19,9 @@ After the second reading of the watcher's branch. Ruled the same day.
   ignore rules match stays what it was: moved to one, an item leaves sync
   (R21). Where a volume keeps no birth times, another item under the same
   number holds it too; the opposite mistake would lose a file on Hearth.
+- These hold deletes the device would send. A change of Hearth's to a held
+  item is not refused (R55): it is carried out as soon as the device knows
+  where the item is, and the listing says so meanwhile.
 - A folder skipped because the engine has it under a moving name counts as
   not read.
 - Between two scans made to confirm deletes lies the longer of 60 s and
@@ -26,27 +29,27 @@ After the second reading of the watcher's branch. Ruled the same day.
 - A held item's listing follows what is in the way now, and an item that
   waits for a held item's name is listed itself.
 
-## 2026-12-22: a folder listed as left alone is left alone (E112, branch sync-engine-followups)
+## 2026-12-22: Hearth's changes still arrive in a folder at a share's place (E112, a hold ruled and withdrawn the same day)
 
 A folder of the person's at a share's place is listed `mount_place_taken`.
-What the person moves into it keeps its entries on Hearth, and Hearth's
-changes to them used to be carried out inside the folder. Now, while it is
-listed, nothing is moved, replaced, taken away or added in it for Hearth.
-Such a change waits, covered by the folder's one listing, until the person moves
-the folder or the item out, or the share's place is free; then it is
-carried out as any other.
+Seed 218215: the person moves a synced folder into it, and Hearth's delete
+of a file and rename of the folder are carried out there. For some hours
+the ruling was that they wait while the folder is listed. It was built on
+sync-engine-followups, never merged, and taken out again whole.
 
-- The device may hold a file somebody deleted on Hearth, or an older
-  version of one, for as long as the folder is listed.
-- This reverses one sentence of the ruling of 2026-12-04 on a folder
-  Hearth deleted whose name a mount then took ("The unedited rest of the
-  folder leaves by the ordinary rows"): the rest stays while the folder is
-  listed. The reference model still accepts either.
-- An edit made there does not wait (the rulings of 2026-12-04): it goes
-  onto its entry, wherever Hearth has moved that. Where both sides edited,
-  Hearth's version comes down and the device's stands beside its entry as
-  a conflict copy, as ruled then: the one thing still done in the folder,
-  because holding it would hold the person's unsent edit.
+Why withdrawn: it contradicts the owner's decision of 2026-12-06, "Hearth
+is source of truth" (R55, below). A change made on Hearth, a delete
+included, is taken by the device, and synced content that goes with it,
+unedited, is no loss. So the sentence of 2026-12-04 stands too: "The
+unedited rest of the folder leaves by the ordinary rows."
+
+What was wrong is what the person was told. The listing now says that new
+items in the folder are not sent, and that changes made on Hearth to what
+was already synced still arrive. The model asked for more than the
+decision allows (M44) and is corrected. What the decision protects is held
+by tests: an edited file stays whenever the delete is heard, and where
+both sides edited, one conflict copy keeps the device's version
+(`tests/e112_*`).
 
 ## 2026-12-22: known limit, a left share's folder goes into the person's home after a lost database (E107, seed 215019)
 

@@ -1,33 +1,49 @@
 //! E112 (the simulator's seed 218215): the person moves a synced folder
 //! into a folder of their own that stands at a share's place and is listed
-//! for it (`mount_place_taken`). The listing says the folder is left as it
-//! is, but Hearth's changes to what was in it went on being applied there:
-//! a file somebody deleted on Hearth was taken away inside it, and a
-//! folder somebody renamed there left it. Ruled 2026-12-22: nothing of
-//! Hearth's is done inside it while it is listed.
+//! for it (`mount_place_taken`). What Hearth does to what is in it is
+//! still carried out there: Hearth is the source of truth (the owner's
+//! decision of 2026-12-06; a hold ruled on 2026-12-22 was withdrawn the
+//! same day). What that decision protects is held here: a file the person
+//! edited stays, whenever the delete is heard, and where both sides edited,
+//! one conflict copy keeps the device's version. And the listing does not
+//! promise that the folder is left alone.
 
 use super::*;
 use crate::engine::Event;
 use crate::names::LocalPath;
 
+/// `files` synced; the person's own folder `Team` stands where a share
+/// goes, and is listed.
+fn at_a_shares_place(seed: u64, files: &[(&[&str], &[u8])]) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = synced(seed, VolumeRules::LINUX, files);
+    w.fs.write(&["Team", "mine.txt"], b"mine");
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"of ada");
+    look_at_both(&mut w, &mut e);
+    let problems = e.observe().expect("observable").problems;
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let words = &problems[0].reason;
+    assert!(words.contains("not sent") && words.contains("still arrive"));
+    (w, e)
+}
+
+fn look_at_both(w: &mut World, e: &mut Engine<MemStore>) {
+    e.notify(Event::RemoteHint);
+    e.notify(Event::WatcherOverflow);
+    settle(w, e);
+}
+
 /// The deletion heard before, during and after the move, with the file
-/// edited after the move and not: whatever stood when the person moved the
-/// folder stands in it for as long as it is listed. The person then moves
-/// their folder away from the share's place: the listing ends, and Hearth's
-/// delete is carried out, but for an edit, which goes up.
+/// edited after the move and not: an edited file stays and goes up, an
+/// unedited one goes, and no content is lost at any step.
 #[test]
-fn e112_a_file_deleted_on_hearth_stays_in_the_listed_folder() {
+fn e112_an_edited_file_stays_whenever_hearths_delete_is_heard() {
     for edited in [false, true] {
         for steps in 0..25 {
+            let what = format!("edited {edited}, at step {steps}");
             let files: &[(&[&str], &[u8])] = &[(&["d1", "f4.txt"], b"f4"), (&["d1", "x"], b"x")];
-            let (mut w, mut e) = synced(11_200, VolumeRules::LINUX, files);
-            w.fs.write(&["Team", "f6.txt"], b"mine");
-            w.remote
-                .add_mount("share:1", "share", "home:9", "Team", "ada");
-            w.remote.client_write(&["Team", "f3.txt"], b"of ada");
-            e.notify(Event::RemoteHint);
-            e.notify(Event::WatcherOverflow);
-            settle(&mut w, &mut e);
+            let (mut w, mut e) = at_a_shares_place(11_200, files);
             w.remote.client_delete(&["d1", "x"]);
             e.notify(Event::RemoteHint);
             for _ in 0..steps {
@@ -42,91 +58,52 @@ fn e112_a_file_deleted_on_hearth_stays_in_the_listed_folder() {
             e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
             e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team", "d8"])));
             settle(&mut w, &mut e);
-            let what = format!("edited {edited}, at step {steps}");
             assert_nothing_lost(&w, &[b"x", b"f4", b"mine", b"of ada"]);
-            assert!(w.fs.exists(&["Team", "d8", "f4.txt"]), "{what}");
-            let x: &[u8] = if edited { b"edited after the move" } else { b"x" };
-            if still {
-                let there = w.fs.read_file(&["Team", "d8", "x"]);
-                assert_eq!(there.as_deref(), Some(x), "{what}");
-                assert_nothing_lost(&w, &[x]);
+            let there = w.fs.read_file(&["Team", "d8", "x"]);
+            if still && edited {
+                assert_eq!(there.as_deref(), Some(&b"edited after the move"[..]), "{what}");
+                let up = w.remote.files();
+                assert!(up.values().any(|v| v == b"edited after the move"), "{what}");
+            } else {
+                assert_eq!(there, None, "{what}");
             }
-            w.fs.rename(&["Team"], &["Mine"]);
-            e.notify(Event::FolderChanged(LocalPath::root()));
-            settle(&mut w, &mut e);
-            assert_empty(&e.observe().expect("observable").problems);
-            assert_eq!(
-                w.fs.exists(&["Mine", "d8", "x"]),
-                still && edited,
-                "{what}"
-            );
-            assert!(w.remote.id_at(&["Mine", "d8", "f4.txt"]).is_some());
-            assert_converged(&w, &e);
         }
     }
 }
 
-/// Hearth renames the folder and edits a file in it while it stands in the
-/// listed folder: neither is done there. The person takes it out again,
-/// and Hearth's changes come.
+/// Hearth edits a file and adds one, and renames their folder: all of it
+/// arrives, and the person's own file stays where it is, unsent.
 #[test]
-fn e112_hearths_rename_and_edit_wait_until_the_folder_is_taken_out() {
-    let files: &[(&[&str], &[u8])] = &[(&["d1", "f.txt"], b"f"), (&["d1", "g.txt"], b"g")];
-    let (mut w, mut e) = synced(11_201, VolumeRules::LINUX, files);
-    w.fs.write(&["Team", "mine.txt"], b"mine");
-    w.remote
-        .add_mount("share:1", "share", "home:9", "Team", "ada");
-    e.notify(Event::RemoteHint);
-    e.notify(Event::WatcherOverflow);
-    settle(&mut w, &mut e);
+fn e112_what_hearth_changes_arrives() {
+    let (mut w, mut e) = at_a_shares_place(11_201, &[(&["d1", "f.txt"], b"f")]);
     w.fs.rename(&["d1"], &["Team", "d8"]);
-    e.notify(Event::WatcherOverflow);
-    settle(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
     w.remote.client_write(&["d1", "f.txt"], b"f by the web");
     w.remote.client_write(&["d1", "new.txt"], b"new by the web");
     w.remote.client_move(&["d1"], &["d9"]);
-    e.notify(Event::RemoteHint);
-    settle(&mut w, &mut e);
-    let there = w.fs.read_file(&["Team", "d8", "f.txt"]);
-    assert_eq!(there.as_deref(), Some(&b"f"[..]), "left as it is");
-    assert!(!w.fs.exists(&["d9"]));
-    assert!(!w.fs.exists(&["Team", "d8", "new.txt"]), "nor added to");
-    assert_eq!(e.observe().expect("observable").problems.len(), 1);
-    // The person takes the folder out: it is decided again, and Hearth's
-    // edit comes down.
-    w.fs.rename(&["Team", "d8"], &["out"]);
-    e.notify(Event::WatcherOverflow);
-    settle(&mut w, &mut e);
-    for content in [&b"f by the web"[..], b"new by the web"] {
-        assert!(w.fs.user_files().values().any(|v| v == content));
-    }
-    assert_nothing_lost(&w, &[b"f by the web", b"g", b"mine"]);
-    assert_eq!(e.observe().expect("observable").problems.len(), 1);
+    look_at_both(&mut w, &mut e);
+    let edited = w.fs.read_file(&["d9", "f.txt"]);
+    assert_eq!(edited.as_deref(), Some(&b"f by the web"[..]));
+    let new = w.fs.read_file(&["d9", "new.txt"]);
+    assert_eq!(new.as_deref(), Some(&b"new by the web"[..]));
+    assert!(w.fs.exists(&["Team", "mine.txt"]));
+    assert!(!w.remote.files().values().any(|v| v == b"mine"));
 }
 
-/// Hearth renames a file the person has moved there and edited: the edit
-/// goes onto its entry, and the file stays where it is.
+/// Both sides edited: Hearth's version comes down, and the device's is
+/// kept as exactly one conflict copy, which goes up.
 #[test]
-fn e112_an_edit_there_goes_up_and_its_file_stays() {
-    let files: &[(&[&str], &[u8])] = &[(&["f.txt"], b"f")];
-    let (mut w, mut e) = synced(11_202, VolumeRules::LINUX, files);
-    w.fs.write(&["Team", "mine.txt"], b"mine");
-    w.remote
-        .add_mount("share:1", "share", "home:9", "Team", "ada");
-    e.notify(Event::RemoteHint);
-    e.notify(Event::WatcherOverflow);
-    settle(&mut w, &mut e);
-    w.fs.rename(&["f.txt"], &["Team", "f.txt"]);
-    w.fs.write(&["Team", "f.txt"], b"edited there");
-    w.remote.client_move(&["f.txt"], &["h.txt"]);
-    e.notify(Event::RemoteHint);
-    e.notify(Event::WatcherOverflow);
-    settle(&mut w, &mut e);
-    let there = w.fs.read_file(&["Team", "f.txt"]);
-    assert_eq!(there.as_deref(), Some(&b"edited there"[..]));
-    let hearths = w.remote.read_path(&["h.txt"]);
-    assert_eq!(hearths.as_deref(), Some(&b"edited there"[..]));
-    assert!(!w.fs.exists(&["h.txt"]));
-    assert_eq!(e.observe().expect("observable").problems.len(), 1);
-    assert_nothing_lost(&w, &[b"f", b"mine", b"edited there"]);
+fn e112_an_edit_on_both_sides_gives_one_conflict_copy() {
+    let (mut w, mut e) = at_a_shares_place(11_202, &[(&["d1", "f.txt"], b"f")]);
+    w.fs.rename(&["d1"], &["Team", "d8"]);
+    w.fs.write(&["Team", "d8", "f.txt"], b"edited there");
+    w.remote.client_write(&["d1", "f.txt"], b"f by the web");
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    let there = w.fs.read_file(&["Team", "d8", "f.txt"]);
+    assert_eq!(there.as_deref(), Some(&b"f by the web"[..]));
+    let up = w.remote.files();
+    let copies = up.values().filter(|v| *v == b"edited there").count();
+    assert_eq!(copies, 1, "{:?}", up.keys());
+    assert_nothing_lost(&w, &[b"f", b"mine", b"edited there", b"f by the web"]);
 }

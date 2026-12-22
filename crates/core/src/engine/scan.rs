@@ -179,7 +179,16 @@ const UNREADABLE_FOLDER: &str = "this folder cannot be read";
 /// confirmed gone because a folder cannot be read (`hold_missing`). Known
 /// again by it when the hold ends, and at a start, whose own scan decides
 /// afresh.
-pub(super) const HELD_MISSING: &str = "not deleted on Hearth";
+const HELD_MISSING: &str = "not deleted on Hearth";
+
+/// The same of an item Hearth has deleted meanwhile: the device takes that
+/// (R55), once it knows where the item is.
+const HELD_FROM_REMOVAL: &str = "deleted on Hearth, not yet removed here";
+
+/// Whether a listing's words are those of an item held as missing.
+pub(super) fn is_hold(reason: &str) -> bool {
+    reason.starts_with(HELD_MISSING) || reason.starts_with(HELD_FROM_REMOVAL)
+}
 
 /// The key of an item whose name another item took while it is missing
 /// (`Engine::displace`): no name has it (a name never holds NUL), and it
@@ -537,21 +546,25 @@ impl<S: Store> Engine<S> {
     ) -> EngineResult<bool> {
         let mut batch = Vec::new();
         for (n, in_the_way) in held {
-            let taken = self
-                .store
-                .node(n)?
-                .and_then(|r| r.local)
-                .is_some_and(|l| is_displaced_key(&l.key));
+            let Some(rec) = self.store.node(n)? else {
+                continue;
+            };
+            let taken = rec.local.is_some_and(|l| is_displaced_key(&l.key));
+            let held = if rec.remote.is_some() {
+                HELD_MISSING
+            } else {
+                HELD_FROM_REMOVAL
+            };
             let what = if taken {
                 "another item has its name here now, and it was not found elsewhere"
             } else {
                 "it is not in its folder"
             };
-            let why = format!("{HELD_MISSING}: {what}; {in_the_way}");
+            let why = format!("{held}: {what}; {in_the_way}");
             let stands = self
                 .store
                 .problem(&Subject::Node(n))?
-                .is_some_and(|p| p.reason == why || !p.reason.starts_with(HELD_MISSING));
+                .is_some_and(|p| p.reason == why || !is_hold(&p.reason));
             if !stands {
                 batch.push(self.problem_write(Subject::Node(n), ProblemKind::Denied, why, now)?);
                 for w in self.store.waiters_on(n)? {
@@ -646,7 +659,7 @@ impl<S: Store> Engine<S> {
         if self
             .store
             .problem(&Subject::Node(n))?
-            .is_some_and(|p| p.reason.starts_with(HELD_MISSING))
+            .is_some_and(|p| is_hold(&p.reason))
         {
             batch.push(Write::DelProblem(Subject::Node(n)));
         }

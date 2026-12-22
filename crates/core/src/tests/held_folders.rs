@@ -1700,9 +1700,7 @@ fn seed_21031_the_shares_folder_moves_to_its_place_with_an_unsent_edit() {
 /// and its folder new items of the person's; the folder at the mount's
 /// place stays on the device with what is in it, listed
 /// `mount_place_taken`, and nothing is sent, least of all into the mount
-/// (I3). The unedited rest of the folder stays with it while it is listed
-/// (E112, ruled 2026-12-22; it used to leave by the ordinary rows), and
-/// Hearth's delete of it is carried out once the person moves the folder.
+/// (I3). The unedited rest of the folder leaves by the ordinary rows.
 /// B.2 ("made new in home") does not reach a name a mount holds.
 #[test]
 fn ruling_a_mount_on_the_name_of_a_deleted_folder_with_an_edit_sends_nothing() {
@@ -1732,11 +1730,7 @@ fn ruling_a_mount_on_the_name_of_a_deleted_folder_with_an_edit_sends_nothing() {
         w.fs.read_file(&["n5", "f"]).as_deref(),
         Some(&b"f edited here"[..])
     );
-    assert_eq!(
-        w.fs.read_file(&["n5", "g"]).as_deref(),
-        Some(&b"g"[..]),
-        "the folder is left as it is"
-    );
+    assert!(!w.fs.exists(&["n5", "g"]), "the unedited rest leaves");
     assert_eq!(
         w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
         Some(&b"theirs"[..])
@@ -1744,17 +1738,6 @@ fn ruling_a_mount_on_the_name_of_a_deleted_folder_with_an_edit_sends_nothing() {
     let hearth: Vec<String> = w.remote.files().into_keys().collect();
     assert_eq!(hearth, vec!["n5/theirs.txt"]);
     assert_nothing_lost(&w, &[b"f", b"g", b"f edited here", b"theirs"]);
-    w.fs.rename(&["n5"], &["mine"]);
-    look_at_both(&mut w, &mut e);
-    look_at_both(&mut w, &mut e);
-    assert!(
-        !w.fs.exists(&["mine", "g"]),
-        "Hearth's delete is done now"
-    );
-    assert_eq!(
-        w.remote.read_path(&["mine", "f"]).as_deref(),
-        Some(&b"f edited here"[..])
-    );
 }
 
 /// The same with a file of the person's at the place: it stays, listed

@@ -803,10 +803,6 @@ impl<S: Store> Engine<S> {
             self.runtime.remove(&op.id);
             return self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)]);
         }
-        if self.held_by_a_folder_left_alone(&op)? {
-            let again = Outcome::Fail(Box::new(Fail::replan()));
-            return self.after_outcome(env, &op, again);
-        }
         self.lock_ended.remove(&op.node);
         if op.state == OpState::Planned
             && self
@@ -819,36 +815,6 @@ impl<S: Store> Engine<S> {
         }
         let outcome = self.run_op_kind(env, &op)?;
         self.after_outcome(env, &op, outcome)
-    }
-
-    /// The planner's rule (`Planner::plan`, E112), at the step: whether
-    /// `op`, which has changed nothing on the disk yet, would act for
-    /// Hearth in a folder of the person's left alone at a mount's place.
-    /// The person may have moved the item there, or the folder may have
-    /// been listed, after the plan was made. It is planned again, and
-    /// waits.
-    fn held_by_a_folder_left_alone(&self, op: &OpRow) -> EngineResult<bool> {
-        if !matches!(
-            op.state,
-            OpState::Planned | OpState::Transferring | OpState::Verified
-        ) {
-            return Ok(false);
-        }
-        let Some(rec) = self.rec(op.node)? else {
-            return Ok(false);
-        };
-        let taken = |p: NodeId| -> crate::store::StoreResult<bool> {
-            let listed = self.store.problem(&Subject::Node(p))?;
-            Ok(listed.is_some_and(|x| x.kind == ProblemKind::MountPlaceTaken))
-        };
-        let top = crate::plan::held_by_a_folder_left_alone(
-            &self.store,
-            &rec,
-            op.kind,
-            op.target_parent,
-            taken,
-        )?;
-        Ok(top.is_some())
     }
 
     /// The step of `op` by its kind.

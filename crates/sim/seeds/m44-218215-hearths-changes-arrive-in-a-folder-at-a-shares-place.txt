@@ -1,6 +1,6 @@
-# found: on 34626854 (seed 218215, shrunk), E112:
-# Phone-1 lists its own folder at the share Team's place `mount_place_taken`; its person moves `d1` into it, and Hearth's delete of a file in `d1` and rename of `d1` are carried out inside the folder said to be left alone.
-# fixed: ruled 2026-12-22, nothing of Hearth's is done there while the folder is listed (`Planner::plan`, and at the step).
+# found: on 34626854 (seed 218215, shrunk), M44 (first E112):
+# Phone-1 lists its own folder at the share Team's place `mount_place_taken`; its person moves `d1` into it, and Hearth's delete of a file in `d1` and rename of `d1` are carried out there. The model wanted the folder left untouched.
+# fixed: the model. Hearth is the source of truth (the owner's decision of 2026-12-06): an unedited synced item follows it there too.
 # outcome: pass
 # status: fixed
 hearth-sync-scenario 2

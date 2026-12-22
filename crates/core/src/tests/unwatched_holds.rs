@@ -113,6 +113,43 @@ fn n1_what_goes_where_nothing_syncs_is_held_not_deleted_on_hearth() {
     }
 }
 
+/// Hearth deletes an item while the device holds it as missing: the words
+/// say so, and once the device can place the item again it takes the
+/// delete, as any change of Hearth's (R55). Nothing is sent up again.
+#[test]
+fn n1_hearths_delete_of_a_held_item_is_taken_once_it_is_found() {
+    let (mut w, mut e) = synced(
+        61_105,
+        VolumeRules::LINUX,
+        &[(&["W", "x.txt"], b"x"), (&["W", "keep.txt"], b"keep")],
+    );
+    e.notify(Event::OnlyAFullScanConfirms);
+    w.fs.rename_path(
+        &LocalPath::from_strs(&["W", "x.txt"]),
+        &raw(&["W"], b"x\xff.txt"),
+    );
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_eq!(held(&e).len(), 1);
+    w.remote.client_delete(&["W", "x.txt"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_empty(&held(&e));
+    let problems = e.observe().expect("observable").problems;
+    let says = |p: &&crate::observe::ProblemView| p.reason.starts_with("deleted on Hearth");
+    assert_eq!(problems.iter().filter(says).count(), 1, "{problems:?}");
+    w.fs.rename_path(
+        &raw(&["W"], b"x\xff.txt"),
+        &LocalPath::from_strs(&["W", "back.txt"]),
+    );
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["W", "back.txt"]));
+    assert_eq!(w.remote.files().len(), 1, "nothing sent up again");
+    assert_empty(&e.observe().expect("observable").problems);
+    assert_converged(&w, &e);
+}
+
 /// The name on the device of the folder whose base is `was` at the root.
 fn node_named(e: &Engine<MemStore>, was: &str) -> Option<String> {
     let nodes = e.observe().expect("observable").nodes;
