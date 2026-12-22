@@ -34,7 +34,7 @@ present HEAD). `--relay` (plain-HTTP servers only) puts the first
 device behind the script's own relay, which the `network` stage cuts
 and which lets the `large` stage count the bytes sent.
 
-The 7-day soak runs through `soak-run.sh DIR HOURS PEER_IMAGE` on the
+The soak runs through `soak-run.sh DIR HOURS PEER_IMAGE [ROUNDS]` on the
 test machine (DIR holds the built server and client and a copy of this
 folder; see the script's head). With `HEARTH_E2E_NAME` (soak-run.sh sets
 it to DIR's name) the run's containers are `NAME-pg`, `NAME-kv` and
@@ -42,13 +42,20 @@ it to DIR's name) the run's containers are `NAME-pg`, `NAME-kv` and
 id that look like leftovers: the soak of 2026-12-10 was lost after two
 days to a clean-up that took its containers for those. `DIR/status`
 says whether it is running, passed or failed, with its planned end.
+Since 2026-12-22 (Maintainer) it runs as rounds of 24 hours, three in a row,
+each from a fresh start, instead of one 7-day run:
+`setsid nohup DIR/e2e/soak-run.sh DIR 24 PEER_IMAGE 3 </dev/null >/dev/null 2>&1 &`.
+A failed round ends the series and keeps its folder (`DIR/work-rK`) and
+log (`DIR/soak-rK.log`).
 
 `soak-watch.py` runs on the coordinator's server every hour (the
 `sync-soak-watch` timer) and reads that status over ssh. It mails once,
 the way the server's backup alerts are sent, when the soak fails, its
 launcher dies, no round comes for three hours, a container of the run
-goes missing or the machine stays silent for six hours; and once when
-it passes. The state it last saw is in
+goes missing or the machine stays silent for six hours (with the first
+lines of the failure from the round's log); once for each round that
+passes; and once when every round has passed. The marker names the
+round (round K of N). The state it last saw is in
 `MARKER-FILE`.
 
 When the client's mass-change guard asks before many files are removed

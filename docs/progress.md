@@ -2,6 +2,18 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-22: the soak in 24-hour rounds (branch soak-rounds, on soak-guard)
+
+Maintainer, 2026-12-22: the soak runs 24 hours at a time, several times,
+instead of one week. `soak-run.sh DIR HOURS PEER_IMAGE [ROUNDS]` runs
+ROUNDS fresh runs of HOURS in a row (three of 24 hours); a failed round
+ends the series and keeps its folder and log; a passed one keeps its log
+and CSV. The watcher names the round in its marker and mails each round
+that passes, a failure (with the first lines of the failure from the
+round's log) and the end. The 7-day run of 2026-12-14 failed in its
+round 143 on a fault of the watcher (branch watch-folder-renamed-above,
+entry there); the first series runs that branch's engine.
+
 ## 2026-12-17: the hand-off page (docs only)
 
 docs/handoff-2026-12-17.md, for the engine's new owner: how the engine
