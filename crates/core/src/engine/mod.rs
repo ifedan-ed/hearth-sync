@@ -396,8 +396,9 @@ pub struct Engine<S: Store> {
     /// How long the reads of the last full scan took, together.
     full_scan_took_ns: i64,
     /// While a scan made to confirm what is missing runs, whether the next
-    /// step is an operation's: the two take turns, so that transfers do
-    /// not stand still for a whole walk.
+    /// step is a transfer's: the two take turns, so that transfers do not
+    /// stand still for a whole walk. No other operation runs then
+    /// (`choose_transfer`).
     operations_turn: bool,
     /// Nor before this time, so that the walk has as long as they had.
     operations_after_ns: i64,
@@ -407,6 +408,9 @@ pub struct Engine<S: Store> {
     /// Nothing is to be done about them until then; none after anything
     /// that may change that (`scan::settle_missing`).
     missing_rest: Option<scan::MissingRest>,
+    /// Before this, the places where nothing syncs are not looked through
+    /// again for missing items (`scan::hold_unplaced`).
+    next_unplaced_look_ns: Option<i64>,
     /// Folders the last read of them skipped, because they stood under one
     /// of the engine's moving names: not read, like those in `unread`.
     parked: BTreeSet<NodeId>,
@@ -731,6 +735,7 @@ impl<S: Store> Engine<S> {
             operations_after_ns: 0,
             missing: BTreeMap::new(),
             missing_rest: None,
+            next_unplaced_look_ns: None,
             parked: BTreeSet::new(),
             full_scans_begun: 0,
             full_scan_running: None,
@@ -925,12 +930,13 @@ impl<S: Store> Engine<S> {
             return Ok(self.worked_otherwise());
         }
         if self.confirming_scan {
+            // The files' transfers alone (`choose_transfer` says why).
             // Half the time each, and one step of the walk at least
             // between two operations: a slow line makes the walk twice as
             // long at most.
             let turn = self.operations_turn && now >= self.operations_after_ns;
             self.operations_turn = !turn;
-            if turn && self.op_work(env, now)? {
+            if turn && self.transfer_work(env, now)? {
                 let took = self.timeline.now(env.clock).saturating_sub(now).max(0);
                 self.operations_after_ns = now.saturating_add(took.saturating_mul(2));
                 return Ok(self.worked_otherwise());
@@ -1848,6 +1854,7 @@ impl<S: Store> Engine<S> {
         take(self.next_slow_retry_ns);
         take(self.next_space_check_ns);
         take(self.next_missing_confirm_ns(now));
+        take(self.missing_rest.map(|r| r.until_ns).filter(|t| *t < i64::MAX));
         take(self.remote_retry_at);
         take(self.lock_ends.values().min().copied());
         if self.orphan_temps_pending {

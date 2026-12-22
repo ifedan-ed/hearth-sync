@@ -24,10 +24,15 @@ After the second reading of the watcher's branch. Ruled the same day.
   where the item is, and the listing says so meanwhile.
 - A folder skipped because the engine has it under a moving name counts as
   not read.
+- When a hold ends, the scan that missed the item proves nothing: it was
+  where no scan sees. A new full scan decides (the third reading, G1).
+- While the confirming scan walks, files' transfers go on and nothing else:
+  an operation that moves a folder could carry it past the scan unread (the
+  third reading, G2). Safety before speed.
 - Between two scans made to confirm deletes lies the longer of 60 s and
   four times the last scan (its reads alone, an hour at most: counted by
   the clock, a computer that slept during a scan had its deletes wait for
-  days), and the journal's operations go on during it.
+  days), and files' transfers go on during it.
 - A held item's listing follows what is in the way now, and an item that
   waits for a held item's name is listed itself.
 

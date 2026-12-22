@@ -106,6 +106,7 @@ impl<S: Store> Engine<S> {
             full_scan_took_ns: _,
             operations_turn: _,
             operations_after_ns: _,
+            next_unplaced_look_ns: _,
             full_scans_begun: _,
             full_scan_running: _,
             full_scans_done: _,

@@ -114,16 +114,24 @@ otherwise than listed, fails the job, and so does a listed one that passes.
   It allowed Hearth's delete only for an item still at its synced place;
   now for one its person moved in as well. The listing's words told the
   person more than is so, and are changed.
-- M43, 215273 (the model alone; open, no loss): an upload arrives at Hearth and
-  its answer is lost; the web edits the file before the device has heard;
-  the device keeps its own version beside it as a conflict copy, though
-  the web had seen and replaced it. One copy too many.
-- M41, 218031 (the model alone; open, no loss): a file listed for a full quota
-  that Hearth had refused for another file of the same owner. To be read
-  against R35 by the model's author. On the old code too. Since the
-  follow-up branch also a file whose losing copy waits for the quota: its
-  row in the synced tree is still of the file Hearth made a folder of. The
-  copy is on the device; not traced further.
+- M43, 215273 and 219041 (the model alone; open, no loss): an upload
+  arrives at Hearth and its answer is lost; the web edits the file
+  (215273) or deletes it (219041) before the device has heard; the device
+  takes its version for one Hearth never had, and keeps it beside as a
+  conflict copy, though the web had seen it. One copy too many. On the code
+  before too.
+- M45, 219218 (the world's judge; fixed, archived): the person edits a file;
+  another device moves the file's folder into a second folder, which the
+  person deletes before hearing of it. What was moved in survives (R8), and
+  the person's edit goes up beside it as a conflict copy. The judge wanted
+  the copy gone with the deleted folder.
+- M41, 218031 and 219183 (the model alone; open, no loss): a file listed for
+  a full quota that Hearth had refused for another file of the same owner
+  (219183: `f9.txt` is refused, and an edit of `d1` waits with it). To be
+  read against R35 by the model's author. On the old code too. A second
+  finding in 218031 was the adapter's, fixed: a losing edit waited as a
+  conflict copy for the quota, its base still at the old name, and that row
+  hid the row of the folder Hearth had put there.
 - M42, 218199 (the world's judge; open, the simulator's): the person renames a
   file of their own into `.hearthsync`, and the judge takes it for a
   content the engine keeps there. On the old code too.

@@ -26,8 +26,10 @@ A file or folder you delete is deleted on Hearth only once the client has
 looked everywhere for it, since it may only have been moved. While a
 folder cannot be read (it belongs to another account, say), it cannot
 look there: deletes wait, and `status` lists them with that folder. Give
-the client the right to read it, or leave it out with `hearth-sync folders
-exclude PATH`, and they go on. Likewise a file moved into a folder whose
+the client the right to read it, and they go on. Leaving the folder out
+with `hearth-sync folders exclude PATH` ends the wait too, but then what
+you moved into it counts as gone from sync and is deleted on Hearth: look
+into the folder first. Likewise a file moved into a folder whose
 name cannot be synced is kept on Hearth and listed until that name is
 changed.
 

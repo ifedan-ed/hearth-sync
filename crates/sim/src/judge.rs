@@ -3469,6 +3469,48 @@ fn moved_mount_root(reason: &str) -> bool {
 /// all three refuses nothing for lack of rights.
 pub const FULL_RIGHTS: u32 = 0b1110;
 
+/// Whether a listing that an item is held as missing (3.4) has its reason
+/// in the world, for this very item: it stands at, or below, a name listed
+/// by its path alone, by its number on the disk; or the words name a folder
+/// the disk denied the device, where it may stand. Not that something else
+/// on the device is closed (the third reading).
+fn held_for_a_reason(
+    p: &ProblemView,
+    node: Option<&NodeView>,
+    w: &Witness,
+    f: &SettledFacts<'_>,
+) -> bool {
+    let kind = f.disk.kind();
+    let folders: Vec<LocalPath> = f.disk.folders().into_iter().collect();
+    if folders.iter().any(|at| {
+        let at = at.display();
+        p.reason.contains(&format!("may be in {at:?}"))
+            && w.was_blocked(kind, Blocked::Denied, [&at], None)
+    }) {
+        return true;
+    }
+    let Some(number) = node.and_then(|n| n.local.as_ref()).map(|l| l.file_id.id) else {
+        return false;
+    };
+    let files = f.disk.files();
+    let stands = files
+        .iter()
+        .map(|x| &x.path)
+        .chain(folders.iter())
+        .find(|at| f.disk.item_id(at) == Some(number));
+    let Some(stands) = stands.map(LocalPath::display) else {
+        return false;
+    };
+    f.obs.problems.iter().any(|q| {
+        q.node.is_none()
+            && matches!(
+                q.kind,
+                ProblemKind::NameRefused | ProblemKind::NameClash | ProblemKind::ReadOnly
+            )
+            && (q.path == stands || within(&stands, &q.path))
+    })
+}
+
 /// Why a listing is not true, or none when the world agrees with it.
 #[allow(clippy::too_many_lines)] // one arm per kind of listing, each with the world's test of it
 #[allow(clippy::many_single_char_names)] // p the listing, w the witness, f the facts, l and r the item's two paths
@@ -3796,17 +3838,9 @@ fn listing_untrue(
                 || p.reason.starts_with("deleted on Hearth, not yet") =>
         {
             let words = r.is_some() == p.reason.starts_with("not deleted on Hearth");
-            let denied = w.blocked.values().any(|how| how.contains(&Blocked::Denied));
-            let by_path_alone = f.obs.problems.iter().any(|q| {
-                q.node.is_none()
-                    && matches!(
-                        q.kind,
-                        ProblemKind::NameRefused | ProblemKind::NameClash | ProblemKind::ReadOnly
-                    )
-            });
             untrue(
-                words && (denied || by_path_alone),
-                "Hearth has it or not, other than said, or nothing here is closed to the engine",
+                words && held_for_a_reason(p, node, w, f),
+                "Hearth has it or not, other than said, or it is at no place closed to the engine",
             )
         }
         // The device's file system denied the engine the item (a `deny`
@@ -4134,6 +4168,19 @@ fn folder_deletes_keep_what_f_keeps(w: &Witness, f: &SettledFacts<'_>) -> Vec<Fo
                         break;
                     }
                     cur = hearth.state.entries.get(&c).and_then(|x| x.parent);
+                }
+            }
+        }
+        // What another side moved into the folder survives whole, with
+        // what this device added to it: Work's edit, made while the file
+        // was in another folder, went up as a conflict copy beside it
+        // after Desk had moved that folder into the one Work's person then
+        // deleted (seed 219218).
+        for (at, id) in &w.settled_exact {
+            if by_others(*id) && !within(at, gone) {
+                let below = hearth.subtree(*id);
+                if hearth.subtree(entry).contains(id) {
+                    keep.extend(below);
                 }
             }
         }

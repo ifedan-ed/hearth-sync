@@ -84,10 +84,12 @@ impl<S: Store> Engine<S> {
     /// MH5: the engine renames a folder only in an operation's step, and
     /// a running engine takes an operation (`op_work`) only after
     /// `scan_work` found the queue empty, which ends the full scan
-    /// first; R24's window runs downloads and removals only, which
-    /// rename no folder. So no rename is ever made while a full scan
-    /// runs. The rule is kept as it would be needed if that order ever
-    /// changed.)
+    /// first; between the reads of a scan that confirms a delete it steps
+    /// files' transfers alone (`choose_transfer`), and R24's window runs
+    /// downloads and removals only: neither renames a folder. So no
+    /// folder is ever renamed while a full scan runs, and a scan's word
+    /// that an item is gone rests on that. The rule here is kept as it
+    /// would be needed if that order ever changed.)
     pub(super) fn forget_moves_read_by_a_full_scan(&mut self, done: u64) {
         self.old_places.retain(|m| m.scans_begun >= done);
     }

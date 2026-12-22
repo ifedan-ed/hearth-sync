@@ -717,9 +717,10 @@ The condition. An item is confirmed gone when either holds:
    made for this at the earliest, or four times what the reads of that
    one took where that is longer, an hour at most
    (`Engine::next_confirm_scan_ns`). While it walks, the
-   operations of the journal take turns with it, half the time each
-   (`Engine::operations_turn`): transfers go on; nothing new is planned
-   before it ends. And the item is confirmed gone one more
+   files' transfers of the journal take turns with it, half the time each
+   (`Engine::operations_turn`); every other operation waits, for a folder
+   moved during the walk could be read by it nowhere (`choose_transfer`),
+   and nothing new is planned before it ends. And the item is confirmed gone one more
    quiet period after that scan's end (docs/decisions.md, 2026-12-22). The
    simulator's generated scenarios run so; a named one where it says so
    (`scans-confirm`).
@@ -738,7 +739,13 @@ Nor is an item confirmed gone that is found, by its identity, where no
 known folder is read: at a name listed by its path alone (not valid UTF-8,
 or a second spelling of a name there), or below a folder of such a name
 (`where_nothing_syncs`; ruled 2026-12-22). It is held and listed `denied`,
-with the place. Only it is held: other deletes go.
+with the place. Only it is held: other deletes go. It is looked for when a
+full scan ends and again when it falls due, at most `MOST_LOOKED_THROUGH`
+items at a time and with a rest between two looks.
+
+Whatever held an item, a full scan's word that it is gone counts no more
+once the hold ends (`Missing::held`): the item was where the scan could not
+see. A full scan begun after that decides.
 
 An item that waits for a name on Hearth held by a held item is listed
 `name_clash` itself. While nothing changes the held items are not looked

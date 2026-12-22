@@ -605,7 +605,19 @@ impl<S: Store> Engine<S> {
     /// 6.3; an item missing, not yet confirmed). False when none is
     /// runnable now.
     pub(super) fn op_work(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<bool> {
-        let Some(op) = self.choose_op(env.scheduler, now)? else {
+        let op = self.choose_op(env.scheduler, now)?;
+        self.work_on(env, op, now)
+    }
+
+    /// `op_work` for a file's transfer alone (`choose_transfer`).
+    pub(super) fn transfer_work(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<bool> {
+        let op = self.choose_transfer(env.scheduler, now)?;
+        self.work_on(env, op, now)
+    }
+
+    /// The step of the operation chosen; false when there is none.
+    fn work_on(&mut self, env: &mut Env<'_>, op: Option<OpRow>, now: i64) -> EngineResult<bool> {
+        let Some(op) = op else {
             return Ok(false);
         };
         debug_assert!(self.group.is_empty(), "a group outlived its step");

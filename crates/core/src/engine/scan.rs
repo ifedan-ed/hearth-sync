@@ -70,6 +70,15 @@
 //! 2026-12-22). An ignored name is another matter: moved to one, the item
 //! left sync (R21).
 //!
+//! A hold voids the proof a full scan had given (`Missing::held`). The
+//! scan missed the item because it stood, or may have stood, where the scan
+//! could not see; when it is there no more, it may be anywhere, and only
+//! a full scan begun after that says it is gone (the third reading's G1:
+//! taken out of the badly named folder as its listing asks, and before the
+//! hint of the folder it went to, it was deleted on Hearth). For the same
+//! reason what stands where nothing syncs is looked for at a full scan's
+//! end already, not first when the item falls due.
+//!
 //! What is held costs nothing while nothing changes: the settle notes
 //! that it rests, and until when (`Engine::missing_rest`), and looks at
 //! the items again only after a read, a new missing item, or that time.
@@ -190,6 +199,15 @@ pub(super) fn is_hold(reason: &str) -> bool {
     reason.starts_with(HELD_MISSING) || reason.starts_with(HELD_FROM_REMOVAL)
 }
 
+/// Whether a listing by path alone is of a name that never syncs, so that
+/// no read of a known folder goes below it.
+fn never_syncs(kind: ProblemKind) -> bool {
+    matches!(
+        kind,
+        ProblemKind::NameRefused | ProblemKind::NameClash | ProblemKind::ReadOnly
+    )
+}
+
 /// The key of an item whose name another item took while it is missing
 /// (`Engine::displace`): no name has it (a name never holds NUL), and it
 /// differs from the key rows are parked under while a folder's keys are
@@ -203,7 +221,18 @@ pub(super) fn is_displaced_key(key: &crate::names::NameKey) -> bool {
     key.0.starts_with("\u{0}gone")
 }
 
+/// How many items one look where nothing syncs goes through
+/// (`where_nothing_syncs`): a step of the engine is not to last for
+/// minutes. With more there, nothing is known, and the items are held.
+const MOST_LOOKED_THROUGH: usize = 200_000;
+
+/// The least time between two such looks; four times what the last one
+/// took where that is longer.
+const BETWEEN_LOOKS_S: u64 = 5;
+
 /// An item a read found gone from its folder, not yet confirmed gone.
+// Each bool is a fact of its own about the item.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Missing {
     /// When a read first found it gone (on the engine's timeline, which
@@ -228,6 +257,13 @@ pub(super) struct Missing {
     /// Whether another scan has been asked for because the index showed
     /// its file id at another node after the first (`settle_missing`).
     pub(super) asked_again: bool,
+    /// Whether it is, or was at its last look, held: it may stand where
+    /// the scans cannot see. What a scan said of it until then proves
+    /// nothing once the hold ends.
+    pub(super) held: bool,
+    /// Whether only a full scan confirms it, whatever the host: a hold of
+    /// it has ended.
+    pub(super) must_scan: bool,
 }
 
 /// The settle of the missing items found nothing to do.
@@ -243,8 +279,9 @@ pub(super) struct MissingRest {
 struct Unplaced {
     /// The items found, each with its place.
     found: BTreeMap<NodeId, LocalPath>,
-    /// A folder there that could not be read: any item may be in it.
-    closed: Option<LocalPath>,
+    /// A place there that could not be looked through, and why: any item
+    /// may be in it.
+    closed: Option<(LocalPath, &'static str)>,
 }
 
 /// What `held_at_its_moves_target` says of an item read missing.
@@ -357,6 +394,7 @@ impl<S: Store> Engine<S> {
                 for m in self.missing.values_mut().filter(|m| m.scans_begun < k) {
                     m.scanned_ns.get_or_insert(now);
                 }
+                self.hold_what_the_scan_could_not_see(env)?;
             }
             self.missing_rest = None;
             if std::mem::take(&mut self.confirming_scan) {
@@ -512,6 +550,8 @@ impl<S: Store> Engine<S> {
                 again |= !std::mem::replace(&mut m.unread_tried, true);
             }
         }
+        // Whatever a scan said of them, it was not of that folder.
+        self.mark_held(due);
         if again && !self.unread.is_empty() {
             for (&dir, &recursive) in &self.unread {
                 self.scan_queue
@@ -523,7 +563,11 @@ impl<S: Store> Engine<S> {
         }
         let why = if let Some(&dir) = self.unread.keys().next() {
             let at = view::local_path(&self.store, dir)?.map_or_default(|p| p.display());
-            format!("it may be in {at:?}, which cannot be read; leaving that folder out ends this")
+            format!(
+                "it may be in {at:?}, which cannot be read. Give this device the right to read \
+                 that folder. Leaving the folder out of sync ends the wait too, but if the item \
+                 is in it, it is then deleted on Hearth"
+            )
         } else if let Some(&dir) = self.parked.first() {
             // The step that has it under a moving name ends, and the
             // folder is read then: nothing to say meanwhile.
@@ -584,13 +628,81 @@ impl<S: Store> Engine<S> {
         Ok(listed)
     }
 
+    /// Notes that these items are held (`Missing::held`).
+    fn mark_held(&mut self, held: &[NodeId]) {
+        for n in held {
+            if let Some(m) = self.missing.get_mut(n) {
+                m.held = true;
+            }
+        }
+    }
+
+    /// Whether anything on the device is listed by its path alone, for a
+    /// name that does not sync.
+    fn something_never_syncs(&self) -> EngineResult<bool> {
+        let listed = self.store.path_problems()?;
+        Ok(listed.iter().any(|p| never_syncs(p.kind)))
+    }
+
+    /// At a full scan's end: the missing items it did not find because they
+    /// stand where nothing syncs are held from now. Looked for only when
+    /// they fall due, one that the person takes out of there in between
+    /// would still have the scan's word that it is gone.
+    fn hold_what_the_scan_could_not_see(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+        if self.missing.is_empty() || !self.something_never_syncs()? {
+            return Ok(());
+        }
+        let all: Vec<NodeId> = self.missing.keys().copied().collect();
+        let there = self.where_nothing_syncs(env, &all)?;
+        let held: Vec<NodeId> = if there.closed.is_some() {
+            all
+        } else {
+            there.found.into_keys().collect()
+        };
+        self.mark_held(&held);
+        Ok(())
+    }
+
+    /// The items among `gone` whose hold has just ended: what a scan said
+    /// of them is forgotten, and a full scan begun from now on decides
+    /// (`Missing::held`). Taken from `gone`; true when there was one.
+    fn start_again_after_a_hold(
+        &mut self,
+        gone: &mut Vec<NodeId>,
+        now: i64,
+    ) -> EngineResult<bool> {
+        let begun = self.full_scans_begun;
+        let mut batch = Vec::new();
+        let mut any = false;
+        let mut left = Vec::new();
+        for n in gone.drain(..) {
+            match self.missing.get_mut(&n) {
+                Some(m) if m.held => {
+                    m.held = false;
+                    m.must_scan = true;
+                    m.since_ns = now;
+                    m.scans_begun = begun;
+                    m.scanned_ns = None;
+                    m.asked_again = false;
+                    any = true;
+                    self.end_hold(n, &mut batch)?;
+                }
+                _ => left.push(n),
+            }
+        }
+        *gone = left;
+        self.commit(batch)?;
+        Ok(any)
+    }
+
     /// Looks for the missing items `wanted` where no read of a known
     /// folder looks: at the names listed by their path alone (not valid
     /// UTF-8, a second spelling of a name here) and everywhere below such
     /// a folder. By identity: the number, and the birth time where both
     /// readings have one. Without birth times a number given again holds
     /// the item for nothing until that other item goes; the opposite
-    /// mistake would take a file from Hearth.
+    /// mistake would take a file from Hearth. A place with more than
+    /// `MOST_LOOKED_THROUGH` items is one that cannot be read.
     fn where_nothing_syncs(
         &mut self,
         env: &mut Env<'_>,
@@ -604,12 +716,7 @@ impl<S: Store> Engine<S> {
             .store
             .path_problems()?
             .into_iter()
-            .filter(|p| {
-                matches!(
-                    p.kind,
-                    ProblemKind::NameRefused | ProblemKind::NameClash | ProblemKind::ReadOnly
-                )
-            })
+            .filter(|p| never_syncs(p.kind))
             .filter_map(|p| match p.subject {
                 Subject::Path(at) => Some(at),
                 Subject::Node(_) => None,
@@ -624,13 +731,19 @@ impl<S: Store> Engine<S> {
                 by_id.entry(l.file_id).or_default().push(l);
             }
         }
+        let mut looked_at = 0;
         while let Some(at) = todo.pop() {
+            looked_at += 1;
+            if looked_at > MOST_LOOKED_THROUGH {
+                out.closed = Some((at, "holds more than can be looked through"));
+                break;
+            }
             let fs = &mut self.outside(env)?.fs;
             let meta = match fs.stat(&at) {
                 Ok(Some(meta)) => meta,
                 Ok(None) | Err(FsError::NotFound | FsError::NotAFolder) => continue,
                 Err(_) => {
-                    out.closed = Some(at);
+                    out.closed = Some((at, "cannot be read"));
                     continue;
                 }
             };
@@ -653,7 +766,7 @@ impl<S: Store> Engine<S> {
                 match fs.list_dir(&at) {
                     Ok(inside) => todo.extend(inside.iter().map(|e| at.join(&e.name))),
                     Err(FsError::NotFound | FsError::NotAFolder) => {}
-                    Err(_) => out.closed = Some(at),
+                    Err(_) => out.closed = Some((at, "cannot be read")),
                 }
             }
         }
@@ -715,6 +828,8 @@ impl<S: Store> Engine<S> {
             unread_tried: false,
             scanned_ns: None,
             asked_again: false,
+            held: false,
+            must_scan: false,
         });
     }
 
@@ -2280,7 +2395,10 @@ impl<S: Store> Engine<S> {
                 } else {
                     gone.push(n);
                 }
-            } else if self.only_scans_confirm || self.held_elsewhere(n)? {
+            } else if self.only_scans_confirm
+                || self.missing.get(&n).is_some_and(|m| m.must_scan)
+                || self.held_elsewhere(n)?
+            {
                 undecided = true;
             } else {
                 gone.push(n);
@@ -2322,13 +2440,21 @@ impl<S: Store> Engine<S> {
         if !self.root_is_ours(env)? {
             return Ok(true);
         }
-        let listed = self.hold_unplaced(env, &mut gone, now)?;
+        let Some(listed) = self.hold_what_may_stand_elsewhere(env, &mut gone, now)? else {
+            return Ok(undecided || reads);
+        };
         if gone.is_empty() {
             if !(listed || undecided || reads || waits_for_a_step) {
                 self.missing_rests(now)?;
             }
             return Ok(listed || undecided || reads);
         }
+        self.confirm_gone(gone)
+    }
+
+    /// The missing items `gone` are gone from the device: they lose their
+    /// local picture, with everything below them.
+    fn confirm_gone(&mut self, gone: Vec<NodeId>) -> EngineResult<bool> {
         let mut batch = Vec::new();
         let mut removed = BTreeSet::new();
         for n in gone {
@@ -2339,6 +2465,35 @@ impl<S: Store> Engine<S> {
         Ok(true)
     }
 
+    /// Takes from `gone` what is not to be confirmed now: what stands where
+    /// nothing syncs, which is held and listed, and what was held until now,
+    /// for which a new scan decides. True when something was done about
+    /// them; None when the look has to wait, and with it every item of
+    /// `gone`.
+    fn hold_what_may_stand_elsewhere(
+        &mut self,
+        env: &mut Env<'_>,
+        gone: &mut Vec<NodeId>,
+        now: i64,
+    ) -> EngineResult<Option<bool>> {
+        let mut done = false;
+        if self.something_never_syncs()? {
+            // A rest between two looks: every read of a folder leads here
+            // again. Nothing is decided meanwhile, which costs a delete
+            // that wait at most.
+            if let Some(next) = self.next_unplaced_look_ns.filter(|t| now < *t) {
+                self.missing_rests(now)?;
+                if let Some(rest) = &mut self.missing_rest {
+                    rest.until_ns = rest.until_ns.min(next);
+                }
+                return Ok(None);
+            }
+            done = self.hold_unplaced(env, gone, now)?;
+        }
+        done |= self.start_again_after_a_hold(gone, now)?;
+        Ok(Some(done))
+    }
+
     /// Takes from `gone`, and lists as held, what stands where nothing
     /// syncs (`where_nothing_syncs`). True when a listing was written.
     fn hold_unplaced(
@@ -2347,7 +2502,12 @@ impl<S: Store> Engine<S> {
         gone: &mut Vec<NodeId>,
         now: i64,
     ) -> EngineResult<bool> {
+        let began = self.timeline.now(env.clock);
         let unplaced = self.where_nothing_syncs(env, gone)?;
+        let ended = self.timeline.now(env.clock);
+        let gap = ended.saturating_sub(began).max(0).saturating_mul(4);
+        let gap = gap.clamp(secs(BETWEEN_LOOKS_S), secs(3600));
+        self.next_unplaced_look_ns = Some(ended.saturating_add(gap));
         let mut held = Vec::new();
         gone.retain(|n| {
             let in_the_way = if let Some(at) = unplaced.found.get(n) {
@@ -2355,14 +2515,16 @@ impl<S: Store> Engine<S> {
                     "it is at {:?}, where nothing syncs because of the name; rename that",
                     at.display()
                 )
-            } else if let Some(at) = &unplaced.closed {
-                format!("it may be in {:?}, which cannot be read", at.display())
+            } else if let Some((at, why)) = &unplaced.closed {
+                format!("it may be in {:?}, which {why}", at.display())
             } else {
                 return true;
             };
             held.push((*n, in_the_way));
             false
         });
+        let nodes: Vec<NodeId> = held.iter().map(|(n, _)| *n).collect();
+        self.mark_held(&nodes);
         self.list_held(held, now)
     }
 

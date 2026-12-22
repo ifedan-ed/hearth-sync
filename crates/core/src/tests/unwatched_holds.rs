@@ -502,3 +502,46 @@ fn review_g2_a_folder_the_engine_moves_during_the_walk_is_read_by_it() {
     }
     assert!(bad.is_empty(), "deleted on Hearth, made anew: {bad:?}");
 }
+
+/// The same before the item was ever held: the scan that missed it has
+/// ended, the item stands where nothing syncs, and the person takes it out
+/// again within the quiet period, unheard. The scan's word is no proof: it
+/// was where the scan does not look.
+#[test]
+fn review_g1_what_a_scan_could_not_see_is_not_gone_by_it() {
+    let (mut w, mut e) = synced(
+        61_161,
+        VolumeRules::LINUX,
+        &[
+            (&["W", "x.txt"], b"x"),
+            (&["to", "keep.txt"], b"keep"),
+            (&["other", "keep.txt"], b"other"),
+        ],
+    );
+    e.notify(Event::OnlyAFullScanConfirms);
+    settle(&mut w, &mut e);
+    let id = w.remote.id_at(&["W", "x.txt"]);
+    let bad = raw(&["W"], b"x\xff.txt");
+    w.fs.rename_path(&LocalPath::from_strs(&["W", "x.txt"]), &bad);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["W"])));
+    let rest = |w: &mut World, e: &mut Engine<MemStore>| {
+        for _ in 0..500 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+    };
+    // Missed, the quiet period over, and the scan made: its own quiet
+    // period runs.
+    rest(&mut w, &mut e);
+    w.clock.advance(11_000_000_000);
+    rest(&mut w, &mut e);
+    let from = w.remote.log.len();
+    w.fs.rename_path(&bad, &LocalPath::from_strs(&["to", "x.txt"]));
+    w.clock.advance(11_000_000_000);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["other"])));
+    rest(&mut w, &mut e);
+    assert_empty(&deletes(&w, from));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["to"])));
+    settle(&mut w, &mut e);
+    assert_empty(&deletes(&w, from));
+    assert_eq!(w.remote.id_at(&["to", "x.txt"]), id, "moved");
+}
