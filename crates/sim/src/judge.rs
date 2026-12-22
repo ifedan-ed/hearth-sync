@@ -302,8 +302,8 @@ pub struct Witness {
     base_unformed: bool,
     /// The mounts whose folder the person removed in that time. The world
     /// cannot see whether the new engine had paired it: both a mount listed
-    /// `mount_root_missing` and a folder made again are right (seeds
-    /// 215286 and the shrunk 215285).
+    /// `mount_root_missing` and a folder made again are right (the shrunk
+    /// seed 215285).
     mounts_folder_maybe_removed: BTreeSet<String>,
     /// The paths (NFC) a person's act on this device put an item at since
     /// the last settled point: a creation, a new folder, a copy's or a
@@ -5192,7 +5192,7 @@ mod tests {
         assert_eq!(judge(78), ["I8"]);
     }
 
-    /// The shrunk seed 215285 and 215286: the state database is lost, and
+    /// The shrunk seed 215285: the state database is lost, and
     /// the person deletes a share's folder before the next settled point.
     /// The new engine may know of it or not: the listing is not asked for,
     /// and is true where it is given. After the next settled point a

@@ -666,7 +666,13 @@ impl<S: Store> Engine<S> {
         // Read gone and not found since: the scans' note, which a start
         // takes back from the mount's listing (`start_recover`).
         let seen_missing = self.absent_roots.contains(&l.node);
-        let known = self.known_children(l.node)?;
+        // A child held as missing was found gone from this folder by a read
+        // that took it for the known one: it is no child to look for. Left
+        // in, the only file of a share deleted, and another put there
+        // before the delete was confirmed, made the share's folder read as
+        // one the person had made (the simulator's seed 215286).
+        let mut known = self.known_children(l.node)?;
+        known.retain(|k| !self.missing.contains_key(&k.node));
         if known.is_empty() {
             return Ok(!seen_missing);
         }

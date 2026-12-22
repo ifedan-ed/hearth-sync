@@ -34,9 +34,14 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   person deletes under the name the device had given it since the last
   settled point, following Hearth, read as nobody's delete); 215301 (the
   own listing of an item for which a deleted folder stays, read as untrue
-  because of the encryption policy); 215285 as shrunk, and 215286 (a
+  because of the encryption policy); 215285 as shrunk (a
   share's folder removed just after a device lost its database, which it
   may know of or not).
+- E111 (215286; fixed, archived; the branch's own): on a volume without
+  birth times a share's folder is known by what is in it. The person
+  deletes its only file and puts another there; with the delete still to
+  be confirmed, which takes longer than it did, the folder read as one the
+  person had made, and the share stopped syncing on that device.
 - 185: the device's, fixed the same day. A folder listed for the
   encryption policy was replaced by a file, and the listing stood at the
   file for as long as the folder was looked for.
