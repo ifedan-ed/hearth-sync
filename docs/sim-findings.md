@@ -77,8 +77,7 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   `mount_place_taken`, though what was in it was what Hearth held, and the
   share did not sync there until the person moved the folder. Nothing was
   lost or sent. The same loss with the folder there was always right.
-- E109 (217366, the model alone; fixed. 216205 and 215273 read alike, no
-  log): a device is stopped between putting Hearth's new version of a file
+- E109 (217366, the model alone; fixed. 216205 reads alike, no log): a device is stopped between putting Hearth's new version of a file
   in place and recording it. When Hearth changes the file again, the device
   takes the version it had put there for the person's edit and keeps it as
   a conflict copy, which goes up. A copy too many, nothing lost.
@@ -91,7 +90,30 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   changed there. Nothing was lost. (A first cause, found by reading and
   fixed as well, was not this seed's: a refused read noted for a file that
   is gone kept the slow look from the item.)
-- No log yet: 215073; and from the new range 218031, 218199, 218215.
+- E112 (218215; open, older than the branch: the code before it does the
+  same at the same steps). The person moves a synced folder into a folder
+  of their own that stands at a share's place and is listed
+  `mount_place_taken`. Hearth's changes to what is in it are still applied
+  there: a file somebody deleted on Hearth is taken away inside the listed
+  folder, a folder somebody renamed goes to its new place. The listing
+  promises that the folder is left as it is, so this is to be decided: hold
+  what is in it, or say so in the listing. What goes is only ever the
+  synced, unedited copy of an entry a person deleted; Hearth keeps its
+  content in the trash, where the mount keeps one, until somebody empties
+  it. A file edited here stays (`e112_...`).
+- 215273 (the model alone; open, no loss): an upload arrives at Hearth and
+  its answer is lost; the web edits the file before the device has heard;
+  the device keeps its own version beside it as a conflict copy, though
+  the web had seen and replaced it. One copy too many.
+- 218031 (the model alone; open, no loss): a file listed for a full quota
+  that Hearth had refused for another file of the same owner. To be read
+  against R35 by the model's author. On the old code too.
+- 218199 (the world's judge; open, the simulator's): the person renames a
+  file of their own into `.hearthsync`, and the judge takes it for a
+  content the engine keeps there. On the old code too.
+- 215073 (the runner; open, the simulator's): the scenario's one
+  confirmation of a replaced root is used, the device is killed before it
+  is recorded, and nobody confirms again.
 
 ## Seed 159033, a device that stops syncing (2026-12-16): E103
 

@@ -37,6 +37,7 @@ mod e96_window_folder_gone;
 mod e98_write_into_a_removed_mount;
 mod e99_listing_after_a_denial_ends;
 mod e109_stopped_before_the_record;
+mod e112_deleted_in_a_folder_moved_to_a_taken_place;
 mod faults;
 mod fresh2_scenes;
 mod fresh_23200;
