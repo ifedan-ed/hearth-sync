@@ -117,7 +117,10 @@ fn a_download_denied_after_a_refused_read_is_made_once_its_place_opens() {
     w.fs.denied.push(LocalPath::from_strs(&["d", "a.txt"]));
     e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
     settle(&mut w, &mut e);
-    assert_eq!(listed(&e), vec![(ProblemKind::Denied, "d/a.txt".to_owned())]);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::Denied, "d/a.txt".to_owned())]
+    );
     // Hearth edits it, and the person deletes it; nothing may be written
     // in the folder.
     w.fs.denied.clear();
@@ -127,7 +130,10 @@ fn a_download_denied_after_a_refused_read_is_made_once_its_place_opens() {
     e.notify(Event::RemoteHint);
     e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
     settle(&mut w, &mut e);
-    assert_eq!(listed(&e), vec![(ProblemKind::Denied, "d/a.txt".to_owned())]);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::Denied, "d/a.txt".to_owned())]
+    );
 
     w.fs.read_only.clear();
     after_one_slow_period(&mut w, &mut e);

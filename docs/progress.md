@@ -60,13 +60,15 @@ in any of them, so nothing was changed in it.
 Second run (GitHub 51002245926): the simulator green, the named scenes and
 the archive as listed with and without `scans-confirm`; of 1,400 seeds
 three end otherwise with it (20701 and 217075 pass, 217048 fails, to be
-traced). The unit tests of the engine, the client and the watcher have not
-run on this code yet: a lint stopped that job twice.
+traced).
+
+Third run (GitHub 51014291038, commit 2f1c10b4): every unit test passes on
+Linux, Windows and macOS, the real-disk ones on Linux too; Linux red for the
+formatting of two lines only. The double move is deleted on the code before
+its rule and not with it. The simulator green.
 
 The unclassed seeds are read from their logs now; docs/sim-findings.md,
-"The seeds of the watcher's review", has each. Four were faults of the
-world's judge, fixed and archived (20427, 216395, 215301, 215285); two
-kinds wait for a ruling; six have no log yet.
+"The seeds of the watcher's review", has each.
 
 ## 2026-12-22: the watcher's other gaps (branch watch-folder-renamed-above)
 

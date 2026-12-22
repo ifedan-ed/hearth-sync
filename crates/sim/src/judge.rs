@@ -3456,15 +3456,14 @@ fn listing_untrue(
     // deleted it (R44, `holds_listed`): it is never sent, so nothing
     // refuses it, and the item keeps its own listing (seed 215301).
     let kept_for_an_item = |top: &str| {
-        f.obs.problems.iter().any(|q| {
-            q.kind == ProblemKind::HoldsListed && key(kind, &q.path) == key(kind, top)
-        })
+        f.obs
+            .problems
+            .iter()
+            .any(|q| q.kind == ProblemKind::HoldsListed && key(kind, &q.path) == key(kind, top))
     };
     let below_refused_top = |x: &str| {
         x.split_once('/').is_some_and(|(top, _)| {
-            f.hearth.e2ee_refuses(top)
-                && f.hearth.at_path(top).is_none()
-                && !kept_for_an_item(top)
+            f.hearth.e2ee_refuses(top) && f.hearth.at_path(top).is_none() && !kept_for_an_item(top)
         })
     };
     if [Some(&p.path), l.as_ref()]
