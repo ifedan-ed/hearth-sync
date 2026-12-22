@@ -3,64 +3,72 @@
 
 The 7-day soak of 2026-12-10 lost its database to someone's clean-up
 after two days and ended with "soak exit 1" in its results file, where
-nobody looked for five days more. This runs on the coordinator's server
-every hour (a systemd timer), reads the soak's state on the test machine
-over ssh, and mails once when it changes for the worse or ends:
+nobody looked for five days more. This runs every hour on a machine that
+is always on (a systemd timer: soak-watch.service and .timer here are the
+example), reads the soak's state on the test machine over ssh, and mails
+once when it changes for the worse or ends:
 
-- failed: the status file says so (the run ended with a non-zero exit);
+- failed: the status file says so (a round ended with a non-zero exit),
+  with the first lines of the failure from the round's log;
 - dead: the status says running but the launcher's process is gone (a
   SIGKILL, the machine restarted);
-- stalled: no round written for longer than --stall-hours (a round is an
-  hour of changes and a settle; a hung settle or a stuck process);
+- stalled: no comparison written for longer than --stall-hours (one comes
+  after each hour of changes and a settle; a hung settle, a stuck process);
 - broken: a container of the run is missing (someone removed it; the run
   notices only at its next use of it);
 - unreachable: the machine did not answer for --unreachable-hours;
-- passed: the run ended with exit 0 (one mail, the good news).
+- passed: each round that passes, and the whole series.
 
-A soak of several rounds (soak-run.sh's ROUNDS; 24 hours each since
-2026-12-22) is mailed once for each round that passes, once when it
-fails (with the first lines of the failure from the round's log) and
-once when every round has passed; the marker names the round (round K
-of N).
+What the status file does not say itself (dead, stalled, broken) is looked
+at a second time after --recheck-seconds before it is believed: a round
+makes its containers after it begins and removes them before its end is
+written down. Containers are not asked for in a round's first
+--start-minutes.
 
-It writes the state it saw to --marker (one line, with the time) for the
-coordinator to read, and keeps what it last mailed in --state so a soak
-that stays failed is mailed once, not every hour. The mail goes the way
-the server's backup alerts go: mail_sender.send_email from --mail-lib, with
-the SMTP settings of --mail-env, to mail_settings.FAILURE_TO.
+The mail is sent by --mail-command: a program called with the level (`ok`
+or `fail`) and the subject as its arguments and the text on its standard
+input; it answers 0 only when the mail was handed over. Which server and
+which address is its business, not this script's. A mail that could not
+be sent is not forgotten: the marker says so, this ends with 1 (the
+service's OnFailure= then has its turn), and the next look sends it again.
 
-    soak-watch.py --host USER@TEST-MACHINE --dir sync-soak \\
-        --state /var/lib/sync-soak-watch/state.json \\
-        --marker MARKER-FILE \\
-        --mail-lib MAIL-LIB --mail-env ENV-FILE
+After the mail, never before, the state seen is written to --marker (one
+line, with the time), and what was mailed is kept in --state, so a soak
+that stays failed is mailed once, not every hour.
+
+    soak-watch.py --host USER@TEST-MACHINE --dir SOAK-FOLDER \\
+        --state STATE-FILE --marker MARKER-FILE --mail-command SEND-PROGRAM
 """
 
 import argparse
 import datetime
-import importlib
 import json
 import os
 import shlex
 import subprocess
 import sys
+import time
 
 # What the test machine is asked, in one ssh call. Each answer is one
 # "key value" line, so a missing piece is plain rather than a parse error.
 PROBE = r"""
 cd {dir} 2>/dev/null || {{ echo "nodir"; exit 0; }}
 echo "now $(date +%s)"
-[ -f status ] && sed 's/^/status /' status
-pid=$(sed -n 's/^pid=//p' status 2>/dev/null)
+said=$(cat status 2>/dev/null)
+of() {{ printf '%s\n' "$said" | sed -n "s/^$1=//p"; }}
+[ -n "$said" ] && printf '%s\n' "$said" | sed 's/^/status /'
+pid=$(of pid)
 [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && echo "alive yes"
-csv=$(ls -t work*/run/*/soak.csv 2>/dev/null | head -1)
-# The file's time is that of its last round (or of its header, written at
-# the start); the header is not a round.
-[ -n "$csv" ] && echo "csv_mtime $(stat -c %Y "$csv")" && tail -1 "$csv" | grep -v '^time,' | sed 's/^/last_round /'
-for c in $(sed -n 's/^containers=//p' status 2>/dev/null); do
+csv=$(ls -t "$(of work)"/run/*/soak.csv 2>/dev/null | head -1)
+# The file's time is that of its last comparison (or of its header, written
+# at the start); the header is not one.
+[ -n "$csv" ] && echo "csv_mtime $(stat -c %Y "$csv")" && tail -1 "$csv" | grep -v '^time,' | sed 's/^/last_look /'
+for c in $(of containers); do
   echo "container $c $(sudo -n docker inspect -f '{{{{.State.Status}}}}' "$c" 2>/dev/null || echo missing)"
 done
 tail -3 soak.log 2>/dev/null | sed 's/^/log /'
 grep -m1 -A12 'FAILED' soak.log 2>/dev/null | cut -c1-300 | sed 's/^/failure /'
+true
 """
 
 
@@ -91,131 +99,149 @@ def probe(host, folder):
     return seen
 
 
-def rounds_of(st):
-    """(round, rounds, passed rounds) from a status; a status written
-    before rounds existed is one round."""
-    rounds = int(st.get("rounds", "1"))
-    passed = int(st.get("passed_rounds", "1" if st.get("state") == "passed" else "0"))
-    return int(st.get("round", "1")), rounds, passed
+def moment(text):
+    return datetime.datetime.fromisoformat(text).timestamp()
 
 
-def judge(seen, stall_hours):
-    """(state, one line saying why) for what probe() saw."""
+def judge(seen, stall_hours, start_minutes):
+    """(state, one line saying why, whether the soak said so itself) for
+    what probe() saw. What it did not say itself may be a round caught at
+    its start or its end, and is looked at again."""
     if "nodir" in seen:
-        return "failed", "the soak's folder is gone"
+        return "failed", "the soak's folder is gone", False
     st = seen["status"]
     state = st.get("state")
-    k, n, _ = rounds_of(st)
-    which = "round %d of %d" % (k, n)
+    if state not in ("running", "passed", "failed"):
+        return "failed", "no status file (state %r)" % state, False
+    which = "round %s of %s (seed %s)" % (st["round"], st["rounds"], st["seed"])
     if state == "passed":
-        return "passed", "the soak passed (%d of %d rounds): exit 0 at %s" % (n, n, st.get("finished", "?"))
+        return "passed", "the soak passed (%s of %s rounds): exit 0 at %s" % (
+            st["passed_rounds"], st["rounds"], st["finished"]), True
     if state == "failed":
-        return "failed", "%s ended with exit %s at %s" % (which, st.get("exit", "?"), st.get("finished", "?"))
-    if state != "running":
-        return "failed", "no status file (state %r)" % state
+        return "failed", "%s ended with exit %s at %s" % (which, st["exit"], st["finished"]), True
     if seen.get("alive") != "yes":
-        return "failed", "the status says running, but its launcher (pid %s) is gone" % st.get("pid", "?")
-    gone = [c for c, s in seen["containers"].items() if s == "missing"]
-    if gone:
-        return "failed", "a container of the run is missing: %s" % ", ".join(gone)
+        return "failed", "the status says running, but its launcher (pid %s) is gone" % st["pid"], False
     now = int(seen["now"])
-    started = int(datetime.datetime.fromisoformat(st.get("round_started", st["started"])).timestamp())
-    last = max(int(seen.get("csv_mtime", started)), started)
+    began = moment(st["round_started"])
+    gone = [c for c, s in seen["containers"].items() if s == "missing"]
+    if gone and now - began > start_minutes * 60:
+        return "failed", "a container of the run is missing: %s" % ", ".join(gone), False
+    last = max(int(seen.get("csv_mtime", 0)), began)
     if now - last > stall_hours * 3600:
-        return "failed", "no round for %.1f hours (last: %s)" % (
-            (now - last) / 3600, seen.get("last_round", "none yet"))
-    return "running", "%s running until %s; last hour %s" % (which, st.get("ends", "?"),
-                                                              seen.get("last_round", "none yet"))
+        return "failed", "no comparison for %.1f hours (last: %s)" % (
+            (now - last) / 3600, seen.get("last_look", "none yet")), False
+    return "running", "%s running until %s; last comparison %s" % (
+        which, st["ends"], seen.get("last_look", "none yet")), True
 
 
-def send(args, level, head, lines):
-    """One mail through the server's ops mail path (as the backup alerts)."""
-    if args.mail_lib not in sys.path:
-        sys.path.insert(0, args.mail_lib)
-    mail_sender = importlib.import_module("mail_sender")
-    mail_layout = importlib.import_module("mail_layout")
-    common = importlib.import_module("mail_settings")
-    with open(args.mail_env) as f:
-        for line in f:
-            k, sep, v = line.strip().partition("=")
-            if sep and k.startswith("SMTP_"):
-                os.environ[k] = v.strip().strip('"').strip("'")
-    check = mail_layout.Check(level, head, lines=lines)
-    mail = mail_layout.build([check], title="Sync soak on the bench machine", about=head, show_all=False,
-                         note="hearth-sync tools/e2e/soak-run.sh; state in ~/sync-soak/status and soak.log there.")
-    mail_sender.send_email(common.FAILURE_TO, mail)
+def look(args):
+    """What probe() and judge() say, a second time where the first is not
+    to be believed alone: (seen, state, why); seen None: no answer."""
+    for again in (True, False):
+        seen = probe(args.host, args.dir)
+        if seen is None:
+            return None, None, None
+        state, why, said = judge(seen, args.stall_hours, args.start_minutes)
+        if said or not again:
+            return seen, state, why
+        time.sleep(args.recheck_seconds)
 
 
-def main():
+def send(command, level, subject, lines):
+    """One mail; raises when it was not handed over."""
+    subprocess.run([*shlex.split(command), level, subject], input="\n".join(lines) + "\n",
+                   text=True, check=True, timeout=300)
+
+
+def write_whole(path, text):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        f.write(text)
+    os.replace(path + ".tmp", path)
+
+
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--host", required=True, help="ssh destination of the test machine")
     p.add_argument("--dir", required=True, help="the soak's folder there (soak-run.sh's DIR)")
     p.add_argument("--state", required=True, help="this watcher's own memory (JSON)")
-    p.add_argument("--marker", required=True, help="one line with the state seen, for the coordinator")
-    p.add_argument("--mail-lib", required=True, help="folder with mail_sender, mail_layout, mail_settings")
-    p.add_argument("--mail-env", required=True, help="env file with the SMTP_ settings")
+    p.add_argument("--marker", required=True, help="one line with the state seen, for whoever looks")
+    p.add_argument("--mail-command", required=True,
+                   help="the program that sends a mail: COMMAND LEVEL SUBJECT, the text on its input")
     p.add_argument("--stall-hours", type=float, default=3.0,
-                   help="hours without a new round before the soak counts as stalled")
+                   help="hours without a new comparison before the soak counts as stalled")
     p.add_argument("--unreachable-hours", type=float, default=6.0,
                    help="hours the machine may not answer before that is mailed")
-    args = p.parse_args()
+    p.add_argument("--start-minutes", type=float, default=30.0,
+                   help="how long after a round's start a container may still be missing")
+    p.add_argument("--recheck-seconds", type=float, default=300.0,
+                   help="how long to wait before a second look at what the soak did not say itself")
+    args = p.parse_args(argv)
 
     try:
         with open(args.state) as f:
-            mem = json.load(f)
+            old = json.load(f)
     except (OSError, ValueError):
-        mem = {}
+        old = {}
+    mem = dict(old)
+    seen, state, why = look(args)
     now = datetime.datetime.now().astimezone()
-    seen = probe(args.host, args.dir)
+    lines = []
     if seen is None:
-        since = mem.get("unreachable_since") or now.isoformat()
-        mem["unreachable_since"] = since
-        hours = (now - datetime.datetime.fromisoformat(since)).total_seconds() / 3600
-        state, why = ("unreachable", "the test machine has not answered for %.1f hours" % hours)
+        old["unreachable_since"] = mem["unreachable_since"] = old.get("unreachable_since") or now.isoformat()
+        hours = (now.timestamp() - moment(mem["unreachable_since"])) / 3600
         if hours < args.unreachable_hours:
             state = mem.get("state", "unknown")
             why = "no answer for %.1f hours; %s when last seen" % (hours, state)
-        lines = []
+        else:
+            state, why = "unreachable", "the test machine has not answered for %.1f hours" % hours
     else:
+        old.pop("unreachable_since", None)
         mem.pop("unreachable_since", None)
-        state, why = judge(seen, args.stall_hours)
-        lines = ["started %s, ends %s" % (seen["status"].get("started", "?"), seen["status"].get("ends", "?")),
-                 "server %s, client %s" % (seen["status"].get("server", "?"), seen["status"].get("client", "?")),
+        st = seen["status"]
+        lines = ["started %s, ends %s" % (st.get("started", "?"), st.get("ends", "?")),
+                 "server %s, client %s" % (st.get("server", "?"), st.get("client", "?")),
+                 "folder %s, seed %s" % (st.get("series", "?"), st.get("seed", "?")),
                  *("container %s: %s" % kv for kv in seen["containers"].items()),
                  *seen["log"]]
         if state == "failed" and seen["failure"]:
             lines += ["the first failure in the round's log:", *seen["failure"]]
-    run = (seen or {}).get("status", {}).get("started", mem.get("run"))
 
-    tmp = args.marker + ".tmp"
-    with open(tmp, "w") as f:
-        f.write("%s %s: %s\n" % (now.strftime("%Y-%m-%d %H:%M %Z"), state, why))
-    os.replace(tmp, args.marker)
-
-    # A mail when the state changes for the worse or the run ends, once
-    # per run and state; a new run (another start time) starts afresh.
-    if state in ("failed", "unreachable", "passed") and (mem.get("mailed"), mem.get("run")) != (state, run):
-        level = "ok" if state == "passed" else "fail"
-        send(args, level, why, lines)
-        mem["mailed"] = state
-    if state == "running":
-        mem.pop("mailed", None)
-    # A round that passed while the series goes on: one mail for each.
-    if seen is not None and "nodir" not in seen:
-        k, n, passed = rounds_of(seen["status"])
-        if mem.get("run") != run:
-            mem["passed_rounds"] = 0
+    # One mail when the state changes for the worse or the series ends,
+    # once for each series and state; and one for each round that passed
+    # while the series goes on.
+    mails = []
+    run = seen["status"].get("started") if seen else mem.get("run")
+    if run != mem.get("run"):
+        mem.update(run=run, passed_rounds=0, mailed=None)
+    if state in ("failed", "unreachable", "passed"):
+        if mem.get("mailed") != state:
+            mails.append(("ok" if state == "passed" else "fail", why))
+            mem["mailed"] = state
+    elif seen:
+        mem["mailed"] = None
+    if seen and "passed_rounds" in seen["status"]:
+        passed = int(seen["status"]["passed_rounds"])
         if state == "running" and passed > mem.get("passed_rounds", 0):
-            send(args, "ok", "round %d of %d of the soak passed; round %d runs until %s" % (
-                passed, n, k, seen["status"].get("ends", "?")), lines)
+            mails.append(("ok", "round %d of %s of the soak passed; %s" % (
+                passed, seen["status"]["rounds"], why)))
         mem["passed_rounds"] = passed
-    mem["state"], mem["run"] = state, run
-    os.makedirs(os.path.dirname(os.path.abspath(args.state)), exist_ok=True)
-    with open(args.state + ".tmp", "w") as f:
-        json.dump(mem, f)
-    os.replace(args.state + ".tmp", args.state)
+    mem["state"] = state
+
+    unsent = None
+    try:
+        for level, subject in mails:
+            send(args.mail_command, level, subject, lines)
+    except (OSError, subprocess.SubprocessError) as e:
+        # Not mailed: what is remembered stays as it was, so the next look
+        # finds the same news and sends it.
+        unsent, mem = e, old
+        why += " (MAIL NOT SENT: %s)" % str(e)[:200]
+    write_whole(args.marker, "%s %s: %s\n" % (now.strftime("%Y-%m-%d %H:%M %Z"), state, why))
+    write_whole(args.state, json.dumps(mem))
     print("%s: %s" % (state, why))
+    return 1 if unsent else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,0 +1,12 @@
+# Example: the hourly look at a soak (soak-watch.py, copied to
+# /usr/local/sbin/sync-soak-watch). The words in capitals are the
+# installation's own.
+[Unit]
+Description=Look at the sync soak and mail when it stops
+After=network-online.target
+# A look that failed, a mail that could not be sent included.
+OnFailure=FAILURE-UNIT
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/sync-soak-watch --host USER@TEST-MACHINE --dir SOAK-FOLDER --state /var/lib/sync-soak-watch/state.json --marker MARKER-FILE --mail-command SEND-PROGRAM

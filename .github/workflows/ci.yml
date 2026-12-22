@@ -23,6 +23,9 @@ jobs:
       - name: No file over 5 MB
         if: matrix.os == 'ubuntu-latest'
         run: tools/check-large-files.sh
+      - name: The soak's tools
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 tools/e2e/soak_tools_test.py
       - name: Toolchain
         run: rustup show active-toolchain
       - name: Formatting

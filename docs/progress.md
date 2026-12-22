@@ -2,6 +2,32 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-22: the soak's tools after their review (branch soak-rounds)
+
+The branch was rewritten before any merge: an address, a login, paths of
+one installation and the names of its mail modules were in soak-watch.py
+and in this file. They are arguments and placeholders now, and the mail
+goes through a program named by `--mail-command`.
+
+- soak-run.sh: one series at a time in a folder (a lock); each series and
+  each round has a folder of its own, so no evidence is written over; the
+  running round's log is linked from its start; TERM is handed on to the
+  round; HOURS is checked; every round has its own seed, written down
+  (before, every round ran with seed 1: the same choices each time).
+- with-hearth.sh and the script's second machine: containers are removed
+  by the id they were made with, never by name.
+- soak-watch.py: what the soak did not say itself is looked at twice, and
+  containers are not asked for in a round's first half hour, so no false
+  mail at a round's start or end; the mail goes before the marker, and one
+  that cannot be sent fails the look and is sent by the next.
+- sync_e2e.py: the soak uses folder names again at once (`reuse_names`),
+  the acts that a watcher going by paths loses folders over
+  (branch watch-folder-renamed-above).
+- tools/e2e/soak_tools_test.py, run by CI.
+
+Not run yet: a soak with the new acts. A short round (HOURS 0.5) in a
+folder of its own comes before the next series.
+
 ## 2026-12-22: the soak in 24-hour rounds (branch soak-rounds, on soak-guard)
 
 Maintainer, 2026-12-22: the soak runs 24 hours at a time, several times,

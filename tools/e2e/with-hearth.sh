@@ -5,8 +5,10 @@
 # Runs COMMAND against a throwaway Hearth server: built from the committed
 # HEAD of the Hearth checkout given, on its own Postgres and Valkey
 # containers, with one account made for the run. Everything it made is
-# removed when COMMAND ends: the two containers (by their exact names),
-# the server process and its folder.
+# removed when COMMAND ends: the two containers (by the ids they were
+# made with, never by name: a name may be another run's), the server
+# process and its folder. TERM, INT or HUP is handed on to COMMAND, which
+# is waited for, and then the same is removed.
 #
 # The second form only builds the server program, to PROGRAM, and notes
 # the commit it was built from in PROGRAM.commit. With
@@ -78,13 +80,29 @@ else
   pg=hs-e2e-pg-$$ kv=hs-e2e-kv-$$
   labels=()
 fi
-pid=
+pid= child= made=()
 cleanup() {
+  trap '' TERM INT HUP
   [ -n "$pid" ] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null
-  docker rm -f "$pg" "$kv" >/dev/null 2>&1 || true
+  [ "${#made[@]}" = 0 ] || docker rm -f "${made[@]}" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
+stop() {
+  # Before COMMAND runs there is nobody to tell: what was made goes.
+  [ -n "$child" ] || exit 143
+  kill -TERM "$child" 2>/dev/null || true
+}
+trap stop TERM INT HUP
+# Makes a container under a name nothing has, notes its id for the end,
+# and starts it: `docker_up NAME ARGS...`. A name in use fails the run and
+# leaves the container that has it alone.
+docker_up() {
+  local id
+  id=$(docker create --name "$@")
+  made+=("$id")
+  docker start "$id" >/dev/null
+}
 
 if [ -n "${HEARTH_E2E_PREBUILT:-}" ]; then
   built_from=$(cat "$HEARTH_E2E_PREBUILT.commit")
@@ -98,12 +116,12 @@ else
 fi
 
 pass=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
-docker run -d --name "$pg" "${labels[@]}" -e POSTGRES_PASSWORD="$pass" -e POSTGRES_DB=hearth -p 127.0.0.1::5432 \
+docker_up "$pg" "${labels[@]}" -e POSTGRES_PASSWORD="$pass" -e POSTGRES_DB=hearth -p 127.0.0.1::5432 \
   --tmpfs /var/lib/postgresql --shm-size 256m \
   -v "$work/src/deploy/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro" \
   postgres:18.6-alpine postgres -c config_file=/etc/postgresql/postgresql.conf \
-  -c shared_buffers=128MB >/dev/null
-docker run -d --name "$kv" "${labels[@]}" -p 127.0.0.1::6379 valkey/valkey:9.1.2-alpine >/dev/null
+  -c shared_buffers=128MB
+docker_up "$kv" "${labels[@]}" -p 127.0.0.1::6379 valkey/valkey:9.1.2-alpine
 pgport=$(docker port "$pg" 5432/tcp | head -1 | sed 's/.*://')
 kvport=$(docker port "$kv" 6379/tcp | head -1 | sed 's/.*://')
 until docker exec "$pg" pg_isready -q -U postgres -d hearth 2>/dev/null; do sleep 0.5; done
@@ -134,7 +152,17 @@ export HEARTH_E2E_URL="http://localhost:$port" HEARTH_E2E_USER=synce2e
 export HEARTH_E2E_PASSWORD_FILE="$work/password" HEARTH_E2E_SERVER="$work/hearth"
 export HEARTH_E2E_FILES="$work/files"
 status=0
-"$@" || status=$?
+# In the background and waited for, so that a signal is handed on at once
+# (the shell runs a trap only between foreground commands). A signal ends
+# a wait early: wait again until COMMAND is gone.
+"$@" <&0 &
+child=$!
+wait "$child" || status=$?
+while kill -0 "$child" 2>/dev/null; do
+  status=0
+  wait "$child" || status=$?
+done
+child=
 if [ "$status" != 0 ]; then
   echo "--- the server's log (last lines) ---" >&2
   tail -40 "$work/server.log" >&2

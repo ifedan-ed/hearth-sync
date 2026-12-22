@@ -36,27 +36,37 @@ and which lets the `large` stage count the bytes sent.
 
 The soak runs through `soak-run.sh DIR HOURS PEER_IMAGE [ROUNDS]` on the
 test machine (DIR holds the built server and client and a copy of this
-folder; see the script's head). With `HEARTH_E2E_NAME` (soak-run.sh sets
-it to DIR's name) the run's containers are `NAME-pg`, `NAME-kv` and
-`NAME-b`, labelled `hearth.keep=NAME`, instead of names with a process
-id that look like leftovers: the soak of 2026-12-10 was lost after two
-days to a clean-up that took its containers for those. `DIR/status`
-says whether it is running, passed or failed, with its planned end.
-Since 2026-12-22 (Maintainer) it runs as rounds of 24 hours, three in a row,
-each from a fresh start, instead of one 7-day run:
+folder; see the script's head), as rounds of 24 hours in a row, each from
+a fresh start and with a random seed of its own:
 `setsid nohup DIR/e2e/soak-run.sh DIR 24 PEER_IMAGE 3 </dev/null >/dev/null 2>&1 &`.
-A failed round ends the series and keeps its folder (`DIR/work-rK`) and
-log (`DIR/soak-rK.log`).
+Each start is a series with its own folder, `DIR/series-TIME` (a round's
+folder, log and CSV); nothing of an earlier series is touched, and a
+second start while one runs is refused. A failed round ends the series and
+keeps its folder. `DIR/status` says whether the series runs, passed or
+failed, the round, its seed and its planned end; `DIR/soak.log` is the
+running round's log; `DIR/results.txt` has a line for each start and end.
+`SOAK_SEED=N` with one round makes a round's random choices again. The
+containers are named after DIR and labelled `hearth.keep` (an earlier soak
+was lost to a clean-up that took them for leftovers), and a run removes
+only those it made. A TERM to the launcher ends the round in good order.
 
-`soak-watch.py` runs on the coordinator's server every hour (the
-`sync-soak-watch` timer) and reads that status over ssh. It mails once,
-the way the server's backup alerts are sent, when the soak fails, its
-launcher dies, no round comes for three hours, a container of the run
-goes missing or the machine stays silent for six hours (with the first
-lines of the failure from the round's log); once for each round that
-passes; and once when every round has passed. The marker names the
-round (round K of N). The state it last saw is in
-`MARKER-FILE`.
+Besides the ordinary changes the soak uses folder names again at once
+(`Run.reuse_names`): folders made in turn under one working name, a tree
+replaced by its next version, two folders swapped, one moved out with
+another taking its name, a link or a file left where a folder was; and
+writes into what was made there only later, so a folder the client does
+not watch shows at the next comparison.
+
+`soak-watch.py` runs every hour on a machine that is always on and reads
+that status over ssh. It mails once, through the program it is given
+(`--mail-command`), when the soak fails (with the first lines of the
+failure), its launcher dies, no comparison comes for three hours, a
+container goes missing or the machine stays silent for six hours; once
+for each round that passes; and once at the end. A mail that cannot be
+sent fails the look (`OnFailure=` in the service) and is sent by the next.
+`soak-watch.service` and `soak-watch.timer` are the example units.
+`soak_tools_test.py` tests all of this with stand-ins for docker, ssh and
+the server.
 
 When the client's mass-change guard asks before many files are removed
 or overwritten at once, the script approves, as the person would, only

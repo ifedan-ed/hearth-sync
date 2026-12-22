@@ -582,6 +582,9 @@ class DockerDevice(Device):
         os.chmod(self.home, 0o700)
         self.log_path = os.path.join(self.home, "run.log")
         self.reboots = 0
+        # The container's id once this run has made it: only that one is
+        # ever removed. Its name may be another run's.
+        self.made = None
 
     def docker(self, *args, check=True, timeout=330, **kw):
         r = subprocess.run(["sudo", "-n", "docker", *args], capture_output=True, text=True,
@@ -593,20 +596,22 @@ class DockerDevice(Device):
     def machine_up(self):
         """Starts the machine (the container), once, or again after a
         kill."""
-        r = self.docker("inspect", "-f", "{{.State.Running}}", self.container, check=False)
-        if r.returncode == 0 and r.stdout.strip() == "true":
-            return
-        if r.returncode == 0:
-            self.docker("start", self.container)
+        if self.made:
+            r = self.docker("inspect", "-f", "{{.State.Running}}", self.made)
+            if r.stdout.strip() != "true":
+                self.docker("start", self.made)
             return
         if not os.path.isdir(self.root):
             os.mkdir(self.root)
         mounts = []
         for path, ro in ((self.root, ""), (self.home, ""), (self.binary, ":ro")):
             mounts += ["-v", "%s:%s%s" % (path, path, ro)]
-        self.docker("run", "-d", "--name", self.container, *self.labels, "--network", "host",
-                    "--user", "%d:%d" % (os.getuid(), os.getgid()), "-e", "HOME=/tmp",
-                    *mounts, "--entrypoint", "sleep", self.image, "infinity")
+        # Fails where the name is taken.
+        r = self.docker("create", "--name", self.container, *self.labels, "--network", "host",
+                        "--user", "%d:%d" % (os.getuid(), os.getgid()), "-e", "HOME=/tmp",
+                        *mounts, "--entrypoint", "sleep", self.image, "infinity")
+        self.made = r.stdout.split()[-1]
+        self.docker("start", self.made)
 
     def exec_args(self, *args, interactive=False, detach=False):
         """`docker exec` of a command in the machine, with the client's
@@ -616,7 +621,7 @@ class DockerDevice(Device):
             if k in self.env:
                 env += ["-e", "%s=%s" % (k, self.env[k])]
         flags = (["-i"] if interactive else []) + (["-d"] if detach else [])
-        return ["sudo", "-n", "docker", "exec", *flags, *env, self.container, *args]
+        return ["sudo", "-n", "docker", "exec", *flags, *env, self.made or self.container, *args]
 
     def cmd(self, *args, check=True, timeout=330):
         r = subprocess.run(self.exec_args(self.binary, "--home", self.home, *args),
@@ -672,8 +677,8 @@ class DockerDevice(Device):
     def kill(self):
         """The machine goes down at once and comes back: every process
         killed (SIGKILL to the container), the container started again."""
-        self.docker("kill", "-s", "KILL", self.container, check=False)
-        self.docker("start", self.container)
+        self.docker("kill", "-s", "KILL", self.made, check=False)
+        self.docker("start", self.made)
         self.reboots += 1
 
     def stop(self):
@@ -700,7 +705,8 @@ class DockerDevice(Device):
         return -1
 
     def remove_machine(self):
-        self.docker("rm", "-f", self.container, check=False)
+        if self.made:
+            self.docker("rm", "-f", self.made, check=False)
 
 
 # ----- the run -----------------------------------------------------------
@@ -744,6 +750,10 @@ class Run:
         self.conflicts_seen = {}
         self.serial = 0
         self.first_settle = True
+        # Folders `reuse_names` made, to be written into at its next turn,
+        # and how often it did each of its acts.
+        self.write_later = []
+        self.reused = {}
         # With --faults-in-groups: how many faults of each kind were made
         # with a grouped request under way.
         self.faults_in_groups = {}
@@ -888,6 +898,102 @@ class Run:
                     "%s: something the script wrote under %s and did not remove is gone from "
                     "the device that wrote it: %s" % (device.name, top, e)
                 )
+
+    def reuse_names(self, device, top):
+        """One of the ways a person's programs use a folder's name again at
+        once: what they make under a path a moment before the path leads
+        elsewhere. A watcher that goes by paths loses such a folder, and
+        what is written in it later is not seen. So each act leaves its new
+        folders in `write_later`, and the next one first writes into them
+        (seconds to a minute later, in the soak), when only a watch on the
+        very folder can tell. Every act is in the record like `churn`'s."""
+        due, self.write_later = self.write_later, []
+        for d, rel in due:
+            if d is device and nfc(rel) in self.expected.under(top)[1]:
+                self.write(d, os.path.join(rel, self.name() + ".dat"))
+            elif d is not device:
+                self.write_later.append((d, rel))
+        folders = self.expected.under(top)[1]
+        below = folders[1:]
+        how = self.rng.choice(["working-name", "next-version", "link", "file", "swap", "moved-out"])
+        try:
+            if how == "working-name":
+                # A folder made under a working name and renamed when it
+                # is done, the next one under the same name, and so on.
+                parent = self.rng.choice(folders)
+                work = os.path.join(parent, self.name())
+                for _ in range(self.rng.randrange(1, 4)):
+                    self.mkdir(device, work)
+                    done = os.path.join(parent, self.name())
+                    self.rename(device, work, done)
+                    self.write_later.append((device, done))
+                self.mkdir(device, work)
+                self.write_later.append((device, work))
+            elif how == "next-version":
+                # A tree replaced by its next version, both with the same
+                # folders inside, one of them made at the last moment.
+                parent = self.rng.choice(folders)
+                live, staged, old = (os.path.join(parent, self.name()) for _ in range(3))
+                self.mkdir(device, os.path.join(live, "sub"))
+                self.write(device, os.path.join(staged, "sub", "new", self.name() + ".dat"))
+                time.sleep(self.rng.uniform(0, 3))
+                self.mkdir(device, os.path.join(live, "sub", "new"))
+                self.rename(device, live, old)
+                self.rename(device, staged, live)
+                for version in (old, live):
+                    self.write_later.append((device, os.path.join(version, "sub", "new")))
+            elif how in ("link", "file") and below:
+                # A folder renamed just after one was made in it, and a
+                # link to it, or a file, left at its old name.
+                src = self.rng.choice(below)
+                made, dst = self.name(), os.path.join(os.path.dirname(src), self.name())
+                self.mkdir(device, os.path.join(src, made))
+                self.rename(device, src, dst)
+                if how == "link":
+                    os.symlink(os.path.basename(dst), os.path.join(device.root, src))
+                    self.act(device, "link", src, dst)
+                else:
+                    self.write(device, src)
+                self.write_later.append((device, os.path.join(dst, made)))
+            elif how in ("swap", "moved-out") and len(below) > 1:
+                one, other = self.rng.sample(below, 2)
+                if (one + os.sep).startswith(other + os.sep) or (other + os.sep).startswith(one + os.sep):
+                    return
+                if how == "swap":
+                    aside = os.path.join(os.path.dirname(one), self.name())
+                    made = self.name()
+                    self.mkdir(device, os.path.join(one, made))
+                    self.rename(device, one, aside)
+                    self.rename(device, other, one)
+                    self.rename(device, aside, other)
+                    self.write_later += [(device, one), (device, os.path.join(other, made))]
+                else:
+                    # Out of the synced folder, and another in its place.
+                    out = os.path.join(self.work, "moved-out-%d" % self.serial)
+                    os.rename(os.path.join(device.root, one), out)
+                    self.act(device, "move out of the synced folder", one)
+                    self.expected.removed_tree(one)
+                    self.rename(device, other, one)
+                    shutil.rmtree(out)
+                    self.write_later.append((device, one))
+            else:
+                return
+        except FileNotFoundError as e:
+            self.act(device, "FAILED: %s" % e)
+            raise Failure("%s: something the script made under %s and did not remove is gone from "
+                          "the device that made it: %s" % (device.name, top, e))
+        self.reused[how] = self.reused.get(how, 0) + 1
+
+    def remove_links(self, device, top):
+        """Takes away the links `reuse_names` left under `top`. A link is
+        listed as not synced, which is right and not what a comparison
+        checks."""
+        for base, dirs, names in os.walk(os.path.join(device.root, top)):
+            for n in dirs + names:
+                path = os.path.join(base, n)
+                if os.path.islink(path):
+                    os.unlink(path)
+                    self.act(device, "remove link", os.path.relpath(path, device.root))
 
     # -- checks --
 
@@ -1234,7 +1340,8 @@ class Run:
     def stage_soak(self, a, b, relay_a, relay_b):
         """Continuous random changes on both devices (b on a second machine
         with --peer-image) for `--soak-hours`, with cuts of either line,
-        kills of a and reboots of b at random; every `--soak-period`
+        kills of a and reboots of b at random, and names used again at
+        once (`reuse_names`); every `--soak-period`
         seconds both settle and are compared with the script's record, and
         each device's memory, file handles and database size are written
         to soak.csv in the run's folder. Any violation ends the soak
@@ -1245,8 +1352,8 @@ class Run:
         csv.write("time,round,a_rss_mib,a_fds,a_db_bytes,b_rss_mib,b_fds,b_db_bytes,faults\n")
         self.mkdir(a, "soak-a")
         self.mkdir(b, "soak-b")
-        log("soak: %.0f hours of changes on both machines, compared every %d s" % (
-            self.args.soak_hours, period))
+        log("soak: %.1f hours of changes on both machines, compared every %d s; seed %d" % (
+            self.args.soak_hours, period, self.args.seed))
         rounds = 0
         while time.time() < end:
             t = time.time()
@@ -1254,6 +1361,10 @@ class Run:
             while time.time() < min(t + period, end):
                 self.churn(a, "soak-a", self.rng.randrange(1, 20))
                 self.churn(b, "soak-b", self.rng.randrange(1, 20))
+                if self.rng.random() < 0.5:
+                    self.reuse_names(a, "soak-a")
+                if self.rng.random() < 0.5:
+                    self.reuse_names(b, "soak-b")
                 r = self.rng.random()
                 if r < 0.04:
                     self.rng.choice([relay_a, relay_b]).cut(self.rng.uniform(3, 60))
@@ -1269,13 +1380,16 @@ class Run:
                     b.start()
                     faults.append("reboot-b")
                 time.sleep(self.rng.uniform(5, 60))
+            self.remove_links(a, "soak-a")
+            self.remove_links(b, "soak-b")
             self.settle([a, b], timeout=self.args.settle_timeout)
             rounds += 1
             ha, hb = self.health(a), self.health(b)
             csv.write("%s,%d,%d,%d,%d,%d,%d,%d,%s\n" % (
                 time.strftime("%Y-%m-%dT%H:%M:%S"), rounds, *ha, *hb, "+".join(faults) or "-"))
-            log("soak: round %d equal to the script's record (%d files); a %s, b %s; faults %s" % (
-                rounds, len(self.expected.files), ha, hb, faults or "none"))
+            log("soak: round %d equal to the script's record (%d files); a %s, b %s; faults %s; "
+                "names used again %s" % (
+                    rounds, len(self.expected.files), ha, hb, faults or "none", self.reused))
         log("soak: passed: %d rounds over %.0f hours" % (rounds, self.args.soak_hours))
 
     # -- the big stage: phase 2's proof (Hearth's
