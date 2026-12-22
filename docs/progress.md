@@ -2,6 +2,48 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-22: the second reading's findings (branch watch-folder-renamed-above)
+
+A second reader read the entry below. Every finding held; F1 to F7 are
+done, with the reader's scenes and more. Not yet compiled or run when this
+was written: the runs are the coordinator's to start.
+
+- F1, F2, F4 (engine and host). No delete goes to Hearth on the watcher's
+  silence, nor on a scan that could not read everything.
+  `Event::PartlyUnwatched` became `Event::OnlyAFullScanConfirms`, told by
+  the client's host to every engine from its start, watcher or no watcher:
+  a missing item is confirmed gone only by a full scan begun after it went
+  missing. Such scans keep `Config::confirm_scan_gap_s` (60 s) from the end
+  of one to the start of the next. While any folder cannot be read, nothing
+  is confirmed gone by either rule: the item is held and listed `denied`,
+  naming the folder. The change-time comparison proposed below is not
+  built (ruled 2026-12-22).
+- F5 (engine, its own commit): an item whose name another took is held as
+  missing, not deleted (docs/decisions.md, 2026-12-06, item 6).
+- F3, F6, F7 (watcher): the note of a new folder brought by an exchange is
+  kept; "not a folder" or "a link" met on a stale path inside a walk is
+  looked at again (the entry below said this of every stale path; inside a
+  walk it was not so); a folder moved out no longer lifts the 500 ms limit
+  of one read. F7 has no test: it needs events faster than they are read
+  for half a second, which no test can promise.
+- Simulator: `fault watcher-miss-entered`, `fault scans-confirm`, a named
+  scene, and the workflow sim-trace.yml.
+
+What to expect of the simulator: the hold for an unread folder and F5
+change what every engine does, with or without the event, so runs with a
+denied folder or a name taken again may end otherwise. Each difference is
+to be classed. The reference model's rule for an item gone while a folder
+cannot be read is its author's to write; it is not touched here. The
+generated sets still run an engine without `scans-confirm`, which is not
+what the client runs: to be turned on for them once these differences are
+classed.
+
+Known limit: an item moved twice during the very scan that decides it,
+each time into a folder the scan has already read, is not found by it.
+
+Seed 20427 and the seven others: not touched until their logs are read
+(sim-trace.yml).
+
 ## 2026-12-22: the watcher's other gaps (branch watch-folder-renamed-above)
 
 An independent reading of the fix below found that a folder could still
@@ -19,7 +61,8 @@ the public watcher, the others in watch.rs on its state):
 
 - a place is looked at before it is given up for its age;
 - "not a folder" and "a link" on the way are looked at again like
-  "nothing there" (a file or a link at the old name above);
+  "nothing there" (a file or a link at the old name above; for a folder
+  met inside a walk only since the entry above);
 - a refusal met on a stale path is not told as `Unwatched`;
 - a place ends with its folder's removal or departure, is looked at again
   at most once in `Timing::quiet`, and 10,000 are kept at most (more: one
@@ -57,8 +100,8 @@ failed, of a crate not changed here
 the order in which two overlapping requests arrive for granted). macOS:
 the lints pass, the tests had not ended when this was written.
 
-Open: a folder that is unwatched without the watcher knowing. Proposed,
-not built, because it changes the disk calls of every run with a delete
+Open then, closed by the entry above in another way: a folder that is
+unwatched without the watcher knowing. Proposed, not built, because it changes the disk calls of every run with a delete
 (every armed fault moves, so the simulator's lists are to be classed
 again) and needs its own review: before the quiet rule confirms an item
 gone, compare each known folder's change and modification times with
