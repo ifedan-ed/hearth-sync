@@ -163,10 +163,10 @@ fn parked_folder(w: &World) -> Option<String> {
 
 /// N2: two folders trade names on Hearth, and the device follows by way
 /// of a moving name. While one of them stands under it the person moves a
-/// file into it, and a full scan begun after that skips it. The scan has
-/// not read every folder: nothing is confirmed gone by it.
+/// file into it, and a full scan begun after that skips it. The scan did
+/// not see the file: it is looked for in the folder it skipped.
 #[test]
-fn n2_a_folder_skipped_under_a_moving_name_counts_as_unread() {
+fn n2_a_folder_skipped_under_a_moving_name_is_looked_through() {
     for told in [true, false] {
         let (mut w, mut e) = synced(
             61_111,
@@ -216,6 +216,47 @@ fn n2_a_folder_skipped_under_a_moving_name_counts_as_unread() {
             w.remote.id_at(&["B", "x.txt"]),
         ];
         assert!(now.contains(&id), "told {told}: {now:?}, was {id:?}");
+        assert_empty(&e.observe().expect("observable").problems);
+        assert_converged(&w, &e);
+    }
+}
+
+/// While one of the two stands under a moving name, the person deletes the
+/// folder whose name it is to take. The parked folder waits for that one to
+/// be confirmed gone, and that needs a scan, which cannot read the parked
+/// folder: it looks through it instead, so neither waits for the other.
+#[test]
+fn a_parked_folder_does_not_wait_for_an_item_that_waits_for_it() {
+    for told in [true, false] {
+        let (mut w, mut e) = synced(
+            61_112,
+            VolumeRules::LINUX,
+            &[
+                (&["A", "a.txt"], b"a"),
+                (&["B", "b.txt"], b"b"),
+                (&["W", "keep.txt"], b"keep"),
+            ],
+        );
+        if told {
+            e.notify(Event::OnlyAFullScanConfirms);
+            settle(&mut w, &mut e);
+        }
+        w.remote.client_move(&["A"], &["C"]);
+        w.remote.client_move(&["B"], &["A"]);
+        w.remote.client_move(&["C"], &["B"]);
+        e.notify(Event::RemoteHint);
+        let mut steps = 0;
+        while parked_folder(&w).is_none() {
+            let _ = step_or_wake(&mut w, &mut e);
+            steps += 1;
+            assert!(steps < BOUND, "neither was parked");
+        }
+        let left = ["A", "B"].into_iter().find(|f| w.fs.exists(&[f]));
+        let left = left.expect("the other is still at its name");
+        w.fs.remove(&[left]);
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        settle(&mut w, &mut e);
+        assert_eq!(parked_folder(&w), None, "told {told}: it has its place");
         assert_empty(&e.observe().expect("observable").problems);
         assert_converged(&w, &e);
     }

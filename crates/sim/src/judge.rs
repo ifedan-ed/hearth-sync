@@ -3501,6 +3501,13 @@ fn held_for_a_reason(
     let Some(stands) = stands.map(LocalPath::display) else {
         return false;
     };
+    // In a folder the engine has on its way between two places.
+    if stands
+        .split('/')
+        .any(hearth_sync_core::names::is_moving_name)
+    {
+        return true;
+    }
     f.obs.problems.iter().any(|q| {
         q.node.is_none()
             && matches!(

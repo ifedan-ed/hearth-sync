@@ -22,8 +22,11 @@ After the second reading of the watcher's branch. Ruled the same day.
 - These hold deletes the device would send. A change of Hearth's to a held
   item is not refused (R55): it is carried out as soon as the device knows
   where the item is, and the listing says so meanwhile.
-- A folder skipped because the engine has it under a moving name counts as
-  not read.
+- A folder skipped because the engine has it under a moving name is looked
+  through for the missing items instead. Counted as not read, as first
+  ruled, it could wait for a deleted item to give up a name while that
+  item's delete waited for the folder, both for good. A confirming scan is
+  not begun while such a folder is about to go on.
 - When a hold ends, the scan that missed the item proves nothing: it was
   where no scan sees. A new full scan decides (the third reading, G1).
 - While the confirming scan walks, files' transfers go on and nothing else:

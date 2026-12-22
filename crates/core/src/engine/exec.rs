@@ -4862,6 +4862,11 @@ impl<S: Store> Engine<S> {
                 // did in it under its old path (`moved`).
                 me.note_folder_moved_by_the_engine(&from, op.node);
             }
+            // One that takes a moving name is looked through by the scans
+            // from now on, not read (`scan::where_nothing_syncs`).
+            if l.kind == Kind::Folder && name.as_str().is_some_and(crate::names::is_moving_name) {
+                me.parked.insert(op.node);
+            }
             // A folder leaving a moving name was not read while it waited
             // there (`scan_folder`): it is read through now.
             if l.kind == Kind::Folder && l.name.as_str().is_some_and(crate::names::is_moving_name) {

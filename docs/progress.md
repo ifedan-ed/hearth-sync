@@ -28,6 +28,11 @@ Not yet compiled or run when this was written.
 - The gap between confirming scans grows with their length, and transfers
   go on during one. The measurement on a real disk:
   `host::scan_measure` (`SCAN_FILES`, run with `--ignored --nocapture`).
+- After the third reading, before the soak: the look for a transfer during a
+  confirming scan has a twentieth of the time when there is none; a
+  confirming scan waits for a folder on its way; a parked folder is looked
+  through, not counted as unread, which could stall it and a delete for
+  good (`a_parked_folder_does_not_wait_for_an_item_that_waits_for_it`).
 - The generated scenarios draw `watcher-miss-entered` for half of the
   `watcher-miss` faults.
 - The reference model knows an item held as missing by a reason of its own

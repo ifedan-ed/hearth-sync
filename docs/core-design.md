@@ -729,15 +729,14 @@ The condition. An item is confirmed gone when either holds:
 Neither holds while a folder could not be read (`Engine::unread`): the
 item may stand in it. The unread folders are read once more; while one
 still cannot be, the item is held and listed `denied`, naming that folder
-(`hold_missing`), and everything else syncs. A folder that a read skipped
-because it stood under one of the engine's moving names counts as not read
-(`Engine::parked`). A folder the person left out of sync does not count,
+(`hold_missing`), and everything else syncs. A folder the person left out of sync does not count,
 and `lost+found` at the root is ignored (`ignore::DEFAULT_RULES`): a folder
 nobody can read would otherwise hold every delete for good.
 
 Nor is an item confirmed gone that is found, by its identity, where no
 known folder is read: at a name listed by its path alone (not valid UTF-8,
-or a second spelling of a name there), or below a folder of such a name
+or a second spelling of a name there), below a folder of such a name, or
+below a folder the engine has under one of its moving names
 (`where_nothing_syncs`; ruled 2026-12-22). It is held and listed `denied`,
 with the place. Only it is held: other deletes go. It is looked for when a
 full scan ends and again when it falls due, at most `MOST_LOOKED_THROUGH`

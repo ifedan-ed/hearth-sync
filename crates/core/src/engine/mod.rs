@@ -411,8 +411,8 @@ pub struct Engine<S: Store> {
     /// Before this, the places where nothing syncs are not looked through
     /// again for missing items (`scan::hold_unplaced`).
     next_unplaced_look_ns: Option<i64>,
-    /// Folders the last read of them skipped, because they stood under one
-    /// of the engine's moving names: not read, like those in `unread`.
+    /// Folders under one of the engine's moving names: a read skips them,
+    /// and what is missing is looked for in them (`scan`).
     parked: BTreeSet<NodeId>,
     /// Full scans begun since the start, numbered from 1.
     full_scans_begun: u64,
@@ -936,10 +936,17 @@ impl<S: Store> Engine<S> {
             // long at most.
             let turn = self.operations_turn && now >= self.operations_after_ns;
             self.operations_turn = !turn;
-            if turn && self.transfer_work(env, now)? {
+            if turn {
+                let stepped = self.transfer_work(env, now)?;
                 let took = self.timeline.now(env.clock).saturating_sub(now).max(0);
-                self.operations_after_ns = now.saturating_add(took.saturating_mul(2));
-                return Ok(self.worked_otherwise());
+                // With no transfer among them, the look for one went over
+                // every operation that can run, thousands at times: then
+                // it has a twentieth of the time, not half.
+                let share = if stepped { 2 } else { 20 };
+                self.operations_after_ns = now.saturating_add(took.saturating_mul(share));
+                if stepped {
+                    return Ok(self.worked_otherwise());
+                }
             }
         }
         if self.root.is_some() && self.scan_work(env)? {

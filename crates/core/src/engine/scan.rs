@@ -55,8 +55,7 @@
 //! are read once more on the item's account, and while one still cannot
 //! be, the item is held, listed with the folder that is in the way
 //! (`hold_missing`). A delete that waits for a folder's rights is worth
-//! less than one that is wrong. The same for a folder a read skipped
-//! because the engine has it under one of its moving names (`parked`).
+//! less than one that is wrong.
 //! A folder that can never be read would hold every delete for good: the
 //! person ends that by leaving it out of sync (`left_out`), and
 //! `lost+found` at the root is ignored from the start (`ignore`).
@@ -69,6 +68,15 @@
 //! there by its identity, held and listed (`where_nothing_syncs`; ruled
 //! 2026-12-22). An ignored name is another matter: moved to one, the item
 //! left sync (R21).
+//!
+//! A folder that the engine has under one of its moving names (`parked`),
+//! on its way between two places, is not read by a scan either, and is
+//! looked through in the same way. It does not hold up the rest as an
+//! unread folder does: it may itself wait for a missing item, the one that
+//! has the name it is to take, and the two would wait for each other for
+//! good. And no scan is begun to confirm an item gone while such a folder
+//! is about to go on (`a_folder_is_about_to_move`): it would have to look
+//! through what a moment later it could read.
 //!
 //! A hold voids the proof a full scan had given (`Missing::held`). The
 //! scan missed the item because it stood, or may have stood, where the scan
@@ -445,8 +453,8 @@ impl<S: Store> Engine<S> {
             .min()
     }
 
-    /// Whether a folder pictured on the disk could not be read, or was
-    /// skipped under a moving name, and still waits to be read. A note of
+    /// Whether a folder pictured on the disk could not be read and still
+    /// waits to be, or is queued to be read. A note of
     /// one whose picture has gone since says nothing any more, and ends
     /// here: nothing would read it again. So does that of one the person
     /// has left out of sync, with its listing.
@@ -478,7 +486,7 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
-        Ok(!self.unread.is_empty() || !self.parked.is_empty() || !self.scan_queue.is_empty())
+        Ok(!self.unread.is_empty() || !self.scan_queue.is_empty())
     }
 
     /// Whether the person has left this folder, or one above it, out of
@@ -561,24 +569,15 @@ impl<S: Store> Engine<S> {
             }
             return Ok(true);
         }
-        let why = if let Some(&dir) = self.unread.keys().next() {
-            let at = view::local_path(&self.store, dir)?.map_or_default(|p| p.display());
-            format!(
-                "it may be in {at:?}, which cannot be read. Give this device the right to read \
-                 that folder. Leaving the folder out of sync ends the wait too, but if the item \
-                 is in it, it is then deleted on Hearth"
-            )
-        } else if let Some(&dir) = self.parked.first() {
-            // The step that has it under a moving name ends, and the
-            // folder is read then: nothing to say meanwhile.
-            if !self.store.ops_of_node(dir)?.is_empty() {
-                return Ok(false);
-            }
-            let at = view::local_path(&self.store, dir)?.map_or_default(|p| p.display());
-            format!("it may be in the folder now named {at:?}, which was not read")
-        } else {
+        let Some(&dir) = self.unread.keys().next() else {
             return Ok(false);
         };
+        let at = view::local_path(&self.store, dir)?.map_or_default(|p| p.display());
+        let why = format!(
+            "it may be in {at:?}, which cannot be read. Give this device the right to read that \
+             folder. Leaving the folder out of sync ends the wait too, but if the item is in it, \
+             it is then deleted on Hearth"
+        );
         self.list_held(due.iter().map(|n| (*n, why.clone())), now)
     }
 
@@ -637,11 +636,33 @@ impl<S: Store> Engine<S> {
         }
     }
 
-    /// Whether anything on the device is listed by its path alone, for a
-    /// name that does not sync.
-    fn something_never_syncs(&self) -> EngineResult<bool> {
+    /// Whether there is a place on the device that no scan reads and that is
+    /// looked through instead: one listed by its path alone, for a name that
+    /// does not sync, or a folder under a moving name.
+    fn something_is_not_scanned(&self) -> EngineResult<bool> {
         let listed = self.store.path_problems()?;
-        Ok(listed.iter().any(|p| never_syncs(p.kind)))
+        Ok(!self.parked.is_empty() || listed.iter().any(|p| never_syncs(p.kind)))
+    }
+
+    /// Whether a folder the engine is moving is to go on at the next steps:
+    /// one under a moving name with an operation that can run now, or that
+    /// waits to be planned; or one whose own move has been begun. Not one
+    /// that waits for something else, which may be the very item a scan is
+    /// to confirm.
+    fn a_folder_is_about_to_move(&self, now: i64) -> EngineResult<bool> {
+        for &dir in &self.parked {
+            let just_before = dir.0.checked_sub(1).map(NodeId);
+            let planned_next = self.store.dirty(just_before, 1)?.first() == Some(&dir);
+            let ops = self.store.ops_of_node(dir)?;
+            if planned_next || ops.iter().any(|o| o.runnable_at(now)) {
+                return Ok(true);
+            }
+        }
+        Ok(self.store.ops()?.iter().any(|o| {
+            o.kind == crate::tree::OpKind::MoveLocal
+                && o.state != crate::tree::OpState::Planned
+                && o.runnable_at(now)
+        }))
     }
 
     /// At a full scan's end: the missing items it did not find because they
@@ -649,7 +670,7 @@ impl<S: Store> Engine<S> {
     /// they fall due, one that the person takes out of there in between
     /// would still have the scan's word that it is gone.
     fn hold_what_the_scan_could_not_see(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
-        if self.missing.is_empty() || !self.something_never_syncs()? {
+        if self.missing.is_empty() || !self.something_is_not_scanned()? {
             return Ok(());
         }
         let all: Vec<NodeId> = self.missing.keys().copied().collect();
@@ -698,7 +719,8 @@ impl<S: Store> Engine<S> {
     /// Looks for the missing items `wanted` where no read of a known
     /// folder looks: at the names listed by their path alone (not valid
     /// UTF-8, a second spelling of a name here) and everywhere below such
-    /// a folder. By identity: the number, and the birth time where both
+    /// a folder, and below the folders under a moving name (`parked`). By
+    /// identity: the number, and the birth time where both
     /// readings have one. Without birth times a number given again holds
     /// the item for nothing until that other item goes; the opposite
     /// mistake would take a file from Hearth. A place with more than
@@ -712,7 +734,7 @@ impl<S: Store> Engine<S> {
             found: BTreeMap::new(),
             closed: None,
         };
-        let mut todo: Vec<LocalPath> = self
+        let mut tops: Vec<LocalPath> = self
             .store
             .path_problems()?
             .into_iter()
@@ -722,7 +744,10 @@ impl<S: Store> Engine<S> {
                 Subject::Node(_) => None,
             })
             .collect();
-        if todo.is_empty() || wanted.is_empty() {
+        for &dir in &self.parked {
+            tops.extend(view::local_path(&self.store, dir)?);
+        }
+        if tops.is_empty() || wanted.is_empty() {
             return Ok(out);
         }
         let mut by_id: BTreeMap<crate::ids::FileId, Vec<LocalRow>> = BTreeMap::new();
@@ -731,11 +756,15 @@ impl<S: Store> Engine<S> {
                 by_id.entry(l.file_id).or_default().push(l);
             }
         }
+        // Each place with the one of `tops` it is in.
+        let mut todo: Vec<(LocalPath, usize)> = tops.iter().cloned().zip(0..).collect();
         let mut looked_at = 0;
-        while let Some(at) = todo.pop() {
+        while let Some((at, top)) = todo.pop() {
             looked_at += 1;
             if looked_at > MOST_LOOKED_THROUGH {
-                out.closed = Some((at, "holds more than can be looked through"));
+                let why = "holds more than can be looked through; giving it a name that syncs \
+                           ends the wait";
+                out.closed = Some((tops.swap_remove(top), why));
                 break;
             }
             let fs = &mut self.outside(env)?.fs;
@@ -764,7 +793,7 @@ impl<S: Store> Engine<S> {
             }
             if kind == Kind::Folder {
                 match fs.list_dir(&at) {
-                    Ok(inside) => todo.extend(inside.iter().map(|e| at.join(&e.name))),
+                    Ok(inside) => todo.extend(inside.iter().map(|e| (at.join(&e.name), top))),
                     Err(FsError::NotFound | FsError::NotAFolder) => {}
                     Err(_) => out.closed = Some((at, "cannot be read")),
                 }
@@ -2417,6 +2446,9 @@ impl<S: Store> Engine<S> {
             // else goes missing meanwhile.
             undecided = false;
         }
+        if undecided && self.a_folder_is_about_to_move(now)? {
+            (undecided, waits_for_a_step) = (false, true);
+        }
         if undecided {
             // Settling runs only with the queue empty, so no full scan is
             // under way: this one begins after every such item went
@@ -2477,7 +2509,7 @@ impl<S: Store> Engine<S> {
         now: i64,
     ) -> EngineResult<Option<bool>> {
         let mut done = false;
-        if self.something_never_syncs()? {
+        if self.something_is_not_scanned()? {
             // A rest between two looks: every read of a folder leads here
             // again. Nothing is decided meanwhile, which costs a delete
             // that wait at most.
@@ -2511,6 +2543,11 @@ impl<S: Store> Engine<S> {
         let mut held = Vec::new();
         gone.retain(|n| {
             let in_the_way = if let Some(at) = unplaced.found.get(n) {
+                let moving = |x: &LocalName| x.as_str().is_some_and(crate::names::is_moving_name);
+                if at.0.iter().any(moving) {
+                    held.push((*n, "it is in a folder this device is moving".to_owned()));
+                    return false;
+                }
                 format!(
                     "it is at {:?}, where nothing syncs because of the name; rename that",
                     at.display()
