@@ -129,6 +129,9 @@ pub enum Sabotage {
 }
 
 /// The settings of a run.
+// Independent switches, each named where it is set; no two exclude each
+// other, so an enum would only hide which are on.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug)]
 pub struct RunConfig {
     /// The most engine steps one settle may take (I7's bound).
