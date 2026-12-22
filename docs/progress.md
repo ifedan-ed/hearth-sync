@@ -2,6 +2,21 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-22: after the second reading of the fixes (branch watch-folder-renamed-above)
+
+The second reader's verdict on d9ad5a9b: merge, with two things put right
+first. Not yet compiled or run when this was written.
+
+- The world's judge kept for the rest of a run that a share's folder "may
+  be known as removed" after a lost database, so a listing given wrongly
+  later passed as true. The next settled point now tells which it is
+  (`Witness::maybe_removed_is_known`; its test
+  `a_listing_given_after_the_settled_point_is_judged_afresh`).
+- 215065 and 217075 were called fixed and still failed in full: the judge's
+  part is here now (the first send by an engine that lost its database).
+- The seed ranges on the branch's GitHub copy were printed and could not
+  fail the job. They are held to lists now (docs/sim-findings.md).
+
 ## 2026-12-22: the second reading's findings (branch watch-folder-renamed-above)
 
 A second reader read the entry below. Every finding held; F1 to F7 are

@@ -29,6 +29,12 @@ quick set's classes below are this tree's own.
 
 From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
 217000 to 217399. None is caused by the changes of that branch but 185.
+Until 2026-12-22 the runs of these ranges, on the branch's GitHub copy,
+only printed the seeds that failed: they could not fail the job, so its
+green said nothing of them. Now each range is held to a list
+(`crates/sim/quick-expected-20400.txt`, `crates/sim/quick-expected-215000.txt`
+for 215000 to 218399): a seed that fails and is not listed, or fails
+otherwise than listed, fails the job, and so does a listed one that passes.
 
 - The simulator's own, fixed and archived: 20427 and 216395 (a folder the
   person deletes under the name the device had given it since the last
@@ -52,21 +58,25 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   device's database lost; the new engine sends the folder, the answer is
   lost, and it sends it again. It had heard of no refusal. Exactly that
   history allows the send; after a refusal the device did hear, or with no
-  database lost, a send again is still found.
+  database lost, a send again is still found. With that alone both seeds
+  still failed in full, for the world's judge (I7): it let the allowance
+  end at the new engine's first long wait. Its first send after the loss
+  is allowed too, as the reference model had it; the next run of the
+  ranges is to show both seeds passing, and they are in no list.
 - E107 (215019, the model alone; archived `open`): the person puts a file
   into a share's folder, the device's database is lost, and the share
   leaves before the file went up. The folder and the file then go up into
   the person's own home. Nothing is lost and nobody new sees it. The model
   is right to object, and keeps objecting. A known limit for now
   (docs/decisions.md, 2026-12-22): the folder is to be held and listed.
-- The model's, fixed and archived (ruled 2026-12-22): 20701 and 217183. A person renames a
+- M38, the model's, fixed and archived (ruled 2026-12-22): 20701 and 217183. A person renames a
   folder inside home while another device moves it into a share. The first
   device's move names home's epoch only, and Hearth makes it. The
   contract's change (m) allows that ("or the write is made"); the model
   asks for both epochs. For a file the changed etag refuses such a move;
   a folder's condition did not, so the later move wins, and the folder is
   back in home with nobody told. Nothing is lost.
-- The model's, fixed and archived (ruled 2026-12-22: the device keeps no
+- M39, the model's, fixed and archived (ruled 2026-12-22: the device keeps no
   copy under an ignored name): 216075. Hearth moves a file out of a
   share into a folder whose name the device cannot hold, under a name that
   is also ignored (`.DS_Store`). The device takes its copy away; the model
@@ -98,17 +108,17 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   left as it is. Ruled 2026-12-22: they wait until the person moves the
   folder, or the item in it, away, or the share's place is free. Only the
   synced, unedited copy of what a person had deleted ever went.
-- 215273 (the model alone; open, no loss): an upload arrives at Hearth and
+- M43, 215273 (the model alone; open, no loss): an upload arrives at Hearth and
   its answer is lost; the web edits the file before the device has heard;
   the device keeps its own version beside it as a conflict copy, though
   the web had seen and replaced it. One copy too many.
-- 218031 (the model alone; open, no loss): a file listed for a full quota
+- M41, 218031 (the model alone; open, no loss): a file listed for a full quota
   that Hearth had refused for another file of the same owner. To be read
   against R35 by the model's author. On the old code too.
-- 218199 (the world's judge; open, the simulator's): the person renames a
+- M42, 218199 (the world's judge; open, the simulator's): the person renames a
   file of their own into `.hearthsync`, and the judge takes it for a
   content the engine keeps there. On the old code too.
-- 215073 (the runner; open, the simulator's): the scenario's one
+- M40, 215073 (the runner; open, the simulator's): the scenario's one
   confirmation of a replaced root is used, the device is killed before it
   is recorded, and nobody confirms again.
 
